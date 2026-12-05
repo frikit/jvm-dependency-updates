@@ -60,11 +60,16 @@ build ──(thin exporter)──▶ dependency model (JSON) ──(native core)
 
 ## Install
 
+From a clone (Go 1.27, see `go.mod`; no third-party modules):
+
 ```sh
-go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest
-# or, from a clone:
-go build -o jvmup ./cmd/jvmup     # Go 1.27 (see go.mod); no third-party modules
+go build -o jvmup ./cmd/jvmup
 ```
+
+Tagged releases (`v*`) attach binaries for macOS, Linux and Windows (amd64
+and arm64) to the GitHub release. Only the macOS binary has been run so far.
+While the repository is private, `go install …@latest` needs
+`GOPRIVATE=github.com/frikit/*` and git access to it.
 
 ## Use
 
@@ -152,6 +157,10 @@ with a reason to skip a lookup.
 * No `--apply` (rewriting versions in place) yet.
 
 ## Development
+
+CI (`.github/workflows/ci.yml`) runs vet and unit tests on Linux, macOS and
+Windows, and the integration tests with real sbt, Mill, Maven and Gradle on
+Linux.
 
 ```sh
 go test ./...                                   # unit tests, no network

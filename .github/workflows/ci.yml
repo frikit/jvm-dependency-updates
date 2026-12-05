@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        if: runner.os != 'Windows'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+
+  integration:
+    name: Integration tests (sbt, Mill, Maven, Gradle)
+    runs-on: ubuntu-latest
+    env:
+      JVMUP_INTEGRATION: "1"
+      MILL_VERSION: 1.4.1
+      GRADLE_VERSION: 9.9.3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: sbt/setup-sbt@v1
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - name: Install Mill
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/mill" \
+            "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}-mill.sh"
+          chmod +x "$HOME/.local/bin/mill"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Tool versions
+        run: |
+          java -version
+          mvn -v | head -1
+          gradle -v | grep '^Gradle'
+          mill --version | head -1
+          command -v sbt
+      - run: go test ./internal/extract/...
+      - name: Smoke run on every fixture
+        run: |
+          go build -o jvmup ./cmd/jvmup
+          for d in testdata/*/; do
+            echo "::group::$d"
+            ./jvmup check "$d" --no-color
+            echo "::endgroup::"
+          done
