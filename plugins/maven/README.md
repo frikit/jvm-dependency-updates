@@ -1,7 +1,27 @@
-# Maven
+# Maven plugin
 
-Maven has no cheap way to add a goal without publishing a plugin, so run the
-binary directly from the reactor root:
+From the repository root, build the plugin, run its Maven Invoker tests and
+install it into your local Maven repository:
+
+```sh
+mvn -f plugins/maven/pom.xml install
+```
+
+Run the goal once from the reactor root:
+
+```sh
+mvn io.github.frikit:jvmup-maven-plugin:0.1.0-SNAPSHOT:updates
+```
+
+Set `-Djvmup.binary=/path/to/jvmup` to select the executable. Otherwise the
+goal uses `JVMUP_BIN`, then `jvmup` on PATH. Set `-Djvmup.skip=true` to skip
+the check. Pass CLI arguments with `-Djvmup.args='--format markdown --fail-on-updates'`.
+Use quotes inside the property value for arguments containing spaces.
+The goal streams the report and fails if jvmup exits with a nonzero status.
+
+## Zero-install alternative
+
+Run the binary directly from the reactor root:
 
 ```sh
 jvmup                      # same as: jvmup check .

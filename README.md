@@ -107,14 +107,16 @@ or an incomplete check (with `--strict`).
 
 ## Build-tool tasks (optional)
 
-The optional adapters in `plugins/` run the native binary from the build tool.
+Each build tool has a real plugin (build it locally; nothing is published
+yet) and a zero-install drop-in. Both call the installed `jvmup` binary from
+the build root (`JVMUP_BIN` or a plugin setting overrides `jvmup` on PATH):
 
-| Tool | Installation | Then run |
-|---|---|---|
-| sbt | [install sbt-jvmup](plugins/sbt/) or copy `plugins/sbt/drop-in/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
-| Gradle | copy `plugins/gradle/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
-| Mill | [install mill-jvmup and mix in JvmupModule](plugins/mill/) or paste `plugins/mill/drop-in/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
-| Maven | see `plugins/maven/README.md` (exec plugin) | `mvn exec:exec -N` |
+| Tool | Plugin | Drop-in | Then run |
+|---|---|---|---|
+| sbt 1 / 2 | [`sbt-jvmup`](plugins/sbt/) | copy `plugins/sbt/drop-in/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
+| Gradle 8.5+ | [`io.github.frikit.jvmup`](plugins/gradle/) | copy `plugins/gradle/drop-in/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
+| Mill 1.x | [`mill-jvmup`](plugins/mill/) | paste `plugins/mill/drop-in/jvmup.mill` into `build.mill` | `./mill io.github.frikit.mill.jvmup.Jvmup/updates` (plugin) or `./mill jvmupUpdates` |
+| Maven | [`jvmup-maven-plugin`](plugins/maven/) | exec-maven-plugin recipe in [plugins/maven](plugins/maven/README.md) | `mvn io.github.frikit:jvmup-maven-plugin:0.1.0-SNAPSHOT:updates` |
 
 ## Other build tools
 
