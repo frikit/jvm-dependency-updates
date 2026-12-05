@@ -1,0 +1,180 @@
+package check
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvmup/internal/model"
+)
+
+type source func(context.Context, model.Repository, string, string) ([]string, error)
+
+func (s source) Versions(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+	return s(ctx, r, g, a)
+}
+
+func repos(ids ...string) []model.Repository {
+	var rs []model.Repository
+	for _, id := range ids {
+		rs = append(rs, model.Repository{ID: id, URL: "https://" + id + ".invalid"})
+	}
+	return rs
+}
+
+func library(a, v string) model.Dependency {
+	return model.Dependency{Group: "org.typelevel", Artifact: a, Version: v}
+}
+
+func project(ds ...model.Dependency) *model.Project {
+	return &model.Project{Modules: []model.Module{{Name: "app", Repositories: repos("one", "two"), Dependencies: ds}}}
+}
+
+func TestCheckUnionAndDedup(t *testing.T) {
+	dep := library("cats_2.13", "1.0")
+	p := project(dep)
+	p.Modules = append(p.Modules, p.Modules[0])
+	p.Modules[1].Name = "next"
+	calls := map[string]int{}
+	var mu sync.Mutex
+	client := source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+		mu.Lock()
+		calls[r.ID]++
+		mu.Unlock()
+		if g != "org.typelevel" || a != "cats_2.13" {
+			t.Errorf("wrong coordinate %s:%s", g, a)
+		}
+		if r.ID == "one" {
+			return []string{"1.0.1", "1.3", "2", "10-RC1"}, nil
+		}
+		return []string{"1.0.3", "1.2", "3", "4-jre"}, nil
+	})
+	report := Run(t.Context(), p, Options{MetadataClient: client})
+	if report.Project != p || report.Outdated() != 2 || report.Unchecked() != 0 || len(report.Errors) > 0 || len(report.Results) != 2 {
+		t.Fatal(report)
+	}
+	for i, r := range report.Results {
+		if r.Module != p.Modules[i].Name || r.Dependency != dep || r.Status != "outdated" || r.Patch != "1.0.3" || r.Minor != "1.3" || r.Major != "3" || r.Latest != "3" || r.RepositoryID != "two" {
+			t.Fatal(r)
+		}
+	}
+	if !reflect.DeepEqual(calls, map[string]int{"one": 1, "two": 1}) {
+		t.Fatal(calls)
+	}
+}
+
+func TestRepositoryRouting(t *testing.T) {
+	for _, fallback := range []bool{true, false} {
+		p := project(library("lib", "1"), library("plugin", "1"), library("build", "1"))
+		p.Modules[0].Dependencies[1].Kind = model.KindPlugin
+		p.Modules[0].Dependencies[2].Kind = model.KindBuildDep
+		if !fallback {
+			p.Modules[0].PluginRepositories = repos("plugins")
+		}
+		r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+			wantPlugins := a != "lib" && !fallback
+			if wantPlugins != (r.ID == "plugins") {
+				t.Errorf("wrong route %s %s", a, r.ID)
+			}
+			return []string{"1"}, nil
+		})})
+		if r.Outdated() != 0 || r.Unchecked() != 0 || len(r.Results) != 3 {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestUncheckedAndMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		rs             []model.Repository
+		d              model.Dependency
+		status, reason string
+		errors         int
+	}{
+		{"no repos", nil, library("a", "1"), "unchecked", "no repositories declared", 0},
+		{"dynamic", repos("fail"), library("a", "1.+"), "unchecked", "dynamic version", 0},
+		{"exporter", repos("fail"), model.Dependency{Unchecked: "local project"}, "unchecked", "local project", 0},
+		{"all missing", repos("gone", "absent"), library("a", "1"), "missing", "missing from declared repositories", 0},
+		{"all failed", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1},
+		{"failed and missing", repos("fail", "gone"), library("a", "1"), "unchecked", "repository lookup failed", 1},
+		{"empty index", repos("empty"), library("a", "1"), "unchecked", "metadata contains no versions", 0},
+		{"partial", repos("ok", "fail"), library("a", "1"), "outdated", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := project(tc.d)
+			p.Modules[0].Repositories = tc.rs
+			r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+				switch r.ID {
+				case "ok":
+					return []string{"2"}, nil
+				case "empty":
+					return []string{}, nil
+				case "fail":
+					return nil, errors.New("denied")
+				}
+				return nil, nil
+			})})
+			got := r.Results[0]
+			if got.Status != tc.status || got.Reason != tc.reason || len(r.Errors) != tc.errors || (r.Unchecked() == 1) != (tc.status != "outdated") {
+				t.Fatal(got, r.Errors)
+			}
+		})
+	}
+}
+
+func TestCandidatePolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, artifact, current string
+		available                      []string
+		allow                          bool
+		latest, major                  string
+	}{
+		{"stable", "g", "a", "1", []string{"1.1-RC1"}, false, "", ""},
+		{"opt in", "g", "a", "1", []string{"1.1-RC1"}, true, "1.1-RC1", ""},
+		{"prerelease upgrade", "g", "a", "1-RC1", []string{"1-RC2", "1"}, false, "1", "1"},
+		{"keep flavour", "g", "a", "1-jre", []string{"2", "2-jre", "3-android", "4-jre-RC1"}, false, "2-jre", "2-jre"},
+		{"scala major", "org.scala-lang", "scala-library", "2.12.1", []string{"2.13.2", "3.0"}, true, "2.13.2", ""},
+		{"other group", "other", "scala-library", "2.12", []string{"3.0"}, false, "3.0", "3.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := project(model.Dependency{Group: tc.group, Artifact: tc.artifact, Version: tc.current})
+			r := Run(t.Context(), p, Options{AllowPreRelease: tc.allow, MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) { return tc.available, nil })})
+			if got := r.Results[0]; got.Latest != tc.latest || got.Major != tc.major {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestCoordinateFilters(t *testing.T) {
+	p := project(library("keep", "1"), library("skip", "1"), model.Dependency{Group: "other", Artifact: "keep", Version: "1"})
+	r := Run(t.Context(), p, Options{Include: []string{"org.typelevel:*"}, Exclude: []string{"*:skip"}, MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+		if g != "org.typelevel" || a != "keep" {
+			t.Error("filtered coordinate reached lookup")
+		}
+		return []string{"1"}, nil
+	})})
+	if len(r.Results) != 1 || r.Results[0].Status != "current" {
+		t.Fatal(r)
+	}
+}
+
+func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "org", "typelevel", "cats_2.13", "2.10.0"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := project(library("cats_2.13", "2.9.0"), library("absent", "1"))
+	p.Modules[0].Repositories = []model.Repository{{ID: "mavenLocal", URL: (&url.URL{Scheme: "file", Path: root}).String()}}
+	r := Run(t.Context(), p, Options{})
+	if len(r.Errors) != 0 || r.Outdated() != 1 || r.Unchecked() != 1 || r.Results[0].Minor != "2.10.0" || r.Results[0].RepositoryID != "mavenLocal" || r.Results[1].Status != "missing" {
+		t.Fatalf("%+v", r)
+	}
+}

@@ -1,0 +1,242 @@
+// Package metadata reads version indexes from Maven-layout repositories.
+package metadata
+
+import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/frikit/jvmup/internal/model"
+)
+
+type Options struct {
+	Concurrency int
+	Timeout     time.Duration
+	HomeDir     string // Defaults to the user's home directory.
+}
+
+// Error describes a failed repository lookup. StatusCode is zero for local,
+// configuration, transport and decoding failures. Error messages omit URLs.
+type Error struct {
+	StatusCode int
+	message    string
+	cause      error
+}
+
+func (e *Error) Error() string { return e.message }
+
+func (e *Error) Unwrap() error { return e.cause }
+
+type key struct{ url, group, artifact string }
+
+type lookup struct {
+	done     chan struct{}
+	versions []string
+	err      error
+	canceled bool
+}
+
+// Client shares successful lookups and bounds concurrent reads. Its zero value
+// uses the default settings. A client must not be copied after first use.
+type Client struct {
+	opts     Options
+	once     sync.Once
+	settings settings
+	initErr  error
+	slots    chan struct{}
+	http     http.Client
+	mu       sync.Mutex
+	lookups  map[key]*lookup
+}
+
+func NewClient(opts Options) *Client { return &Client{opts: opts} }
+
+func (c *Client) init() {
+	n := c.opts.Concurrency
+	if n <= 0 {
+		n = 16
+	}
+	c.slots = make(chan struct{}, n)
+	c.lookups = make(map[key]*lookup)
+	c.http.Timeout = c.opts.Timeout
+	if c.http.Timeout <= 0 {
+		c.http.Timeout = 20 * time.Second
+	}
+	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		first := via[0].URL
+		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	}
+	c.settings, c.initErr = readSettings(c.opts.HomeDir)
+}
+
+// Versions returns nil, nil for an absent artifact and a non-nil slice for
+// readable metadata, including an index that declares no versions.
+func (c *Client) Versions(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
+	c.once.Do(c.init)
+	if c.initErr != nil {
+		return nil, &Error{message: "cannot read repository settings: " + c.initErr.Error(), cause: c.initErr}
+	}
+	repo = c.settings.effective(repo)
+	k := key{strings.TrimRight(repo.URL, "/"), group, artifact}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, &Error{message: err.Error(), cause: err}
+		}
+		c.mu.Lock()
+		if existing := c.lookups[k]; existing != nil {
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, &Error{message: ctx.Err().Error(), cause: ctx.Err()}
+			case <-existing.done:
+				// A canceled leader must not cancel callers with independent contexts.
+				if existing.canceled {
+					continue
+				}
+				return slices.Clone(existing.versions), existing.err
+			}
+		}
+		call := &lookup{done: make(chan struct{})}
+		c.lookups[k] = call
+		c.mu.Unlock()
+		select {
+		case c.slots <- struct{}{}:
+			call.versions, call.err = c.fetch(ctx, repo, group, artifact)
+			<-c.slots
+		case <-ctx.Done():
+			call.err = ctx.Err()
+		}
+		if call.err != nil {
+			var typed *Error
+			if !errors.As(call.err, &typed) {
+				call.err = &Error{message: call.err.Error(), cause: call.err}
+			}
+			call.canceled = ctx.Err() != nil
+		}
+		c.mu.Lock()
+		if call.err != nil {
+			delete(c.lookups, k)
+		}
+		close(call.done)
+		c.mu.Unlock()
+		return slices.Clone(call.versions), call.err
+	}
+}
+
+func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
+	// A coordinate is a sequence of path components under the repository root.
+	parts := append(strings.Split(group, "."), artifact)
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\%\x00") {
+			return nil, errors.New("invalid Maven coordinate")
+		}
+	}
+	u, err := url.Parse(repo.URL)
+	if err != nil {
+		return nil, errors.New("invalid repository URL")
+	}
+	if u.Scheme == "file" {
+		if (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(u.Path) {
+			return nil, errors.New("expected a local absolute file repository path")
+		}
+		return localVersions(filepath.Join(u.Path, filepath.Join(parts...)))
+	}
+	if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("expected an HTTP(S) or file repository URL")
+	}
+	u = u.JoinPath(append(parts, "maven-metadata.xml")...)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, errors.New("invalid metadata request")
+	}
+	req.Header.Set("User-Agent", "jvmup")
+	if cred := c.settings.credentials(repo.ID, u); cred.Username != "" {
+		req.SetBasicAuth(cred.Username, cred.Password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// net/http wraps errors with the requested URL (possibly containing secrets).
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		message := "metadata request failed"
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = "metadata request timed out"
+		}
+		if errors.Is(err, context.Canceled) {
+			message = "metadata request canceled"
+		}
+		return nil, &Error{message: message, cause: err}
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return nil, nil
+	case http.StatusOK:
+		return decode(resp.Body)
+	default:
+		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode)}
+	}
+}
+
+func decode(r io.Reader) ([]string, error) {
+	var doc struct {
+		XMLName  xml.Name `xml:"metadata"`
+		Versions []string `xml:"versioning>versions>version"`
+	}
+	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
+		return nil, &Error{message: "invalid Maven metadata XML", cause: err}
+	}
+	vs := make([]string, 0, len(doc.Versions))
+	for _, v := range doc.Versions {
+		if v = strings.TrimSpace(v); v != "" {
+			vs = append(vs, v)
+		}
+	}
+	return vs, nil
+}
+
+func localVersions(dir string) ([]string, error) {
+	for _, name := range []string{"maven-metadata-local.xml", "maven-metadata.xml"} {
+		f, err := os.Open(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return decode(f)
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	vs := []string{}
+	for _, f := range entries {
+		if f.IsDir() && !strings.HasPrefix(f.Name(), ".") {
+			vs = append(vs, f.Name())
+		}
+	}
+	return vs, nil
+}

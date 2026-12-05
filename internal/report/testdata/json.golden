@@ -1,0 +1,62 @@
+{
+  "project": {
+    "schemaVersion": 1,
+    "tool": "sbt",
+    "modules": [],
+    "warnings": [
+      "export warning"
+    ]
+  },
+  "results": [
+    {
+      "module": "app",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "cats-core_2.13",
+        "name": "cats-core",
+        "version": "2.9.0"
+      },
+      "status": "outdated",
+      "patch": "2.9.1",
+      "minor": "2.13.0",
+      "latest": "2.13.0",
+      "repositoryId": "central"
+    },
+    {
+      "module": "app",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "formatter",
+        "version": "1",
+        "kind": "plugin"
+      },
+      "status": "outdated",
+      "major": "2",
+      "latest": "2",
+      "repositoryId": "plugins"
+    },
+    {
+      "module": "app",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "internal",
+        "version": "1"
+      },
+      "status": "missing",
+      "reason": "missing from declared repositories"
+    },
+    {
+      "module": "tools",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "changing",
+        "version": "1.+"
+      },
+      "status": "unchecked",
+      "reason": "dynamic version"
+    }
+  ],
+  "errors": [
+    "org.test:internal (backup): HTTP 500"
+  ]
+}
