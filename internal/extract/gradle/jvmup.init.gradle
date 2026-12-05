@@ -1,0 +1,123 @@
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.ExternalModuleDependency
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.attributes.Category
+import org.gradle.api.initialization.resolve.RepositoriesMode
+
+// Included builds and buildSrc receive the same init script.
+if (gradle.parent != null) return
+
+def pluginRequests = [:].withDefault { [] }
+def evaluating = new ThreadLocal<String>()
+gradle.beforeProject { project -> evaluating.set(project.path) }
+gradle.afterProject { project, state -> evaluating.remove() }
+
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.resolutionStrategy.eachPlugin { details ->
+        def request = details.requested
+        if (request.version) {
+            def id = request.id.id
+            synchronized (pluginRequests) {
+                // Settings plugins belong to the build's root module.
+                pluginRequests[evaluating.get() ?: ':'] << [
+                    group: id, artifact: id + '.gradle.plugin', version: request.version,
+                    kind: 'plugin', scope: 'plugins'
+                ]
+            }
+        }
+    }
+}
+
+def mavenRepositories(handler) {
+    handler.withType(MavenArtifactRepository).collect { [id: it.name, url: it.url.toString()] }
+}
+
+// Gradle's public content DSL is write-only. Inspect a copy so this does not
+// finalize the build's repository configuration. The model cannot encode filters.
+def hasRepositoryFilter(handler) {
+    handler.withType(MavenArtifactRepository).any { repo ->
+        def descriptor = repo.repositoryDescriptorCopy
+        descriptor.includedConfigurations || descriptor.excludedConfigurations || descriptor.requiredAttributes ||
+            descriptor.includeSpecs || descriptor.excludeSpecs
+    }
+}
+
+def repositoryUrls(repos) {
+    repos.collect { it.url.replaceFirst('/+$', '') }.toSet()
+}
+
+def declaration(dep, scope, kind) {
+    def constraint = dep.versionConstraint
+    def version = constraint.strictVersion ?: constraint.requiredVersion ?: constraint.preferredVersion
+    def result = [group: dep.group ?: '', artifact: dep.name, version: version, scope: scope, kind: kind]
+    if (!dep.group || !version) result.unchecked = 'No declared group or version'
+    result
+}
+
+def libraryKind(dep) {
+    def category = dep.attributes.getAttribute(Category.CATEGORY_ATTRIBUTE)?.name
+    if (category in [Category.REGULAR_PLATFORM, Category.ENFORCED_PLATFORM]) return 'bom'
+    if (dep.group == 'org.jetbrains.kotlin' && dep.name == 'kotlin-stdlib') return 'language'
+    return 'library'
+}
+
+def libraryDependencies(project) {
+    def deps = []
+    project.configurations.each { config ->
+        // Realize defaultDependencies/withDependencies (e.g. Kotlin stdlib).
+        // incoming.dependencies includes parents, so only iterate the direct set below.
+        config.incoming.dependencies
+        config.dependencies.withType(ExternalModuleDependency).each {
+            deps << declaration(it, config.name, libraryKind(it))
+        }
+        config.dependencyConstraints.each {
+            deps << declaration(it, config.name, libraryKind(it))
+        }
+    }
+    deps
+}
+
+gradle.settingsEvaluated { settings ->
+    gradle.projectsEvaluated {
+        def management = settings.dependencyResolutionManagement
+        def pluginRepos = settings.pluginManagement.repositories
+        def pluginRepositories = pluginRepos.empty ?
+            [[id: 'gradlePluginPortal', url: 'https://plugins.gradle.org/m2/']] : mavenRepositories(pluginRepos)
+        def filteredPlugins = hasRepositoryFilter(pluginRepos)
+        def modules = gradle.rootProject.allprojects.collect { project ->
+            def plugins = pluginRequests[project.path].unique()
+            if (pluginRepositories.empty || filteredPlugins) {
+                plugins.each { it.unchecked = 'No unrestricted Maven plugin repository list' }
+            }
+            def repos = project.repositories
+            if (repos.empty || management.repositoriesMode.get() != RepositoriesMode.PREFER_PROJECT) {
+                repos = management.repositories
+            }
+            def deps = libraryDependencies(project)
+            if (hasRepositoryFilter(repos)) {
+                deps.each { it.unchecked = 'Repository content filters cannot be represented' }
+            }
+            deps.addAll(0, plugins)
+            def classpath = project.buildscript.configurations.getByName('classpath')
+            def buildRepos = mavenRepositories(project.buildscript.repositories)
+            def sameRepositories = !pluginRepositories.empty && !filteredPlugins &&
+                !hasRepositoryFilter(project.buildscript.repositories) && repositoryUrls(buildRepos) == repositoryUrls(pluginRepositories)
+            classpath.dependencies.withType(ExternalModuleDependency).each {
+                def buildDep = declaration(it, 'classpath', 'build')
+                // Gradle itself adds resolved plugin requests to the script classpath.
+                if (!plugins.any { it.group == buildDep.group && it.artifact == buildDep.artifact && it.version == buildDep.version }) {
+                    // The shared model has one repository list for both build and plugin kinds.
+                    if (!sameRepositories) {
+                        buildDep.unchecked = 'Buildscript repository rules cannot be represented by the plugin repository list'
+                    }
+                    deps << buildDep
+                }
+            }
+            [name: project.path, dependencies: deps, repositories: mavenRepositories(repos),
+             pluginRepositories: pluginRepositories]
+        }
+        def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
+                     root: gradle.rootProject.projectDir.absolutePath, modules: modules]
+        new File(System.getProperty('jvmup.out')).setText(JsonOutput.toJson(model), 'UTF-8')
+    }
+}
