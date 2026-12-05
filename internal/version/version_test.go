@@ -103,3 +103,11 @@ func TestGitDescribeIsPreRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildStampIsNotFlavour(t *testing.T) {
+	for v, want := range map[string]string{"9.4.53.v20231009": "", "32.0.0-jre": "jre", "31.1-android": "android", "4.1.90.Final": ""} {
+		if got := Flavour(v); got != want {
+			t.Errorf("Flavour(%q) = %q, want %q", v, got, want)
+		}
+	}
+}

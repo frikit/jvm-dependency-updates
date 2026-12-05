@@ -262,6 +262,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
 	major := scalaLine(d.Version)
 	var found, failed, hasVersions bool
+	otherFlavour := "" // newest newer stable version skipped only for its flavour
 	for _, repo := range repos {
 		if repo.err != nil {
 			failed = true
@@ -277,7 +278,13 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
 				r.RepositoryID = repo.repo.ID
 			}
-			if order <= 0 || (!allowPre && version.IsPreRelease(v)) || version.Flavour(v) != flavour || (lockMajor && (major == "" || scalaLine(v) != major)) {
+			if order <= 0 || (!allowPre && version.IsPreRelease(v)) || (lockMajor && (major == "" || scalaLine(v) != major)) {
+				continue
+			}
+			if version.Flavour(v) != flavour {
+				if otherFlavour == "" || version.Compare(v, otherFlavour) > 0 {
+					otherFlavour = v
+				}
 				continue
 			}
 			slot := &r.Major
@@ -299,6 +306,9 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 	switch {
 	case r.Latest != "":
 		r.Status = "outdated"
+	case otherFlavour != "" && flavour != "":
+		// Do not claim "current" when only the qualifier rule hid newer releases.
+		r.Reason = "newer versions use a different qualifier, e.g. " + otherFlavour
 	case hasVersions:
 		r.Status = "current"
 	case failed:

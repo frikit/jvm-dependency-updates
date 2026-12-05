@@ -1,0 +1,11 @@
+//| mill-version: 1.4.1
+package build
+import mill.*, javalib.*
+
+object app extends JavaModule {
+  def repositories = Seq("https://maven.google.com/")
+  def bomMvnDeps = Seq(mvn"com.fasterxml.jackson:jackson-bom:2.15.0")
+  def compileMvnDeps = Seq(mvn"org.projectlombok:lombok:1.18.26")
+  def runMvnDeps = Seq(mvn"ch.qos.logback:logback-classic:1.4.0")
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+}

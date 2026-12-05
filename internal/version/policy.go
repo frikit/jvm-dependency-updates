@@ -7,6 +7,8 @@ import (
 
 var words = regexp.MustCompile(`[a-z]+[0-9]*`)
 
+var buildStamp = regexp.MustCompile(`^[a-z][0-9]{4,}$`)
+
 var numericPrefix = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*`)
 
 func preReleaseWord(s string, afterNumber bool) bool {
@@ -57,6 +59,10 @@ func Flavour(v string) string {
 		}
 		switch strings.TrimRight(s, "0123456789") {
 		case "ga", "final", "release", "sp", "build":
+			continue
+		}
+		// Build stamps such as Jetty's v20231009 or r1234 are not flavours.
+		if buildStamp.MatchString(s) {
 			continue
 		}
 		flavour = s

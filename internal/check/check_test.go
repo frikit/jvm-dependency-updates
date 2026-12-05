@@ -237,3 +237,13 @@ func TestIvyRepositoryUsesIvyModule(t *testing.T) {
 		t.Fatalf("asked %v", asked)
 	}
 }
+
+func TestOnlyOtherFlavoursAreNotCurrent(t *testing.T) {
+	p := project(model.Dependency{Group: "g", Artifact: "a", Version: "1.0-jre"})
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+		return []string{"1.0-jre", "2.0-android"}, nil
+	})})
+	if got := r.Results[0]; got.Status != "unchecked" || !strings.Contains(got.Reason, "2.0-android") {
+		t.Fatalf("%+v", got)
+	}
+}

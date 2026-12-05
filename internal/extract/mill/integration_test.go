@@ -34,3 +34,26 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationJavaOnly(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	p, err := Extractor{}.Extract(context.Background(), "../../../testdata/mill-java", extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := p.Modules[0]
+	scopes := map[string]string{}
+	for _, d := range app.Dependencies {
+		scopes[d.Artifact] = d.Scope
+	}
+	for artifact, scope := range map[string]string{"slf4j-api": "compile", "lombok": "provided", "logback-classic": "runtime", "jackson-bom": "import"} {
+		if scopes[artifact] != scope {
+			t.Errorf("%s: scope %q, want %q", artifact, scopes[artifact], scope)
+		}
+	}
+	if len(app.Repositories) != 2 || len(p.Warnings) != 0 {
+		t.Errorf("repositories %v, warnings %v", app.Repositories, p.Warnings)
+	}
+}

@@ -95,17 +95,36 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return out, nil
 	}
 
-	// Ask for everything at once; older or customised builds may lack some
-	// tasks, in which case fall back to the essentials.
-	full := fmt.Sprintf("__.{%s,%s,%s,%s,scalaVersion,repositories}", ts.deps, ts.compile, ts.run, ts.bom)
-	values, err := run("showNamed", full)
-	if err != nil {
-		values, err = run("showNamed", fmt.Sprintf("__.{%s,scalaVersion}", ts.deps))
+	// List every task first and ask only for the ones that exist: one missing
+	// name in a selector (e.g. scalaVersion in a Java-only build) fails the
+	// whole showNamed call.
+	var warnings []string
+	values, err := func() (map[string]json.RawMessage, error) {
+		paths, err := resolveTasks(ctx, bin, dir, opts.Log)
 		if err != nil {
-			values, err = run("showNamed", "__."+ts.deps)
-			if err != nil {
-				return nil, err
+			return nil, err
+		}
+		want := map[string]bool{ts.deps: true, ts.compile: true, ts.run: true, ts.bom: true, "scalaVersion": true, "repositories": true}
+		var selected []string
+		for _, path := range paths {
+			if i := strings.LastIndex(path, "."); i > 0 && want[path[i+1:]] {
+				selected = append(selected, path)
 			}
+		}
+		if len(selected) == 0 {
+			return map[string]json.RawMessage{}, nil
+		}
+		selector := selected[0]
+		if len(selected) > 1 {
+			selector = "{" + strings.Join(selected, ",") + "}"
+		}
+		return run("showNamed", selector)
+	}()
+	if err != nil {
+		warnings = append(warnings, "Mill task listing failed, exporting "+ts.deps+" only: "+firstLine(err.Error()))
+		values, err = run("showNamed", "__."+ts.deps)
+		if err != nil {
+			return nil, err
 		}
 	}
 	p := &model.Project{
@@ -113,6 +132,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		Tool:          "mill",
 		ToolVersion:   millVersion,
 		Root:          dir,
+		Warnings:      warnings,
 	}
 	buildFile := ""
 	for _, f := range buildFiles {
@@ -155,6 +175,30 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		p.Modules = append(p.Modules, meta)
 	}
 	return p, nil
+}
+
+// resolveTasks lists every task path of the build (`mill resolve __`).
+func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string, error) {
+	cmd := exec.CommandContext(ctx, bin, "--ticker", "false", "resolve", "__")
+	cmd.Dir = dir
+	var stdout bytes.Buffer
+	var stderr tail
+	cmd.Stdout = &stdout
+	if log != nil {
+		cmd.Stderr = io.MultiWriter(log, &stderr)
+	} else {
+		cmd.Stderr = &stderr
+	}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
+	}
+	var paths []string
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.ContainsAny(line, " \t") {
+			paths = append(paths, line)
+		}
+	}
+	return paths, nil
 }
 
 func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) []model.Module {
