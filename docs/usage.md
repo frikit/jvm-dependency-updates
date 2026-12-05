@@ -1,0 +1,162 @@
+# Usage
+
+```
+jvmup [check] [flags] [dir]     export the build in dir (default .) and check it
+jvmup export [flags] [dir]      print the exported dependency model as JSON
+jvmup check --model FILE        check a model written by any adapter (- for stdin)
+jvmup version
+```
+
+Flags may come before or after the directory (`jvmup . --format json`).
+
+## Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--format text\|json\|markdown` | `text` | output format, see below |
+| `--fail-on-updates` | off | exit 1 when anything is outdated |
+| `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
+| `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
+| `--show-current` | off | also list up-to-date and managed dependencies |
+| `--include PATTERN` | all | only check `group:artifact` matching the pattern; repeatable or comma-separated |
+| `--exclude PATTERN` | none | skip `group:artifact` matching the pattern; repeatable or comma-separated |
+| `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
+| `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` |
+| `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
+| `--concurrency N` | `16` | parallel repository requests |
+| `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
+| `-v` | off | stream the build tool's output to stderr |
+| `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
+
+### Patterns
+
+`--include` and `--exclude` match `group:artifact` with shell-style globs
+(`*`, `?`, `[a-z]`). The artifact is the **physical** name, including any
+Scala suffix:
+
+```sh
+jvmup --include 'org.typelevel:*'            # everything from Typelevel
+jvmup --include 'org.typelevel:cats-core*'   # cats-core_2.13, cats-core_3
+jvmup --exclude 'com.google.guava:*' --exclude 'org.scala-sbt:sbt'
+```
+
+## Detection
+
+`jvmup` looks for, in this order:
+
+| Tool | Detected by |
+|---|---|
+| sbt | `build.sbt` or `project/build.properties` |
+| Mill | `build.mill`, `build.mill.scala` or `build.sc` |
+| Gradle | `settings.gradle(.kts)` or `build.gradle(.kts)` |
+| Maven | `pom.xml` |
+
+Use `--tool` when a directory has more than one (for example a Maven build
+with a leftover `build.gradle`).
+
+## Output formats
+
+### text
+
+Human-readable, grouped by module, with plugins in their own group. See
+[getting started](getting-started.md#3-read-the-report).
+
+### markdown
+
+The same content as tables, for pull request comments or job summaries:
+
+```markdown
+## core
+
+| Dependency | Kind | Current | Patch | Minor | Major | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| com.google.guava:guava [compile] | library | 32.0.0-jre | 32.0.1-jre | 32.1.3-jre | 33.8.0-jre | outdated |
+```
+
+### json
+
+Stable, machine-readable output. It lists outdated, managed, missing and
+unchecked results; add `--show-current` to include current ones too. The
+summary always counts everything:
+
+```json
+{
+  "project": { "schemaVersion": 1, "tool": "sbt", "modules": [ ... ], "warnings": [] },
+  "results": [
+    {
+      "module": "app",
+      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "scope": "compile" },
+      "status": "outdated",
+      "patch": "2.9.1",
+      "minor": "2.13.0",
+      "latest": "2.13.0",
+      "repositoryId": "central"
+    },
+    {
+      "module": "app",
+      "dependency": { "group": "org.example", "artifact": "internal", "version": "1" },
+      "status": "missing",
+      "reason": "missing from declared repositories"
+    }
+  ],
+  "errors": [ "org.example:internal (backup): HTTP 500" ],
+  "summary": { "outdated": 1, "current": 0, "unchecked": 1, "managed": 0, "errors": 1 }
+}
+```
+
+* `status`: `outdated`, `current`, `managed`, `missing` or `unchecked`
+  (see [version rules](version-rules.md#statuses)).
+* `patch`, `minor`, `major`: newest eligible version per level; omitted when
+  there is none. `latest` is the newest of the three.
+* `dependency` is the model entry (see [the model](integration/model.md)).
+* `summary.unchecked` counts both `unchecked` and `missing` results.
+
+Example with `jq` — list outdated coordinates and their newest version:
+
+```sh
+jvmup --format json | jq -r '.results[] | select(.status=="outdated")
+  | "\(.dependency.group):\(.dependency.artifact) \(.dependency.version) -> \(.latest)"'
+```
+
+## Exit codes
+
+| Code | When |
+|---|---|
+| `0` | the check ran (updates may exist) |
+| `1` | with `--fail-on-updates`: at least one dependency is outdated |
+| `2` | the build could not be read, bad flags, or with `--strict`: something is unchecked or missing, or a repository failed |
+
+`2` wins over `1`.
+
+## Exporting and checking models
+
+```sh
+jvmup export > model.json          # what jvmup read from the build
+jvmup check --model model.json     # check it later or elsewhere
+other-tool | jvmup check --model - # check a model from any adapter
+```
+
+`export` is useful to see which modules, scopes and repositories `jvmup`
+found, and to debug a wrong result. The model format is documented in
+[the model](integration/model.md).
+
+## Environment variables
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
+| `NO_COLOR` | binary | disable colours |
+| `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
+| `JVMUP_INTEGRATION=1` | tests | run the integration tests that start real build tools |
+
+## Examples
+
+```sh
+jvmup                                         # current directory
+jvmup ~/code/my-service                       # another directory
+jvmup --command ./gradlew                     # force the wrapper
+jvmup --show-current --format markdown > deps.md
+jvmup --fail-on-updates --strict              # CI gate
+jvmup --include 'org.springframework*:*' --pre-release
+jvmup -v                                      # see what the build tool prints
+```

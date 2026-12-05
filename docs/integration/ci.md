@@ -1,0 +1,105 @@
+# CI
+
+`jvmup` is a single static binary with no runtime of its own, so a CI job
+needs only the binary, a JDK and the project's build tool (or its wrapper).
+
+## Choosing the gate
+
+| Goal | Flags | Fails when |
+|---|---|---|
+| report only | none | never (exit 0) |
+| fail on updates | `--fail-on-updates` | something is outdated |
+| fail on incomplete checks | `--strict` | a dependency is unchecked or missing, or a repository failed |
+| both | `--fail-on-updates --strict` | either |
+
+Use `--exclude` for dependencies you deliberately pin, so the gate stays
+meaningful.
+
+## GitHub Actions
+
+The recipes below are templates: adapt the setup steps to your build. They
+have not been run as-is.
+
+Weekly report as a job summary, plus a failing job when anything is
+outdated:
+
+```yaml
+name: Dependency updates
+on:
+  schedule: [{ cron: "0 6 * * 1" }]
+  workflow_dispatch:
+
+jobs:
+  updates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21" }
+      # sbt builds: - uses: sbt/setup-sbt@v1
+      - name: Install jvmup
+        env:
+          GH_TOKEN: ${{ secrets.JVMUP_READ_TOKEN }}   # needed while the repository is private
+          VERSION: 0.1.0
+        run: |
+          gh release download "v${VERSION}" -R frikit/jvm-dependency-updates \
+            -p "jvmup_${VERSION}_linux_amd64.tar.gz" -p checksums.txt
+          sha256sum -c checksums.txt --ignore-missing
+          tar xzf "jvmup_${VERSION}_linux_amd64.tar.gz"
+          echo "$PWD/jvmup_${VERSION}_linux_amd64" >> "$GITHUB_PATH"
+      - name: Report
+        run: jvmup --format markdown --show-current >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate
+        run: jvmup --fail-on-updates
+```
+
+Private repositories: pass credentials as environment variables, see
+[repositories and credentials](../repositories-and-credentials.md):
+
+```yaml
+        env:
+          JVMUP_REPO_COMPANY_RELEASES_USERNAME: ${{ secrets.REPO_USER }}
+          JVMUP_REPO_COMPANY_RELEASES_PASSWORD: ${{ secrets.REPO_PASSWORD }}
+```
+
+### Pull request comment
+
+```yaml
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jvmup --format markdown > updates.md || true
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file updates.md
+```
+
+## GitLab CI
+
+An untested template:
+
+```yaml
+dependency-updates:
+  image: eclipse-temurin:21
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  script:
+    - curl -fsSL -o jvmup.tgz "$JVMUP_URL"   # a mirrored release archive
+    - tar xzf jvmup.tgz && export PATH="$PWD/$(tar tzf jvmup.tgz | head -1 | cut -d/ -f1):$PATH"
+    - jvmup --format markdown --show-current > updates.md
+    - jvmup --fail-on-updates
+  artifacts:
+    paths: [updates.md]
+    when: always
+```
+
+## Machine-readable results
+
+Use `--format json` and `jq` to feed dashboards or open tickets; the format
+is described in [usage](../usage.md#json).
+
+## Caching
+
+The build tool's own caches (`~/.ivy2`, `~/.cache/coursier`, `~/.m2`,
+`~/.gradle`) make the export step faster; `jvmup` itself keeps no cache
+between runs.

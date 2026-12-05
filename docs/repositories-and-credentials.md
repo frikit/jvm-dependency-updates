@@ -1,0 +1,96 @@
+# Repositories and credentials
+
+## Which repositories are queried
+
+Only the repositories the build declares, per module, plus the build tool's
+implicit defaults that the exporter adds:
+
+| Tool | Libraries | Plugins |
+|---|---|---|
+| sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
+| Mill | `repositories` (Central by default) | the meta-build's repositories |
+| Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
+| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
+
+Gradle repositories with content filters (`content { includeGroup(...) }`,
+`exclusiveContent`) cannot be reproduced exactly, so the dependencies they
+serve are reported as unchecked rather than looked up in the wrong place.
+
+A coordinate is never sent to a repository the build does not use. If no
+declared repository has an artifact, it is reported as **missing**.
+
+Run `jvmup export` to see exactly which repositories each module uses.
+
+## Credentials
+
+For each repository, credentials are looked up in this order; a later source
+overrides an earlier one:
+
+1. **sbt credentials files**: every file in `~/.sbt/` whose name contains
+   `credentials` (e.g. `~/.sbt/.credentials`), matched by host:
+
+   ```properties
+   realm=Artifactory Realm
+   host=repo.example.com
+   user=reader
+   password=secret
+   ```
+
+2. **Maven `~/.m2/settings.xml`** `<servers>`, matched by repository ID:
+
+   ```xml
+   <server>
+     <id>company-releases</id>
+     <username>reader</username>
+     <password>secret</password>
+   </server>
+   ```
+
+3. **Environment variables** `JVMUP_REPO_<ID>_USERNAME` and
+   `JVMUP_REPO_<ID>_PASSWORD`, where `<ID>` is the repository ID upper-cased
+   with every character other than `A–Z` and `0–9` replaced by `_`
+   (`company-releases` → `JVMUP_REPO_COMPANY_RELEASES_USERNAME`).
+
+The repository ID is the one the build gives it (sbt resolver name, Maven
+`<id>`, Gradle `name`). `jvmup export` shows it.
+
+Credentials are only sent over the connection to that repository. URLs are
+removed from error messages, and IDs never contain userinfo, so credentials do
+not appear in reports.
+
+## Mirrors
+
+`<mirrors>` in `~/.m2/settings.xml` apply to every **Maven-layout** lookup,
+whichever build tool declared the repository (Ivy-layout repositories are
+never mirrored). `mirrorOf` supports an exact ID, `*`, `external:*` (anything
+that is not `file:` or localhost) and `!id` exclusions, with comma-separated
+lists. An exact ID match wins over a wildcard.
+
+## Local repositories
+
+`file:` URLs (Gradle `mavenLocal()`, sbt `Resolver.mavenLocal`, a Maven
+`file://` repository) are read from disk.
+
+## Repositories without metadata
+
+Some repositories do not publish `maven-metadata.xml`. When it is missing,
+`jvmup` reads the directory listing instead and takes the child directories
+whose names start with a digit as versions.
+
+## Failing repositories
+
+A repository that answers with an error (HTTP 401/402/5xx, timeout, network
+failure) is reported once, grouped:
+
+```
+Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. org.scala-lang:scala3-library_3)
+```
+
+The dependency is still decided from the repositories that did answer. Use
+`--strict` to exit 2 when any repository failed. See
+[troubleshooting](troubleshooting.md) for common cases.
+
+## Timeouts and concurrency
+
+`--timeout` (default `20s`) applies to each request; `--concurrency`
+(default `16`) limits parallel requests across all repositories.

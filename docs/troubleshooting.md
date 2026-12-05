@@ -1,0 +1,85 @@
+# Troubleshooting
+
+Start with `jvmup -v` (shows the build tool's output) and `jvmup export`
+(shows what was read: modules, dependencies, repositories).
+
+## "no sbt, Mill, Maven or Gradle build found"
+
+Run `jvmup` in the build root, or pass the directory: `jvmup path/to/build`.
+See [usage](usage.md#detection) for the files that are detected.
+
+## The build tool fails or is not found
+
+`jvmup` runs the project wrapper (`./gradlew`, `./mvnw`, `./mill`) when there
+is one, else the tool on `PATH`. Use `--command /path/to/tool` to choose.
+Run `jvmup -v` to see the tool's own error; the build must load with the
+same JDK and environment you use for it normally.
+
+## `Error: <repo>: metadata request returned HTTP 402`
+
+The repository refuses requests. The common case is `oss.sonatype.org`,
+which Sonatype retired in 2025; some plugins and old builds still declare
+it. Everything published there is on Maven Central, so the result is not
+affected. To silence it, find where the resolver comes from (`sbt "show
+resolvers"`, `jvmup export | jq '.modules[].repositories'`) and remove it
+from the build or from the plugin settings that add it. Or ignore the line:
+it only makes `--strict` exit 2.
+
+## `Error: <repo>: metadata request returned HTTP 401` (or 403)
+
+The repository needs credentials. See
+[repositories and credentials](repositories-and-credentials.md); check the
+repository ID with `jvmup export | jq '.modules[].repositories'`.
+
+## A dependency is "missing from declared repositories"
+
+No repository that module declares has the artifact. Typical causes: a
+locally published snapshot (`publishLocal`, `mavenLocal`) that the build
+does not list as a repository, an internal artifact whose repository needs
+credentials and answered 404, or a wrong cross-version suffix (check
+`artifact` in `jvmup export`).
+
+## A dependency is "unchecked"
+
+The reason column says why:
+
+| Reason | Meaning |
+|---|---|
+| dynamic version | a range, `+` selector or `latest.*`; nothing to compare against |
+| no version declared | versionless and no known owner |
+| no repositories declared | the module has no repositories |
+| repository lookup failed | every repository that could have it failed |
+| metadata contains no versions | the repository answered, but listed no versions |
+| newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
+| No unrestricted Maven plugin repository list | Gradle plugin repositories with content filters |
+| other text | set by the exporter (project dependency, file dependency, …) |
+
+## An update I expected is not offered
+
+* Pre-releases are hidden for stable versions; add `--pre-release`.
+* Flavours stay put (`-jre` never moves to `-android`).
+* `scala-library` stays on its binary line.
+* Managed versions are hidden; add `--show-current`, then update the BOM or
+  parent that owns them.
+* `--include`/`--exclude` match the physical artifact (`cats-core_2.13`),
+  so `org.typelevel:cats-core` alone does not match; use `cats-core*`.
+
+## sbt 2 logs "Cannot cache task" with `-v`
+
+Harmless: `jvmup` redirects the meta-build output to a temp directory.
+
+## Gradle: "project directory does not exist" or a stuck daemon
+
+A Gradle daemon started in a different sandbox or environment can confuse
+later runs. Run `gradle --stop` and try again.
+
+## Plugins: "jvmup failed (exit 2)"
+
+The binary ran but could not finish; run `jvmup -v` directly in the same
+directory to see why. If the plugin cannot start `jvmup` at all, install it
+on `PATH` or set `JVMUP_BIN`.
+
+## Windows
+
+Not supported yet: `file:` repository URLs are rejected and several tests
+fail. macOS and Linux are supported.

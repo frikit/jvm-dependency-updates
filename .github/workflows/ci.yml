@@ -31,6 +31,18 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Relative links and anchors
+        run: python3 scripts/check-doc-links.py
+      - name: llms-full.txt is up to date
+        run: |
+          scripts/gen-llms-full.sh
+          git diff --exit-code -- llms-full.txt || { echo "Run scripts/gen-llms-full.sh and commit llms-full.txt"; exit 1; }
+
   integration:
     name: Integration tests (sbt, Mill, Maven, Gradle)
     runs-on: ubuntu-latest

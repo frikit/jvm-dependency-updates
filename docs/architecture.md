@@ -1,0 +1,135 @@
+# Architecture
+
+`jvmup` reports available updates for the dependencies and build plugins of
+JVM builds (sbt, Mill, Maven, Gradle; Java, Scala, Kotlin). It is **one native
+Go binary** with **thin per-tool exporters**.
+
+```
+            ┌──────────── exporter (per build tool) ────────────┐
+build dir ─▶│ detect → run the build tool once → read temp JSON │─▶ model.Project (JSON)
+            └───────────────────────────────────────────────────┘
+                                                                     │
+            ┌──────────────────────── core ─────────────────────────▼──────┐
+            │ check: for each dependency, ask its declared repositories    │
+            │        (metadata client: maven-metadata.xml / listings)      │
+            │        and apply the version policy                          │
+            │ report: text | json | markdown, plus an exit code            │
+            └──────────────────────────────────────────────────────────────┘
+```
+
+## Pipeline
+
+1. **Detect** (`cmd/jvmup`). Each extractor's `Detect(dir)` is tried in the
+   order sbt, Mill, Gradle, Maven; `--tool` skips detection.
+2. **Export** (`internal/extract/<tool>`). The extractor runs the build tool
+   once, has it write a JSON file to a temp dir, and converts that into
+   `model.Project`. `--model FILE` skips steps 1–2.
+3. **Look up** (`internal/metadata`). For every distinct
+   (repository, group, artifact) the client fetches `maven-metadata.xml`
+   from the repositories the module declares, concurrently and once per run.
+4. **Decide** (`internal/version`, `internal/check`). Each dependency becomes
+   a result: `outdated`, `current`, `managed`, `missing` or `unchecked`, with
+   the newest patch, minor and major versions.
+5. **Report** (`internal/report`) and set the exit code.
+
+## Rules
+
+These are invariants. Changes that break one need a design discussion first.
+
+* Exporters only say *what is declared*. They never decide what is an update.
+* The core never runs a build tool. It reads `internal/model` and queries
+  repositories.
+* Lookups go only to the repositories the build declares (exporters add the
+  tool's implicit defaults, e.g. Central for sbt, Maven and Mill). Never send
+  private coordinates to public repositories the build does not use.
+* Exporters write their JSON to a temp file. Build logs are never parsed for
+  data.
+* No permanent change to the user's project. Generated files go to a temp
+  dir (the build tools still write their usual caches, e.g. `project/target`).
+* Anything that cannot be looked up is reported as **unchecked** or
+  **missing** with a reason, never silently dropped or shown as current.
+* Exporters never resolve dependencies. Resolution is slow, can fail on
+  locked or offline builds, and reports the resolved graph instead of what
+  the user wrote.
+* Go standard library only (no third-party modules) unless unavoidable.
+
+## Packages
+
+| Package | Purpose |
+|---|---|
+| `cmd/jvmup` | CLI: flags, detection, export, check, report, exit codes |
+| `internal/model` | the JSON contract (`schemaVersion` 1), shared by exporters, core and third-party adapters |
+| `internal/extract` | the `Extractor` interface: `Name()`, `Detect(dir)`, `Extract(ctx, dir, opts)` |
+| `internal/extract/sbt` | sbt 1.x and 2.x exporter; assets embedded with `go:embed` |
+| `internal/extract/mill` | Mill exporter (1.x tested; 0.11/0.12 task names supported but not run) |
+| `internal/extract/maven` | Maven exporter (effective POM matched to raw POMs) |
+| `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
+| `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
+| `internal/version` | Maven `ComparableVersion` ordering, pre-releases, flavours, patch/minor/major classification, dynamic selectors |
+| `internal/check` | model → results; repository routing, filters, error grouping |
+| `internal/report` | text, JSON and Markdown output |
+| `plugins/<tool>` | optional build-tool plugins that run the binary (independent builds) |
+
+## Exporters
+
+Every exporter is "zero-install": nothing is added to the user's build files.
+
+| Tool | How it reads the build |
+|---|---|
+| sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. |
+| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON (`ivyDeps` names before Mill 1.0). Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. |
+| Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. |
+| Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. |
+
+The physical artifact name is computed by the exporter: `cats-core_2.13`,
+`sbt-scalafmt_2.12_1.0` (sbt 1 plugin), `mill-scalafix_mill1_3` (Mill 1.x
+plugin), `cats-core_sjs1_2.13` (Scala.js). The core never guesses suffixes.
+
+The build tool executable is the project wrapper when there is one
+(`./gradlew`, `./mvnw`, `./mill`), else the tool on `PATH`; `--command`
+overrides both.
+
+## Metadata client
+
+* Fetches `<repo>/<group path>/<artifact>/maven-metadata.xml`. A 404 means
+  "not in this repository"; other HTTP errors, timeouts and network failures
+  are errors that are reported per repository.
+* Falls back to the directory listing when metadata is missing (only direct
+  child directories that start with a digit count).
+* Ivy layout (`layout: "ivy"`) for sbt plugin repositories:
+  `org/module/scala_2.12/sbt_1.0/<version>/`.
+* `file:` repositories (e.g. `mavenLocal`) are read from disk.
+* At most `--concurrency` requests at once; identical requests share one
+  in-flight call and a per-run cache keyed by repository ID, URL, group and
+  artifact.
+* Credentials and mirrors: see
+  [repositories and credentials](repositories-and-credentials.md). URLs are
+  removed from error text so credentials never reach a report.
+
+## Version policy
+
+See [version rules](version-rules.md). Implemented in `internal/version`
+(pure functions) and applied in `internal/check`.
+
+## Exit codes
+
+`0` ok · `1` updates found (only with `--fail-on-updates`) · `2` error, or an
+incomplete check (an unchecked or missing dependency, a failed repository)
+with `--strict`. `2` wins over `1`.
+
+## Plugins
+
+The plugins in `plugins/` contain no checking logic. Each one runs
+`jvmup check <build root> <args>` and maps its exit code to the build tool's
+success or failure. This keeps one implementation of the rules, and the
+binary stays the single thing to update.
+
+## Trade-offs
+
+* **Native core, JVM exporters.** Starting the build tool costs seconds, but
+  only the build tool can evaluate its own build correctly (plugins,
+  cross-versions, properties, catalogs).
+* **Declared, not resolved.** Transitive dependencies are not reported;
+  updating what you declare is what you can act on.
+* **No `--apply` yet.** Exporters record source files and lines where they
+  can, which is the basis for rewriting versions later.

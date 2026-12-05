@@ -1,0 +1,144 @@
+# Contributing
+
+Thanks for helping. This guide covers the setup, the layout, how to test,
+and the conventions a change needs to follow. Read
+[docs/architecture.md](docs/architecture.md) first: its **Rules** section
+lists the invariants every change must keep.
+
+## Setup
+
+| Tool | Needed for |
+|---|---|
+| Go 1.27 (see `go.mod`) | everything |
+| JDK 21 | integration tests, plugins |
+| sbt launcher, Mill 1.4.1, Maven (3.9.15 and 3.10.2 tested), Gradle (8.5 and 9.x tested) | integration tests and plugin builds of that tool |
+
+```sh
+git clone https://github.com/frikit/jvm-dependency-updates.git
+cd jvm-dependency-updates
+go build -o jvmup ./cmd/jvmup
+./jvmup testdata/maven-multi
+```
+
+macOS and Linux are supported. Windows is not yet (see the README's known
+gaps); fixes for it are welcome.
+
+## Layout
+
+```
+cmd/jvmup/                 CLI entry point and end-to-end tests
+internal/model/            the JSON model (adapter contract)
+internal/extract/          Extractor interface
+internal/extract/<tool>/   one exporter per build tool, with embedded assets
+internal/metadata/         repository client (metadata, listings, credentials, mirrors)
+internal/version/          version ordering and classification
+internal/check/            model -> results
+internal/report/           text, JSON, Markdown output (golden files in testdata/)
+plugins/<tool>/            build-tool plugins (separate builds) and drop-ins
+testdata/<tool>-<case>/    small real builds used by integration tests
+docs/                      user and design documentation
+.github/workflows/         CI and release
+```
+
+## Tests
+
+```sh
+gofmt -l .                     # must print nothing
+go vet ./...
+go test ./...                  # unit tests: no network, no build tools
+JVMUP_INTEGRATION=1 go test ./internal/extract/...   # starts real sbt, Mill, Maven and Gradle on testdata/
+```
+
+* Unit tests use local `httptest` servers for repositories; never call the
+  real internet from a unit test.
+* Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
+  build tools on `PATH` and download dependencies on first run.
+* Report output is compared with `internal/report/testdata/*.golden`. When
+  you change the output on purpose, update the golden files in the same
+  change and check the diff by eye.
+
+Plugin builds have their own tests:
+
+```sh
+(cd plugins/sbt && sbt +scripted)
+gradle --no-daemon -p plugins/gradle build
+mvn -f plugins/maven/pom.xml verify
+(cd plugins/mill && ./test.sh)
+```
+
+CI runs all of the above on pushes to `main` and on pull requests.
+
+## Making a change
+
+* **Bug fixes**: add a failing test first (a unit test, or a fixture under
+  `testdata/` when the bug needs a real build), then fix it.
+* **Version rules**: add cases to `internal/version/version_test.go` and,
+  if the rule is applied per dependency, to `internal/check/check_test.go`.
+  Update [docs/version-rules.md](docs/version-rules.md).
+* **New flags or output**: update `cmd/jvmup/main.go` usage text,
+  [docs/usage.md](docs/usage.md) and the golden files.
+* **Model changes**: only add optional fields within `schemaVersion` 1.
+  Update `internal/model/model.go` comments and
+  [docs/integration/model.md](docs/integration/model.md).
+* Keep the core free of build-tool knowledge and the exporters free of
+  update decisions.
+* No third-party Go modules unless there is no reasonable alternative;
+  discuss first in an issue.
+
+### Adding a build tool
+
+1. Create `internal/extract/<tool>/` implementing `extract.Extractor`:
+   `Name()`, `Detect(dir)`, `Extract(ctx, dir, opts)`.
+2. Run the tool once and have it write JSON to a temp file (never parse
+   logs). Put any script or plugin source the tool needs under the package
+   and embed it with `go:embed`.
+3. Produce declared dependencies with physical artifact names, the tool's
+   implicit repositories, `kind` for plugins/BOMs/build dependencies,
+   `managedBy` and `unchecked` where needed (see
+   [the model](docs/integration/model.md)).
+4. Register it in `extractors` in `cmd/jvmup/main.go` (order matters for
+   detection).
+5. Add unit tests for the conversion, a fixture in `testdata/<tool>-basic/`
+   and an integration test gated by `JVMUP_INTEGRATION`.
+6. Add the tool to the CI integration job, the README and the docs.
+
+### Adding or changing a plugin
+
+Plugins only run the binary and map its exit code; keep checking logic out
+of them. Each plugin keeps a drop-in variant in `plugins/<tool>/drop-in/`
+and a test that uses a stub binary to cover exit codes 0, 1 and 2, the
+arguments and the working directory.
+
+## Style
+
+* Go: `gofmt`, `go vet`, standard library, small packages, errors wrapped
+  with context, no panics on user input.
+* Errors and reports never contain credentials: redact URLs and use
+  credential-free repository IDs.
+* Docs: short sentences, the same term for the same thing, examples that
+  were actually run. After editing docs run `scripts/gen-llms-full.sh` and
+  `python3 scripts/check-doc-links.py`; CI checks both.
+
+## Commits and pull requests
+
+* One logical change per pull request; the description says what changed
+  and how it was verified (commands and their result).
+* Commit messages: imperative summary line, e.g. "Mill: read platformSuffix
+  for Scala.js modules".
+* CI must be green before merge.
+
+## Releasing
+
+1. Update [CHANGELOG.md](CHANGELOG.md) and the version examples in the docs.
+2. Make sure CI is green on `main`.
+3. Tag and push: `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`.
+4. The release workflow builds macOS and Linux binaries (amd64, arm64),
+   `checksums.txt`, and publishes the GitHub release with generated notes.
+   The version printed by `jvmup version` comes from the tag.
+
+Plugins are not published to Maven Central or the Gradle Plugin Portal yet.
+
+## License
+
+By contributing you agree that your contributions are licensed under the
+[Apache License 2.0](LICENSE).

@@ -1,0 +1,41 @@
+# jvm-dependency-updates
+
+> `jvmup` is one native Go binary that reports available updates for the declared dependencies, BOMs and build plugins of sbt (1.x, 2.x), Mill, Maven and Gradle builds (Java, Scala, Kotlin). It runs the build tool once to export a JSON model of what the build declares, looks versions up only in the repositories the build declares, and prints a text, Markdown or JSON report with patch/minor/major columns and CI-friendly exit codes.
+
+Key facts:
+
+- Usage: `jvmup [check] [flags] [dir]`, `jvmup export [dir]`, `jvmup check --model FILE|-`, `jvmup version`.
+- Exit codes: 0 ok; 1 updates found with `--fail-on-updates`; 2 error, or incomplete check with `--strict`.
+- Statuses: outdated, current, managed (owned by a parent/BOM/platform), missing (no declared repository has it), unchecked (with a reason).
+- Stable versions are never offered pre-releases unless `--pre-release`; flavours like `-jre` stay put; scala-library stays on its binary line.
+- `--include`/`--exclude` globs match `group:physicalArtifact` (e.g. `org.typelevel:cats-core*`).
+- Credentials: `~/.m2/settings.xml` servers and mirrors, `~/.sbt/*credentials*`, `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`.
+- Plugins (`sbt jvmupUpdates`, Gradle `io.github.frikit.jvmup`, `jvmup-maven-plugin:updates`, Mill `Jvmup/updates`) only run the binary; they are not published yet.
+- Supported platforms: macOS and Linux. Windows is not supported yet.
+- Full documentation in one file: llms-full.txt
+
+## Docs
+
+- [README](https://github.com/frikit/jvm-dependency-updates/blob/main/README.md): overview, quick start, known gaps
+- [Getting started](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/getting-started.md): install, first run, reading the report
+- [Usage](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/usage.md): all flags, output formats including the JSON schema, exit codes
+- [Version rules](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/version-rules.md): ordering, pre-releases, flavours, managed and dynamic versions, statuses
+- [Repositories and credentials](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/repositories-and-credentials.md): which repositories are queried, credentials, mirrors, failures
+- [Troubleshooting](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/troubleshooting.md): common errors and unchecked reasons
+
+## Integration
+
+- [Build-tool plugins](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/build-tool-plugins.md): sbt, Gradle, Maven and Mill plugins and drop-ins
+- [CI](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/ci.md): GitHub Actions and GitLab CI recipes
+- [The dependency model](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/model.md): JSON contract for adapters (`jvmup check --model`)
+
+## Development
+
+- [Architecture](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/architecture.md): pipeline, invariants, packages, exporters
+- [CONTRIBUTING](https://github.com/frikit/jvm-dependency-updates/blob/main/CONTRIBUTING.md): setup, tests, adding a build tool, releasing
+- [AGENTS.md](https://github.com/frikit/jvm-dependency-updates/blob/main/AGENTS.md): commands, invariants and where to change what, for coding agents
+
+## Optional
+
+- [Model source](https://github.com/frikit/jvm-dependency-updates/blob/main/internal/model/model.go): Go definition of the JSON model
+- [Changelog](https://github.com/frikit/jvm-dependency-updates/blob/main/CHANGELOG.md)
