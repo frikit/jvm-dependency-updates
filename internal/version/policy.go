@@ -22,9 +22,16 @@ func preReleaseWord(s string, afterNumber bool) bool {
 	return false
 }
 
+// gitDescribe matches unstable builds named by git describe, such as
+// 0.12.17-2-7c55e0 or 1.0.0-3-g1a2b3c4.
+var gitDescribe = regexp.MustCompile(`-[0-9]+-g?[0-9a-f]{6,40}$`)
+
 // IsPreRelease recognizes qualifier tokens, including compact forms like 1b2.
 func IsPreRelease(v string) bool {
 	v, _, _ = strings.Cut(strings.ToLower(v), "+")
+	if gitDescribe.MatchString(v) {
+		return true
+	}
 	firstNumber := strings.IndexAny(v, "0123456789")
 	for _, loc := range words.FindAllStringIndex(v, -1) {
 		if preReleaseWord(v[loc[0]:loc[1]], firstNumber >= 0 && firstNumber < loc[0]) {
@@ -76,7 +83,9 @@ func Classify(current, candidate string) string {
 			return kind
 		}
 	}
-	return "other"
+	// Same major.minor.patch: a pre-release to its release, a fourth
+	// component, or a qualifier change. Treat it as the smallest step.
+	return "patch"
 }
 
 // IsDynamic reports whether v is a range or a floating Maven/Gradle selector.

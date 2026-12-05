@@ -137,7 +137,7 @@ func TestCandidatePolicies(t *testing.T) {
 	}{
 		{"stable", "g", "a", "1", []string{"1.1-RC1"}, false, "", ""},
 		{"opt in", "g", "a", "1", []string{"1.1-RC1"}, true, "1.1-RC1", ""},
-		{"prerelease upgrade", "g", "a", "1-RC1", []string{"1-RC2", "1"}, false, "1", "1"},
+		{"prerelease upgrade", "g", "a", "1-RC1", []string{"1-RC2", "1"}, false, "1", ""},
 		{"keep flavour", "g", "a", "1-jre", []string{"2", "2-jre", "3-android", "4-jre-RC1"}, false, "2-jre", "2-jre"},
 		{"scala major", "org.scala-lang", "scala-library", "2.12.1", []string{"2.13.2", "3.0"}, true, "2.13.2", ""},
 		{"other group", "other", "scala-library", "2.12", []string{"3.0"}, false, "3.0", "3.0"},

@@ -58,7 +58,7 @@ func TestFlavours(t *testing.T) {
 }
 
 func TestClassification(t *testing.T) {
-	for _, tc := range [][3]string{{"1", "2.0", "major"}, {"1", "1.1", "minor"}, {"1.2", "1.2.1", "patch"}, {"01.2.0", "1.2.3-jre", "patch"}, {"1.2.3", "1.2.3.1", "other"}, {"1-rc1", "1", "other"}, {"dev", "1", "other"}} {
+	for _, tc := range [][3]string{{"1", "2.0", "major"}, {"1", "1.1", "minor"}, {"1.2", "1.2.1", "patch"}, {"01.2.0", "1.2.3-jre", "patch"}, {"1.2.3", "1.2.3.1", "patch"}, {"1-rc1", "1", "patch"}, {"1.0.0-M10", "1.0.0", "patch"}, {"dev", "1", "other"}} {
 		if got := Classify(tc[0], tc[1]); got != tc[2] {
 			t.Error(tc, got)
 		}
@@ -87,6 +87,19 @@ func TestQualifiersFollowVersionNumber(t *testing.T) {
 	for v, w := range map[string]string{"v1.2.3": "", "v2-jre": "jre"} {
 		if got := Flavour(v); got != w {
 			t.Errorf("%s: got %q want %q", v, got, w)
+		}
+	}
+}
+
+func TestGitDescribeIsPreRelease(t *testing.T) {
+	for _, v := range []string{"0.12.17-2-7c55e0", "1.0.0-3-g1a2b3c4"} {
+		if !IsPreRelease(v) {
+			t.Errorf("%s should be a pre-release", v)
+		}
+	}
+	for _, v := range []string{"32.0.0-jre", "1.2.3", "2.0.0-1"} {
+		if IsPreRelease(v) {
+			t.Errorf("%s should be stable", v)
 		}
 	}
 }

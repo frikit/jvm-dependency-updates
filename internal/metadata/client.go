@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -176,7 +177,7 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		message := "metadata request failed"
+		message := "metadata request failed: " + redactURLs(err.Error())
 		if errors.Is(err, context.DeadlineExceeded) {
 			message = "metadata request timed out"
 		}
@@ -201,7 +202,17 @@ func decode(r io.Reader) ([]string, error) {
 		XMLName  xml.Name `xml:"metadata"`
 		Versions []string `xml:"versioning>versions>version"`
 	}
-	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
+	dec := xml.NewDecoder(r)
+	// Some repositories (the Gradle plugin portal) declare US-ASCII or
+	// ISO-8859-1. Coordinates and versions are ASCII, so read them as is.
+	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
+		switch strings.ToLower(charset) {
+		case "us-ascii", "ascii", "iso-8859-1", "latin1", "windows-1252", "utf8", "utf-8":
+			return input, nil
+		}
+		return nil, fmt.Errorf("unsupported charset %q", charset)
+	}
+	if err := dec.Decode(&doc); err != nil {
 		return nil, &Error{message: "invalid Maven metadata XML", cause: err}
 	}
 	vs := make([]string, 0, len(doc.Versions))
@@ -240,3 +251,8 @@ func localVersions(dir string) ([]string, error) {
 	}
 	return vs, nil
 }
+
+var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
+
+// redactURLs drops URLs (which may embed credentials) from error text.
+func redactURLs(s string) string { return urlPattern.ReplaceAllString(s, "<url>") }

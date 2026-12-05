@@ -1,47 +1,236 @@
+// Command jvmup reports available dependency and plugin updates for sbt,
+// Mill, Maven and Gradle builds.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strings"
+	"time"
 
+	"github.com/frikit/jvmup/internal/check"
 	"github.com/frikit/jvmup/internal/extract"
+	"github.com/frikit/jvmup/internal/extract/gradle"
 	"github.com/frikit/jvmup/internal/extract/mill"
 	"github.com/frikit/jvmup/internal/extract/sbt"
+	"github.com/frikit/jvmup/internal/metadata"
+	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvmup/internal/report"
 )
 
+var version = "0.1.0-dev"
+
+// Detection order matters when a directory holds several build files.
 var extractors = []extract.Extractor{
 	sbt.Extractor{},
 	mill.Extractor{},
+	gradle.Extractor{},
+}
+
+const usage = `jvmup reports available dependency and plugin updates for JVM builds.
+
+Usage:
+  jvmup [check] [flags] [dir]     export the build in dir (default .) and check it
+  jvmup export [flags] [dir]      print the exported dependency model as JSON
+  jvmup check --model FILE        check a model written by any adapter (- for stdin)
+  jvmup version
+
+Supported builds: sbt (1.x, 2.x), Mill, Maven, Gradle (Groovy and Kotlin DSL).
+
+Exit codes: 0 ok, 1 updates found (with --fail-on-updates),
+            2 error, or incomplete check (with --strict).
+
+Flags:
+`
+
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error {
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			*l = append(*l, p)
+		}
+	}
+	return nil
+}
+
+type config struct {
+	tool, command, modelFile, format string
+	failOnUpdates, strict, pre       bool
+	showCurrent, verbose, noColor    bool
+	include, exclude                 listFlag
+	concurrency                      int
+	timeout                          time.Duration
 }
 
 func main() {
-	verbose := flag.Bool("v", false, "show build tool output")
-	flag.Parse()
-	dir := "."
-	if flag.NArg() > 0 {
-		dir = flag.Arg(0)
-	}
-	var log io.Writer
-	if *verbose {
-		log = os.Stderr
-	}
-	for _, e := range extractors {
-		if e.Detect(dir) {
-			p, err := e.Extract(context.Background(), dir, extract.Options{Log: log})
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(2)
-			}
-			enc := json.NewEncoder(os.Stdout)
-			enc.SetIndent("", "  ")
-			enc.Encode(p)
-			return
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	sub := "check"
+	if len(args) > 0 {
+		switch args[0] {
+		case "check", "export":
+			sub, args = args[0], args[1:]
+		case "version", "--version":
+			fmt.Fprintln(stdout, "jvmup", version)
+			return 0
 		}
 	}
-	fmt.Fprintln(os.Stderr, "no supported build found in", dir)
-	os.Exit(2)
+	var c config
+	fs := flag.NewFlagSet("jvmup", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+	}
+	fs.StringVar(&c.tool, "tool", "", "build tool to use: sbt, mill, maven or gradle (default: detect)")
+	fs.StringVar(&c.command, "command", "", "build tool executable to run (default: project wrapper, then PATH)")
+	fs.StringVar(&c.modelFile, "model", "", "check this model JSON instead of exporting a build (- for stdin)")
+	fs.StringVar(&c.format, "format", "text", "output format: text, json or markdown")
+	fs.BoolVar(&c.failOnUpdates, "fail-on-updates", false, "exit 1 when updates are available")
+	fs.BoolVar(&c.strict, "strict", false, "exit 2 when any dependency could not be checked")
+	fs.BoolVar(&c.pre, "pre-release", false, "also offer pre-releases for stable versions")
+	fs.BoolVar(&c.showCurrent, "show-current", false, "also list up-to-date dependencies")
+	fs.BoolVar(&c.verbose, "v", false, "show the build tool's output on stderr")
+	fs.BoolVar(&c.noColor, "no-color", false, "disable colours")
+	fs.Var(&c.include, "include", "only check group:artifact patterns, e.g. 'org.typelevel:*' (repeatable)")
+	fs.Var(&c.exclude, "exclude", "skip group:artifact patterns (repeatable)")
+	fs.IntVar(&c.concurrency, "concurrency", 16, "parallel repository requests")
+	fs.DurationVar(&c.timeout, "timeout", 20*time.Second, "timeout per repository request")
+	// Allow flags after the directory: jvmup . --format json
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	dir := "."
+	if len(positional) > 1 {
+		fmt.Fprintln(stderr, "jvmup: expected at most one directory")
+		return 2
+	}
+	if len(positional) == 1 {
+		dir = positional[0]
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	var p *model.Project
+	var err error
+	if c.modelFile != "" {
+		p, err = readModel(c.modelFile)
+	} else {
+		p, err = exportBuild(ctx, dir, &c, stderr)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "jvmup:", err)
+		return 2
+	}
+	for _, w := range p.Warnings {
+		fmt.Fprintln(stderr, "jvmup: warning:", w)
+	}
+	if sub == "export" {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(p); err != nil {
+			return 2
+		}
+		return 0
+	}
+
+	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout})
+	r := check.Run(ctx, p, check.Options{
+		Concurrency:     c.concurrency,
+		AllowPreRelease: c.pre,
+		Include:         c.include,
+		Exclude:         c.exclude,
+		MetadataClient:  client,
+	})
+	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
+	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil {
+		fmt.Fprintln(stderr, "jvmup:", err)
+		return 2
+	}
+	for _, e := range r.Errors {
+		fmt.Fprintln(stderr, "jvmup: repository error:", e)
+	}
+	switch {
+	case c.strict && (r.Unchecked() > 0 || len(r.Errors) > 0):
+		return 2
+	case c.failOnUpdates && r.Outdated() > 0:
+		return 1
+	}
+	return 0
+}
+
+func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, error) {
+	var chosen extract.Extractor
+	for _, e := range extractors {
+		if c.tool != "" && e.Name() == c.tool || c.tool == "" && e.Detect(dir) {
+			chosen = e
+			break
+		}
+	}
+	if chosen == nil {
+		if c.tool != "" {
+			return nil, fmt.Errorf("unknown tool %q", c.tool)
+		}
+		return nil, fmt.Errorf("no sbt, Mill, Maven or Gradle build found in %s", dir)
+	}
+	opts := extract.Options{Command: c.command}
+	if c.verbose {
+		opts.Log = stderr
+	}
+	if isTerminal(stderr) {
+		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
+	}
+	return chosen.Extract(ctx, dir, opts)
+}
+
+func readModel(path string) (*model.Project, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p model.Project
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("model %s: %w", path, err)
+	}
+	if p.SchemaVersion > model.SchemaVersion {
+		return nil, fmt.Errorf("model %s: schemaVersion %d is newer than this jvmup supports (%d)", path, p.SchemaVersion, model.SchemaVersion)
+	}
+	return &p, nil
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

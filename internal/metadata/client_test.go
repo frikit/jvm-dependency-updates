@@ -295,3 +295,11 @@ func TestFailureRetryAndNegativeCache(t *testing.T) {
 		t.Errorf("expected one retry and one cached 404, got %d requests", hits.Load())
 	}
 }
+
+func TestDecodeASCIIMetadata(t *testing.T) {
+	doc := `<?xml version='1.0' encoding='US-ASCII'?><metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>`
+	vs, err := decode(strings.NewReader(doc))
+	if err != nil || len(vs) != 2 {
+		t.Fatalf("got %v, %v", vs, err)
+	}
+}
