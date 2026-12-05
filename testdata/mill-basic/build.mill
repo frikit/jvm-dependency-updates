@@ -1,0 +1,18 @@
+//| mill-version: 1.4.1
+package build
+import mill.*, scalalib.*
+
+object core extends ScalaModule {
+  def scalaVersion = "2.13.12"
+  def mvnDeps = Seq(
+    mvn"com.lihaoyi::os-lib:0.9.1",
+    mvn"org.typelevel::cats-core:2.9.0",
+    mvn"com.google.guava:guava:32.0.0-jre"
+  )
+  object test extends ScalaTests with TestModule.Munit {
+    def mvnDeps = Seq(mvn"org.scalameta::munit:0.7.29")
+  }
+}
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+}

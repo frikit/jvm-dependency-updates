@@ -1,0 +1,86 @@
+// Package model defines the build-tool-neutral dependency model that every
+// exporter produces and the core consumes. It is also the JSON contract for
+// third-party adapters: any tool that writes this JSON can be checked with
+// `jvmup check --model file.json`.
+package model
+
+// SchemaVersion is the version of the JSON contract written by exporters.
+const SchemaVersion = 1
+
+// Dependency kinds.
+const (
+	KindLibrary  = "library"  // an ordinary library dependency
+	KindPlugin   = "plugin"   // a build plugin (sbt plugin, Gradle plugin, Maven plugin, Mill plugin)
+	KindBOM      = "bom"      // an imported BOM / Gradle platform
+	KindBuildDep = "build"    // a dependency of the build itself (meta-build, buildscript classpath)
+	KindScala    = "language" // the language library itself (scala-library, scala3-library, kotlin-stdlib)
+)
+
+// Project is the whole exported build.
+type Project struct {
+	SchemaVersion int      `json:"schemaVersion"`
+	Tool          string   `json:"tool"`                  // sbt | mill | maven | gradle | <adapter name>
+	ToolVersion   string   `json:"toolVersion,omitempty"` // e.g. 1.9.9
+	Root          string   `json:"root,omitempty"`        // absolute project directory
+	Modules       []Module `json:"modules"`
+	Warnings      []string `json:"warnings,omitempty"`
+}
+
+// Module is one sub-project / module / Gradle project.
+type Module struct {
+	Name               string       `json:"name"`
+	ScalaVersion       string       `json:"scalaVersion,omitempty"`
+	ScalaBinaryVersion string       `json:"scalaBinaryVersion,omitempty"`
+	Dependencies       []Dependency `json:"dependencies"`
+	// Repositories used for library lookups. Empty means "none declared"; the
+	// exporter is responsible for adding the build tool's implicit defaults
+	// (for example Maven Central for sbt, Maven and Mill).
+	Repositories []Repository `json:"repositories,omitempty"`
+	// PluginRepositories used for dependencies of kind plugin / build. If
+	// empty, Repositories is used.
+	PluginRepositories []Repository `json:"pluginRepositories,omitempty"`
+}
+
+// Dependency is one declared dependency.
+type Dependency struct {
+	// Group and Artifact are the PHYSICAL coordinate to look up in a Maven
+	// layout repository, i.e. Artifact already carries any cross-version
+	// suffix such as cats-core_2.13 or sbt-scalafmt_2.12_1.0.
+	Group    string `json:"group"`
+	Artifact string `json:"artifact"`
+	// Name is the declared artifact name before cross-versioning (cats-core).
+	// Optional; defaults to Artifact in reports.
+	Name string `json:"name,omitempty"`
+	// Version is the declared version or selector (1.2.3, [1.0,2.0), latest.release, 1.+).
+	Version string `json:"version"`
+	Kind    string `json:"kind,omitempty"`  // see Kind* constants, default library
+	Scope   string `json:"scope,omitempty"` // compile, test, provided, runtime, implementation, testImplementation...
+	// CrossVersion is informational: none | binary | full | platform | for3use2_13 ...
+	CrossVersion string `json:"crossVersion,omitempty"`
+	// ManagedBy names the BOM/platform/property that owns the version, when known.
+	ManagedBy string  `json:"managedBy,omitempty"`
+	Source    *Source `json:"source,omitempty"`
+	// Unchecked, when non-empty, tells the core not to look this dependency up
+	// and to report it as unchecked with this reason (local project, file dep,
+	// dynamic version the exporter could not resolve, ...).
+	Unchecked string `json:"unchecked,omitempty"`
+}
+
+// Source points at the declaration, when the exporter knows it.
+type Source struct {
+	File string `json:"file"`
+	Line int    `json:"line,omitempty"`
+}
+
+// Repository is a Maven-layout repository.
+type Repository struct {
+	ID  string `json:"id,omitempty"`
+	URL string `json:"url"`
+}
+
+// Well-known repositories exporters may use as implicit defaults.
+var (
+	MavenCentral       = Repository{ID: "central", URL: "https://repo1.maven.org/maven2/"}
+	GoogleMaven        = Repository{ID: "google", URL: "https://dl.google.com/dl/android/maven2/"}
+	GradlePluginPortal = Repository{ID: "gradlePluginPortal", URL: "https://plugins.gradle.org/m2/"}
+)

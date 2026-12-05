@@ -1,0 +1,11 @@
+/jvmup
+/dist/
+out/
+target/
+.bsp/
+.bloop/
+.metals/
+.gradle/
+build/
+.idea/
+.mill-*
