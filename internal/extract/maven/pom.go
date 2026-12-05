@@ -1,0 +1,209 @@
+package maven
+
+import (
+	"encoding/xml"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/frikit/jvmup/internal/model"
+)
+
+type coordinate struct {
+	Group    string `xml:"groupId"`
+	Artifact string `xml:"artifactId"`
+	Version  string `xml:"version"`
+}
+
+type entry struct {
+	pos    position
+	origin string
+	coordinate
+	Scope      string `xml:"scope"`
+	Type       string `xml:"type"`
+	Classifier string `xml:"classifier"`
+}
+
+type property struct {
+	pos     position
+	XMLName xml.Name
+	Value   string `xml:",chardata"`
+}
+
+type repository struct {
+	ID  string `xml:"id"`
+	URL string `xml:"url"`
+}
+
+type pom struct {
+	coordinate
+	Parent     entry    `xml:"parent"`
+	Modules    []string `xml:"modules>module"`
+	Properties struct {
+		Entries []property `xml:",any"`
+	} `xml:"properties"`
+	Dependencies       []entry      `xml:"dependencies>dependency"`
+	Managed            []entry      `xml:"dependencyManagement>dependencies>dependency"`
+	Plugins            []entry      `xml:"build>plugins>plugin"`
+	ManagedPlugins     []entry      `xml:"build>pluginManagement>plugins>plugin"`
+	Extensions         []entry      `xml:"build>extensions>extension"`
+	Repositories       []repository `xml:"repositories>repository"`
+	PluginRepositories []repository `xml:"pluginRepositories>pluginRepository"`
+}
+
+func effectiveProjects(r io.Reader) ([]pom, error) {
+	var document struct {
+		XMLName xml.Name
+		pom
+		Projects []pom `xml:"project"`
+	}
+	if err := xml.NewDecoder(r).Decode(&document); err != nil {
+		return nil, err
+	}
+	switch document.XMLName.Local {
+	case "project":
+		return []pom{document.pom}, nil
+	case "projects":
+		return document.Projects, nil
+	default:
+		return nil, fmt.Errorf("unexpected effective POM root <%s>", document.XMLName.Local)
+	}
+}
+
+var expr = regexp.MustCompile(`\$\{([^{}]+)\}`)
+
+type properties map[string]string
+
+func (p pom) values() properties {
+	values := properties{}
+	for _, prop := range p.Properties.Entries {
+		values[prop.XMLName.Local] = strings.TrimSpace(prop.Value)
+	}
+	values["project.groupId"] = p.Group
+	values["project.artifactId"] = p.Artifact
+	values["project.version"] = p.Version
+	values["project.parent.groupId"] = p.Parent.Group
+	values["project.parent.artifactId"] = p.Parent.Artifact
+	values["project.parent.version"] = p.Parent.Version
+	return values
+}
+
+func (v properties) expand(s string) string {
+	return expr.ReplaceAllStringFunc(strings.TrimSpace(s), func(match string) string {
+		if value, ok := v[match[2:len(match)-1]]; ok {
+			return value
+		}
+		return match
+	})
+}
+
+type modulePOM struct {
+	path           string
+	data           []byte
+	raw, effective pom
+	props          properties
+}
+
+func readProject(root string, r io.Reader) (*model.Project, error) {
+	effective, err := effectiveProjects(r)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make(map[string][]pom)
+	local := make(map[coordinate]bool)
+	for _, p := range effective {
+		candidates[p.Artifact] = append(candidates[p.Artifact], p)
+		local[p.coordinate] = true
+	}
+	var modules []modulePOM
+	byGAV := make(map[coordinate]modulePOM)
+	var visit func(string) error
+	visit = func(path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var raw pom
+		if err := xml.Unmarshal(data, &raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		choices := candidates[strings.TrimSpace(raw.Artifact)]
+		if strings.Contains(raw.Artifact, "${") {
+			choices = effective
+		}
+		m, err := matchModule(path, raw, choices)
+		if err != nil {
+			return err
+		}
+		m.data = data
+		gav := m.effective.coordinate
+		if _, seen := byGAV[gav]; seen {
+			return fmt.Errorf("duplicate reactor module at %s", path)
+		}
+		modules = append(modules, m)
+		byGAV[gav] = m
+		for _, child := range raw.Modules {
+			childPath := filepath.Join(filepath.Dir(path), m.props.expand(child))
+			if info, err := os.Stat(childPath); err == nil && info.IsDir() {
+				childPath = filepath.Join(childPath, "pom.xml")
+			}
+			if err := visit(childPath); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit(filepath.Join(root, "pom.xml")); err != nil {
+		return nil, err
+	}
+	project := &model.Project{Tool: "maven", Root: root, SchemaVersion: model.SchemaVersion}
+	for _, m := range modules {
+		project.Modules = append(project.Modules, m.export(local, byGAV))
+	}
+	wrapper, err := wrapperDependency(root)
+	if err != nil {
+		return nil, err
+	}
+	if wrapper != nil {
+		project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, *wrapper)
+	}
+	return project, nil
+}
+
+// A version supplied via -Drevision can be absent from the effective properties.
+// In that case group and artifact alone must identify a unique reactor project.
+func matchModule(path string, raw pom, choices []pom) (modulePOM, error) {
+	var matches []modulePOM
+	for _, p := range choices {
+		v := p.values()
+		if p.Group != v.expand(first(raw.Group, raw.Parent.Group)) || p.Artifact != v.expand(raw.Artifact) {
+			continue
+		}
+		version := v.expand(first(raw.Version, raw.Parent.Version))
+		if p.Version == version || strings.Contains(version, "${") {
+			matches = append(matches, modulePOM{path: path, raw: raw, effective: p, props: v})
+		}
+	}
+	if len(matches) != 1 {
+		return modulePOM{}, fmt.Errorf("%s (%s): expected one effective project, found %d", path, raw.Artifact, len(matches))
+	}
+	return matches[0], nil
+}
+
+func first(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return strings.TrimSpace(s)
+}
+
+func repositories(entries []repository) []model.Repository {
+	var repos []model.Repository
+	for _, r := range entries {
+		repos = append(repos, model.Repository{ID: strings.TrimSpace(r.ID), URL: strings.TrimSpace(r.URL)})
+	}
+	return repos
+}
