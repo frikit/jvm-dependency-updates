@@ -66,8 +66,8 @@ From a clone (Go 1.27, see `go.mod`; no third-party modules):
 go build -o jvmup ./cmd/jvmup
 ```
 
-Tagged releases (`v*`) attach binaries for macOS, Linux and Windows (amd64
-and arm64) to the GitHub release. Only the macOS binary has been run so far.
+Tagged releases (`v*`) attach binaries for macOS and Linux (amd64 and arm64)
+to the GitHub release. Windows is not supported yet (see Known gaps).
 While the repository is private, `go install …@latest` needs
 `GOPRIVATE=github.com/frikit/*` and git access to it.
 
@@ -156,11 +156,13 @@ with a reason to skip a lookup.
 * sbt 2 logs harmless "Cannot cache task" errors under `-v` (the meta-build
   output is redirected to a temp dir).
 * No `--apply` (rewriting versions in place) yet.
+* Windows: not supported yet. The unit tests fail there: `file:` repository
+  URLs (`mavenLocal`) are rejected, tests rely on shell scripts and LF line
+  endings, and one Gradle test hangs.
 
 ## Development
 
-CI (`.github/workflows/ci.yml`) runs vet and unit tests on Linux, macOS and
-Windows, and the integration tests with real sbt, Mill, Maven and Gradle on
+CI (`.github/workflows/ci.yml`) runs vet and unit tests on Linux and macOS, and the integration tests with real sbt, Mill, Maven and Gradle on
 Linux.
 
 ```sh
