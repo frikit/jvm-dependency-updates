@@ -171,3 +171,7 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... # runs sbt, Mill, Maven and G
 ```
 
 See [DESIGN.md](DESIGN.md) for the architecture and rules.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).

@@ -3,6 +3,7 @@ enablePlugins(SbtPlugin)
 name := "sbt-jvmup"
 organization := "io.github.frikit"
 version := "0.1.0-SNAPSHOT"
+licenses := List(License.Apache2)
 
 scalaVersion := "2.12.18"
 crossScalaVersions := Seq("2.12.18", "3.9.0")
