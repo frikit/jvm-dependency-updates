@@ -50,7 +50,13 @@ def declaration(dep, scope, kind) {
     def constraint = dep.versionConstraint
     def version = constraint.strictVersion ?: constraint.requiredVersion ?: constraint.preferredVersion
     def result = [group: dep.group ?: '', artifact: dep.name, version: version, scope: scope, kind: kind]
-    if (!dep.group || !version) result.unchecked = 'No declared group or version'
+    if (!dep.group) {
+        result.unchecked = 'No declared group'
+    } else if (!version) {
+        // A versionless declaration takes its version from a platform/BOM, a
+        // constraint or a dependency-management plugin, which own the update.
+        result.managedBy = 'dependencyManagement'
+    }
     result
 }
 
