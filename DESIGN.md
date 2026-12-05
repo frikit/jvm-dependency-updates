@@ -39,9 +39,9 @@ model JSON ──(core: maven-metadata.xml lookups, version policy)──▶ rep
 
 ## Exit codes
 
-`0` everything current · `1` updates found (only with `--fail-on-updates`) ·
-`2` incomplete (an unchecked dependency, a failed repository) or error. `2`
-wins over `1`.
+`0` ok · `1` updates found (only with `--fail-on-updates`) · `2` error, or an
+incomplete check (an unchecked dependency, a failed repository) with
+`--strict`. `2` wins over `1`.
 
 ## Version policy
 
@@ -53,7 +53,10 @@ wins over `1`.
   `M1`, RC, `cr`, snapshot, preview, `-dev`, `ea`). A pre-release current
   version may update to a later pre-release or stable.
 * `org.scala-lang:scala-library`/`scala-reflect`/`scala-compiler` stay on
-  their major (2.x never "updates" to 3.x).
+  their binary line (2.12 never "updates" to 2.13 or 3.x).
+* A version owned by a parent POM, imported BOM, Gradle platform or
+  dependency-management plugin (`managedBy`) is "managed": not looked up,
+  the owner carries the update.
 * Report newest patch, newest minor and newest major separately.
 * Dynamic selectors (`[1,2)`, `1.+`, `latest.release`, `LATEST`) are reported as
   unchecked unless the exporter resolved them.

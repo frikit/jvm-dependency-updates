@@ -1,0 +1,133 @@
+# jvmup
+
+One native binary that reports available updates for the dependencies and
+build plugins of **sbt, Mill, Maven and Gradle** builds — Java, Scala and
+Kotlin alike — without installing anything into the build.
+
+```
+$ jvmup
+core
+  Dependency                         Current     Patch          Minor          Major
+  com.google.guava:guava [compile]   32.0.0-jre  -> 32.0.1-jre  -> 32.1.3-jre  -> 33.8.0-jre
+  org.typelevel:cats-core [compile]  2.9.0       -              -> 2.13.0      -
+
+project (sbt build)
+  Plugins
+  Dependency                            Current  Patch     Minor      Major
+  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.1  -> 2.1.2
+  org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
+
+4 outdated (4 distinct), 0 current, 0 unchecked
+```
+
+## How it works
+
+```
+build ──(thin exporter)──▶ dependency model (JSON) ──(native core)──▶ report + exit code
+```
+
+* **Exporters** ask the build tool what is *declared* (not the resolved
+  graph): libraries, BOMs/platforms, build plugins, the build tool itself and
+  the repositories the build uses. Each one uses the tool's own machinery and
+  leaves the project untouched:
+
+  | Tool | How | Verified with |
+  |---|---|---|
+  | sbt | a temporary AutoPlugin injected with `--addPluginSbtFile`; a source generator in the same injected file bakes the meta-build's plugins into it, so one sbt run exports both | sbt 1.9.9, 1.11.7, 1.13.0, 2.1.1 |
+  | Mill | `mill showNamed` (JSON on stdout) for all modules, and `--meta-level 1` for build plugins | Mill 1.4.1 |
+  | Maven | one `help:effective-pom` run for the reactor, matched against the raw POMs so only what you declared is reported; properties, imported BOMs, external parents and the Maven wrapper are understood | Maven 3.10.2 |
+  | Gradle | one Groovy init script (works for Groovy and Kotlin DSL) that reads declared dependencies, constraints, platforms, buildscript classpath, `plugins {}` requests and repositories; it never resolves anything | Gradle 8.5, 9.8.1, 9.9.3 |
+
+* The **core** (Go, standard library only) fetches `maven-metadata.xml` from
+  exactly the repositories the build declares — concurrently, cached,
+  with credentials from `~/.m2/settings.xml`, `~/.sbt/.credentials` or
+  `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`, and Maven mirrors applied. It falls
+  back to directory listings for repositories without metadata and supports
+  sbt's Ivy-style plugin repositories.
+
+## Install
+
+```sh
+go install github.com/frikit/jvmup/cmd/jvmup@latest   # or: go build -o jvmup ./cmd/jvmup
+```
+
+## Use
+
+```sh
+jvmup                          # check the build in the current directory
+jvmup path/to/build            # ... or elsewhere
+jvmup --format markdown        # for a pull request comment; also: json
+jvmup --fail-on-updates        # CI: exit 1 when something is outdated
+jvmup --strict                 # CI: exit 2 when something could not be checked
+jvmup --include 'org.typelevel:*' --exclude 'com.google.guava:*'
+jvmup --pre-release            # also offer RCs/milestones for stable versions
+jvmup --show-current           # also list up-to-date and BOM-managed dependencies
+jvmup export > model.json      # the exported model
+jvmup check --model model.json # check a model written by any adapter
+jvmup -v                       # show the build tool's output
+```
+
+Exit codes: `0` ok · `1` updates found (with `--fail-on-updates`) · `2` error,
+or an incomplete check (with `--strict`).
+
+### Version rules
+
+* Maven `ComparableVersion` ordering; newest patch, minor and major are shown
+  separately.
+* Stable versions are never offered pre-releases (alpha, beta, `M1`, RC,
+  snapshots, `-dev`, git-describe builds…) unless you pass `--pre-release`; a
+  pre-release is offered later pre-releases and its release.
+* Flavours stay put: `32.0.0-jre` only moves to `*-jre`.
+* `scala-library` & co. stay on their binary line (2.12 never becomes 2.13).
+* Versions owned by a parent POM, an imported BOM, a Gradle platform or a
+  dependency-management plugin are reported as **managed**: update the owner.
+* Anything that cannot be checked (dynamic versions, unreachable repositories,
+  coordinates no declared repository has) is listed as **unchecked** with the
+  reason — never silently dropped.
+
+## Build-tool tasks (optional)
+
+For people who prefer `sbt dependencyUpdates`-style tasks, `adapters/` has
+drop-in files that call the binary:
+
+| Tool | File | Then run |
+|---|---|---|
+| sbt | copy `adapters/sbt/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
+| Gradle | copy `adapters/gradle/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
+| Mill | paste `adapters/mill/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
+| Maven | see `adapters/maven/README.md` (exec plugin) | `mvn exec:exec -N` |
+
+## Other build tools
+
+The JSON model (`internal/model/model.go`, `schemaVersion` 1) is the plugin
+contract. Anything that can write it — a Bazel aspect, a Leiningen task, a
+script over your own build — gets the same checks:
+
+```json
+{
+  "schemaVersion": 1,
+  "tool": "mytool",
+  "modules": [{
+    "name": "app",
+    "repositories": [{"id": "central", "url": "https://repo1.maven.org/maven2/"}],
+    "dependencies": [
+      {"group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "scope": "compile"},
+      {"group": "org.scalameta", "artifact": "sbt-scalafmt_2.12_1.0", "version": "2.5.0", "kind": "plugin"}
+    ]
+  }]
+}
+```
+
+`artifact` is the physical name in the repository (cross-version suffix
+included). `kind` is `library` (default), `plugin`, `bom`, `build` or
+`language`; set `managedBy` when a BOM/parent owns the version and `unchecked`
+with a reason to skip a lookup.
+
+## Development
+
+```sh
+go test ./...                                   # unit tests, no network
+JVMUP_INTEGRATION=1 go test ./internal/extract/... # runs sbt, Mill, Maven and Gradle on testdata/
+```
+
+See [DESIGN.md](DESIGN.md) for the architecture and rules.
