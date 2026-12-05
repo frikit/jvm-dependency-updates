@@ -1,0 +1,19 @@
+## app
+
+| Dependency | Kind | Current | Patch | Minor | Major | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| org.test:cats-core | library | 2.9.0 | 2.9.1 | 2.13.0 | | outdated |
+| org.test:formatter | plugin | 1 | | | 2 | outdated |
+| org.test:internal | library | 1 | | | | missing from declared repositories |
+
+## tools
+
+| Dependency | Kind | Current | Patch | Minor | Major | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| org.test:changing | library | 1.+ | | | | dynamic version |
+
+Warning: export warning
+
+Error: org.test:internal (backup): HTTP 500
+
+2 outdated, 1 current, 2 unchecked, 1 error

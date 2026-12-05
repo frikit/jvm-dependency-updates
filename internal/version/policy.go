@@ -1,0 +1,90 @@
+package version
+
+import (
+	"regexp"
+	"strings"
+)
+
+var words = regexp.MustCompile(`[a-z]+[0-9]*`)
+
+var numericPrefix = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*`)
+
+func preReleaseWord(s string, afterNumber bool) bool {
+	word := strings.TrimRight(s, "0123456789")
+	switch word {
+	case "alpha", "beta", "milestone", "rc", "cr", "snapshot", "preview", "dev", "ea", "nightly", "incubating":
+		return true
+	case "a", "b":
+		return afterNumber && len(word) < len(s)
+	case "m":
+		return len(word) < len(s)
+	}
+	return false
+}
+
+// IsPreRelease recognizes qualifier tokens, including compact forms like 1b2.
+func IsPreRelease(v string) bool {
+	v, _, _ = strings.Cut(strings.ToLower(v), "+")
+	firstNumber := strings.IndexAny(v, "0123456789")
+	for _, loc := range words.FindAllStringIndex(v, -1) {
+		if preReleaseWord(v[loc[0]:loc[1]], firstNumber >= 0 && firstNumber < loc[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Flavour returns the last distribution qualifier, ignoring release markers,
+// numeric build suffixes and build metadata.
+func Flavour(v string) string {
+	v, _, _ = strings.Cut(strings.ToLower(v), "+")
+	firstNumber := strings.IndexAny(v, "0123456789")
+	if firstNumber < 0 {
+		return ""
+	}
+	v = v[firstNumber:]
+	flavour := ""
+	for _, s := range words.FindAllString(v, -1) {
+		if preReleaseWord(s, true) {
+			continue
+		}
+		switch strings.TrimRight(s, "0123456789") {
+		case "ga", "final", "release", "sp", "build":
+			continue
+		}
+		flavour = s
+	}
+	return flavour
+}
+
+// Classify uses the first three dotted numeric components, padding with zero.
+func Classify(current, candidate string) string {
+	a, b := numericPrefix.FindString(current), numericPrefix.FindString(candidate)
+	if a == "" || b == "" {
+		return "other"
+	}
+	left, right := strings.Split(a, "."), strings.Split(b, ".")
+	for i, kind := range []string{"major", "minor", "patch"} {
+		var x, y string
+		if i < len(left) {
+			x = strings.TrimLeft(left[i], "0")
+		}
+		if i < len(right) {
+			y = strings.TrimLeft(right[i], "0")
+		}
+		if x != y {
+			return kind
+		}
+	}
+	return "other"
+}
+
+// IsDynamic reports whether v is a range or a floating Maven/Gradle selector.
+func IsDynamic(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch v {
+	case "+", "latest", "release", "latest.release", "latest.integration":
+		return true
+	}
+	return strings.HasSuffix(v, ".+") || strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(")
+}

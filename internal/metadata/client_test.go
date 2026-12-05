@@ -1,0 +1,297 @@
+package metadata
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/frikit/jvmup/internal/model"
+)
+
+const fixture = `<metadata><version>ignore</version><versioning><release>9</release><versions><version>1.2</version><version>2</version></versions></versioning></metadata>`
+
+func repo(raw string) model.Repository { return model.Repository{ID: "central", URL: raw} }
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTTPStatuses(t *testing.T) {
+	for _, code := range []int{200, 401, 403, 404, 500} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repo/org/example/lib_2.13/maven-metadata.xml" || r.UserAgent() != "jvmup" {
+					t.Errorf("unexpected request %s %s", r.URL.Path, r.UserAgent())
+				}
+				w.WriteHeader(code)
+				fmt.Fprint(w, fixture)
+			}))
+			defer s.Close()
+			c := NewClient(Options{HomeDir: t.TempDir()})
+			vs, err := c.Versions(t.Context(), repo(s.URL+"/repo/"), "org.example", "lib_2.13")
+			switch code {
+			case 200:
+				if err != nil || !reflect.DeepEqual(vs, []string{"1.2", "2"}) {
+					t.Fatal(vs, err)
+				}
+			case 404:
+				if err != nil || vs != nil {
+					t.Fatal(vs, err)
+				}
+			default:
+				var e *Error
+				if !errors.As(err, &e) || e.StatusCode != code {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestTimeoutAndNetworkErrors(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir(), Timeout: 100 * time.Millisecond})
+	get := func() error { _, err := c.Versions(t.Context(), repo(s.URL), "g", "a"); return err }
+	err := get()
+	var e *Error
+	if !errors.As(err, &e) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err = get(); !errors.As(err, &e) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestSingleFlightAndCache(t *testing.T) {
+	var count atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if count.Add(1) == 1 {
+			close(entered)
+		}
+		<-release
+		fmt.Fprint(w, fixture)
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			vs, err := c.Versions(t.Context(), repo(s.URL), "g", "a")
+			if err != nil || len(vs) != 2 {
+				t.Error(vs, err)
+				return
+			}
+			vs[0] = "changed"
+		})
+	}
+	<-entered
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.Versions(ctx, repo(s.URL), "g", "a"); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	close(release)
+	wg.Wait()
+	vs, err := c.Versions(t.Context(), repo(s.URL+"/"), "g", "a")
+	if err != nil || vs[0] != "1.2" || count.Load() != 1 {
+		t.Fatal(vs, err, count.Load())
+	}
+}
+
+func TestConcurrencyLimit(t *testing.T) {
+	var active, peak atomic.Int32
+	barrier := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		if n == 2 {
+			peak.CompareAndSwap(0, 2)
+		}
+		if n > 2 {
+			t.Errorf("concurrency %d", n)
+		}
+		select {
+		case <-barrier:
+		case <-time.After(time.Second):
+			t.Error("concurrent requests never reached server")
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir(), Concurrency: 2})
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Go(func() {
+			_, err := c.Versions(t.Context(), repo(s.URL), "g", fmt.Sprint(i))
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	deadline := time.Now().Add(time.Second)
+	for peak.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	close(barrier)
+	wg.Wait()
+	if peak.Load() != 2 {
+		t.Fatal("expected two concurrent requests")
+	}
+}
+
+func TestFileRepository(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	local := repo((&url.URL{Scheme: "file", Path: root}).String())
+	dir := filepath.Join(root, "org", "test", "a")
+	get := func() ([]string, error) {
+		return NewClient(Options{HomeDir: home}).Versions(t.Context(), local, "org.test", "a")
+	}
+	if vs, err := get(); vs != nil || err != nil {
+		t.Fatal(vs, err)
+	}
+	writeFile(t, filepath.Join(dir, "1.0", "a.pom"), "")
+	writeFile(t, filepath.Join(dir, "2.0", "a.jar"), "")
+	writeFile(t, filepath.Join(dir, "resolver-status.properties"), "")
+	if vs, err := get(); err != nil || !reflect.DeepEqual(vs, []string{"1.0", "2.0"}) {
+		t.Fatal(vs, err)
+	}
+	writeFile(t, filepath.Join(dir, "maven-metadata.xml"), fixture)
+	if vs, err := get(); err != nil || len(vs) != 2 || vs[0] != "1.2" {
+		t.Fatal(vs, err)
+	}
+	writeFile(t, filepath.Join(dir, "maven-metadata-local.xml"), strings.ReplaceAll(fixture, "1.2", "3"))
+	if vs, err := get(); err != nil || len(vs) != 2 || vs[0] != "3" {
+		t.Fatal(vs, err)
+	}
+	writeFile(t, filepath.Join(dir, "maven-metadata-local.xml"), "<bad")
+	if _, err := get(); err == nil {
+		t.Fatal("accepted malformed metadata")
+	}
+}
+
+func TestCredentialsAndMirrors(t *testing.T) {
+	for _, source := range []string{"server", "env", "sbt-dot", "sbt-other"} {
+		t.Run(source, func(t *testing.T) {
+			home := t.TempDir()
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Error("original repository used despite mirror")
+				w.WriteHeader(500)
+			}))
+			defer origin.Close()
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				u, p, ok := r.BasicAuth()
+				if !ok || u != source || p != "secret" {
+					w.WriteHeader(401)
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			defer s.Close()
+			settings := `<settings><mirrors><mirror><id>my-mirror</id><mirrorOf>*,!excluded</mirrorOf><url>` + s.URL + `</url></mirror></mirrors>`
+			if source == "server" || source == "env" {
+				settings += `<servers><server><id>my-mirror</id><username>server</username><password>secret</password></server></servers>`
+			}
+			writeFile(t, filepath.Join(home, ".m2", "settings.xml"), settings+"</settings>")
+			switch source {
+			case "env":
+				t.Setenv("JVMUP_REPO_MY_MIRROR_USERNAME", "env")
+				t.Setenv("JVMUP_REPO_MY_MIRROR_PASSWORD", "secret")
+			case "sbt-dot", "sbt-other":
+				name := ".credentials"
+				if source == "sbt-other" {
+					name = "corp-credentials.properties"
+				}
+				writeFile(t, filepath.Join(home, ".sbt", name), "realm=private\nhost=127.0.0.1\nuser="+source+"\npassword=secret\n")
+			}
+			vs, err := NewClient(Options{HomeDir: home}).Versions(t.Context(), repo(origin.URL), "g", "a")
+			if err != nil || len(vs) != 2 {
+				t.Fatal(vs, err)
+			}
+		})
+	}
+}
+
+func TestMirrorSelection(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, id, raw string
+		want             bool
+	}{
+		{"external:*", "central", "https://repo.example", true}, {"external:*", "central", "file:///tmp/repo", false}, {"external:*", "central", "http://127.0.0.1:8080", false}, {"external:*", "central", "http://[::1]", false}, {"*,!custom", "custom", "https://repo.example", false}, {"custom,central", "central", "https://repo.example", true}, {"central", "private", "https://repo.example", false},
+	} {
+		if got := mirrorMatches(tc.pattern, model.Repository{ID: tc.id, URL: tc.raw}); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+}
+
+func TestMalformedAndEmptyMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		xml   string
+		valid bool
+	}{{"<bad", false}, {"<html/>", false}, {"<metadata/>", true}} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.xml) }))
+		vs, err := NewClient(Options{HomeDir: t.TempDir()}).Versions(t.Context(), repo(s.URL), "g", "a")
+		s.Close()
+		if tc.valid {
+			if err != nil || vs == nil || len(vs) != 0 {
+				t.Fatal(vs, err)
+			}
+		} else if err == nil {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestErrorOmitsCredentials(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://reader:private-pass@bad%host/path")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer s.Close()
+	_, err := NewClient(Options{HomeDir: t.TempDir()}).Versions(t.Context(), repo(s.URL), "g", "a")
+	if err == nil || strings.Contains(err.Error(), "private-pass") {
+		t.Error("redirect diagnostic contains credentials")
+	}
+}
+
+func TestFailureRetryAndNegativeCache(t *testing.T) {
+	var hits atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(500)
+		} else {
+			w.WriteHeader(404)
+		}
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	for i := range 3 {
+		vs, err := c.Versions(t.Context(), repo(s.URL), "g", "lib")
+		if vs != nil || (err != nil) != (i == 0) {
+			t.Fatalf("call %d: %v %v", i, vs, err)
+		}
+	}
+	if hits.Load() != 2 {
+		t.Errorf("expected one retry and one cached 404, got %d requests", hits.Load())
+	}
+}

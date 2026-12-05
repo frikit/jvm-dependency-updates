@@ -1,0 +1,92 @@
+package version
+
+import (
+	"strings"
+	"testing"
+)
+
+// Ordering fixtures include the qualifier and number vectors from Apache Maven
+// 3.9.9's ComparableVersionTest (ASF, Apache License 2.0).
+func TestMavenOrdering(t *testing.T) {
+	for _, chain := range []string{
+		"1-alpha2snapshot 1-alpha2 1-alpha-123 1-beta-2 1-beta123 1-m2 1-m11 1-rc 1-cr2 1-rc123 1-SNAPSHOT 1 1-sp 1-sp2 1-sp123 1-abc 1-def 1-pom-1 1-1-snapshot 1-1 1-2 1-123",
+		"2.0 2.0.a 2-1 2.0.2 2.0.123 2.1.0 2.1-a 2.1b 2.1-c 2.1-1 2.1.0.1 2.2 2.123 11.a2 11.a11 11.b2 11.b11 11.m2 11.m11 11 11.a 11b 11c 11m",
+		"1 1-1 1.1 1.2-alpha 1.2-beta 1.2 2.0.0-M1 2.0.0", "1-RC1 1-SNAPSHOT 1", "6.1.0rc3 6.1.0 6.1H.5-beta",
+		"99999999999999999999 100000000000000000000",
+	} {
+		vs := strings.Fields(chain)
+		for i, a := range vs {
+			for _, b := range vs[i+1:] {
+				if Compare(a, b) >= 0 || Compare(b, a) <= 0 {
+					t.Errorf("expected %s < %s", a, b)
+				}
+			}
+		}
+	}
+}
+
+func TestMavenEquivalence(t *testing.T) {
+	for _, chain := range []string{"1 1.0 1.0.0 1.0-0 1-GA 1-Final 1-release 00000000000000000000001", "1a 1-a 1.0.0-a", "1.rc1 1.0-cr1 1.0.0.RC1", "1a1 1-alpha-1", "1b2 1-beta2", "1m3 1-milestone3"} {
+		vs := strings.Fields(chain)
+		for _, v := range vs {
+			if Compare(v, vs[0]) != 0 || Compare(vs[0], v) != 0 {
+				t.Errorf("%s != %s", v, vs[0])
+			}
+		}
+	}
+}
+
+func TestStability(t *testing.T) {
+	for _, v := range strings.Fields("1alpha1 1-beta 1-milestone 2.0.0-M1 1.RC1 1-cr2 1-SNAPSHOT 1-preview.2 1-dev 1-ea 1-nightly 1-incubating 1b2 1-a3 1-jre-rc1") {
+		if !IsPreRelease(v) {
+			t.Error(v)
+		}
+	}
+	for _, v := range strings.Fields("1 1.0-ga 1.release 2.0-jre 1-cream 1-device 1-m 1-sp1 1-betaine") {
+		if IsPreRelease(v) {
+			t.Error(v)
+		}
+	}
+}
+
+func TestFlavours(t *testing.T) {
+	for v, w := range map[string]string{"32.0.0-jre": "jre", "3-ANDROID": "android", "1-jdk8": "jdk8", "1-java8": "java8", "1.0-redhat-00001": "redhat", "1-rc2-jre": "jre", "1-jre-RC2": "jre", "1.0.2": "", "1-RC1": "", "1b2": "", "1-final": "", "1-sp1": "", "1-20240101.120000-3": "", "1+build.12": "", "2.0.Alpha1": ""} {
+		if got := Flavour(v); got != w {
+			t.Errorf("%s: got %q want %q", v, got, w)
+		}
+	}
+}
+
+func TestClassification(t *testing.T) {
+	for _, tc := range [][3]string{{"1", "2.0", "major"}, {"1", "1.1", "minor"}, {"1.2", "1.2.1", "patch"}, {"01.2.0", "1.2.3-jre", "patch"}, {"1.2.3", "1.2.3.1", "other"}, {"1-rc1", "1", "other"}, {"dev", "1", "other"}} {
+		if got := Classify(tc[0], tc[1]); got != tc[2] {
+			t.Error(tc, got)
+		}
+	}
+}
+
+func TestDynamicSelectors(t *testing.T) {
+	for _, v := range strings.Fields("[1,2) (,1.0] [1] 1.+ + latest.release latest.integration LATEST RELEASE") {
+		if !IsDynamic(v) {
+			t.Error(v)
+		}
+	}
+	for _, v := range strings.Fields("1.0 1-release 1+build.1") {
+		if IsDynamic(v) {
+			t.Error(v)
+		}
+	}
+}
+
+func TestQualifiersFollowVersionNumber(t *testing.T) {
+	for _, v := range []string{"a1", "b2", "1.0+build.rc1"} {
+		if IsPreRelease(v) {
+			t.Errorf("%s marked pre-release", v)
+		}
+	}
+	for v, w := range map[string]string{"v1.2.3": "", "v2-jre": "jre"} {
+		if got := Flavour(v); got != w {
+			t.Errorf("%s: got %q want %q", v, got, w)
+		}
+	}
+}
