@@ -2,6 +2,7 @@ package mill
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +74,29 @@ func TestToModules(t *testing.T) {
 	}
 	if test.Dependencies[0].Scope != "test" {
 		t.Errorf("test scope: %+v", test.Dependencies[0])
+	}
+}
+
+func TestRootModulePlatformAndRepoIDs(t *testing.T) {
+	raw := `{"mvnDeps":["org.typelevel::cats-core:2.9.0"],"scalaVersion":"2.13.12",
+	"js.mvnDeps":["org.typelevel::cats-core::2.9.0"],"js.scalaVersion":"2.13.12","js.platformSuffix":"_sjs1",
+	"js.repositories":["https://reader:secret@repo.invalid/m2"]}`
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		t.Fatal(err)
+	}
+	mods := toModules(values, tasks1, "build.mill")
+	if len(mods) != 2 {
+		t.Fatalf("modules: %+v", mods)
+	}
+	root, js := mods[0], mods[1]
+	if root.Name != rootModule || root.Dependencies[0].Artifact != "cats-core_2.13" {
+		t.Errorf("root: %+v", root)
+	}
+	if js.Dependencies[0].Artifact != "cats-core_sjs1_2.13" {
+		t.Errorf("scala.js artifact %s", js.Dependencies[0].Artifact)
+	}
+	if id := js.Repositories[1].ID; strings.Contains(id, "secret") {
+		t.Errorf("repository ID leaks credentials: %s", id)
 	}
 }

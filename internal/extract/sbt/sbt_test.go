@@ -71,3 +71,11 @@ func TestDetect(t *testing.T) {
 		t.Fatal("build.properties not detected")
 	}
 }
+
+func TestPluginDependencyInPluginProject(t *testing.T) {
+	d := dep(rawDep{Group: "org.scalameta", Name: "sbt-scalafmt", Artifact: "sbt-scalafmt", Version: "2.5.0",
+		Attributes: map[string]string{"e:sbtVersion": "1.0", "e:scalaVersion": "2.12"}}, "library")
+	if d.Artifact != "sbt-scalafmt_2.12_1.0" || d.IvyModule != "sbt-scalafmt/scala_2.12/sbt_1.0" || d.Kind != "plugin" {
+		t.Fatalf("%+v", d)
+	}
+}

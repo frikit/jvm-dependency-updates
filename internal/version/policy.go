@@ -14,7 +14,7 @@ var numericPrefix = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*`)
 func preReleaseWord(s string, afterNumber bool) bool {
 	word := strings.TrimRight(s, "0123456789")
 	switch word {
-	case "alpha", "beta", "milestone", "rc", "cr", "snapshot", "preview", "dev", "ea", "nightly", "incubating":
+	case "alpha", "beta", "milestone", "rc", "cr", "snapshot", "snap", "preview", "dev", "ea", "nightly", "incubating":
 		return true
 	case "a", "b":
 		return afterNumber && len(word) < len(s)
@@ -47,6 +47,7 @@ func IsPreRelease(v string) bool {
 // numeric build suffixes and build metadata.
 func Flavour(v string) string {
 	v, _, _ = strings.Cut(strings.ToLower(v), "+")
+	v = gitDescribe.ReplaceAllString(v, "")
 	firstNumber := strings.IndexAny(v, "0123456789")
 	if firstNumber < 0 {
 		return ""
@@ -72,7 +73,7 @@ func Flavour(v string) string {
 
 // Classify uses the first three dotted numeric components, padding with zero.
 func Classify(current, candidate string) string {
-	a, b := numericPrefix.FindString(current), numericPrefix.FindString(candidate)
+	a, b := numericPrefix.FindString(trimV(current)), numericPrefix.FindString(trimV(candidate))
 	if a == "" || b == "" {
 		return "other"
 	}
@@ -101,5 +102,23 @@ func IsDynamic(v string) bool {
 	case "+", "latest", "release", "latest.release", "latest.integration":
 		return true
 	}
-	return strings.HasSuffix(v, ".+") || strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(")
+	return strings.HasSuffix(v, "+") || strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(")
+}
+
+func trimV(v string) string {
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		return v[1:]
+	}
+	return v
+}
+
+// IsReleaseOf reports whether candidate is the plain release that the
+// pre-release current leads up to: same numeric base and flavour, and not
+// itself a pre-release (1.0-dev -> 1.0, 2.1.0-RC1 -> 2.1.0).
+func IsReleaseOf(candidate, current string) bool {
+	if IsPreRelease(candidate) || !IsPreRelease(current) {
+		return false
+	}
+	base := numericPrefix.FindString(trimV(current))
+	return base != "" && numericPrefix.FindString(trimV(candidate)) == base && Flavour(candidate) == Flavour(current)
 }

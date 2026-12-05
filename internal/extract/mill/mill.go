@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,10 +105,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if err != nil {
 			return nil, err
 		}
-		want := map[string]bool{ts.deps: true, ts.compile: true, ts.run: true, ts.bom: true, "scalaVersion": true, "repositories": true}
+		want := map[string]bool{ts.deps: true, ts.compile: true, ts.run: true, ts.bom: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
 		var selected []string
 		for _, path := range paths {
-			if i := strings.LastIndex(path, "."); i > 0 && want[path[i+1:]] {
+			// Root-module tasks have no module prefix ("mvnDeps").
+			if want[path[strings.LastIndex(path, ".")+1:]] {
 				selected = append(selected, path)
 			}
 		}
@@ -201,9 +203,22 @@ func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string
 	return paths, nil
 }
 
+// rootModule names the build's root module, whose tasks have no prefix.
+const rootModule = "(root)"
+
+// repoID is a credential-free ID for a repository given only as a URL.
+func repoID(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		u.User = nil
+		return u.String()
+	}
+	return raw
+}
+
 func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) []model.Module {
 	type acc struct {
 		scalaVersion string
+		platform     string // Scala.js/Native platform suffix without "_", e.g. sjs1
 		repos        []model.Repository
 		deps         map[string][]string // task -> dep strings
 	}
@@ -215,20 +230,24 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 		return mods[name]
 	}
 	for key, raw := range values {
-		i := strings.LastIndex(key, ".")
-		if i < 0 {
-			continue
+		mod, task := rootModule, key
+		if i := strings.LastIndex(key, "."); i >= 0 {
+			mod, task = key[:i], key[i+1:]
 		}
-		mod, task := key[:i], key[i+1:]
 		a := get(mod)
 		switch task {
 		case "scalaVersion":
 			_ = json.Unmarshal(raw, &a.scalaVersion)
+		case "platformSuffix":
+			var suffix string
+			if json.Unmarshal(raw, &suffix) == nil {
+				a.platform = strings.TrimPrefix(suffix, "_")
+			}
 		case "repositories":
 			var rs []string
 			if json.Unmarshal(raw, &rs) == nil {
 				for _, r := range rs {
-					a.repos = append(a.repos, model.Repository{ID: r, URL: r})
+					a.repos = append(a.repos, model.Repository{ID: repoID(r), URL: r})
 				}
 			}
 		default:
@@ -262,7 +281,7 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, Unchecked: "unparsed dependency " + s})
 					continue
 				}
-				md := d.physical(a.scalaVersion, scalaBin, "")
+				md := d.physical(a.scalaVersion, scalaBin, a.platform)
 				md.Scope = scopeOf[task]
 				if testModule && md.Scope == "compile" {
 					md.Scope = "test"

@@ -247,3 +247,25 @@ func TestOnlyOtherFlavoursAreNotCurrent(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestReleaseOfUnknownQualifierPreRelease(t *testing.T) {
+	p := project(model.Dependency{Group: "g", Artifact: "a", Version: "0.11.10-dev"})
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+		return []string{"0.11.9", "0.11.10-dev", "0.11.10"}, nil
+	})})
+	if got := r.Results[0]; got.Status != "outdated" || got.Patch != "0.11.10" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRepositoryIDCredentialsRedacted(t *testing.T) {
+	d := model.Dependency{Group: "g", Artifact: "a", Version: "1"}
+	p := &model.Project{Modules: []model.Module{{Name: "m", Dependencies: []model.Dependency{d},
+		Repositories: []model.Repository{{ID: "https://reader:secret@repo.invalid/m2", URL: "https://reader:secret@repo.invalid/m2"}}}}}
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+		return nil, errors.New("boom")
+	})})
+	if len(r.Errors) != 1 || strings.Contains(r.Errors[0], "secret") {
+		t.Fatalf("%q", r.Errors)
+	}
+}

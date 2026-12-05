@@ -186,14 +186,6 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			kind = model.KindPlugin
 		}
 		md := dep(d, kind)
-		// sbt 1.x plugins carry their cross version as extra attributes; the
-		// Maven-style published name is name_<scala>_<sbt>.
-		sbtV, scalaV := attr(d.Attributes, "sbtVersion"), attr(d.Attributes, "scalaVersion")
-		if sbtV != "" && scalaV != "" && md.Artifact == d.Name {
-			md.Artifact = fmt.Sprintf("%s_%s_%s", d.Name, scalaV, sbtV)
-			// Ivy-style sbt plugin repositories nest the cross versions as directories.
-			md.IvyModule = fmt.Sprintf("%s/scala_%s/sbt_%s", d.Name, scalaV, sbtV)
-		}
 		md.Source = &model.Source{File: filepath.Join(dir, "project")}
 		meta.Dependencies = append(meta.Dependencies, md)
 	}
@@ -219,6 +211,16 @@ func dep(d rawDep, kind string) model.Dependency {
 		Kind:         kind,
 		Scope:        scope(d.Scope),
 		CrossVersion: crossVersion(d.CrossVersion),
+	}
+	// sbt 1.x plugins carry their cross version as extra attributes; the
+	// Maven-style published name is name_<scala>_<sbt>. This also applies to
+	// addSbtPlugin in an sbt plugin project's own build.sbt.
+	sbtV, scalaV := attr(d.Attributes, "sbtVersion"), attr(d.Attributes, "scalaVersion")
+	if sbtV != "" && scalaV != "" && md.Artifact == d.Name {
+		md.Artifact = fmt.Sprintf("%s_%s_%s", d.Name, scalaV, sbtV)
+		// Ivy-style sbt plugin repositories nest the cross versions as directories.
+		md.IvyModule = fmt.Sprintf("%s/scala_%s/sbt_%s", d.Name, scalaV, sbtV)
+		md.Kind = model.KindPlugin
 	}
 	if strings.HasPrefix(d.Version, "$") || d.Version == "" {
 		md.Unchecked = "no version"

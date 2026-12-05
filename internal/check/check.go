@@ -171,7 +171,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 					id = u.Hostname()
 				}
 			}
-			f := failure{id, job.err.Error()}
+			f := failure{redactUserinfo(id), job.err.Error()}
 			if failures[f] == nil {
 				order = append(order, f)
 			}
@@ -257,7 +257,8 @@ func scalaLine(v string) string {
 
 func evaluate(r *Result, repos []*lookup, allowPre bool) {
 	d := r.Dependency
-	allowPre = allowPre || version.IsPreRelease(d.Version)
+	currentPre := version.IsPreRelease(d.Version)
+	allowPre = allowPre || currentPre
 	flavour := version.Flavour(d.Version)
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
 	major := scalaLine(d.Version)
@@ -278,7 +279,12 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
 				r.RepositoryID = repo.repo.ID
 			}
-			if order <= 0 || (!allowPre && version.IsPreRelease(v)) || (lockMajor && (major == "" || scalaLine(v) != major)) {
+			// Maven orders unknown qualifiers above the release (1.0-dev > 1.0);
+			// the release of a recognised pre-release is still an update.
+			if order <= 0 && !(currentPre && version.IsReleaseOf(v, d.Version)) {
+				continue
+			}
+			if (!allowPre && version.IsPreRelease(v)) || (lockMajor && (major == "" || scalaLine(v) != major)) {
 				continue
 			}
 			if version.Flavour(v) != flavour {
@@ -306,7 +312,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 	switch {
 	case r.Latest != "":
 		r.Status = "outdated"
-	case otherFlavour != "" && flavour != "":
+	case otherFlavour != "":
 		// Do not claim "current" when only the qualifier rule hid newer releases.
 		r.Reason = "newer versions use a different qualifier, e.g. " + otherFlavour
 	case hasVersions:
@@ -319,4 +325,13 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 		r.Status = "missing"
 		r.Reason = "missing from declared repositories"
 	}
+}
+
+// redactUserinfo removes credentials from a repository ID that is a URL.
+func redactUserinfo(id string) string {
+	if u, err := url.Parse(id); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return id
 }

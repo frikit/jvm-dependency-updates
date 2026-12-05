@@ -347,3 +347,20 @@ func TestMavenListingFallback(t *testing.T) {
 		t.Fatalf("got %v, %v", vs, err)
 	}
 }
+
+func TestListingOnlyAcceptsDirectChildren(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/m2/g/a/" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `<a href="/m2/g/b/99.0/">sibling</a><a href="2.0/?view=browse">2.0/</a>
+		<a href="https://evil.invalid/m2/g/a/98.0/">other host</a><a href="1.0/sub/">deeper</a>
+		<a href="/m2/g/a/3.0/">abs</a><a href="../">up</a><a href="4.0">file</a>`)
+	}))
+	defer s.Close()
+	vs, err := NewClient(Options{HomeDir: t.TempDir()}).Versions(t.Context(), repo(s.URL+"/m2/"), "g", "a")
+	if err != nil || !slices.Equal(vs, []string{"2.0", "3.0"}) {
+		t.Fatalf("got %v, %v", vs, err)
+	}
+}

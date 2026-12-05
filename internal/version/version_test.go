@@ -92,7 +92,7 @@ func TestQualifiersFollowVersionNumber(t *testing.T) {
 }
 
 func TestGitDescribeIsPreRelease(t *testing.T) {
-	for _, v := range []string{"0.12.17-2-7c55e0", "1.0.0-3-g1a2b3c4"} {
+	for _, v := range []string{"0.12.17-2-7c55e0", "1.0.0-3-g1a2b3c4", "3.3.0-SNAP4"} {
 		if !IsPreRelease(v) {
 			t.Errorf("%s should be a pre-release", v)
 		}
@@ -109,5 +109,20 @@ func TestBuildStampIsNotFlavour(t *testing.T) {
 		if got := Flavour(v); got != want {
 			t.Errorf("Flavour(%q) = %q, want %q", v, got, want)
 		}
+	}
+}
+
+func TestReviewCases(t *testing.T) {
+	if !IsReleaseOf("0.11.10", "0.11.10-dev") || IsReleaseOf("0.11.10", "0.11.9") {
+		t.Error("IsReleaseOf")
+	}
+	if got := Flavour("0.10.0-3-g1a2b3c4"); got != "" {
+		t.Errorf("git describe flavour %q", got)
+	}
+	if got := Classify("v1.2.3", "v1.2.4"); got != "patch" {
+		t.Errorf("v prefix classify %q", got)
+	}
+	if !IsDynamic("0.11+") || IsDynamic("1.0.0") {
+		t.Error("prefix selector")
 	}
 }

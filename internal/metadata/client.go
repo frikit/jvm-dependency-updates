@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -94,7 +95,8 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		return nil, &Error{message: "cannot read repository settings: " + c.initErr.Error(), cause: c.initErr}
 	}
 	repo = c.settings.effective(repo)
-	k := key{repo.Layout + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
+	// The ID is part of the key: two IDs on one URL may carry different credentials.
+	k := key{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -269,7 +271,7 @@ var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 func redactURLs(s string) string { return urlPattern.ReplaceAllString(s, "<url>") }
 
 // hrefPattern finds links in a repository directory listing.
-var hrefPattern = regexp.MustCompile(`(?i)href="([^"?#]+)"`)
+var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 
 // listVersions lists the version directories of a module (Ivy layout, or a
 // Maven layout without maven-metadata.xml) from the server's HTML directory listing (Artifactory, Nexus, nginx autoindex and
@@ -305,21 +307,28 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *u
 	if err != nil {
 		return nil, &Error{message: "listing read failed", cause: err}
 	}
+	// Resolve each link against the final (post-redirect) listing URL and keep
+	// only direct child directories of it, so links to sibling modules, parents
+	// or other hosts can never become versions.
+	base := resp.Request.URL
+	basePath := strings.TrimRight(base.Path, "/") + "/"
 	seen := map[string]bool{}
 	var vs []string
 	for _, m := range hrefPattern.FindAllSubmatch(body, -1) {
-		href := string(m[1])
-		if !strings.HasSuffix(href, "/") {
+		ref, err := url.Parse(html.UnescapeString(string(m[1])))
+		if err != nil {
 			continue
 		}
-		name := strings.TrimSuffix(href, "/")
-		if i := strings.LastIndex(name, "/"); i >= 0 {
-			name = name[i+1:]
+		target := base.ResolveReference(ref)
+		if target.Host != base.Host || !strings.HasPrefix(target.Path, basePath) {
+			continue
 		}
-		if unescaped, err := url.PathUnescape(name); err == nil {
-			name = unescaped
+		rest := strings.TrimPrefix(target.Path, basePath)
+		name, tail, _ := strings.Cut(rest, "/")
+		if tail != "" || !strings.HasSuffix(rest, "/") {
+			continue // not a direct child directory
 		}
-		// Revisions start with a digit; this skips "../", "scala_2.12/" and friends.
+		// Revisions start with a digit; this skips "scala_2.12/" and friends.
 		if name == "" || name[0] < '0' || name[0] > '9' || seen[name] {
 			continue
 		}
