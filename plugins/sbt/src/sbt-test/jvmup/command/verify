@@ -1,0 +1,8 @@
+set -eu
+test "$(cat cwd)" = "$(pwd -P)"
+printf '%s\n' check "$(pwd -P)" --format "two words" | diff - args
+rm args cwd
+case ${1:-ok} in
+  updates) grep -Fq 'jvmup: updates available' target/global-logging/*.log ;;
+  2) grep -Fq 'jvmup failed (exit 2)' target/global-logging/*.log ;;
+esac

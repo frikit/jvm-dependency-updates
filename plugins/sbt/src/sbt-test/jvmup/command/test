@@ -1,0 +1,10 @@
+> project child
+$ exec sh with-exit 0
+> jvmupUpdates --format "two words"
+$ exec sh verify
+$ exec sh with-exit 1
+-> jvmupUpdates --format "two words"
+$ exec sh verify updates
+$ exec sh with-exit 2
+-> jvmupUpdates --format "two words"
+$ exec sh verify 2

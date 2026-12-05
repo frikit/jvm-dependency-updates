@@ -1,0 +1,12 @@
+//| mill-version: 1.4.1
+package build
+import mill.*, scalalib.*, publish.*
+
+object `package` extends ScalaModule, PublishModule {
+  def scalaVersion = "3.9.0"
+  def artifactName = "mill-jvmup"
+  def platformSuffix = "_mill1"
+  def compileMvnDeps = Seq(mvn"com.lihaoyi::mill-libs:1.4.1")
+  def publishVersion = "0.1.0-SNAPSHOT"
+  def pomSettings = PomSettings(organization = "io.github.frikit")
+}
