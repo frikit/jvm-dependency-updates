@@ -5,7 +5,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Options are passed to every exporter.

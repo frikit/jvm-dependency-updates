@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/frikit/jvmup/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 func TestIntegration(t *testing.T) {

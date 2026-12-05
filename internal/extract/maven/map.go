@@ -3,7 +3,7 @@ package maven
 import (
 	"strings"
 
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Maven distinguishes managed dependencies by group, artifact, type and classifier.

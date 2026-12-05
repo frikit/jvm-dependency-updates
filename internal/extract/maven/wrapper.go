@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 var distributionName = regexp.MustCompile(`^apache-maven-([0-9][A-Za-z0-9._+-]*)-bin\.(?:zip|tar\.gz)$`)

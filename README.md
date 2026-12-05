@@ -1,6 +1,6 @@
-# jvmup
+# jvm-dependency-updates
 
-One native binary that reports available updates for the dependencies and
+`jvmup`: one native binary that reports available updates for the dependencies and
 build plugins of **sbt, Mill, Maven and Gradle** builds — Java, Scala and
 Kotlin alike — without installing anything into the build. (Prototype.)
 
@@ -48,9 +48,21 @@ build ──(thin exporter)──▶ dependency model (JSON) ──(native core)
   metadata and supports sbt's Ivy-style plugin repositories. (Credentials
   and mirrors are covered by unit tests only so far.)
 
+## Repository layout
+
+| Path | What |
+|---|---|
+| `cmd/jvmup`, `internal/` | the Go core: CLI, model, metadata lookups, version policy, reports |
+| `internal/extract/{sbt,mill,maven,gradle}` | the built-in exporters (their sbt/Gradle assets are embedded in the binary) |
+| `plugins/{sbt,gradle,mill,maven}` | optional build-tool tasks that call the binary |
+| `testdata/` | small builds per tool, used by the integration tests |
+| `docs/` | development notes |
+
 ## Install
 
 ```sh
+go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest
+# or, from a clone:
 go build -o jvmup ./cmd/jvmup     # Go 1.27 (see go.mod); no third-party modules
 ```
 
@@ -90,15 +102,15 @@ or an incomplete check (with `--strict`).
 
 ## Build-tool tasks (optional)
 
-For people who prefer `sbt dependencyUpdates`-style tasks, `adapters/` has
+For people who prefer `sbt dependencyUpdates`-style tasks, `plugins/` has
 drop-in files that call the binary:
 
 | Tool | File | Then run |
 |---|---|---|
-| sbt | copy `adapters/sbt/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
-| Gradle | copy `adapters/gradle/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
-| Mill | paste `adapters/mill/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
-| Maven | see `adapters/maven/README.md` (exec plugin) | `mvn exec:exec -N` |
+| sbt | copy `plugins/sbt/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
+| Gradle | copy `plugins/gradle/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
+| Mill | paste `plugins/mill/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
+| Maven | see `plugins/maven/README.md` (exec plugin) | `mvn exec:exec -N` |
 
 ## Other build tools
 

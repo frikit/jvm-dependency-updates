@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 const fixture = `<metadata><version>ignore</version><versioning><release>9</release><versions><version>1.2</version><version>2</version></versions></versioning></metadata>`

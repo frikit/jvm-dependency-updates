@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 type source func(context.Context, model.Repository, string, string) ([]string, error)

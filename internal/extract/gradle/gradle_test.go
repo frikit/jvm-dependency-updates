@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/frikit/jvmup/internal/check"
-	"github.com/frikit/jvmup/internal/extract"
-	"github.com/frikit/jvmup/internal/metadata"
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 func TestDetect(t *testing.T) {

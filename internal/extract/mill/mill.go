@@ -17,8 +17,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/frikit/jvmup/internal/extract"
-	"github.com/frikit/jvmup/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Extractor implements extract.Extractor for Mill.

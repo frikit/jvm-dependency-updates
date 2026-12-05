@@ -10,9 +10,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/frikit/jvmup/internal/metadata"
-	"github.com/frikit/jvmup/internal/model"
-	"github.com/frikit/jvmup/internal/version"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // MetadataClient returns nil, nil when the repository lacks this coordinate.

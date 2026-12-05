@@ -1,4 +1,4 @@
-# jvmup design
+# jvm-dependency-updates design
 
 `jvmup` reports available updates for the dependencies and build plugins of JVM
 builds (sbt, Mill, Maven, Gradle; Java, Scala, Kotlin) with **one native Go
@@ -36,6 +36,7 @@ model JSON ──(core: maven-metadata.xml lookups, version policy)──▶ rep
 | `internal/report` | core | text, JSON, markdown output |
 | `internal/extract/{sbt,mill,maven,gradle}` | exporters | one `Extractor` each, adapter assets embedded with `go:embed` |
 | `cmd/jvmup` | CLI | `jvmup [check] [dir] [--model f] [--export] [--format] [--fail-on-updates]` |
+| `plugins/{sbt,gradle,mill,maven}` | plugins | optional build-tool tasks that run the `jvmup` binary |
 
 ## Exit codes
 
