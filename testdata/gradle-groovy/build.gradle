@@ -1,0 +1,22 @@
+buildscript {
+    repositories { gradlePluginPortal() }
+    dependencies { classpath 'commons-io:commons-io:2.15.0' }
+}
+
+plugins {
+    id 'java-library'
+    id 'com.github.ben-manes.versions' version '0.52.0'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'custom'
+        url = uri('https://repo.example.invalid/maven/')
+    }
+}
+
+dependencies {
+    api 'com.google.guava:guava:32.0.0-jre'
+    implementation enforcedPlatform('com.fasterxml.jackson:jackson-bom:2.15.0')
+}
