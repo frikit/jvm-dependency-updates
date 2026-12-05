@@ -1,0 +1,73 @@
+package sbt
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const sample = `{"sbtVersion":"1.9.9","modules":[{"name":"core","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13",
+"dependencies":[
+ {"group":"org.scala-lang","name":"scala-library","artifact":"scala-library","version":"2.13.12","crossVersion":"disabled","scope":"","attributes":{}},
+ {"group":"org.typelevel","name":"cats-core","artifact":"cats-core_2.13","version":"2.9.0","crossVersion":"binary","scope":"","attributes":{}},
+ {"group":"org.scalameta","name":"munit","artifact":"munit_2.13","version":"0.7.29","crossVersion":"binary","scope":"test","attributes":{}},
+ {"group":"org.typelevel","name":"kind-projector","artifact":"kind-projector_2.13.12","version":"0.13.2","crossVersion":"full","scope":"plugin->default(compile)","attributes":{}}],
+"repositories":[{"id":"public","url":"https://repo1.maven.org/maven2/"},{"id":"public","url":"https://repo1.maven.org/maven2/"}]}],
+"meta":{"scalaVersion":"2.12.18","scalaBinaryVersion":"2.12","sbtBinaryVersion":"1.0","dependencies":[
+ {"group":"org.scala-lang","name":"scala-library","artifact":"scala-library","version":"2.12.18","crossVersion":"disabled","scope":"provided","attributes":{}},
+ {"group":"org.scalameta","name":"sbt-scalafmt","artifact":"sbt-scalafmt","version":"2.5.0","crossVersion":"disabled","scope":"","attributes":{"e:sbtVersion":"1.0","e:scalaVersion":"2.12"}},
+ {"group":"io.circe","name":"circe-core","artifact":"circe-core_2.12","version":"0.14.1","crossVersion":"binary","scope":"","attributes":{}}],
+"repositories":[{"id":"public","url":"https://repo1.maven.org/maven2/"}]}}`
+
+func TestToModel(t *testing.T) {
+	var raw rawExport
+	if err := json.Unmarshal([]byte(sample), &raw); err != nil {
+		t.Fatal(err)
+	}
+	p := toModel("/b", &raw)
+	if p.Tool != "sbt" || p.ToolVersion != "1.9.9" || len(p.Modules) != 2 {
+		t.Fatalf("project: %+v", p)
+	}
+	core := p.Modules[0]
+	if len(core.Repositories) != 1 || core.Repositories[0].ID != "central" {
+		t.Errorf("repositories: %+v", core.Repositories)
+	}
+	want := []struct{ artifact, kind, scope string }{
+		{"scala-library", "language", "compile"},
+		{"cats-core_2.13", "library", "compile"},
+		{"munit_2.13", "library", "test"},
+		{"kind-projector_2.13.12", "library", "compiler-plugin"},
+	}
+	for i, w := range want {
+		d := core.Dependencies[i]
+		if d.Artifact != w.artifact || d.Kind != w.kind || d.Scope != w.scope {
+			t.Errorf("dep %d: got %s %s %s, want %+v", i, d.Artifact, d.Kind, d.Scope, w)
+		}
+	}
+	meta := p.Modules[1]
+	if len(meta.Dependencies) != 3 {
+		t.Fatalf("meta deps: %+v", meta.Dependencies)
+	}
+	if d := meta.Dependencies[0]; d.Artifact != "sbt" || d.Version != "1.9.9" || d.Kind != "build" {
+		t.Errorf("sbt itself: %+v", d)
+	}
+	if d := meta.Dependencies[1]; d.Artifact != "sbt-scalafmt_2.12_1.0" || d.Kind != "plugin" {
+		t.Errorf("plugin: %+v", d)
+	}
+	if d := meta.Dependencies[2]; d.Artifact != "circe-core_2.12" || d.Kind != "build" {
+		t.Errorf("build dep: %+v", d)
+	}
+}
+
+func TestDetect(t *testing.T) {
+	dir := t.TempDir()
+	if (Extractor{}).Detect(dir) {
+		t.Fatal("empty dir detected")
+	}
+	os.MkdirAll(filepath.Join(dir, "project"), 0o755)
+	os.WriteFile(filepath.Join(dir, "project", "build.properties"), []byte("sbt.version = 1.10.0\n"), 0o644)
+	if !(Extractor{}).Detect(dir) || readSbtVersion(dir) != "1.10.0" {
+		t.Fatal("build.properties not detected")
+	}
+}
