@@ -14,7 +14,7 @@ var numericPrefix = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*`)
 func preReleaseWord(s string, afterNumber bool) bool {
 	word := strings.TrimRight(s, "0123456789")
 	switch word {
-	case "alpha", "beta", "milestone", "rc", "cr", "snapshot", "snap", "preview", "dev", "ea", "nightly", "incubating":
+	case "alpha", "beta", "milestone", "rc", "cr", "snapshot", "snap", "preview", "pre", "eap", "canary", "dev", "ea", "nightly", "incubating":
 		return true
 	case "a", "b":
 		return afterNumber && len(word) < len(s)

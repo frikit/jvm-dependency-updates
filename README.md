@@ -17,7 +17,7 @@ project (sbt build)
   org.scala-sbt:sbt                     1.9.9    -         -> 1.13.1  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-4 outdated (4 distinct), 0 current, 0 unchecked
+4 outdated, 0 current, 0 unchecked
 ```
 
 ## How it works
@@ -125,6 +125,19 @@ script over your own build — gets the same checks:
 included). `kind` is `library` (default), `plugin`, `bom`, `build` or
 `language`; set `managedBy` when a BOM/parent owns the version and `unchecked`
 with a reason to skip a lookup.
+
+## Known gaps (prototype)
+
+* Verified on real projects for sbt (1.11, 1.13) and Gradle (9.8); Maven and
+  Mill only on the fixtures in `testdata/`. Mill 0.11/0.12 have not been run.
+* Credentials, mirrors, Mill root-module tasks and Scala.js/Native naming are
+  covered by unit tests only.
+* Maven profiles, Gradle included builds and `buildSrc` are not exported.
+* A failing repository does not turn a dependency "unchecked" when another
+  repository answered; the failure is reported and `--strict` exits 2.
+* sbt 2 logs harmless "Cannot cache task" errors under `-v` (the meta-build
+  output is redirected to a temp dir).
+* No `--apply` (rewriting versions in place) yet.
 
 ## Development
 

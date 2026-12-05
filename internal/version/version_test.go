@@ -92,7 +92,7 @@ func TestQualifiersFollowVersionNumber(t *testing.T) {
 }
 
 func TestGitDescribeIsPreRelease(t *testing.T) {
-	for _, v := range []string{"0.12.17-2-7c55e0", "1.0.0-3-g1a2b3c4", "3.3.0-SNAP4"} {
+	for _, v := range []string{"0.12.17-2-7c55e0", "1.0.0-3-g1a2b3c4", "3.3.0-SNAP4", "2.0.0-pre1", "2024.1-eap", "1.0.0-canary.3"} {
 		if !IsPreRelease(v) {
 			t.Errorf("%s should be a pre-release", v)
 		}
