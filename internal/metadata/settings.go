@@ -125,6 +125,10 @@ func mirrorMatches(pattern string, repo model.Repository) bool {
 }
 
 func (s *settings) effective(r model.Repository) model.Repository {
+	// Maven mirrors only replace Maven-layout repositories.
+	if r.Layout == "ivy" {
+		return r
+	}
 	// Maven gives an exact repository ID precedence over the first wildcard.
 	for _, m := range s.Mirrors {
 		if r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID {

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -139,7 +141,7 @@ func TestCandidatePolicies(t *testing.T) {
 		{"opt in", "g", "a", "1", []string{"1.1-RC1"}, true, "1.1-RC1", ""},
 		{"prerelease upgrade", "g", "a", "1-RC1", []string{"1-RC2", "1"}, false, "1", ""},
 		{"keep flavour", "g", "a", "1-jre", []string{"2", "2-jre", "3-android", "4-jre-RC1"}, false, "2-jre", "2-jre"},
-		{"scala major", "org.scala-lang", "scala-library", "2.12.1", []string{"2.13.2", "3.0"}, true, "2.13.2", ""},
+		{"scala binary line", "org.scala-lang", "scala-library", "2.12.1", []string{"2.12.20", "2.13.2", "3.0"}, true, "2.12.20", ""},
 		{"other group", "other", "scala-library", "2.12", []string{"3.0"}, false, "3.0", "3.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,5 +201,39 @@ func TestManagedOwnersSkipLookup(t *testing.T) {
 				t.Fatalf("%+v", r)
 			}
 		})
+	}
+}
+
+func TestRepositoryErrorsAreGrouped(t *testing.T) {
+	p := project(library("a", "1"), library("b", "1"), library("c", "1"))
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+		return nil, errors.New("metadata request returned HTTP 402")
+	})})
+	if len(r.Errors) != 2 || !strings.Contains(r.Errors[0], "3 lookups") || !strings.Contains(r.Errors[1], "3 lookups") {
+		t.Fatalf("errors: %q", r.Errors)
+	}
+}
+
+func TestIvyRepositoryUsesIvyModule(t *testing.T) {
+	d := model.Dependency{Group: "uk.gov.hmrc", Artifact: "sbt-auto-build_2.12_1.0", IvyModule: "sbt-auto-build/scala_2.12/sbt_1.0", Version: "3.0.0", Kind: model.KindPlugin}
+	p := &model.Project{Modules: []model.Module{{Name: "build", Dependencies: []model.Dependency{d},
+		Repositories: []model.Repository{{ID: "m2", URL: "https://m2.invalid/"}, {ID: "ivy", URL: "https://ivy.invalid/", Layout: "ivy"}}}}}
+	var asked []string
+	var mu sync.Mutex
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(_ context.Context, repo model.Repository, g, a string) ([]string, error) {
+		mu.Lock()
+		asked = append(asked, repo.ID+"="+a)
+		mu.Unlock()
+		if repo.Layout == "ivy" {
+			return []string{"3.0.0", "3.1.0"}, nil
+		}
+		return nil, nil
+	})})
+	if r.Results[0].Latest != "3.1.0" {
+		t.Fatalf("result %+v, asked %v", r.Results[0], asked)
+	}
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"ivy=sbt-auto-build/scala_2.12/sbt_1.0", "m2=sbt-auto-build_2.12_1.0"}) {
+		t.Fatalf("asked %v", asked)
 	}
 }

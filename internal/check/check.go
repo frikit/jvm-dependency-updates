@@ -139,7 +139,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				r.Reason = "no repositories declared"
 			default:
 				for _, repo := range repos {
-					key := coordinate{repo, d.Group, d.Artifact}
+					artifact := d.Artifact
+					if repo.Layout == "ivy" && d.IvyModule != "" {
+						artifact = d.IvyModule
+					}
+					key := coordinate{repo, d.Group, artifact}
 					job := cache[key]
 					if job == nil {
 						job = &lookup{coordinate: key}
@@ -154,6 +158,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		}
 	}
 	fetch(ctx, jobs, opts)
+	// One line per repository and failure, not per coordinate: a dead
+	// repository otherwise floods the report.
+	type failure struct{ repo, message string }
+	failures := map[failure][]string{}
+	var order []failure
 	for _, job := range jobs {
 		if job.err != nil {
 			id := job.repo.ID
@@ -162,7 +171,19 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 					id = u.Hostname()
 				}
 			}
-			report.Errors = append(report.Errors, fmt.Sprintf("%s:%s (%s): %v", job.group, job.artifact, id, job.err))
+			f := failure{id, job.err.Error()}
+			if failures[f] == nil {
+				order = append(order, f)
+			}
+			failures[f] = append(failures[f], job.group+":"+job.artifact)
+		}
+	}
+	for _, f := range order {
+		coords := failures[f]
+		if len(coords) == 1 {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s (%s): %s", coords[0], f.repo, f.message))
+		} else {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s: %s (%d lookups, e.g. %s)", f.repo, f.message, len(coords), coords[0]))
 		}
 	}
 	for i, deps := range sources {
@@ -220,12 +241,26 @@ func scalaMajor(v string) string {
 	return v
 }
 
+// scalaLine is the binary line a Scala 2 artifact must stay on (2.12, 2.13);
+// for other versions it is the major version.
+func scalaLine(v string) string {
+	major := scalaMajor(v)
+	if major != "2" {
+		return major
+	}
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return major
+	}
+	return "2." + scalaMajor(parts[1])
+}
+
 func evaluate(r *Result, repos []*lookup, allowPre bool) {
 	d := r.Dependency
 	allowPre = allowPre || version.IsPreRelease(d.Version)
 	flavour := version.Flavour(d.Version)
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
-	major := scalaMajor(d.Version)
+	major := scalaLine(d.Version)
 	var found, failed, hasVersions bool
 	for _, repo := range repos {
 		if repo.err != nil {
@@ -242,7 +277,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
 				r.RepositoryID = repo.repo.ID
 			}
-			if order <= 0 || (!allowPre && version.IsPreRelease(v)) || version.Flavour(v) != flavour || (lockMajor && (major == "" || scalaMajor(v) != major)) {
+			if order <= 0 || (!allowPre && version.IsPreRelease(v)) || version.Flavour(v) != flavour || (lockMajor && (major == "" || scalaLine(v) != major)) {
 				continue
 			}
 			slot := &r.Major

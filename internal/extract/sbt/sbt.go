@@ -52,8 +52,9 @@ type rawDep struct {
 }
 
 type rawRepo struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
+	ID     string `json:"id"`
+	URL    string `json:"url"`
+	Layout string `json:"layout"`
 }
 
 type rawModule struct {
@@ -190,6 +191,8 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		sbtV, scalaV := attr(d.Attributes, "sbtVersion"), attr(d.Attributes, "scalaVersion")
 		if sbtV != "" && scalaV != "" && md.Artifact == d.Name {
 			md.Artifact = fmt.Sprintf("%s_%s_%s", d.Name, scalaV, sbtV)
+			// Ivy-style sbt plugin repositories nest the cross versions as directories.
+			md.IvyModule = fmt.Sprintf("%s/scala_%s/sbt_%s", d.Name, scalaV, sbtV)
 		}
 		md.Source = &model.Source{File: filepath.Join(dir, "project")}
 		meta.Dependencies = append(meta.Dependencies, md)
@@ -278,7 +281,7 @@ func repos(rs []rawRepo) []model.Repository {
 		if r.ID == "public" && strings.Contains(u, "repo1.maven.org") {
 			r.ID = "central"
 		}
-		out = append(out, model.Repository{ID: r.ID, URL: u})
+		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout})
 	}
 	return out
 }

@@ -24,7 +24,17 @@ Compile / sourceGenerators += Def.task {
       "attributes" -> obj(m.extraAttributes.toSeq.map { case (k, v) => (k, q(v)) })
     ))
   }
-  val repos = externalResolvers.value.collect { case r: MavenRepository => obj(Seq("id" -> q(r.name), "url" -> q(r.root))) }
+  val ivyStyle = "[organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)"
+  val repos = externalResolvers.value.flatMap {
+    case r: MavenRepository => Seq(obj(Seq("id" -> q(r.name), "url" -> q(r.root))))
+    case r: URLRepository =>
+      r.patterns.ivyPatterns.headOption.toSeq.flatMap { p =>
+        val i = if (p.contains(ivyStyle)) p.indexOf("[organisation]") else -1
+        if (i > 0 && !r.patterns.isMavenCompatible) Seq(obj(Seq("id" -> q(r.name), "url" -> q(p.substring(0, i)), "layout" -> q("ivy"))))
+        else Nil
+      }
+    case _ => Nil
+  }
   val json = obj(Seq(
     "scalaVersion" -> q(sv),
     "scalaBinaryVersion" -> q(sbv),

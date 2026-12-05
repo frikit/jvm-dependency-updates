@@ -171,9 +171,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "jvmup:", err)
 		return 2
 	}
-	for _, e := range r.Errors {
-		fmt.Fprintln(stderr, "jvmup: repository error:", e)
-	}
+	// Text, markdown and JSON reports carry r.Errors themselves.
 	switch {
 	case c.strict && (r.Unchecked() > 0 || len(r.Errors) > 0):
 		return 2

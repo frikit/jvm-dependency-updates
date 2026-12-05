@@ -60,6 +60,10 @@ type Dependency struct {
 	// ManagedBy names the BOM/platform/property that owns the version, when known.
 	ManagedBy string  `json:"managedBy,omitempty"`
 	Source    *Source `json:"source,omitempty"`
+	// IvyModule is the path below the organisation directory in an Ivy-layout
+	// repository, e.g. "sbt-auto-build/scala_2.12/sbt_1.0" for an sbt 1 plugin.
+	// Defaults to Artifact. Only used with Repository.Layout "ivy".
+	IvyModule string `json:"ivyModule,omitempty"`
 	// Unchecked, when non-empty, tells the core not to look this dependency up
 	// and to report it as unchecked with this reason (local project, file dep,
 	// dynamic version the exporter could not resolve, ...).
@@ -72,10 +76,12 @@ type Source struct {
 	Line int    `json:"line,omitempty"`
 }
 
-// Repository is a Maven-layout repository.
+// Repository is a Maven-layout repository, or an Ivy-layout one using sbt's
+// ivyStylePatterns ([organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)[revision]/...).
 type Repository struct {
-	ID  string `json:"id,omitempty"`
-	URL string `json:"url"`
+	ID     string `json:"id,omitempty"`
+	URL    string `json:"url"`
+	Layout string `json:"layout,omitempty"` // "" or "maven" (default) | "ivy"
 }
 
 // Well-known repositories exporters may use as implicit defaults.

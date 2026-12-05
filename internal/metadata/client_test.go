@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +38,9 @@ func TestHTTPStatuses(t *testing.T) {
 	for _, code := range []int{200, 401, 403, 404, 500} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/repo/org/example/lib_2.13/maven-metadata.xml" || r.UserAgent() != "jvmup" {
+				// A 404 on the metadata falls back to the directory listing.
+				listing := code == 404 && r.URL.Path == "/repo/org/example/lib_2.13/"
+				if (r.URL.Path != "/repo/org/example/lib_2.13/maven-metadata.xml" && !listing) || r.UserAgent() != "jvmup" {
 					t.Errorf("unexpected request %s %s", r.URL.Path, r.UserAgent())
 				}
 				w.WriteHeader(code)
@@ -291,7 +294,8 @@ func TestFailureRetryAndNegativeCache(t *testing.T) {
 			t.Fatalf("call %d: %v %v", i, vs, err)
 		}
 	}
-	if hits.Load() != 2 {
+	// 500, then 404 on the metadata and 404 on the listing fallback, then cached.
+	if hits.Load() != 3 {
 		t.Errorf("expected one retry and one cached 404, got %d requests", hits.Load())
 	}
 }
@@ -300,6 +304,46 @@ func TestDecodeASCIIMetadata(t *testing.T) {
 	doc := `<?xml version='1.0' encoding='US-ASCII'?><metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>`
 	vs, err := decode(strings.NewReader(doc))
 	if err != nil || len(vs) != 2 {
+		t.Fatalf("got %v, %v", vs, err)
+	}
+}
+
+func TestIvyDirectoryListing(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ivy2/uk.gov.hmrc/sbt-auto-build/scala_2.12/sbt_1.0/" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `<html><body><a href="../">../</a><a href="3.23.0/">3.23.0/</a>
+		<a href="/ivy2/uk.gov.hmrc/sbt-auto-build/scala_2.12/sbt_1.0/3.24.0/">3.24.0/</a><a href="maven-metadata.xml">x</a></body></html>`)
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	repo := model.Repository{ID: "hmrc-ivy", URL: s.URL + "/ivy2/", Layout: "ivy"}
+	vs, err := c.Versions(t.Context(), repo, "uk.gov.hmrc", "sbt-auto-build/scala_2.12/sbt_1.0")
+	if err != nil || !slices.Equal(vs, []string{"3.23.0", "3.24.0"}) {
+		t.Fatalf("got %v, %v", vs, err)
+	}
+	vs, err = c.Versions(t.Context(), repo, "uk.gov.hmrc", "nothing-here")
+	if err != nil || vs != nil {
+		t.Fatalf("missing module: %v, %v", vs, err)
+	}
+	if _, err := c.Versions(t.Context(), repo, "uk.gov.hmrc", "a/../../etc"); err == nil {
+		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestMavenListingFallback(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/m2/uk/gov/hmrc/lib_3/" {
+			fmt.Fprint(w, `<a href="../">../</a><a href="10.0.0/">10.0.0/</a><a href="10.9.0/">10.9.0/</a>`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer s.Close()
+	vs, err := NewClient(Options{HomeDir: t.TempDir()}).Versions(t.Context(), repo(s.URL+"/m2/"), "uk.gov.hmrc", "lib_3")
+	if err != nil || !slices.Equal(vs, []string{"10.0.0", "10.9.0"}) {
 		t.Fatalf("got %v, %v", vs, err)
 	}
 }

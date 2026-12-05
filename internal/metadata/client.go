@@ -94,7 +94,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		return nil, &Error{message: "cannot read repository settings: " + c.initErr.Error(), cause: c.initErr}
 	}
 	repo = c.settings.effective(repo)
-	k := key{strings.TrimRight(repo.URL, "/"), group, artifact}
+	k := key{repo.Layout + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -142,7 +142,12 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 
 func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
 	// A coordinate is a sequence of path components under the repository root.
+	// Maven: group/with/slashes/artifact. Ivy: dotted.group/module[/scala_x/sbt_y].
 	parts := append(strings.Split(group, "."), artifact)
+	ivy := repo.Layout == "ivy"
+	if ivy {
+		parts = append([]string{group}, strings.Split(artifact, "/")...)
+	}
 	for _, p := range parts {
 		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\%\x00") {
 			return nil, errors.New("invalid Maven coordinate")
@@ -160,6 +165,10 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 	}
 	if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("expected an HTTP(S) or file repository URL")
+	}
+	dir := u.JoinPath(parts...)
+	if ivy {
+		return c.listVersions(ctx, repo, dir)
 	}
 	u = u.JoinPath(append(parts, "maven-metadata.xml")...)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -189,7 +198,9 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNotFound:
-		return nil, nil
+		// Some repositories (Artifactory "open" mirrors, plain file servers)
+		// publish no maven-metadata.xml; fall back to the directory listing.
+		return c.listVersions(ctx, repo, dir)
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
@@ -256,3 +267,64 @@ var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 
 // redactURLs drops URLs (which may embed credentials) from error text.
 func redactURLs(s string) string { return urlPattern.ReplaceAllString(s, "<url>") }
+
+// hrefPattern finds links in a repository directory listing.
+var hrefPattern = regexp.MustCompile(`(?i)href="([^"?#]+)"`)
+
+// listVersions lists the version directories of a module (Ivy layout, or a
+// Maven layout without maven-metadata.xml) from the server's HTML directory listing (Artifactory, Nexus, nginx autoindex and
+// S3-style listings all link each revision as "<revision>/").
+func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *url.URL) ([]string, error) {
+	listing := *dir
+	listing.Path = strings.TrimRight(listing.Path, "/") + "/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listing.String(), nil)
+	if err != nil {
+		return nil, errors.New("invalid listing request")
+	}
+	req.Header.Set("User-Agent", "jvmup")
+	if cred := c.settings.credentials(repo.ID, &listing); cred.Username != "" {
+		req.SetBasicAuth(cred.Username, cred.Password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()), cause: err}
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return nil, nil
+	case http.StatusOK:
+	default:
+		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode)}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, &Error{message: "listing read failed", cause: err}
+	}
+	seen := map[string]bool{}
+	var vs []string
+	for _, m := range hrefPattern.FindAllSubmatch(body, -1) {
+		href := string(m[1])
+		if !strings.HasSuffix(href, "/") {
+			continue
+		}
+		name := strings.TrimSuffix(href, "/")
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			name = name[i+1:]
+		}
+		if unescaped, err := url.PathUnescape(name); err == nil {
+			name = unescaped
+		}
+		// Revisions start with a digit; this skips "../", "scala_2.12/" and friends.
+		if name == "" || name[0] < '0' || name[0] > '9' || seen[name] {
+			continue
+		}
+		seen[name] = true
+		vs = append(vs, name)
+	}
+	return vs, nil
+}
