@@ -2,7 +2,7 @@
 
 One native binary that reports available updates for the dependencies and
 build plugins of **sbt, Mill, Maven and Gradle** builds — Java, Scala and
-Kotlin alike — without installing anything into the build.
+Kotlin alike — without installing anything into the build. (Prototype.)
 
 ```
 $ jvmup
@@ -28,27 +28,30 @@ build ──(thin exporter)──▶ dependency model (JSON) ──(native core)
 
 * **Exporters** ask the build tool what is *declared* (not the resolved
   graph): libraries, BOMs/platforms, build plugins, the build tool itself and
-  the repositories the build uses. Each one uses the tool's own machinery and
-  leaves the project untouched:
+  the repositories the build uses. Each one uses the tool's own machinery;
+  nothing is added to your sources or build files (the tools still write
+  their usual caches, e.g. sbt's `project/target`):
 
   | Tool | How | Verified with |
   |---|---|---|
   | sbt | a temporary AutoPlugin injected with `--addPluginSbtFile`; a source generator in the same injected file bakes the meta-build's plugins into it, so one sbt run exports both | sbt 1.9.9, 1.11.7, 1.13.0, 2.1.1 |
-  | Mill | `mill showNamed` (JSON on stdout) for all modules, and `--meta-level 1` for build plugins | Mill 1.4.1 |
+  | Mill | `mill resolve __`, then `mill showNamed` (JSON on stdout) for the dependency tasks that exist, and `--meta-level 1` for build plugins | Mill 1.4.1 |
   | Maven | one `help:effective-pom` run for the reactor, matched against the raw POMs so only what you declared is reported; properties, imported BOMs, external parents and the Maven wrapper are understood | Maven 3.10.2 |
   | Gradle | one Groovy init script (works for Groovy and Kotlin DSL) that reads declared dependencies, constraints, platforms, buildscript classpath, `plugins {}` requests and repositories; it never resolves anything | Gradle 8.5, 9.8.1, 9.9.3 |
 
 * The **core** (Go, standard library only) fetches `maven-metadata.xml` from
   exactly the repositories the build declares — concurrently, cached,
   with credentials from `~/.m2/settings.xml`, `~/.sbt/.credentials` or
-  `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`, and Maven mirrors applied. It falls
-  back to directory listings for repositories without metadata and supports
-  sbt's Ivy-style plugin repositories.
+  `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`. Mirrors from `~/.m2/settings.xml`
+  apply to every Maven-layout lookup, whichever build tool declared the
+  repository. It falls back to directory listings for repositories without
+  metadata and supports sbt's Ivy-style plugin repositories. (Credentials
+  and mirrors are covered by unit tests only so far.)
 
 ## Install
 
 ```sh
-go install github.com/frikit/jvmup/cmd/jvmup@latest   # or: go build -o jvmup ./cmd/jvmup
+go build -o jvmup ./cmd/jvmup     # Go 1.25+; no third-party modules
 ```
 
 ## Use

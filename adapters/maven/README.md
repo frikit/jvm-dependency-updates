@@ -22,4 +22,9 @@ To call it from a Maven lifecycle (for example in CI), use the exec plugin:
 </plugin>
 ```
 
-and run `mvn exec:exec -N`.
+and run `mvn exec:exec -N`. Without touching the POM:
+
+```sh
+mvn -q -N org.codehaus.mojo:exec-maven-plugin:3.5.0:exec -Dexec.executable=jvmup \
+    '-Dexec.args=--fail-on-updates ${maven.multiModuleProjectDirectory}'
+```
