@@ -1,0 +1,315 @@
+// Package sbt exports an sbt build (1.x and 2.x) without installing anything
+// in it: a temporary AutoPlugin is compiled into the meta-build through sbt's
+// --addPluginSbtFile, and a source generator in the same injected file bakes
+// the meta-build's own dependencies (the sbt plugins) into that AutoPlugin, so
+// one sbt run exports both the build and its plugins.
+package sbt
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/frikit/jvmup/internal/extract"
+	"github.com/frikit/jvmup/internal/model"
+)
+
+//go:embed assets/JvmupExportPlugin.scala
+var pluginSource []byte
+
+//go:embed assets/inject.sbt
+var injectTemplate string
+
+// Extractor implements extract.Extractor for sbt.
+type Extractor struct{}
+
+func (Extractor) Name() string { return "sbt" }
+
+func (Extractor) Detect(dir string) bool {
+	if exists(filepath.Join(dir, "build.sbt")) {
+		return true
+	}
+	return readSbtVersion(dir) != ""
+}
+
+// raw* mirror the JSON written by the injected plugin.
+type rawDep struct {
+	Group        string            `json:"group"`
+	Name         string            `json:"name"`
+	Artifact     string            `json:"artifact"`
+	Version      string            `json:"version"`
+	CrossVersion string            `json:"crossVersion"`
+	Scope        string            `json:"scope"`
+	Attributes   map[string]string `json:"attributes"`
+}
+
+type rawRepo struct {
+	ID  string `json:"id"`
+	URL string `json:"url"`
+}
+
+type rawModule struct {
+	Name               string    `json:"name"`
+	ScalaVersion       string    `json:"scalaVersion"`
+	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
+	Dependencies       []rawDep  `json:"dependencies"`
+	Repositories       []rawRepo `json:"repositories"`
+}
+
+type rawMeta struct {
+	ScalaVersion       string    `json:"scalaVersion"`
+	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
+	SbtBinaryVersion   string    `json:"sbtBinaryVersion"`
+	Dependencies       []rawDep  `json:"dependencies"`
+	Repositories       []rawRepo `json:"repositories"`
+}
+
+type rawExport struct {
+	SbtVersion string      `json:"sbtVersion"`
+	Modules    []rawModule `json:"modules"`
+	Meta       rawMeta     `json:"meta"`
+}
+
+func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "jvmup-sbt-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+
+	src := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(src, "JvmupExportPlugin.scala"), pluginSource, 0o644); err != nil {
+		return nil, err
+	}
+	inject := strings.NewReplacer(
+		"@SRC@", scalaPath(src),
+		"@TARGET@", scalaPath(filepath.Join(tmp, "meta-target")),
+	).Replace(injectTemplate)
+	injectFile := filepath.Join(tmp, "jvmup-inject.sbt")
+	if err := os.WriteFile(injectFile, []byte(inject), 0o644); err != nil {
+		return nil, err
+	}
+	out := filepath.Join(tmp, "model.json")
+
+	bin := opts.Command
+	if bin == "" {
+		bin = "sbt"
+	}
+	// --server: sbt 2 runners default to the thin client. -batch: never wait
+	// for input. Server autostart is off so we never collide with an IDE's sbt.
+	args := []string{
+		"--server", "--batch",
+		"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false",
+		"--addPluginSbtFile=" + injectFile,
+		"jvmupExport " + out,
+	}
+	var logBuf tailBuffer
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	cmd.Stdin = nil
+	if opts.Log != nil {
+		cmd.Stdout = io.MultiWriter(opts.Log, &logBuf)
+	} else {
+		cmd.Stdout = &logBuf
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("sbt export failed: %v\n%s", err, logBuf.Tail(40))
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		return nil, fmt.Errorf("sbt export wrote no model: %v\n%s", err, logBuf.Tail(40))
+	}
+	var raw rawExport
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("sbt export: bad JSON: %w", err)
+	}
+	return toModel(dir, &raw), nil
+}
+
+func toModel(dir string, raw *rawExport) *model.Project {
+	p := &model.Project{
+		SchemaVersion: model.SchemaVersion,
+		Tool:          "sbt",
+		ToolVersion:   raw.SbtVersion,
+		Root:          dir,
+	}
+	// Local project coordinates are not looked up.
+	for _, m := range raw.Modules {
+		mod := model.Module{
+			Name:               m.Name,
+			ScalaVersion:       m.ScalaVersion,
+			ScalaBinaryVersion: m.ScalaBinaryVersion,
+			Repositories:       repos(m.Repositories),
+		}
+		for _, d := range m.Dependencies {
+			mod.Dependencies = append(mod.Dependencies, dep(d, model.KindLibrary))
+		}
+		p.Modules = append(p.Modules, mod)
+	}
+
+	// The meta-build: sbt itself, sbt plugins and other build dependencies.
+	meta := model.Module{
+		Name:               "project (sbt build)",
+		ScalaVersion:       raw.Meta.ScalaVersion,
+		ScalaBinaryVersion: raw.Meta.ScalaBinaryVersion,
+		Repositories:       repos(raw.Meta.Repositories),
+	}
+	if raw.SbtVersion != "" {
+		meta.Dependencies = append(meta.Dependencies, model.Dependency{
+			Group: "org.scala-sbt", Artifact: "sbt", Name: "sbt", Version: raw.SbtVersion,
+			Kind: model.KindBuildDep, Source: &model.Source{File: filepath.Join(dir, "project", "build.properties")},
+		})
+	}
+	for _, d := range raw.Meta.Dependencies {
+		if isScalaLibrary(d.Group, d.Name) {
+			continue // chosen by sbt itself, follows the sbt version
+		}
+		kind := model.KindBuildDep
+		if isPlugin(d) {
+			kind = model.KindPlugin
+		}
+		md := dep(d, kind)
+		// sbt 1.x plugins carry their cross version as extra attributes; the
+		// Maven-style published name is name_<scala>_<sbt>.
+		sbtV, scalaV := attr(d.Attributes, "sbtVersion"), attr(d.Attributes, "scalaVersion")
+		if sbtV != "" && scalaV != "" && md.Artifact == d.Name {
+			md.Artifact = fmt.Sprintf("%s_%s_%s", d.Name, scalaV, sbtV)
+		}
+		md.Source = &model.Source{File: filepath.Join(dir, "project")}
+		meta.Dependencies = append(meta.Dependencies, md)
+	}
+	if len(meta.Dependencies) > 0 {
+		p.Modules = append(p.Modules, meta)
+	}
+	return p
+}
+
+func dep(d rawDep, kind string) model.Dependency {
+	artifact := d.Artifact
+	if artifact == "" {
+		artifact = d.Name
+	}
+	if isScalaLibrary(d.Group, d.Name) {
+		kind = model.KindScala
+	}
+	md := model.Dependency{
+		Group:        d.Group,
+		Artifact:     artifact,
+		Name:         d.Name,
+		Version:      d.Version,
+		Kind:         kind,
+		Scope:        scope(d.Scope),
+		CrossVersion: crossVersion(d.CrossVersion),
+	}
+	if strings.HasPrefix(d.Version, "$") || d.Version == "" {
+		md.Unchecked = "no version"
+	}
+	return md
+}
+
+func isScalaLibrary(group, name string) bool {
+	return group == "org.scala-lang" && (name == "scala-library" || name == "scala3-library")
+}
+
+func isPlugin(d rawDep) bool {
+	if attr(d.Attributes, "sbtVersion") != "" {
+		return true
+	}
+	return strings.Contains(d.Artifact, "_sbt2_") || strings.HasSuffix(d.Artifact, "_2.12_1.0")
+}
+
+func attr(m map[string]string, k string) string {
+	if v, ok := m["e:"+k]; ok {
+		return v
+	}
+	return m[k]
+}
+
+// scope maps sbt configuration strings ("test", "provided", "plugin->default(compile)").
+func scope(c string) string {
+	if c == "" {
+		return "compile"
+	}
+	if strings.HasPrefix(c, "plugin->") {
+		return "compiler-plugin"
+	}
+	if i := strings.IndexAny(c, "-;,"); i > 0 {
+		return c[:i]
+	}
+	return c
+}
+
+func crossVersion(c string) string {
+	switch c {
+	case "disabled", "":
+		return "none"
+	case "binary", "full", "constant", "patch":
+		return c
+	default:
+		return c
+	}
+}
+
+func repos(rs []rawRepo) []model.Repository {
+	var out []model.Repository
+	seen := map[string]bool{}
+	for _, r := range rs {
+		u := r.URL
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		if r.ID == "public" && strings.Contains(u, "repo1.maven.org") {
+			r.ID = "central"
+		}
+		out = append(out, model.Repository{ID: r.ID, URL: u})
+	}
+	return out
+}
+
+func readSbtVersion(dir string) string {
+	f, err := os.Open(filepath.Join(dir, "project", "build.properties"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "sbt.version" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func scalaPath(p string) string { return filepath.ToSlash(p) }
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// tailBuffer keeps the build log for error messages.
+type tailBuffer struct{ bytes.Buffer }
+
+func (t *tailBuffer) Tail(n int) string {
+	lines := strings.Split(strings.TrimRight(t.String(), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}

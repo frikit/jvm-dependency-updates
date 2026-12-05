@@ -1,0 +1,40 @@
+// Injected by jvmup with --addPluginSbtFile for one run. Applies to the meta-build
+// (project/). Compiles with Scala 2.12 (sbt 1.x) and Scala 3 (sbt 2.x).
+
+target := file("@TARGET@")
+
+Compile / unmanagedSourceDirectories += file("@SRC@")
+
+Compile / sourceGenerators += Def.task {
+  def q(s: String): String = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+  def obj(fields: Seq[(String, String)]): String = fields.map { case (k, v) => q(k) + ":" + v }.mkString("{", ",", "}")
+  val sv = scalaVersion.value
+  val sbv = scalaBinaryVersion.value
+  val deps = libraryDependencies.value.map { m =>
+    val physical =
+      try CrossVersion(m.crossVersion, sv, sbv).map(f => f(m.name)).getOrElse(m.name)
+      catch { case _: Throwable => m.name }
+    obj(Seq(
+      "group" -> q(m.organization),
+      "name" -> q(m.name),
+      "artifact" -> q(physical),
+      "version" -> q(m.revision),
+      "crossVersion" -> q(m.crossVersion.getClass.getSimpleName.stripSuffix("$").toLowerCase),
+      "scope" -> q(m.configurations.getOrElse("")),
+      "attributes" -> obj(m.extraAttributes.toSeq.map { case (k, v) => (k, q(v)) })
+    ))
+  }
+  val repos = externalResolvers.value.collect { case r: MavenRepository => obj(Seq("id" -> q(r.name), "url" -> q(r.root))) }
+  val json = obj(Seq(
+    "scalaVersion" -> q(sv),
+    "scalaBinaryVersion" -> q(sbv),
+    "sbtBinaryVersion" -> q(sbtBinaryVersion.value),
+    "dependencies" -> deps.mkString("[", ",", "]"),
+    "repositories" -> repos.mkString("[", ",", "]")
+  ))
+  val out = (Compile / sourceManaged).value / "jvmup" / "JvmupMeta.scala"
+  // Base64 keeps the generated literal free of any quoting or escape issue.
+  val b64 = java.util.Base64.getEncoder.encodeToString(json.getBytes("UTF-8"))
+  IO.write(out, "package jvmup\nobject JvmupMeta { val json: String = new String(java.util.Base64.getDecoder.decode(\"" + b64 + "\"), \"UTF-8\") }\n")
+  Seq(out)
+}.taskValue

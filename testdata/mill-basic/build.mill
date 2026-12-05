@@ -1,4 +1,6 @@
 //| mill-version: 1.4.1
+//| mvnDeps:
+//| - com.goyeau::mill-scalafix::0.6.0
 package build
 import mill.*, scalalib.*
 
@@ -14,5 +16,8 @@ object core extends ScalaModule {
   }
 }
 object app extends JavaModule {
+  def repositories = Seq("https://oss.sonatype.org/content/repositories/releases")
+  def bomMvnDeps = Seq(mvn"com.fasterxml.jackson:jackson-bom:2.15.0")
+  def compileMvnDeps = Seq(mvn"org.projectlombok:lombok:1.18.26")
   def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
 }
