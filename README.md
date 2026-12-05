@@ -102,15 +102,14 @@ or an incomplete check (with `--strict`).
 
 ## Build-tool tasks (optional)
 
-For people who prefer `sbt dependencyUpdates`-style tasks, `plugins/` has
-drop-in files that call the binary:
+The optional plugins and drop-ins call the installed binary from the build root.
 
-| Tool | File | Then run |
+| Tool | Setup | Then run |
 |---|---|---|
 | sbt | copy `plugins/sbt/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
-| Gradle | copy `plugins/gradle/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
+| Gradle | [Install the Gradle plugin or use the init script](plugins/gradle/README.md) | `gradle --no-daemon jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
 | Mill | paste `plugins/mill/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
-| Maven | see `plugins/maven/README.md` (exec plugin) | `mvn exec:exec -N` |
+| Maven | [Install the Maven plugin or use the exec recipe](plugins/maven/README.md) | `mvn io.github.frikit:jvmup-maven-plugin:0.1.0-SNAPSHOT:updates` |
 
 ## Other build tools
 

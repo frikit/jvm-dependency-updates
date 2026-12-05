@@ -1,0 +1,6 @@
+#!/bin/sh
+pwd -P >> "cwd-$STUB_EXIT"
+printf '%s\n' "$@" >> "args-$STUB_EXIT"
+echo "stdout-marker-$STUB_EXIT"
+echo "stderr-marker-$STUB_EXIT" >&2
+exit "$STUB_EXIT"
