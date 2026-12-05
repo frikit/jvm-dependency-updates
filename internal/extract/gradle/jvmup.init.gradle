@@ -67,19 +67,17 @@ def libraryDependencies(project) {
         it.class.name.startsWith('org.jetbrains.kotlin.gradle.') && it.hasProperty('pluginVersion')
     }
     project.configurations.each { config ->
-        // KGP installs its own version of Kotlin tools on its resolvable toolchain
-        // configurations. Keep user-facing scopes, custom configurations and overrides.
+        // KGP toolchain defaults can be versionless until resolution. Keep tools
+        // with explicit version overrides and dependencies in user-facing scopes.
         def kotlinTools = kotlinPlugin && config.canBeResolved && config.name ==~
             /kotlin(?:BuildToolsApiClasspath|(?:Native)?Compiler(?:Plugin)?Classpath.*|InternalAbiValidation|KlibCommonizerClasspath)/
 
-        // Realize defaultDependencies/withDependencies (e.g. Kotlin stdlib).
-        // incoming.dependencies includes parents, so only iterate the direct set below.
-        config.incoming.dependencies
+        // Only read direct declarations. Accessing incoming.dependencies runs plugin
+        // dependency hooks, which can resolve configurations during model collection.
         config.dependencies.withType(ExternalModuleDependency).each {
             def dep = declaration(it, config.name, libraryKind(it))
-            if (!(kotlinTools && dep.group == 'org.jetbrains.kotlin' && dep.version == kotlinPlugin.pluginVersion)) {
-                deps << dep
-            }
+            if (kotlinTools && dep.group == 'org.jetbrains.kotlin' && (!dep.version || dep.version == kotlinPlugin.pluginVersion)) return
+            deps << dep
         }
         config.dependencyConstraints.each {
             deps << declaration(it, config.name, libraryKind(it))

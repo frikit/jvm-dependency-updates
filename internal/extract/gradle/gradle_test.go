@@ -202,3 +202,37 @@ func TestUnreachableRepository(t *testing.T) {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 }
+
+func TestExportDoesNotRunDependencyHooks(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"settings.gradle": "rootProject.name = 'declaration-only'",
+		"build.gradle": `
+def detached = configurations.detachedConfiguration()
+detached.incoming.beforeResolve { throw new GradleException('export attempted resolution') }
+configurations.create('pluginDefaults') {
+    defaultDependencies { detached.resolve() }
+}
+configurations.create('declared') {
+    withDependencies { detached.resolve() }
+}
+dependencies { declared 'example:direct:1.0' }
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Modules[0]
+	wantDependency(t, m, "example", "direct", "1.0", "declared", "library")
+	if len(m.Dependencies) != 1 {
+		t.Fatalf("unexpected dependencies: %+v", m.Dependencies)
+	}
+}
