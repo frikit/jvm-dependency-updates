@@ -86,7 +86,14 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, fmt.Errorf("read Gradle export: %w", err)
 	}
-	return parseModel(data)
+	p, err := parseModel(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := addCatalogSources(p); err != nil {
+		return nil, fmt.Errorf("read Gradle version catalog: %w", err)
+	}
+	return p, nil
 }
 
 func parseModel(data []byte) (*model.Project, error) {
