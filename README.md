@@ -51,7 +51,7 @@ build ──(thin exporter)──▶ dependency model (JSON) ──(native core)
 ## Install
 
 ```sh
-go build -o jvmup ./cmd/jvmup     # Go 1.25+; no third-party modules
+go build -o jvmup ./cmd/jvmup     # Go 1.27 (see go.mod); no third-party modules
 ```
 
 ## Use
