@@ -1,0 +1,6 @@
+#!/bin/sh
+pwd -P > cwd
+printf '%s\n' "$@" > args
+echo "stub stdout"
+echo "stub stderr" >&2
+exit "${JVMUP_TEST_EXIT:?}"

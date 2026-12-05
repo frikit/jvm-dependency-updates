@@ -1,0 +1,6 @@
+set -eu
+cat > run-stub <<WRAPPER
+#!/bin/sh
+JVMUP_TEST_EXIT=$1 exec sh ./stub "\$@"
+WRAPPER
+chmod +x run-stub

@@ -107,14 +107,13 @@ or an incomplete check (with `--strict`).
 
 ## Build-tool tasks (optional)
 
-For people who prefer `sbt dependencyUpdates`-style tasks, `plugins/` has
-drop-in files that call the binary:
+The optional adapters in `plugins/` run the native binary from the build tool.
 
-| Tool | File | Then run |
+| Tool | Installation | Then run |
 |---|---|---|
-| sbt | copy `plugins/sbt/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
+| sbt | [install sbt-jvmup](plugins/sbt/) or copy `plugins/sbt/drop-in/JvmupPlugin.scala` to `~/.sbt/1.0/plugins/` (sbt 1), `~/.config/sbt/2/plugins/` (sbt 2) or `project/` | `sbt jvmupUpdates` |
 | Gradle | copy `plugins/gradle/jvmup.gradle` to `~/.gradle/init.d/` | `gradle jvmupUpdates -PjvmupArgs="--fail-on-updates"` |
-| Mill | paste `plugins/mill/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
+| Mill | [install mill-jvmup and mix in JvmupModule](plugins/mill/) or paste `plugins/mill/drop-in/jvmup.mill` into `build.mill` | `./mill jvmupUpdates` |
 | Maven | see `plugins/maven/README.md` (exec plugin) | `mvn exec:exec -N` |
 
 ## Other build tools
