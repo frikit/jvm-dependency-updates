@@ -32,14 +32,22 @@ func example() *check.Report {
 	dynamic := mk("tools", "changing", "1.+", "unchecked")
 	dynamic.Reason = "dynamic version"
 	current := mk("app", "stable", "3", "current")
-	return &check.Report{Project: p, Results: []check.Result{lib, plugin, absent, dynamic, current}, Errors: []string{"org.test:internal (backup): HTTP 500"}}
+	lib.Dependency.Scope = "compile"
+	testLib := lib
+	testLib.Dependency.Scope = "test"
+	testLib.Dependency.Source = &model.Source{File: "build.sbt", Line: 42}
+	otherLib := lib
+	otherLib.Module = "tools"
+	owned := mk("app", "owned", "1.0", "managed")
+	owned.Dependency.ManagedBy = "parent org.example:parent"
+	return &check.Report{Project: p, Results: []check.Result{lib, plugin, absent, dynamic, current, testLib, otherLib, owned}, Errors: []string{"org.test:internal (backup): HTTP 500"}}
 }
 
 func TestGolden(t *testing.T) {
 	for _, format := range []string{"text", "markdown", "json"} {
 		t.Run(format, func(t *testing.T) {
 			var b bytes.Buffer
-			if err := Write(&b, example(), format, Options{}); err != nil {
+			if err := Write(&b, example(), format, Options{ShowCurrent: format != "json"}); err != nil {
 				t.Fatal(err)
 			}
 			want, err := os.ReadFile("testdata/" + format + ".golden")
@@ -64,6 +72,12 @@ func TestDisplayOptions(t *testing.T) {
 		}
 		if strings.Contains(plain.String(), "stable") || !strings.Contains(shown.String(), "stable") {
 			t.Error(format, "current visibility")
+		}
+		if strings.Contains(plain.String(), "owned") != (format == "json") || !strings.Contains(shown.String(), "parent org.example:parent") {
+			t.Error(format, "managed visibility or owner")
+		}
+		if format != "json" && !strings.Contains(shown.String(), "Managed") {
+			t.Error(format, "missing managed group")
 		}
 		if strings.Contains(plain.String(), "\x1b") || strings.Contains(shown.String(), "\x1b") != (format == "" || format == "text") {
 			t.Error(format, "color")
@@ -113,5 +127,33 @@ func TestJSONRedactsRepositoryCredentials(t *testing.T) {
 	}
 	if r.Project.Modules[0].Repositories[0] != repo {
 		t.Error("mutated input")
+	}
+}
+
+func TestCollapseUsesPhysicalCoordinateAndResults(t *testing.T) {
+	base := example().Results[0]
+	repeat := base
+	repeat.Dependency.Scope = "test"
+	otherArtifact := base
+	otherArtifact.Dependency.Artifact = "cats-core_3"
+	otherVersion := base
+	otherVersion.Dependency.Version = "2.8.0"
+	otherUpdate := base
+	otherUpdate.Latest = "3.0.0"
+	otherUpdate.Major = "3.0.0"
+	otherPatch := base
+	otherPatch.Patch = "2.9.2"
+	rows := []check.Result{base, repeat, repeat, otherArtifact, otherVersion, otherUpdate, otherPatch}
+	for _, format := range []string{"text", "markdown"} {
+		var b bytes.Buffer
+		if err := Write(&b, &check.Report{Results: rows}, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(b.String(), "org.test:cats-core"); got != 5 {
+			t.Errorf("%s: got %d rows, want 5", format, got)
+		}
+		if strings.Count(b.String(), "compile, test") != 1 || strings.Contains(b.String(), "test, test") {
+			t.Error(format, "scopes", b.String())
+		}
 	}
 }

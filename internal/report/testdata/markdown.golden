@@ -2,18 +2,26 @@
 
 | Dependency | Kind | Current | Patch | Minor | Major | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| org.test:cats-core | library | 2.9.0 | 2.9.1 | 2.13.0 | | outdated |
+| org.test:cats-core [compile, test] | library | 2.9.0 | 2.9.1 | 2.13.0 | | outdated |
 | org.test:formatter | plugin | 1 | | | 2 | outdated |
 | org.test:internal | library | 1 | | | | missing from declared repositories |
+| org.test:stable | library | 3 | | | | current |
+
+### Managed
+
+| Dependency | Current | Owner |
+| --- | --- | --- |
+| org.test:owned | 1.0 | parent org.example:parent |
 
 ## tools
 
 | Dependency | Kind | Current | Patch | Minor | Major | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | org.test:changing | library | 1.+ | | | | dynamic version |
+| org.test:cats-core [compile] | library | 2.9.0 | 2.9.1 | 2.13.0 | | outdated |
 
 Warning: export warning
 
 Error: org.test:internal (backup): HTTP 500
 
-2 outdated, 1 current, 2 unchecked, 1 error
+4 outdated, 1 current, 2 unchecked, 1 managed, 1 error

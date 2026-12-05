@@ -178,3 +178,26 @@ func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestManagedOwnersSkipLookup(t *testing.T) {
+	for _, owner := range []string{"parent org.springframework.boot:spring-boot-starter-parent", "dependencyManagement", "bom org.example:versions", "platform(project(:versions))"} {
+		t.Run(owner, func(t *testing.T) {
+			dep := library("owned", "1")
+			dep.ManagedBy = owner
+			unresolved := dep
+			unresolved.Version = ""
+			unresolved.Unchecked = "no version"
+			property := library("user-owned", "1")
+			property.ManagedBy = "property jackson.version"
+			r := Run(t.Context(), project(dep, unresolved, property), Options{MetadataClient: source(func(ctx context.Context, repo model.Repository, g, a string) ([]string, error) {
+				if a != "user-owned" {
+					t.Errorf("metadata lookup for %s", a)
+				}
+				return []string{"2"}, nil
+			})})
+			if len(r.Results) != 3 || r.Results[0].Status != "managed" || r.Results[1].Status != "managed" || r.Results[2].Latest != "2" || r.Unchecked() != 0 || r.Outdated() != 1 {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}

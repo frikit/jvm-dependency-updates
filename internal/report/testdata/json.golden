@@ -14,7 +14,8 @@
         "group": "org.test",
         "artifact": "cats-core_2.13",
         "name": "cats-core",
-        "version": "2.9.0"
+        "version": "2.9.0",
+        "scope": "compile"
       },
       "status": "outdated",
       "patch": "2.9.1",
@@ -54,9 +55,60 @@
       },
       "status": "unchecked",
       "reason": "dynamic version"
+    },
+    {
+      "module": "app",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "cats-core_2.13",
+        "name": "cats-core",
+        "version": "2.9.0",
+        "scope": "test",
+        "source": {
+          "file": "build.sbt",
+          "line": 42
+        }
+      },
+      "status": "outdated",
+      "patch": "2.9.1",
+      "minor": "2.13.0",
+      "latest": "2.13.0",
+      "repositoryId": "central"
+    },
+    {
+      "module": "tools",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "cats-core_2.13",
+        "name": "cats-core",
+        "version": "2.9.0",
+        "scope": "compile"
+      },
+      "status": "outdated",
+      "patch": "2.9.1",
+      "minor": "2.13.0",
+      "latest": "2.13.0",
+      "repositoryId": "central"
+    },
+    {
+      "module": "app",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "owned",
+        "version": "1.0",
+        "managedBy": "parent org.example:parent"
+      },
+      "status": "managed"
     }
   ],
   "errors": [
     "org.test:internal (backup): HTTP 500"
-  ]
+  ],
+  "summary": {
+    "outdated": 4,
+    "current": 1,
+    "unchecked": 2,
+    "managed": 1,
+    "errors": 1
+  }
 }

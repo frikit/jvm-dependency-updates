@@ -22,14 +22,18 @@ type Options struct {
 
 // Write writes a report in declaration order. The empty format selects text.
 func Write(w io.Writer, r *check.Report, format string, opts Options) error {
+	counts, distinct := summarize(r)
 	visible := make([]check.Result, 0, len(r.Results))
 	for _, v := range r.Results {
-		if opts.ShowCurrent || v.Status != "current" {
+		if opts.ShowCurrent || (v.Status != "current" && (v.Status != "managed" || format == "json")) {
 			visible = append(visible, v)
 		}
 	}
 	if format == "json" {
-		output := *r
+		output := struct {
+			check.Report
+			Summary summary `json:"summary"`
+		}{*r, counts}
 		output.Results = visible
 		output.Project = publicProject(r.Project)
 		if output.Errors == nil {
@@ -52,10 +56,11 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 		groups[v.Module] = append(groups[v.Module], v)
 	}
 	for _, name := range names {
+		rows := collapse(groups[name])
 		if format == "markdown" {
-			markdown(&buf, name, groups[name])
+			markdown(&buf, name, rows)
 		} else {
-			textModule(&buf, name, groups[name], opts.Color)
+			textModule(&buf, name, rows, opts.Color)
 		}
 		fmt.Fprintln(&buf)
 	}
@@ -76,8 +81,14 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	for _, message := range r.Errors {
 		note("Error", message)
 	}
-	n, u := r.Outdated(), r.Unchecked()
-	fmt.Fprintf(&buf, "%d outdated, %d current, %d unchecked", n, len(r.Results)-n-u, u)
+	fmt.Fprintf(&buf, "%d outdated", counts.Outdated)
+	if format != "markdown" && distinct < counts.Outdated {
+		fmt.Fprintf(&buf, " (%d distinct)", distinct)
+	}
+	fmt.Fprintf(&buf, ", %d current, %d unchecked", counts.Current, counts.Unchecked)
+	if counts.Managed > 0 {
+		fmt.Fprintf(&buf, ", %d managed", counts.Managed)
+	}
 	if n := len(r.Errors); n > 0 {
 		suffix := "s"
 		if n == 1 {
@@ -88,6 +99,64 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	fmt.Fprintln(&buf)
 	_, err := buf.WriteTo(w)
 	return err
+}
+
+type summary struct {
+	Outdated  int `json:"outdated"`
+	Current   int `json:"current"`
+	Unchecked int `json:"unchecked"`
+	Managed   int `json:"managed"`
+	Errors    int `json:"errors"`
+}
+
+func summarize(r *check.Report) (summary, int) {
+	counts := summary{Outdated: r.Outdated(), Unchecked: r.Unchecked(), Errors: len(r.Errors)}
+	type update struct{ group, artifact, from, to string }
+	distinct := make(map[update]struct{})
+	for _, row := range r.Results {
+		switch row.Status {
+		case "current":
+			counts.Current++
+		case "managed":
+			counts.Managed++
+		case "outdated":
+			d := row.Dependency
+			distinct[update{d.Group, d.Artifact, d.Version, row.Latest}] = struct{}{}
+		}
+	}
+	return counts, len(distinct)
+}
+
+// collapse merges declarations for a module only in the human-readable view.
+func collapse(rows []check.Result) []check.Result {
+	var merged []check.Result
+	indices := make(map[check.Result]int)
+	var scopes [][]string
+	for _, row := range rows {
+		d := row.Dependency
+		key := row
+		key.Dependency = model.Dependency{Group: d.Group, Artifact: d.Artifact, Version: d.Version, Kind: d.Kind}
+		if key.Dependency.Kind == "" {
+			key.Dependency.Kind = model.KindLibrary
+		}
+		if row.Status == "managed" {
+			key.Dependency.ManagedBy = d.ManagedBy
+		}
+		i, ok := indices[key]
+		if !ok {
+			i = len(merged)
+			indices[key] = i
+			merged = append(merged, row)
+			scopes = append(scopes, nil)
+		}
+		if d.Scope != "" && !slices.Contains(scopes[i], d.Scope) {
+			scopes[i] = append(scopes[i], d.Scope)
+		}
+	}
+	for i := range merged {
+		merged[i].Dependency.Scope = strings.Join(scopes[i], ", ")
+	}
+	return merged
 }
 
 func publicProject(p *model.Project) *model.Project {
@@ -125,6 +194,9 @@ func coordinate(d model.Dependency) string {
 	if name == "" {
 		name = d.Artifact
 	}
+	if d.Scope != "" {
+		name += " [" + d.Scope + "]"
+	}
 	return d.Group + ":" + name
 }
 
@@ -137,9 +209,11 @@ func heading(name string, color bool) string {
 
 func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 	fmt.Fprintln(b, heading(name, color))
-	var libs, plugins, unchecked []check.Result
+	var libs, plugins, unchecked, managed []check.Result
 	for _, r := range rows {
 		switch {
+		case r.Status == "managed":
+			managed = append(managed, r)
 		case r.Status == "unchecked" || r.Status == "missing":
 			unchecked = append(unchecked, r)
 		case r.Dependency.Kind == model.KindPlugin || r.Dependency.Kind == model.KindBuildDep:
@@ -158,8 +232,20 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		fmt.Fprintln(b, "  "+heading("Plugins", color))
 		textRows(b, plugins)
 	}
-	if len(unchecked) > 0 {
+	if len(managed) > 0 {
 		if len(libs)+len(plugins) > 0 {
+			fmt.Fprintln(b)
+		}
+		fmt.Fprintln(b, "  "+heading("Managed", color))
+		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "  Dependency\tCurrent\tOwner")
+		for _, r := range managed {
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version, r.Dependency.ManagedBy)
+		}
+		tw.Flush()
+	}
+	if len(unchecked) > 0 {
+		if len(libs)+len(plugins)+len(managed) > 0 {
 			fmt.Fprintln(b)
 		}
 		fmt.Fprintln(b, "  "+heading("Unchecked", color))
@@ -193,6 +279,32 @@ func escape(s string) string { return markdownEscapes.Replace(s) }
 
 func markdown(b *bytes.Buffer, name string, rows []check.Result) {
 	fmt.Fprintf(b, "## %s\n\n", escape(name))
+	var standard, managed []check.Result
+	for _, row := range rows {
+		if row.Status == "managed" {
+			managed = append(managed, row)
+		} else {
+			standard = append(standard, row)
+		}
+	}
+	if len(standard) > 0 {
+		markdownRows(b, standard)
+	}
+	if len(managed) > 0 {
+		if len(standard) > 0 {
+			fmt.Fprintln(b)
+		}
+		fmt.Fprintln(b, "### Managed")
+		fmt.Fprintln(b)
+		fmt.Fprintln(b, "| Dependency | Current | Owner |")
+		fmt.Fprintln(b, "| --- | --- | --- |")
+		for _, r := range managed {
+			markdownRow(b, coordinate(r.Dependency), r.Dependency.Version, r.Dependency.ManagedBy)
+		}
+	}
+}
+
+func markdownRows(b *bytes.Buffer, rows []check.Result) {
 	fmt.Fprintln(b, "| Dependency | Kind | Current | Patch | Minor | Major | Status |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- |")
 	for _, r := range rows {
@@ -204,12 +316,16 @@ func markdown(b *bytes.Buffer, name string, rows []check.Result) {
 		if r.Reason != "" {
 			status = r.Reason
 		}
-		for _, cell := range []string{coordinate(r.Dependency), kind, r.Dependency.Version, r.Patch, r.Minor, r.Major, status} {
-			fmt.Fprint(b, "| ")
-			if cell != "" {
-				fmt.Fprint(b, escape(cell), " ")
-			}
-		}
-		fmt.Fprintln(b, "|")
+		markdownRow(b, coordinate(r.Dependency), kind, r.Dependency.Version, r.Patch, r.Minor, r.Major, status)
 	}
+}
+
+func markdownRow(b *bytes.Buffer, cells ...string) {
+	for _, cell := range cells {
+		fmt.Fprint(b, "| ")
+		if cell != "" {
+			fmt.Fprint(b, escape(cell), " ")
+		}
+	}
+	fmt.Fprintln(b, "|")
 }

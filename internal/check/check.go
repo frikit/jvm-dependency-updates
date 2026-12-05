@@ -85,6 +85,15 @@ func matches(patterns []string, value string) bool {
 	return false
 }
 
+func managed(owner string) bool {
+	for _, prefix := range []string{"parent", "dependencyManagement", "bom", "platform"} {
+		if strings.HasPrefix(owner, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // Run preserves declaration and repository order independently of request timing.
 func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	report := &Report{Project: p, Results: []Result{}, Errors: []string{}}
@@ -116,7 +125,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				repos = m.PluginRepositories
 			}
 			r := Result{Module: m.Name, Dependency: d, Status: "unchecked"}
+			var deps []*lookup
 			switch {
+			case managed(d.ManagedBy):
+				r.Status = "managed"
 			case d.Unchecked != "":
 				r.Reason = d.Unchecked
 			case version.IsDynamic(d.Version):
@@ -125,9 +137,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				r.Reason = "no version declared"
 			case len(repos) == 0:
 				r.Reason = "no repositories declared"
-			}
-			var deps []*lookup
-			if r.Reason == "" {
+			default:
 				for _, repo := range repos {
 					key := coordinate{repo, d.Group, d.Artifact}
 					job := cache[key]

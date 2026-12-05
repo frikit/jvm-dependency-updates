@@ -1,18 +1,26 @@
 app
-  Dependency          Current  Patch     Minor      Major
-  org.test:cats-core  2.9.0    -> 2.9.1  -> 2.13.0  -
+  Dependency                          Current  Patch     Minor      Major
+  org.test:cats-core [compile, test]  2.9.0    -> 2.9.1  -> 2.13.0  -
+  org.test:stable                     3        -         -          -
 
   Plugins
   Dependency          Current  Patch  Minor  Major
   org.test:formatter  1        -      -      -> 2
 
+  Managed
+  Dependency      Current  Owner
+  org.test:owned  1.0      parent org.example:parent
+
   Unchecked
   org.test:internal  1  missing from declared repositories
 
 tools
+  Dependency                    Current  Patch     Minor      Major
+  org.test:cats-core [compile]  2.9.0    -> 2.9.1  -> 2.13.0  -
+
   Unchecked
   org.test:changing  1.+  dynamic version
 
 Warning: export warning
 Error: org.test:internal (backup): HTTP 500
-2 outdated, 1 current, 2 unchecked, 1 error
+4 outdated (2 distinct), 1 current, 2 unchecked, 1 managed, 1 error
