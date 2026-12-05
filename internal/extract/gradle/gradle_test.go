@@ -2,12 +2,16 @@ package gradle
 
 import (
 	"bytes"
+	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/frikit/jvmup/internal/check"
 	"github.com/frikit/jvmup/internal/extract"
+	"github.com/frikit/jvmup/internal/metadata"
 	"github.com/frikit/jvmup/internal/model"
 )
 
@@ -116,6 +120,20 @@ func TestIntegrationKotlin(t *testing.T) {
 	wantDependency(t, app, "com.fasterxml.jackson", "jackson-bom", "2.15.0", "implementation", "bom")
 	wantDependency(t, app, "org.junit.jupiter", "junit-jupiter", "5.9.0", "testImplementation", "library")
 	wantDependency(t, modules[":lib"], "org.apache.commons", "commons-lang3", "3.12.0", "api", "library")
+	if len(app.Dependencies) != 4 {
+		t.Errorf("unexpected Kotlin toolchain dependencies: %+v", app.Dependencies)
+	}
+	catalog, err := filepath.Abs("../../../testdata/gradle-kotlin/gradle/libs.versions.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogLines := map[string]int{"org.jetbrains.kotlin.jvm.gradle.plugin": 2, "jackson-bom": 3, "junit-jupiter": 4}
+	for _, d := range app.Dependencies {
+		line := catalogLines[d.Artifact]
+		if line != 0 && (d.Source == nil || d.Source.File != catalog || d.Source.Line != line) {
+			t.Errorf("source for %s = %+v, want %s:%d", d.Artifact, d.Source, catalog, line)
+		}
+	}
 	wantRepository(t, app.Repositories, "MavenRepo", "https://repo.maven.apache.org/maven2/")
 	wantRepository(t, app.PluginRepositories, "gradlePluginPortal", "https://plugins.gradle.org/m2/")
 }
@@ -123,10 +141,13 @@ func TestIntegrationKotlin(t *testing.T) {
 func TestIntegrationGroovy(t *testing.T) {
 	root := fixtureModules(t, "groovy")[":"]
 	wantDependency(t, root, "com.github.ben-manes.versions", "com.github.ben-manes.versions.gradle.plugin", "0.52.0", "plugins", "plugin")
-	wantDependency(t, root, "com.google.guava", "guava", "32.0.0-jre", "api", "library")
+	wantDependency(t, root, "com.google.guava", "guava", "32.0.0-jre", "api,testImplementation", "library")
 	wantDependency(t, root, "commons-io", "commons-io", "2.15.0", "classpath", "build")
 	wantDependency(t, root, "com.fasterxml.jackson", "jackson-bom", "2.15.0", "implementation", "bom")
-	wantRepository(t, root.Repositories, "custom", "https://repo.example.invalid/maven/")
+	if len(root.Dependencies) != 4 {
+		t.Errorf("duplicate declarations: %+v", root.Dependencies)
+	}
+	wantRepository(t, root.Repositories, "custom", "https://maven.google.com/")
 	wantRepository(t, root.Repositories, "MavenRepo", "https://repo.maven.apache.org/maven2/")
 	wantRepository(t, root.PluginRepositories, "fixturePlugins", "https://plugins.gradle.org/m2/")
 }
@@ -165,5 +186,19 @@ func TestUnrepresentableRepositories(t *testing.T) {
 		if d.Unchecked == "" {
 			t.Errorf("lookup could use an unauthorized repository: %+v", d)
 		}
+	}
+}
+
+func TestUnreachableRepository(t *testing.T) {
+	server := httptest.NewServer(nil)
+	server.Close()
+	data := fmt.Sprintf(`{"tool":"gradle","schemaVersion":1,"root":"/fixture","modules":[{"name":":","repositories":[{"id":"custom","url":%q}],"dependencies":[{"group":"example","artifact":"lib","version":"1"}]}]}`, server.URL)
+	p, err := parseModel([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := check.Run(t.Context(), p, check.Options{MetadataClient: metadata.NewClient(metadata.Options{HomeDir: t.TempDir()})})
+	if len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "example:lib (custom)") || report.Unchecked() != 1 {
+		t.Fatalf("unexpected report: %+v", report)
 	}
 }

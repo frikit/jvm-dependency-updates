@@ -1,0 +1,166 @@
+package maven
+
+import (
+	"strings"
+
+	"github.com/frikit/jvmup/internal/model"
+)
+
+// Maven distinguishes managed dependencies by group, artifact, type and classifier.
+type entryKey struct {
+	group, artifact, packaging, classifier string
+}
+
+func (e entry) key(kind string, props properties) entryKey {
+	group := props.expand(e.Group)
+	if kind == model.KindPlugin {
+		group = first(group, "org.apache.maven.plugins")
+	}
+	return entryKey{group, props.expand(e.Artifact), first(props.expand(e.Type), "jar"), props.expand(e.Classifier)}
+}
+
+func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]modulePOM) model.Module {
+	raw, eff := m.raw, m.effective
+	owners := m.versionOrigins(byGAV)
+	module := model.Module{
+		Name:               eff.Artifact,
+		Dependencies:       []model.Dependency{},
+		Repositories:       repositories(eff.Repositories),
+		PluginRepositories: repositories(eff.PluginRepositories),
+	}
+	add := func(declared, effective []entry, kind string) {
+		if len(declared) == 0 {
+			return
+		}
+		index := make(map[entryKey]entry, len(effective))
+		for _, e := range effective {
+			index[e.key(kind, m.props)] = e
+		}
+		for _, e := range declared {
+			key := e.key(kind, m.props)
+			match := index[key]
+			version := strings.TrimSpace(e.Version)
+			if version == "" || strings.Contains(version, "${") {
+				version = first(match.Version, m.props.expand(version))
+			}
+			if local[coordinate{key.group, key.artifact, version}] {
+				continue
+			}
+			d := model.Dependency{
+				Group: key.group, Artifact: key.artifact, Version: version, Kind: kind,
+				Scope:  first(m.props.expand(e.Scope), first(match.Scope, "compile")),
+				Source: &model.Source{File: m.path, Line: e.pos.startLine(m.data)},
+			}
+			if prop, ok := propertyName(e.Version); ok {
+				d.ManagedBy = "property " + prop
+				d.Source = m.propertySource(prop, byGAV, d.Source)
+			} else if strings.TrimSpace(e.Version) == "" && (kind == model.KindLibrary || kind == model.KindPlugin) {
+				d.ManagedBy = owners.managedBy(kind, match.origin)
+			}
+			if kind == model.KindBOM && d.Scope != "import" {
+				d.ManagedBy = "parent"
+			}
+			switch {
+			case d.Scope == "system":
+				d.Unchecked = "system-scoped dependency uses a local file"
+			case version == "":
+				d.Unchecked = "effective POM has no version"
+			case strings.Contains(version, "${") || strings.Contains(key.group, "${") || strings.Contains(key.artifact, "${"):
+				d.Unchecked = "unresolved Maven property"
+			}
+			module.Dependencies = append(module.Dependencies, d)
+		}
+	}
+	if raw.Parent.Artifact != "" {
+		add([]entry{raw.Parent}, []entry{eff.Parent}, model.KindBOM)
+	}
+	add(raw.Dependencies, eff.Dependencies, model.KindLibrary)
+	// Imports are expanded out of the effective POM. Their original coordinates
+	// and property references survive only in the raw declaration.
+	var managed, imports []entry
+	for _, e := range raw.Managed {
+		if m.props.expand(e.Scope) == "import" {
+			imports = append(imports, e)
+		} else {
+			managed = append(managed, e)
+		}
+	}
+	add(managed, eff.Managed, model.KindLibrary)
+	add(imports, nil, model.KindBOM)
+	add(raw.Plugins, eff.Plugins, model.KindPlugin)
+	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin)
+	add(raw.Extensions, eff.Extensions, model.KindBuildDep)
+	return module
+}
+
+func propertyName(version string) (string, bool) {
+	v := strings.TrimSpace(version)
+	if !strings.HasPrefix(v, "${") || expr.FindString(v) != v {
+		return "", false
+	}
+	return v[2 : len(v)-1], true
+}
+
+func (m modulePOM) propertySource(name string, byGAV map[coordinate]modulePOM, declaration *model.Source) *model.Source {
+	for {
+		for _, p := range m.raw.Properties.Entries {
+			if p.XMLName.Local == name {
+				return &model.Source{File: m.path, Line: p.pos.startLine(m.data)}
+			}
+		}
+		parent, ok := byGAV[m.effective.Parent.coordinate]
+		if !ok {
+			return declaration
+		}
+		m = parent
+	}
+}
+
+type versionOrigins struct {
+	parent                      coordinate
+	reactor, imports, inherited map[string]bool
+}
+
+func (m modulePOM) versionOrigins(reactor map[coordinate]modulePOM) versionOrigins {
+	o := versionOrigins{reactor: map[string]bool{}, imports: map[string]bool{}, inherited: map[string]bool{}}
+	for {
+		o.reactor[m.effective.coordinate.id()] = true
+		for _, e := range m.raw.Managed {
+			if m.props.expand(e.Scope) == "import" {
+				o.imports[m.props.expand(e.coordinate.id())] = true
+			}
+		}
+		parent := m.effective.Parent.coordinate
+		next, ok := reactor[parent]
+		if !ok {
+			o.parent = parent
+			// Imported BOMs cannot supply plugins. Origins in plugin management
+			// therefore identify ancestors even when the project also imports BOMs.
+			for _, e := range m.effective.ManagedPlugins {
+				o.inherited[e.origin] = true
+			}
+			return o
+		}
+		m = next
+	}
+}
+
+func (o versionOrigins) managedBy(kind, origin string) string {
+	const management = "dependencyManagement"
+	if o.parent.Artifact == "" || origin == "" || o.reactor[origin] ||
+		strings.HasSuffix(origin, ":super-pom") || strings.HasSuffix(origin, ":default-lifecycle-bindings") {
+		return management
+	}
+	if kind == model.KindLibrary && len(o.imports) > 0 {
+		// For nested BOMs effective-pom preserves the originating POM but
+		// flattens the import chain. Name a parent only when we can identify it.
+		if o.imports[origin] || (origin != o.parent.id() && !o.inherited[origin]) {
+			return management
+		}
+	}
+	return "parent " + o.parent.Group + ":" + o.parent.Artifact
+}
+
+func (c coordinate) id() string {
+	return strings.TrimSpace(c.Group) + ":" + strings.TrimSpace(c.Artifact) + ":" + strings.TrimSpace(c.Version)
+}

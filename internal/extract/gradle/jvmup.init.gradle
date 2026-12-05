@@ -63,12 +63,23 @@ def libraryKind(dep) {
 
 def libraryDependencies(project) {
     def deps = []
+    def kotlinPlugin = project.plugins.find {
+        it.class.name.startsWith('org.jetbrains.kotlin.gradle.') && it.hasProperty('pluginVersion')
+    }
     project.configurations.each { config ->
+        // KGP installs its own version of Kotlin tools on its resolvable toolchain
+        // configurations. Keep user-facing scopes, custom configurations and overrides.
+        def kotlinTools = kotlinPlugin && config.canBeResolved && config.name ==~
+            /kotlin(?:BuildToolsApiClasspath|(?:Native)?Compiler(?:Plugin)?Classpath.*|InternalAbiValidation|KlibCommonizerClasspath)/
+
         // Realize defaultDependencies/withDependencies (e.g. Kotlin stdlib).
         // incoming.dependencies includes parents, so only iterate the direct set below.
         config.incoming.dependencies
         config.dependencies.withType(ExternalModuleDependency).each {
-            deps << declaration(it, config.name, libraryKind(it))
+            def dep = declaration(it, config.name, libraryKind(it))
+            if (!(kotlinTools && dep.group == 'org.jetbrains.kotlin' && dep.version == kotlinPlugin.pluginVersion)) {
+                deps << dep
+            }
         }
         config.dependencyConstraints.each {
             deps << declaration(it, config.name, libraryKind(it))
@@ -113,7 +124,12 @@ gradle.settingsEvaluated { settings ->
                     deps << buildDep
                 }
             }
-            [name: project.path, dependencies: deps, repositories: mavenRepositories(repos),
+            def distinct = deps.groupBy { [it.group, it.artifact, it.version, it.kind] }.values().collect { entries ->
+                def first = entries.first()
+                first.scope = entries*.scope.unique().sort().join(',')
+                first
+            }
+            [name: project.path, dependencies: distinct, repositories: mavenRepositories(repos),
              pluginRepositories: pluginRepositories]
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,

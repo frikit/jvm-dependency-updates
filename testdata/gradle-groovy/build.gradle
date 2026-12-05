@@ -12,11 +12,12 @@ repositories {
     mavenCentral()
     maven {
         name = 'custom'
-        url = uri('https://repo.example.invalid/maven/')
+        url = uri('https://maven.google.com/')
     }
 }
 
 dependencies {
     api 'com.google.guava:guava:32.0.0-jre'
+    testImplementation 'com.google.guava:guava:32.0.0-jre'
     implementation enforcedPlatform('com.fasterxml.jackson:jackson-bom:2.15.0')
 }
