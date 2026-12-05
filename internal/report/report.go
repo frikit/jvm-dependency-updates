@@ -194,10 +194,15 @@ func coordinate(d model.Dependency) string {
 	if name == "" {
 		name = d.Artifact
 	}
+	scope := ""
 	if d.Scope != "" {
-		name += " [" + d.Scope + "]"
+		scope = " [" + d.Scope + "]"
 	}
-	return d.Group + ":" + name
+	// Gradle plugin markers (<id>:<id>.gradle.plugin) read better as the plugin id.
+	if d.Artifact == d.Group+".gradle.plugin" {
+		return d.Group + scope
+	}
+	return d.Group + ":" + name + scope
 }
 
 func heading(name string, color bool) string {

@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// repoServer serves maven-metadata.xml for a few coordinates.
+func repoServer(t *testing.T) *httptest.Server {
+	versions := map[string][]string{
+		"/org/typelevel/cats-core_2.13/maven-metadata.xml": {"2.9.0", "2.9.1", "2.10.0", "3.0.0-RC1"},
+		"/com/google/guava/guava/maven-metadata.xml":       {"32.0.0-jre", "32.0.1-android", "32.0.1-jre", "33.0.0-jre"},
+		"/org/slf4j/slf4j-api/maven-metadata.xml":          {"1.7.36"},
+		"/broken/lib/maven-metadata.xml":                   nil,
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken/lib/maven-metadata.xml" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		vs, ok := versions[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, "<metadata><versioning><versions>")
+		for _, v := range vs {
+			fmt.Fprintf(w, "<version>%s</version>", v)
+		}
+		fmt.Fprint(w, "</versions></versioning></metadata>")
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func writeModel(t *testing.T, repoURL string, extra string) string {
+	t.Helper()
+	m := `{"schemaVersion":1,"tool":"test","modules":[{"name":"core",
+	  "repositories":[{"id":"local","url":"` + repoURL + `/"}],
+	  "dependencies":[
+	    {"group":"org.typelevel","artifact":"cats-core_2.13","name":"cats-core","version":"2.9.0"},
+	    {"group":"com.google.guava","artifact":"guava","version":"32.0.0-jre"},
+	    {"group":"org.slf4j","artifact":"slf4j-api","version":"1.7.36"}` + extra + `]}]}`
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCheckModelText(t *testing.T) {
+	s := repoServer(t)
+	path := writeModel(t, s.URL, "")
+	var out, errOut bytes.Buffer
+	code := run([]string{"check", "--model", path}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	text := out.String()
+	for _, want := range []string{"org.typelevel:cats-core", "2.9.1", "2.10.0", "33.0.0-jre"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output lacks %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"3.0.0-RC1", "android"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("output must not offer %q:\n%s", unwanted, text)
+		}
+	}
+}
+
+func TestExitCodes(t *testing.T) {
+	s := repoServer(t)
+	clean := writeModel(t, s.URL, "")
+	broken := writeModel(t, s.URL, `,{"group":"broken","artifact":"lib","version":"1.0"}`)
+	cases := []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--model", clean}, 0},
+		{[]string{"--model", clean, "--fail-on-updates"}, 1},
+		{[]string{"--model", broken}, 0},
+		{[]string{"--model", broken, "--strict"}, 2},
+		{[]string{"--model", broken, "--strict", "--fail-on-updates"}, 2},
+		{[]string{"--model", clean, "--include", "org.slf4j:*", "--fail-on-updates"}, 0},
+		{[]string{"--model", filepath.Join(t.TempDir(), "missing.json")}, 2},
+		{[]string{t.TempDir()}, 2}, // no build found
+	}
+	for _, c := range cases {
+		var out, errOut bytes.Buffer
+		if got := run(c.args, &out, &errOut); got != c.want {
+			t.Errorf("%v: exit %d, want %d\n%s%s", c.args, got, c.want, out.String(), errOut.String())
+		}
+	}
+}
+
+func TestJSONFormat(t *testing.T) {
+	s := repoServer(t)
+	path := writeModel(t, s.URL, "")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--model", path, "--format", "json"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out.String())
+	}
+}
+
+func TestFlagsAfterDirectory(t *testing.T) {
+	var out, errOut bytes.Buffer
+	dir := t.TempDir()
+	if code := run([]string{dir, "--tool", "nope"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), `unknown tool "nope"`) {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+}

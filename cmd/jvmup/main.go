@@ -17,6 +17,7 @@ import (
 	"github.com/frikit/jvmup/internal/check"
 	"github.com/frikit/jvmup/internal/extract"
 	"github.com/frikit/jvmup/internal/extract/gradle"
+	"github.com/frikit/jvmup/internal/extract/maven"
 	"github.com/frikit/jvmup/internal/extract/mill"
 	"github.com/frikit/jvmup/internal/extract/sbt"
 	"github.com/frikit/jvmup/internal/metadata"
@@ -31,6 +32,7 @@ var extractors = []extract.Extractor{
 	sbt.Extractor{},
 	mill.Extractor{},
 	gradle.Extractor{},
+	maven.Extractor{},
 }
 
 const usage = `jvmup reports available dependency and plugin updates for JVM builds.

@@ -57,8 +57,13 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 			} else if strings.TrimSpace(e.Version) == "" && (kind == model.KindLibrary || kind == model.KindPlugin) {
 				d.ManagedBy = owners.managedBy(kind, match.origin)
 			}
+			if kind == model.KindPlugin {
+				d.Scope = ""
+			}
+			// The external parent POM owns other versions but is itself an
+			// upgradable declaration, so it is never "managed".
 			if kind == model.KindBOM && d.Scope != "import" {
-				d.ManagedBy = "parent"
+				d.Scope = "parent"
 			}
 			switch {
 			case d.Scope == "system":

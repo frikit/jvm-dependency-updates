@@ -1,0 +1,8 @@
+// jvmup adapter for Mill 1.x. Add this command to your build.mill (root
+// module) and run `./mill jvmupUpdates` (extra arguments go to jvmup).
+// It delegates to the native `jvmup` binary on PATH or in JVMUP_BIN.
+
+def jvmupUpdates(args: String*) = Task.Command(exclusive = true) {
+  val bin = sys.env.getOrElse("JVMUP_BIN", "jvmup")
+  os.proc(bin, args, mill.api.BuildCtx.workspaceRoot).call(stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
+}

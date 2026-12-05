@@ -1,0 +1,23 @@
+// jvmup adapter for Gradle (Groovy and Kotlin DSL builds alike).
+//
+// Install globally: copy this file to ~/.gradle/init.d/jvmup.gradle.
+// Or per invocation: gradle -I jvmup.gradle jvmupUpdates
+// Then run `gradle jvmupUpdates` (or ./gradlew jvmupUpdates). Pass jvmup
+// flags with -PjvmupArgs="--format markdown --fail-on-updates".
+//
+// The task delegates to the native `jvmup` binary on PATH (or the JVMUP_BIN
+// environment variable), which reads the build and checks it.
+gradle.rootProject { root ->
+    root.tasks.register("jvmupUpdates", Exec) {
+        group = "help"
+        description = "Reports dependency and plugin updates with jvmup."
+        def bin = System.getenv("JVMUP_BIN") ?: "jvmup"
+        def extra = (root.findProperty("jvmupArgs") ?: "").toString().trim()
+        def args = [bin]
+        if (extra) args.addAll(extra.split(/\s+/))
+        args.add(root.rootDir.absolutePath)
+        commandLine args
+        // Do not run inside the configuration cache: jvmup starts its own Gradle.
+        notCompatibleWithConfigurationCache("runs an external Gradle invocation")
+    }
+}

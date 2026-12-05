@@ -99,10 +99,10 @@ func TestMavenIntegration(t *testing.T) {
 	}{
 		{"maven-multi", map[string][]string{
 			"multi": {
-				"org.apache.maven:apache-maven:3.8.8:build:compile",
+				"org.apache.maven:apache-maven:3.8.8:build:",
 				"com.fasterxml.jackson:jackson-bom:2.15.0:bom:import",
-				"org.apache.maven.plugins:maven-surefire-plugin:2.22.2:plugin:compile",
-				"org.apache.maven.plugins:maven-compiler-plugin:3.8.1:plugin:compile",
+				"org.apache.maven.plugins:maven-surefire-plugin:2.22.2:plugin:",
+				"org.apache.maven.plugins:maven-compiler-plugin:3.8.1:plugin:",
 			},
 			"core": {
 				"com.fasterxml.jackson.core:jackson-databind:2.15.0:library:compile",
@@ -111,12 +111,12 @@ func TestMavenIntegration(t *testing.T) {
 			},
 			"app": {
 				"org.apache.commons:commons-lang3:3.12.0:library:compile",
-				"org.apache.maven.plugins:maven-compiler-plugin:3.8.1:plugin:compile",
+				"org.apache.maven.plugins:maven-compiler-plugin:3.8.1:plugin:",
 			},
 		}},
 		{"maven-boot", map[string][]string{
 			"boot": {
-				"org.springframework.boot:spring-boot-starter-parent:3.1.0:bom:compile",
+				"org.springframework.boot:spring-boot-starter-parent:3.1.0:bom:parent",
 				"org.springframework.boot:spring-boot-starter-web:3.1.0:library:compile",
 			},
 		}},
@@ -184,7 +184,7 @@ func assertFixtureProvenance(t *testing.T, root string, m model.Module) {
 			{"junit-jupiter", "property junit.version", "pom.xml", 13},
 		},
 		"boot": {
-			{"spring-boot-starter-parent", "parent", "pom.xml", 3},
+			{"spring-boot-starter-parent", "", "pom.xml", 3},
 			{"spring-boot-starter-web", "parent org.springframework.boot:spring-boot-starter-parent", "pom.xml", 13},
 		},
 	}

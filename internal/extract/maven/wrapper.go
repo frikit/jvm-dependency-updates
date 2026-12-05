@@ -24,7 +24,7 @@ func wrapperDependency(root string) (*model.Dependency, error) {
 		return nil, err
 	}
 	d := &model.Dependency{
-		Group: "org.apache.maven", Artifact: "apache-maven", Kind: model.KindBuildDep, Scope: "compile",
+		Group: "org.apache.maven", Artifact: "apache-maven", Kind: model.KindBuildDep,
 		Source: &model.Source{File: file, Line: 1}, Unchecked: "Maven wrapper has no distributionUrl",
 	}
 	// A Java property can span multiple physical lines. Its source is the key's line.
