@@ -9,6 +9,7 @@ files="
 README.md
 docs/getting-started.md
 docs/usage.md
+docs/supported-builds.md
 docs/version-rules.md
 docs/repositories-and-credentials.md
 docs/troubleshooting.md

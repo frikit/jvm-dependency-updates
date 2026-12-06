@@ -118,6 +118,10 @@ In rough priority order.
 Fixed in 0.2.1: date-numbered versions (`commons-collections` 3.2.2 →
 `20040616`) are skipped, relocation POMs are reported with their new
 coordinates, and the Gradle wrapper version is checked.
+Since 0.3.0, `jvmup` also reads Bazel, Pants, Please, Buck2, Kotlin
+Toolchain (Amper), Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant, scala-cli
+and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)),
+which puts it alongside Renovate for breadth of build files.
 
 **Coverage**
 

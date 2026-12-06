@@ -1,0 +1,172 @@
+# Supported builds
+
+What `jvmup` reads for each build tool, which repositories it uses when the
+build names none, and what it reports as **unchecked** instead of guessing.
+How a tool is detected is in [usage](usage.md#detection); a small working
+project for every tool is in the
+[examples repository](https://github.com/frikit/jvm-dependency-updates-examples).
+
+There are two kinds of exporter:
+
+* **sbt, Mill, Maven and Gradle** are exported by running the build tool
+  once (see [architecture](architecture.md#exporters)). The tool and a JDK
+  must be installed.
+* **Every other tool** is read from its files. Nothing is run, compiled or
+  downloaded while reading, so a JDK is not needed. Values computed by code
+  (a version built with a function call, a variable defined somewhere
+  `jvmup` cannot follow) are reported as unchecked with a reason.
+
+In every reader, git, local-path and project dependencies are unchecked,
+and repository URLs lose any credentials before they appear in output.
+
+| Tool | Reads | Default repositories |
+|---|---|---|
+| [sbt](#sbt-mill-maven-and-gradle) | the loaded build, via sbt | Maven Central |
+| [Mill](#sbt-mill-maven-and-gradle) | the loaded build, via Mill | Maven Central |
+| [Maven](#sbt-mill-maven-and-gradle) | the effective POMs, via Maven | Maven Central |
+| [Gradle](#sbt-mill-maven-and-gradle) | the configured build, via Gradle | none (the build's own) |
+| [Bazel](#bazel) | `MODULE.bazel`, `WORKSPACE` | Maven Central for bzlmod; none for `WORKSPACE` |
+| [Pants](#pants) | `pants.toml`, `BUILD` files | Google's Maven Central mirror, Maven Central |
+| [Please](#please) | `.plzconfig`, `BUILD` files | Maven Central |
+| [Buck2](#buck2) | `.buckconfig`, `BUCK`/`TARGETS` files | Maven Central |
+| [Kotlin Toolchain (Amper)](#kotlin-toolchain-amper) | `project.yaml`, `module.yaml`, templates, catalog | Maven Central, Google |
+| [Bleep](#bleep) | `bleep.yaml` | Maven Central |
+| [JeKa](#jeka) | `jeka.properties`, `jeka.project.deps` | Maven Central |
+| [bld](#bld) | `src/bld/java/**`, `lib/bld/bld-wrapper.properties` | none (the build's own) |
+| [Leiningen](#leiningen) | `project.clj` | Maven Central, Clojars |
+| [Clojure CLI](#clojure-cli) | `deps.edn` | Maven Central, Clojars |
+| [Ant](#ant) | `ivy.xml`, `ivysettings.xml`, `build.xml` | Maven Central |
+| [scala-cli](#scala-cli) | `//> using` directives in sources | Maven Central |
+| [Scripts](#scripts-jbang-kotlin-groovy) | directives in JBang, Kotlin and Groovy scripts | Maven Central |
+
+## sbt, Mill, Maven and Gradle
+
+See [architecture](architecture.md#exporters) for how each is exported, and
+the README for tested versions. The build tool's own version is checked too:
+sbt (`project/build.properties`), Mill, the Maven wrapper and the Gradle
+wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
+`repo.gradle.org`).
+
+## Bazel
+
+`rules_jvm_external` declarations:
+
+* **bzlmod** (`MODULE.bazel` and files it `include`s): `maven.install`
+  (`artifacts`, `boms`, `repositories`) and `maven.artifact`, whatever the
+  extension variable is called. One module per `maven.install` `name`.
+* **WORKSPACE**: `maven_install`.
+* Coordinates follow rules_jvm_external: `group:artifact:version`, or with
+  packaging and classifier. Artifacts without a version under `boms` are
+  managed by the BOM.
+* String constants, `+`, `%` and `.format()` are evaluated; other
+  expressions are unchecked, and code inside `def`, `if` and `for` is
+  reported as a warning.
+* Not read: `bazel_dep` (Bazel Central Registry modules, not Maven),
+  `.bazelversion`, `maven.from_toml`.
+
+## Pants
+
+`jvm_artifact` and `scala_artifact` targets in `BUILD` and `BUILD.pants`
+files. `scala_artifact` gets the Scala suffix from
+`[scala.version_for_resolve]` in `pants.toml`. Repositories come from
+`[coursier] repos`. Artifacts with `jar=` or `url=` are unchecked.
+
+## Please
+
+`maven_jar` rules in `BUILD` and `BUILD.plz` files, including a per-rule
+`repository=`. The default repository comes from the Java plugin settings in
+`.plzconfig`.
+
+## Buck2
+
+`remote_file`, `remote_jar` and `http_file` rules whose URL has the form
+`mvn:[server:]group:artifact:type[:classifier]:version`. The server, when
+given, is the repository.
+
+## Kotlin Toolchain (Amper)
+
+Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
+
+* Modules listed in `project.yaml` (globs included) or a single
+  `module.yaml`, with applied templates.
+* `dependencies`, `test-dependencies` and platform forms such as
+  `dependencies@jvm`. Items can be `g:a:v`, `g:a:v: exported`,
+  `g:a:v: runtime-only` or a map with `scope`, `bom:` entries, and catalog
+  references `$libs.*` resolved from `libs.versions.toml`.
+* The toolchain version from the `kotlin` or `amper` wrapper script is
+  checked as a build dependency.
+* Unchecked: module references (`//path`), `$kotlin`, `$compose` and other
+  toolchain catalogs (their version comes from the toolchain).
+
+## Bleep
+
+Every project in `bleep.yaml`, with `extends` templates and `cross`
+variants merged (one module per `project@cross`). `org::name:v`,
+`org:::name:v` and map dependencies (`for3Use213`, `for213Use3`) get the
+Scala and platform suffixes bleep would use. `$version` is checked as
+`build.bleep:bleep-core_3`. Repositories come from `resolvers`.
+
+## JeKa
+
+`jeka.project.deps` sections (`[version]`, `[compile]`, `[runtime]`,
+`[test]`), including BOMs (`@pom`) and versions inherited from parent
+folders, with `${property}` resolved from `jeka.properties` files.
+`jeka.version` is checked as `dev.jeka:jeka-core`. Repositories come from
+`jeka.repos.download`. Dependencies declared with `@JkDep` in Java code are
+not read.
+
+## bld
+
+The build classes under `src/bld/java` are scanned (not compiled) for
+`scope(...).include(dependency(...))`, `module`, `bom` and `local` calls,
+`version(...)` and simple string variables, and the `repositories` list of
+known constants (`MAVEN_CENTRAL`, `RIFE2_RELEASES`, …). `bld.version` and
+`bld.extension*` in `bld-wrapper.properties` are checked as build
+dependencies. Versions computed in other ways are unchecked.
+
+## Leiningen
+
+`project.clj` is code; only literal data is read: `:dependencies`,
+`:managed-dependencies`, `:plugins`, `:profiles`, `:repositories`,
+`:plugin-repositories` and `:parent-project`. A version bound with a
+top-level `(def name "1.0")` and used as `~name` is resolved. Dependencies
+without a version are managed; versions computed by code are unchecked.
+
+## Clojure CLI
+
+`deps.edn`: `:deps` and, in `:aliases`, `:extra-deps`, `:override-deps`,
+`:replace-deps` and `:deps` (each alias is its own scope). `:mvn/repos`
+adds repositories or replaces the defaults by name. Only `:mvn/version`
+coordinates are checked.
+
+## Ant
+
+* **Ivy**: `ivy.xml` dependencies (`conf` is the scope), `ivysettings.xml`
+  `ibiblio` resolvers, properties from `build.xml` and settings. Ivy dynamic
+  revisions (`latest.release`, `1.+`, ranges) are unchecked. Resolvers that
+  are not Maven-compatible are reported as warnings.
+* **Maven Resolver Ant Tasks** (and the older maven-ant-tasks):
+  `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
+  attributes in `build.xml`, BOMs, `dependencyManagement` and
+  `<remoterepo>`.
+
+## scala-cli
+
+`//> using dep` (also `deps`, `dependency`, `test.dep`, `compileOnly.dep`)
+in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
+`//> using platform` and `//> using repository`. `toolkit` is expanded.
+Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
+turned into the artifact scala-cli resolves.
+
+## Scripts (JBang, Kotlin, Groovy)
+
+Each script is one module:
+
+* **JBang**: `//DEPS` (several per line, `@pom` for BOMs), `//REPOS` with
+  JBang's shorthands, and `@Grab`.
+* **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
+  `@file:Repository`.
+* **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.
+
+Versions with unresolved placeholders, `@Grab` without a version, and URL
+or local-file dependencies are unchecked.

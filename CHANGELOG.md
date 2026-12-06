@@ -6,8 +6,21 @@ change behaviour.
 
 ## Unreleased
 
-- Documentation: a survey of JVM build tools (24 tools plus smaller ones; tools with no release in five years left out),
-  how each declares dependencies, and which jvmup could support next.
+## 0.3.0 — 2026-12-06
+
+- Thirteen more build tools, read from their files without running them:
+  Bazel (`rules_jvm_external` in `MODULE.bazel` and `WORKSPACE`), Pants,
+  Please, Buck2, Kotlin Toolchain (formerly Amper), Bleep, JeKa, bld,
+  Leiningen, Clojure CLI (`deps.edn`), Ant (Ivy and Maven Resolver Ant
+  Tasks), scala-cli, and scripts (JBang, Kotlin `.main.kts`, Groovy Grape).
+  See `docs/supported-builds.md`.
+- `jvmup --help` and the "no supported build found" error list every tool
+  and the files that select it; `--tool` accepts every tool name.
+- Examples for every supported tool and language live in
+  [jvm-dependency-updates-examples](https://github.com/frikit/jvm-dependency-updates-examples),
+  tested in CI against the release and `main`.
+- Documentation: supported builds; a survey of JVM build tools (tools with
+  no release in five years left out).
 
 ## 0.2.1 — 2026-12-06
 

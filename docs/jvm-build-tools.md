@@ -49,24 +49,24 @@ local-path dependencies must be reported as `unchecked`.
 | [Gradle](#gradle) (incl. Android Gradle Plugin) | Java, Kotlin, Groovy, Scala, Android | active; 9.9.3, 2026-11-27 | `build.gradle(.kts)`, `libs.versions.toml` | **Supported** |
 | [sbt](#sbt) | Scala, Java | active; 2.1.2, 2026-11-30; 1.13.1, 2026-10-28 | `build.sbt`, `project/*.sbt` | **Supported** |
 | [Mill](#mill) | Scala, Java, Kotlin | active; 1.4.1, 2026-12-02 | `build.mill` | **Supported** |
-| [scala-cli](#scala-cli) | Scala, Java | active; 1.19.0, 2026-11-11 | `//> using dep` in sources, `project.scala` | **Candidate (easy)** |
-| [Bleep](#bleep) | Scala | active, milestones; 1.0.0-M16, 2026-11-16 | `bleep.yaml` | `--model` |
+| [scala-cli](#scala-cli) | Scala, Java | active; 1.19.0, 2026-11-11 | `//> using dep` in sources, `project.scala` | **Supported** since 0.3.0 ([details](supported-builds.md#scala-cli)) |
+| [Bleep](#bleep) | Scala | active, milestones; 1.0.0-M16, 2026-11-16 | `bleep.yaml` | **Supported** since 0.3.0 ([details](supported-builds.md#bleep)) |
 | [Fury](#fury) | Scala | rewrite, cannot build yet; 0.11.0, 2026-11-23 | `build.tel` (per README) | **No** |
-| [Ant + Ivy](#ant-ivy-and-maven-resolver-ant-tasks) | Java | maintenance; Ant 1.10.18, 2026-09-03; Ivy 2.6.0, 2026-07-12; Resolver Ant Tasks 2.0.0, 2026-08-06 | `build.xml`, `ivy.xml`, `ivysettings.xml` | **Candidate (medium)** |
-| [Bazel + rules_jvm_external](#bazel-and-rules_jvm_external) | many, incl. Java, Kotlin, Scala | active; Bazel 9.3.3, 2026-11-19; rules_jvm_external 7.2, 2026-10-12 | `MODULE.bazel` (`maven.install`) | **Candidate (medium to hard)** |
-| [Buck2](#buck-and-buck2) (Buck archived) | many, incl. Java, Kotlin | active, date-tagged pre-releases; 2026-12-01 | `BUCK` (`remote_file` with `mvn:` URLs) | `--model` |
-| [Pants](#pants) | many, incl. Java, Scala, Kotlin | active; 2.33.2, 2026-11-01 | `BUILD` (`jvm_artifact`) | `--model` |
-| [Please](#please) | many, incl. Java | active; 17.37.0, 2026-12-04 | `BUILD` (`maven_jar`) | `--model` |
-| [Kotlin Toolchain (formerly Amper)](#kotlin-toolchain-formerly-amper) | Kotlin, Java, Android, multiplatform | active, pre-1.0; 0.14.1, 2026-11-19 | `module.yaml`, `libs.versions.toml` | Candidate (medium), later |
-| [bld](#bld) | Java | active; 3.0.1, 2026-09-13 | `src/bld/java/.../*Build.java` | `--model` |
-| [JeKa](#jeka) | Java, Kotlin | active; 0.11.76, 2026-12-06 | `jeka.project.deps`, `jeka.properties` | Candidate (easy) |
+| [Ant + Ivy](#ant-ivy-and-maven-resolver-ant-tasks) | Java | maintenance; Ant 1.10.18, 2026-09-03; Ivy 2.6.0, 2026-07-12; Resolver Ant Tasks 2.0.0, 2026-08-06 | `build.xml`, `ivy.xml`, `ivysettings.xml` | **Supported** since 0.3.0 ([details](supported-builds.md#ant)) |
+| [Bazel + rules_jvm_external](#bazel-and-rules_jvm_external) | many, incl. Java, Kotlin, Scala | active; Bazel 9.3.3, 2026-11-19; rules_jvm_external 7.2, 2026-10-12 | `MODULE.bazel` (`maven.install`) | **Supported** since 0.3.0 ([details](supported-builds.md#bazel)) |
+| [Buck2](#buck-and-buck2) (Buck archived) | many, incl. Java, Kotlin | active, date-tagged pre-releases; 2026-12-01 | `BUCK` (`remote_file` with `mvn:` URLs) | **Supported** since 0.3.0 ([details](supported-builds.md#buck2)) |
+| [Pants](#pants) | many, incl. Java, Scala, Kotlin | active; 2.33.2, 2026-11-01 | `BUILD` (`jvm_artifact`) | **Supported** since 0.3.0 ([details](supported-builds.md#pants)) |
+| [Please](#please) | many, incl. Java | active; 17.37.0, 2026-12-04 | `BUILD` (`maven_jar`) | **Supported** since 0.3.0 ([details](supported-builds.md#please)) |
+| [Kotlin Toolchain (formerly Amper)](#kotlin-toolchain-formerly-amper) | Kotlin, Java, Android, multiplatform | active, pre-1.0; 0.14.1, 2026-11-19 | `module.yaml`, `libs.versions.toml` | **Supported** since 0.3.0 ([details](supported-builds.md#kotlin-toolchain-amper)) |
+| [bld](#bld) | Java | active; 3.0.1, 2026-09-13 | `src/bld/java/.../*Build.java` | **Supported** since 0.3.0 ([details](supported-builds.md#bld)) |
+| [JeKa](#jeka) | Java, Kotlin | active; 0.11.76, 2026-12-06 | `jeka.project.deps`, `jeka.properties` | **Supported** since 0.3.0 ([details](supported-builds.md#jeka)) |
 | [Bach](#bach) | Java (modules) | experimental; tag 2024.05.23, last commit 2026-03-16 | Java code in `.bach/` | **No** |
-| [JBang](#jbang) | Java, Kotlin, Groovy scripts | active; 0.144.0, 2026-11-30 | `//DEPS` comments | Candidate (easy) as part of a script reader |
-| [Groovy Grape](#groovy-grape) | Groovy scripts | active (part of Groovy 6.0.1, 2026-11-27) | `@Grab` annotations | Candidate (easy) as part of a script reader |
-| [Kotlin scripting](#kotlin-scripting) | Kotlin scripts | active (part of Kotlin 2.5.0, 2026-12-02) | `@file:DependsOn` in `*.main.kts` | Candidate (easy) as part of a script reader |
+| [JBang](#jbang) | Java, Kotlin, Groovy scripts | active; 0.144.0, 2026-11-30 | `//DEPS` comments | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
+| [Groovy Grape](#groovy-grape) | Groovy scripts | active (part of Groovy 6.0.1, 2026-11-27) | `@Grab` annotations | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
+| [Kotlin scripting](#kotlin-scripting) | Kotlin scripts | active (part of Kotlin 2.5.0, 2026-12-02) | `@file:DependsOn` in `*.main.kts` | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
 | [Ammonite](#ammonite) | Scala scripts | deprecated; 3.0.9, 2026-03-27 | `import $ivy` | **No** (use scala-cli) |
-| [Leiningen](#leiningen) | Clojure | active, moved to Codeberg; 2.13.1, 2026-11-11 | `project.clj` | **Candidate (medium)** |
-| [Clojure CLI / tools.deps](#clojure-cli-and-toolsdeps) | Clojure | active; CLI 1.12.8.1686, 2026-12-03 | `deps.edn` | **Candidate (medium)** |
+| [Leiningen](#leiningen) | Clojure | active, moved to Codeberg; 2.13.1, 2026-11-11 | `project.clj` | **Supported** since 0.3.0 ([details](supported-builds.md#leiningen)) |
+| [Clojure CLI / tools.deps](#clojure-cli-and-toolsdeps) | Clojure | active; CLI 1.12.8.1686, 2026-12-03 | `deps.edn` | **Supported** since 0.3.0 ([details](supported-builds.md#clojure-cli)) |
 | [Coursier](#coursier) | Scala and JVM (resolver) | active; 2.1.27, 2026-11-18 | none (library and CLI) | **No** (not a build tool) |
 
 That is 24 rows. Nine smaller or niche tools are in [Others](#others).
@@ -180,9 +180,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   `scala-cli --power export --json`, with dependencies (group, name,
   `fullName` with the Scala suffix, version) and `resolvers` per scope.
 * **Checkers:** `scala-cli dependency-update`, Scala Steward.
-* **jvmup:** **candidate (easy).** The JSON export already reports declared
-  dependencies with physical artifact names and repositories, and the
-  stdlib parses it.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#scala-cli).
 * **Stars:** 646.
 
 ### Bleep
@@ -192,11 +190,10 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **Status:** active, milestone releases; 1.0.0-M16 (2026-11-16).
 * **Declared in:** `bleep.yaml` (from bleep's own build file).
   `- com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-core:2.41.2`
-* **Repositories:** how repositories are declared is **unverified**.
+* **Repositories:** listed under `resolvers`, with Maven Central as the default.
 * **Reading:** static YAML; `::` coordinates as in Mill and scala-cli.
 * **Checkers:** `bleep build update-deps` (with a `--steward` mode).
-* **jvmup:** `--model`. A built-in exporter would need a hand-written
-  YAML reader, and bleep already updates its own dependencies.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#bleep).
 * **Stars:** 183.
 
 ### Fury
@@ -231,8 +228,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **Checkers:** Renovate's `ant` manager reads `build.xml` with
   maven-resolver-ant-tasks or maven-ant-tasks, including properties and
   imports. No Renovate manager for `ivy.xml` was found in its manager list.
-* **jvmup:** **candidate (medium).** XML parses with the stdlib; Ivy
-  resolvers with custom patterns would be `unchecked`.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#ant).
 * **Stars:** 478 (apache/ant), 80 (apache/ant-ivy).
 
 ### Bazel and rules_jvm_external
@@ -260,10 +256,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   and `bazel`. Dependabot has a Bazel ecosystem (MODULE.bazel and
   WORKSPACE); its parser shows no handling of Maven artifacts, so
   coverage of `maven.install` is **unverified**.
-* **jvmup:** **candidate (medium to hard).** A Starlark subset reader for
-  `maven.install` and `maven.artifact` covers the common case; anything
-  computed becomes `unchecked`. Bazel has the most stars of any tool
-  here, and both Renovate and Dependabot have Bazel support.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#bazel).
 * **Stars:** 26,166 (Bazel), 375 (rules_jvm_external).
 
 ### Buck and Buck2
@@ -279,8 +272,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   `tools/maven_to_buck/maven_to_buck.py`.
 * **Repositories:** Maven layout (Central by default for `mvn:` URLs).
 * **Checkers:** none found.
-* **jvmup:** `--model`. A script can collect `mvn:` URLs; there is no
-  central declaration to read.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#buck2).
 * **Stars:** 8,532 (Buck), 4,552 (Buck2).
 
 ### Pants
@@ -298,8 +290,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **Reading:** static for literal arguments; `pants generate-lockfiles`
   re-resolves.
 * **Checkers:** none JVM-specific found.
-* **jvmup:** `--model`. `BUILD` files are Starlark-like, and no JVM update
-  checker for Pants was found.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#pants).
 * **Stars:** 3,866.
 
 ### Please
@@ -312,7 +303,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   section of `.plzconfig` (defaults to Maven Central), or a per-rule
   `repository`.
 * **Checkers:** none found.
-* **jvmup:** `--model`.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#please).
 * **Stars:** 2,633.
 
 ### Kotlin Toolchain (formerly Amper)
@@ -333,8 +324,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   exporter).
 * **Checkers:** none found; Renovate's Gradle catalog support may read the
   catalog file (**unverified**).
-* **jvmup:** candidate (medium) once the format settles; YAML and TOML
-  need hand-written readers.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#kotlin-toolchain-amper).
 * **Stars:** 551 (kotlin-toolchain), 1,729 (archived amper).
 
 ### bld
@@ -344,10 +334,10 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **Declared in:** a Java build class under `src/bld/java/`:
   `scope(compile).include(dependency("com.uwyn.rife2", "rife2", version(1,10,1)));`
   and `repositories = List.of(MAVEN_CENTRAL, RIFE2_RELEASES);`.
-* **Repositories:** Maven layout.
+* **Repositories:** Maven layout; there is no default, so the build lists them (`MAVEN_CENTRAL`, `RIFE2_RELEASES`, …).
 * **Reading:** Java code; static reading is fragile.
 * **Checkers:** built-in `./bld updates`, which also checks BOMs.
-* **jvmup:** `--model`; bld already checks its own updates.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#bld).
 * **Stars:** 324.
 
 ### JeKa
@@ -368,12 +358,12 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   ```
 
   Build-class dependencies go in `jeka.classpath` in `jeka.properties`,
-  or `@JkDep` in `jeka-src` code.
+  or `@JkDep` in `jeka-src` code. The older `jeka.inject.classpath` is now
+  rejected by JeKa.
 * **Repositories:** Maven layout; `jeka.repos.download` in
   `jeka.properties`, Maven Central when unset.
 * **Checkers:** none found.
-* **jvmup:** candidate (easy): a line-based file the stdlib can read;
-  176 stars and no Renovate or Dependabot support.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#jeka).
 * **Stars:** 176.
 
 ### Bach
@@ -405,7 +395,7 @@ since scripts have few dependencies.
 * **Checkers:** `jbang deps@jbangdev <script>`. JBang's docs say Renovate
   can update JBang dependencies, but Renovate's manager list has no
   `jbang` manager; how (custom regex manager?) is **unverified**.
-* **jvmup:** candidate (easy) as part of a script reader; `--model` today.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#scripts-jbang-kotlin-groovy).
 * **Stars:** 1,889.
 
 ### Groovy Grape
@@ -422,7 +412,7 @@ since scripts have few dependencies.
   `m2compatible="true"` (Maven Central). A custom grape config can use
   patterns `jvmup` cannot express.
 * **Checkers:** none found.
-* **jvmup:** candidate (easy) as part of a script reader; `--model` today.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#scripts-jbang-kotlin-groovy).
 * **Stars:** 5,500 (apache/groovy).
 
 ### Kotlin scripting
@@ -435,7 +425,7 @@ since scripts have few dependencies.
 * **Repositories:** Maven layout; the default repository is
   **unverified**.
 * **Checkers:** Renovate `kotlin-script` (only `*.main.kts` by default).
-* **jvmup:** candidate (easy) as part of a script reader.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#scripts-jbang-kotlin-groovy).
 
 ### Ammonite
 
@@ -471,7 +461,7 @@ or a JVM helper.
 * **Checkers:** antq, lein-ancient (GitHub repository archived at 0.7.0,
   but 1.0.0 was published to Clojars on 2026-05-16; development moved to
   Codeberg), Renovate `leiningen`.
-* **jvmup:** **candidate (medium).**
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#leiningen).
 * **Stars:** 7,289 (GitHub mirror).
 
 ### Clojure CLI and tools.deps
@@ -487,8 +477,7 @@ or a JVM helper.
   print the resolved graph; `clj -X:deps find-versions :lib ...` lists
   versions.
 * **Checkers:** antq, Renovate `deps-edn` (also `bb.edn`).
-* **jvmup:** **candidate (medium).** Git and local deps would be
-  `unchecked`.
+* **jvmup:** supported since 0.3.0, read from the files without running the tool; see [supported builds](supported-builds.md#clojure-cli).
 * **Stars:** 55 (clojure/tools.deps); not a useful signal.
 
 ## Resolver only
@@ -528,35 +517,20 @@ OSGi-specific Renovate support (`osgi` manager, Sling feature files).
 
 ## Candidates for jvmup
 
-Ranked by audience, how well the tool fits the model, and effort.
+Version 0.3.0 added readers for every candidate this survey found: Clojure
+CLI, Leiningen, scala-cli, Bazel, Ant with Ivy or Maven Resolver, JBang,
+Kotlin and Groovy scripts, Kotlin Toolchain (Amper), JeKa, Pants, Please,
+Buck2, bld and Bleep. See [supported builds](supported-builds.md).
 
-1. **Clojure CLI (`deps.edn`) and Leiningen** — all Maven coordinates on
-   Central and Clojars, with Renovate managers for both and two dedicated
-   checkers (antq, lein-ancient); one EDN reader would serve `deps.edn`,
-   `bb.edn` and `shadow-cljs.edn`.
-2. **scala-cli** — `scala-cli --power export --json` already gives
-   declared dependencies with physical names and resolvers, so the
-   exporter is small, and it reaches the same Scala users as the sbt
-   support.
-3. **Bazel with rules_jvm_external** — the most-starred tool on this page,
-   with Maven coordinates in `maven.install` and a Renovate manager for
-   them, but Starlark needs a careful subset reader.
-4. **Ant with Ivy or Maven Resolver Ant Tasks** — XML parses with the
-   stdlib and Renovate added an `ant` manager, but custom Ivy resolvers
-   will often be `unchecked`.
-5. **Script directives (JBang `//DEPS`, Kotlin `@file:DependsOn`, Groovy
-   `@Grab`)** — one cheap line-based reader; scripts are small, so value
-   per user is low.
-6. **Kotlin Toolchain (formerly Amper)** — clean Maven coordinates in
-   `module.yaml`, but pre-1.0, recently renamed, and YAML needs a
-   hand-written reader; wait for 1.0.
-7. **JeKa** — trivial file format, but 176 stars and no bot support.
-8. **Pants, Please, Buck2, bld, Bleep, bnd** — better served by a
-   `--model` script than a built-in exporter.
+Still open, smallest first:
 
-Not worth it: Fury (no dependency
-model yet); Ammonite (deprecated); Bach (no stable dependency model);
-Tycho (p2); Coursier (not a build tool).
+1. **`bb.edn` and `shadow-cljs.edn`** — Babashka and shadow-cljs use the
+   `deps.edn` format, so the EDN reader already parses them.
+2. **bnd workspace index files** (`cnf/*.mvn`) — one coordinate per line.
+3. **jpm** (`app.yml`) — a small YAML file of coordinates.
+
+Not worth it: Fury (no dependency model yet); Ammonite (deprecated); Bach
+(no stable dependency model); Tycho (p2); Coursier (not a build tool).
 
 ## Sources
 

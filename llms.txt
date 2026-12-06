@@ -20,6 +20,8 @@ Key facts:
 - [README](https://github.com/frikit/jvm-dependency-updates/blob/main/README.md): overview, quick start, known gaps
 - [Getting started](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/getting-started.md): install, first run, reading the report
 - [Usage](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/usage.md): all flags, output formats including the JSON schema, exit codes
+- [Supported builds](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/supported-builds.md): what jvmup reads for each of its 17 build tools, default repositories, and what is reported as unchecked
+- [Examples](https://github.com/frikit/jvm-dependency-updates-examples): one small project per build tool and language, tested in CI
 - [Version rules](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/version-rules.md): ordering, pre-releases, flavours, managed and dynamic versions, statuses
 - [Repositories and credentials](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/repositories-and-credentials.md): which repositories are queried, credentials, mirrors, failures
 - [Troubleshooting](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/troubleshooting.md): common errors and unchecked reasons
