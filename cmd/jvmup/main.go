@@ -17,7 +17,9 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/clojure"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/gradle"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/leiningen"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/maven"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/mill"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/sbt"
@@ -46,6 +48,8 @@ var extractors = []extract.Extractor{
 	mill.Extractor{},
 	gradle.Extractor{},
 	maven.Extractor{},
+	clojure.Extractor{},
+	leiningen.Extractor{},
 }
 
 const usage = `jvmup reports available dependency and plugin updates for JVM builds.
