@@ -1,0 +1,175 @@
+// Package buildfiles holds helpers shared by the static readers of
+// Starlark build files (Bazel, Pants, Please, Buck2).
+package buildfiles
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/starlark"
+)
+
+// Find returns the files below root whose base name is in names, sorted.
+// It skips dot directories, the directories in skip (relative slash paths)
+// and symbolic links such as bazel-out.
+func Find(root string, names []string, skip ...string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel != "." && (strings.HasPrefix(d.Name(), ".") || slices.Contains(skip, rel)) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && slices.Contains(names, d.Name()) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	slices.Sort(files)
+	return files, err
+}
+
+// Rel returns path relative to root with forward slashes.
+func Rel(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}
+
+// Repository turns a repository URL from a build file into a model
+// repository whose ID carries no credentials. Maven Central's canonical URL
+// maps to model.MavenCentral, so it is looked up only once.
+func Repository(raw string) model.Repository {
+	raw = strings.TrimSpace(raw)
+	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
+		return model.MavenCentral
+	}
+	id := raw
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		u.User = nil
+		id = strings.TrimSuffix(u.String(), "/")
+	}
+	return model.Repository{ID: id, URL: raw}
+}
+
+// Kind returns model.KindScala for the language libraries and
+// model.KindLibrary otherwise.
+func Kind(group, artifact string) string {
+	switch group + ":" + artifact {
+	case "org.scala-lang:scala-library", "org.scala-lang:scala3-library_3",
+		"org.jetbrains.kotlin:kotlin-stdlib", "org.clojure:clojure":
+		return model.KindScala
+	}
+	return model.KindLibrary
+}
+
+// SkippedWarnings warns about calls to any of funcs inside statements the
+// Starlark reader did not evaluate, such as a macro body or an if block.
+func SkippedWarnings(file string, f *starlark.File, funcs ...string) []string {
+	var out []string
+	for _, s := range f.Skipped {
+		for _, c := range s.Calls {
+			if slices.Contains(funcs, c) {
+				out = append(out, fmt.Sprintf("%s:%d: %s in a %s was not read", file, s.Line, c, s.Reason))
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Text returns the value of a string argument, or why it cannot be used.
+func Text(v starlark.Value) (string, string) {
+	switch {
+	case v.Kind == starlark.String && v.Unknown == "":
+		return v.Str, ""
+	case v.Kind == starlark.String:
+		return v.Str, v.Unknown
+	case v.Kind == starlark.Unknown:
+		return "${" + v.Expr + "}", v.Unknown
+	}
+	return "", "not a string"
+}
+
+// Setting is one key of an INI-style config file such as .plzconfig or
+// .buckconfig.
+type Setting struct {
+	Section string // lower case; [Plugin "java"] becomes plugin "java"
+	Key     string // lower case
+	Value   string
+	Line    int
+}
+
+// ReadINI parses the git-config-like format of .plzconfig and .buckconfig:
+// [section] or [section "sub"] headers, key = value lines, ; and # comments.
+// Keys may repeat.
+func ReadINI(name string, data []byte) ([]Setting, error) {
+	var out []Setting
+	section := ""
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || line[0] == ';' || line[0] == '#' {
+			continue
+		}
+		if line[0] == '[' {
+			end := strings.IndexByte(line, ']')
+			if end < 0 {
+				return nil, fmt.Errorf("%s:%d: unterminated section header", name, n)
+			}
+			head := strings.TrimSpace(line[1:end])
+			if i := strings.IndexByte(head, '"'); i >= 0 {
+				head = strings.ToLower(strings.TrimSpace(head[:i])) + ` "` + strings.ToLower(strings.Trim(head[i:], `"`)) + `"`
+			} else {
+				head = strings.ToLower(head)
+			}
+			section = head
+			continue
+		}
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			return nil, fmt.Errorf("%s:%d: expected key = value", name, n)
+		}
+		value = strings.TrimSpace(value)
+		for _, c := range []string{" ;", " #", "\t;", "\t#"} {
+			if i := strings.Index(value, c); i >= 0 {
+				value = strings.TrimSpace(value[:i])
+			}
+		}
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
+		out = append(out, Setting{Section: section, Key: strings.ToLower(strings.TrimSpace(key)), Value: value, Line: n})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %v", name, err)
+	}
+	return out, nil
+}
+
+// Values returns every value of section.key in order.
+func Values(settings []Setting, section, key string) []string {
+	var out []string
+	for _, s := range settings {
+		if s.Section == section && s.Key == key {
+			out = append(out, s.Value)
+		}
+	}
+	return out
+}
