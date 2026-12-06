@@ -17,7 +17,6 @@ change behaviour.
   Modules of inactive profiles are still left out. A reactor project that
   cannot be matched to a module POM is reported as a warning, and the rest
   of the build is exported instead of failing.
-||||||| 0538f45
 - Maven `settings.xml`: `${env.NAME}` and `${user.home}` are expanded in
   `<servers>` and `<mirrors>`, as Maven does. They were sent literally. A
   server whose variable is not set is ignored, and a 401 or 403 from its
@@ -33,7 +32,6 @@ change behaviour.
   (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd`, and turn colours on
   in the console or leave them out. The repository checks out with LF line
   endings.
-||||||| 0538f45
 - Mill: Mill below 1.0 now exits 2 with a clear message before Mill runs.
   The version comes from `.mill-version`, `.config/mill-version` or the
   `//| mill-version:` header, else from `mill --version`. Before, Mill 0.x
