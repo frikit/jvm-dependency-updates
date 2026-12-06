@@ -1,9 +1,11 @@
 # jvm-dependency-updates
 
 `jvmup` is one native binary that reports available updates for the
-dependencies, BOMs and build plugins of **sbt, Mill, Maven and Gradle**
-builds — Java, Scala and Kotlin alike — without installing anything into the
-build.
+dependencies, BOMs and build plugins of JVM builds (**sbt, Mill, Maven,
+Gradle, Bazel, Pants, Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld,
+Leiningen, Clojure CLI, Ant/Ivy, scala-cli** and **JBang, Kotlin and Groovy
+scripts**) for Java, Scala, Kotlin, Groovy and Clojure, without installing
+anything into the build.
 
 ```
 $ jvmup
@@ -22,9 +24,15 @@ project (sbt build)
 ```
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle
-  (Groovy and Kotlin DSL, version catalogs). Tested with sbt 1.9.9, 1.11.7,
-  1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.9.15 and 3.10.2, Gradle 8.5, 9.8.1
-  and 9.9.3.
+  (Groovy and Kotlin DSL, version catalogs) are exported by running the tool.
+  Tested with sbt 1.9.9, 1.11.7, 1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.9.15
+  and 3.10.2, Gradle 8.5, 9.8.1 and 9.9.3.
+* **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,
+  Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld, Leiningen,
+  Clojure CLI, Ant with Ivy or Maven Resolver, scala-cli, JBang, Kotlin and
+  Groovy scripts are read from their files without running anything. See
+  [supported builds](docs/supported-builds.md) and the
+  [examples repository](https://github.com/frikit/jvm-dependency-updates-examples).
 * **What you declared**, including build plugins and the build tool itself,
   not the transitive graph.
 * **Only your repositories**: versions are looked up in the repositories the

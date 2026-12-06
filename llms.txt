@@ -1,6 +1,6 @@
 # jvm-dependency-updates
 
-> `jvmup` is one native Go binary that reports available updates for the declared dependencies, BOMs and build plugins of sbt (1.x, 2.x), Mill, Maven and Gradle builds (Java, Scala, Kotlin). It runs the build tool once to export a JSON model of what the build declares, looks versions up only in the repositories the build declares, and prints a text, Markdown or JSON report with patch/minor/major columns and CI-friendly exit codes.
+> `jvmup` is one native Go binary that reports available updates for the declared dependencies, BOMs and build plugins of JVM builds: sbt (1.x, 2.x), Mill, Maven and Gradle (it runs the tool once), and Bazel, Pants, Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant/Ivy, scala-cli, JBang, Kotlin and Groovy scripts (it reads their files). It exports a JSON model of what the build declares, looks versions up only in the repositories the build declares, and prints a text, Markdown or JSON report with patch/minor/major columns and CI-friendly exit codes.
 
 Key facts:
 

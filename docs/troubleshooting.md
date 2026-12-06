@@ -3,13 +3,13 @@
 Start with `jvmup -v` (shows the build tool's output) and `jvmup export`
 (shows what was read: modules, dependencies, repositories).
 
-## "no sbt, Mill, Maven or Gradle build found"
+## "no supported build found"
 
 `jvmup` found none of the build files it knows in the directory, so it
-checked nothing and exited with code 2. Run `jvmup` in the build root, or
-pass the directory: `jvmup path/to/build`. See [usage](usage.md#detection)
-for the files that are detected. Folders holding only other build systems
-(npm, Cargo, Bazel and so on) are not supported.
+checked nothing and exited with code 2. The message lists the files it
+looked for. Run `jvmup` in the build root, or pass the directory:
+`jvmup path/to/build`. See [usage](usage.md#detection). Folders holding only
+non-JVM build systems (npm, Cargo and so on) are not supported.
 
 ## The Gradle wrapper row fails or is unwanted
 

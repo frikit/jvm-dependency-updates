@@ -38,9 +38,12 @@ or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
 `0.2.1-0.20261206120000-abcdef123456`.
 
-You also need the build tool your project uses (sbt, Mill, Maven or Gradle,
-or the project's wrapper) and a JDK, because `jvmup` asks the build tool to
-read the build.
+For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
+project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
+build. The other supported builds (Bazel, Pants, Please, Buck2, Amper, Bleep,
+JeKa, bld, Leiningen, Clojure CLI, Ant, scala-cli and scripts) are read from
+their files, so nothing else is needed; see
+[supported builds](supported-builds.md).
 
 ## 2. Run it
 

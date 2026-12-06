@@ -1,8 +1,9 @@
 # Architecture
 
 `jvmup` reports available updates for the dependencies and build plugins of
-JVM builds (sbt, Mill, Maven, Gradle; Java, Scala, Kotlin). It is **one native
-Go binary** with **thin per-tool exporters**.
+JVM builds (sbt, Mill, Maven, Gradle and the file-based tools listed in
+[supported builds](supported-builds.md); Java, Scala, Kotlin, Groovy,
+Clojure). It is **one native Go binary** with **thin per-tool exporters**.
 
 ```
             ┌──────────── exporter (per build tool) ────────────┐
@@ -20,10 +21,14 @@ build dir ─▶│ detect → run the build tool once → read temp JSON │─
 ## Pipeline
 
 1. **Detect** (`cmd/jvmup`). Each extractor's `Detect(dir)` is tried in the
-   order sbt, Mill, Gradle, Maven; `--tool` skips detection.
-2. **Export** (`internal/extract/<tool>`). The extractor runs the build tool
-   once, has it write a JSON file to a temp dir, and converts that into
-   `model.Project`. `--model FILE` skips steps 1–2.
+   order of `extractors` in `cmd/jvmup/main.go` (sbt, Mill, Gradle, Maven,
+   then the file-based tools); `--tool` skips detection.
+2. **Export** (`internal/extract/<tool>`). For sbt, Mill, Maven and Gradle
+   the extractor runs the build tool once, has it write a JSON file to a
+   temp dir, and converts that into `model.Project`. The other extractors
+   read the build files directly and never run anything; their parsers for
+   EDN, Starlark and a YAML subset live in `internal/edn`,
+   `internal/starlark` and `internal/yamlite`. `--model FILE` skips steps 1–2.
 3. **Look up** (`internal/metadata`). For every distinct
    (repository, group, artifact) the client fetches `maven-metadata.xml`
    from the repositories the module declares, concurrently and once per run.

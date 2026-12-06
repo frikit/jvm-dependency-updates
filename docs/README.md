@@ -4,6 +4,8 @@
 
 * [Getting started](getting-started.md): install, first run, reading the report
 * [Usage](usage.md): commands, flags, output formats, exit codes, examples
+* [Supported builds](supported-builds.md): what jvmup reads for each build tool, defaults and limits
+* [Examples repository](https://github.com/frikit/jvm-dependency-updates-examples): one small project per build tool and language, tested in CI
 * [Version rules](version-rules.md): what counts as an update, statuses
 * [Repositories and credentials](repositories-and-credentials.md): which repositories are queried, private repositories, mirrors
 * [Troubleshooting](troubleshooting.md)

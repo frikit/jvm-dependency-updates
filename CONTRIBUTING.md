@@ -89,18 +89,26 @@ CI runs all of the above on pushes to `main` and on pull requests.
 
 1. Create `internal/extract/<tool>/` implementing `extract.Extractor`:
    `Name()`, `Detect(dir)`, `Extract(ctx, dir, opts)`.
-2. Run the tool once and have it write JSON to a temp file (never parse
-   logs). Put any script or plugin source the tool needs under the package
-   and embed it with `go:embed`.
+2. Prefer reading the build files when dependencies are declared there as
+   literal Maven coordinates (the Bazel, Clojure, Ant, scala-cli and script
+   readers do this, with the shared parsers in `internal/edn`,
+   `internal/starlark` and `internal/yamlite`). Otherwise run the tool once
+   and have it write JSON to a temp file (never parse logs); put any script
+   or plugin source the tool needs under the package and embed it with
+   `go:embed`.
 3. Produce declared dependencies with physical artifact names, the tool's
    implicit repositories, `kind` for plugins/BOMs/build dependencies,
    `managedBy` and `unchecked` where needed (see
    [the model](docs/integration/model.md)).
-4. Register it in `extractors` in `cmd/jvmup/main.go` (order matters for
-   detection).
-5. Add unit tests for the conversion, a fixture in `testdata/<tool>-basic/`
-   and an integration test gated by `JVMUP_INTEGRATION`.
-6. Add the tool to the CI integration job, the README and the docs.
+4. Register it in `extractors` and `buildFiles` in `cmd/jvmup/main.go`
+   (order matters for detection; a test keeps the two lists in step).
+5. Add unit tests for the conversion. A tool that runs a build also needs a
+   fixture in `testdata/<tool>-basic/` and an integration test gated by
+   `JVMUP_INTEGRATION`.
+6. Add an example to
+   [jvm-dependency-updates-examples](https://github.com/frikit/jvm-dependency-updates-examples),
+   and the tool to the README, `docs/usage.md#detection` and
+   `docs/supported-builds.md`.
 
 ### Adding or changing a plugin
 

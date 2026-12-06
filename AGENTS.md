@@ -6,8 +6,10 @@ Instructions for coding agents working in this repository. Humans: see
 ## What this is
 
 `jvmup` (Go, standard library only) reports dependency and plugin updates
-for sbt, Mill, Maven and Gradle builds. Exporters run the build tool once
-and produce a JSON model (`internal/model`); the core looks versions up in
+for JVM builds. The sbt, Mill, Maven and Gradle exporters run the build tool
+once; the other exporters (Bazel, Pants, Please, Buck2, Amper, Bleep, JeKa,
+bld, Leiningen, Clojure CLI, Ant, scala-cli, scripts) read build files and
+never run anything. All produce a JSON model (`internal/model`); the core looks versions up in
 the repositories the build declares and applies the version rules.
 Architecture: [docs/architecture.md](docs/architecture.md).
 
@@ -56,6 +58,8 @@ Run the narrowest test first, then `go test ./...` before finishing.
 | sbt export | `internal/extract/sbt/` + embedded `assets/` (Scala 2.12 and 3 compatible) | `sbt_test.go`, fixture `testdata/sbt*-basic` |
 | Gradle export | `internal/extract/gradle/jvmup.init.gradle` (Groovy, Gradle 8.5+, must not resolve) | `gradle_test.go` |
 | Maven / Mill export | `internal/extract/maven/`, `internal/extract/mill/` | their tests and fixtures |
+| file-based reader (Bazel, Pants, Please, Buck2, Amper, Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant, scala-cli, scripts) | `internal/extract/<tool>/`; parsers in `internal/edn`, `internal/starlark`, `internal/yamlite` | its tests, `docs/supported-builds.md`, the examples repository |
+| new build tool | `extractors` and `buildFiles` in `cmd/jvmup/main.go` | `docs/usage.md#detection`, README |
 | plugin | `plugins/<tool>/` (separate build; only runs the binary) | its README, `docs/integration/build-tool-plugins.md` |
 
 ## Gotchas

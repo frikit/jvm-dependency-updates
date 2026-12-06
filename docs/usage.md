@@ -21,7 +21,7 @@ Flags may come before or after the directory (`jvmup . --format json`).
 | `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
-| `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` |
+| `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
 | `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
@@ -44,17 +44,32 @@ jvmup --exclude 'org.gradle:gradle'          # skip the Gradle wrapper check
 
 ## Detection
 
-`jvmup` looks for, in this order:
+`jvmup` looks for these files in the directory, in this order, and uses the
+first tool that matches. `jvmup --help` prints the same list.
 
-| Tool | Detected by |
+| `--tool` | Detected by |
 |---|---|
-| sbt | `build.sbt` or `project/build.properties` |
-| Mill | `build.mill`, `build.mill.scala` or `build.sc` |
-| Gradle | `settings.gradle(.kts)` or `build.gradle(.kts)` |
-| Maven | `pom.xml` |
+| `sbt` | `build.sbt` or `project/build.properties` |
+| `mill` | `build.mill`, `build.mill.scala` or `build.sc` |
+| `gradle` | `settings.gradle(.kts)` or `build.gradle(.kts)` |
+| `maven` | `pom.xml` |
+| `bazel` | `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel` |
+| `pants` | `pants.toml` |
+| `please` | `.plzconfig` |
+| `buck2` | `.buckconfig` |
+| `amper` | `project.yaml` or `module.yaml` |
+| `bleep` | `bleep.yaml` |
+| `jeka` | `jeka.properties` or `jeka.project.deps` |
+| `bld` | `lib/bld/bld-wrapper.properties` |
+| `leiningen` | `project.clj` |
+| `clojure` | `deps.edn` |
+| `ant` | `ivy.xml`, or a `build.xml` that declares dependencies |
+| `scala-cli` | `project.scala`, or sources with `//> using` directives |
+| `scripts` | JBang `//DEPS`, Kotlin `@file:DependsOn` or Groovy `@Grab` in a script |
 
 Use `--tool` when a directory has more than one (for example a Maven build
-with a leftover `build.gradle`).
+with a leftover `build.gradle`). What each tool's reader understands is in
+[supported builds](supported-builds.md).
 
 ## Output formats
 
