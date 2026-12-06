@@ -1,0 +1,226 @@
+package clojure
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func extractString(t *testing.T, content string) *model.Project {
+	t.Helper()
+	p, err := Extractor{}.Extract(t.Context(), write(t, content), extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// row is a compact view of a dependency for table assertions.
+type row struct {
+	Group, Artifact, Version, Kind, Scope, Unchecked string
+	Line                                             int
+}
+
+func rows(ds []model.Dependency) []row {
+	var out []row
+	for _, d := range ds {
+		out = append(out, row{d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.Unchecked, d.Source.Line})
+	}
+	return out
+}
+
+func TestDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		want     []row
+	}{
+		{"mvn and kinds", `{:deps {org.clojure/clojure {:mvn/version "1.12.0"}
+  clj-time/clj-time {:mvn/version "0.15.2"}}}`, []row{
+			{"org.clojure", "clojure", "1.12.0", "language", "", "", 1},
+			{"clj-time", "clj-time", "0.15.2", "library", "", "", 2},
+		}},
+		{"bare name and classifier", "{:deps {ring {:mvn/version \"1.9.0\"}\r\n org.lwjgl/lwjgl$natives-linux {:mvn/version \"3.3.3\" :exclusions [x/y]}}}", []row{
+			{"ring", "ring", "1.9.0", "library", "", "", 1},
+			{"org.lwjgl", "lwjgl", "3.3.3", "library", "", "", 2},
+		}},
+		{"comments, commas, discard and namespaced map", `
+;; the project
+{:paths ["src"]
+ :deps {a/b {:mvn/version "1"}, #_ c/d #_ {:mvn/version "2"}
+        e/f #:mvn{:version "3"}} ; trailing
+}`, []row{
+			{"a", "b", "1", "library", "", "", 4},
+			{"e", "f", "3", "library", "", "", 5},
+		}},
+		{"git, local and odd coordinates", `{:deps {
+  io.github.foo/bar {:git/tag "v1.0" :git/sha "abc1234"}
+  foo/git {:git/url "https://github.com/foo/git" :git/sha "abc"}
+  foo/old {:sha "abc"}
+  foo/local {:local/root "../local"}
+  foo/what {:deps/manifest :deps}
+  foo/computed {:mvn/version 1.0}
+  foo/nil nil}}`, []row{
+			{"io.github.foo", "bar", "v1.0", "library", "", "git dependency at tag v1.0", 2},
+			{"foo", "git", "", "library", "", "git dependency", 3},
+			{"foo", "old", "", "library", "", "git dependency", 4},
+			{"foo", "local", "", "library", "", `local dependency "../local" (not followed)`, 5},
+			{"foo", "what", "", "library", "", "unknown coordinate type {:deps/manifest :deps}", 6},
+			{"foo", "computed", "", "library", "", ":mvn/version is not a string: 1.0", 7},
+			{"foo", "nil", "", "library", "", "coordinate is not a map: nil", 8},
+		}},
+		{"aliases", `{:deps {a/a {:mvn/version "1"}}
+ :aliases {:test {:extra-paths ["test"]
+                  :extra-deps {t/t {:mvn/version "2"}}}
+           :dev {:override-deps {o/o {:mvn/version "3"}}
+                 :replace-deps {r/r {:mvn/version "4"}}
+                 :deps {d/d {:mvn/version "5"}}
+                 :default-deps {x/x {:mvn/version "9"}}}
+           :paths-only ["extra"]}}`, []row{
+			{"a", "a", "1", "library", "", "", 1},
+			{"t", "t", "2", "library", "alias :test", "", 3},
+			{"o", "o", "3", "library", "alias :dev", "", 4},
+			{"r", "r", "4", "library", "alias :dev", "", 5},
+			{"d", "d", "5", "library", "alias :dev", "", 6},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := extractString(t, tc.in)
+			if got := rows(p.Modules[0].Dependencies); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got  %+v\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRepositories(t *testing.T) {
+	for _, tc := range []struct {
+		name, repos string
+		want        []model.Repository
+		warnings    int
+	}{
+		{"defaults", ``, []model.Repository{model.MavenCentral, model.Clojars}, 0},
+		{"added and redacted", `:mvn/repos {"corp" {:url "https://user:secret@repo.example.com/maven"}}`,
+			[]model.Repository{model.MavenCentral, model.Clojars, {ID: "corp", URL: "https://repo.example.com/maven"}}, 0},
+		{"override by name", `:mvn/repos {"central" {:url "https://mirror.example.com/central/"}}`,
+			[]model.Repository{{ID: "central", URL: "https://mirror.example.com/central/"}, model.Clojars}, 0},
+		{"removed with nil", `:mvn/repos {"clojars" nil}`, []model.Repository{model.MavenCentral}, 0},
+		{"no url", `:mvn/repos {"bad" {:snapshots false} "file" {:url "file:///tmp/repo"}}`, []model.Repository{model.MavenCentral, model.Clojars}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+tc.repos+`}`)
+			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %+v", got)
+			}
+			if len(p.Warnings) != tc.warnings {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+			for _, w := range p.Warnings {
+				if strings.Contains(w, "secret") {
+					t.Error(w)
+				}
+			}
+		})
+	}
+}
+
+func TestDetectAndProject(t *testing.T) {
+	dir := write(t, `{:deps {a/a {:mvn/version "1"}}}`)
+	if !(Extractor{}).Detect(dir) || (Extractor{}).Detect(t.TempDir()) {
+		t.Error("Detect")
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(filepath.Join(sub, file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if (Extractor{}).Detect(sub) {
+		t.Error("a directory named deps.edn is not a marker")
+	}
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.SchemaVersion != model.SchemaVersion || p.Tool != "clojure" || p.Root != dir || len(p.Modules) != 1 || p.Modules[0].Name != filepath.Base(dir) {
+		t.Errorf("%+v", p)
+	}
+	if src := p.Modules[0].Dependencies[0].Source; src.File != filepath.Join(dir, file) || src.Line != 1 {
+		t.Errorf("%+v", src)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"{:deps {a/a\n {:mvn/version \"1\"}", "deps.edn: line 1: unterminated map"},
+		{"[1 2]", "deps.edn must be a map"},
+		{`{:deps [a/a]}`, "line 1: dependencies must be a map"},
+		{"{:deps {\n\"a/a\" {:mvn/version \"1\"}}}", "line 2: dependency name must be a symbol"},
+		{`{:paths ["src"]}`, "no dependencies declared"},
+		{`{:deps {a/a {:mvn/version "1"}} :mvn/repos {central {:url "x"}}}`, "repository name must be a string"},
+	} {
+		_, err := Extractor{}.Extract(t.Context(), write(t, tc.in), extract.Options{})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: %v, want %q", tc.in, err, tc.want)
+		}
+	}
+	if _, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{}); err == nil {
+		t.Error("missing deps.edn")
+	}
+}
+
+type source func(context.Context, model.Repository, string, string) ([]string, error)
+
+func (s source) Versions(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+	return s(ctx, r, g, a)
+}
+
+func TestEndToEnd(t *testing.T) {
+	dir := write(t, `{:deps {org.clojure/clojure {:mvn/version "1.11.1"}
+        cheshire/cheshire {:mvn/version "5.12.0"}
+        my/local {:local/root "../lib"}}
+ :aliases {:test {:extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}}}}}`)
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	available := map[string][]string{
+		"central:org.clojure:clojure": {"1.11.1", "1.12.0"},
+		"clojars:cheshire:cheshire":   {"5.12.0", "6.0.0"},
+		"clojars:lambdaisland:kaocha": {"1.91.1392"},
+	}
+	r := check.Run(t.Context(), p, check.Options{MetadataClient: source(func(_ context.Context, repo model.Repository, g, a string) ([]string, error) {
+		return available[repo.ID+":"+g+":"+a], nil
+	})})
+	if len(r.Errors) != 0 || len(r.Results) != 4 {
+		t.Fatal(r.Errors, r.Results)
+	}
+	want := []struct{ status, latest, repo string }{
+		{"outdated", "1.12.0", "central"},
+		{"outdated", "6.0.0", "clojars"},
+		{"unchecked", "", ""},
+		{"current", "", "clojars"},
+	}
+	for i, w := range want {
+		got := r.Results[i]
+		if got.Status != w.status || got.Latest != w.latest || got.RepositoryID != w.repo {
+			t.Errorf("%d: %+v", i, got)
+		}
+	}
+	if r.Results[3].Module != filepath.Base(dir) || r.Results[3].Dependency.Scope != "alias :test" {
+		t.Errorf("%+v", r.Results[3])
+	}
+}
