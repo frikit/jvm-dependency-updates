@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,5 +185,32 @@ func TestRelocationNote(t *testing.T) {
 	}
 	if got := moved(row, row.Patch); got != "5.6.16" {
 		t.Error(got)
+	}
+}
+
+// Colour reaches writers that are not files (and terminals outside Windows);
+// on Windows a file that is not a console gets no escape codes.
+func TestColorDestination(t *testing.T) {
+	var b bytes.Buffer
+	if err := Write(&b, example(), "text", Options{Color: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "\x1b[1m") {
+		t.Errorf("no colour for a buffer:\n%s", b.String())
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "report.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := Write(f, example(), "text", Options{Color: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Contains(string(data), "\x1b["), runtime.GOOS != "windows"; got != want {
+		t.Errorf("escape codes in file: %v, want %v", got, want)
 	}
 }

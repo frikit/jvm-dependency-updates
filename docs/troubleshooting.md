@@ -105,5 +105,8 @@ on `PATH` or set `JVMUP_BIN`.
 
 ## Windows
 
-Not supported yet: `file:` repository URLs are rejected and several tests
-fail. macOS and Linux are supported.
+Not supported yet. macOS and Linux are supported. Code for `file:`
+repository URLs with a drive letter, `mvnw.cmd` and console colours is in
+place but has not been run on Windows. The unit tests run on Windows in CI
+but may fail, and the sbt, Mill, Maven and Gradle exports are not tested
+there.

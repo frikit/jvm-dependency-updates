@@ -55,17 +55,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := os.WriteFile(script, initScript, 0600); err != nil {
 		return nil, err
 	}
-	command := opts.Command
-	if command == "" {
-		wrapper := "gradlew"
-		if runtime.GOOS == "windows" {
-			wrapper = "gradlew.bat"
-		}
-		command = "gradle"
-		if path := filepath.Join(root, wrapper); regularFile(path) {
-			command = path
-		}
-	}
+	command := gradleCommand(root, opts.Command, runtime.GOOS)
 	cmd := exec.CommandContext(ctx, command, "-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out="+output, ":help")
@@ -76,7 +66,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		cmd.Stdout = io.MultiWriter(&tail, opts.Log)
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Run(); err != nil {
+	if err := run(cmd); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
@@ -101,6 +91,22 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		p.Modules = append(p.Modules, *wrapper)
 	}
 	return p, nil
+}
+
+// gradleCommand returns the command that runs Gradle in root: the override,
+// the project's wrapper by absolute path (gradlew.bat on Windows) or gradle.
+func gradleCommand(root, override, goos string) string {
+	if override != "" {
+		return override
+	}
+	wrapper := "gradlew"
+	if goos == "windows" {
+		wrapper = "gradlew.bat"
+	}
+	if path := filepath.Join(root, wrapper); regularFile(path) {
+		return path
+	}
+	return "gradle"
 }
 
 func parseModel(data []byte) (*model.Project, error) {

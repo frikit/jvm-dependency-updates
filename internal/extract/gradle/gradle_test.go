@@ -2,12 +2,14 @@ package gradle
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -35,17 +37,69 @@ func TestDetect(t *testing.T) {
 }
 
 func TestBuildFailure(t *testing.T) {
-	dir := t.TempDir()
-	script := "#!/bin/sh\necho early-message\nhead -c 16384 /dev/zero\necho late-message >&2\nexit 7\n"
-	wrapper := filepath.Join(dir, "gradlew")
-	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	command := fakeTool(t, "fail", "", "")
 	var log bytes.Buffer
-	_, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+	_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log})
 	if err == nil || !strings.Contains(err.Error(), "late-message") || strings.Contains(err.Error(), "early-message") || !strings.Contains(log.String(), "early-message") {
 		t.Fatalf("unexpected log or error: %v", err)
 	}
+}
+
+// The project's wrapper runs instead of gradle on PATH; stubs for both
+// platforms keep a real Gradle out of this test.
+func TestWrapperRuns(t *testing.T) {
+	dir := t.TempDir()
+	for name, script := range map[string]string{
+		"gradlew":     "#!/bin/sh\necho wrapper-ran >&2\nexit 7\n",
+		"gradlew.bat": "@echo off\r\necho wrapper-ran 1>&2\r\nexit /b 7\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
+	if err == nil || !strings.Contains(err.Error(), "wrapper-ran") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestGradleCommand(t *testing.T) {
+	plain, both := t.TempDir(), t.TempDir()
+	for _, name := range []string{"gradlew", "gradlew.bat"} {
+		if err := os.WriteFile(filepath.Join(both, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		root, override, goos, want string
+	}{
+		{plain, "", "linux", "gradle"},
+		{plain, "", "windows", "gradle"},
+		{both, "", "darwin", filepath.Join(both, "gradlew")},
+		{both, "", "windows", filepath.Join(both, "gradlew.bat")},
+		{both, "custom", "linux", "custom"},
+	} {
+		if got := gradleCommand(tc.root, tc.override, tc.goos); got != tc.want {
+			t.Errorf("gradleCommand(%s, %q, %s) = %q, want %q", tc.root, tc.override, tc.goos, got, tc.want)
+		}
+	}
+}
+
+// A Gradle daemon may keep the output pipe open after the client exits.
+func TestOutputHeldOpenAfterSuccess(t *testing.T) {
+	dir := t.TempDir()
+	model, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "toolVersion": "9.0", "root": dir, "modules": []map[string]any{{"name": ":"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := fakeTool(t, "write", "-Djvmup.out=", string(model))
+	leakOutput(t)
+	within(t, 30*time.Second, func() {
+		p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
+		if err != nil || p.ToolVersion != "9.0" {
+			t.Errorf("project %+v, err %v", p, err)
+		}
+	})
 }
 
 func TestParseModel(t *testing.T) {

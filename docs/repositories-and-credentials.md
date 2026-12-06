@@ -46,6 +46,22 @@ overrides an earlier one:
    </server>
    ```
 
+   As in Maven, `${env.NAME}` reads the environment variable `NAME` and
+   `${user.home}` is your home directory:
+
+   ```xml
+   <server>
+     <id>company-releases</id>
+     <username>${env.REPO_USER}</username>
+     <password>${env.REPO_TOKEN}</password>
+   </server>
+   ```
+
+   If a variable is not set, the server entry is ignored (nothing is sent
+   for it) and a 401 or 403 from that repository names the variable. Other
+   expressions, such as `${settings.localRepository}`, are not expanded and
+   also make the entry ignored.
+
 3. **Environment variables** `JVMUP_REPO_<ID>_USERNAME` and
    `JVMUP_REPO_<ID>_PASSWORD`, where `<ID>` is the repository ID upper-cased
    with every character other than `A–Z` and `0–9` replaced by `_`
@@ -64,12 +80,17 @@ not appear in reports.
 whichever build tool declared the repository (Ivy-layout repositories are
 never mirrored). `mirrorOf` supports an exact ID, `*`, `external:*` (anything
 that is not `file:` or localhost) and `!id` exclusions, with comma-separated
-lists. An exact ID match wins over a wildcard.
+lists. An exact ID match wins over a wildcard. `${env.NAME}` and
+`${user.home}` are expanded in a mirror's `id`, `url` and `mirrorOf`. A
+mirror whose variable is not set fails the lookup with an error; the
+mirrored repository is not used in its place.
 
 ## Local repositories
 
 `file:` URLs (Gradle `mavenLocal()`, sbt `Resolver.mavenLocal`, a Maven
-`file://` repository) are read from disk.
+`file://` repository) are read from disk. The host must be empty or
+`localhost`. On Windows, a drive letter may follow the scheme in any of
+the usual forms (`file:/C:/repo`, `file:///C:/repo`, `file://C:\repo`).
 
 ## Repositories without metadata
 

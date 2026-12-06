@@ -24,6 +24,15 @@ const fixture = `<metadata><version>ignore</version><versioning><release>9</rele
 
 func repo(raw string) model.Repository { return model.Repository{ID: "central", URL: raw} }
 
+// fileURL returns a file: URL for an absolute local path on any platform.
+func fileURL(path string) string {
+	p := filepath.ToSlash(path)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file://" + p
+}
+
 func writeFile(t *testing.T, path, data string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -164,7 +173,7 @@ func TestConcurrencyLimit(t *testing.T) {
 
 func TestFileRepository(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
-	local := repo((&url.URL{Scheme: "file", Path: root}).String())
+	local := repo(fileURL(root))
 	dir := filepath.Join(root, "org", "test", "a")
 	get := func() ([]string, error) {
 		return NewClient(Options{HomeDir: home}).Versions(t.Context(), local, "org.test", "a")
@@ -420,11 +429,138 @@ func TestRelocation(t *testing.T) {
 
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "g", "a", "2", "a-2.pom"), `<project><distributionManagement><relocation><artifactId>b</artifactId></relocation></distributionManagement></project>`)
-	local := repo((&url.URL{Scheme: "file", Path: root}).String())
+	local := repo(fileURL(root))
 	if got, err := c.Relocation(t.Context(), local, "g", "a", "2"); err != nil || !reflect.DeepEqual(got, &Relocation{"g", "b", "2"}) {
 		t.Errorf("file: %+v, %v", got, err)
 	}
 	if got, err := c.Relocation(t.Context(), local, "g", "a", "3"); got != nil || err != nil {
 		t.Errorf("file missing: %+v, %v", got, err)
 	}
+}
+
+func TestLocalPath(t *testing.T) {
+	const local = "expected a local absolute file repository path"
+	for _, tc := range []struct {
+		goos, raw, want, err string
+	}{
+		{"linux", "file:/repo/m2", "/repo/m2", ""},
+		{"linux", "file:///repo/m2", "/repo/m2", ""},
+		{"linux", "FILE:///repo/m2", "/repo/m2", ""},
+		{"linux", "file://localhost/repo/a%20b", "/repo/a b", ""},
+		{"linux", "file:/C:/repo", "/C:/repo", ""},
+		{"darwin", "file://host/repo", "", local},
+		{"linux", "file:relative", "", local},
+		{"linux", "file://C:/repo", "", local},
+		{"linux", "file:C:/repo", "", local},
+		{"linux", `file://C:\repo`, "", "invalid repository URL"},
+		{"windows", "file:/C:/Users/me/.m2/repository/", `C:\Users\me\.m2\repository\`, ""},
+		{"windows", "file:///C:/repo", `C:\repo`, ""},
+		{"windows", "file:///c:/My%20Repo", `c:\My Repo`, ""},
+		{"windows", "file://localhost/D:/repo", `D:\repo`, ""},
+		{"windows", "file:C:/repo", `C:\repo`, ""},
+		{"windows", "file://C:/repo", `C:\repo`, ""},
+		{"windows", `file://C:\repo`, `C:\repo`, ""},
+		{"windows", `file:C:\repo`, `C:\repo`, ""},
+		{"windows", (&url.URL{Scheme: "file", Path: `C:\Users\me`}).String(), `C:\Users\me`, ""},
+		{"windows", "file:////server/share/repo", `\\server\share\repo`, ""},
+		{"windows", "file:///repo", "", local},
+		{"windows", "file://host/C:/repo", "", local},
+		{"windows", "file:C:repo", "", local},
+		{"windows", `file://host\x`, "", "invalid repository URL"},
+	} {
+		got, err := localPath(tc.raw, tc.goos)
+		if got != tc.want || (err == nil) != (tc.err == "") || (err != nil && err.Error() != tc.err) {
+			t.Errorf("localPath(%q, %s) = %q, %v; want %q, %q", tc.raw, tc.goos, got, err, tc.want, tc.err)
+		}
+	}
+}
+
+func TestSettingsInterpolation(t *testing.T) {
+	var requests atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		u, p, ok := r.BasicAuth()
+		if strings.Contains(r.Header.Get("Authorization")+r.URL.String(), "${") || strings.Contains(u+p, "${") {
+			t.Errorf("placeholder sent: %q %q", r.URL, r.Header.Get("Authorization"))
+		}
+		if !ok || u != "reader" || p != "s3cret" {
+			w.WriteHeader(401)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	defer s.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("original repository used despite mirror")
+		w.WriteHeader(500)
+	}))
+	defer origin.Close()
+	settings := func(t *testing.T, mirrorURL string) string {
+		home := t.TempDir()
+		writeFile(t, filepath.Join(home, ".m2", "settings.xml"), `<settings>
+<servers><server><id>corp</id><username>${env.JVMUP_TEST_USER}</username><password>${env.JVMUP_TEST_PASS}</password></server></servers>
+<mirrors><mirror><id>corp</id><mirrorOf>*</mirrorOf><url>`+mirrorURL+`</url></mirror></mirrors>
+</settings>`)
+		return home
+	}
+
+	t.Run("defined", func(t *testing.T) {
+		t.Setenv("JVMUP_TEST_USER", "reader")
+		t.Setenv("JVMUP_TEST_PASS", "s3cret")
+		t.Setenv("JVMUP_TEST_MIRROR", s.URL)
+		home := settings(t, "${env.JVMUP_TEST_MIRROR}/maven")
+		vs, err := NewClient(Options{HomeDir: home}).Versions(t.Context(), repo(origin.URL), "g", "a")
+		if err != nil || len(vs) != 2 {
+			t.Fatal(vs, err)
+		}
+	})
+
+	t.Run("undefined credentials", func(t *testing.T) {
+		unsetenv(t, "JVMUP_TEST_USER")
+		t.Setenv("JVMUP_TEST_PASS", "s3cret")
+		home := settings(t, s.URL)
+		_, err := NewClient(Options{HomeDir: home}).Versions(t.Context(), repo(origin.URL), "g", "a")
+		want := "metadata request returned HTTP 401 (settings.xml server corp ignored: ${env.JVMUP_TEST_USER} is not defined)"
+		if err == nil || err.Error() != want || strings.Contains(err.Error(), "s3cret") {
+			t.Fatalf("got %v, want %s", err, want)
+		}
+	})
+
+	t.Run("undefined credentials with override", func(t *testing.T) {
+		unsetenv(t, "JVMUP_TEST_USER")
+		unsetenv(t, "JVMUP_TEST_PASS")
+		t.Setenv("JVMUP_REPO_CORP_USERNAME", "reader")
+		t.Setenv("JVMUP_REPO_CORP_PASSWORD", "s3cret")
+		vs, err := NewClient(Options{HomeDir: settings(t, s.URL)}).Versions(t.Context(), repo(origin.URL), "g", "a")
+		if err != nil || len(vs) != 2 {
+			t.Fatal(vs, err)
+		}
+	})
+
+	t.Run("undefined mirror URL", func(t *testing.T) {
+		unsetenv(t, "JVMUP_TEST_MIRROR")
+		before := requests.Load()
+		home := settings(t, "${env.JVMUP_TEST_MIRROR}/maven")
+		_, err := NewClient(Options{HomeDir: home}).Versions(t.Context(), repo(origin.URL), "g", "a")
+		if err == nil || err.Error() != "settings.xml mirror corp: ${env.JVMUP_TEST_MIRROR} is not defined" || requests.Load() != before {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("user.home", func(t *testing.T) {
+		home := t.TempDir()
+		writeFile(t, filepath.Join(home, "mirror", "g", "a", "maven-metadata.xml"), fixture)
+		// file:///home/me/mirror, or file://C:\Users\me/mirror on Windows.
+		writeFile(t, filepath.Join(home, ".m2", "settings.xml"), `<settings><mirrors><mirror><id>local</id><mirrorOf>*</mirrorOf><url>file://${user.home}/mirror</url></mirror></mirrors></settings>`)
+		vs, err := NewClient(Options{HomeDir: home}).Versions(t.Context(), repo(origin.URL), "g", "a")
+		if err != nil || len(vs) != 2 {
+			t.Fatal(vs, err)
+		}
+	})
+}
+
+// unsetenv unsets an environment variable until the test ends.
+func unsetenv(t *testing.T, name string) {
+	t.Setenv(name, "")
+	os.Unsetenv(name)
 }

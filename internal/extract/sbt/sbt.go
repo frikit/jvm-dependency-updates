@@ -116,7 +116,8 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	args := []string{
 		"--server", "--batch",
 		"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false",
-		"--addPluginSbtFile=" + injectFile,
+		"--addPluginSbtFile=" + pluginFileArg(injectFile),
+		// jvmupExport takes the rest of the command as the path, spaces included.
 		"jvmupExport " + out,
 	}
 	var logBuf tailBuffer
@@ -129,7 +130,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		cmd.Stdout = &logBuf
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Run(); err != nil {
+	if err := run(cmd); err != nil {
 		return nil, fmt.Errorf("sbt export failed: %v\n%s", err, logBuf.Tail(40))
 	}
 	data, err := os.ReadFile(out)
@@ -310,6 +311,22 @@ func readSbtVersion(dir string) string {
 }
 
 func scalaPath(p string) string { return filepath.ToSlash(p) }
+
+// pluginFileArg returns the value of --addPluginSbtFile. sbt parses it twice
+// (as an early command, then as addPluginSbtFile) and stops at a space unless
+// the path is quoted, so a path with spaces is quoted twice. Inside quotes a
+// backslash is an escape, so the path uses forward slashes there.
+func pluginFileArg(path string) string {
+	if !strings.ContainsAny(path, " \t\r\n\"") {
+		return path
+	}
+	return sbtQuote(sbtQuote(scalaPath(path)))
+}
+
+// sbtQuote quotes a string for sbt's command parser.
+func sbtQuote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 

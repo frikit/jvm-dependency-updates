@@ -17,6 +17,22 @@ change behaviour.
   Modules of inactive profiles are still left out. A reactor project that
   cannot be matched to a module POM is reported as a warning, and the rest
   of the build is exported instead of failing.
+||||||| 0538f45
+- Maven `settings.xml`: `${env.NAME}` and `${user.home}` are expanded in
+  `<servers>` and `<mirrors>`, as Maven does. They were sent literally. A
+  server whose variable is not set is ignored, and a 401 or 403 from its
+  repository names the variable. A mirror whose variable is not set fails
+  the lookup; the mirrored repository is not used instead.
+- sbt: the export works when the temporary directory has a space in its
+  path.
+- sbt, Maven and Gradle: a process the build tool leaves running with its
+  output open (such as a Gradle daemon) no longer makes `jvmup` hang after
+  the build tool exits.
+- Groundwork for Windows, which is still not supported and has not been
+  run there: code to read `file:` URLs with a drive letter
+  (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd`, and turn colours on
+  in the console or leave them out. The repository checks out with LF line
+  endings.
 
 ## 0.3.1 — 2026-12-06
 

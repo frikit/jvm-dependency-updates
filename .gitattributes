@@ -1,0 +1,16 @@
+# LF everywhere, also in Windows checkouts: gofmt, the golden files and the
+# shell scripts depend on it.
+* text=auto eol=lf
+
+# Windows batch files need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.jar binary
+*.zip binary
+*.gz binary
+*.pdf binary

@@ -46,6 +46,9 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	if format != "" && format != "text" && format != "markdown" {
 		return fmt.Errorf("unknown report format %q", format)
 	}
+	if opts.Color && format != "markdown" {
+		opts.Color = colorSupported(w)
+	}
 	var buf bytes.Buffer
 	var names []string
 	groups := make(map[string][]check.Result)
