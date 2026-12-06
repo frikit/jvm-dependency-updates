@@ -1,0 +1,443 @@
+// Package amper reads the dependencies of a Kotlin Toolchain project
+// (formerly JetBrains Amper) from project.yaml, module.yaml, module
+// templates and the project catalog, without running the toolchain.
+package amper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
+)
+
+const (
+	projectFile = "project.yaml"
+	moduleFile  = "module.yaml"
+)
+
+// Default repositories, replaced or disabled by a repository with their id.
+var (
+	mavenCentral = model.Repository{ID: "mavenCentral", URL: "https://repo1.maven.org/maven2/"}
+	mavenGoogle  = model.Repository{ID: "mavenGoogle", URL: "https://maven.google.com/"}
+)
+
+// Extractor reads Kotlin Toolchain (Amper) projects.
+type Extractor struct{}
+
+func (Extractor) Name() string { return "amper" }
+
+func (Extractor) Detect(dir string) bool {
+	return isFile(filepath.Join(dir, projectFile)) || isFile(filepath.Join(dir, moduleFile))
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := moduleDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := readCatalog(root)
+	if err != nil {
+		return nil, err
+	}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
+	for _, d := range dirs {
+		m, err := readModule(root, d, catalog)
+		if err != nil {
+			return nil, err
+		}
+		p.Modules = append(p.Modules, *m)
+	}
+	if len(p.Modules) == 0 {
+		return nil, fmt.Errorf("no module.yaml found in %s or the modules its project.yaml lists", root)
+	}
+	for _, w := range wrappers {
+		m, err := w.module(root)
+		if err != nil {
+			return nil, err
+		}
+		if m != nil {
+			p.Modules = append(p.Modules, *m)
+		}
+	}
+	return p, nil
+}
+
+// moduleDirs lists the root module, if any, then the directories that the
+// project.yaml modules globs match and that hold a module.yaml.
+func moduleDirs(root string) ([]string, error) {
+	var dirs []string
+	if isFile(filepath.Join(root, moduleFile)) {
+		dirs = append(dirs, root)
+	}
+	file := filepath.Join(root, projectFile)
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return dirs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	doc, err := yamlite.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	modules := doc.Get("modules")
+	if modules.Null() {
+		return dirs, nil
+	}
+	if modules.Kind != yamlite.List {
+		return nil, fmt.Errorf("%s: line %d: modules must be a list", file, modules.Line)
+	}
+	for _, item := range modules.Items {
+		pattern, ok := item.Text()
+		if !ok || pattern == "" {
+			return nil, fmt.Errorf("%s: line %d: a module must be a path", file, item.Line)
+		}
+		for _, alt := range expandBraces(pattern) {
+			matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(alt)))
+			if err != nil {
+				return nil, fmt.Errorf("%s: line %d: %v", file, item.Line, err)
+			}
+			slices.Sort(matches)
+			for _, m := range matches {
+				if isFile(filepath.Join(m, moduleFile)) && !slices.Contains(dirs, m) {
+					dirs = append(dirs, m)
+				}
+			}
+		}
+	}
+	return dirs, nil
+}
+
+// expandBraces expands {a,b} alternatives, which filepath.Glob lacks.
+func expandBraces(pattern string) []string {
+	open := strings.IndexByte(pattern, '{')
+	end := strings.IndexByte(pattern[open+1:], '}')
+	if open < 0 || end < 0 {
+		return []string{pattern}
+	}
+	end += open + 1
+	var out []string
+	for _, alt := range strings.Split(pattern[open+1:end], ",") {
+		out = append(out, expandBraces(pattern[:open]+alt+pattern[end+1:])...)
+	}
+	return out
+}
+
+type reader struct {
+	root      string
+	catalog   map[string]library
+	deps      []model.Dependency
+	repos     []model.Repository
+	bomOwners []string
+	visited   map[string]bool
+}
+
+func readModule(root, dir string, catalog map[string]library) (*model.Module, error) {
+	r := &reader{root: root, catalog: catalog, repos: []model.Repository{mavenCentral, mavenGoogle}, visited: map[string]bool{}}
+	if err := r.readFile(filepath.Join(dir, moduleFile)); err != nil {
+		return nil, err
+	}
+	for i := range r.deps {
+		d := &r.deps[i]
+		if d.Version != "" || d.Unchecked != "" || d.Kind == model.KindBOM {
+			continue
+		}
+		if len(r.bomOwners) > 0 {
+			d.ManagedBy = "bom " + strings.Join(r.bomOwners, ", ")
+		} else {
+			d.Unchecked = "no version and no BOM"
+		}
+	}
+	name, err := filepath.Rel(root, dir)
+	if err != nil {
+		return nil, err
+	}
+	if name == "." {
+		name = filepath.Base(root)
+	}
+	if r.deps == nil {
+		r.deps = []model.Dependency{}
+	}
+	return &model.Module{Name: filepath.ToSlash(name), Dependencies: r.deps, Repositories: r.repos}, nil
+}
+
+// readFile reads a module file or template: first the templates it applies,
+// then its own dependencies and repositories.
+func (r *reader) readFile(file string) error {
+	if r.visited[file] {
+		return nil
+	}
+	r.visited[file] = true
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	doc, err := yamlite.Parse(data)
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if doc.Null() {
+		return nil
+	}
+	if doc.Kind != yamlite.Map {
+		return fmt.Errorf("%s: line %d: expected a map", file, doc.Line)
+	}
+	if apply := doc.Get("apply"); !apply.Null() {
+		if apply.Kind != yamlite.List {
+			return fmt.Errorf("%s: line %d: apply must be a list", file, apply.Line)
+		}
+		for _, item := range apply.Items {
+			path, ok := item.Text()
+			if !ok || path == "" {
+				return fmt.Errorf("%s: line %d: apply needs template paths", file, item.Line)
+			}
+			if err := r.readFile(r.resolve(file, path)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, e := range doc.Entries {
+		section, _, _ := strings.Cut(e.Key, "@")
+		if section == "settings" || section == "test-settings" {
+			r.settingsBOMs(file, e.Key, e.Value)
+			continue
+		}
+		if section != "dependencies" && section != "test-dependencies" {
+			continue
+		}
+		if e.Value.Null() {
+			continue
+		}
+		if e.Value.Kind != yamlite.List {
+			return fmt.Errorf("%s: line %d: %s must be a list", file, e.Line, e.Key)
+		}
+		for _, item := range e.Value.Items {
+			d, err := r.dependency(file, e.Key, item)
+			if err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			r.deps = append(r.deps, d)
+		}
+	}
+	return r.repositories(file, doc.Get("repositories"))
+}
+
+// Toolchain settings that apply a BOM to versionless dependencies.
+var settingsBOMs = []struct{ setting, group, artifact string }{
+	{"springBoot", "org.springframework.boot", "spring-boot-dependencies"},
+	{"ktor", "io.ktor", "ktor-bom"},
+}
+
+// settingsBOMs records the BOMs that "springBoot: enabled" or "ktor:
+// enabled" apply, and reports the BOM when the setting pins its version.
+func (r *reader) settingsBOMs(file, key string, settings *yamlite.Node) {
+	for _, s := range settingsBOMs {
+		n := settings.Get(s.setting)
+		enabled, _ := n.Text()
+		if n != nil && n.Kind == yamlite.Map {
+			enabled, _ = n.Get("enabled").Text()
+			if v, _ := n.Get("applyBom").Text(); v == "false" {
+				continue
+			}
+		}
+		if enabled != "enabled" && enabled != "true" {
+			continue
+		}
+		r.bomOwners = append(r.bomOwners, s.group+":"+s.artifact)
+		if v := n.Get("version"); !v.Null() {
+			version, _ := v.Text()
+			r.deps = append(r.deps, model.Dependency{Group: s.group, Artifact: s.artifact, Version: version, Kind: model.KindBOM,
+				Scope: key + "." + s.setting, Source: &model.Source{File: file, Line: v.Line}})
+		}
+	}
+}
+
+// resolve turns a //root-relative or file-relative path into a file path.
+func (r *reader) resolve(from, path string) string {
+	if rest, ok := strings.CutPrefix(path, "//"); ok {
+		return filepath.Join(r.root, filepath.FromSlash(rest))
+	}
+	return filepath.Join(filepath.Dir(from), filepath.FromSlash(path))
+}
+
+func lineErr(n *yamlite.Node, format string, args ...any) error {
+	return fmt.Errorf("line %d: %s", n.Line, fmt.Sprintf(format, args...))
+}
+
+// dependency reads one list item: "coordinate", "coordinate: exported|scope",
+// "coordinate:" with a map of scope and exported, "bom: coordinate", or a
+// Swift package.
+func (r *reader) dependency(file, section string, item *yamlite.Node) (model.Dependency, error) {
+	notation, ok := item.Text()
+	scope := ""
+	bom := false
+	if !ok {
+		if item.Kind != yamlite.Map || len(item.Entries) != 1 {
+			return model.Dependency{}, lineErr(item, "expected a dependency")
+		}
+		e := item.Entries[0]
+		notation = e.Key
+		switch {
+		case e.Key == "bom":
+			if notation, ok = e.Value.Text(); !ok || notation == "" {
+				return model.Dependency{}, lineErr(item, "bom needs coordinates")
+			}
+			bom = true
+		case e.Key == "swiftPackage" || e.Key == "localSwiftPackage":
+			what, _ := e.Value.Get("repository").Text()
+			if what == "" {
+				what, _ = e.Value.Get("path").Text()
+			}
+			return model.Dependency{Artifact: what, Scope: section, Source: &model.Source{File: file, Line: item.Line}, Unchecked: "Swift package, not a Maven dependency"}, nil
+		case e.Value.Kind == yamlite.Map:
+			scope, _ = e.Value.Get("scope").Text()
+		default:
+			if v, _ := e.Value.Text(); v != "exported" {
+				scope = v
+			}
+		}
+	}
+	if scope != "" && scope != "all" {
+		section += ":" + scope
+	}
+	d := r.coordinate(notation)
+	d.Scope = section
+	if d.Source == nil {
+		d.Source = &model.Source{File: file, Line: item.Line}
+	}
+	if bom {
+		d.Kind = model.KindBOM
+		if d.Group != "" {
+			r.bomOwners = append(r.bomOwners, d.Group+":"+d.Artifact)
+		}
+	}
+	return d, nil
+}
+
+func (r *reader) coordinate(s string) model.Dependency {
+	switch {
+	case strings.HasPrefix(s, "//") || strings.HasPrefix(s, "."):
+		return model.Dependency{Artifact: s, Unchecked: "module dependency"}
+	case strings.HasPrefix(s, "$"):
+		catalog, key, _ := strings.Cut(s[1:], ".")
+		if catalog != "libs" {
+			return model.Dependency{Artifact: s, Unchecked: "built-in $" + catalog + " catalog; its version comes from the toolchain settings"}
+		}
+		lib, ok := r.catalog[key]
+		if !ok {
+			return model.Dependency{Artifact: s, Unchecked: "not in the project catalog libs.versions.toml"}
+		}
+		d := model.Dependency{Group: lib.group, Artifact: lib.artifact, Version: lib.version, Source: &model.Source{File: lib.file, Line: lib.line}}
+		if d.Group == "" || d.Artifact == "" {
+			d.Artifact, d.Unchecked = s, "catalog entry has no module coordinates"
+		}
+		return d
+	}
+	coordinate, _, _ := strings.Cut(s, "@")
+	parts := strings.Split(coordinate, ":")
+	if len(parts) < 2 || len(parts) > 4 || slices.Contains(parts[:2], "") {
+		return model.Dependency{Artifact: s, Unchecked: "cannot read coordinates " + s}
+	}
+	d := model.Dependency{Group: parts[0], Artifact: parts[1]}
+	if len(parts) > 2 {
+		d.Version = parts[2]
+	}
+	return d
+}
+
+func (r *reader) repositories(file string, n *yamlite.Node) error {
+	if n.Null() {
+		return nil
+	}
+	if n.Kind != yamlite.List {
+		return fmt.Errorf("%s: line %d: repositories must be a list", file, n.Line)
+	}
+	for _, item := range n.Items {
+		var id, location string
+		resolve := true
+		if s, ok := item.Text(); ok {
+			location = s
+		} else if item.Kind == yamlite.Map {
+			id, _ = item.Get("id").Text()
+			location, _ = item.Get("url").Text()
+			if v, _ := item.Get("resolve").Text(); v == "false" {
+				resolve = false
+			}
+		}
+		if location == "" {
+			return fmt.Errorf("%s: line %d: a repository needs a url", file, item.Line)
+		}
+		if location == "mavenLocal" {
+			continue
+		}
+		u, err := url.Parse(location)
+		if err != nil || u.Scheme == "" {
+			return fmt.Errorf("%s: line %d: invalid repository url %q", file, item.Line, location)
+		}
+		u.User = nil
+		if id == "" || id == location {
+			id = u.String()
+		}
+		r.repos = slices.DeleteFunc(r.repos, func(existing model.Repository) bool { return existing.ID == id })
+		if resolve {
+			r.repos = append(r.repos, model.Repository{ID: id, URL: u.String()})
+		}
+	}
+	return nil
+}
+
+// wrapper is a launcher script in the root that pins the toolchain version
+// it downloads from JetBrains' Amper repository.
+type wrapper struct {
+	script, name, variable, rootVariable string
+	group, artifact                      string
+}
+
+var wrappers = []wrapper{
+	{"kotlin", "kotlin wrapper", "kotlin_cli_version", "KOTLIN_CLI_DOWNLOAD_ROOT", "org.jetbrains.kotlin", "kotlin-cli"},
+	{"amper", "amper wrapper", "amper_version", "AMPER_DOWNLOAD_ROOT", "org.jetbrains.amper", "amper-cli"},
+}
+
+const toolchainRepository = "https://packages.jetbrains.team/maven/p/amper/amper"
+
+func (w wrapper) module(root string) (*model.Module, error) {
+	file := filepath.Join(root, w.script)
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d := model.Dependency{Group: w.group, Artifact: w.artifact, Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: 1}, Unchecked: "wrapper script pins no " + w.variable}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	version := regexp.MustCompile(`(?m)^` + w.variable + `=([A-Za-z0-9._+-]+)[ \t]*$`)
+	if loc := version.FindStringSubmatchIndex(text); loc != nil {
+		d.Version, d.Unchecked = text[loc[2]:loc[3]], ""
+		d.Source.Line = strings.Count(text[:loc[0]], "\n") + 1
+	}
+	repo := model.Repository{ID: "jetbrains-amper", URL: toolchainRepository}
+	if m := regexp.MustCompile(w.rootVariable + `:-(https://[^}"'\s]+)\}`).FindStringSubmatch(text); m != nil {
+		repo.URL = m[1]
+	}
+	return &model.Module{Name: w.name, Dependencies: []model.Dependency{d}, Repositories: []model.Repository{repo}}, nil
+}
