@@ -421,10 +421,11 @@ const toolchainRepository = "https://packages.jetbrains.team/maven/p/amper/amper
 
 func (w wrapper) module(root string) (*model.Module, error) {
 	file := filepath.Join(root, w.script)
-	data, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
+	if !isFile(file) {
+		// absent, or a directory such as a module named amper
 		return nil, nil
 	}
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}

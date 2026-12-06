@@ -119,7 +119,8 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 			switch kind, _ := item.Get("type").Text(); kind {
 			case "maven":
 			case "ivy":
-				// coursier's default Ivy pattern is sbt's ivyStylePatterns
+				// bleep uses coursier.ivy.Pattern.default, the same layout as
+				// sbt's ivyStylePatterns
 				layout = "ivy"
 			case "maven-folder":
 				path, _ := item.Get("path").Text()

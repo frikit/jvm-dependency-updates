@@ -316,9 +316,8 @@ func parseCoordinate(s string) (coordinate, error) {
 	if strings.ContainsAny(s, " \t") {
 		return c, fmt.Errorf("invalid coordinate %q", s)
 	}
-	if rest, ok := strings.CutSuffix(s, "@pom"); ok {
-		s, c.bom = rest, true
-	}
+	rest, atPom := strings.CutSuffix(s, "@pom")
+	s, c.bom = rest, atPom
 	parts := strings.Split(s, ":")
 	if len(parts) < 2 || len(parts) > 5 || parts[0] == "" || parts[1] == "" {
 		return c, fmt.Errorf("invalid coordinate %q", s)
@@ -330,9 +329,10 @@ func parseCoordinate(s string) (coordinate, error) {
 	case 4:
 		c.version = parts[3]
 	case 5:
-		c.version = parts[4]
+		// group:name::pom:version is a BOM as well
+		c.version, c.bom = parts[4], c.bom || parts[3] == "pom"
 	}
-	if c.bom && len(parts) != 3 {
+	if atPom && len(parts) != 3 {
 		return c, fmt.Errorf("invalid coordinate %q", s+"@pom")
 	}
 	return c, nil
@@ -380,10 +380,18 @@ func projectDeps(dir string, p *props) ([]model.Dependency, error) {
 	if err != nil || lines == nil {
 		return nil, err
 	}
-	parentFile := filepath.Join(filepath.Dir(dir), depsFile)
-	parentLines, err := readDeps(parentFile, p)
-	if err != nil {
-		return nil, err
+	// JeKa inherits [version] entries from every parent directory's file,
+	// as long as each parent has one.
+	var parentLines []depLine
+	for d := filepath.Dir(dir); d != filepath.Dir(d); d = filepath.Dir(d) {
+		ls, err := readDeps(filepath.Join(d, depsFile), p)
+		if err != nil {
+			return nil, err
+		}
+		if ls == nil {
+			break
+		}
+		parentLines = append(parentLines, ls...)
 	}
 	managed := map[string]bool{}
 	var boms []string

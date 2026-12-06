@@ -308,6 +308,17 @@ func TestWrappers(t *testing.T) {
 	}
 }
 
+func TestWrapperNameIsADirectory(t *testing.T) {
+	p, _ := extractFiles(t, map[string]string{
+		"project.yaml":       "modules: [amper, kotlin]\n",
+		"amper/module.yaml":  "dependencies:\n  - a:b:1\n",
+		"kotlin/module.yaml": "dependencies:\n  - a:c:1\n",
+	})
+	if len(p.Modules) != 2 || p.Modules[0].Name != "amper" || p.Modules[1].Name != "kotlin" {
+		t.Fatal(p.Modules)
+	}
+}
+
 func TestDetect(t *testing.T) {
 	for _, tc := range []struct {
 		file string

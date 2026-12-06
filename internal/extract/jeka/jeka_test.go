@@ -152,8 +152,9 @@ func TestMultiModule(t *testing.T) {
 		"core/jeka.properties":          "@project.moduleId=dev.example:core\n",
 		"core/jeka.project.deps":        "[compile]\norg.example:managed\norg.example:lib:${lib.version}\n",
 		"plugins/jeka.properties":       "",
+		"plugins/jeka.project.deps":     "[version]\norg.example:three:3\n",
 		"plugins/one/jeka.properties":   "",
-		"plugins/one/jeka.project.deps": "[compile]\norg.example:one:1\n",
+		"plugins/one/jeka.project.deps": "[compile]\norg.example:one:1\norg.example:managed\norg.example:three\n",
 		"plugins/not-a-base/README.md":  "x\n",
 		"plugins/two/jeka.project.deps": "[test]\norg.example:two:2\n",
 	})
@@ -161,7 +162,7 @@ func TestMultiModule(t *testing.T) {
 	want := map[string][]string{
 		rootName:      {"dev.jeka:jeka-core:0.11.76 build jeka.properties@1", "org.example:managed:4.0 version jeka.project.deps@2"},
 		"core":        {"org.example:managed: compile core/jeka.project.deps@2 managed(dependencyManagement [version])", "org.example:lib:1.2.3 compile core/jeka.project.deps@3"},
-		"plugins/one": {"org.example:one:1 compile plugins/one/jeka.project.deps@2"},
+		"plugins/one": {"org.example:one:1 compile plugins/one/jeka.project.deps@2", "org.example:managed: compile plugins/one/jeka.project.deps@3 managed(dependencyManagement [version])", "org.example:three: compile plugins/one/jeka.project.deps@4 managed(dependencyManagement [version])"},
 		"plugins/two": {"org.example:two:2 test plugins/two/jeka.project.deps@2"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -209,6 +210,7 @@ func TestParseCoordinate(t *testing.T) {
 		{"g:a:cls:jar:1", coordinate{"g", "a", "1", false}, false},
 		{"g:a:cls:jar:", coordinate{"g", "a", "", false}, false},
 		{"g:a:1@pom", coordinate{"g", "a", "1", true}, false},
+		{"g:a::pom:1", coordinate{"g", "a", "1", true}, false},
 		{"g:a:b:c:d:e", coordinate{}, true},
 		{"g a:b", coordinate{}, true},
 		{":a:1", coordinate{}, true},
