@@ -24,12 +24,12 @@ change behaviour.
   the lookup; the mirrored repository is not used instead.
 - sbt: the export works when the temporary directory has a space in its
   path.
-- sbt, Maven and Gradle: a process the build tool leaves running with its
+- sbt, Maven, Gradle and Mill: a process the build tool leaves running with its
   output open (such as a Gradle daemon) no longer makes `jvmup` hang after
   the build tool exits.
 - Groundwork for Windows, which is still not supported and has not been
   run there: code to read `file:` URLs with a drive letter
-  (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd`, and turn colours on
+  (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd` and `mill.bat`, and turn colours on
   in the console or leave them out. The repository checks out with LF line
   endings.
 - Mill: Mill below 1.0 now exits 2 with a clear message before Mill runs.

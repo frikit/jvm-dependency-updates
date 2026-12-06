@@ -115,21 +115,26 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 
 ## Known gaps
 
-* Verified on real projects for sbt (1.11, 1.13) and Gradle (9.8); Maven and
-  Mill only on the fixtures in `testdata/`. Mill 0.11/0.12 have not been run.
-* Credentials, mirrors, Mill root-module tasks and Scala.js/Native naming are
-  covered by unit tests only.
-* Maven profiles, Gradle included builds and `buildSrc` are not exported.
+* Run on real projects: sbt 1.9–1.13 and 2.1 (including scala-xml with
+  Scala.js and Native), Gradle 8.7–9.9 (Exposed, detekt), Maven
+  (spring-petclinic, jhipster, maven-resolver, a Quarkus app) and Mill 1.0.6
+  and 1.4.1 (fansi). Mill below 1.0 is refused with exit 2, as are
+  `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
+* Credentials and mirrors are covered by unit tests only.
+* Maven: modules of active profiles are exported, but dependencies,
+  plugins and BOM imports declared inside profiles are not. Gradle included
+  builds and `buildSrc` are not exported.
 * A failing repository does not turn a dependency "unchecked" when another
   repository answered; the failure is reported and `--strict` exits 2.
 * Not checked yet: other `crossScalaVersions`
   than the current one, Maven plugin dependencies, `annotationProcessorPaths`,
   `.mvn/extensions.xml` and the scalafmt version. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).
-* No `--apply` (rewriting versions in place) yet.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
-* Windows is not supported yet: `file:` repository URLs are rejected, tests
-  rely on shell scripts and LF line endings, and one Gradle test hangs.
+* Windows is not supported yet. The code handles `file:` URLs with drive
+  letters, `mvnw.cmd`, `mill.bat` and console colours, and the unit tests
+  run on Windows in CI, but nothing has been tried on Windows and there are
+  no Windows release archives.
 
 ## Related projects
 
@@ -332,7 +337,7 @@ first tool that matches. `jvmup --help` prints the same list.
 | `--tool` | Detected by |
 |---|---|
 | `sbt` | `build.sbt` or `project/build.properties` |
-| `mill` | `build.mill`, `build.mill.scala` or `build.sc` |
+| `mill` | `build.mill`, `build.mill.scala` or `build.sc` (Mill 1.0 or later; Mill 1.1 and later read only `build.mill`) |
 | `gradle` | `settings.gradle(.kts)` or `build.gradle(.kts)` |
 | `maven` | `pom.xml` |
 | `bazel` | `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel` |
@@ -1457,7 +1462,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/model` | the JSON contract (`schemaVersion` 1), shared by exporters, core and third-party adapters |
 | `internal/extract` | the `Extractor` interface: `Name()`, `Detect(dir)`, `Extract(ctx, dir, opts)` |
 | `internal/extract/sbt` | sbt 1.x and 2.x exporter; assets embedded with `go:embed` |
-| `internal/extract/mill` | Mill exporter (1.x tested; 0.11/0.12 task names supported but not run) |
+| `internal/extract/mill` | Mill exporter (Mill 1.0 or later; 1.4.1 tested) |
 | `internal/extract/maven` | Maven exporter (effective POM matched to raw POMs) |
 | `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
@@ -1473,7 +1478,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 | Tool | How it reads the build |
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. |
-| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON (`ivyDeps` names before Mill 1.0). Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. |
+| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
 | Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. |
 
@@ -2781,6 +2786,17 @@ change behaviour.
 
 ## Unreleased
 
+- Gradle: Kotlin Gradle plugin 2.4 and later no longer add
+  `kotlin-build-tools-compat` and `kotlin-build-tools-impl` rows in the
+  `kotlinAbiValidationCompatClasspath` scope to every Kotlin module. The
+  plugin owns those versions; its own row stays.
+- sbt: configuration names that contain `-` are shown whole, so
+  `scala-js-test-plugin` and `scala-tool` are no longer shown as `[scala]`,
+  and `compile-internal` is no longer shown as `[compile]`.
+- Maven: modules added by an active profile's `<modules>` are exported.
+  Modules of inactive profiles are still left out. A reactor project that
+  cannot be matched to a module POM is reported as a warning, and the rest
+  of the build is exported instead of failing.
 - Maven `settings.xml`: `${env.NAME}` and `${user.home}` are expanded in
   `<servers>` and `<mirrors>`, as Maven does. They were sent literally. A
   server whose variable is not set is ignored, and a 401 or 403 from its
@@ -2788,14 +2804,26 @@ change behaviour.
   the lookup; the mirrored repository is not used instead.
 - sbt: the export works when the temporary directory has a space in its
   path.
-- sbt, Maven and Gradle: a process the build tool leaves running with its
+- sbt, Maven, Gradle and Mill: a process the build tool leaves running with its
   output open (such as a Gradle daemon) no longer makes `jvmup` hang after
   the build tool exits.
 - Groundwork for Windows, which is still not supported and has not been
   run there: code to read `file:` URLs with a drive letter
-  (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd`, and turn colours on
+  (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd` and `mill.bat`, and turn colours on
   in the console or leave them out. The repository checks out with LF line
   endings.
+- Mill: Mill below 1.0 now exits 2 with a clear message before Mill runs.
+  The version comes from `.mill-version`, `.config/mill-version` or the
+  `//| mill-version:` header, else from `mill --version`. Before, Mill 0.x
+  failed on `--ticker`, and Mill 1.x run on a 0.x build reported its own
+  `scala3-library` and nothing else.
+- Mill: a `build.sc` or `build.mill.scala` build exits 2 unless it uses
+  Mill 1.0.x; Mill 1.1 and later read only `build.mill` and reported the
+  same wrong row.
+- Mill: a test module with the same `scalaVersion` as its parent no longer
+  gets its own Scala library row.
+- Mill: test modules of the root module (`test`, `test.*`) are scoped
+  `test`, not `compile`.
 
 ## 0.3.1 — 2026-12-06
 

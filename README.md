@@ -106,22 +106,26 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 
 ## Known gaps
 
-* Verified on real projects for sbt (1.11, 1.13) and Gradle (9.8); Maven and
-  Mill only on the fixtures in `testdata/`. Mill below 1.0 is refused with exit 2,
-  as are `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
-* Credentials, mirrors, Mill root-module tasks and Scala.js/Native naming are
-  covered by unit tests only.
-* Maven profiles, Gradle included builds and `buildSrc` are not exported.
+* Run on real projects: sbt 1.9–1.13 and 2.1 (including scala-xml with
+  Scala.js and Native), Gradle 8.7–9.9 (Exposed, detekt), Maven
+  (spring-petclinic, jhipster, maven-resolver, a Quarkus app) and Mill 1.0.6
+  and 1.4.1 (fansi). Mill below 1.0 is refused with exit 2, as are
+  `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
+* Credentials and mirrors are covered by unit tests only.
+* Maven: modules of active profiles are exported, but dependencies,
+  plugins and BOM imports declared inside profiles are not. Gradle included
+  builds and `buildSrc` are not exported.
 * A failing repository does not turn a dependency "unchecked" when another
   repository answered; the failure is reported and `--strict` exits 2.
 * Not checked yet: other `crossScalaVersions`
   than the current one, Maven plugin dependencies, `annotationProcessorPaths`,
   `.mvn/extensions.xml` and the scalafmt version. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).
-* No `--apply` (rewriting versions in place) yet.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
-* Windows is not supported yet: `file:` repository URLs are rejected, tests
-  rely on shell scripts and LF line endings, and one Gradle test hangs.
+* Windows is not supported yet. The code handles `file:` URLs with drive
+  letters, `mvnw.cmd`, `mill.bat` and console colours, and the unit tests
+  run on Windows in CI, but nothing has been tried on Windows and there are
+  no Windows release archives.
 
 ## Related projects
 

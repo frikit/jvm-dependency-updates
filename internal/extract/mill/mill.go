@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -65,13 +66,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			break
 		}
 	}
-	bin := opts.Command
-	if bin == "" {
-		bin = "mill"
-		if exists(filepath.Join(dir, "mill")) {
-			bin = "./mill"
-		}
-	}
+	bin := millCommand(dir, opts.Command, runtime.GOOS)
 	// Check the Mill version before running anything: Mill 0.x rejects the
 	// flags used below, and a Mill that does not read the build file
 	// reports its own internals instead of the build.
@@ -99,7 +94,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		} else {
 			cmd.Stderr = &stderr
 		}
-		if err := cmd.Run(); err != nil {
+		if err := run(cmd); err != nil {
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
 		out := map[string]json.RawMessage{}
@@ -198,7 +193,7 @@ func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string
 	} else {
 		cmd.Stderr = &stderr
 	}
-	if err := cmd.Run(); err != nil {
+	if err := run(cmd); err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
 	}
 	var paths []string
@@ -498,17 +493,33 @@ func readsBuildFile(version, name string) bool {
 	return strings.HasPrefix(version, "1.0.") || version == "1.0"
 }
 
+// millCommand is the Mill to run: the given command, the project's launcher
+// (./mill, or mill.bat by absolute path on Windows), or mill on PATH.
+func millCommand(dir, command, goos string) string {
+	switch {
+	case command != "":
+		return command
+	case goos == "windows" && exists(filepath.Join(dir, "mill.bat")):
+		return filepath.Join(dir, "mill.bat")
+	case goos != "windows" && exists(filepath.Join(dir, "mill")):
+		return "./mill"
+	}
+	return "mill"
+}
+
 // probeMillVersion asks the Mill command for its version ("Mill Build Tool
 // version 1.4.1"). It returns "" if the command fails or prints something
 // else; the export then runs as usual.
 func probeMillVersion(ctx context.Context, bin, dir string) string {
 	cmd := exec.CommandContext(ctx, bin, "--version")
 	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	// --version may start a Mill daemon that keeps stdout open.
+	if err := run(cmd); err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out.String(), "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Mill Build Tool version "); ok {
 			if f := strings.Fields(rest); len(f) > 0 {
 				return f[0]
