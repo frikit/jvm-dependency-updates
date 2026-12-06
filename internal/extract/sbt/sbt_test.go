@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 const sample = `{"sbtVersion":"1.9.9","modules":[{"name":"core","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13",
@@ -78,4 +81,36 @@ func TestPluginDependencyInPluginProject(t *testing.T) {
 	if d.Artifact != "sbt-scalafmt_2.12_1.0" || d.IvyModule != "sbt-scalafmt/scala_2.12/sbt_1.0" || d.Kind != "plugin" {
 		t.Fatalf("%+v", d)
 	}
+}
+
+func TestPluginFileArg(t *testing.T) {
+	for _, tc := range []struct{ path, want string }{
+		{"/tmp/jvmup-sbt-1/jvmup-inject.sbt", "/tmp/jvmup-sbt-1/jvmup-inject.sbt"},
+		{"/tmp/a b/jvmup-inject.sbt", `"\"/tmp/a b/jvmup-inject.sbt\""`},
+		{`/tmp/a "b"/x.sbt`, `"\"/tmp/a \\\"b\\\"/x.sbt\""`},
+	} {
+		if got := pluginFileArg(tc.path); got != tc.want {
+			t.Errorf("pluginFileArg(%q) = %s, want %s", tc.path, got, tc.want)
+		}
+	}
+}
+
+// The temporary directory may contain spaces, and a child of sbt may keep the
+// output pipe open after sbt exits.
+func TestExportInTempDirWithSpaces(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "temp dir")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, tmp)
+	}
+	command := fakeTool(t, "write", "jvmupExport ", sample)
+	leakOutput(t)
+	within(t, 30*time.Second, func() {
+		p, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command})
+		if err != nil || p.ToolVersion != "1.9.9" {
+			t.Errorf("project %+v, err %v", p, err)
+		}
+	})
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -39,13 +40,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	defer os.RemoveAll(tmp)
 
-	command := opts.Command
-	if command == "" {
-		command = "mvn"
-		if _, err := os.Stat(filepath.Join(root, "mvnw")); err == nil {
-			command = "./mvnw"
-		}
-	}
+	command := mavenCommand(root, opts.Command, runtime.GOOS)
 	output := filepath.Join(tmp, "effective.xml")
 	cmd := exec.CommandContext(ctx, command, "-q", "-B", effectiveGoal, "-Doutput="+output, "-Dverbose")
 	cmd.Dir = root
@@ -55,7 +50,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		cmd.Stdout = io.MultiWriter(&tail, opts.Log)
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Run(); err != nil {
+	if err := run(cmd); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
@@ -91,6 +86,29 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	return &project, nil
+}
+
+// mavenCommand returns the command that runs Maven in root: the override, the
+// project's wrapper (mvnw, or mvnw.cmd by absolute path on Windows) or mvn.
+func mavenCommand(root, override, goos string) string {
+	if override != "" {
+		return override
+	}
+	if goos == "windows" {
+		if path := filepath.Join(root, "mvnw.cmd"); exists(path) {
+			return path
+		}
+		return "mvn"
+	}
+	if exists(filepath.Join(root, "mvnw")) {
+		return "./mvnw"
+	}
+	return "mvn"
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 type logTail []byte

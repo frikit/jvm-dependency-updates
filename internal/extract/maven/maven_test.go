@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -55,6 +56,7 @@ func TestWrapperFailureIncludesTailAndStreamsLog(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "pom.xml"), "<project/>", 0600)
 	writeFile(t, filepath.Join(root, "mvnw"), "#!/bin/sh\necho wrapper-output >&2\nexit 7\n", 0700)
+	writeFile(t, filepath.Join(root, "mvnw.cmd"), "@echo off\r\necho wrapper-output 1>&2\r\nexit /b 7\r\n", 0700)
 	var log bytes.Buffer
 	ex := Extractor{}
 	if !ex.Detect(root) || ex.Detect(t.TempDir()) || ex.Name() != "maven" {
@@ -224,14 +226,10 @@ func TestCommandOverrideCleansTemporaryFiles(t *testing.T) {
 	pom := `<project><groupId>demo</groupId><artifactId>override</artifactId><version>1</version></project>`
 	writeFile(t, filepath.Join(root, "pom.xml"), pom, 0600)
 	writeFile(t, filepath.Join(root, "mvnw"), "#!/bin/sh\nexit 3\n", 0700)
-	writeFile(t, filepath.Join(root, "custom-maven"), `#!/bin/sh
-set -eu
-out=${4#-Doutput=}
-cp pom.xml "$out"
-echo "$out"
-`, 0700)
+	writeFile(t, filepath.Join(root, "mvnw.cmd"), "@exit /b 3\r\n", 0700)
+	command := fakeTool(t, "write", "-Doutput=", pom)
 	var log bytes.Buffer
-	project, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: "./custom-maven", Log: &log})
+	project, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, Log: &log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +239,44 @@ echo "$out"
 	dir := filepath.Dir(strings.TrimSpace(log.String()))
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("temp directory remains: %s: %v", dir, err)
+	}
+}
+
+// A child of the build tool (such as a daemon) may keep the output pipe open
+// after the build tool exits successfully.
+func TestOutputHeldOpenAfterSuccess(t *testing.T) {
+	root := t.TempDir()
+	pom := `<project><groupId>demo</groupId><artifactId>held</artifactId><version>1</version></project>`
+	writeFile(t, filepath.Join(root, "pom.xml"), pom, 0600)
+	command := fakeTool(t, "write", "-Doutput=", pom)
+	leakOutput(t)
+	within(t, 30*time.Second, func() {
+		project, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+		if err != nil || project.Modules[0].Name != "held" {
+			t.Errorf("project %+v, err %v", project, err)
+		}
+	})
+}
+
+func TestMavenCommand(t *testing.T) {
+	plain, unix, windows := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(unix, "mvnw"), "", 0700)
+	writeFile(t, filepath.Join(windows, "mvnw"), "", 0700)
+	writeFile(t, filepath.Join(windows, "mvnw.cmd"), "", 0700)
+	for _, tc := range []struct {
+		root, override, goos, want string
+	}{
+		{plain, "", "linux", "mvn"},
+		{plain, "", "windows", "mvn"},
+		{unix, "", "darwin", "./mvnw"},
+		{unix, "", "windows", "mvn"},
+		{windows, "", "linux", "./mvnw"},
+		{windows, "", "windows", filepath.Join(windows, "mvnw.cmd")},
+		{windows, "custom", "windows", "custom"},
+	} {
+		if got := mavenCommand(tc.root, tc.override, tc.goos); got != tc.want {
+			t.Errorf("mavenCommand(%s, %q, %s) = %q, want %q", tc.root, tc.override, tc.goos, got, tc.want)
+		}
 	}
 }
 
