@@ -246,7 +246,9 @@ func attr(m map[string]string, k string) string {
 	return m[k]
 }
 
-// scope maps sbt configuration strings ("test", "provided", "plugin->default(compile)").
+// scope maps sbt configuration strings ("test", "provided", "scala-tool",
+// "plugin->default(compile)", "compile->compile;test->test", "it,test") to the
+// first configuration named, without its mapping. Names can contain '-'.
 func scope(c string) string {
 	if c == "" {
 		return "compile"
@@ -254,8 +256,11 @@ func scope(c string) string {
 	if strings.HasPrefix(c, "plugin->") {
 		return "compiler-plugin"
 	}
-	if i := strings.IndexAny(c, "-;,"); i > 0 {
-		return c[:i]
+	if i := strings.IndexAny(c, ";,"); i > 0 {
+		c = c[:i]
+	}
+	if i := strings.Index(c, "->"); i > 0 {
+		c = c[:i]
 	}
 	return c
 }
