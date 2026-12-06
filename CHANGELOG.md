@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+- `--tool` no longer runs a build tool in a folder without that tool's
+  build files. sbt and Mill created `project/`, `target/` or `out/` there
+  and reported their own version; Gradle reported nothing and exited 0.
+  It now exits 2 with the files it looked for.
+- Mill: a module's `scalaVersion` is checked as `scala-library` (or
+  `scala3-library_3`), as sbt, Bleep and scala-cli already do.
+- Maven: a plugin whose version comes from `<pluginManagement>` is shown as
+  managed by `pluginManagement`, not `dependencyManagement`. JSON
+  consumers: `managedBy` values starting with `pluginManagement` are
+  managed.
+
 ## 0.3.0 — 2026-12-06
 
 - Thirteen more build tools, read from their files without running them:

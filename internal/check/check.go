@@ -94,7 +94,7 @@ func matches(patterns []string, value string) bool {
 }
 
 func managed(owner string) bool {
-	for _, prefix := range []string{"parent", "dependencyManagement", "bom", "platform"} {
+	for _, prefix := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform"} {
 		if strings.HasPrefix(owner, prefix) {
 			return true
 		}

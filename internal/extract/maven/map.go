@@ -151,7 +151,10 @@ func (m modulePOM) versionOrigins(reactor map[coordinate]modulePOM) versionOrigi
 }
 
 func (o versionOrigins) managedBy(kind, origin string) string {
-	const management = "dependencyManagement"
+	management := "dependencyManagement"
+	if kind == model.KindPlugin {
+		management = "pluginManagement"
+	}
 	if o.parent.Artifact == "" || origin == "" || o.reactor[origin] ||
 		strings.HasSuffix(origin, ":super-pom") || strings.HasSuffix(origin, ":default-lifecycle-bindings") {
 		return management

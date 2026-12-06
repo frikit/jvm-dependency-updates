@@ -98,6 +98,15 @@ var buildFiles = []struct{ tool, files string }{
 	{"scripts", "JBang //DEPS, Kotlin @file:DependsOn or Groovy @Grab in scripts"},
 }
 
+func buildFilesOf(tool string) string {
+	for _, b := range buildFiles {
+		if b.tool == tool {
+			return b.files
+		}
+	}
+	return "its build files"
+}
+
 func toolNames() string {
 	names := make([]string, len(buildFiles))
 	for i, b := range buildFiles {
@@ -277,6 +286,11 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		}
 		return nil, fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s"+
 			"run jvmup in the build root or pass its directory", dir, buildFileList("  "))
+	}
+	// --tool picks between builds that are present; it never runs a build
+	// tool in a folder without its files (sbt and Mill would create some).
+	if c.tool != "" && !chosen.Detect(dir) {
+		return nil, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
 	}
 	opts := extract.Options{Command: c.command}
 	if c.verbose {

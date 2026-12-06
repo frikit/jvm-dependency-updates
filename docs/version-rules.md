@@ -84,6 +84,7 @@ up; update the owner instead. Exporters set `managedBy` to:
 * `parent <group:artifact>` (Maven parent POM),
 * `dependencyManagement` (Maven `<dependencyManagement>`, Gradle
   versionless declarations under a dependency-management plugin),
+* `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms).
 
 A version taken from a Maven property (`property X`) is not managed; it is

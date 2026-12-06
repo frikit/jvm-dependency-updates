@@ -297,6 +297,14 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 				m.Dependencies = append(m.Dependencies, md)
 			}
 		}
+		if lib, ok := scalaLibrary(a.scalaVersion, m.Dependencies); ok {
+			lib.Scope = "compile"
+			if testModule {
+				lib.Scope = "test"
+			}
+			lib.Source = &model.Source{File: buildFile}
+			m.Dependencies = append([]model.Dependency{lib}, m.Dependencies...)
+		}
 		if len(m.Dependencies) > 0 {
 			out = append(out, m)
 		}
@@ -407,6 +415,24 @@ func (d millDep) physical(scalaVersion, scalaBin, platform string) model.Depende
 		md.Kind = model.KindScala
 	}
 	return md
+}
+
+// scalaLibrary is the Scala library a module's scalaVersion selects, as sbt
+// reports it, unless the module declares one itself.
+func scalaLibrary(scalaVersion string, deps []model.Dependency) (model.Dependency, bool) {
+	if scalaVersion == "" {
+		return model.Dependency{}, false
+	}
+	for _, d := range deps {
+		if d.Kind == model.KindScala {
+			return model.Dependency{}, false
+		}
+	}
+	lib := model.Dependency{Group: "org.scala-lang", Artifact: "scala-library", Version: scalaVersion, Kind: model.KindScala}
+	if strings.HasPrefix(scalaVersion, "3.") {
+		lib.Artifact, lib.Name, lib.CrossVersion = "scala3-library_3", "scala3-library", "binary"
+	}
+	return lib, true
 }
 
 func scalaBinary(v string) string {

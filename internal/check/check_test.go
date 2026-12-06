@@ -208,7 +208,7 @@ func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
 }
 
 func TestManagedOwnersSkipLookup(t *testing.T) {
-	for _, owner := range []string{"parent org.springframework.boot:spring-boot-starter-parent", "dependencyManagement", "bom org.example:versions", "platform(project(:versions))"} {
+	for _, owner := range []string{"parent org.springframework.boot:spring-boot-starter-parent", "dependencyManagement", "pluginManagement", "bom org.example:versions", "platform(project(:versions))"} {
 		t.Run(owner, func(t *testing.T) {
 			dep := library("owned", "1")
 			dep.ManagedBy = owner

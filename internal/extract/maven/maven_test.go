@@ -175,7 +175,7 @@ func assertFixtureProvenance(t *testing.T, root string, m model.Module) {
 			{"apache-maven", "", ".mvn/wrapper/maven-wrapper.properties", 2},
 		},
 		"app": {
-			{"maven-compiler-plugin", "dependencyManagement", "app/pom.xml", 23},
+			{"maven-compiler-plugin", "pluginManagement", "app/pom.xml", 23},
 			{"commons-lang3", "", "app/pom.xml", 15},
 		},
 		"core": {

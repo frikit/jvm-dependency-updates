@@ -84,7 +84,7 @@ easiest way to see real examples.
 | `kind` | no | `library` (default), `plugin`, `bom`, `build` (meta-build or buildscript dependency, or the build tool itself), `language` (scala-library, kotlin-stdlib) |
 | `scope` | no | as the build calls it: `compile`, `test`, `implementation`, … |
 | `crossVersion` | no | informational: `none`, `binary`, `full`, `platform`, … |
-| `managedBy` | no | who owns the version. Values starting with `parent`, `dependencyManagement`, `bom` or `platform` make the dependency **managed** (not looked up). Other values (e.g. `property x`) are informational. |
+| `managedBy` | no | who owns the version. Values starting with `parent`, `dependencyManagement`, `pluginManagement`, `bom` or `platform` make the dependency **managed** (not looked up). Other values (e.g. `property x`) are informational. |
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
 | `unchecked` | no | if set, the dependency is not looked up and is reported as unchecked with this reason |

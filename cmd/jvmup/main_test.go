@@ -134,6 +134,23 @@ func TestNoSupportedBuild(t *testing.T) {
 	}
 }
 
+func TestToolWithoutItsBuild(t *testing.T) {
+	for _, tool := range []string{"sbt", "mill", "gradle", "maven", "clojure"} {
+		var out, errOut bytes.Buffer
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code := run([]string{"--tool", tool, dir}, &out, &errOut)
+		if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no "+tool+" build found") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", tool, code, out.String(), errOut.String())
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+			t.Errorf("%s: the folder was changed: %v", tool, entries)
+		}
+	}
+}
+
 func TestBuildFilesMatchExtractors(t *testing.T) {
 	if len(buildFiles) != len(extractors) {
 		t.Fatalf("%d build file entries for %d extractors", len(buildFiles), len(extractors))
