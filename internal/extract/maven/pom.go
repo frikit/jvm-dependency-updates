@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -118,10 +119,11 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 		candidates[p.Artifact] = append(candidates[p.Artifact], p)
 		local[p.coordinate] = true
 	}
+	project := &model.Project{Tool: "maven", Root: root, SchemaVersion: model.SchemaVersion}
 	var modules []modulePOM
 	byGAV := make(map[coordinate]modulePOM)
-	var visit func(string) error
-	visit = func(path string) error {
+	var visit func(path string, top bool) error
+	visit = func(path string, top bool) error {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -136,7 +138,12 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 		}
 		m, err := matchModule(path, raw, choices)
 		if err != nil {
-			return err
+			if top {
+				return err
+			}
+			// The reactor projects this module stands for are reported below.
+			project.Warnings = append(project.Warnings, err.Error()+"; module not exported")
+			return nil
 		}
 		m.data = data
 		gav := m.effective.coordinate
@@ -145,21 +152,33 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 		}
 		modules = append(modules, m)
 		byGAV[gav] = m
-		for _, child := range raw.Modules {
+		// Modules of active profiles appear only in the effective <modules>.
+		// Modules of inactive profiles are not in the reactor and are not followed.
+		seen := map[string]bool{}
+		for _, child := range slices.Concat(raw.Modules, m.effective.Modules) {
 			childPath := filepath.Join(filepath.Dir(path), m.props.expand(child))
 			if info, err := os.Stat(childPath); err == nil && info.IsDir() {
 				childPath = filepath.Join(childPath, "pom.xml")
 			}
-			if err := visit(childPath); err != nil {
+			if seen[childPath] {
+				continue
+			}
+			seen[childPath] = true
+			if err := visit(childPath, false); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := visit(filepath.Join(root, "pom.xml")); err != nil {
+	if err := visit(filepath.Join(root, "pom.xml"), true); err != nil {
 		return nil, err
 	}
-	project := &model.Project{Tool: "maven", Root: root, SchemaVersion: model.SchemaVersion}
+	for _, p := range effective {
+		if _, ok := byGAV[p.coordinate]; !ok {
+			project.Warnings = append(project.Warnings,
+				fmt.Sprintf("Maven reactor project %s has no matching module POM; not exported", p.coordinate.id()))
+		}
+	}
 	for _, m := range modules {
 		project.Modules = append(project.Modules, m.export(local, byGAV))
 	}

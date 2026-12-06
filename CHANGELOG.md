@@ -6,6 +6,18 @@ change behaviour.
 
 ## Unreleased
 
+- Gradle: Kotlin Gradle plugin 2.4 and later no longer add
+  `kotlin-build-tools-compat` and `kotlin-build-tools-impl` rows in the
+  `kotlinAbiValidationCompatClasspath` scope to every Kotlin module. The
+  plugin owns those versions; its own row stays.
+- sbt: configuration names that contain `-` are shown whole, so
+  `scala-js-test-plugin` and `scala-tool` are no longer shown as `[scala]`,
+  and `compile-internal` is no longer shown as `[compile]`.
+- Maven: modules added by an active profile's `<modules>` are exported.
+  Modules of inactive profiles are still left out. A reactor project that
+  cannot be matched to a module POM is reported as a warning, and the rest
+  of the build is exported instead of failing.
+
 ## 0.3.1 — 2026-12-06
 
 - `--tool` no longer runs a build tool in a folder without that tool's
