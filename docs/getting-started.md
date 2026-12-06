@@ -2,16 +2,28 @@
 
 ## 1. Install
 
-**From a release.** Download the archive for your platform from the
-[releases page](https://github.com/frikit/jvm-dependency-updates/releases)
-(macOS and Linux, amd64 and arm64), check it and put `jvmup` on your `PATH`:
+**With Homebrew** (macOS and Linux, amd64 and arm64):
 
 ```sh
-gh release download v0.1.0 -R frikit/jvm-dependency-updates \
-  -p 'jvmup_0.1.0_darwin_arm64.tar.gz' -p checksums.txt
+brew install frikit/tap/jvmup
+jvmup version
+```
+
+Upgrade with `brew upgrade jvmup`. The formula is in
+[frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) and is updated
+by every release.
+
+**From a release.** Download the archive for your platform from the
+[releases page](https://github.com/frikit/jvm-dependency-updates/releases),
+check it and put `jvmup` on your `PATH`:
+
+```sh
+VERSION=0.2.0
+curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
+curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
-tar xzf jvmup_0.1.0_darwin_arm64.tar.gz
-install jvmup_0.1.0_darwin_arm64/jvmup ~/.local/bin/
+tar xzf "jvmup_${VERSION}_darwin_arm64.tar.gz"
+install "jvmup_${VERSION}_darwin_arm64/jvmup" ~/.local/bin/
 ```
 
 **From source** (Go 1.27, no third-party modules):
@@ -22,9 +34,9 @@ cd jvm-dependency-updates
 go build -o jvmup ./cmd/jvmup
 ```
 
-While the repository is private, `go install` needs
-`GOPRIVATE=github.com/frikit/*` and git access:
-`go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
+or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
+A build from a clone reports a Go pseudo-version for its commit, such as
+`0.2.1-0.20261206120000-abcdef123456`.
 
 You also need the build tool your project uses (sbt, Mill, Maven or Gradle,
 or the project's wrapper) and a JDK, because `jvmup` asks the build tool to

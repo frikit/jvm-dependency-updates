@@ -2,6 +2,9 @@
 
 `jvmup` is a single static binary with no runtime of its own, so a CI job
 needs only the binary, a JDK and the project's build tool (or its wrapper).
+On runners with Homebrew (GitHub's macOS and Ubuntu images),
+`brew install frikit/tap/jvmup` also works; downloading the archive is
+faster.
 
 ## Choosing the gate
 
@@ -39,11 +42,11 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          GH_TOKEN: ${{ secrets.JVMUP_READ_TOKEN }}   # needed while the repository is private
-          VERSION: 0.1.0
+          VERSION: 0.2.0
         run: |
-          gh release download "v${VERSION}" -R frikit/jvm-dependency-updates \
-            -p "jvmup_${VERSION}_linux_amd64.tar.gz" -p checksums.txt
+          base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
+          curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSLO "$base/checksums.txt"
           sha256sum -c checksums.txt --ignore-missing
           tar xzf "jvmup_${VERSION}_linux_amd64.tar.gz"
           echo "$PWD/jvmup_${VERSION}_linux_amd64" >> "$GITHUB_PATH"
@@ -84,8 +87,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSL -o jvmup.tgz "$JVMUP_URL"   # a mirrored release archive
-    - tar xzf jvmup.tgz && export PATH="$PWD/$(tar tzf jvmup.tgz | head -1 | cut -d/ -f1):$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.2.0/jvmup_0.2.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.2.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.2.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:

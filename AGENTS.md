@@ -81,3 +81,11 @@ User docs live in `docs/` (index: [docs/README.md](docs/README.md)). When
 behaviour changes, update the matching page in the same change, run
 `scripts/gen-llms-full.sh` to regenerate `llms-full.txt`, and run
 `scripts/check-doc-links.py` (CI checks both).
+
+## Releases
+
+Releases are cut by pushing a `vX.Y.Z` tag; see "Releasing" in
+[CONTRIBUTING.md](CONTRIBUTING.md). Never push tags or create releases
+unless asked. `scripts/changelog-section.sh` extracts the release notes and
+`scripts/gen-formula.sh` writes the Homebrew formula for
+[frikit/homebrew-tap](https://github.com/frikit/homebrew-tap).

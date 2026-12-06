@@ -129,12 +129,29 @@ arguments and the working directory.
 
 ## Releasing
 
-1. Update [CHANGELOG.md](CHANGELOG.md) and the version examples in the docs.
-2. Make sure CI is green on `main`.
-3. Tag and push: `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`.
-4. The release workflow builds macOS and Linux binaries (amd64, arm64),
-   `checksums.txt`, and publishes the GitHub release with generated notes.
-   The version printed by `jvmup version` comes from the tag.
+1. Rename the `## Unreleased` section of [CHANGELOG.md](CHANGELOG.md) to
+   `## X.Y.Z — YYYY-MM-DD` and start a new empty `## Unreleased`. Update the
+   version in the install examples (`getting-started.md`, `integration/ci.md`)
+   and regenerate `llms-full.txt`.
+2. Push to `main` and wait for CI to be green.
+3. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`.
+4. The [release workflow](.github/workflows/release.yml) then runs three
+   jobs:
+   * **build**: takes the release notes from the CHANGELOG section (it fails
+     if there is none), runs the tests, builds macOS and Linux binaries
+     (amd64, arm64) with the version from the tag, checks one of them, and
+     publishes the GitHub release with the archives and `checksums.txt`;
+   * **homebrew**: regenerates `Formula/jvmup.rb` in
+     [frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) with
+     `scripts/gen-formula.sh` and pushes it, using the `TAP_DEPLOY_KEY`
+     secret (a deploy key with write access to the tap);
+   * **verify**: runs `brew install frikit/tap/jvmup` on macOS and Linux and
+     checks that `jvmup version` prints the tagged version.
+5. If a job fails, fix the cause and re-run that job from the Actions page;
+   each job is safe to re-run. Do not move a published tag.
+
+A tag with a hyphen (`v0.3.0-rc.1`) is published as a GitHub pre-release
+and does not touch the Homebrew formula.
 
 Plugins are not published to Maven Central or the Gradle Plugin Portal yet.
 

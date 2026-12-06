@@ -39,8 +39,7 @@ project (sbt build)
 ## Quick start
 
 ```sh
-# install: download a release (macOS/Linux), or build from source with Go 1.27
-go build -o jvmup ./cmd/jvmup && install jvmup ~/.local/bin/   # any directory on PATH
+brew install frikit/tap/jvmup   # macOS and Linux; or a release archive, or build from source
 
 cd path/to/your/build
 jvmup                        # report
@@ -48,9 +47,10 @@ jvmup --format markdown      # for a pull request or job summary
 jvmup --fail-on-updates      # CI gate: exit 1 when something is outdated
 ```
 
-Releases: [GitHub releases](https://github.com/frikit/jvm-dependency-updates/releases)
-(macOS and Linux, amd64 and arm64). Details in
-[getting started](docs/getting-started.md).
+Prebuilt binaries are on [GitHub releases](https://github.com/frikit/jvm-dependency-updates/releases)
+(macOS and Linux, amd64 and arm64); the Homebrew formula lives in
+[frikit/homebrew-tap](https://github.com/frikit/homebrew-tap). Other ways to
+install are in [getting started](docs/getting-started.md).
 
 ## How it works
 

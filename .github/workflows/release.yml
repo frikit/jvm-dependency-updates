@@ -1,8 +1,16 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build the binaries and attach them to a GitHub
-# release. Run it by hand (workflow_dispatch) to build the binaries as a
-# workflow artifact without releasing anything.
+# Push a tag such as v0.2.0 to release:
+#   1. build: test, cross-compile, checksum, publish the GitHub release with
+#      the CHANGELOG.md section of that version as its notes;
+#   2. homebrew: regenerate Formula/jvmup.rb in frikit/homebrew-tap;
+#   3. verify: brew install frikit/tap/jvmup on macOS and Linux and check
+#      that it prints the tagged version.
+# A tag with a hyphen (v0.3.0-rc.1) is published as a pre-release and leaves
+# the Homebrew formula alone.
+#
+# Run it by hand (workflow_dispatch) to build the binaries as a workflow
+# artifact without releasing anything. Each job can be re-run on its own.
 on:
   push:
     tags: ["v*"]
@@ -10,6 +18,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-{0}', github.sha) }}
 
 jobs:
   build:
@@ -19,30 +30,32 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Release notes from CHANGELOG.md
+        if: github.ref_type == 'tag'
+        run: scripts/changelog-section.sh "${VERSION#v}" > release-notes.md && cat release-notes.md
       - run: go test ./...
       - name: Cross-compile
-        env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-{0}', github.sha) }}
         run: |
           set -euo pipefail
           mkdir -p dist
           for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
             os=${target%/*}; arch=${target#*/}
             name="jvmup_${VERSION#v}_${os}_${arch}"
-            ext=""; [ "$os" = windows ] && ext=".exe"
             mkdir -p "build/$name"
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -ldflags "-s -w -X main.version=${VERSION#v}" \
-              -o "build/$name/jvmup$ext" ./cmd/jvmup
-            cp README.md "build/$name/"
-            if [ "$os" = windows ]; then
-              (cd build && zip -qr "../dist/$name.zip" "$name")
-            else
-              tar -C build -czf "dist/$name.tar.gz" "$name"
-            fi
+              -o "build/$name/jvmup" ./cmd/jvmup
+            cp README.md LICENSE "build/$name/"
+            tar -C build -czf "dist/$name.tar.gz" "$name"
           done
           (cd dist && sha256sum * > checksums.txt)
           ls -l dist
+      - name: Check the linux/amd64 binary
+        run: |
+          tar -xzf "dist/jvmup_${VERSION#v}_linux_amd64.tar.gz" -C build/
+          out=$("build/jvmup_${VERSION#v}_linux_amd64/jvmup" version)
+          echo "$out"
+          test "$out" = "jvmup ${VERSION#v}"
       - uses: actions/upload-artifact@v7
         with:
           name: jvmup-binaries
@@ -52,4 +65,57 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: release-notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  homebrew:
+    needs: build
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - uses: actions/download-artifact@v8
+        with:
+          name: jvmup-binaries
+          path: dist
+      - uses: actions/checkout@v7
+        with:
+          repository: frikit/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Update Formula/jvmup.rb
+        run: |
+          set -euo pipefail
+          source/scripts/gen-formula.sh "${VERSION#v}" dist/checksums.txt > tap/Formula/jvmup.rb
+          cd tap
+          git diff
+          if git diff --quiet; then
+            echo "Formula already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "jvmup ${VERSION#v}"
+          git push
+
+  verify:
+    needs: homebrew
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: brew install frikit/tap/jvmup
+        run: |
+          set -euo pipefail
+          if ! command -v brew >/dev/null; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          brew install frikit/tap/jvmup
+          out=$("$(brew --prefix)/bin/jvmup" version)
+          echo "$out"
+          test "$out" = "jvmup ${VERSION#v}"
+          brew test frikit/tap/jvmup

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -25,7 +26,19 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/report"
 )
 
-var version = "0.1.0-dev"
+// version is set by the release build (-X main.version=...). Builds from
+// `go install module@vX.Y.Z` take it from the module version instead.
+var version = "dev"
+
+func versionString() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && strings.HasPrefix(info.Main.Version, "v") {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return version
+}
 
 // Detection order matters when a directory holds several build files.
 var extractors = []extract.Extractor{
@@ -83,7 +96,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "check", "export":
 			sub, args = args[0], args[1:]
 		case "version", "--version":
-			fmt.Fprintln(stdout, "jvmup", version)
+			fmt.Fprintln(stdout, "jvmup", versionString())
 			return 0
 		}
 	}

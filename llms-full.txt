@@ -48,8 +48,7 @@ project (sbt build)
 ## Quick start
 
 ```sh
-# install: download a release (macOS/Linux), or build from source with Go 1.27
-go build -o jvmup ./cmd/jvmup && install jvmup ~/.local/bin/   # any directory on PATH
+brew install frikit/tap/jvmup   # macOS and Linux; or a release archive, or build from source
 
 cd path/to/your/build
 jvmup                        # report
@@ -57,9 +56,10 @@ jvmup --format markdown      # for a pull request or job summary
 jvmup --fail-on-updates      # CI gate: exit 1 when something is outdated
 ```
 
-Releases: [GitHub releases](https://github.com/frikit/jvm-dependency-updates/releases)
-(macOS and Linux, amd64 and arm64). Details in
-[getting started](docs/getting-started.md).
+Prebuilt binaries are on [GitHub releases](https://github.com/frikit/jvm-dependency-updates/releases)
+(macOS and Linux, amd64 and arm64); the Homebrew formula lives in
+[frikit/homebrew-tap](https://github.com/frikit/homebrew-tap). Other ways to
+install are in [getting started](docs/getting-started.md).
 
 ## How it works
 
@@ -130,16 +130,28 @@ FILE: docs/getting-started.md
 
 ## 1. Install
 
-**From a release.** Download the archive for your platform from the
-[releases page](https://github.com/frikit/jvm-dependency-updates/releases)
-(macOS and Linux, amd64 and arm64), check it and put `jvmup` on your `PATH`:
+**With Homebrew** (macOS and Linux, amd64 and arm64):
 
 ```sh
-gh release download v0.1.0 -R frikit/jvm-dependency-updates \
-  -p 'jvmup_0.1.0_darwin_arm64.tar.gz' -p checksums.txt
+brew install frikit/tap/jvmup
+jvmup version
+```
+
+Upgrade with `brew upgrade jvmup`. The formula is in
+[frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) and is updated
+by every release.
+
+**From a release.** Download the archive for your platform from the
+[releases page](https://github.com/frikit/jvm-dependency-updates/releases),
+check it and put `jvmup` on your `PATH`:
+
+```sh
+VERSION=0.2.0
+curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
+curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
-tar xzf jvmup_0.1.0_darwin_arm64.tar.gz
-install jvmup_0.1.0_darwin_arm64/jvmup ~/.local/bin/
+tar xzf "jvmup_${VERSION}_darwin_arm64.tar.gz"
+install "jvmup_${VERSION}_darwin_arm64/jvmup" ~/.local/bin/
 ```
 
 **From source** (Go 1.27, no third-party modules):
@@ -150,9 +162,9 @@ cd jvm-dependency-updates
 go build -o jvmup ./cmd/jvmup
 ```
 
-While the repository is private, `go install` needs
-`GOPRIVATE=github.com/frikit/*` and git access:
-`go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
+or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
+A build from a clone reports a Go pseudo-version for its commit, such as
+`0.2.1-0.20261206120000-abcdef123456`.
 
 You also need the build tool your project uses (sbt, Mill, Maven or Gradle,
 or the project's wrapper) and a JDK, because `jvmup` asks the build tool to
@@ -832,6 +844,9 @@ FILE: docs/integration/ci.md
 
 `jvmup` is a single static binary with no runtime of its own, so a CI job
 needs only the binary, a JDK and the project's build tool (or its wrapper).
+On runners with Homebrew (GitHub's macOS and Ubuntu images),
+`brew install frikit/tap/jvmup` also works; downloading the archive is
+faster.
 
 ## Choosing the gate
 
@@ -869,11 +884,11 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          GH_TOKEN: ${{ secrets.JVMUP_READ_TOKEN }}   # needed while the repository is private
-          VERSION: 0.1.0
+          VERSION: 0.2.0
         run: |
-          gh release download "v${VERSION}" -R frikit/jvm-dependency-updates \
-            -p "jvmup_${VERSION}_linux_amd64.tar.gz" -p checksums.txt
+          base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
+          curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSLO "$base/checksums.txt"
           sha256sum -c checksums.txt --ignore-missing
           tar xzf "jvmup_${VERSION}_linux_amd64.tar.gz"
           echo "$PWD/jvmup_${VERSION}_linux_amd64" >> "$GITHUB_PATH"
@@ -914,8 +929,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSL -o jvmup.tgz "$JVMUP_URL"   # a mirrored release archive
-    - tar xzf jvmup.tgz && export PATH="$PWD/$(tar tzf jvmup.tgz | head -1 | cut -d/ -f1):$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.2.0/jvmup_0.2.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.2.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.2.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -1331,12 +1346,29 @@ arguments and the working directory.
 
 ## Releasing
 
-1. Update [CHANGELOG.md](CHANGELOG.md) and the version examples in the docs.
-2. Make sure CI is green on `main`.
-3. Tag and push: `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`.
-4. The release workflow builds macOS and Linux binaries (amd64, arm64),
-   `checksums.txt`, and publishes the GitHub release with generated notes.
-   The version printed by `jvmup version` comes from the tag.
+1. Rename the `## Unreleased` section of [CHANGELOG.md](CHANGELOG.md) to
+   `## X.Y.Z — YYYY-MM-DD` and start a new empty `## Unreleased`. Update the
+   version in the install examples (`getting-started.md`, `integration/ci.md`)
+   and regenerate `llms-full.txt`.
+2. Push to `main` and wait for CI to be green.
+3. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`.
+4. The [release workflow](.github/workflows/release.yml) then runs three
+   jobs:
+   * **build**: takes the release notes from the CHANGELOG section (it fails
+     if there is none), runs the tests, builds macOS and Linux binaries
+     (amd64, arm64) with the version from the tag, checks one of them, and
+     publishes the GitHub release with the archives and `checksums.txt`;
+   * **homebrew**: regenerates `Formula/jvmup.rb` in
+     [frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) with
+     `scripts/gen-formula.sh` and pushes it, using the `TAP_DEPLOY_KEY`
+     secret (a deploy key with write access to the tap);
+   * **verify**: runs `brew install frikit/tap/jvmup` on macOS and Linux and
+     checks that `jvmup version` prints the tagged version.
+5. If a job fails, fix the cause and re-run that job from the Actions page;
+   each job is safe to re-run. Do not move a published tag.
+
+A tag with a hyphen (`v0.3.0-rc.1`) is published as a GitHub pre-release
+and does not touch the Homebrew formula.
 
 Plugins are not published to Maven Central or the Gradle Plugin Portal yet.
 
@@ -1432,6 +1464,14 @@ User docs live in `docs/` (index: [docs/README.md](docs/README.md)). When
 behaviour changes, update the matching page in the same change, run
 `scripts/gen-llms-full.sh` to regenerate `llms-full.txt`, and run
 `scripts/check-doc-links.py` (CI checks both).
+
+## Releases
+
+Releases are cut by pushing a `vX.Y.Z` tag; see "Releasing" in
+[CONTRIBUTING.md](CONTRIBUTING.md). Never push tags or create releases
+unless asked. `scripts/changelog-section.sh` extracts the release notes and
+`scripts/gen-formula.sh` writes the Homebrew formula for
+[frikit/homebrew-tap](https://github.com/frikit/homebrew-tap).
 
 ================================================================
 FILE: plugins/sbt/README.md
@@ -1622,6 +1662,17 @@ change behaviour.
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-06
+
+- Install with Homebrew: `brew install frikit/tap/jvmup` (macOS and Linux,
+  amd64 and arm64).
+- The repository is public.
+- Release workflow: release notes come from this changelog, archives include
+  the licence, the Homebrew formula is updated automatically and checked
+  with `brew install` on macOS and Linux; tags with a hyphen become
+  pre-releases.
+- `jvmup version` reports the module version for `go install …@vX.Y.Z`
+  builds instead of a fixed development string.
 - Documentation: getting started, usage, version rules, repositories and
   credentials, troubleshooting, integration guides (plugins, CI, model),
   architecture, contributing, `AGENTS.md`, `llms.txt` and `llms-full.txt`.

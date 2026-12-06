@@ -11,6 +11,7 @@ Key facts:
 - `--include`/`--exclude` globs match `group:physicalArtifact` (e.g. `org.typelevel:cats-core*`).
 - Credentials: `~/.m2/settings.xml` servers and mirrors, `~/.sbt/*credentials*`, `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`.
 - Plugins (`sbt jvmupUpdates`, Gradle `io.github.frikit.jvmup`, `jvmup-maven-plugin:updates`, Mill `Jvmup/updates`) only run the binary; they are not published yet.
+- Install: `brew install frikit/tap/jvmup`, a release archive, or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 - Supported platforms: macOS and Linux. Windows is not supported yet.
 - Full documentation in one file: llms-full.txt
 

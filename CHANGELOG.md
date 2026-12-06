@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-06
+
+- Install with Homebrew: `brew install frikit/tap/jvmup` (macOS and Linux,
+  amd64 and arm64).
+- The repository is public.
+- Release workflow: release notes come from this changelog, archives include
+  the licence, the Homebrew formula is updated automatically and checked
+  with `brew install` on macOS and Linux; tags with a hyphen become
+  pre-releases.
+- `jvmup version` reports the module version for `go install …@vX.Y.Z`
+  builds instead of a fixed development string.
 - Documentation: getting started, usage, version rules, repositories and
   credentials, troubleshooting, integration guides (plugins, CI, model),
   architecture, contributing, `AGENTS.md`, `llms.txt` and `llms-full.txt`.
