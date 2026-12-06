@@ -321,7 +321,7 @@ func (r *reader) list(file string, c *starlark.Call, attr string, v starlark.Val
 				deps = append(deps, d)
 			}
 		case starlark.Dict:
-			deps = append(deps, fields(func(name string, _ int) (starlark.Value, bool) { return it.Get(name) }, src))
+			deps = append(deps, buildfiles.Fields(func(name string, _ int) (starlark.Value, bool) { return it.Get(name) }, src))
 		default:
 			r.warn(file, it.Line, "%s entry could not be evaluated: %s: %s", attr, it.Unknown, it.Expr)
 		}
@@ -336,37 +336,11 @@ func (r *reader) artifactCall(file string, c *starlark.Call) (model.Dependency, 
 		r.warn(file, c.Line, "unsupported artifact %s(...)", c.Func)
 		return model.Dependency{}, false
 	}
-	d := fields(c.Arg, &model.Source{File: file, Line: c.Line})
+	d := buildfiles.Fields(c.Arg, &model.Source{File: file, Line: c.Line})
 	if v, ok := c.Arg("testonly", -1); ok && v.Kind == starlark.Bool && v.Str == "True" {
 		d.Scope = "test"
 	}
 	return d, true
-}
-
-// fields builds a dependency from group, artifact and version arguments.
-func fields(arg func(string, int) (starlark.Value, bool), src *model.Source) model.Dependency {
-	d := model.Dependency{Source: src}
-	var reasons []string
-	for i, f := range []*string{&d.Group, &d.Artifact, &d.Version} {
-		name := []string{"group", "artifact", "version"}[i]
-		v, ok := arg(name, i)
-		if !ok {
-			if name != "version" {
-				reasons = append(reasons, "no "+name)
-			}
-			continue
-		}
-		s, unknown := buildfiles.Text(v)
-		*f = s
-		if unknown != "" {
-			reasons = append(reasons, unknown)
-		}
-	}
-	d.Kind = buildfiles.Kind(d.Group, d.Artifact)
-	if len(reasons) > 0 {
-		d.Unchecked = reasons[0]
-	}
-	return d
 }
 
 // packagingTypes is SUPPORTED_PACKAGING_TYPES from rules_jvm_external.

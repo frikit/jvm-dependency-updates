@@ -16,10 +16,10 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
-// Find returns the files below root whose base name is in names, sorted.
-// It skips dot directories, the directories in skip (relative slash paths)
-// and symbolic links such as bazel-out.
-func Find(root string, names []string, skip ...string) ([]string, error) {
+// Find returns the files below root whose base name matches, sorted. It
+// skips dot directories, the directories in skip (relative slash paths) and
+// symbolic links such as bazel-out.
+func Find(root string, match func(name string) bool, skip ...string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -33,7 +33,7 @@ func Find(root string, names []string, skip ...string) ([]string, error) {
 			}
 			return nil
 		}
-		if d.Type().IsRegular() && slices.Contains(names, d.Name()) {
+		if d.Type().IsRegular() && match(d.Name()) {
 			files = append(files, path)
 		}
 		return nil
@@ -91,6 +91,33 @@ func SkippedWarnings(file string, f *starlark.File, funcs ...string) []string {
 		}
 	}
 	return out
+}
+
+// Fields builds a dependency from group, artifact and version arguments;
+// arg is starlark.Call.Arg or a lookup in a dict.
+func Fields(arg func(name string, pos int) (starlark.Value, bool), src *model.Source) model.Dependency {
+	d := model.Dependency{Source: src}
+	var reasons []string
+	for i, f := range []*string{&d.Group, &d.Artifact, &d.Version} {
+		name := []string{"group", "artifact", "version"}[i]
+		v, ok := arg(name, i)
+		if !ok {
+			if name != "version" {
+				reasons = append(reasons, "no "+name)
+			}
+			continue
+		}
+		s, unknown := Text(v)
+		*f = s
+		if unknown != "" {
+			reasons = append(reasons, unknown)
+		}
+	}
+	d.Kind = Kind(d.Group, d.Artifact)
+	if len(reasons) > 0 {
+		d.Unchecked = reasons[0]
+	}
+	return d
 }
 
 // Text returns the value of a string argument, or why it cannot be used.
