@@ -124,28 +124,31 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 	byGAV := make(map[coordinate]modulePOM)
 	var visit func(path string, top bool) error
 	visit = func(path string, top bool) error {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		var raw pom
-		if err := xml.Unmarshal(data, &raw); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		choices := candidates[strings.TrimSpace(raw.Artifact)]
-		if strings.Contains(raw.Artifact, "${") {
-			choices = effective
-		}
-		m, err := matchModule(path, raw, choices)
+		m, err := func() (modulePOM, error) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return modulePOM{}, err
+			}
+			var raw pom
+			if err := xml.Unmarshal(data, &raw); err != nil {
+				return modulePOM{}, fmt.Errorf("%s: %w", path, err)
+			}
+			choices := candidates[strings.TrimSpace(raw.Artifact)]
+			if strings.Contains(raw.Artifact, "${") {
+				choices = effective
+			}
+			m, err := matchModule(path, raw, choices)
+			m.data = data
+			return m, err
+		}()
 		if err != nil {
 			if top {
 				return err
 			}
-			// The reactor projects this module stands for are reported below.
-			project.Warnings = append(project.Warnings, err.Error()+"; module not exported")
+			// Reactor projects left without a module POM are reported below.
+			project.Warnings = append(project.Warnings, err.Error()+"; skipped")
 			return nil
 		}
-		m.data = data
 		gav := m.effective.coordinate
 		if _, seen := byGAV[gav]; seen {
 			return fmt.Errorf("duplicate reactor module at %s", path)
@@ -155,7 +158,7 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 		// Modules of active profiles appear only in the effective <modules>.
 		// Modules of inactive profiles are not in the reactor and are not followed.
 		seen := map[string]bool{}
-		for _, child := range slices.Concat(raw.Modules, m.effective.Modules) {
+		for _, child := range slices.Concat(m.raw.Modules, m.effective.Modules) {
 			childPath := filepath.Join(filepath.Dir(path), m.props.expand(child))
 			if info, err := os.Stat(childPath); err == nil && info.IsDir() {
 				childPath = filepath.Join(childPath, "pom.xml")

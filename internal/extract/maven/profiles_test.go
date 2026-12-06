@@ -103,12 +103,15 @@ func TestUnmatchedReactorProjectsWarn(t *testing.T) {
 		"stale/pom.xml": modulePOMXML("stale"),
 	})
 	stale := strings.Replace(effectiveModule("stale"), "<version>1</version>\n<dependencies>", "<version>2</version>\n<dependencies>", 1)
-	effective := effectiveXML(effectiveProfileRoot, effectiveModule("child"), effectiveModule("extra"), stale, effectiveModule("ghost"))
+	// A module path jvmup cannot read, such as one served by a Maven extension.
+	rootProject := strings.Replace(effectiveProfileRoot, "<module>extra</module></modules>", "<module>extra</module><module>gone</module></modules>", 1)
+	effective := effectiveXML(rootProject, effectiveModule("child"), effectiveModule("extra"), stale, effectiveModule("ghost"))
 	names, warnings := moduleNames(t, root, effective)
 	if !slices.Equal(names, []string{"root", "child", "extra"}) {
 		t.Errorf("modules %v", names)
 	}
-	want := []string{"stale/pom.xml (stale): expected one effective project, found 0; module not exported",
+	want := []string{"stale/pom.xml (stale): expected one effective project, found 0; skipped",
+		"/gone: no such file or directory; skipped",
 		"reactor project demo:stale:2 has no matching module POM",
 		"reactor project demo:ghost:1 has no matching module POM"}
 	if len(warnings) != len(want) {
