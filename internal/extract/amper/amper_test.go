@@ -323,8 +323,10 @@ func TestDetect(t *testing.T) {
 	for _, tc := range []struct {
 		file string
 		want bool
-	}{{"project.yaml", true}, {"module.yaml", true}, {"sub/module.yaml", false}, {"bleep.yaml", false}} {
-		if got := (Extractor{}).Detect(write(t, map[string]string{tc.file: "x: 1\n"})); got != tc.want {
+		data string
+	}{{"project.yaml", true, "modules:\n  - app\n"}, {"project.yaml", false, "name: other-tool\n"}, {"module.yaml", true, "x: 1\n"},
+		{"sub/module.yaml", false, "x: 1\n"}, {"bleep.yaml", false, "x: 1\n"}} {
+		if got := (Extractor{}).Detect(write(t, map[string]string{tc.file: tc.data})); got != tc.want {
 			t.Errorf("%s: %v", tc.file, got)
 		}
 	}

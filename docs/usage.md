@@ -57,7 +57,7 @@ first tool that matches. `jvmup --help` prints the same list.
 | `pants` | `pants.toml` |
 | `please` | `.plzconfig` |
 | `buck2` | `.buckconfig` |
-| `amper` | `project.yaml` or `module.yaml` |
+| `amper` | `module.yaml`, or a `project.yaml` that lists `modules` |
 | `bleep` | `bleep.yaml` |
 | `jeka` | `jeka.properties` or `jeka.project.deps` |
 | `bld` | `lib/bld/bld-wrapper.properties` |

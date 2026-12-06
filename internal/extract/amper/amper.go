@@ -35,9 +35,17 @@ type Extractor struct{}
 
 func (Extractor) Name() string { return "amper" }
 
+// Detect accepts a module.yaml, or a project.yaml that lists modules:
+// project.yaml alone is a common name in other ecosystems.
 func (Extractor) Detect(dir string) bool {
-	return isFile(filepath.Join(dir, projectFile)) || isFile(filepath.Join(dir, moduleFile))
+	if isFile(filepath.Join(dir, moduleFile)) {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(dir, projectFile))
+	return err == nil && projectModules.Match(data)
 }
+
+var projectModules = regexp.MustCompile(`(?m)^modules[ \t]*:`)
 
 func isFile(path string) bool {
 	info, err := os.Stat(path)

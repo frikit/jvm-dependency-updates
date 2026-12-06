@@ -145,7 +145,7 @@ coordinates are checked.
   `ibiblio` resolvers, properties from `build.xml` and settings. Ivy dynamic
   revisions (`latest.release`, `1.+`, ranges) are unchecked. Resolvers that
   are not Maven-compatible are reported as warnings.
-* **Maven Resolver Ant Tasks** (and the older maven-ant-tasks):
+* **Maven Resolver Ant Tasks**:
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.

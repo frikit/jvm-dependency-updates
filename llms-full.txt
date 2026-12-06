@@ -183,7 +183,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.2.1
+VERSION=0.3.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -201,7 +201,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.2.1-0.20261206120000-abcdef123456`.
+`0.3.1-0.20261206120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -337,7 +337,7 @@ first tool that matches. `jvmup --help` prints the same list.
 | `pants` | `pants.toml` |
 | `please` | `.plzconfig` |
 | `buck2` | `.buckconfig` |
-| `amper` | `project.yaml` or `module.yaml` |
+| `amper` | `module.yaml`, or a `project.yaml` that lists `modules` |
 | `bleep` | `bleep.yaml` |
 | `jeka` | `jeka.properties` or `jeka.project.deps` |
 | `bld` | `lib/bld/bld-wrapper.properties` |
@@ -618,7 +618,7 @@ coordinates are checked.
   `ibiblio` resolvers, properties from `build.xml` and settings. Ivy dynamic
   revisions (`latest.release`, `1.+`, ranges) are unchecked. Resolvers that
   are not Maven-compatible are reported as warnings.
-* **Maven Resolver Ant Tasks** (and the older maven-ant-tasks):
+* **Maven Resolver Ant Tasks**:
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
@@ -1162,7 +1162,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.2.1
+          VERSION: 0.3.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -1207,8 +1207,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.2.1/jvmup_0.2.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.2.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.2.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.3.0/jvmup_0.3.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.3.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.3.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -1620,8 +1620,7 @@ Fixed in 0.2.1: date-numbered versions (`commons-collections` 3.2.2 →
 coordinates, and the Gradle wrapper version is checked.
 Since 0.3.0, `jvmup` also reads Bazel, Pants, Please, Buck2, Kotlin
 Toolchain (Amper), Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant, scala-cli
-and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)),
-which puts it alongside Renovate for breadth of build files.
+and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)).
 
 **Coverage**
 

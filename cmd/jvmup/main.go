@@ -87,7 +87,7 @@ var buildFiles = []struct{ tool, files string }{
 	{"pants", "pants.toml"},
 	{"please", ".plzconfig"},
 	{"buck2", ".buckconfig"},
-	{"amper", "project.yaml, module.yaml"},
+	{"amper", "module.yaml, or project.yaml listing modules"},
 	{"bleep", "bleep.yaml"},
 	{"jeka", "jeka.properties, jeka.project.deps"},
 	{"bld", "lib/bld/bld-wrapper.properties, or bld with src/bld/java"},
@@ -285,7 +285,11 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	if isTerminal(stderr) {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
 	}
-	return chosen.Extract(ctx, dir, opts)
+	p, err := chosen.Extract(ctx, dir, opts)
+	if err != nil {
+		return nil, fmt.Errorf("%s build: %w", chosen.Name(), err)
+	}
+	return p, nil
 }
 
 func readModel(path string) (*model.Project, error) {
