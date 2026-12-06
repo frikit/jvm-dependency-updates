@@ -18,6 +18,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/amper"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/bld"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/bleep"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/gradle"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/jeka"
@@ -52,6 +53,7 @@ var extractors = []extract.Extractor{
 	bleep.Extractor{},
 	amper.Extractor{},
 	jeka.Extractor{},
+	bld.Extractor{},
 }
 
 const usage = `jvmup reports available dependency and plugin updates for JVM builds.
