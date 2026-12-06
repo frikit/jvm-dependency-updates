@@ -22,6 +22,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/maven"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/mill"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/sbt"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/scalacli"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/report"
@@ -48,6 +49,7 @@ var extractors = []extract.Extractor{
 	gradle.Extractor{},
 	maven.Extractor{},
 	ant.Extractor{},
+	scalacli.Extractor{},
 }
 
 const usage = `jvmup reports available dependency and plugin updates for JVM builds.
