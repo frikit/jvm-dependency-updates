@@ -130,7 +130,7 @@ func TestWorkspace(t *testing.T) {
 		"        {\"group\": \"org.slf4j\", \"artifact\": \"slf4j-api\", \"version\": \"2.0.9\"},\r\n" +
 		"        LOADED,\r\n" +
 		"    ],\r\n" +
-		"    repositories = [maven.repository(\"https://repo1.maven.org/maven2\"), \"https://jitpack.io\"],\r\n" +
+		"    repositories = [maven.repository(\"https://repo1.maven.org/maven2\"), \"https://jitpack.io\", \"m2Local\"],\r\n" +
 		")\r\n" +
 		"def deps():\r\n" +
 		"    maven_install(artifacts = [\"a:b:1\"])\r\n"})
@@ -145,7 +145,7 @@ func TestWorkspace(t *testing.T) {
 		t.Errorf("repositories: %s", ids)
 	}
 	warnings := strings.Join(p.Warnings, "\n")
-	for _, w := range []string{"WORKSPACE:8: artifacts entry could not be evaluated: unresolved name LOADED", "WORKSPACE:12: maven_install in a def block was not read"} {
+	for _, w := range []string{"WORKSPACE:8: artifacts entry could not be evaluated: unresolved name LOADED", "WORKSPACE:12: maven_install in a def block was not read", "WORKSPACE:10: the m2Local repository"} {
 		if !strings.Contains(warnings, w) {
 			t.Errorf("missing warning %q in\n%s", w, warnings)
 		}
@@ -189,6 +189,24 @@ m.from_toml(libs_versions_toml = "//:libs.versions.toml")
 	}
 	if w := strings.Join(p.Warnings, "\n"); !strings.Contains(w, "include of @other//:x.MODULE.bazel was not followed") || !strings.Contains(w, "from_toml") {
 		t.Errorf("warnings: %s", w)
+	}
+}
+
+func TestExtensionLabels(t *testing.T) {
+	p, _ := run(t, map[string]string{"MODULE.bazel": `module(name = "rules_jvm_external")
+a = use_extension(":extensions.bzl", "maven")
+a.install(artifacts = ["a:b:1"])
+b = use_extension("@other_rules//:extensions.bzl", "maven")
+b.install(name = "not_rje", artifacts = ["c:d:1"])
+c = use_extension("@@rules_jvm_external~6.7//:extensions.bzl", "maven")
+c.install(name = "canonical", artifacts = ["e:f:1"])
+`})
+	var names []string
+	for _, m := range p.Modules {
+		names = append(names, m.Name)
+	}
+	if strings.Join(names, ",") != "maven,canonical" {
+		t.Errorf("modules: %v", names)
 	}
 }
 

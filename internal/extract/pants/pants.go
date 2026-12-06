@@ -137,7 +137,7 @@ func readConfig(file string) (*config, error) {
 		} else {
 			edited, ok := editList(repos, v.str)
 			if !ok {
-				cfg.warnings = append(cfg.warnings, fmt.Sprintf("pants.toml: [coursier].repos value %q was not understood; using the default repositories", v.str))
+				cfg.warnings = append(cfg.warnings, fmt.Sprintf("pants.toml: [coursier].repos value %q was not understood; using the default repositories", buildfiles.Redact(v.str)))
 			}
 			repos = edited
 		}
@@ -219,7 +219,7 @@ func (cfg *config) artifact(file string, c *starlark.Call) model.Dependency {
 
 func has(c *starlark.Call, name string) bool {
 	v, ok := c.Arg(name, -1)
-	return ok && v.Kind != starlark.None
+	return ok && v.Kind != starlark.None && v.Kind != starlark.Unknown
 }
 
 // scalaSuffix sets the physical artifact name: artifact_<binary> or, with

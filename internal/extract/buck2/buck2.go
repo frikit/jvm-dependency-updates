@@ -81,7 +81,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 				text, unknown := buildfiles.Text(u)
 				if !strings.HasPrefix(text, "mvn:") {
 					if unknown != "" {
-						p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %s url could not be evaluated: %s", rel, u.Line, c.Func, unknown))
+						p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %s url could not be evaluated: %s", rel, u.Line, c.Func, buildfiles.Redact(unknown)))
 					}
 					continue
 				}
@@ -168,7 +168,7 @@ func parse(raw string, src *model.Source) (model.Dependency, string) {
 	case 5:
 		d.Group, d.Artifact, d.Version = p[0], p[1], p[4]
 	default:
-		d.Artifact = raw
+		d.Artifact = buildfiles.Redact(raw)
 		d.Unchecked = "cannot parse mvn: URL"
 		return d, server
 	}

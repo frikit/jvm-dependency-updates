@@ -3,12 +3,11 @@
 package buildfiles
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"io/fs"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -52,20 +51,29 @@ func Rel(root, path string) string {
 }
 
 // Repository turns a repository URL from a build file into a model
-// repository whose ID carries no credentials. Maven Central's canonical URL
-// maps to model.MavenCentral, so it is looked up only once.
+// repository. Userinfo is dropped from both ID and URL, so credentials
+// written into a build file never reach the model; they come from the
+// sources in docs/repositories-and-credentials.md instead. Maven Central's
+// canonical URL maps to model.MavenCentral, so it is looked up only once.
 func Repository(raw string) model.Repository {
 	raw = strings.TrimSpace(raw)
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		u.User = nil
+		raw = u.String()
+	} else {
+		raw = Redact(raw)
+	}
 	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
 		return model.MavenCentral
 	}
-	id := raw
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		u.User = nil
-		id = strings.TrimSuffix(u.String(), "/")
-	}
-	return model.Repository{ID: id, URL: raw}
+	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}
 }
+
+var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s"']*@`)
+
+// Redact removes user information from every URL in s, for messages that
+// quote build file text.
+func Redact(s string) string { return userinfo.ReplaceAllString(s, "$1") }
 
 // Kind returns model.KindScala for the language libraries and
 // model.KindLibrary otherwise.
@@ -143,15 +151,21 @@ type Setting struct {
 }
 
 // ReadINI parses the git-config-like format of .plzconfig and .buckconfig:
-// [section] or [section "sub"] headers, key = value lines, ; and # comments.
-// Keys may repeat.
+// [section] or [section "sub"] headers, key = value lines continued with a
+// trailing backslash, ; and # comments. Keys may repeat; other lines are
+// ignored.
 func ReadINI(name string, data []byte) ([]Setting, error) {
 	var out []Setting
 	section := ""
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for n := 1; sc.Scan(); n++ {
-		line := strings.TrimSpace(sc.Text())
+	lines := strings.Split(string(data), "\n")
+	for i := 0; i < len(lines); i++ {
+		n := i + 1
+		line := strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))
+		// A trailing backslash continues the value on the next line.
+		for strings.HasSuffix(line, `\`) && i+1 < len(lines) {
+			i++
+			line = strings.TrimSuffix(line, `\`) + strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))
+		}
 		if line == "" || line[0] == ';' || line[0] == '#' {
 			continue
 		}
@@ -171,7 +185,8 @@ func ReadINI(name string, data []byte) ([]Setting, error) {
 		}
 		key, value, found := strings.Cut(line, "=")
 		if !found {
-			return nil, fmt.Errorf("%s:%d: expected key = value", name, n)
+			// Bare boolean keys, <file:...> includes: nothing jvmup reads.
+			continue
 		}
 		value = strings.TrimSpace(value)
 		for _, c := range []string{" ;", " #", "\t;", "\t#"} {
@@ -183,9 +198,6 @@ func ReadINI(name string, data []byte) ([]Setting, error) {
 			value = value[1 : len(value)-1]
 		}
 		out = append(out, Setting{Section: section, Key: strings.ToLower(strings.TrimSpace(key)), Value: value, Line: n})
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("%s: %v", name, err)
 	}
 	return out, nil
 }

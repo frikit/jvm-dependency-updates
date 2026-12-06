@@ -18,8 +18,18 @@ func TestReadINI(t *testing.T) {
 	if got := Values(s, "http", "maven_repo"); len(got) != 1 || got[0] != "https://c.example.com" || s[2].Line != 6 {
 		t.Errorf("http values: %q %+v", got, s)
 	}
-	if _, err := ReadINI("x", []byte("[a]\nnot a setting\n")); err == nil || err.Error() != "x:2: expected key = value" {
+	s, err = ReadINI("x", []byte("<file:other.buckconfig>\n[a]\nbare\nk = one \\\n  two\nafter = 1\n"))
+	if err != nil || len(s) != 2 || s[0].Value != "one two" || s[1].Line != 6 {
+		t.Errorf("got %+v, %v", s, err)
+	}
+	if _, err := ReadINI("x", []byte("[a\n")); err == nil || err.Error() != "x:1: unterminated section header" {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestRedact(t *testing.T) {
+	if got := Redact(`mvn:https://u:p@host:8443/m2:g:a and "http://tok@x/y"`); got != `mvn:https://host:8443/m2:g:a and "http://x/y"` {
+		t.Errorf("got %s", got)
 	}
 }
 
@@ -28,7 +38,7 @@ func TestRepository(t *testing.T) {
 		t.Errorf("central: %+v", r)
 	}
 	r := Repository(" https://user:secret@nexus.example.com/repo/ ")
-	if r.ID != "https://nexus.example.com/repo" || r.URL != "https://user:secret@nexus.example.com/repo/" {
+	if r.ID != "https://nexus.example.com/repo" || r.URL != "https://nexus.example.com/repo/" {
 		t.Errorf("got %+v", r)
 	}
 }

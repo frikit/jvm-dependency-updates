@@ -151,12 +151,18 @@ func (r *reader) moduleFile(file string, optional bool) error {
 	// One pass in source order: an include is read where it appears, as
 	// Bazel does, and a tag can only follow its use_extension.
 	exts := map[string]bool{}
+	self := false // rules_jvm_external's own MODULE.bazel names it by a relative label
 	for _, c := range f.Calls {
+		if c.Func == "module" {
+			name, _ := c.Arg("name", -1)
+			self = name.Kind == starlark.String && name.Str == "rules_jvm_external"
+			continue
+		}
 		if c.Func == "use_extension" && c.Target != "" {
 			bzl, _ := c.Arg("extension_bzl_file", 0)
 			name, _ := c.Arg("extension_name", 1)
-			exts[c.Target] = bzl.Kind == starlark.String && strings.HasSuffix(bzl.Str, "rules_jvm_external//:extensions.bzl") &&
-				name.Kind == starlark.String && name.Str == "maven"
+			exts[c.Target] = bzl.Kind == starlark.String && name.Kind == starlark.String && name.Str == "maven" &&
+				isExtension(bzl.Str, self)
 			continue
 		}
 		if c.Func == "include" {
@@ -231,7 +237,8 @@ func (r *reader) workspace(file string, data []byte) error {
 }
 
 func (r *reader) warn(file string, line int, format string, args ...any) {
-	r.warnings = append(r.warnings, fmt.Sprintf("%s:%d: %s", buildfiles.Rel(r.root, file), line, fmt.Sprintf(format, args...)))
+	msg := buildfiles.Redact(fmt.Sprintf(format, args...))
+	r.warnings = append(r.warnings, fmt.Sprintf("%s:%d: %s", buildfiles.Rel(r.root, file), line, msg))
 }
 
 // name returns the install's repository name.
@@ -292,6 +299,10 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 		if unknown != "" {
 			in.unknownRepos = unknown
 			r.warn(file, it.Line, "repository %s could not be evaluated: %s", url, unknown)
+			continue
+		}
+		if url == "m2Local" {
+			r.warn(file, it.Line, "the m2Local repository (the local ~/.m2 cache) is not checked")
 			continue
 		}
 		if repo := buildfiles.Repository(url); !slices.Contains(in.repos, repo) {
@@ -380,6 +391,24 @@ func coordinate(v starlark.Value, src *model.Source) model.Dependency {
 		d.Unchecked = v.Unknown
 	}
 	return d
+}
+
+// isExtension reports whether label names rules_jvm_external's
+// extensions.bzl: @rules_jvm_external//:extensions.bzl, a canonical name
+// such as @@rules_jvm_external~6.7//..., or, in rules_jvm_external's own
+// MODULE.bazel, //:extensions.bzl.
+func isExtension(label string, self bool) bool {
+	repo, file, ok := strings.Cut(strings.TrimLeft(label, "@"), "//")
+	if !ok {
+		return self && label == ":extensions.bzl"
+	}
+	if file != ":extensions.bzl" {
+		return false
+	}
+	if repo == "" {
+		return self
+	}
+	return repo == "rules_jvm_external" || strings.HasPrefix(repo, "rules_jvm_external~") || strings.HasPrefix(repo, "rules_jvm_external+")
 }
 
 // labelPath maps a main-repository label such as //bazel:java.MODULE.bazel

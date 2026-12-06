@@ -158,7 +158,7 @@ func dependency(file string, c *starlark.Call) model.Dependency {
 	}
 	parts := strings.Split(id, ":")
 	if len(parts) < 3 || len(parts) > 5 {
-		d.Artifact = id
+		d.Artifact = buildfiles.Redact(id)
 		d.Unchecked = "cannot parse Maven id"
 		if unknown != "" {
 			d.Unchecked = unknown
