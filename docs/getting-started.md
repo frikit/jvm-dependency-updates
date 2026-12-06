@@ -9,7 +9,9 @@ brew install frikit/tap/jvmup
 jvmup version
 ```
 
-Upgrade with `brew upgrade jvmup`. The formula is in
+Upgrade with `brew update && brew upgrade jvmup`. Homebrew refreshes taps
+by itself only once every 24 hours, so `brew upgrade` alone does not see a
+release from the last day. The formula is in
 [frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) and is updated
 by every release.
 

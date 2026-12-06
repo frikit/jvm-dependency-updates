@@ -23,6 +23,15 @@ an error, which makes `--strict` exit 2. A Maven `settings.xml` mirror whose
 Tooling API. Use `mirrorOf` `*,!gradle-releases` to leave it out of the
 mirror. To skip the check, pass `--exclude 'org.gradle:gradle'`.
 
+## `brew upgrade jvmup` says the old version is already installed
+
+Homebrew refreshes taps by itself only once every 24 hours
+(`HOMEBREW_AUTO_UPDATE_SECS`), so a release from the last day is not seen
+yet. Run `brew update && brew upgrade jvmup`, then check with
+`jvmup version`. If that still prints the old version, another `jvmup`
+comes first on your `PATH`: `which -a jvmup` lists them (for example one
+from `go install` in `~/go/bin`).
+
 ## The build tool fails or is not found
 
 `jvmup` runs the project wrapper (`./gradlew`, `./mvnw`, `./mill`) when there
