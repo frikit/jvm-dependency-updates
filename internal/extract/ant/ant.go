@@ -37,7 +37,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if err != nil {
 		return nil, err
 	}
-	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}}
+	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}, repoDefs: map[string]located{}}
 	buildFile := filepath.Join(root, "build.xml")
 	b.props.define("basedir", root)
 	b.props.define("ant.file", buildFile)
@@ -78,13 +78,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 
 	if len(b.deps) > 0 {
 		b.manage()
-		repos := b.repos
-		// Resolver Ant Tasks fall back to resolver.repositories (Central only),
-		// maven-ant-tasks to central, when a task names no repositories.
-		if !b.redefined && (b.tasks == 0 || b.tasksWithRepos < b.tasks) {
-			repos = append([]model.Repository{model.MavenCentral}, repos...)
-		}
-		p.Modules = append(p.Modules, model.Module{Name: "build.xml", Dependencies: b.deps, Repositories: dedupe(repos)})
+		p.Modules = append(p.Modules, model.Module{Name: "build.xml", Dependencies: b.deps, Repositories: dedupe(b.repositories())})
 	}
 	p.Warnings = append(p.Warnings, b.warnings...)
 	if len(p.Modules) == 0 {
@@ -109,12 +103,15 @@ type build struct {
 	ivyDeps     []model.Dependency // inline Ivy tasks
 	managed     map[string]bool
 	boms        []string
-	repos       []model.Repository
+	repoDefs    map[string]located // remoterepo(s) by id
+	tasks       []located          // resolve tasks
 	ivySettings string
-	// Resolve tasks, and how many of them name their own repositories.
-	tasks, tasksWithRepos int
-	redefined             bool // resolver.repositories replaced
-	warnings              []string
+	warnings    []string
+}
+
+type located struct {
+	file string
+	n    *node
 }
 
 func (b *build) read(file string) error {
@@ -189,7 +186,7 @@ func (b *build) walk(file string, n *node) error {
 				b.warn(file, c.line, "dependencies taken from a POM are not read here; check the POM with jvmup --tool maven")
 			}
 			if strings.Contains(c.space, "org.apache.maven.artifact.ant") || c.attr("pathId") != "" || c.attr("filesetId") != "" {
-				b.task(c, "remoteRepository")
+				b.tasks = append(b.tasks, located{file, c})
 			}
 		case "resolve", "retrieve", "cachepath", "cachefileset":
 			if c.attr("inline") == "true" || ivyNamespace(c) {
@@ -197,23 +194,16 @@ func (b *build) walk(file string, n *node) error {
 					b.ivyDeps = append(b.ivyDeps, ivyDependency(file, c.line, c.attr("organisation"), c.attr("module"), c.attr("revision"), c.attr("conf"), b.props))
 				}
 			} else if c.name == "resolve" {
-				b.task(c, "remoterepo", "remoterepos")
+				b.tasks = append(b.tasks, located{file, c})
 			}
 		case "remoterepo", "remoteRepository", "remoterepos":
-			if c.attr("id") == "resolver.repositories" {
-				b.redefined = true
-			}
-			if c.within("deploy", "install", "snapshotrepo") {
-				continue
-			}
-			if u := c.attr("url"); u != "" {
-				expanded, unresolved := b.props.expand(u)
-				if r, ok := repository(c.attr("id"), expanded); ok && unresolved == "" {
-					b.repos = append(b.repos, r)
-				} else if !strings.HasPrefix(expanded, "file:") {
-					b.warn(file, c.line, "repository %q has a URL jvmup cannot use: %s", c.attr("id"), redact(expanded))
+			// Definitions are only used where a resolve task refers to them.
+			if id := c.attr("id"); id != "" {
+				if _, dup := b.repoDefs[id]; !dup {
+					b.repoDefs[id] = located{file, c}
 				}
 			}
+			continue
 		case "pom":
 			if c.attr("file") != "" {
 				b.warn(file, c.line, "dependencies in %s are not read here; check it with jvmup --tool maven", c.attr("file"))
@@ -226,11 +216,78 @@ func (b *build) walk(file string, n *node) error {
 	return nil
 }
 
-func (b *build) task(n *node, repoElements ...string) {
-	b.tasks++
-	if n.has(repoElements...) {
-		b.tasksWithRepos++
+func isRepo(n *node) bool {
+	return n.name == "remoterepo" || n.name == "remoteRepository" || n.name == "remoterepos"
+}
+
+// repositories returns what the resolve tasks use: the repositories each
+// nests or references, else the default. That default is
+// resolver.repositories (Maven Central unless redefined) for Resolver Ant
+// Tasks and central for maven-ant-tasks.
+func (b *build) repositories() []model.Repository {
+	var out []model.Repository
+	tasks := b.tasks
+	if len(tasks) == 0 {
+		tasks = []located{{n: &node{}}} // resolution happens somewhere unseen
 	}
+	for _, t := range tasks {
+		var found []model.Repository
+		nested := false
+		var visit func(n *node)
+		visit = func(n *node) {
+			for _, c := range n.children {
+				if isRepo(c) {
+					nested = true
+					found = append(found, b.repo(t.file, c, map[string]bool{})...)
+				} else {
+					visit(c)
+				}
+			}
+		}
+		visit(t.n)
+		if !nested {
+			if def, ok := b.repoDefs["resolver.repositories"]; ok {
+				found = b.repo(def.file, def.n, map[string]bool{})
+			} else {
+				found = []model.Repository{model.MavenCentral}
+			}
+		}
+		out = append(out, found...)
+	}
+	return out
+}
+
+// repo resolves a remoterepo, a remoterepos list or a refid to them.
+func (b *build) repo(file string, n *node, seen map[string]bool) []model.Repository {
+	if ref := n.attr("refid"); ref != "" {
+		def, ok := b.repoDefs[ref]
+		if !ok {
+			b.warn(file, n.line, "repository reference %q not found", ref)
+			return nil
+		}
+		if seen[ref] {
+			return nil
+		}
+		seen[ref] = true
+		return b.repo(def.file, def.n, seen)
+	}
+	if n.name == "remoterepos" {
+		var out []model.Repository
+		for _, c := range n.children {
+			if isRepo(c) {
+				out = append(out, b.repo(file, c, seen)...)
+			}
+		}
+		return out
+	}
+	expanded, unresolved := b.props.expand(n.attr("url"))
+	if r, ok := repository(n.attr("id"), expanded); ok && unresolved == "" {
+		return []model.Repository{r}
+	}
+	if !strings.HasPrefix(expanded, "file:") {
+		b.warn(file, n.line, "repository %q has a URL jvmup cannot use: %s", n.attr("id"), redact(expanded))
+	}
+	return nil
 }
 
 func (b *build) dependency(file string, n *node) error {

@@ -3,6 +3,7 @@ package scalacli
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -43,19 +44,27 @@ func (b *build) settings(d directive) {
 	}
 }
 
-// binary is the Scala binary version; scala-cli defaults to Scala 3.
+// binary is the Scala binary version. scala-cli defaults to Scala 3, and
+// tags such as lts, 3.nightly or 2.nightly name the newest of a series.
 func (b *build) binary() string {
-	switch b.scala {
-	case "":
+	parts := strings.Split(b.scala, ".")
+	switch {
+	case b.scala == "" || !digits(parts[0]) || parts[0] == "3":
 		return "3"
-	case "2":
+	case parts[0] == "2" && (len(parts) == 1 || !digits(parts[1])):
 		return "2.13"
 	}
 	return extract.ScalaBinary(b.scala)
 }
 
+var fullVersion = regexp.MustCompile(`^\d+\.\d+\.\d+([-+][\w.-]*)?$`)
+
 // fullScala reports whether the declared Scala version is a full one.
-func (b *build) fullScala() bool { return strings.Count(b.scala, ".") >= 2 }
+func (b *build) fullScala() bool { return fullVersion.MatchString(b.scala) }
+
+func digits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
 
 // platformSuffix is the artifact suffix of the default platform: sjs1 for
 // Scala.js 1.x, native0.5 for the Scala Native version scala-cli uses.
@@ -148,9 +157,9 @@ func (b *build) add(group, name, v, cross string, platform bool, scope string, s
 	if platform {
 		suffix = b.platformSuffix()
 	}
-	scalaVersion := b.scala
-	if scalaVersion == "" || scalaVersion == "2" {
-		scalaVersion = b.binary()
+	scalaVersion := b.binary()
+	if cross == "full" && b.fullScala() {
+		scalaVersion = b.scala
 	}
 	d := model.Dependency{Group: group, Artifact: extract.ScalaArtifact(name, scalaVersion, cross, suffix),
 		Version: v, Scope: scope, Source: src}

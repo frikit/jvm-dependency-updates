@@ -132,6 +132,20 @@ object Main { // > using dep not:a:directive
 			binary: "3",
 		},
 		{
+			name:   "Scala version tags",
+			files:  map[string]string{"a.sc": "//> using scala 2.13.nightly\n//> using dep com.lihaoyi::os-lib:0.11.4 org.scalameta:::semanticdb-scalac:4.9.9\n", "b.sc": "//> using scala lts\n"},
+			deps:   []string{"com.lihaoyi:os-lib_2.13:0.11.4", "org.scalameta:semanticdb-scalac_2.13:4.9.9 unchecked=full Scala version not declared"},
+			repos:  []string{central},
+			binary: "2.13",
+		},
+		{
+			name:   "Scala LTS tag",
+			files:  map[string]string{"a.sc": "//> using scala 3.lts\n//> using dep com.lihaoyi::os-lib:0.11.4\n"},
+			deps:   []string{"com.lihaoyi:os-lib_3:0.11.4"},
+			repos:  []string{central},
+			binary: "3",
+		},
+		{
 			name:   "Scala.js platform",
 			files:  map[string]string{"project.scala": "//> using scala 2\n//> using platform scala-js\n//> using dep org.scala-js::scalajs-dom::2.8.0 com.lihaoyi::os-lib:0.11.4\n"},
 			deps:   []string{"org.scala-js:scalajs-dom_sjs1_2.13:2.8.0", "com.lihaoyi:os-lib_2.13:0.11.4"},

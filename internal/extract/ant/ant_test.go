@@ -297,6 +297,33 @@ func TestBuildXML(t *testing.T) {
 			repos: []string{"https://repo.example.com/maven/"},
 		},
 		{
+			name: "repository definitions only count where a resolve uses them",
+			files: map[string]string{"build.xml": `<project xmlns:r="antlib:org.apache.maven.resolver.ant">
+  <r:remoterepo id="rao" url="https://repository.apache.org/content/groups/public/"/>
+  <r:remoterepo id="distrepo" url="https://dist.example.com/"/>
+  <r:remoterepo id="unused" url="https://unused.example.com/"/>
+  <r:remoterepos id="all"><r:remoterepo refid="rao"/></r:remoterepos>
+  <r:dependencies id="d"><r:dependency coords="a:b:1"/></r:dependencies>
+  <target name="t">
+    <r:resolve dependenciesref="d"/>
+    <r:resolve><r:remoterepos refid="all"/><r:remoterepo refid="missing"/></r:resolve>
+    <r:deploy><r:remoterepo refid="distrepo"/></r:deploy>
+  </target>
+</project>`},
+			deps:  []string{"a:b:1"},
+			repos: []string{central, "https://repository.apache.org/content/groups/public/"},
+		},
+		{
+			name: "redefined resolver.repositories",
+			files: map[string]string{"build.xml": `<project xmlns:r="antlib:org.apache.maven.resolver.ant">
+  <r:remoterepos id="resolver.repositories"><r:remoterepo id="mirror" url="https://mirror.example.com/maven2/"/></r:remoterepos>
+  <r:dependencies id="d"><r:dependency coords="a:b:1"/></r:dependencies>
+  <r:resolve dependenciesref="d"/>
+</project>`},
+			deps:  []string{"a:b:1"},
+			repos: []string{"https://mirror.example.com/maven2/"},
+		},
+		{
 			name: "maven-ant-tasks, imports and a dependencies text file",
 			files: map[string]string{
 				"build.xml": `<project xmlns:artifact="antlib:org.apache.maven.artifact.ant">
@@ -319,7 +346,7 @@ func TestBuildXML(t *testing.T) {
 				"com.h2database:h2:2.2.224 scope=test",
 			},
 			// The plain <resolve> names no repositories, so Central is used too.
-			repos: []string{central, "https://repository.jboss.org/nexus/content/groups/public/"},
+			repos: []string{"https://repository.jboss.org/nexus/content/groups/public/", central},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
