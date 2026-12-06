@@ -6,6 +6,21 @@ change behaviour.
 
 ## Unreleased
 
+- Maven `settings.xml`: `${env.NAME}` and `${user.home}` are expanded in
+  `<servers>` and `<mirrors>`, as Maven does. They were sent literally. A
+  server whose variable is not set is ignored, and a 401 or 403 from its
+  repository names the variable. A mirror whose variable is not set fails
+  the lookup; the mirrored repository is not used instead.
+- sbt: the export works when the temporary directory has a space in its
+  path.
+- sbt, Maven and Gradle: a process the build tool leaves running with its
+  output open (such as a Gradle daemon) no longer makes `jvmup` hang after
+  the build tool exits.
+- Groundwork for Windows, which is still not supported: `file:` URLs with a
+  drive letter (`file:/C:/Users/me/.m2/repository`) are read, Maven runs
+  `mvnw.cmd`, colours are turned on in the console or left out, and the
+  repository checks out with LF line endings.
+
 ## 0.3.1 — 2026-12-06
 
 - `--tool` no longer runs a build tool in a folder without that tool's
