@@ -1,9 +1,15 @@
 package mill
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 func TestParseDep(t *testing.T) {
@@ -58,7 +64,7 @@ func TestToModules(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	mods := toModules(values, tasks1, "build.mill")
+	mods := toModules(values, "build.mill")
 	if len(mods) != 3 {
 		t.Fatalf("modules %d", len(mods))
 	}
@@ -75,8 +81,9 @@ func TestToModules(t *testing.T) {
 	if core.Dependencies[1].Artifact != "cats-core_3" || core.Dependencies[1].Scope != "compile" {
 		t.Errorf("core: %+v", core.Dependencies[1])
 	}
-	if test.Dependencies[0].Scope != "test" || test.Dependencies[1].Scope != "test" {
-		t.Errorf("test scope: %+v", test.Dependencies)
+	// core.test has core's scalaVersion, so it gets no Scala library row.
+	if len(test.Dependencies) != 1 || test.Dependencies[0].Artifact != "munit_3" || test.Dependencies[0].Scope != "test" {
+		t.Errorf("test module: %+v", test.Dependencies)
 	}
 	for _, d := range app.Dependencies {
 		if d.Kind == "language" {
@@ -91,7 +98,7 @@ func TestDeclaredScalaLibraryIsNotDuplicated(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	mods := toModules(values, tasks1, "build.mill")
+	mods := toModules(values, "build.mill")
 	if len(mods) != 1 || len(mods[0].Dependencies) != 1 || mods[0].Dependencies[0].Version != "2.13.10" {
 		t.Fatalf("%+v", mods)
 	}
@@ -105,7 +112,7 @@ func TestRootModulePlatformAndRepoIDs(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	mods := toModules(values, tasks1, "build.mill")
+	mods := toModules(values, "build.mill")
 	if len(mods) != 2 {
 		t.Fatalf("modules: %+v", mods)
 	}
@@ -118,5 +125,234 @@ func TestRootModulePlatformAndRepoIDs(t *testing.T) {
 	}
 	if id := js.Repositories[1].ID; strings.Contains(id, "secret") {
 		t.Errorf("repository ID leaks credentials: %s", id)
+	}
+}
+
+func modulesFrom(t *testing.T, raw string) map[string]model.Module {
+	t.Helper()
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]model.Module{}
+	for _, m := range toModules(values, "build.mill") {
+		out[m.Name] = m
+	}
+	return out
+}
+
+// rows lists a module's dependencies as "artifact:version:scope".
+func rows(m model.Module) []string {
+	var out []string
+	for _, d := range m.Dependencies {
+		out = append(out, d.Artifact+":"+d.Version+":"+d.Scope)
+	}
+	return out
+}
+
+func TestTestModules(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want map[string]string // module -> rows joined by " "
+	}{
+		{
+			name: "same scalaVersion as parent: no Scala library row",
+			raw: `{"core.scalaVersion":"2.13.12","core.mvnDeps":["org.typelevel::cats-core:2.9.0"],
+			"core.test.scalaVersion":"2.13.12","core.test.mvnDeps":["org.scalameta::munit:0.7.29"]}`,
+			want: map[string]string{
+				"core":      "scala-library:2.13.12:compile cats-core_2.13:2.9.0:compile",
+				"core.test": "munit_2.13:0.7.29:test",
+			},
+		},
+		{
+			name: "different scalaVersion from parent: row kept",
+			raw: `{"core.scalaVersion":"2.13.12","core.mvnDeps":["org.typelevel::cats-core:2.9.0"],
+			"core.test.scalaVersion":"3.3.1","core.test.mvnDeps":["org.scalameta::munit:0.7.29"]}`,
+			want: map[string]string{
+				"core":      "scala-library:2.13.12:compile cats-core_2.13:2.9.0:compile",
+				"core.test": "scala3-library_3:3.3.1:test munit_3:0.7.29:test",
+			},
+		},
+		{
+			name: "parent without scalaVersion: row kept",
+			raw: `{"app.mvnDeps":["org.slf4j:slf4j-api:1.7.36"],
+			"app.test.scalaVersion":"3.3.1","app.test.mvnDeps":["org.scalameta::munit:0.7.29"]}`,
+			want: map[string]string{
+				"app":      "slf4j-api:1.7.36:compile",
+				"app.test": "scala3-library_3:3.3.1:test munit_3:0.7.29:test",
+			},
+		},
+		{
+			name: "parent not exported: row kept",
+			raw:  `{"core.test.scalaVersion":"3.3.1","core.test.mvnDeps":["org.scalameta::munit:0.7.29"]}`,
+			want: map[string]string{"core.test": "scala3-library_3:3.3.1:test munit_3:0.7.29:test"},
+		},
+		{
+			name: "root module's test modules are test and test.*",
+			raw: `{"scalaVersion":"3.3.6","mvnDeps":["org.typelevel::cats-core:2.13.0"],
+			"test.scalaVersion":"3.3.6","test.mvnDeps":["org.scalameta::munit:1.1.0"],
+			"test.integ.scalaVersion":"3.7.1","test.integ.mvnDeps":["org.scalameta::munit:1.1.0"]}`,
+			want: map[string]string{
+				rootModule:   "scala3-library_3:3.3.6:compile cats-core_3:2.13.0:compile",
+				"test":       "munit_3:1.1.0:test",
+				"test.integ": "scala3-library_3:3.7.1:test munit_3:1.1.0:test",
+			},
+		},
+		{
+			name: "top-level module named test without a root module stays compile",
+			raw:  `{"test.scalaVersion":"3.3.6","test.mvnDeps":["org.scalameta::munit:1.1.0"]}`,
+			want: map[string]string{"test": "scala3-library_3:3.3.6:compile munit_3:1.1.0:compile"},
+		},
+		{
+			name: "testkit is not a test module",
+			raw:  `{"scalaVersion":"3.3.6","mvnDeps":[],"testkit.scalaVersion":"3.3.6","testkit.mvnDeps":["org.scalameta::munit:1.1.0"]}`,
+			want: map[string]string{
+				rootModule: "scala3-library_3:3.3.6:compile",
+				"testkit":  "scala3-library_3:3.3.6:compile munit_3:1.1.0:compile",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mods := modulesFrom(t, c.raw)
+			if len(mods) != len(c.want) {
+				t.Errorf("modules %v, want %d", mods, len(c.want))
+			}
+			for name, want := range c.want {
+				if got := strings.Join(rows(mods[name]), " "); got != want {
+					t.Errorf("%s:\n got %s\nwant %s", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestReadMillVersion(t *testing.T) {
+	cases := []struct {
+		name     string
+		files    map[string]string
+		version  string
+		fromFile string
+	}{
+		{"header", map[string]string{"build.mill": "//| mill-version: 1.4.1\npackage build\n"}, "1.4.1", "build.mill"},
+		{"header with quotes and comment", map[string]string{"build.mill": "//| mill-version: \"1.4.1\" # pinned\n"}, "1.4.1", "build.mill"},
+		{".mill-version wins over header", map[string]string{".mill-version": "0.11.13\n", "build.mill": "//| mill-version: 1.4.1\n"}, "0.11.13", ".mill-version"},
+		{".mill-version wins over .config", map[string]string{".mill-version": "0.12.17", ".config/mill-version": "1.4.1"}, "0.12.17", ".mill-version"},
+		{".config/mill-version wins over header", map[string]string{".config/mill-version": "0.12.17\r\n", "build.mill": "//| mill-version: 1.4.1\n"}, "0.12.17", ".config/mill-version"},
+		{"only the first line", map[string]string{".mill-version": "1.4.1\nextra\n"}, "1.4.1", ".mill-version"},
+		{"build.mill.yaml before header", map[string]string{"build.mill.yaml": "mill-version: 0.12.17\n", "build.mill": "//| mill-version: 1.4.1\n"}, "0.12.17", "build.mill.yaml"},
+		{"header of build.sc", map[string]string{"build.sc": "//| mill-version: 0.11.13\nimport mill._\n"}, "0.11.13", "build.sc"},
+		{"header after code is ignored", map[string]string{"build.mill": "package build\n//| mill-version: 1.4.1\n"}, "", ""},
+		{"none", map[string]string{"build.mill": "package build\n"}, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, c.files)
+			v, f := readMillVersion(dir)
+			wantFile := ""
+			if c.fromFile != "" {
+				wantFile = filepath.Join(dir, c.fromFile)
+			}
+			if v != c.version || f != wantFile {
+				t.Errorf("got %q from %q, want %q from %q", v, f, c.version, wantFile)
+			}
+		})
+	}
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// fakeMill writes a Mill command that prints version for --version and
+// records every other call in a marker file, then fails.
+func fakeMill(t *testing.T, version string) (bin, marker string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, marker = filepath.Join(dir, "mill"), filepath.Join(dir, "ran")
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Mill Build Tool version " + version + "'; exit 0; fi\ntouch '" + marker + "'\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, marker
+}
+
+func TestRefusesMillBelow1(t *testing.T) {
+	cases := []struct {
+		name    string
+		files   map[string]string
+		mill    string // version the command reports
+		wantErr string
+	}{
+		{"0.11 in .mill-version", map[string]string{".mill-version": "0.11.13\n", "build.mill": "//| mill-version: 1.4.1\n"}, "1.4.1",
+			"Mill 0.11.13 is not supported; jvmup needs Mill 1.0 or later (pinned in .mill-version)"},
+		{"0.12 in .config/mill-version", map[string]string{".config/mill-version": "0.12.17", "build.mill": "package build\n"}, "1.4.1",
+			"Mill 0.12.17 is not supported; jvmup needs Mill 1.0 or later (pinned in .config/mill-version)"},
+		{"0.12 in build header", map[string]string{"build.mill": "//| mill-version: 0.12.17\npackage build\n"}, "1.4.1",
+			"Mill 0.12.17 is not supported; jvmup needs Mill 1.0 or later (pinned in build.mill)"},
+		{"0.11 in build.sc header", map[string]string{"build.sc": "//| mill-version: 0.11.13\n"}, "1.4.1",
+			"Mill 0.11.13 is not supported; jvmup needs Mill 1.0 or later (pinned in build.sc)"},
+		{"unpinned build.sc, command is 1.4", map[string]string{"build.sc": "import mill._\n"}, "1.4.1",
+			"Mill 1.4.1 does not read build.sc (reported by "},
+		{"build.sc pinned to 1.4", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.4.1"}, "1.0.6",
+			"Mill 1.4.1 does not read build.sc (pinned in .mill-version); rename it to build.mill"},
+		{"build.mill.scala pinned to 1.1", map[string]string{"build.mill.scala": "//| mill-version: 1.1.0\n"}, "1.4.1",
+			"Mill 1.1.0 does not read build.mill.scala (pinned in build.mill.scala)"},
+		{"unpinned, command is 0.11", map[string]string{"build.mill": "package build\n"}, "0.11.13",
+			"Mill 0.11.13 is not supported; jvmup needs Mill 1.0 or later (reported by "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, c.files)
+			bin, marker := fakeMill(t, c.mill)
+			_, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("error %v, want %q", err, c.wantErr)
+			}
+			if exists(marker) {
+				t.Errorf("Mill was run")
+			}
+		})
+	}
+}
+
+func TestMill1IsRun(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		mill  string // version the command reports
+	}{
+		{"pinned 1.x", map[string]string{"build.mill": "//| mill-version: 1.4.1\n"}, "1.4.1"},
+		{"pinned 1.x native", map[string]string{".mill-version": "1.4.1-native", "build.mill": "package build\n"}, "1.4.1"},
+		{"unpinned, 1.x mill", map[string]string{"build.mill": "package build\n"}, "1.4.1"},
+		// Mill 1.0 still reads the older build file names.
+		{"build.sc pinned to 1.0", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.0.6"}, "1.4.1"},
+		{"unpinned build.mill.scala, 1.0 mill", map[string]string{"build.mill.scala": "package build\n"}, "1.0.6"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, c.files)
+			bin, marker := fakeMill(t, c.mill)
+			// The fake fails every task, so Extract fails after running it.
+			if _, err := (Extractor{}).Extract(context.Background(), dir, extract.Options{Command: bin}); err == nil || strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "does not read") {
+				t.Errorf("error %v", err)
+			}
+			if !exists(marker) {
+				t.Errorf("Mill was not run")
+			}
+		})
 	}
 }

@@ -33,6 +33,19 @@ change behaviour.
   (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd`, and turn colours on
   in the console or leave them out. The repository checks out with LF line
   endings.
+||||||| 0538f45
+- Mill: Mill below 1.0 now exits 2 with a clear message before Mill runs.
+  The version comes from `.mill-version`, `.config/mill-version` or the
+  `//| mill-version:` header, else from `mill --version`. Before, Mill 0.x
+  failed on `--ticker`, and Mill 1.x run on a 0.x build reported its own
+  `scala3-library` and nothing else.
+- Mill: a `build.sc` or `build.mill.scala` build exits 2 unless it uses
+  Mill 1.0.x; Mill 1.1 and later read only `build.mill` and reported the
+  same wrong row.
+- Mill: a test module with the same `scalaVersion` as its parent no longer
+  gets its own Scala library row.
+- Mill: test modules of the root module (`test`, `test.*`) are scoped
+  `test`, not `compile`.
 
 ## 0.3.1 — 2026-12-06
 

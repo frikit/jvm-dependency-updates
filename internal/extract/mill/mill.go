@@ -26,6 +26,9 @@ type Extractor struct{}
 
 func (Extractor) Name() string { return "mill" }
 
+// buildFiles in the order the Mill launcher picks them. Mill 1.1 and later
+// read only build.mill (of these); build.mill.scala and build.sc are
+// detected so that such builds get a clear error.
 var buildFiles = []string{"build.mill", "build.mill.scala", "build.sc"}
 
 func (Extractor) Detect(dir string) bool {
@@ -37,25 +40,17 @@ func (Extractor) Detect(dir string) bool {
 	return false
 }
 
-// taskSet names the dependency tasks for a Mill generation.
-type taskSet struct {
-	deps, compile, run, bom string
-}
-
-var (
-	tasks1  = taskSet{"mvnDeps", "compileMvnDeps", "runMvnDeps", "bomMvnDeps"}
-	tasks0  = taskSet{"ivyDeps", "compileIvyDeps", "runIvyDeps", "bomIvyDeps"}
-	scopeOf = map[string]string{}
+// Dependency tasks (Mill 1.x names) and the scope each one gives.
+const (
+	depsTask    = "mvnDeps"
+	compileTask = "compileMvnDeps"
+	runTask     = "runMvnDeps"
+	bomTask     = "bomMvnDeps"
 )
 
-func init() {
-	for _, t := range []taskSet{tasks1, tasks0} {
-		scopeOf[t.deps] = "compile"
-		scopeOf[t.compile] = "provided"
-		scopeOf[t.run] = "runtime"
-		scopeOf[t.bom] = "bom"
-	}
-}
+var depTasks = []string{depsTask, compileTask, runTask, bomTask}
+
+var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "bom"}
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	dir, err := filepath.Abs(dir)
@@ -63,15 +58,33 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, err
 	}
 	millVersion, versionFile := readMillVersion(dir)
-	ts := tasks1
-	if millVersion != "" && !isMill1(millVersion) {
-		ts = tasks0
+	buildFile := ""
+	for _, f := range buildFiles {
+		if exists(filepath.Join(dir, f)) {
+			buildFile = filepath.Join(dir, f)
+			break
+		}
 	}
 	bin := opts.Command
 	if bin == "" {
 		bin = "mill"
 		if exists(filepath.Join(dir, "mill")) {
 			bin = "./mill"
+		}
+	}
+	// Check the Mill version before running anything: Mill 0.x rejects the
+	// flags used below, and a Mill that does not read the build file
+	// reports its own internals instead of the build.
+	version, where := millVersion, "pinned in "+relPath(dir, versionFile)
+	if version == "" {
+		version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
+	}
+	if version != "" {
+		if err := checkSupported(version, where); err != nil {
+			return nil, err
+		}
+		if name := filepath.Base(buildFile); !readsBuildFile(version, name) {
+			return nil, fmt.Errorf("Mill %s does not read %s (%s); rename it to build.mill", version, name, where)
 		}
 	}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
@@ -105,7 +118,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if err != nil {
 			return nil, err
 		}
-		want := map[string]bool{ts.deps: true, ts.compile: true, ts.run: true, ts.bom: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
+		want := map[string]bool{depsTask: true, compileTask: true, runTask: true, bomTask: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
 		var selected []string
 		for _, path := range paths {
 			// Root-module tasks have no module prefix ("mvnDeps").
@@ -123,8 +136,8 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return run("showNamed", selector)
 	}()
 	if err != nil {
-		warnings = append(warnings, "Mill task listing failed, exporting "+ts.deps+" only: "+firstLine(err.Error()))
-		values, err = run("showNamed", "__."+ts.deps)
+		warnings = append(warnings, "Mill task listing failed, exporting "+depsTask+" only: "+firstLine(err.Error()))
+		values, err = run("showNamed", "__."+depsTask)
 		if err != nil {
 			return nil, err
 		}
@@ -136,14 +149,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		Root:          dir,
 		Warnings:      warnings,
 	}
-	buildFile := ""
-	for _, f := range buildFiles {
-		if exists(filepath.Join(dir, f)) {
-			buildFile = filepath.Join(dir, f)
-			break
-		}
-	}
-	p.Modules = toModules(values, ts, buildFile)
+	p.Modules = toModules(values, buildFile)
 
 	// Build plugins live in the meta-build (level 1).
 	meta := model.Module{Name: "mill-build", Repositories: []model.Repository{model.MavenCentral}}
@@ -153,8 +159,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			Kind: model.KindBuildDep, Source: &model.Source{File: versionFile},
 		})
 	}
-	if mv, err := run("--meta-level", "1", "showNamed", ts.deps); err == nil {
-		platform, scalaBin := millPlatform(millVersion)
+	if mv, err := run("--meta-level", "1", "showNamed", depsTask); err == nil {
+		// Mill 1.x plugins are published for platform mill1 and Scala 3.
+		platform, scalaBin := "mill1", "3"
 		var deps []string
 		for _, raw := range mv {
 			deps = append(deps, depStrings(raw)...)
@@ -215,7 +222,16 @@ func repoID(raw string) string {
 	return raw
 }
 
-func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) []model.Module {
+// parentModule is the module a nested module belongs to: "core" for
+// "core.test", the root module for "test".
+func parentModule(name string) string {
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		return name[:i]
+	}
+	return rootModule
+}
+
+func toModules(values map[string]json.RawMessage, buildFile string) []model.Module {
 	type acc struct {
 		scalaVersion string
 		platform     string // Scala.js/Native platform suffix without "_", e.g. sjs1
@@ -261,6 +277,13 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	// Test modules are scoped "test". Those of the root module are named
+	// "test" and "test.*".
+	_, hasRoot := mods[rootModule]
+	isTest := func(n string) bool {
+		return strings.HasSuffix(n, ".test") || strings.Contains(n, ".test.") ||
+			hasRoot && (n == "test" || strings.HasPrefix(n, "test."))
+	}
 	var out []model.Module
 	for _, n := range names {
 		a := mods[n]
@@ -272,9 +295,8 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 			// Mill resolves from Maven Central plus any repositories added.
 			Repositories: append([]model.Repository{model.MavenCentral}, a.repos...),
 		}
-		// Test modules are scoped "test".
-		testModule := strings.HasSuffix(n, ".test") || strings.Contains(n, ".test.")
-		for _, task := range []string{ts.deps, ts.compile, ts.run, ts.bom} {
+		testModule := isTest(n)
+		for _, task := range depTasks {
 			for _, s := range a.deps[task] {
 				d, ok := parseDep(s)
 				if !ok {
@@ -286,7 +308,7 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 				if testModule && md.Scope == "compile" {
 					md.Scope = "test"
 				}
-				if task == ts.bom {
+				if task == bomTask {
 					md.Kind = model.KindBOM
 					md.Scope = "import"
 				}
@@ -297,7 +319,13 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 				m.Dependencies = append(m.Dependencies, md)
 			}
 		}
-		if lib, ok := scalaLibrary(a.scalaVersion, m.Dependencies); ok {
+		// A test module inherits its parent's Scala library; report it only
+		// when the test module's scalaVersion differs.
+		inherited := false
+		if parent := mods[parentModule(n)]; testModule && parent != nil {
+			inherited = parent.scalaVersion == a.scalaVersion
+		}
+		if lib, ok := scalaLibrary(a.scalaVersion, m.Dependencies); ok && !inherited {
 			lib.Scope = "compile"
 			if testModule {
 				lib.Scope = "test"
@@ -312,8 +340,9 @@ func toModules(values map[string]json.RawMessage, ts taskSet, buildFile string) 
 	return out
 }
 
-// depStrings accepts both the Mill 0.12+/1.x string form and the older
-// object form of a dependency list.
+// depStrings accepts the string form of a dependency list that Mill 1.x
+// prints, and keeps the older object form as a fallback so that no other
+// shape silently loses dependencies.
 func depStrings(raw json.RawMessage) []string {
 	var ss []string
 	if json.Unmarshal(raw, &ss) == nil {
@@ -449,38 +478,79 @@ func scalaBinary(v string) string {
 	return v
 }
 
-// millPlatform returns the plugin platform suffix and the meta-build Scala
-// binary version for a Mill version.
-func millPlatform(v string) (platform, scalaBin string) {
-	switch {
-	case v == "" || isMill1(v):
-		return "mill1", "3"
-	case strings.HasPrefix(v, "0.12") || strings.HasPrefix(v, "0.11"):
-		return "mill0.11", "2.13"
-	case strings.HasPrefix(v, "0.10"):
-		return "mill0.10", "2.13"
-	default:
-		parts := strings.SplitN(v, ".", 3)
-		if len(parts) >= 2 {
-			return "mill" + parts[0] + "." + parts[1], "2.13"
-		}
-		return "mill" + v, "2.13"
+// checkSupported refuses Mill versions below 1.0; where says how the
+// version was found.
+func checkSupported(version, where string) error {
+	v := strings.TrimSuffix(strings.TrimSuffix(version, "-native"), "-jvm")
+	if major, _, _ := strings.Cut(v, "."); major == "0" {
+		return fmt.Errorf("Mill %s is not supported; jvmup needs Mill 1.0 or later (%s)", version, where)
 	}
+	return nil
 }
 
-func isMill1(v string) bool {
-	return !strings.HasPrefix(v, "0.")
+// readsBuildFile reports whether a Mill 1.x version reads the root build
+// file name: Mill 1.0 reads build.mill, build.mill.scala and build.sc;
+// later versions only build.mill.
+func readsBuildFile(version, name string) bool {
+	if name == "build.mill" {
+		return true
+	}
+	return strings.HasPrefix(version, "1.0.") || version == "1.0"
 }
 
-// readMillVersion reads the Mill version from the build header, .mill-version
-// or .config/mill-version.
+// probeMillVersion asks the Mill command for its version ("Mill Build Tool
+// version 1.4.1"). It returns "" if the command fails or prints something
+// else; the export then runs as usual.
+func probeMillVersion(ctx context.Context, bin, dir string) string {
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Mill Build Tool version "); ok {
+			if f := strings.Fields(rest); len(f) > 0 {
+				return f[0]
+			}
+		}
+	}
+	return ""
+}
+
+// readMillVersion reads the Mill version the build pins, in the order the
+// Mill launcher reads it: .mill-version, .config/mill-version,
+// build.mill.yaml, then the "//| mill-version:" header of the build file.
 func readMillVersion(dir string) (version, file string) {
+	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
+		path := filepath.Join(dir, f)
+		if b, err := os.ReadFile(path); err == nil {
+			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
+			if v := strings.TrimSpace(first); v != "" {
+				return v, path
+			}
+			return "", ""
+		}
+	}
+	if path := filepath.Join(dir, "build.mill.yaml"); exists(path) {
+		if b, err := os.ReadFile(path); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "mill-version" {
+					if v = headerValue(v); v != "" {
+						return v, path
+					}
+				}
+			}
+		}
+		return "", ""
+	}
 	for _, f := range buildFiles {
 		path := filepath.Join(dir, f)
 		fh, err := os.Open(path)
 		if err != nil {
 			continue
 		}
+		defer fh.Close()
 		sc := bufio.NewScanner(fh)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
@@ -492,19 +562,30 @@ func readMillVersion(dir string) (version, file string) {
 			}
 			body := strings.TrimSpace(strings.TrimPrefix(line, "//|"))
 			if k, v, ok := strings.Cut(body, ":"); ok && strings.TrimSpace(k) == "mill-version" {
-				fh.Close()
-				return strings.Trim(strings.TrimSpace(v), `"'`), path
+				if v = headerValue(v); v != "" {
+					return v, path
+				}
 			}
 		}
-		fh.Close()
-	}
-	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
-		path := filepath.Join(dir, f)
-		if b, err := os.ReadFile(path); err == nil {
-			return strings.TrimSpace(string(b)), path
-		}
+		// The launcher reads only the first build file it finds.
+		return "", ""
 	}
 	return "", ""
+}
+
+// headerValue cleans a "mill-version:" value as the launcher does: drops a
+// "#" comment and quotes.
+func headerValue(v string) string {
+	v, _, _ = strings.Cut(v, "#")
+	return strings.TrimSpace(strings.NewReplacer(`"`, "", "'", "").Replace(v))
+}
+
+// relPath names a file relative to the build directory for messages.
+func relPath(dir, path string) string {
+	if r, err := filepath.Rel(dir, path); err == nil {
+		return r
+	}
+	return path
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }

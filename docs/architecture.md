@@ -66,7 +66,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/model` | the JSON contract (`schemaVersion` 1), shared by exporters, core and third-party adapters |
 | `internal/extract` | the `Extractor` interface: `Name()`, `Detect(dir)`, `Extract(ctx, dir, opts)` |
 | `internal/extract/sbt` | sbt 1.x and 2.x exporter; assets embedded with `go:embed` |
-| `internal/extract/mill` | Mill exporter (1.x tested; 0.11/0.12 task names supported but not run) |
+| `internal/extract/mill` | Mill exporter (Mill 1.0 or later; 1.4.1 tested) |
 | `internal/extract/maven` | Maven exporter (effective POM matched to raw POMs) |
 | `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
@@ -82,7 +82,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 | Tool | How it reads the build |
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. |
-| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON (`ivyDeps` names before Mill 1.0). Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. |
+| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
 | Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. |
 

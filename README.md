@@ -107,7 +107,8 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 ## Known gaps
 
 * Verified on real projects for sbt (1.11, 1.13) and Gradle (9.8); Maven and
-  Mill only on the fixtures in `testdata/`. Mill 0.11/0.12 have not been run.
+  Mill only on the fixtures in `testdata/`. Mill below 1.0 is refused with exit 2,
+  as are `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
 * Credentials, mirrors, Mill root-module tasks and Scala.js/Native naming are
   covered by unit tests only.
 * Maven profiles, Gradle included builds and `buildSrc` are not exported.
