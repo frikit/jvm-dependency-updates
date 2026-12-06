@@ -148,17 +148,18 @@ func (r *reader) moduleFile(file string, optional bool) error {
 	if err != nil {
 		return err
 	}
+	// One pass in source order: an include is read where it appears, as
+	// Bazel does, and a tag can only follow its use_extension.
 	exts := map[string]bool{}
 	for _, c := range f.Calls {
-		switch {
-		case c.Func == "use_extension" && c.Target != "":
+		if c.Func == "use_extension" && c.Target != "" {
 			bzl, _ := c.Arg("extension_bzl_file", 0)
 			name, _ := c.Arg("extension_name", 1)
-			if bzl.Kind == starlark.String && strings.HasSuffix(bzl.Str, "rules_jvm_external//:extensions.bzl") &&
-				name.Kind == starlark.String && name.Str == "maven" {
-				exts[c.Target] = true
-			}
-		case c.Func == "include":
+			exts[c.Target] = bzl.Kind == starlark.String && strings.HasSuffix(bzl.Str, "rules_jvm_external//:extensions.bzl") &&
+				name.Kind == starlark.String && name.Str == "maven"
+			continue
+		}
+		if c.Func == "include" {
 			label, _ := c.Arg("label", 0)
 			path, ok := labelPath(r.root, label)
 			if !ok {
@@ -168,35 +169,33 @@ func (r *reader) moduleFile(file string, optional bool) error {
 			if err := r.moduleFile(path, false); err != nil {
 				return err
 			}
+			continue
 		}
-	}
-	var funcs []string
-	for v := range exts {
-		funcs = append(funcs, v+".install", v+".artifact")
-	}
-	r.warnings = append(r.warnings, buildfiles.SkippedWarnings(buildfiles.Rel(r.root, file), f, funcs...)...)
-	for _, c := range f.Calls {
 		ext, tag, ok := strings.Cut(c.Func, ".")
 		if !ok || !exts[ext] {
 			continue
 		}
 		switch tag {
-		case "install":
+		case "install", "artifact":
 			name := r.name(file, c)
 			in := r.get("module:"+name, name)
 			in.bzlmod = true
-			r.readInstall(file, c, in, true)
-		case "artifact":
-			name := r.name(file, c)
-			in := r.get("module:"+name, name)
-			in.bzlmod = true
-			if d, ok := r.artifactCall(file, c); ok {
+			if tag == "install" {
+				r.readInstall(file, c, in, true)
+			} else if d, ok := r.artifactCall(file, c); ok {
 				in.deps = append(in.deps, d)
 			}
 		case "from_toml":
 			r.warn(file, c.Line, "maven.from_toml was not read; its Gradle version catalog is not checked")
 		}
 	}
+	var funcs []string
+	for v, ok := range exts {
+		if ok {
+			funcs = append(funcs, v+".install", v+".artifact")
+		}
+	}
+	r.warnings = append(r.warnings, buildfiles.SkippedWarnings(buildfiles.Rel(r.root, file), f, funcs...)...)
 	return nil
 }
 
