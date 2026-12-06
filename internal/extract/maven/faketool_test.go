@@ -73,7 +73,9 @@ func fakeTool(t *testing.T, mode, prefix, content string) string {
 }
 
 // leakOutput makes the fake tool leave a child holding its output open and
-// shortens waitDelay; it kills the child when the test ends.
+// shortens waitDelay; it kills the child when the test ends. Create the
+// project directory before calling it, so the child is killed before the
+// directory is removed.
 func leakOutput(t *testing.T) {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
@@ -94,6 +96,9 @@ func killLeaked(pidFile string) {
 	if pid, err := strconv.Atoi(string(data)); err == nil {
 		if p, err := os.FindProcess(pid); err == nil {
 			p.Kill()
+			// Windows cannot delete a temporary directory while the child
+			// runs in it. Elsewhere Wait fails at once: it is not our child.
+			p.Wait()
 		}
 	}
 }

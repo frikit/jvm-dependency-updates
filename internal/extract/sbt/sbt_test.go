@@ -105,10 +105,11 @@ func TestExportInTempDirWithSpaces(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, tmp)
 	}
+	dir := t.TempDir()
 	command := fakeTool(t, "write", "jvmupExport ", sample)
 	leakOutput(t)
 	within(t, 30*time.Second, func() {
-		p, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command})
+		p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
 		if err != nil || p.ToolVersion != "1.9.9" {
 			t.Errorf("project %+v, err %v", p, err)
 		}
