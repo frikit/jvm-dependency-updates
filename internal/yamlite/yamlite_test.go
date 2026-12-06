@@ -1,0 +1,121 @@
+package yamlite
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// dump renders a node compactly with line numbers: {k@1=v@1} [a@2] "q"@3.
+func dump(n *Node) string {
+	switch n.Kind {
+	case Map:
+		var parts []string
+		for _, e := range n.Entries {
+			parts = append(parts, fmt.Sprintf("%s@%d=%s", e.Key, e.Line, dump(e.Value)))
+		}
+		return fmt.Sprintf("{%s}@%d", strings.Join(parts, " "), n.Line)
+	case List:
+		var parts []string
+		for _, i := range n.Items {
+			parts = append(parts, dump(i))
+		}
+		return fmt.Sprintf("[%s]@%d", strings.Join(parts, " "), n.Line)
+	}
+	if n.Quoted {
+		return fmt.Sprintf("%q@%d", n.Value, n.Line)
+	}
+	return fmt.Sprintf("%s@%d", n.Value, n.Line)
+}
+
+func TestParse(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"empty", "", "@1"},
+		{"comment only", "# nothing\n", "@1"},
+		{"scalar map", "a: 1\nb: two words\n", "{a@1=1@1 b@2=two words@2}"},
+		{"document start", "---\na: 1\n", "{a@2=1@2}"},
+		{"document end", "a: 1\n...\n", "{a@1=1@1}"},
+		{"nested map", "a:\n  b:\n    c: d\n  e: f\n", "{a@1={b@2={c@3=d@3}@3 e@4=f@4}@2}"},
+		{"list", "- a\n- b\n", "[a@1 b@2]"},
+		{"indentless list", "deps:\n- a\n- b\nnext: x\n", "{deps@1=[a@2 b@3]@2 next@4=x@4}"},
+		{"indented list", "deps:\n  - a\n  - b\n", "{deps@1=[a@2 b@3]@2}"},
+		{"null value", "a:\nb: 1\n", "{a@1=@1 b@2=1@2}"},
+		{"list of maps", "r:\n  - id: x\n    url: https://x.invalid/m2\n  - url: y\n", "{r@1=[{id@2=x@2 url@3=https://x.invalid/m2@3}@2 {url@4=y@4}@4]@2}"},
+		{"coordinate keys", "d:\n  - g:a:1.0\n  - g:a:2.0: exported\n  - g:a:3.0:\n      scope: compile-only\n  - bom: g:bom:1\n",
+			"{d@1=[g:a:1.0@2 {g:a:2.0@3=exported@3}@3 {g:a:3.0@4={scope@5=compile-only@5}@5}@4 {bom@6=g:bom:1@6}@6]@2}"},
+		{"scala coordinates", "- org::name:1.0\n- org:::name:1.0\n", "[org::name:1.0@1 org:::name:1.0@2]"},
+		{"dollar and at keys", "$version: 1.0\ndependencies@jvm:\n  - x\n", "{$version@1=1.0@1 dependencies@jvm@2=[x@3]@3}"},
+		{"comments", "a: b # note\n# full line\nc: d#not-a-comment\nurl: x #(1)!\n", "{a@1=b@1 c@3=d#not-a-comment@3 url@4=x@4}"},
+		{"quoted", "a: \"x # y\"\nb: 'it''s'\nc: \"tab\\tq\\\"\\u00e9\"\n", "{a@1=\"x # y\"@1 b@2=\"it's\"@2 c@3=\"tab\\tq\\\"é\"@3}"},
+		{"quoted key", "\"a b\": 1\n'c': 2\n", "{a b@1=1@1 c@2=2@2}"},
+		{"plain with quote inside", "a: it's\n", "{a@1=it's@1}"},
+		{"flow list", "a: [x, \"y z\", g:a:1]\nb: []\n", "{a@1=[x@1 \"y z\"@1 g:a:1@1]@1 b@2=[]@2}"},
+		{"flow map", "a: {name: js, version: 1.2}\nb: {}\n", "{a@1={name@1=js@1 version@1=1.2@1}@1 b@2={}@2}"},
+		{"multi-line flow", "a: [\n  x,\n  y\n]\nb: 1\n", "{a@1=[x@1 y@1]@1 b@5=1@5}"},
+		{"folded plain", "a: one\n  two\nb: 3\n", "{a@1=one two@1 b@3=3@3}"},
+		{"nested lists", "- - a\n  - b\n- c\n", "[[a@1 b@2]@1 c@3]"},
+		{"crlf", "a: 1\r\nb:\r\n  - x\r\n", "{a@1=1@1 b@2=[x@3]@3}"},
+		{"glob value", "modules:\n  - plugins/*\n", "{modules@1=[plugins/*@2]@2}"},
+		{"odd spacing", "a:    1   \nb:\n    - x\n    -   y\n", "{a@1=1@1 b@2=[x@3 y@4]@3}"},
+		{"literal block", "a: |\n  one # kept\n\n  two\nb: 1\n", "{a@1=\"one # kept\\n\\ntwo\\n\"@1 b@5=1@5}"},
+		{"folded block", "a: >-\n  one\n  two\n\n  three\nb: |+\n  x\n", "{a@1=\"one two\\nthree\"@1 b@6=\"x\\n\"@6}"},
+		{"block in list", "- |\n  x\n- y\n", "[\"x\\n\"@1 y@3]"},
+		{"bom prefix", "\ufeffa: 1\n", "{a@1=1@1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := Parse([]byte(tc.in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := dump(n)
+			if n.Kind != Scalar {
+				got = got[:strings.LastIndexByte(got, '@')]
+			}
+			if got != tc.want {
+				t.Fatalf("got  %s\nwant %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"anchor", "a: &x 1\n", "line 1: anchors"},
+		{"alias", "a: 1\nb: *x\n", "line 2: aliases"},
+		{"tag", "a: !!str 1\n", "line 1: tags"},
+		{"block scalar header", "a: |x\n  text\n", "line 1: bad block scalar header"},
+		{"multi document", "a: 1\n---\nb: 2\n", "line 2: multiple documents"},
+		{"duplicate", "a: 1\na: 2\n", "line 2: duplicate key"},
+		{"bad indent", "a:\n    b: 1\n  c: 2\n", "line 3: unexpected indentation"},
+		{"tab", "a:\n\tb: 1\n", "line 2: tab"},
+		{"unterminated quote", "a: \"x\n", "line 1: unterminated quoted"},
+		{"unterminated flow", "a: [x, y\nb: 1\n", "line 1: unterminated flow"},
+		{"item in map", "a: 1\n- b\n", "line 2: list item"},
+		{"inline map", "a: b: c\n", "line 1: nested map"},
+		{"directive", "%YAML 1.2\na: 1\n", "line 1: directives"},
+		{"bad escape", "a: \"\\q\"\n", "line 1: unknown escape"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.in))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAccessors(t *testing.T) {
+	n, err := Parse([]byte("a: x\nb:\nc: ~\nd: ''\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := n.Get("a").Text(); !ok || v != "x" {
+		t.Fatal(v, ok)
+	}
+	if !n.Get("b").Null() || !n.Get("c").Null() || n.Get("d").Null() || !n.Get("missing").Null() {
+		t.Fatal("null handling")
+	}
+	if _, ok := n.Text(); ok || n.Get("a").Get("x") != nil {
+		t.Fatal("kind checks")
+	}
+}

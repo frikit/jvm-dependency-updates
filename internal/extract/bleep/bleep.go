@@ -1,0 +1,554 @@
+// Package bleep reads the dependencies a bleep.yaml declares, without
+// running bleep.
+package bleep
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
+)
+
+const buildFile = "bleep.yaml"
+
+// buildModuleName names the module that holds bleep's own version.
+const buildModuleName = "bleep build"
+
+// Extractor reads bleep builds.
+type Extractor struct{}
+
+func (Extractor) Name() string { return "bleep" }
+
+func (Extractor) Detect(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, buildFile))
+	return err == nil && !info.IsDir()
+}
+
+func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(root, buildFile)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := yamlite.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if doc.Kind != yamlite.Map {
+		return nil, fmt.Errorf("%s: line %d: expected a map", file, doc.Line)
+	}
+	b := &build{file: file, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}}
+	if err := b.read(doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return b.project, nil
+}
+
+type build struct {
+	file      string
+	version   string // $version, what ${BLEEP_VERSION} expands to
+	repos     []model.Repository
+	templates map[string]*yamlite.Node
+	exploded  map[string]*project // exploded templates
+	visiting  map[string]bool
+	project   *model.Project
+}
+
+func (b *build) read(doc *yamlite.Node) error {
+	b.version, _ = doc.Get("$version").Text()
+	if err := b.readResolvers(doc.Get("resolvers")); err != nil {
+		return err
+	}
+	b.templates = map[string]*yamlite.Node{}
+	b.exploded = map[string]*project{}
+	b.visiting = map[string]bool{}
+	if t := doc.Get("templates"); !t.Null() {
+		if t.Kind != yamlite.Map {
+			return lineErr(t, "templates must be a map")
+		}
+		for _, e := range t.Entries {
+			b.templates[e.Key] = e.Value
+		}
+	}
+	projects := doc.Get("projects")
+	if !projects.Null() && projects.Kind != yamlite.Map {
+		return lineErr(projects, "projects must be a map")
+	}
+	if projects != nil {
+		for _, e := range projects.Entries {
+			if err := b.addProject(e.Key, e.Value); err != nil {
+				return err
+			}
+		}
+	}
+	if len(b.project.Modules) == 0 {
+		return fmt.Errorf("no projects declared")
+	}
+	b.addBleepVersion(doc)
+	return nil
+}
+
+func lineErr(n *yamlite.Node, format string, args ...any) error {
+	return fmt.Errorf("line %d: %s", n.Line, fmt.Sprintf(format, args...))
+}
+
+// Bleep resolves from the build's resolvers plus coursier's defaults: the
+// local Ivy repository and Maven Central. Only Maven Central is remote.
+func (b *build) readResolvers(n *yamlite.Node) error {
+	items, err := list(n)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		var name, uri, layout string
+		if s, ok := item.Text(); ok {
+			uri = s
+		} else if item.Kind == yamlite.Map {
+			name, _ = item.Get("name").Text()
+			uri, _ = item.Get("uri").Text()
+			switch kind, _ := item.Get("type").Text(); kind {
+			case "maven":
+			case "ivy":
+				// bleep uses coursier.ivy.Pattern.default, the same layout as
+				// sbt's ivyStylePatterns
+				layout = "ivy"
+			case "maven-folder":
+				path, _ := item.Get("path").Text()
+				b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s:%d: local resolver %s is not searched", b.file, item.Line, path))
+				continue
+			default:
+				return lineErr(item, "resolver type %q is not maven, ivy or maven-folder", kind)
+			}
+		}
+		u, err := url.Parse(uri)
+		if uri == "" || err != nil || u.Scheme == "" {
+			return lineErr(item, "resolver needs a URI")
+		}
+		u.User = nil
+		id := name
+		if id == "" {
+			id = u.String()
+		}
+		b.repos = append(b.repos, model.Repository{ID: id, URL: u.String(), Layout: layout})
+	}
+	for _, r := range b.repos {
+		if strings.TrimSuffix(r.URL, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
+			return nil
+		}
+	}
+	b.repos = append(b.repos, model.MavenCentral)
+	return nil
+}
+
+// list accepts a list or a single element, as bleep's set fields do.
+func list(n *yamlite.Node) ([]*yamlite.Node, error) {
+	switch {
+	case n.Null():
+		return nil, nil
+	case n.Kind == yamlite.List:
+		return n.Items, nil
+	}
+	return []*yamlite.Node{n}, nil
+}
+
+// field is an optional scalar setting with the line it came from.
+type field struct {
+	value string
+	line  int
+}
+
+func (f field) or(g field) field {
+	if f.value != "" {
+		return f
+	}
+	return g
+}
+
+// project holds the parts of a bleep project or template that decide what
+// is looked up. union follows bleep's Project.union: lists are merged and
+// the receiver's settings win.
+type project struct {
+	extends                             []string
+	crossIDs                            []string
+	cross                               map[string]*project
+	deps, boms                          []*yamlite.Node
+	scala, platform, js, native, kotlin field
+	test                                field
+}
+
+func readField(n *yamlite.Node, path ...string) (field, error) {
+	for _, key := range path {
+		n = n.Get(key)
+	}
+	if n.Null() {
+		return field{}, nil
+	}
+	v, ok := n.Text()
+	if !ok {
+		return field{}, lineErr(n, "%s must be a scalar", strings.Join(path, "."))
+	}
+	return field{v, n.Line}, nil
+}
+
+func readProject(n *yamlite.Node) (*project, error) {
+	p := &project{cross: map[string]*project{}}
+	if n.Null() {
+		return p, nil
+	}
+	if n.Kind != yamlite.Map {
+		return nil, lineErr(n, "expected a project map")
+	}
+	extends, err := list(n.Get("extends"))
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range extends {
+		id, ok := e.Text()
+		if !ok {
+			return nil, lineErr(e, "extends must name templates")
+		}
+		p.extends = append(p.extends, id)
+	}
+	if p.deps, err = list(n.Get("dependencies")); err != nil {
+		return nil, err
+	}
+	if p.boms, err = list(n.Get("boms")); err != nil {
+		return nil, err
+	}
+	for _, f := range []struct {
+		dst  *field
+		path []string
+	}{
+		{&p.scala, []string{"scala", "version"}},
+		{&p.platform, []string{"platform", "name"}},
+		{&p.js, []string{"platform", "jsVersion"}},
+		{&p.native, []string{"platform", "nativeVersion"}},
+		{&p.kotlin, []string{"kotlin", "version"}},
+		{&p.test, []string{"isTestProject"}},
+	} {
+		if *f.dst, err = readField(n, f.path...); err != nil {
+			return nil, err
+		}
+	}
+	if c := n.Get("cross"); !c.Null() {
+		if c.Kind != yamlite.Map {
+			return nil, lineErr(c, "cross must be a map")
+		}
+		for _, e := range c.Entries {
+			cp, err := readProject(e.Value)
+			if err != nil {
+				return nil, err
+			}
+			p.crossIDs = append(p.crossIDs, e.Key)
+			p.cross[e.Key] = cp
+		}
+	}
+	return p, nil
+}
+
+func depKey(n *yamlite.Node) string {
+	if s, ok := n.Text(); ok {
+		return s
+	}
+	var parts []string
+	for _, e := range n.Entries {
+		v, _ := e.Value.Text()
+		parts = append(parts, e.Key+"="+v)
+	}
+	return strings.Join(parts, ",")
+}
+
+func unionDeps(a, b []*yamlite.Node) []*yamlite.Node {
+	seen := map[string]bool{}
+	var out []*yamlite.Node
+	for _, n := range append(append([]*yamlite.Node{}, a...), b...) {
+		if k := depKey(n); !seen[k] {
+			seen[k] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (a *project) union(b *project) *project {
+	p := &project{
+		extends:  append(append([]string{}, a.extends...), b.extends...),
+		cross:    map[string]*project{},
+		deps:     unionDeps(a.deps, b.deps),
+		boms:     unionDeps(a.boms, b.boms),
+		scala:    a.scala.or(b.scala),
+		platform: a.platform.or(b.platform),
+		js:       a.js.or(b.js),
+		native:   a.native.or(b.native),
+		kotlin:   a.kotlin.or(b.kotlin),
+		test:     a.test.or(b.test),
+	}
+	for _, src := range []*project{a, b} {
+		for _, id := range src.crossIDs {
+			if c, ok := p.cross[id]; ok {
+				p.cross[id] = c.union(src.cross[id])
+			} else {
+				p.crossIDs = append(p.crossIDs, id)
+				p.cross[id] = src.cross[id]
+			}
+		}
+	}
+	return p
+}
+
+func (b *build) template(id string) (*project, error) {
+	if p, ok := b.exploded[id]; ok {
+		return p, nil
+	}
+	n, ok := b.templates[id]
+	if !ok {
+		return nil, fmt.Errorf("reference to non-existing template %s", id)
+	}
+	if b.visiting[id] {
+		return nil, lineErr(n, "template %s extends itself", id)
+	}
+	b.visiting[id] = true
+	defer delete(b.visiting, id)
+	p, err := readProject(n)
+	if err != nil {
+		return nil, err
+	}
+	if p, err = b.explode(p); err != nil {
+		return nil, err
+	}
+	b.exploded[id] = p
+	return p, nil
+}
+
+func (b *build) explode(p *project) (*project, error) {
+	acc := p
+	for _, id := range p.extends {
+		t, err := b.template(id)
+		if err != nil {
+			return nil, err
+		}
+		acc = acc.union(t)
+	}
+	return acc, nil
+}
+
+func (b *build) addProject(name string, n *yamlite.Node) error {
+	p, err := readProject(n)
+	if err != nil {
+		return err
+	}
+	if p, err = b.explode(p); err != nil {
+		return fmt.Errorf("project %s: %w", name, err)
+	}
+	if len(p.crossIDs) == 0 {
+		return b.addModule(name, p)
+	}
+	base := *p
+	base.crossIDs, base.cross = nil, map[string]*project{}
+	for _, id := range p.crossIDs {
+		cp, err := b.explode(p.cross[id])
+		if err != nil {
+			return fmt.Errorf("project %s@%s: %w", name, id, err)
+		}
+		if err := b.addModule(name+"@"+id, cp.union(&base)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *build) source(line int) *model.Source {
+	return &model.Source{File: b.file, Line: line}
+}
+
+func (b *build) addModule(name string, p *project) error {
+	m := model.Module{Name: name, Repositories: b.repos, Dependencies: []model.Dependency{}}
+	if p.scala.value != "" {
+		m.ScalaVersion = p.scala.value
+		m.ScalaBinaryVersion = extract.ScalaBinary(p.scala.value)
+		lib := model.Dependency{Group: "org.scala-lang", Artifact: "scala-library", Version: p.scala.value, Kind: model.KindScala, Source: b.source(p.scala.line)}
+		if m.ScalaBinaryVersion == "3" {
+			lib.Artifact, lib.Name = "scala3-library_3", "scala3-library"
+		}
+		m.Dependencies = append(m.Dependencies, lib)
+	}
+	if p.kotlin.value != "" {
+		m.Dependencies = append(m.Dependencies, model.Dependency{Group: "org.jetbrains.kotlin", Artifact: "kotlin-stdlib", Version: p.kotlin.value, Kind: model.KindScala, Source: b.source(p.kotlin.line)})
+	}
+	scope := ""
+	if p.test.value == "true" {
+		scope = "test"
+	}
+	var managedBy []string
+	for _, n := range p.boms {
+		d, err := b.dependency(n, p, scope)
+		if err != nil {
+			return err
+		}
+		d.Kind = model.KindBOM
+		managedBy = append(managedBy, d.Group+":"+d.Artifact)
+		m.Dependencies = append(m.Dependencies, d)
+	}
+	for _, n := range p.deps {
+		d, err := b.dependency(n, p, scope)
+		if err != nil {
+			return err
+		}
+		if d.Version == "" && d.Unchecked == "" {
+			if len(managedBy) > 0 {
+				d.ManagedBy = "bom " + strings.Join(managedBy, ", ")
+			} else {
+				d.Unchecked = "no version and no BOM"
+			}
+		}
+		m.Dependencies = append(m.Dependencies, d)
+	}
+	b.project.Modules = append(b.project.Modules, m)
+	return nil
+}
+
+// dependency converts one entry: a coordinate string or a map with module.
+func (b *build) dependency(n *yamlite.Node, p *project, scope string) (model.Dependency, error) {
+	var opts struct{ forceJvm, for3Use213, for213Use3, sbtPlugin bool }
+	coordinate, ok := n.Text()
+	if !ok {
+		if n.Kind != yamlite.Map {
+			return model.Dependency{}, lineErr(n, "dependency must be a string or a map")
+		}
+		if coordinate, ok = n.Get("module").Text(); !ok || coordinate == "" {
+			return model.Dependency{}, lineErr(n, "dependency map needs module")
+		}
+		for key, dst := range map[string]*bool{"forceJvm": &opts.forceJvm, "for3Use213": &opts.for3Use213, "for213Use3": &opts.for213Use3, "isSbtPlugin": &opts.sbtPlugin} {
+			v, _ := n.Get(key).Text()
+			*dst = v == "true"
+		}
+		if c, _ := n.Get("configuration").Text(); c != "" {
+			scope = c
+		}
+	}
+	d := model.Dependency{Scope: scope, Source: b.source(n.Line)}
+	parts := strings.Split(coordinate, ":")
+	cross := ""
+	switch {
+	case len(parts) >= 4 && len(parts) <= 5 && parts[1] == "" && parts[2] == "":
+		cross, parts = "full", []string{parts[0], parts[3], strings.Join(parts[4:], "")}
+	case len(parts) >= 3 && len(parts) <= 4 && parts[1] == "":
+		cross, parts = "binary", []string{parts[0], parts[2], strings.Join(parts[3:], "")}
+	case len(parts) == 2 || len(parts) == 3:
+		parts = append(parts, "")[:3]
+	default:
+		d.Artifact, d.Unchecked = coordinate, "not a valid dependency string"
+		return d, nil
+	}
+	d.Group, d.Name, d.Version = parts[0], parts[1], parts[2]
+	d.Artifact = d.Name
+	if d.Group == "" || d.Name == "" {
+		d.Artifact, d.Unchecked = coordinate, "not a valid dependency string"
+		return d, nil
+	}
+	d.Version = b.expand(d.Version, p)
+	if strings.Contains(d.Version, "${") {
+		d.Unchecked = "unresolved placeholder in version " + d.Version
+	}
+	if opts.sbtPlugin {
+		d.Kind = model.KindPlugin
+		if d.Unchecked == "" {
+			d.Unchecked = "sbt plugin artifact names are not computed"
+		}
+	}
+	if cross == "" {
+		d.Name = ""
+		return d, nil
+	}
+	d.CrossVersion = cross
+	if p.scala.value == "" {
+		if d.Unchecked == "" {
+			d.Unchecked = "Scala dependency in a project without a Scala version"
+		}
+		return d, nil
+	}
+	platform := ""
+	if !opts.forceJvm {
+		switch p.platform.value {
+		case "", "jvm":
+		case "js":
+			if p.js.value == "" {
+				d.Unchecked = "Scala.js project without platform.jsVersion"
+				return d, nil
+			}
+			platform = "sjs" + platformBinary(p.js.value)
+		case "native":
+			if p.native.value == "" {
+				d.Unchecked = "Scala Native project without platform.nativeVersion"
+				return d, nil
+			}
+			platform = "native" + platformBinary(p.native.value)
+		default:
+			d.Unchecked = "unknown platform " + p.platform.value
+			return d, nil
+		}
+	}
+	binary := extract.ScalaBinary(p.scala.value)
+	switch {
+	case cross == "binary" && opts.for3Use213 && binary == "3":
+		d.Artifact = extract.ScalaArtifact(d.Name, "2.13", "binary", platform)
+	case cross == "binary" && opts.for213Use3 && binary == "2.13":
+		d.Artifact = extract.ScalaArtifact(d.Name, "3", "binary", platform)
+	default:
+		d.Artifact = extract.ScalaArtifact(d.Name, p.scala.value, cross, platform)
+	}
+	return d, nil
+}
+
+// platformBinary is the binary version of Scala.js or Scala Native: 1 for
+// 1.x, 0.4 for 0.4.x.
+func platformBinary(v string) string {
+	parts := strings.SplitN(v, ".", 3)
+	if parts[0] != "0" || len(parts) < 2 {
+		return parts[0]
+	}
+	return "0." + parts[1]
+}
+
+// expand replaces the placeholders bleep itself fills in a version.
+func (b *build) expand(v string, p *project) string {
+	if !strings.Contains(v, "${") {
+		return v
+	}
+	pairs := []string{}
+	if b.version != "" {
+		pairs = append(pairs, "${BLEEP_VERSION}", b.version)
+	}
+	if p.scala.value != "" {
+		pairs = append(pairs, "${SCALA_VERSION}", p.scala.value, "${SCALA_BIN_VERSION}", extract.ScalaBinary(p.scala.value))
+	}
+	return strings.NewReplacer(pairs...).Replace(v)
+}
+
+// Bleep's jars, bleep-core among them, are published to Maven Central with
+// the version a build pins in $version.
+func (b *build) addBleepVersion(doc *yamlite.Node) {
+	d := model.Dependency{Group: "build.bleep", Artifact: "bleep-core_3", Name: "bleep", Kind: model.KindBuildDep, Version: b.version, Source: b.source(1)}
+	if n := doc.Get("$version"); n != nil {
+		d.Source.Line = n.Line
+	}
+	switch {
+	case b.version == "":
+		d.Unchecked = "bleep.yaml has no $version"
+	case !strings.ContainsAny(b.version[:1], "0123456789"):
+		d.Unchecked = "$version is not a release number"
+	}
+	b.project.Modules = append(b.project.Modules, model.Module{
+		Name: buildModuleName, Dependencies: []model.Dependency{d}, Repositories: []model.Repository{model.MavenCentral},
+	})
+}

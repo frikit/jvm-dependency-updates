@@ -1,7 +1,7 @@
 // Command jvmup reports available dependency and plugin updates for JVM
 // builds: sbt, Mill, Maven and Gradle (by running the tool), and Bazel,
-// Pants, Please, Buck2, Leiningen, Clojure CLI, Ant, scala-cli and scripts
-// (by reading their files).
+// Pants, Please, Buck2, Amper, Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant,
+// scala-cli and scripts (by reading their files).
 package main
 
 import (
@@ -19,11 +19,15 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/amper"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/ant"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/bazel"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/bld"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/bleep"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buck2"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/clojure"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/gradle"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/jeka"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/leiningen"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/maven"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/mill"
@@ -61,6 +65,10 @@ var extractors = []extract.Extractor{
 	pants.Extractor{},
 	please.Extractor{},
 	buck2.Extractor{},
+	amper.Extractor{},
+	bleep.Extractor{},
+	jeka.Extractor{},
+	bld.Extractor{},
 	leiningen.Extractor{},
 	clojure.Extractor{},
 	ant.Extractor{},
@@ -79,6 +87,10 @@ var buildFiles = []struct{ tool, files string }{
 	{"pants", "pants.toml"},
 	{"please", ".plzconfig"},
 	{"buck2", ".buckconfig"},
+	{"amper", "project.yaml, module.yaml"},
+	{"bleep", "bleep.yaml"},
+	{"jeka", "jeka.properties, jeka.project.deps"},
+	{"bld", "lib/bld/bld-wrapper.properties, or bld with src/bld/java"},
 	{"leiningen", "project.clj"},
 	{"clojure", "deps.edn"},
 	{"ant", "ivy.xml, build.xml with dependencies"},
