@@ -33,6 +33,7 @@ Key facts:
 ## Development
 
 - [Architecture](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/architecture.md): pipeline, invariants, packages, exporters
+- [Comparison](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/comparison.md): sbt-updates, Scala Steward, gradle-versions-plugin, versions-maven-plugin, Renovate, Dependabot and others; side-by-side runs and known gaps
 - [CONTRIBUTING](https://github.com/frikit/jvm-dependency-updates/blob/main/CONTRIBUTING.md): setup, tests, adding a build tool, releasing
 - [AGENTS.md](https://github.com/frikit/jvm-dependency-updates/blob/main/AGENTS.md): commands, invariants and where to change what, for coding agents
 

@@ -17,6 +17,7 @@ docs/integration/build-tool-plugins.md
 docs/integration/ci.md
 docs/integration/model.md
 docs/architecture.md
+docs/comparison.md
 CONTRIBUTING.md
 AGENTS.md
 plugins/sbt/README.md

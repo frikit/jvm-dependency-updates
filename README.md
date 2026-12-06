@@ -81,6 +81,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 | [The dependency model](docs/integration/model.md) | JSON contract for other tools |
 | [Troubleshooting](docs/troubleshooting.md) | common errors |
 | [Architecture](docs/architecture.md) | design, invariants, packages |
+| [Comparison](docs/comparison.md) | other update checkers, side-by-side runs, gaps |
 | [Contributing](CONTRIBUTING.md) | setup, tests, releasing |
 | [AGENTS.md](AGENTS.md), [llms.txt](llms.txt), [llms-full.txt](llms-full.txt) | for coding agents and language models |
 
@@ -103,10 +104,40 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven profiles, Gradle included builds and `buildSrc` are not exported.
 * A failing repository does not turn a dependency "unchecked" when another
   repository answered; the failure is reported and `--strict` exits 2.
+* Old date-numbered releases can be offered as updates (`commons-collections`
+  3.2.2 → `20040616`), and relocation stubs are offered instead of the new
+  coordinates (`org.hibernate:hibernate-core` 7.x).
+* Not checked yet: the Gradle wrapper version, other `crossScalaVersions`
+  than the current one, Maven plugin dependencies, `annotationProcessorPaths`,
+  `.mvn/extensions.xml` and the scalafmt version. See
+  [the comparison](docs/comparison.md#what-jvmup-is-missing).
 * No `--apply` (rewriting versions in place) yet.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
 * Windows is not supported yet: `file:` repository URLs are rejected, tests
   rely on shell scripts and LF line endings, and one Gradle test hangs.
+
+## Related projects
+
+`jvmup` borrows ideas from these tools; the
+[comparison](docs/comparison.md) shows what they do differently.
+
+* [sbt-updates](https://github.com/rtimush/sbt-updates): the patch / minor /
+  major report for sbt that this project started from. Mill's built-in
+  `showUpdates` is a port of it.
+* [Scala Steward](https://github.com/scala-steward-org/scala-steward):
+  update pull requests for Scala builds, with Scala-aware version rules.
+* [gradle-versions-plugin](https://github.com/ben-manes/gradle-versions-plugin),
+  [version-catalog-update-plugin](https://github.com/littlerobots/version-catalog-update-plugin),
+  [refreshVersions](https://github.com/Splitties/refreshVersions) and
+  [Caupain](https://github.com/deezer/caupain) for Gradle.
+* [versions-maven-plugin](https://www.mojohaus.org/versions/versions-maven-plugin/)
+  and [Maveniverse Toolbox](https://github.com/maveniverse/toolbox) for Maven.
+* [Renovate](https://docs.renovatebot.com/) and
+  [Dependabot](https://docs.github.com/en/code-security/dependabot):
+  pull request bots for many ecosystems.
+* [antq](https://github.com/clj-commons/antq) for Clojure and
+  [rules_jvm_external](https://github.com/bazel-contrib/rules_jvm_external)
+  for Bazel.
 
 ## License
 

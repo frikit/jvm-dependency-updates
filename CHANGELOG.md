@@ -6,6 +6,11 @@ change behaviour.
 
 ## Unreleased
 
+- Documentation: comparison with other update checkers (sbt-updates, Mill,
+  Scala Steward, gradle-versions-plugin, versions-maven-plugin, Renovate,
+  Dependabot and others), with side-by-side runs and a list of gaps; a
+  "Related projects" section in the README.
+
 ## 0.2.0 — 2026-12-06
 
 - Install with Homebrew: `brew install frikit/tap/jvmup` (macOS and Linux,

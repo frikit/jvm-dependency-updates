@@ -17,6 +17,7 @@
 ## Developing
 
 * [Architecture](architecture.md): pipeline, rules, packages, exporters
+* [Comparison](comparison.md): other update checkers, side-by-side runs, what jvmup is missing
 * [Contributing](../CONTRIBUTING.md): setup, tests, adding a build tool, releasing
 * [AGENTS.md](../AGENTS.md): concise instructions for coding agents
 * [llms.txt](../llms.txt) / [llms-full.txt](../llms-full.txt): documentation index and full text for language models
