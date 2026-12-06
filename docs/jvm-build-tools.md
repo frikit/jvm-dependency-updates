@@ -23,6 +23,10 @@ How the facts were gathered, on 2026-12-06:
 * Nothing was installed or built. Anything not checked is marked
   **unverified**.
 
+Tools with no release in the last five years are left out: Boot (last
+release 2019), Buildr (2019, now in the Apache Attic), Kobalt (2020), CBT
+(no release, last commit 2018) and Seed (2020).
+
 ## How jvmup fit is judged
 
 | Fit | Meaning |
@@ -48,7 +52,6 @@ local-path dependencies must be reported as `unchecked`.
 | [scala-cli](#scala-cli) | Scala, Java | active; 1.19.0, 2026-11-11 | `//> using dep` in sources, `project.scala` | **Candidate (easy)** |
 | [Bleep](#bleep) | Scala | active, milestones; 1.0.0-M16, 2026-11-16 | `bleep.yaml` | `--model` |
 | [Fury](#fury) | Scala | rewrite, cannot build yet; 0.11.0, 2026-11-23 | `build.tel` (per README) | **No** |
-| [CBT](#cbt) | Scala | dead; no release, last commit 2018-03-04 | `build/build.scala` | **No** |
 | [Ant + Ivy](#ant-ivy-and-maven-resolver-ant-tasks) | Java | maintenance; Ant 1.10.18, 2026-09-03; Ivy 2.6.0, 2026-07-12; Resolver Ant Tasks 2.0.0, 2026-08-06 | `build.xml`, `ivy.xml`, `ivysettings.xml` | **Candidate (medium)** |
 | [Bazel + rules_jvm_external](#bazel-and-rules_jvm_external) | many, incl. Java, Kotlin, Scala | active; Bazel 9.3.3, 2026-11-19; rules_jvm_external 7.2, 2026-10-12 | `MODULE.bazel` (`maven.install`) | **Candidate (medium to hard)** |
 | [Buck2](#buck-and-buck2) (Buck archived) | many, incl. Java, Kotlin | active, date-tagged pre-releases; 2026-12-01 | `BUCK` (`remote_file` with `mvn:` URLs) | `--model` |
@@ -58,18 +61,15 @@ local-path dependencies must be reported as `unchecked`.
 | [bld](#bld) | Java | active; 3.0.1, 2026-09-13 | `src/bld/java/.../*Build.java` | `--model` |
 | [JeKa](#jeka) | Java, Kotlin | active; 0.11.76, 2026-12-06 | `jeka.project.deps`, `jeka.properties` | Candidate (easy) |
 | [Bach](#bach) | Java (modules) | experimental; tag 2024.05.23, last commit 2026-03-16 | Java code in `.bach/` | **No** |
-| [Buildr](#buildr) | Java, Scala, Groovy | retired to the Apache Attic, 2022; 1.5.8, 2019-07-14 | `buildfile` (Ruby) | **No** |
-| [Kobalt](#kobalt) | Kotlin, Java | dead; 1.0.129, 2020-01-13 | `kobalt/src/Build.kt` | **No** |
 | [JBang](#jbang) | Java, Kotlin, Groovy scripts | active; 0.144.0, 2026-11-30 | `//DEPS` comments | Candidate (easy) as part of a script reader |
 | [Groovy Grape](#groovy-grape) | Groovy scripts | active (part of Groovy 6.0.1, 2026-11-27) | `@Grab` annotations | Candidate (easy) as part of a script reader |
 | [Kotlin scripting](#kotlin-scripting) | Kotlin scripts | active (part of Kotlin 2.5.0, 2026-12-02) | `@file:DependsOn` in `*.main.kts` | Candidate (easy) as part of a script reader |
 | [Ammonite](#ammonite) | Scala scripts | deprecated; 3.0.9, 2026-03-27 | `import $ivy` | **No** (use scala-cli) |
 | [Leiningen](#leiningen) | Clojure | active, moved to Codeberg; 2.13.1, 2026-11-11 | `project.clj` | **Candidate (medium)** |
 | [Clojure CLI / tools.deps](#clojure-cli-and-toolsdeps) | Clojure | active; CLI 1.12.8.1686, 2026-12-03 | `deps.edn` | **Candidate (medium)** |
-| [Boot](#boot) | Clojure | dead; 2.8.3, 2019-04-13 | `build.boot` | **No** |
 | [Coursier](#coursier) | Scala and JVM (resolver) | active; 2.1.27, 2026-11-18 | none (library and CLI) | **No** (not a build tool) |
 
-That is 28 rows. Ten smaller or niche tools are in [Others](#others).
+That is 24 rows. Nine smaller or niche tools are in [Others](#others).
 
 ## Mainstream tools (supported)
 
@@ -208,15 +208,6 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
   (2018 onwards) and where its repository went are **unverified**.
 * **Declared in:** `build.tel` (from the README's `fury check`).
 * **jvmup:** no; there is no dependency model to read yet.
-
-### CBT
-
-* **Ecosystem:** Scala.
-* **Status:** dead. No releases; last commit 2018-03-04.
-* **Declared in:** `build/build.scala`, Scala code, with
-  `ScalaDependency(...)` and `MavenDependency(...)`.
-* **jvmup:** no.
-* **Stars:** 489.
 
 ## General-purpose and Java-first tools
 
@@ -395,28 +386,6 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **jvmup:** no.
 * **Stars:** 237.
 
-### Buildr
-
-* **Ecosystem:** Java, Scala, Groovy; Ruby build files.
-* **Status:** retired: the Apache Attic says it retired in July 2022.
-  Last gem 1.5.8 (2019-07-14).
-* **Declared in:** `buildfile` (Ruby).
-  `compile.with "org.apache.axis2:axis2:jar:#{AXIS_VERSION}"`;
-  `repositories.remote << "https://repo1.maven.org/maven2"`.
-* **jvmup:** no.
-* **Stars:** 140 (archived mirror).
-
-### Kobalt
-
-* **Ecosystem:** Kotlin, Java.
-* **Status:** dead; 1.0.129 (2020-01-13), last commit 2022-01-22.
-* **Declared in:** `kobalt/src/Build.kt` (Kotlin DSL),
-  `dependencies { compile("group:artifact:version") }`.
-* **Checkers:** built-in `--checkVersions` (source:
-  `CheckVersions.kt`).
-* **jvmup:** no.
-* **Stars:** 436.
-
 ## Scripts
 
 All four declare Maven coordinates inline in a source file, one per line or
@@ -481,7 +450,7 @@ since scripts have few dependencies.
 
 ## Clojure
 
-All three use Maven coordinates in Maven-layout repositories, with Maven
+Both use Maven coordinates in Maven-layout repositories, with Maven
 Central and Clojars as the defaults. The files are EDN or Clojure, which
 the Go standard library cannot parse; an exporter needs a small EDN reader
 or a JVM helper.
@@ -522,15 +491,6 @@ or a JVM helper.
   `unchecked`.
 * **Stars:** 55 (clojure/tools.deps); not a useful signal.
 
-### Boot
-
-* **Status:** dead; 2.8.3 (2019-04-13), last commit 2021-04-22.
-* **Declared in:** `build.boot`,
-  `(set-env! :dependencies '[[me.raynes/conch "0.8.0"]])`.
-* **Checkers:** antq reads `build.boot`.
-* **jvmup:** no.
-* **Stars:** 1,748.
-
 ## Resolver only
 
 ### Coursier
@@ -553,7 +513,6 @@ Smaller, niche or dead tools, checked more briefly.
 
 | Tool | What | Status, latest | Declares | jvmup fit |
 |---|---|---|---|---|
-| [Seed](https://github.com/tindzk/seed) | Scala build tool | dead; 0.1.7, 2020-05-01; last commit 2020-12-11 | `build.toml`, `scalaDeps` / `javaDeps` | No |
 | [Saker.build](https://github.com/sakerbuild/saker.build) | incremental build system | dormant; tag v0.8.20, last commit 2025-01-01 | own build scripts; dependency model **unverified** | No |
 | [Savant](https://github.com/savant-build/savant-core) | Java build tool | low activity; 2.2.0, 2026-03-12; 13 stars | build file and repository layout **unverified** | No |
 | [jpm](https://github.com/codejive/java-jpm) | npm-like dependency fetcher for plain Java | active; 0.6.7, 2026-03-31 | `app.yml`, `com.github.lalyos:jfiglet: 0.0.9` | `--model` |
@@ -595,7 +554,7 @@ Ranked by audience, how well the tool fits the model, and effort.
 8. **Pants, Please, Buck2, bld, Bleep, bnd** — better served by a
    `--model` script than a built-in exporter.
 
-Not worth it: CBT, Kobalt, Boot, Buildr, Seed (dead); Fury (no dependency
+Not worth it: Fury (no dependency
 model yet); Ammonite (deprecated); Bach (no stable dependency model);
 Tycho (p2); Coursier (not a build tool).
 
@@ -622,7 +581,6 @@ directory listings under `https://repo1.maven.org/maven2/` and
 * Bleep: <https://github.com/oyvindberg/bleep>,
   `docs/reference/cli/build/update-deps.mdx` in that repository
 * Fury: <https://github.com/propensive/fury>
-* CBT: <https://github.com/cvogt/cbt>
 * Ant and Ivy: <https://repo1.maven.org/maven2/org/apache/ant/ant/>,
   <https://repo1.maven.org/maven2/org/apache/ivy/ivy/>,
   <https://ant.apache.org/ivy/history/latest-milestone/resolver/ibiblio.html>,
@@ -647,9 +605,6 @@ directory listings under `https://repo1.maven.org/maven2/` and
   <https://jeka-dev.github.io/jeka/reference/properties/>,
   <https://github.com/djeang/micronaut-jeka-template/blob/master/jeka.project.deps>
 * Bach: <https://github.com/sormuras/bach>
-* Buildr: <https://attic.apache.org/projects/buildr.html>,
-  <https://rubygems.org/gems/buildr>, <https://github.com/apache/buildr>
-* Kobalt: <https://github.com/cbeust/kobalt>
 * JBang: <https://github.com/jbangdev/jbang/releases>,
   <https://www.jbang.dev/documentation/jbang/latest/dependencies.html>
 * Groovy Grape: <https://groovy-lang.org/grape.html>,
@@ -668,7 +623,6 @@ directory listings under `https://repo1.maven.org/maven2/` and
   <https://clojure.org/reference/clojure_cli>,
   <https://github.com/clojure/brew-install/releases>,
   <https://repo1.maven.org/maven2/org/clojure/tools.deps/>
-* Boot: <https://github.com/boot-clj/boot>
 * Coursier: <https://github.com/coursier/coursier/releases>,
   `doc/docs/other-repositories.md` and `doc/docs/cli-complete.md` in that
   repository, <https://get-coursier.io/docs/cli-overview>

@@ -6,7 +6,7 @@ change behaviour.
 
 ## Unreleased
 
-- Documentation: a survey of JVM build tools (28 tools plus smaller ones),
+- Documentation: a survey of JVM build tools (24 tools plus smaller ones; tools with no release in five years left out),
   how each declares dependencies, and which jvmup could support next.
 
 ## 0.2.1 — 2026-12-06
