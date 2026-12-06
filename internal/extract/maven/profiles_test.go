@@ -110,8 +110,8 @@ func TestUnmatchedReactorProjectsWarn(t *testing.T) {
 	if !slices.Equal(names, []string{"root", "child", "extra"}) {
 		t.Errorf("modules %v", names)
 	}
-	want := []string{"stale/pom.xml (stale): expected one effective project, found 0; skipped",
-		"/gone: no such file or directory; skipped",
+	want := []string{filepath.FromSlash("stale/pom.xml") + " (stale): expected one effective project, found 0; skipped",
+		filepath.FromSlash("/gone"),
 		"reactor project demo:stale:2 has no matching module POM",
 		"reactor project demo:ghost:1 has no matching module POM"}
 	if len(warnings) != len(want) {

@@ -275,17 +275,16 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// fakeMill writes a Mill command that prints version for --version and
-// records every other call in a marker file, then fails.
+// fakeMill returns a Mill command (the test binary, see TestMain) that prints
+// version for --version and records every other call in a marker file, then
+// fails.
 func fakeMill(t *testing.T, version string) (bin, marker string) {
 	t.Helper()
-	dir := t.TempDir()
-	bin, marker = filepath.Join(dir, "mill"), filepath.Join(dir, "ran")
-	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Mill Build Tool version " + version + "'; exit 0; fi\ntouch '" + marker + "'\nexit 1\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return bin, marker
+	marker = filepath.Join(t.TempDir(), "ran")
+	t.Setenv("JVMUP_FAKE_MILL", "probe")
+	t.Setenv("JVMUP_FAKE_VERSION", version)
+	t.Setenv("JVMUP_FAKE_MARKER", marker)
+	return os.Args[0], marker
 }
 
 func TestRefusesMillBelow1(t *testing.T) {

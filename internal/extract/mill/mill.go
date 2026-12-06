@@ -594,7 +594,7 @@ func headerValue(v string) string {
 // relPath names a file relative to the build directory for messages.
 func relPath(dir, path string) string {
 	if r, err := filepath.Rel(dir, path); err == nil {
-		return r
+		return filepath.ToSlash(r)
 	}
 	return path
 }
