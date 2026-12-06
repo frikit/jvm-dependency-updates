@@ -1,0 +1,211 @@
+package pants
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+func write(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func extractDir(t *testing.T, files map[string]string) *model.Project {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, files)
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func summary(m model.Module) string {
+	var out []string
+	for _, d := range m.Dependencies {
+		s := d.Group + ":" + d.Artifact + ":" + d.Version
+		if d.Name != "" {
+			s += " name=" + d.Name
+		}
+		if d.Kind != model.KindLibrary {
+			s += " " + d.Kind
+		}
+		if d.Unchecked != "" {
+			s += " (" + d.Unchecked + ")"
+		}
+		s += " @" + strconv.Itoa(d.Source.Line)
+		out = append(out, s)
+	}
+	return strings.Join(out, "\n")
+}
+
+func repoIDs(m model.Module) string {
+	var ids []string
+	for _, r := range m.Repositories {
+		ids = append(ids, r.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+const build = `# third-party artifacts
+GUAVA = "33.0.0-jre"
+
+jvm_artifact(
+    name = "guava",
+    group = "com.google.guava",
+    artifact = "guava",
+    version = GUAVA,
+)
+jvm_artifact(name="junit", group="junit", artifact="junit", version=JUNIT)
+jvm_artifact(name = "local", group = "a", artifact = "b", version = "1", jar = "lib/b.jar")
+jvm_artifact(name = "remote", group = "a", artifact = "c", version = "1", url = "https://example.com/c.jar")
+scala_artifact(name = "cats", group = "org.typelevel", artifact = "cats-core", version = "2.10.0")
+scala_artifact(name = "c3", group = "org.typelevel", artifact = "cats-core", version = "2.10.0", resolve = "scala3")
+scala_artifact(name = "full", group = "org.scalameta", artifact = "semanticdb-scalac", version = "4.9.0", crossversion = "full", resolve = "scala3")
+jvm_artifact(name = "lib", group = "org.scala-lang", artifact = "scala-library", version = "2.13.16")
+`
+
+func TestArtifacts(t *testing.T) {
+	p := extractDir(t, map[string]string{
+		"pants.toml": `[GLOBAL]
+pants_version = "2.33.2"
+backend_packages = [
+  "pants.backend.experimental.java",  # comment
+]
+
+[jvm]
+default_resolve = "jvm-default"
+
+[scala.version_for_resolve]
+scala3 = "3.3.4"
+`,
+		"3rdparty/jvm/BUILD": build,
+		"dist/BUILD":         `jvm_artifact(group = "skip", artifact = "me", version = "1")`,
+		".hidden/BUILD":      `jvm_artifact(group = "skip", artifact = "me", version = "1")`,
+		"src/BUILD.pants":    "java_sources()\r\njvm_artifact(group = 'x', artifact = 'y', version = '1')\r\n",
+		"src/BUILD":          `java_sources()`,
+	})
+	if len(p.Modules) != 2 || p.Modules[0].Name != "3rdparty/jvm" || p.Modules[1].Name != "src" {
+		t.Fatalf("modules: %+v", p.Modules)
+	}
+	want := `com.google.guava:guava:33.0.0-jre @4
+junit:junit:${JUNIT} (unresolved name JUNIT) @10
+a:b:1 (provided by a local jar file) @11
+a:c:1 (downloaded from a fixed URL) @12
+org.typelevel:cats-core_2.13:2.10.0 name=cats-core @13
+org.typelevel:cats-core_3:2.10.0 name=cats-core @14
+org.scalameta:semanticdb-scalac_3.3.4:4.9.0 name=semanticdb-scalac @15
+org.scala-lang:scala-library:2.13.16 language @16`
+	if got := summary(p.Modules[0]); got != want {
+		t.Errorf("deps:\n%s\nwant\n%s", got, want)
+	}
+	if got := summary(p.Modules[1]); got != "x:y:1 @2" {
+		t.Errorf("src: %s", got)
+	}
+	if ids := repoIDs(p.Modules[0]); ids != "https://maven-central.storage-download.googleapis.com/maven2,central" {
+		t.Errorf("default repositories: %s", ids)
+	}
+}
+
+func TestConfig(t *testing.T) {
+	cases := []struct{ name, toml, repos, scala string }{
+		{"list", "[coursier]\nrepos = [\n  'https://u:p@nexus.example.com/repo/',\n  \"https://repo1.maven.org/maven2\",\n]\n[scala]\nversion_for_resolve = { jvm-default = \"3.3.4\" }\n",
+			"https://nexus.example.com/repo,central", "3.3.4"},
+		{"add and remove", "[coursier]\nrepos.add = [\"https://jitpack.io\"]\nrepos.remove = [\"https://maven-central.storage-download.googleapis.com/maven2\"]\n[jvm]\ndefault_resolve = \"x\"\n[scala]\nversion_for_resolve.x = \"2.12.19\"\n",
+			"central,https://jitpack.io", "2.12.19"},
+		{"string edits", "[coursier]\nrepos = \"+['https://jitpack.io'],-['https://repo1.maven.org/maven2']\"\n[scala]\nversion_for_resolve = \"{'jvm-default': '2.13.12'}\"\n",
+			"https://maven-central.storage-download.googleapis.com/maven2,https://jitpack.io", "2.13.12"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		write(t, dir, map[string]string{"pants.toml": c.toml})
+		cfg, err := readConfig(filepath.Join(dir, "pants.toml"))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var ids []string
+		for _, r := range cfg.repos {
+			ids = append(ids, r.ID)
+		}
+		if got := strings.Join(ids, ","); got != c.repos {
+			t.Errorf("%s: repos %s, want %s", c.name, got, c.repos)
+		}
+		if got := cfg.scala[cfg.defaultResolve]; got != c.scala {
+			t.Errorf("%s: scala %q, want %q", c.name, got, c.scala)
+		}
+	}
+}
+
+func TestErrors(t *testing.T) {
+	cases := []struct {
+		files map[string]string
+		want  string
+	}{
+		{map[string]string{"pants.toml": "[coursier]\nrepos = [\"https://a\"\n"}, "pants.toml:3: unterminated array"},
+		{map[string]string{"pants.toml": "[coursier\n"}, "pants.toml:1: expected ]"},
+		{map[string]string{"pants.toml": "", "BUILD": "jvm_artifact(group = 'a\n"}, "BUILD:1: unterminated string"},
+		{map[string]string{"pants.toml": "", "BUILD": "python_sources()"}, "no jvm_artifact or scala_artifact targets"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		write(t, dir, c.files)
+		_, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("got %v, want %s", err, c.want)
+		}
+	}
+}
+
+func TestDetect(t *testing.T) {
+	dir := t.TempDir()
+	if (Extractor{}).Detect(dir) {
+		t.Error("detected an empty directory")
+	}
+	write(t, dir, map[string]string{"pants.toml": ""})
+	if !(Extractor{}).Detect(dir) {
+		t.Error("pants.toml not detected")
+	}
+}
+
+type source func(context.Context, model.Repository, string, string) ([]string, error)
+
+func (s source) Versions(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+	return s(ctx, r, g, a)
+}
+
+func TestEndToEnd(t *testing.T) {
+	p := extractDir(t, map[string]string{
+		"pants.toml": "[coursier]\nrepos = [\"https://repo1.maven.org/maven2\"]\n",
+		"BUILD":      `scala_artifact(group = "org.typelevel", artifact = "cats-core", version = "2.9.0")`,
+	})
+	client := source(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
+		if r != model.MavenCentral || g+":"+a != "org.typelevel:cats-core_2.13" {
+			t.Errorf("unexpected lookup %s %s:%s", r.ID, g, a)
+		}
+		return []string{"2.9.0", "2.10.0"}, nil
+	})
+	report := check.Run(t.Context(), p, check.Options{MetadataClient: client})
+	if len(report.Errors) > 0 || len(report.Results) != 1 {
+		t.Fatalf("report: %+v", report)
+	}
+	if r := report.Results[0]; r.Status != "outdated" || r.Minor != "2.10.0" || r.Module != "(root)" {
+		t.Errorf("result: %+v", r)
+	}
+}
