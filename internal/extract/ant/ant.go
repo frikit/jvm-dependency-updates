@@ -1,0 +1,343 @@
+// Package ant reads Ant builds statically: Ivy's ivy.xml and ivysettings.xml,
+// and the dependencies Maven Resolver Ant Tasks (or the older maven-ant-tasks)
+// declare in build.xml. Ant itself is never run.
+package ant
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+type Extractor struct{}
+
+func (Extractor) Name() string { return "ant" }
+
+var declaresDependencies = regexp.MustCompile(`<([\w.-]+:)?dependenc(y|ies)[\s/>]|\binline\s*=\s*["']true`)
+
+func (Extractor) Detect(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "ivy.xml")); err == nil {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "build.xml"))
+	return err == nil && declaresDependencies.Match(data)
+}
+
+func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}}
+	buildFile := filepath.Join(root, "build.xml")
+	b.props.define("basedir", root)
+	b.props.define("ant.file", buildFile)
+	if _, err := os.Stat(buildFile); err == nil {
+		if err := b.read(buildFile); err != nil {
+			return nil, err
+		}
+	}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
+
+	ivyFile := filepath.Join(root, "ivy.xml")
+	_, ivyErr := os.Stat(ivyFile)
+	if ivyErr == nil || len(b.ivyDeps) > 0 {
+		settings := &ivySettings{props: b.props, visited: map[string]bool{}}
+		settingsFile := b.ivySettings
+		if settingsFile == "" {
+			settingsFile = filepath.Join(root, "ivysettings.xml")
+		}
+		if _, err := os.Stat(settingsFile); err == nil {
+			if err := settings.read(settingsFile); err != nil {
+				return nil, err
+			}
+		} else {
+			// Ivy's built-in settings resolve from Maven Central.
+			settings.repos = []model.Repository{model.MavenCentral}
+		}
+		// Settings come first: their properties can be used in ivy.xml.
+		var deps []model.Dependency
+		if ivyErr == nil {
+			if deps, err = readIvy(ivyFile, b.props); err != nil {
+				return nil, err
+			}
+		}
+		deps = append(deps, b.ivyDeps...)
+		p.Warnings = append(p.Warnings, settings.warnings...)
+		p.Modules = append(p.Modules, model.Module{Name: "ivy", Dependencies: deps, Repositories: settings.repos})
+	}
+
+	if len(b.deps) > 0 {
+		b.manage()
+		repos := b.repos
+		// Resolver Ant Tasks fall back to resolver.repositories (Central only),
+		// maven-ant-tasks to central, when a task names no repositories.
+		if !b.redefined && (b.tasks == 0 || b.tasksWithRepos < b.tasks) {
+			repos = append([]model.Repository{model.MavenCentral}, repos...)
+		}
+		p.Modules = append(p.Modules, model.Module{Name: "build.xml", Dependencies: b.deps, Repositories: dedupe(repos)})
+	}
+	p.Warnings = append(p.Warnings, b.warnings...)
+	if len(p.Modules) == 0 {
+		return nil, fmt.Errorf("no ivy.xml and no dependencies declared in build.xml in %s", root)
+	}
+	return p, nil
+}
+
+func dedupe(repos []model.Repository) []model.Repository {
+	var out []model.Repository
+	for _, r := range repos {
+		out = addRepository(out, r)
+	}
+	return out
+}
+
+// build collects what build.xml and the files it imports declare.
+type build struct {
+	props       *props
+	visited     map[string]bool
+	deps        []model.Dependency // Maven Resolver Ant Tasks / maven-ant-tasks
+	ivyDeps     []model.Dependency // inline Ivy tasks
+	managed     map[string]bool
+	boms        []string
+	repos       []model.Repository
+	ivySettings string
+	// Resolve tasks, and how many of them name their own repositories.
+	tasks, tasksWithRepos int
+	redefined             bool // resolver.repositories replaced
+	warnings              []string
+}
+
+func (b *build) read(file string) error {
+	if b.visited[file] {
+		return nil
+	}
+	b.visited[file] = true
+	root, err := readXML(file)
+	if err != nil {
+		return err
+	}
+	return b.walk(file, root)
+}
+
+func (b *build) warn(file string, line int, format string, args ...any) {
+	b.warnings = append(b.warnings, fmt.Sprintf("%s:%d: ", file, line)+fmt.Sprintf(format, args...))
+}
+
+func ivyNamespace(n *node) bool { return strings.Contains(n.space, "org.apache.ivy") }
+
+func (b *build) walk(file string, n *node) error {
+	for _, c := range n.children {
+		switch c.name {
+		case "property":
+			if c.parent.name != "project" && c.parent.name != "target" {
+				break // e.g. <ant><property> passes a value to a sub-build
+			}
+			if f := c.attr("file"); f != "" {
+				f, _ = b.props.expand(f)
+				b.props.addFile(resolvePath(file, f))
+			} else if name := c.attr("name"); name != "" {
+				v := c.attr("value")
+				if v == "" {
+					v = c.attr("location")
+				}
+				v, _ = b.props.expand(v)
+				b.props.define(name, v)
+			}
+			continue
+		case "import", "include":
+			if f := c.attr("file"); f != "" && c.parent.name == "project" {
+				target, unresolved := b.props.expand(f)
+				target = resolvePath(file, target)
+				if _, err := os.Stat(target); unresolved != "" || err != nil {
+					if c.attr("optional") != "true" {
+						b.warn(file, c.line, "imported file %s not found", f)
+					}
+				} else if err := b.read(target); err != nil {
+					return err
+				}
+				continue
+			}
+		case "settings", "configure":
+			if f := c.attr("file"); f != "" && b.ivySettings == "" && (ivyNamespace(c) || strings.Contains(strings.ToLower(f), "ivy")) {
+				f, _ = b.props.expand(f)
+				b.ivySettings = resolvePath(file, f)
+				continue
+			}
+		case "dependency":
+			if err := b.dependency(file, c); err != nil {
+				return err
+			}
+			continue
+		case "dependencies":
+			if f := c.attr("file"); f != "" {
+				f, _ = b.props.expand(f)
+				if err := b.textFile(resolvePath(file, f)); err != nil {
+					return err
+				}
+			}
+			if c.attr("pomRef") != "" || c.attr("pomRefId") != "" {
+				b.warn(file, c.line, "dependencies taken from a POM are not read here; check the POM with jvmup --tool maven")
+			}
+			if strings.Contains(c.space, "org.apache.maven.artifact.ant") || c.attr("pathId") != "" || c.attr("filesetId") != "" {
+				b.task(c, "remoteRepository")
+			}
+		case "resolve", "retrieve", "cachepath", "cachefileset":
+			if c.attr("inline") == "true" || ivyNamespace(c) {
+				if c.attr("inline") == "true" {
+					b.ivyDeps = append(b.ivyDeps, ivyDependency(file, c.line, c.attr("organisation"), c.attr("module"), c.attr("revision"), c.attr("conf"), b.props))
+				}
+			} else if c.name == "resolve" {
+				b.task(c, "remoterepo", "remoterepos")
+			}
+		case "remoterepo", "remoteRepository", "remoterepos":
+			if c.attr("id") == "resolver.repositories" {
+				b.redefined = true
+			}
+			if c.within("deploy", "install", "snapshotrepo") {
+				continue
+			}
+			if u := c.attr("url"); u != "" {
+				expanded, unresolved := b.props.expand(u)
+				if r, ok := repository(c.attr("id"), expanded); ok && unresolved == "" {
+					b.repos = append(b.repos, r)
+				} else if !strings.HasPrefix(expanded, "file:") {
+					b.warn(file, c.line, "repository %q has a URL jvmup cannot use: %s", c.attr("id"), redact(expanded))
+				}
+			}
+		case "pom":
+			if c.attr("file") != "" {
+				b.warn(file, c.line, "dependencies in %s are not read here; check it with jvmup --tool maven", c.attr("file"))
+			}
+		}
+		if err := b.walk(file, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *build) task(n *node, repoElements ...string) {
+	b.tasks++
+	if n.has(repoElements...) {
+		b.tasksWithRepos++
+	}
+}
+
+func (b *build) dependency(file string, n *node) error {
+	if n.attr("refid") != "" {
+		return nil
+	}
+	if n.attr("org") != "" || n.attr("rev") != "" {
+		// Ivy 2.3+ inline dependencies nested in an Ivy task.
+		b.ivyDeps = append(b.ivyDeps, ivyDependency(file, n.line, n.attr("org"), n.attr("name"), n.attr("rev"), n.attr("conf"), b.props))
+		return nil
+	}
+	if n.parent.name != "dependencies" && n.attr("id") == "" {
+		return nil
+	}
+	var c coords
+	if s := n.attr("coords"); s != "" {
+		var ok bool
+		if c, ok = parseCoords(s); !ok {
+			return fmt.Errorf("%s:%d: bad dependency coordinates %q, expected <groupId>:<artifactId>:<version>[[:<type>[:<classifier>]]:<scope>]", file, n.line, s)
+		}
+	} else {
+		c = coords{group: n.attr("groupId"), artifact: n.attr("artifactId"), version: n.attr("version"), typ: n.attr("type"), scope: n.attr("scope")}
+		if c.group == "" || c.artifact == "" {
+			return fmt.Errorf("%s:%d: dependency without groupId and artifactId", file, n.line)
+		}
+	}
+	b.add(c, &model.Source{File: file, Line: n.line}, n.within("dependencyManagement"), n.attr("systemPath") != "")
+	return nil
+}
+
+func (b *build) add(c coords, src *model.Source, managed, system bool) {
+	var bad string
+	for _, f := range []*string{&c.group, &c.artifact, &c.version, &c.typ, &c.scope} {
+		var unresolved string
+		if *f, unresolved = b.props.expand(*f); unresolved != "" && bad == "" {
+			bad = unresolved
+		}
+	}
+	d := model.Dependency{Group: c.group, Artifact: c.artifact, Version: c.version, Scope: c.scope, Source: src}
+	switch {
+	case c.typ == "pom" && c.scope == "import":
+		d.Kind = model.KindBOM
+		b.boms = append(b.boms, c.group+":"+c.artifact)
+	case managed:
+		d.Scope = "dependencyManagement"
+		b.managed[c.group+":"+c.artifact] = true
+	}
+	switch {
+	case bad != "":
+		d.Unchecked = "unresolved property " + bad
+	case system || c.scope == "system":
+		d.Unchecked = "system-scoped dependency"
+	}
+	b.deps = append(b.deps, d)
+}
+
+// manage names the owner of every dependency declared without a version.
+func (b *build) manage() {
+	for i := range b.deps {
+		d := &b.deps[i]
+		if strings.TrimSpace(d.Version) != "" || d.Unchecked != "" {
+			continue
+		}
+		switch {
+		case b.managed[d.Group+":"+d.Artifact]:
+			d.ManagedBy = "dependencyManagement"
+		case len(b.boms) > 0:
+			d.ManagedBy = "bom " + b.boms[0]
+		}
+	}
+}
+
+// textFile reads <dependencies file="...">: one coords string per line,
+// everything after # is a comment.
+func (b *build) textFile(file string) error {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		b.warnings = append(b.warnings, "dependencies file not found: "+file)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s := bufio.NewScanner(bytes.NewReader(data))
+	for line := 1; s.Scan(); line++ {
+		text, _, _ := strings.Cut(s.Text(), "#")
+		if text = strings.TrimSpace(text); text == "" {
+			continue
+		}
+		c, ok := parseCoords(text)
+		if !ok {
+			return fmt.Errorf("%s:%d: bad dependency coordinates %q", file, line, text)
+		}
+		b.add(c, &model.Source{File: file, Line: line}, false, false)
+	}
+	return s.Err()
+}
+
+type coords struct{ group, artifact, version, typ, classifier, scope string }
+
+// The format of Dependency.setCoords in maven-resolver-ant-tasks.
+var coordsPattern = regexp.MustCompile(`^([^: ]+):([^: ]+):([^: ]+)((:([^: ]+)(:([^: ]+))?)?:([^: ]+))?$`)
+
+func parseCoords(s string) (coords, bool) {
+	m := coordsPattern.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return coords{}, false
+	}
+	return coords{group: m[1], artifact: m[2], version: m[3], typ: m[6], classifier: m[8], scope: m[9]}, true
+}

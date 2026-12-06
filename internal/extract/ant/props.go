@@ -1,0 +1,138 @@
+package ant
+
+import (
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// props holds Ant and Ivy properties in definition order. Ant properties are
+// immutable, so the first definition wins.
+type props struct {
+	sources []propSource
+}
+
+type propSource struct {
+	name, value string
+	file        []byte // a whole .properties file when non-nil
+}
+
+func (p *props) define(name, value string) {
+	p.sources = append(p.sources, propSource{name: name, value: value})
+}
+
+func (p *props) addFile(path string) {
+	if data, err := os.ReadFile(path); err == nil {
+		p.sources = append(p.sources, propSource{file: data})
+	}
+}
+
+func (p *props) lookup(name string) (string, bool) {
+	for _, s := range p.sources {
+		if s.file != nil {
+			if v, _, ok := extract.Property(s.file, name); ok {
+				return v, true
+			}
+		} else if s.name == name {
+			return s.value, true
+		}
+	}
+	return "", false
+}
+
+// expand replaces ${name} references. It returns the first reference it
+// could not resolve, or "".
+func (p *props) expand(s string) (string, string) {
+	return p.expandDepth(s, 0)
+}
+
+func (p *props) expandDepth(s string, depth int) (string, string) {
+	if !strings.Contains(s, "$") {
+		return s, ""
+	}
+	var b strings.Builder
+	unresolved := ""
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		if s[i+1] == '$' {
+			b.WriteByte('$')
+			i++
+			continue
+		}
+		end := strings.IndexByte(s[i:], '}')
+		if s[i+1] != '{' || end < 0 {
+			b.WriteByte(s[i])
+			continue
+		}
+		ref := s[i : i+end+1]
+		name := ref[2 : len(ref)-1]
+		v, ok := p.lookup(name)
+		if ok && depth < 10 {
+			var inner string
+			v, inner = p.expandDepth(v, depth+1)
+			if inner != "" && unresolved == "" {
+				unresolved = inner
+			}
+		} else {
+			v = ref
+			if unresolved == "" {
+				unresolved = ref
+			}
+		}
+		b.WriteString(v)
+		i += end
+	}
+	return b.String(), unresolved
+}
+
+var centralURLs = map[string]bool{
+	"https://repo1.maven.org/maven2":       true,
+	"http://repo1.maven.org/maven2":        true,
+	"https://repo.maven.apache.org/maven2": true,
+	"http://repo.maven.apache.org/maven2":  true,
+}
+
+// repository builds a Maven repository without credentials. It reports false
+// for URLs jvmup cannot look up (local paths, unknown schemes).
+func repository(id, raw string) (model.Repository, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return model.Repository{}, false
+	}
+	u.User = nil
+	if centralURLs[strings.TrimSuffix(u.String(), "/")] {
+		return model.MavenCentral, true
+	}
+	if id == "" || strings.Contains(id, "@") {
+		id = u.Hostname()
+	}
+	return model.Repository{ID: id, URL: u.String()}, true
+}
+
+func addRepository(list []model.Repository, r model.Repository) []model.Repository {
+	for _, have := range list {
+		if strings.TrimSuffix(have.URL, "/") == strings.TrimSuffix(r.URL, "/") {
+			return list
+		}
+	}
+	return append(list, r)
+}
+
+// dynamicRevision reports Ivy revisions that select a version at
+// resolution time: latest.<status>, 1.+, and ranges in either bracket style.
+func dynamicRevision(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false
+	}
+	if strings.HasPrefix(v, "latest.") || strings.HasSuffix(v, "+") || v == "*" {
+		return true
+	}
+	return strings.ContainsAny(v[:1], "[]()") || strings.ContainsAny(v[len(v)-1:], "[]()")
+}
