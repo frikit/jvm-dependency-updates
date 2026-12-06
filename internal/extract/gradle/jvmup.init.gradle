@@ -76,13 +76,17 @@ def libraryDependencies(project) {
         // KGP toolchain defaults can be versionless until resolution. Keep tools
         // with explicit version overrides and dependencies in user-facing scopes.
         def kotlinTools = kotlinPlugin && config.canBeResolved && config.name ==~
-            /kotlin(?:BuildToolsApiClasspath|(?:Native)?Compiler(?:Plugin)?Classpath.*|InternalAbiValidation|KlibCommonizerClasspath)/
+            /kotlin(?:BuildToolsApiClasspath|(?:Native)?Compiler(?:Plugin)?Classpath.*|InternalAbiValidation|AbiValidationCompatClasspath|KlibCommonizerClasspath)/
+        // KGP 2.4+ adds this classpath to every Kotlin project and pins its build tools
+        // itself (kotlin-build-tools-impl strictly 2.4.0), so no version in it is the user's.
+        def kotlinPinned = kotlinTools && config.name == 'kotlinAbiValidationCompatClasspath'
 
         // Only read direct declarations. Accessing incoming.dependencies runs plugin
         // dependency hooks, which can resolve configurations during model collection.
         config.dependencies.withType(ExternalModuleDependency).each {
             def dep = declaration(it, config.name, libraryKind(it))
-            if (kotlinTools && dep.group == 'org.jetbrains.kotlin' && (!dep.version || dep.version == kotlinPlugin.pluginVersion)) return
+            if (kotlinTools && dep.group == 'org.jetbrains.kotlin' &&
+                (kotlinPinned || !dep.version || dep.version == kotlinPlugin.pluginVersion)) return
             deps << dep
         }
         config.dependencyConstraints.each {
