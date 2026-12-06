@@ -17,9 +17,13 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/bazel"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/buck2"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/gradle"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/maven"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/mill"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/pants"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/please"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/sbt"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -46,6 +50,10 @@ var extractors = []extract.Extractor{
 	mill.Extractor{},
 	gradle.Extractor{},
 	maven.Extractor{},
+	bazel.Extractor{},
+	pants.Extractor{},
+	please.Extractor{},
+	buck2.Extractor{},
 }
 
 const usage = `jvmup reports available dependency and plugin updates for JVM builds.
