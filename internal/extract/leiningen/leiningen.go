@@ -149,6 +149,8 @@ func (p *parser) key(k, v edn.Value, profile string) error {
 		p.pluginRepos = append(p.pluginRepos, p.repositories(v)...)
 	case "parent-project":
 		return p.parent(v)
+	case "mirrors":
+		p.warnf(k.Line, ":mirrors are not applied; lookups use the declared repository URLs")
 	case "profiles":
 		if profile != "" {
 			return nil
@@ -252,7 +254,7 @@ func (p *parser) repositories(v edn.Value) []model.Repository {
 	case edn.Vector:
 		for _, e := range v.Items {
 			if e.Kind != edn.Vector || len(e.Items) != 2 {
-				p.warnf(e.Line, "repository is not an [id url] vector; not used: %s", e)
+				p.warnf(e.Line, "repository is not an [id url] vector; not used")
 				continue
 			}
 			pairs = append(pairs, [2]edn.Value{e.Items[0], e.Items[1]})
@@ -262,7 +264,7 @@ func (p *parser) repositories(v edn.Value) []model.Repository {
 			pairs = append(pairs, [2]edn.Value{v.Items[i], v.Items[i+1]})
 		}
 	default:
-		p.warnf(v.Line, "repositories are not literal data; not used: %s", v)
+		p.warnf(v.Line, "repositories are not literal data; not used")
 		return nil
 	}
 	var out []model.Repository
@@ -273,7 +275,7 @@ func (p *parser) repositories(v edn.Value) []model.Repository {
 		}
 		if id.Kind != edn.String || desc.Kind != edn.String {
 			if desc.Kind != edn.Nil {
-				p.warnf(id.Line, "repository %s has no literal id and URL; not used", id)
+				p.warnf(id.Line, "repository has no literal id and URL; not used")
 			}
 			continue
 		}

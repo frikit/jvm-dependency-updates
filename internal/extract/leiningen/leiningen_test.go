@@ -151,6 +151,12 @@ func TestRepositories(t *testing.T) {
 			[]model.Repository{model.MavenCentral, model.Clojars}, []model.Repository{model.MavenCentral, model.Clojars, corp}, 0},
 		{"computed and malformed", `:repositories [["env" ~(System/getenv "REPO")] ["one"] ["nil" nil] ["file" "file:///tmp/r"]]`,
 			[]model.Repository{model.MavenCentral, model.Clojars}, nil, 3},
+		{"malformed with credentials", `:repositories [["bad" "https://u:secret@x.example.com/" "extra"] "https://u:secret@y.example.com/"]`,
+			[]model.Repository{model.MavenCentral, model.Clojars}, nil, 2},
+		{"computed with credentials", `:repositories ~(conj [] ["c" "https://u:secret@x.example.com/"])`,
+			[]model.Repository{model.MavenCentral, model.Clojars}, nil, 1},
+		{"mirrors", `:mirrors {"central" {:url "https://mirror.example.com/"}}`,
+			[]model.Repository{model.MavenCentral, model.Clojars}, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractString(t, "(defproject app \"1\" :dependencies [[a/a \"1\"]]\n "+tc.repos+")")
