@@ -16,10 +16,11 @@ change behaviour.
 - sbt, Maven and Gradle: a process the build tool leaves running with its
   output open (such as a Gradle daemon) no longer makes `jvmup` hang after
   the build tool exits.
-- Groundwork for Windows, which is still not supported: `file:` URLs with a
-  drive letter (`file:/C:/Users/me/.m2/repository`) are read, Maven runs
-  `mvnw.cmd`, colours are turned on in the console or left out, and the
-  repository checks out with LF line endings.
+- Groundwork for Windows, which is still not supported and has not been
+  run there: code to read `file:` URLs with a drive letter
+  (`file:/C:/Users/me/.m2/repository`), run `mvnw.cmd`, and turn colours on
+  in the console or leave them out. The repository checks out with LF line
+  endings.
 
 ## 0.3.1 — 2026-12-06
 

@@ -105,7 +105,8 @@ on `PATH` or set `JVMUP_BIN`.
 
 ## Windows
 
-Not supported yet. macOS and Linux are supported. Some pieces work:
-`file:` repository URLs with a drive letter, `mvnw.cmd` and `gradlew.bat`,
-and colours in the console. The unit tests run on Windows in CI but may
-fail, and the sbt, Mill, Maven and Gradle exports are not tested there.
+Not supported yet. macOS and Linux are supported. Code for `file:`
+repository URLs with a drive letter, `mvnw.cmd` and console colours is in
+place but has not been run on Windows. The unit tests run on Windows in CI
+but may fail, and the sbt, Mill, Maven and Gradle exports are not tested
+there.
