@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-06
+
 - `--tool` no longer runs a build tool in a folder without that tool's
   build files. sbt and Mill created `project/`, `target/` or `out/` there
   and reported their own version; Gradle reported nothing and exited 0.
