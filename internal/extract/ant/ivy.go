@@ -1,0 +1,226 @@
+package ant
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// Stock files under ${ivy.default.settings.dir} that bring in the "public"
+// resolver, an ibiblio resolver on Maven Central.
+var stockCentral = map[string]bool{
+	"ivysettings.xml":               true,
+	"ivysettings-public.xml":        true,
+	"ivysettings-main-chain.xml":    true,
+	"ivysettings-default-chain.xml": true,
+}
+
+// m2Pattern is the artifact pattern of an m2compatible ibiblio resolver.
+const m2Pattern = "[organisation]/[module]/[revision]/[artifact]-[revision](-[classifier]).[ext]"
+
+type ivySettings struct {
+	props    *props
+	repos    []model.Repository
+	warnings []string
+	visited  map[string]bool
+}
+
+// read collects the Maven-layout repositories an ivysettings file declares.
+// Other resolver types use Ivy patterns the model cannot express.
+func (s *ivySettings) read(file string) error {
+	if s.visited[file] || len(s.visited) > 20 {
+		return nil
+	}
+	s.visited[file] = true
+	root, err := readXML(file)
+	if err != nil {
+		return err
+	}
+	s.walk(file, root, false)
+	return nil
+}
+
+func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
+	for _, c := range n.children {
+		switch {
+		case c.name == "property":
+			if name := c.attr("name"); name != "" {
+				v, _ := s.props.expand(c.attr("value"))
+				s.props.define(name, v)
+			}
+		case c.name == "properties":
+			if f := c.attr("file"); f != "" {
+				f, _ = s.props.expand(f)
+				s.props.addFile(resolvePath(file, f))
+			}
+		case c.name == "include":
+			s.include(file, c)
+		case c.name == "resolvers" || inResolvers && (c.name == "chain" || c.name == "dual"):
+			s.walk(file, c, true)
+		case inResolvers && c.name == "resolver":
+			// a reference to a resolver declared elsewhere
+		case inResolvers && c.name == "ibiblio":
+			s.ibiblio(file, c)
+		case inResolvers:
+			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q (%s) uses a layout jvmup cannot read; dependencies only available there are reported as not found",
+				file, c.line, c.attr("name"), c.name))
+		}
+	}
+}
+
+func (s *ivySettings) include(file string, n *node) {
+	raw := n.attr("file")
+	if raw == "" {
+		raw = n.attr("url")
+	}
+	if strings.Contains(raw, "${ivy.default.settings.dir}") {
+		if stockCentral[path.Base(raw)] {
+			s.repos = addRepository(s.repos, model.MavenCentral)
+		}
+		return
+	}
+	target, unresolved := s.props.expand(raw)
+	if unresolved != "" {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: cannot read included Ivy settings %s: unresolved %s", file, n.line, raw, unresolved))
+		return
+	}
+	if n.attr("url") != "" {
+		u, err := url.Parse(target)
+		if err != nil || u.Scheme != "file" {
+			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: included Ivy settings %s were not read", file, n.line, target))
+			return
+		}
+		target = u.Path
+	}
+	target = resolvePath(file, target)
+	if _, err := os.Stat(target); err != nil {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: included Ivy settings %s not found", file, n.line, target))
+		return
+	}
+	if err := s.read(target); err != nil {
+		s.warnings = append(s.warnings, err.Error())
+	}
+}
+
+func (s *ivySettings) ibiblio(file string, n *node) {
+	if n.attr("m2compatible") != "true" {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q uses the Maven 1 layout; jvmup cannot read it", file, n.line, n.attr("name")))
+		return
+	}
+	if p := n.attr("pattern"); p != "" && p != m2Pattern {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q uses a custom pattern; jvmup cannot read it", file, n.line, n.attr("name")))
+		return
+	}
+	root, unresolved := s.props.expand(n.attr("root"))
+	if root == "" {
+		s.repos = addRepository(s.repos, model.MavenCentral)
+		return
+	}
+	r, ok := repository(n.attr("name"), root)
+	if unresolved != "" || !ok {
+		if !strings.HasPrefix(root, "file:") {
+			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact(root)))
+		}
+		return
+	}
+	s.repos = addRepository(s.repos, r)
+}
+
+// readIvy returns the dependencies of an ivy.xml file.
+func readIvy(file string, p *props) ([]model.Dependency, error) {
+	root, err := readXML(file)
+	if err != nil {
+		return nil, err
+	}
+	if root.name != "ivy-module" {
+		return nil, fmt.Errorf("%s:%d: expected <ivy-module>, found <%s>", file, root.line, root.name)
+	}
+	org := ""
+	var deps []model.Dependency
+	for _, c := range root.children {
+		switch c.name {
+		case "info":
+			org = c.attr("organisation")
+		case "dependencies":
+			for _, d := range c.children {
+				if d.name != "dependency" {
+					continue // exclude, override, conflict
+				}
+				conf := d.attr("conf")
+				if conf == "" {
+					var names []string
+					for _, cc := range d.children {
+						if cc.name == "conf" && cc.attr("name") != "" {
+							names = append(names, cc.attr("name"))
+						}
+					}
+					conf = strings.Join(names, ",")
+				}
+				if conf == "" {
+					conf = c.attr("defaultconf")
+				}
+				group := d.attr("org")
+				if group == "" {
+					group = org
+				}
+				deps = append(deps, ivyDependency(file, d.line, group, d.attr("name"), d.attr("rev"), conf, p))
+			}
+		}
+	}
+	return deps, nil
+}
+
+func ivyDependency(file string, line int, group, name, rev, conf string, p *props) model.Dependency {
+	var bad []string
+	for _, f := range []*string{&group, &name, &rev} {
+		var unresolved string
+		*f, unresolved = p.expand(*f)
+		if unresolved != "" {
+			bad = append(bad, unresolved)
+		}
+	}
+	d := model.Dependency{Group: group, Artifact: name, Version: rev, Scope: masterConfs(conf),
+		Source: &model.Source{File: file, Line: line}}
+	switch {
+	case len(bad) > 0:
+		d.Unchecked = "unresolved property " + bad[0]
+	case dynamicRevision(rev):
+		d.Unchecked = "dynamic version"
+	}
+	return d
+}
+
+// masterConfs turns an Ivy conf mapping such as "compile->default;test->*"
+// into the module's own configurations: "compile,test".
+func masterConfs(conf string) string {
+	var out []string
+	for _, mapping := range strings.Split(conf, ";") {
+		master, _, _ := strings.Cut(mapping, "->")
+		for _, c := range strings.Split(master, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				out = append(out, c)
+			}
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func resolvePath(from, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(filepath.Dir(from), p)
+}
+
+func redact(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return raw
+}

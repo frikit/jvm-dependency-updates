@@ -1,0 +1,410 @@
+package scripts
+
+import (
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
+)
+
+// JBang's repository aliases (DependencyUtil.aliasToRepos).
+var jbangAliases = map[string]string{
+	"mavencentral":             "https://repo.maven.apache.org/maven2/",
+	"central":                  "https://repo.maven.apache.org/maven2/",
+	"jbossorg":                 "https://repository.jboss.org/nexus/content/groups/public/",
+	"redhat":                   "https://maven.repository.redhat.com/ga/",
+	"jcenter":                  "https://jcenter.bintray.com/",
+	"google":                   "https://maven.google.com/",
+	"google-central":           "https://maven-central.storage-download.googleapis.com/maven2/",
+	"jitpack":                  "https://jitpack.io/",
+	"sponge":                   "https://repo.spongepowered.org/maven",
+	"central-portal-snapshots": "https://central.sonatype.com/repository/maven-snapshots/",
+	"sonatype-snapshots":       "https://oss.sonatype.org/content/repositories/snapshots",
+	"s01sonatype-snapshots":    "https://s01.oss.sonatype.org/content/repositories/snapshots",
+	"spring-snapshot":          "https://repo.spring.io/snapshot",
+	"spring-milestone":         "https://repo.spring.io/milestone",
+	"jogamp":                   "https://jogamp.org/deployment/maven",
+	"mvnpm":                    "https://repo.mvnpm.org/maven2",
+}
+
+var centralURLs = map[string]bool{
+	"https://repo1.maven.org/maven2":       true,
+	"http://repo1.maven.org/maven2":        true,
+	"https://repo.maven.apache.org/maven2": true,
+	"http://repo.maven.apache.org/maven2":  true,
+}
+
+// repository builds a Maven repository without credentials; false for
+// local or unknown locations.
+func repository(id, raw string) (model.Repository, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return model.Repository{}, false
+	}
+	u.User = nil
+	if centralURLs[strings.TrimSuffix(u.String(), "/")] {
+		return model.MavenCentral, true
+	}
+	if id == "" || strings.Contains(id, "@") || strings.Contains(id, "/") {
+		id = u.Hostname()
+	}
+	return model.Repository{ID: id, URL: u.String()}, true
+}
+
+func redact(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return raw
+}
+
+// dynamic reports Ivy/Grape selectors that pick a version at resolution time.
+func dynamic(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false
+	}
+	if v == "*" || strings.HasPrefix(v, "latest.") || strings.HasSuffix(v, "+") {
+		return true
+	}
+	return strings.ContainsAny(v[:1], "[]()") || strings.ContainsAny(v[len(v)-1:], "[]()")
+}
+
+// --- JBang ---
+
+// directiveLine follows JBang: the directive starts at column 0 and a
+// trailing " // comment" is dropped.
+var directiveLine = regexp.MustCompile(`^//(DEPS|REPOS)(?:\s+(.*?))?(?:\s//\s.*)?$`)
+
+// tokens splits on spaces, tabs, commas and semicolons; quotes group.
+var tokenPattern = regexp.MustCompile(`[^\s;,"']+|"([^"]*)"|'([^']*)'`)
+
+func tokens(s string) []string {
+	var out []string
+	for _, m := range tokenPattern.FindAllStringSubmatch(s, -1) {
+		switch {
+		case m[1] != "":
+			out = append(out, m[1])
+		case m[2] != "":
+			out = append(out, m[2])
+		default:
+			out = append(out, m[0])
+		}
+	}
+	return out
+}
+
+var gavPattern = regexp.MustCompile(`^([a-zA-Z0-9_.-]*):([a-zA-Z0-9_.-]*)(?::([^:@]*)(?::([^@]*))?)?(?:@(.*))?$`)
+var propertyRef = regexp.MustCompile(`\$\{[^}]*\}`)
+
+func (s *script) jbang() error {
+	urlDeps := false
+	for i, line := range strings.Split(s.src, "\n") {
+		m := directiveLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		for _, tok := range tokens(m[2]) {
+			if m[1] == "REPOS" {
+				s.jbangRepo(tok, i+1)
+			} else if s.jbangDep(tok, i+1) {
+				urlDeps = true
+			}
+		}
+	}
+	// JBang also reads @Grab and @GrabResolver, with its own repository rules.
+	sc := newScanner(s.src, !strings.HasSuffix(s.file, ".java") && !strings.HasSuffix(s.file, ".jsh"))
+	anns, err := sc.annotations("Grab", "GrabResolver")
+	if err != nil {
+		return err
+	}
+	for _, a := range anns {
+		if a.name == "GrabResolver" {
+			name, root, ok := resolverOf(a)
+			if !ok {
+				continue
+			}
+			if name == root {
+				s.jbangRepo(root, a.line)
+			} else {
+				s.jbangRepo(name+"="+root, a.line)
+			}
+			continue
+		}
+		c, tmpl := grabOf(a, "")
+		s.coordinate(c, tmpl, a.line)
+	}
+	// Managed versions: JBang allows one BOM, declared first.
+	bom := ""
+	for _, d := range s.deps {
+		if d.Kind == model.KindBOM && bom == "" {
+			bom = d.Group + ":" + d.Artifact
+		}
+	}
+	for i := range s.deps {
+		d := &s.deps[i]
+		if d.Version == "" && d.Unchecked == "" && bom != "" && d.Kind != model.KindBOM {
+			d.ManagedBy = "bom " + bom
+		}
+	}
+	if len(s.declaredRepos) == 0 {
+		s.repos = append([]model.Repository{model.MavenCentral}, s.repos...)
+	}
+	if urlDeps {
+		s.addRepo(model.Repository{ID: "jitpack", URL: jbangAliases["jitpack"]})
+	}
+	return nil
+}
+
+// jbangDep adds one //DEPS entry; it reports whether it was a URL that
+// JBang resolves through JitPack.
+func (s *script) jbangDep(tok string, line int) bool {
+	if strings.Contains(tok, "://") {
+		s.deps = append(s.deps, model.Dependency{Artifact: redact(tok), Source: s.source(line), Unchecked: "URL dependency resolved through JitPack"})
+		return true
+	}
+	// ${prop:default} may contain colons: hide references while matching.
+	refs := propertyRef.FindAllString(tok, -1)
+	masked := propertyRef.ReplaceAllString(tok, "\x00")
+	m := gavPattern.FindStringSubmatch(masked)
+	if m == nil || m[1] == "" || m[2] == "" {
+		s.deps = append(s.deps, model.Dependency{Artifact: tok, Source: s.source(line), Unchecked: "not a Maven coordinate"})
+		return false
+	}
+	unmask := func(v string) string {
+		for _, r := range refs {
+			v = strings.Replace(v, "\x00", r, 1)
+		}
+		return v
+	}
+	c := coordinate{group: unmask(m[1]), artifact: unmask(m[2]), version: unmask(m[3]), ext: m[5]}
+	s.coordinate(c, false, line)
+	return false
+}
+
+func (s *script) jbangRepo(tok string, line int) {
+	s.declaredRepos = append(s.declaredRepos, tok)
+	id, ref := "", tok
+	if eq := strings.IndexByte(tok, '='); eq > 0 {
+		if proto := strings.Index(tok, "://"); proto < 0 || eq < proto {
+			id, ref = tok[:eq], tok[eq+1:]
+		}
+	}
+	if u, ok := jbangAliases[strings.ToLower(ref)]; ok {
+		if id == "" {
+			id = strings.ToLower(ref)
+		}
+		ref = u
+	}
+	if strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "../") || strings.HasPrefix(ref, "file:") {
+		s.warn(line, "local repository %s is not checked", ref)
+		return
+	}
+	r, ok := repository(id, ref)
+	if !ok {
+		s.warn(line, "unrecognised repository %s", redact(ref))
+		return
+	}
+	s.addRepo(r)
+}
+
+// --- shared coordinate handling ---
+
+type coordinate struct{ group, artifact, version, classifier, ext string }
+
+// coordinate adds a dependency. Selectors the core does not recognise as
+// dynamic (Grape's "*", latest.milestone, ]1.0,2.0]) are marked here.
+func (s *script) coordinate(c coordinate, template bool, line int) {
+	d := model.Dependency{Group: c.group, Artifact: c.artifact, Version: c.version, Source: s.source(line)}
+	if c.ext == "pom" {
+		d.Kind = model.KindBOM
+	}
+	switch {
+	case template:
+		d.Unchecked = "coordinate uses string interpolation"
+	case strings.Contains(c.group+c.artifact+c.version, "${"):
+		d.Unchecked = "version uses a property: " + propertyRef.FindString(c.group+c.artifact+c.version)
+	case dynamic(c.version) && !version.IsDynamic(c.version):
+		d.Unchecked = "dynamic version"
+	}
+	s.deps = append(s.deps, d)
+}
+
+// grabOf reads @Grab('g:m:v'), @Grab('g#m;v') or the named form.
+func grabOf(a annotation, defaultVersion string) (coordinate, bool) {
+	template := false
+	if lits := a.positional("value"); len(lits) > 0 {
+		template = lits[0].template
+		return parseGrab(lits[0].value, defaultVersion), template
+	}
+	var c coordinate
+	for _, f := range []struct {
+		field *string
+		names []string
+	}{
+		{&c.group, []string{"group", "groupId", "organisation", "organization", "org"}},
+		{&c.artifact, []string{"module", "artifactId", "artifact"}},
+		{&c.version, []string{"version", "revision", "rev"}},
+		{&c.classifier, []string{"classifier"}},
+		{&c.ext, []string{"ext", "type"}},
+	} {
+		if l, ok := a.named(f.names...); ok {
+			*f.field = l.value
+			template = template || l.template
+		}
+	}
+	if c.version == "" {
+		c.version = defaultVersion
+	}
+	return c, template
+}
+
+var grabAttribute = regexp.MustCompile(`^[a-zA-Z0-9]+=[a-zA-Z0-9.*\[\]\-(),]*$`)
+
+// parseGrab follows Groovy's GrapeUtil: trailing ;key=value attributes are
+// dropped, the Ivy form group#module;version becomes group:module:version.
+func parseGrab(s, defaultVersion string) coordinate {
+	for {
+		semi := strings.LastIndexByte(s, ';')
+		if !grabAttribute.MatchString(s[semi+1:]) {
+			break
+		}
+		if semi < 0 {
+			s = ""
+			break
+		}
+		s = s[:semi]
+	}
+	s = strings.NewReplacer("#", ":", ";", ":").Replace(s)
+	var c coordinate
+	s, c.ext, _ = strings.Cut(s, "@")
+	parts := strings.Split(s, ":")
+	c.version = defaultVersion
+	for i, field := range []*string{&c.group, &c.artifact, &c.version, &c.classifier} {
+		if i < len(parts) {
+			*field = parts[i]
+		}
+	}
+	return c
+}
+
+// resolverOf reads @GrabResolver('url') or @GrabResolver(name=, root=).
+func resolverOf(a annotation) (name, root string, ok bool) {
+	if lits := a.positional("value"); len(lits) > 0 && lits[0].value != "" {
+		return lits[0].value, lits[0].value, true
+	}
+	n, _ := a.named("name")
+	r, ok := a.named("root")
+	if !ok {
+		return "", "", false
+	}
+	if n.value == "" {
+		n.value = r.value
+	}
+	return n.value, r.value, true
+}
+
+// --- Groovy Grape ---
+
+func (s *script) grape() error {
+	anns, err := newScanner(s.src, true).annotations("Grab", "GrabResolver")
+	if err != nil {
+		return err
+	}
+	for _, a := range anns {
+		if a.name == "GrabResolver" {
+			name, root, ok := resolverOf(a)
+			if !ok {
+				continue
+			}
+			s.declaredRepos = append(s.declaredRepos, root)
+			if v, ok := a.raw("m2Compatible"); ok && v == "false" {
+				s.warn(a.line, "resolver %s uses the Ivy layout; jvmup cannot read it", redact(root))
+				continue
+			}
+			r, ok := repository(name, root)
+			if !ok {
+				if !strings.HasPrefix(root, "file:") {
+					s.warn(a.line, "unrecognised resolver root %s", redact(root))
+				}
+				continue
+			}
+			s.addRepo(r)
+			continue
+		}
+		// Grape takes the newest version when none is given.
+		c, tmpl := grabOf(a, "*")
+		s.coordinate(c, tmpl, a.line)
+	}
+	// Grape's default chain ends in Maven Central (defaultGrapeConfig.xml);
+	// @GrabResolver adds to it.
+	s.repos = append([]model.Repository{model.MavenCentral}, without(s.repos, model.MavenCentral)...)
+	return nil
+}
+
+func without(list []model.Repository, r model.Repository) []model.Repository {
+	var out []model.Repository
+	for _, x := range list {
+		if x != r {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// --- Kotlin scripting ---
+
+func (s *script) kotlin() error {
+	anns, err := newScanner(s.src, true).annotations("DependsOn", "Repository")
+	if err != nil {
+		return err
+	}
+	urlRepos := false
+	for _, a := range anns {
+		for _, l := range a.positional("artifactsCoordinates", "repositoriesCoordinates") {
+			if a.name == "Repository" {
+				// MavenDependenciesResolver accepts anything java.net.URL
+				// parses; any such repository replaces Maven Central.
+				u, err := url.Parse(l.value)
+				if err != nil || u.Scheme == "" || len(u.Scheme) == 1 {
+					continue // a local directory, for the file-system resolver
+				}
+				urlRepos = true
+				s.declaredRepos = append(s.declaredRepos, l.value)
+				if r, ok := repository("", l.value); ok && !l.template {
+					s.addRepo(r)
+				} else if u.Scheme != "file" {
+					s.warn(a.line, "unrecognised repository %s", redact(l.value))
+				}
+				continue
+			}
+			s.kotlinDep(l, a.line)
+		}
+	}
+	if !urlRepos {
+		s.repos = []model.Repository{model.MavenCentral}
+	}
+	return nil
+}
+
+// kotlinDep reads Aether coordinates g:a[:ext[:classifier]]:v. Fewer than
+// two colons means a local file or directory.
+func (s *script) kotlinDep(l literal, line int) {
+	parts := strings.Split(l.value, ":")
+	if len(parts) < 3 {
+		s.deps = append(s.deps, model.Dependency{Artifact: l.value, Source: s.source(line), Unchecked: "local file dependency"})
+		return
+	}
+	if len(parts) > 5 {
+		s.deps = append(s.deps, model.Dependency{Artifact: l.value, Source: s.source(line), Unchecked: "unrecognised coordinate"})
+		return
+	}
+	c := coordinate{group: parts[0], artifact: parts[1], version: parts[len(parts)-1]}
+	if len(parts) >= 4 {
+		c.ext = parts[2]
+	}
+	s.coordinate(c, l.template, line)
+}

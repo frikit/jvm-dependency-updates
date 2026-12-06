@@ -1,0 +1,206 @@
+// Package scalacli reads scala-cli `//> using` directives from the sources
+// of a directory. scala-cli itself is never run.
+package scalacli
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+type Extractor struct{}
+
+func (Extractor) Name() string { return "scala-cli" }
+
+func source(name string) bool {
+	return strings.HasSuffix(name, ".scala") || strings.HasSuffix(name, ".sc") || strings.HasSuffix(name, ".java")
+}
+
+func (Extractor) Detect(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, "project.scala")); err == nil {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && source(e.Name()) {
+			if data, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && len(directives(data)) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// skipDir reports build output and tool directories scala-cli ignores.
+func skipDir(name string) bool {
+	switch name {
+	case ".scala-build", ".bsp", "target", "out", "node_modules":
+		return true
+	}
+	return strings.HasPrefix(name, ".")
+}
+
+// directive is one `//> using key values...` line.
+type directive struct {
+	file   string
+	line   int
+	key    string
+	values []string
+	test   bool // declared in a test source
+}
+
+func directives(data []byte) []directive {
+	var out []directive
+	for i, raw := range bytes.Split(data, []byte("\n")) {
+		line := strings.TrimSpace(strings.TrimSuffix(string(raw), "\r"))
+		rest, ok := strings.CutPrefix(line, "//>")
+		if !ok {
+			continue
+		}
+		rest, ok = strings.CutPrefix(strings.TrimSpace(rest), "using")
+		if !ok || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+			continue
+		}
+		words := split(rest)
+		if len(words) == 0 {
+			continue
+		}
+		out = append(out, directive{line: i + 1, key: words[0], values: words[1:]})
+	}
+	return out
+}
+
+// split breaks directive values on whitespace; double-quoted values may
+// contain spaces and backslash escapes.
+func split(s string) []string {
+	var out []string
+	var b strings.Builder
+	inWord, quoted := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quoted && c == '\\' && i+1 < len(s):
+			i++
+			b.WriteByte(s[i])
+		case c == '"':
+			quoted = !quoted
+			inWord = true
+		case !quoted && (c == ' ' || c == '\t'):
+			if inWord {
+				out = append(out, b.String())
+				b.Reset()
+				inWord = false
+			}
+		default:
+			b.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, b.String())
+	}
+	for i, w := range out {
+		// "a, b" is the deprecated comma-separated form.
+		out[i] = strings.TrimSuffix(w, ",")
+	}
+	return out
+}
+
+// testSource follows scala-cli: *.test.scala files and anything below a
+// directory named test belong to the test scope.
+func testSource(rel string) bool {
+	base := filepath.Base(rel)
+	for _, suffix := range []string{".test.scala", ".test.sc", ".test.java"} {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/") {
+		if part == "test" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	var all []directive
+	files := 0
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !source(d.Name()) {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		ds := directives(data)
+		if len(ds) > 0 {
+			files++
+		}
+		for _, d := range ds {
+			d.file, d.test = path, testSource(rel)
+			all = append(all, d)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if files == 0 {
+		return nil, fmt.Errorf("no scala-cli using directives found in %s", root)
+	}
+	// project.scala first, so its settings win, then path order.
+	sort.SliceStable(all, func(i, j int) bool {
+		pi, pj := filepath.Base(all[i].file) == "project.scala", filepath.Base(all[j].file) == "project.scala"
+		if pi != pj {
+			return pi
+		}
+		return all[i].file < all[j].file
+	})
+	b := newBuild()
+	for _, d := range all {
+		b.settings(d)
+	}
+	for _, d := range all {
+		if err := b.directive(d); err != nil {
+			return nil, err
+		}
+	}
+	m := model.Module{
+		Name:               filepath.Base(root),
+		ScalaVersion:       b.scala,
+		ScalaBinaryVersion: b.binary(),
+		Dependencies:       b.deps,
+		Repositories:       b.repositories(),
+	}
+	if m.Dependencies == nil {
+		m.Dependencies = []model.Dependency{}
+	}
+	return &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}, nil
+}
