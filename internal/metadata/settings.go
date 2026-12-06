@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -17,12 +19,47 @@ type server struct {
 	ID       string `xml:"id"`
 	Username string `xml:"username"`
 	Password string `xml:"password"`
+	// unresolved is the first ${...} expression that could not be expanded.
+	unresolved string
 }
 
 type mirror struct {
-	ID       string `xml:"id"`
-	URL      string `xml:"url"`
-	MirrorOf string `xml:"mirrorOf"`
+	ID         string `xml:"id"`
+	URL        string `xml:"url"`
+	MirrorOf   string `xml:"mirrorOf"`
+	unresolved string
+}
+
+var expression = regexp.MustCompile(`\$\{([^{}]*)\}`)
+
+// interpolate expands ${env.NAME} and ${user.home} in the fields as Maven
+// does when it reads settings.xml, and returns the first expression it could
+// not expand. Unexpanded expressions are left in place.
+func interpolate(home string, fields ...*string) string {
+	var unresolved string
+	for _, f := range fields {
+		*f = expression.ReplaceAllStringFunc(*f, func(m string) string {
+			name := m[2 : len(m)-1]
+			if v, ok := property(name, home); ok {
+				return v
+			}
+			if unresolved == "" {
+				unresolved = m
+			}
+			return m
+		})
+	}
+	return unresolved
+}
+
+func property(name, home string) (string, bool) {
+	if env, ok := strings.CutPrefix(name, "env."); ok {
+		return os.LookupEnv(env)
+	}
+	if name == "user.home" {
+		return home, true
+	}
+	return "", false
 }
 
 type settings struct {
@@ -45,6 +82,14 @@ func readSettings(home string) (settings, error) {
 	if err == nil {
 		if err := xml.Unmarshal(data, &s); err != nil {
 			return s, errors.New("invalid Maven settings.xml")
+		}
+		for i := range s.Servers {
+			v := &s.Servers[i]
+			v.unresolved = interpolate(home, &v.ID, &v.Username, &v.Password)
+		}
+		for i := range s.Mirrors {
+			m := &s.Mirrors[i]
+			m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return s, err
@@ -124,33 +169,50 @@ func mirrorMatches(pattern string, repo model.Repository) bool {
 	return match
 }
 
-func (s *settings) effective(r model.Repository) model.Repository {
+// effective returns the repository that serves r: its mirror, if any. A
+// mirror whose settings could not be expanded is an error; looking in r
+// instead would bypass the mirror.
+func (s *settings) effective(r model.Repository) (model.Repository, error) {
 	// Maven mirrors only replace Maven-layout repositories.
 	if r.Layout == "ivy" {
-		return r
+		return r, nil
+	}
+	use := func(m mirror) (model.Repository, error) {
+		if m.unresolved != "" {
+			return r, fmt.Errorf("settings.xml mirror %s: %s is not defined", m.ID, m.unresolved)
+		}
+		return model.Repository{ID: m.ID, URL: m.URL}, nil
 	}
 	// Maven gives an exact repository ID precedence over the first wildcard.
 	for _, m := range s.Mirrors {
 		if r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID {
-			return model.Repository{ID: m.ID, URL: m.URL}
+			return use(m)
 		}
 	}
 	for _, m := range s.Mirrors {
 		if mirrorMatches(m.MirrorOf, r) {
-			return model.Repository{ID: m.ID, URL: m.URL}
+			return use(m)
 		}
 	}
-	return r
+	return r, nil
 }
 
-func (s *settings) credentials(id string, u *url.URL) server {
+// credentials returns the credentials for repository id at u. The note
+// explains a settings.xml server entry that was ignored.
+func (s *settings) credentials(id string, u *url.URL) (server, string) {
 	c, ok := s.hosts[strings.ToLower(u.Host)]
 	if !ok {
 		c = s.hosts[strings.ToLower(u.Hostname())]
 	}
+	var note string
 	for _, v := range s.Servers {
 		if v.ID == id {
-			c = v
+			// An unexpanded ${env.X} is never sent: the entry is ignored.
+			if v.unresolved != "" {
+				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
+			} else {
+				c = v
+			}
 			break
 		}
 	}
@@ -167,5 +229,5 @@ func (s *settings) credentials(id string, u *url.URL) server {
 	if pass, ok := os.LookupEnv(prefix + "PASSWORD"); ok {
 		c.Password = pass
 	}
-	return c
+	return c, note
 }

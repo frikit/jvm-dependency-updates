@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -94,7 +95,10 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	if c.initErr != nil {
 		return nil, &Error{message: "cannot read repository settings: " + c.initErr.Error(), cause: c.initErr}
 	}
-	repo = c.settings.effective(repo)
+	repo, err := c.settings.effective(repo)
+	if err != nil {
+		return nil, &Error{message: err.Error(), cause: err}
+	}
 	// The ID is part of the key: two IDs on one URL may carry different credentials.
 	k := key{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
 	for {
@@ -155,15 +159,16 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 			return nil, errors.New("invalid Maven coordinate")
 		}
 	}
+	if isFileURL(repo.URL) {
+		root, err := localPath(repo.URL, runtime.GOOS)
+		if err != nil {
+			return nil, err
+		}
+		return localVersions(filepath.Join(root, filepath.Join(parts...)))
+	}
 	u, err := url.Parse(repo.URL)
 	if err != nil {
 		return nil, errors.New("invalid repository URL")
-	}
-	if u.Scheme == "file" {
-		if (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(u.Path) {
-			return nil, errors.New("expected a local absolute file repository path")
-		}
-		return localVersions(filepath.Join(u.Path, filepath.Join(parts...)))
 	}
 	if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("expected an HTTP(S) or file repository URL")
@@ -178,7 +183,8 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 		return nil, errors.New("invalid metadata request")
 	}
 	req.Header.Set("User-Agent", "jvmup")
-	if cred := c.settings.credentials(repo.ID, u); cred.Username != "" {
+	cred, note := c.settings.credentials(repo.ID, u)
+	if cred.Username != "" {
 		req.SetBasicAuth(cred.Username, cred.Password)
 	}
 	resp, err := c.http.Do(req)
@@ -206,8 +212,17 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
-		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode)}
+		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode) + authNote(resp.StatusCode, note)}
 	}
+}
+
+// authNote explains an authentication failure caused by a settings.xml
+// server entry that was ignored.
+func authNote(status int, note string) string {
+	if note == "" || (status != http.StatusUnauthorized && status != http.StatusForbidden) {
+		return ""
+	}
+	return " (" + note + ")"
 }
 
 func decode(r io.Reader) ([]string, error) {
@@ -284,7 +299,8 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *u
 		return nil, errors.New("invalid listing request")
 	}
 	req.Header.Set("User-Agent", "jvmup")
-	if cred := c.settings.credentials(repo.ID, &listing); cred.Username != "" {
+	cred, note := c.settings.credentials(repo.ID, &listing)
+	if cred.Username != "" {
 		req.SetBasicAuth(cred.Username, cred.Password)
 	}
 	resp, err := c.http.Do(req)
@@ -301,7 +317,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *u
 		return nil, nil
 	case http.StatusOK:
 	default:
-		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode)}
+		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + authNote(resp.StatusCode, note)}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
@@ -356,24 +372,31 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 	if repo.Layout == "ivy" {
 		return nil, nil
 	}
-	repo = c.settings.effective(repo)
+	repo, err := c.settings.effective(repo)
+	if err != nil {
+		return nil, err
+	}
 	parts := append(strings.Split(group, "."), artifact, version, artifact+"-"+version+".pom")
 	for _, p := range parts {
 		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\%\x00") {
 			return nil, errors.New("invalid Maven coordinate")
 		}
 	}
-	u, err := url.Parse(repo.URL)
-	if err != nil {
-		return nil, errors.New("invalid repository URL")
-	}
 	var body io.Reader
-	switch {
-	case u.Scheme == "file":
-		if (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(u.Path) {
-			return nil, errors.New("expected a local absolute file repository path")
+	var u *url.URL
+	if !isFileURL(repo.URL) {
+		var err error
+		if u, err = url.Parse(repo.URL); err != nil {
+			return nil, errors.New("invalid repository URL")
 		}
-		f, err := os.Open(filepath.Join(u.Path, filepath.Join(parts...)))
+	}
+	switch {
+	case u == nil:
+		root, err := localPath(repo.URL, runtime.GOOS)
+		if err != nil {
+			return nil, err
+		}
+		f, err := os.Open(filepath.Join(root, filepath.Join(parts...)))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -389,7 +412,7 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 			return nil, errors.New("invalid POM request")
 		}
 		req.Header.Set("User-Agent", "jvmup")
-		if cred := c.settings.credentials(repo.ID, u); cred.Username != "" {
+		if cred, _ := c.settings.credentials(repo.ID, u); cred.Username != "" {
 			req.SetBasicAuth(cred.Username, cred.Password)
 		}
 		select {
