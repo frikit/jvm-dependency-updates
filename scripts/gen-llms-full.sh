@@ -17,6 +17,7 @@ docs/integration/ci.md
 docs/integration/model.md
 docs/architecture.md
 docs/comparison.md
+docs/jvm-build-tools.md
 CONTRIBUTING.md
 AGENTS.md
 plugins/sbt/README.md

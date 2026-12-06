@@ -6,6 +6,9 @@ change behaviour.
 
 ## Unreleased
 
+- Documentation: a survey of JVM build tools (28 tools plus smaller ones),
+  how each declares dependencies, and which jvmup could support next.
+
 ## 0.2.1 — 2026-12-06
 
 - Old releases numbered by date (`commons-collections` `20040616`, `asm`

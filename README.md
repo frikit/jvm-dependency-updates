@@ -82,6 +82,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 | [Troubleshooting](docs/troubleshooting.md) | common errors |
 | [Architecture](docs/architecture.md) | design, invariants, packages |
 | [Comparison](docs/comparison.md) | other update checkers, side-by-side runs, gaps |
+| [JVM build tools](docs/jvm-build-tools.md) | every JVM build tool, how it declares dependencies, which jvmup could support next |
 | [Contributing](CONTRIBUTING.md) | setup, tests, releasing |
 | [AGENTS.md](AGENTS.md), [llms.txt](llms.txt), [llms-full.txt](llms-full.txt) | for coding agents and language models |
 
