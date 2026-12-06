@@ -122,3 +122,14 @@ func IsReleaseOf(candidate, current string) bool {
 	base := numericPrefix.FindString(trimV(current))
 	return base != "" && numericPrefix.FindString(trimV(candidate)) == base && Flavour(candidate) == Flavour(current)
 }
+
+// dateStamp matches a leading date in place of a version number: 20040616,
+// 20041228.180559 or 200307011623. Calendar versions such as 2023.0.1 have a
+// short first component and do not match.
+var dateStamp = regexp.MustCompile(`^(?:19|20)[0-9]{6,}(?:[^0-9]|$)`)
+
+// IsDateStamp reports whether v is numbered by a date rather than a version,
+// as old Maven Central uploads like commons-collections 20040616 are.
+func IsDateStamp(v string) bool {
+	return dateStamp.MatchString(trimV(v))
+}

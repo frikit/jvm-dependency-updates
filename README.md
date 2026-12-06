@@ -104,10 +104,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven profiles, Gradle included builds and `buildSrc` are not exported.
 * A failing repository does not turn a dependency "unchecked" when another
   repository answered; the failure is reported and `--strict` exits 2.
-* Old date-numbered releases can be offered as updates (`commons-collections`
-  3.2.2 → `20040616`), and relocation stubs are offered instead of the new
-  coordinates (`org.hibernate:hibernate-core` 7.x).
-* Not checked yet: the Gradle wrapper version, other `crossScalaVersions`
+* Not checked yet: other `crossScalaVersions`
   than the current one, Maven plugin dependencies, `annotationProcessorPaths`,
   `.mvn/extensions.xml` and the scalafmt version. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).

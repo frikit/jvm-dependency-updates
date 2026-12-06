@@ -93,6 +93,13 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := addCatalogSources(p); err != nil {
 		return nil, fmt.Errorf("read Gradle version catalog: %w", err)
 	}
+	wrapper, err := wrapperModule(p.Root)
+	if err != nil {
+		return nil, fmt.Errorf("read Gradle wrapper properties: %w", err)
+	}
+	if wrapper != nil {
+		p.Modules = append(p.Modules, *wrapper)
+	}
 	return p, nil
 }
 

@@ -20,6 +20,12 @@ type MetadataClient interface {
 	Versions(context.Context, model.Repository, string, string) ([]string, error)
 }
 
+// RelocationClient is implemented by metadata clients that can read a
+// version's POM. It returns nil, nil when the POM declares no relocation.
+type RelocationClient interface {
+	Relocation(context.Context, model.Repository, string, string, string) (*metadata.Relocation, error)
+}
+
 type Options struct {
 	Concurrency      int
 	AllowPreRelease  bool
@@ -37,6 +43,8 @@ type Result struct {
 	Major        string           `json:"major,omitempty"`
 	Latest       string           `json:"latest,omitempty"`
 	RepositoryID string           `json:"repositoryId,omitempty"`
+	// Relocation is set when the POM of Latest only points to new coordinates.
+	Relocation *metadata.Relocation `json:"relocation,omitempty"`
 }
 
 type Report struct {
@@ -157,7 +165,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			sources = append(sources, deps)
 		}
 	}
-	fetch(ctx, jobs, opts)
+	client := opts.MetadataClient
+	if client == nil {
+		client = metadata.NewClient(metadata.Options{Concurrency: opts.Concurrency})
+	}
+	fetch(ctx, client, jobs, opts.Concurrency)
 	// One line per repository and failure, not per coordinate: a dead
 	// repository otherwise floods the report.
 	type failure struct{ repo, message string }
@@ -186,22 +198,73 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s: %s (%d lookups, e.g. %s)", f.repo, f.message, len(coords), coords[0]))
 		}
 	}
+	latest := make([]*lookup, len(sources))
 	for i, deps := range sources {
 		if len(deps) > 0 {
-			evaluate(&report.Results[i], deps, opts.AllowPreRelease)
+			latest[i] = evaluate(&report.Results[i], deps, opts.AllowPreRelease)
 		}
+	}
+	if rc, ok := client.(RelocationClient); ok {
+		relocations(ctx, rc, report.Results, latest, opts.Concurrency)
 	}
 	return report
 }
 
-func fetch(ctx context.Context, jobs []*lookup, opts Options) {
-	n := opts.Concurrency
+// relocations marks results whose newest version is a relocation POM, such
+// as org.hibernate:hibernate-core 6 and later. A failed POM read is not an
+// error: the result is reported as it is.
+func relocations(ctx context.Context, client RelocationClient, results []Result, latest []*lookup, n int) {
+	type key struct {
+		repo                     model.Repository
+		group, artifact, version string
+	}
+	found := map[key]*metadata.Relocation{}
+	var keys []key
+	for i, r := range results {
+		if latest[i] == nil || r.Latest == "" || latest[i].repo.Layout == "ivy" {
+			continue
+		}
+		k := key{latest[i].repo, latest[i].group, latest[i].artifact, r.Latest}
+		if _, ok := found[k]; !ok {
+			found[k] = nil
+			keys = append(keys, k)
+		}
+	}
 	if n <= 0 {
 		n = 16
 	}
-	client := opts.MetadataClient
-	if client == nil {
-		client = metadata.NewClient(metadata.Options{Concurrency: n})
+	var mu sync.Mutex
+	queue := make(chan key)
+	var workers sync.WaitGroup
+	for range min(n, len(keys)) {
+		workers.Go(func() {
+			for k := range queue {
+				if ctx.Err() != nil {
+					continue
+				}
+				if rel, err := client.Relocation(ctx, k.repo, k.group, k.artifact, k.version); err == nil && rel != nil {
+					mu.Lock()
+					found[k] = rel
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	for _, k := range keys {
+		queue <- k
+	}
+	close(queue)
+	workers.Wait()
+	for i := range results {
+		if latest[i] != nil && results[i].Latest != "" {
+			results[i].Relocation = found[key{latest[i].repo, latest[i].group, latest[i].artifact, results[i].Latest}]
+		}
+	}
+}
+
+func fetch(ctx context.Context, client MetadataClient, jobs []*lookup, n int) {
+	if n <= 0 {
+		n = 16
 	}
 	queue := make(chan *lookup)
 	var workers sync.WaitGroup
@@ -255,14 +318,18 @@ func scalaLine(v string) string {
 	return "2." + scalaMajor(parts[1])
 }
 
-func evaluate(r *Result, repos []*lookup, allowPre bool) {
+// evaluate fills r from the looked-up versions and returns the lookup that
+// supplied r.Latest, if any.
+func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 	d := r.Dependency
 	currentPre := version.IsPreRelease(d.Version)
 	allowPre = allowPre || currentPre
 	flavour := version.Flavour(d.Version)
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
 	major := scalaLine(d.Version)
+	currentDate := version.IsDateStamp(d.Version)
 	var found, failed, hasVersions bool
+	var latest *lookup
 	otherFlavour := "" // newest newer stable version skipped only for its flavour
 	for _, repo := range repos {
 		if repo.err != nil {
@@ -287,6 +354,11 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 			if (!allowPre && version.IsPreRelease(v)) || (lockMajor && (major == "" || scalaLine(v) != major)) {
 				continue
 			}
+			// Old uploads numbered by date (commons-collections 20040616) sort
+			// above every real version; they are never an update to one.
+			if !currentDate && version.IsDateStamp(v) {
+				continue
+			}
 			if version.Flavour(v) != flavour {
 				if otherFlavour == "" || version.Compare(v, otherFlavour) > 0 {
 					otherFlavour = v
@@ -306,6 +378,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 			if r.Latest == "" || version.Compare(v, r.Latest) > 0 {
 				r.Latest = v
 				r.RepositoryID = repo.repo.ID
+				latest = repo
 			}
 		}
 	}
@@ -325,6 +398,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) {
 		r.Status = "missing"
 		r.Reason = "missing from declared repositories"
 	}
+	return latest
 }
 
 // redactUserinfo removes credentials from a repository ID that is a URL.

@@ -6,6 +6,18 @@ change behaviour.
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-06
+
+- Old releases numbered by date (`commons-collections` `20040616`, `asm`
+  `20041228.180559`) are no longer offered as updates to normal versions.
+- When the newest version is a relocation POM, the report names the new
+  coordinates: `7.4.17.Final (moved to org.hibernate.orm:hibernate-core)`,
+  and JSON output has a `relocation` object.
+- The Gradle wrapper version (`gradle/wrapper/gradle-wrapper.properties`) is
+  checked, in a module named `gradle wrapper`, against Gradle's own
+  repository.
+- In a folder with no sbt, Mill, Maven or Gradle build, the message lists
+  the files that were looked for and says nothing was checked.
 - Documentation: comparison with other update checkers (sbt-updates, Mill,
   Scala Steward, gradle-versions-plugin, versions-maven-plugin, Renovate,
   Dependabot and others), with side-by-side runs and a list of gaps; a

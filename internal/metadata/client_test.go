@@ -364,3 +364,67 @@ func TestListingOnlyAcceptsDirectChildren(t *testing.T) {
 		t.Fatalf("got %v, %v", vs, err)
 	}
 }
+
+func TestRelocation(t *testing.T) {
+	const stub = `<?xml version="1.0" encoding="UTF-8"?>
+<project><modelVersion>4.0.0</modelVersion><groupId>org.hibernate</groupId><artifactId>hibernate-core</artifactId><version>7.0.0.Final</version>
+<description>Moved &nbsp; elsewhere</description>
+<distributionManagement><relocation><groupId>org.hibernate.orm</groupId>%s</relocation></distributionManagement></project>`
+	var paths []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/org/hibernate/hibernate-core/7.0.0.Final/hibernate-core-7.0.0.Final.pom":
+			fmt.Fprintf(w, stub, "<version>${project.version}</version>")
+		case "/org/hibernate/hibernate-core/7.1.0/hibernate-core-7.1.0.pom":
+			fmt.Fprintf(w, stub, "<artifactId>hibernate-orm</artifactId><version>7.1.1</version>")
+		case "/org/hibernate/hibernate-core/5.6.15.Final/hibernate-core-5.6.15.Final.pom":
+			fmt.Fprint(w, `<project><groupId>org.hibernate</groupId><distributionManagement><site><id>x</id></site></distributionManagement></project>`)
+		case "/org/hibernate/hibernate-core/6.0/hibernate-core-6.0.pom":
+			fmt.Fprint(w, `<project><distributionManagement><relocation><groupId>org.hibernate</groupId></relocation></distributionManagement></project>`)
+		case "/org/hibernate/hibernate-core/6.1/hibernate-core-6.1.pom":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	for _, tc := range []struct {
+		version string
+		want    *Relocation
+		err     bool
+	}{
+		{"7.0.0.Final", &Relocation{"org.hibernate.orm", "hibernate-core", "7.0.0.Final"}, false},
+		{"7.1.0", &Relocation{"org.hibernate.orm", "hibernate-orm", "7.1.1"}, false},
+		{"5.6.15.Final", nil, false},
+		{"6.0", nil, false}, // points to itself
+		{"6.1", nil, true},
+		{"9.9", nil, false}, // no POM
+		{"..", nil, true},
+		{"1/2", nil, true},
+	} {
+		got, err := c.Relocation(t.Context(), repo(s.URL), "org.hibernate", "hibernate-core", tc.version)
+		if (err != nil) != tc.err || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %+v, %v", tc.version, got, err)
+		}
+	}
+	if got, err := c.Relocation(t.Context(), model.Repository{URL: s.URL, Layout: "ivy"}, "org.hibernate", "hibernate-core", "7.0.0.Final"); got != nil || err != nil {
+		t.Errorf("ivy: %+v, %v", got, err)
+	}
+	for _, p := range paths {
+		if strings.Contains(p, "..") {
+			t.Errorf("requested %s", p)
+		}
+	}
+
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "g", "a", "2", "a-2.pom"), `<project><distributionManagement><relocation><artifactId>b</artifactId></relocation></distributionManagement></project>`)
+	local := repo((&url.URL{Scheme: "file", Path: root}).String())
+	if got, err := c.Relocation(t.Context(), local, "g", "a", "2"); err != nil || !reflect.DeepEqual(got, &Relocation{"g", "b", "2"}) {
+		t.Errorf("file: %+v, %v", got, err)
+	}
+	if got, err := c.Relocation(t.Context(), local, "g", "a", "3"); got != nil || err != nil {
+		t.Errorf("file missing: %+v, %v", got, err)
+	}
+}

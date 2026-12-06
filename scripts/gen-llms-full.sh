@@ -1,7 +1,6 @@
 #!/bin/sh
 # Regenerates llms-full.txt: the whole user and developer documentation in
-# one plain-text file, for tools that cannot follow links (the repository is
-# private, so raw GitHub URLs are not readable without credentials).
+# one plain-text file, for tools that cannot follow links.
 # CI fails when the committed file is out of date.
 set -eu
 cd "$(dirname "$0")/.."

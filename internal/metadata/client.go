@@ -337,3 +337,122 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *u
 	}
 	return vs, nil
 }
+
+// Relocation is the new coordinate a relocation POM points to.
+type Relocation struct {
+	Group    string `json:"group"`
+	Artifact string `json:"artifact"`
+	Version  string `json:"version"`
+}
+
+// Relocation reads the POM of group:artifact:version in a Maven-layout
+// repository and returns its distributionManagement relocation, or nil when
+// the POM declares none. Coordinates the relocation omits keep their values.
+func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, artifact, version string) (*Relocation, error) {
+	c.once.Do(c.init)
+	if c.initErr != nil {
+		return nil, c.initErr
+	}
+	if repo.Layout == "ivy" {
+		return nil, nil
+	}
+	repo = c.settings.effective(repo)
+	parts := append(strings.Split(group, "."), artifact, version, artifact+"-"+version+".pom")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\%\x00") {
+			return nil, errors.New("invalid Maven coordinate")
+		}
+	}
+	u, err := url.Parse(repo.URL)
+	if err != nil {
+		return nil, errors.New("invalid repository URL")
+	}
+	var body io.Reader
+	switch {
+	case u.Scheme == "file":
+		if (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(u.Path) {
+			return nil, errors.New("expected a local absolute file repository path")
+		}
+		f, err := os.Open(filepath.Join(u.Path, filepath.Join(parts...)))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		body = f
+	case u.Host != "" && (u.Scheme == "http" || u.Scheme == "https"):
+		u = u.JoinPath(parts...)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, errors.New("invalid POM request")
+		}
+		req.Header.Set("User-Agent", "jvmup")
+		if cred := c.settings.credentials(repo.ID, u); cred.Username != "" {
+			req.SetBasicAuth(cred.Username, cred.Password)
+		}
+		select {
+		case c.slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		resp, err := c.http.Do(req)
+		<-c.slots
+		if err != nil {
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = ue.Err
+			}
+			return nil, errors.New("POM request failed: " + redactURLs(err.Error()))
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("POM request returned HTTP %d", resp.StatusCode)
+		}
+		body = resp.Body
+	default:
+		return nil, errors.New("expected an HTTP(S) or file repository URL")
+	}
+	return decodeRelocation(io.LimitReader(body, 4<<20), group, artifact, version)
+}
+
+func decodeRelocation(r io.Reader, group, artifact, version string) (*Relocation, error) {
+	var doc struct {
+		XMLName    xml.Name `xml:"project"`
+		Relocation *struct {
+			Group    string `xml:"groupId"`
+			Artifact string `xml:"artifactId"`
+			Version  string `xml:"version"`
+		} `xml:"distributionManagement>relocation"`
+	}
+	dec := xml.NewDecoder(r)
+	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) { return input, nil }
+	// POMs may use entities such as &nbsp; in descriptions.
+	dec.Strict = false
+	if err := dec.Decode(&doc); err != nil {
+		return nil, errors.New("invalid POM XML")
+	}
+	if doc.Relocation == nil {
+		return nil, nil
+	}
+	// An omitted or unresolved value (${project.version}) keeps the original.
+	value := func(v, original string) string {
+		if v = strings.TrimSpace(v); v == "" || strings.Contains(v, "${") {
+			return original
+		}
+		return v
+	}
+	rel := &Relocation{
+		Group:    value(doc.Relocation.Group, group),
+		Artifact: value(doc.Relocation.Artifact, artifact),
+		Version:  value(doc.Relocation.Version, version),
+	}
+	if *rel == (Relocation{group, artifact, version}) {
+		return nil, nil
+	}
+	return rel, nil
+}

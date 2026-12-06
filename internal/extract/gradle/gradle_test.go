@@ -111,9 +111,10 @@ func wantRepository(t *testing.T, repos []model.Repository, id, url string) {
 
 func TestIntegrationKotlin(t *testing.T) {
 	modules := fixtureModules(t, "kotlin")
-	if len(modules) != 3 || modules[":"].Name != ":" || len(modules[":"].Dependencies) != 0 {
+	if len(modules) != 4 || modules[":"].Name != ":" || len(modules[":"].Dependencies) != 0 {
 		t.Fatalf("unexpected modules: %+v", modules)
 	}
+	wantDependency(t, modules[wrapperModuleName], "org.gradle", "gradle-tooling-api", "8.5", "", "build")
 	app := modules[":app"]
 	wantDependency(t, app, "org.jetbrains.kotlin.jvm", "org.jetbrains.kotlin.jvm.gradle.plugin", "2.2.10", "plugins", "plugin")
 	wantDependency(t, app, "org.jetbrains.kotlin", "kotlin-stdlib", "2.2.10", "api", "language")

@@ -112,6 +112,18 @@ func TestBuildStampIsNotFlavour(t *testing.T) {
 	}
 }
 
+func TestDateStamps(t *testing.T) {
+	for v, want := range map[string]bool{
+		"20040616": true, "20041228.180559": true, "200307011623": true, "19991231": true, "20231013-rc1": true,
+		"3.2.2": false, "2023.0.1": false, "2023.12": false, "230521-nf-execution": false, "9.4.53.v20231009": false,
+		"1.0-20040616": false, "30001231": false, "2004061": false,
+	} {
+		if got := IsDateStamp(v); got != want {
+			t.Errorf("IsDateStamp(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
 func TestReviewCases(t *testing.T) {
 	if !IsReleaseOf("0.11.10", "0.11.10-dev") || IsReleaseOf("0.11.10", "0.11.9") {
 		t.Error("IsReleaseOf")

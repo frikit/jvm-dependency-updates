@@ -7,8 +7,8 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -27,34 +27,13 @@ func wrapperDependency(root string) (*model.Dependency, error) {
 		Group: "org.apache.maven", Artifact: "apache-maven", Kind: model.KindBuildDep,
 		Source: &model.Source{File: file, Line: 1}, Unchecked: "Maven wrapper has no distributionUrl",
 	}
-	// A Java property can span multiple physical lines. Its source is the key's line.
-	lines := strings.Split(string(data), "\n")
-	for i := 0; i < len(lines); i++ {
-		firstLine := i + 1
-		line := strings.TrimLeft(strings.TrimSuffix(lines[i], "\r"), " \t\f")
-		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
-			continue
-		}
-		for i+1 < len(lines) && (len(line)-len(strings.TrimRight(line, `\`)))%2 == 1 {
-			i++
-			line = line[:len(line)-1] + strings.TrimLeft(strings.TrimSuffix(lines[i], "\r"), " \t\f")
-		}
-		sep := strings.IndexAny(line, " \t:=")
-		if sep < 0 || line[:sep] != "distributionUrl" {
-			continue
-		}
-		value := strings.TrimSpace(line[sep:])
-		if strings.HasPrefix(value, "=") || strings.HasPrefix(value, ":") {
-			value = strings.TrimSpace(value[1:])
-		}
-		value = strings.ReplaceAll(value, `\:`, ":")
-		d.Source.Line = firstLine
-		d.Version = ""
-		d.Unchecked = "cannot identify Maven version in wrapper distributionUrl"
-		u, err := url.Parse(value)
-		if err != nil {
-			continue
-		}
+	value, line, found := extract.Property(data, "distributionUrl")
+	if !found {
+		return d, nil
+	}
+	d.Source.Line = line
+	d.Unchecked = "cannot identify Maven version in wrapper distributionUrl"
+	if u, err := url.Parse(value); err == nil {
 		if m := distributionName.FindStringSubmatch(path.Base(u.Path)); m != nil {
 			d.Version = m[1]
 			d.Unchecked = ""

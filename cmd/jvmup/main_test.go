@@ -121,3 +121,15 @@ func TestFlagsAfterDirectory(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 }
+
+func TestNoSupportedBuild(t *testing.T) {
+	var out, errOut bytes.Buffer
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code := run([]string{dir}, &out, &errOut)
+	if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no sbt, Mill, Maven or Gradle build found") || !strings.Contains(errOut.String(), "nothing was checked") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}

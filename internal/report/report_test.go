@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -155,5 +156,32 @@ func TestCollapseUsesPhysicalCoordinateAndResults(t *testing.T) {
 		if strings.Count(b.String(), "compile, test") != 1 || strings.Contains(b.String(), "test, test") {
 			t.Error(format, "scopes", b.String())
 		}
+	}
+}
+
+func TestRelocationNote(t *testing.T) {
+	row := check.Result{Module: "app", Status: "outdated", Patch: "5.6.16", Major: "7.4.17.Final", Latest: "7.4.17.Final",
+		Dependency: model.Dependency{Group: "org.hibernate", Artifact: "hibernate-core", Version: "5.6.15"},
+		Relocation: &metadata.Relocation{Group: "org.hibernate.orm", Artifact: "hibernate-core", Version: "7.4.17.Final"}}
+	r := &check.Report{Project: &model.Project{}, Results: []check.Result{row}}
+	for format, want := range map[string]string{
+		"text":     "-> 5.6.16  -      -> 7.4.17.Final (moved to org.hibernate.orm:hibernate-core)",
+		"markdown": "| 5.6.16 | | 7.4.17.Final (moved to org.hibernate.orm:hibernate-core) |",
+		"json":     `"relocation": {`,
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, r, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%s: missing %q in\n%s", format, want, b.String())
+		}
+	}
+	row.Relocation.Version = "7.5.0"
+	if got := moved(row, row.Major); got != "7.4.17.Final (moved to org.hibernate.orm:hibernate-core:7.5.0)" {
+		t.Error(got)
+	}
+	if got := moved(row, row.Patch); got != "5.6.16" {
+		t.Error(got)
 	}
 }

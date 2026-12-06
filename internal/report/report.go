@@ -269,11 +269,25 @@ func arrow(v string) string {
 	return "-> " + v
 }
 
+// moved notes the new coordinates next to the version that is a relocation.
+func moved(r check.Result, v string) string {
+	rel := r.Relocation
+	if rel == nil || v == "" || v != r.Latest {
+		return v
+	}
+	to := rel.Group + ":" + rel.Artifact
+	if rel.Version != v {
+		to += ":" + rel.Version
+	}
+	return v + " (moved to " + to + ")"
+}
+
 func textRows(b *bytes.Buffer, rows []check.Result) {
 	tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "  Dependency\tCurrent\tPatch\tMinor\tMajor")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version, arrow(r.Patch), arrow(r.Minor), arrow(r.Major))
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version,
+			arrow(moved(r, r.Patch)), arrow(moved(r, r.Minor)), arrow(moved(r, r.Major)))
 	}
 	tw.Flush()
 }
@@ -321,7 +335,7 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if r.Reason != "" {
 			status = r.Reason
 		}
-		markdownRow(b, coordinate(r.Dependency), kind, r.Dependency.Version, r.Patch, r.Minor, r.Major, status)
+		markdownRow(b, coordinate(r.Dependency), kind, r.Dependency.Version, moved(r, r.Patch), moved(r, r.Minor), moved(r, r.Major), status)
 	}
 }
 

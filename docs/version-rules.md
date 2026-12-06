@@ -50,6 +50,26 @@ If the only newer versions are hidden by the flavour rule, the dependency is
 reported as **unchecked** with "newer versions use a different qualifier",
 never as current.
 
+## Date-numbered releases
+
+Some old Maven Central uploads are numbered by date instead of version:
+`commons-collections` `20040616`, `asm` `20041228.180559`. They sort above
+every real version, so a version whose first number is a date (eight or more
+digits starting with 19 or 20) is never offered to a version that is not
+one. Artifacts numbered by date throughout, such as `org.json:json`
+`20231013`, are still compared with each other. Calendar versions like
+`2023.0.1` are not dates.
+
+## Relocations
+
+When the newest version's POM only points to new coordinates
+(`<distributionManagement><relocation>`), the report says where it moved:
+`org.hibernate:hibernate-core 5.6.15.Final -> 7.4.17.Final (moved to
+org.hibernate.orm:hibernate-core)`. JSON output carries a `relocation`
+object with `group`, `artifact` and `version`. Only the newest version's POM
+is read; a failed read is ignored, and Ivy-layout repositories are not
+checked.
+
 ## Scala
 
 `org.scala-lang:scala-library`, `scala-reflect`, `scala-compiler` and

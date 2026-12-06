@@ -94,13 +94,22 @@ summary always counts everything:
     },
     {
       "module": "app",
+      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final" },
+      "status": "outdated",
+      "major": "7.4.17.Final",
+      "latest": "7.4.17.Final",
+      "repositoryId": "central",
+      "relocation": { "group": "org.hibernate.orm", "artifact": "hibernate-core", "version": "7.4.17.Final" }
+    },
+    {
+      "module": "app",
       "dependency": { "group": "org.example", "artifact": "internal", "version": "1" },
       "status": "missing",
       "reason": "missing from declared repositories"
     }
   ],
   "errors": [ "org.example:internal (backup): HTTP 500" ],
-  "summary": { "outdated": 1, "current": 0, "unchecked": 1, "managed": 0, "errors": 1 }
+  "summary": { "outdated": 2, "current": 0, "unchecked": 1, "managed": 0, "errors": 1 }
 }
 ```
 

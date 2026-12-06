@@ -5,8 +5,11 @@ Start with `jvmup -v` (shows the build tool's output) and `jvmup export`
 
 ## "no sbt, Mill, Maven or Gradle build found"
 
-Run `jvmup` in the build root, or pass the directory: `jvmup path/to/build`.
-See [usage](usage.md#detection) for the files that are detected.
+`jvmup` found none of the build files it knows in the directory, so it
+checked nothing and exited with code 2. Run `jvmup` in the build root, or
+pass the directory: `jvmup path/to/build`. See [usage](usage.md#detection)
+for the files that are detected. Folders holding only other build systems
+(npm, Cargo, Bazel and so on) are not supported.
 
 ## The build tool fails or is not found
 

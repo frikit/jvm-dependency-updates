@@ -206,7 +206,9 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		if c.tool != "" {
 			return nil, fmt.Errorf("unknown tool %q", c.tool)
 		}
-		return nil, fmt.Errorf("no sbt, Mill, Maven or Gradle build found in %s", dir)
+		return nil, fmt.Errorf("no sbt, Mill, Maven or Gradle build found in %s; nothing was checked\n"+
+			"  looked for build.sbt, project/build.properties, build.mill, build.mill.scala, build.sc,\n"+
+			"  settings.gradle(.kts), build.gradle(.kts) and pom.xml; run jvmup in the build root or pass its directory", dir)
 	}
 	opts := extract.Options{Command: c.command}
 	if c.verbose {

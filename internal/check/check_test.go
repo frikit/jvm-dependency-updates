@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -143,6 +144,10 @@ func TestCandidatePolicies(t *testing.T) {
 		{"keep flavour", "g", "a", "1-jre", []string{"2", "2-jre", "3-android", "4-jre-RC1"}, false, "2-jre", "2-jre"},
 		{"scala binary line", "org.scala-lang", "scala-library", "2.12.1", []string{"2.12.20", "2.13.2", "3.0"}, true, "2.12.20", ""},
 		{"other group", "other", "scala-library", "2.12", []string{"3.0"}, false, "3.0", "3.0"},
+		{"date-numbered upload", "commons-collections", "commons-collections", "3.2.1", []string{"3.2.2", "20031027.000000", "20040616"}, false, "3.2.2", ""},
+		{"date-numbered timestamp", "asm", "asm", "3.1", []string{"3.3.1", "20041228.180559"}, false, "3.3.1", ""},
+		{"date-numbered current", "org.json", "json", "20231013", []string{"20240303", "20250107"}, false, "20250107", "20250107"},
+		{"calendar version", "g", "a", "1.0", []string{"2023.0.1"}, false, "2023.0.1", "2023.0.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := project(model.Dependency{Group: tc.group, Artifact: tc.artifact, Version: tc.current})
@@ -248,6 +253,16 @@ func TestOnlyOtherFlavoursAreNotCurrent(t *testing.T) {
 	}
 }
 
+func TestOnlyDateNumberedNewerIsCurrent(t *testing.T) {
+	p := project(model.Dependency{Group: "commons-collections", Artifact: "commons-collections", Version: "3.2.2"})
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+		return []string{"3.2.1", "3.2.2", "20040616"}, nil
+	})})
+	if got := r.Results[0]; got.Status != "current" || got.Latest != "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestReleaseOfUnknownQualifierPreRelease(t *testing.T) {
 	p := project(model.Dependency{Group: "g", Artifact: "a", Version: "0.11.10-dev"})
 	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
@@ -267,5 +282,59 @@ func TestRepositoryIDCredentialsRedacted(t *testing.T) {
 	})})
 	if len(r.Errors) != 1 || strings.Contains(r.Errors[0], "secret") {
 		t.Fatalf("%q", r.Errors)
+	}
+}
+
+type relocatingSource struct {
+	source
+	mu        sync.Mutex
+	requested []string
+}
+
+func (s *relocatingSource) Relocation(_ context.Context, r model.Repository, g, a, v string) (*metadata.Relocation, error) {
+	s.mu.Lock()
+	s.requested = append(s.requested, r.ID+" "+g+":"+a+":"+v)
+	s.mu.Unlock()
+	switch {
+	case a == "broken":
+		return nil, errors.New("HTTP 500")
+	case g == "org.hibernate" && v == "7.4.17.Final":
+		return &metadata.Relocation{Group: "org.hibernate.orm", Artifact: "hibernate-core", Version: v}, nil
+	}
+	return nil, nil
+}
+
+func TestRelocationOfLatest(t *testing.T) {
+	versions := source(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
+		if r.ID == "two" {
+			return []string{"5.6.15.Final", "7.4.17.Final"}, nil
+		}
+		return []string{"5.6.15.Final"}, nil
+	})
+	client := &relocatingSource{source: versions}
+	p := project(
+		model.Dependency{Group: "org.hibernate", Artifact: "hibernate-core", Version: "5.6.15.Final"},
+		model.Dependency{Group: "org.hibernate", Artifact: "hibernate-core", Version: "5.6.15.Final", Scope: "test"},
+		model.Dependency{Group: "g", Artifact: "broken", Version: "1"},
+		model.Dependency{Group: "g", Artifact: "current", Version: "7.4.17.Final"},
+	)
+	r := Run(t.Context(), p, Options{MetadataClient: client})
+	if len(r.Errors) != 0 {
+		t.Fatal(r.Errors)
+	}
+	want := &metadata.Relocation{Group: "org.hibernate.orm", Artifact: "hibernate-core", Version: "7.4.17.Final"}
+	for _, i := range []int{0, 1} {
+		if got := r.Results[i]; got.Status != "outdated" || got.Major != "7.4.17.Final" || !reflect.DeepEqual(got.Relocation, want) {
+			t.Fatalf("%+v", got)
+		}
+	}
+	for _, i := range []int{2, 3} {
+		if r.Results[i].Relocation != nil {
+			t.Fatalf("%+v", r.Results[i])
+		}
+	}
+	slices.Sort(client.requested)
+	if !reflect.DeepEqual(client.requested, []string{"two g:broken:7.4.17.Final", "two org.hibernate:hibernate-core:7.4.17.Final"}) {
+		t.Fatal(client.requested)
 	}
 }
