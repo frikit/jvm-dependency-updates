@@ -50,7 +50,7 @@ first tool that matches. `jvmup --help` prints the same list.
 | `--tool` | Detected by |
 |---|---|
 | `sbt` | `build.sbt` or `project/build.properties` |
-| `mill` | `build.mill`, `build.mill.scala` or `build.sc` |
+| `mill` | `build.mill`, `build.mill.scala` or `build.sc` (Mill 1.0 or later; Mill 1.1 and later read only `build.mill`) |
 | `gradle` | `settings.gradle(.kts)` or `build.gradle(.kts)` |
 | `maven` | `pom.xml` |
 | `bazel` | `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel` |
