@@ -89,4 +89,5 @@ var (
 	MavenCentral       = Repository{ID: "central", URL: "https://repo1.maven.org/maven2/"}
 	GoogleMaven        = Repository{ID: "google", URL: "https://dl.google.com/dl/android/maven2/"}
 	GradlePluginPortal = Repository{ID: "gradlePluginPortal", URL: "https://plugins.gradle.org/m2/"}
+	Clojars            = Repository{ID: "clojars", URL: "https://repo.clojars.org/"}
 )
