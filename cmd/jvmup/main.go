@@ -1,5 +1,7 @@
-// Command jvmup reports available dependency and plugin updates for sbt,
-// Mill, Maven and Gradle builds.
+// Command jvmup reports available dependency and plugin updates for JVM
+// builds: sbt, Mill, Maven and Gradle (by running the tool), and Bazel,
+// Pants, Please, Buck2, Leiningen, Clojure CLI, Ant, scala-cli and scripts
+// (by reading their files).
 package main
 
 import (
@@ -66,6 +68,40 @@ var extractors = []extract.Extractor{
 	scripts.Extractor{},
 }
 
+// buildFiles names, for every extractor in detection order, the files that
+// select it. Help text and the "no build found" error are made from it.
+var buildFiles = []struct{ tool, files string }{
+	{"sbt", "build.sbt, project/build.properties"},
+	{"mill", "build.mill, build.mill.scala, build.sc"},
+	{"gradle", "settings.gradle(.kts), build.gradle(.kts)"},
+	{"maven", "pom.xml"},
+	{"bazel", "MODULE.bazel, WORKSPACE(.bazel)"},
+	{"pants", "pants.toml"},
+	{"please", ".plzconfig"},
+	{"buck2", ".buckconfig"},
+	{"leiningen", "project.clj"},
+	{"clojure", "deps.edn"},
+	{"ant", "ivy.xml, build.xml with dependencies"},
+	{"scala-cli", "project.scala, or sources with //> using directives"},
+	{"scripts", "JBang //DEPS, Kotlin @file:DependsOn or Groovy @Grab in scripts"},
+}
+
+func toolNames() string {
+	names := make([]string, len(buildFiles))
+	for i, b := range buildFiles {
+		names[i] = b.tool
+	}
+	return strings.Join(names, ", ")
+}
+
+func buildFileList(indent string) string {
+	var b strings.Builder
+	for _, f := range buildFiles {
+		fmt.Fprintf(&b, "%s%-10s %s\n", indent, f.tool, f.files)
+	}
+	return b.String()
+}
+
 const usage = `jvmup reports available dependency and plugin updates for JVM builds.
 
 Usage:
@@ -74,7 +110,10 @@ Usage:
   jvmup check --model FILE        check a model written by any adapter (- for stdin)
   jvmup version
 
-Supported builds: sbt (1.x, 2.x), Mill, Maven, Gradle (Groovy and Kotlin DSL).
+Supported builds (detected in this order; --tool picks one):
+%s
+sbt, Mill, Maven and Gradle are exported by running the tool (or its wrapper);
+the others are read from their files without running anything.
 
 Exit codes: 0 ok, 1 updates found (with --fail-on-updates),
             2 error, or incomplete check (with --strict).
@@ -122,10 +161,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("jvmup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprintf(stderr, usage, buildFileList("  "))
 		fs.PrintDefaults()
 	}
-	fs.StringVar(&c.tool, "tool", "", "build tool to use: sbt, mill, maven or gradle (default: detect)")
+	fs.StringVar(&c.tool, "tool", "", "build tool to use: "+toolNames()+" (default: detect)")
 	fs.StringVar(&c.command, "command", "", "build tool executable to run (default: project wrapper, then PATH)")
 	fs.StringVar(&c.modelFile, "model", "", "check this model JSON instead of exporting a build (- for stdin)")
 	fs.StringVar(&c.format, "format", "text", "output format: text, json or markdown")
@@ -222,11 +261,10 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	}
 	if chosen == nil {
 		if c.tool != "" {
-			return nil, fmt.Errorf("unknown tool %q", c.tool)
+			return nil, fmt.Errorf("unknown tool %q (choose from %s)", c.tool, toolNames())
 		}
-		return nil, fmt.Errorf("no sbt, Mill, Maven or Gradle build found in %s; nothing was checked\n"+
-			"  looked for build.sbt, project/build.properties, build.mill, build.mill.scala, build.sc,\n"+
-			"  settings.gradle(.kts), build.gradle(.kts) and pom.xml; run jvmup in the build root or pass its directory", dir)
+		return nil, fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s"+
+			"run jvmup in the build root or pass its directory", dir, buildFileList("  "))
 	}
 	opts := extract.Options{Command: c.command}
 	if c.verbose {

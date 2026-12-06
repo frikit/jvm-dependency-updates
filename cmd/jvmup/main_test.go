@@ -129,7 +129,18 @@ func TestNoSupportedBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := run([]string{dir}, &out, &errOut)
-	if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no sbt, Mill, Maven or Gradle build found") || !strings.Contains(errOut.String(), "nothing was checked") {
+	if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no supported build found") || !strings.Contains(errOut.String(), "deps.edn") || !strings.Contains(errOut.String(), "nothing was checked") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+func TestBuildFilesMatchExtractors(t *testing.T) {
+	if len(buildFiles) != len(extractors) {
+		t.Fatalf("%d build file entries for %d extractors", len(buildFiles), len(extractors))
+	}
+	for i, e := range extractors {
+		if buildFiles[i].tool != e.Name() {
+			t.Errorf("entry %d is %q, extractor is %q", i, buildFiles[i].tool, e.Name())
+		}
 	}
 }
