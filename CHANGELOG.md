@@ -14,8 +14,12 @@ change behaviour.
   coordinates: `7.4.17.Final (moved to org.hibernate.orm:hibernate-core)`,
   and JSON output has a `relocation` object.
 - The Gradle wrapper version (`gradle/wrapper/gradle-wrapper.properties`) is
-  checked, in a module named `gradle wrapper`, against Gradle's own
-  repository.
+  checked, in a module named `gradle wrapper`, against
+  `repo.gradle.org`. A newer Gradle counts for `--fail-on-updates`, and an
+  unreachable `repo.gradle.org` for `--strict`; skip the check with
+  `--exclude 'org.gradle:gradle'`.
+- `--include` and `--exclude` also match the name shown in the report
+  (`org.typelevel:cats-core` as well as `cats-core_2.13`).
 - In a folder with no sbt, Mill, Maven or Gradle build, the message lists
   the files that were looked for and says nothing was checked.
 - Documentation: comparison with other update checkers (sbt-updates, Mill,

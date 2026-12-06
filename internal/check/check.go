@@ -124,8 +124,14 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	var sources [][]*lookup
 	for _, m := range p.Modules {
 		for _, d := range m.Dependencies {
-			name := d.Group + ":" + d.Artifact
-			if (len(opts.Include) > 0 && !matches(opts.Include, name)) || matches(opts.Exclude, name) {
+			// Filters match the physical coordinate and the reported name
+			// (org.gradle:gradle for the wrapper's gradle-tooling-api).
+			names := []string{d.Group + ":" + d.Artifact}
+			if d.Name != "" && d.Name != d.Artifact {
+				names = append(names, d.Group+":"+d.Name)
+			}
+			if (len(opts.Include) > 0 && !slices.ContainsFunc(names, func(n string) bool { return matches(opts.Include, n) })) ||
+				slices.ContainsFunc(names, func(n string) bool { return matches(opts.Exclude, n) }) {
 				continue
 			}
 			repos := m.Repositories

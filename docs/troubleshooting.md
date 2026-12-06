@@ -11,6 +11,18 @@ pass the directory: `jvmup path/to/build`. See [usage](usage.md#detection)
 for the files that are detected. Folders holding only other build systems
 (npm, Cargo, Bazel and so on) are not supported.
 
+## The Gradle wrapper row fails or is unwanted
+
+Since 0.2.1 the version in `gradle/wrapper/gradle-wrapper.properties` is
+checked against `https://repo.gradle.org/gradle/libs-releases` (as
+`org.gradle:gradle-tooling-api`, which is released with every Gradle
+version). If that host is blocked, the row is reported as unchecked with
+an error, which makes `--strict` exit 2. A Maven `settings.xml` mirror whose
+`mirrorOf` matches `gradle-releases` (or `*`) is used instead; it must proxy
+`repo.gradle.org`, because Maven Central has only an old nightly of the
+Tooling API. Use `mirrorOf` `*,!gradle-releases` to leave it out of the
+mirror. To skip the check, pass `--exclude 'org.gradle:gradle'`.
+
 ## The build tool fails or is not found
 
 `jvmup` runs the project wrapper (`./gradlew`, `./mvnw`, `./mill`) when there

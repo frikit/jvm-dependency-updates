@@ -172,6 +172,27 @@ func TestCoordinateFilters(t *testing.T) {
 	}
 }
 
+func TestCoordinateFiltersMatchReportedName(t *testing.T) {
+	wrapper := model.Dependency{Group: "org.gradle", Artifact: "gradle-tooling-api", Name: "gradle", Version: "8.5"}
+	cats := model.Dependency{Group: "org.typelevel", Artifact: "cats-core_2.13", Name: "cats-core", Version: "2.9.0"}
+	none := source(func(context.Context, model.Repository, string, string) ([]string, error) { return nil, nil })
+	for _, tc := range []struct {
+		include, exclude []string
+		want             int
+	}{
+		{nil, []string{"org.gradle:gradle"}, 1},
+		{nil, []string{"org.gradle:gradle-tooling-api"}, 1},
+		{[]string{"org.typelevel:cats-core"}, nil, 1},
+		{[]string{"org.typelevel:cats-core_2.13"}, nil, 1},
+		{nil, []string{"*:cats-core"}, 1},
+	} {
+		r := Run(t.Context(), project(wrapper, cats), Options{Include: tc.include, Exclude: tc.exclude, MetadataClient: none})
+		if len(r.Results) != tc.want {
+			t.Errorf("include %v exclude %v: %+v", tc.include, tc.exclude, r.Results)
+		}
+	}
+}
+
 func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()

@@ -18,8 +18,8 @@ Flags may come before or after the directory (`jvmup . --format json`).
 | `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
 | `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
 | `--show-current` | off | also list up-to-date and managed dependencies |
-| `--include PATTERN` | all | only check `group:artifact` matching the pattern; repeatable or comma-separated |
-| `--exclude PATTERN` | none | skip `group:artifact` matching the pattern; repeatable or comma-separated |
+| `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
+| `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
@@ -32,12 +32,14 @@ Flags may come before or after the directory (`jvmup . --format json`).
 
 `--include` and `--exclude` match `group:artifact` with shell-style globs
 (`*`, `?`, `[a-z]`). The artifact is the **physical** name, including any
-Scala suffix:
+Scala suffix. The name the report shows matches too (`org.typelevel:cats-core`,
+`org.gradle:gradle` for the Gradle wrapper):
 
 ```sh
 jvmup --include 'org.typelevel:*'            # everything from Typelevel
 jvmup --include 'org.typelevel:cats-core*'   # cats-core_2.13, cats-core_3
 jvmup --exclude 'com.google.guava:*' --exclude 'org.scala-sbt:sbt'
+jvmup --exclude 'org.gradle:gradle'          # skip the Gradle wrapper check
 ```
 
 ## Detection

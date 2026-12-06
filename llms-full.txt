@@ -286,8 +286,8 @@ Flags may come before or after the directory (`jvmup . --format json`).
 | `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
 | `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
 | `--show-current` | off | also list up-to-date and managed dependencies |
-| `--include PATTERN` | all | only check `group:artifact` matching the pattern; repeatable or comma-separated |
-| `--exclude PATTERN` | none | skip `group:artifact` matching the pattern; repeatable or comma-separated |
+| `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
+| `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
@@ -300,12 +300,14 @@ Flags may come before or after the directory (`jvmup . --format json`).
 
 `--include` and `--exclude` match `group:artifact` with shell-style globs
 (`*`, `?`, `[a-z]`). The artifact is the **physical** name, including any
-Scala suffix:
+Scala suffix. The name the report shows matches too (`org.typelevel:cats-core`,
+`org.gradle:gradle` for the Gradle wrapper):
 
 ```sh
 jvmup --include 'org.typelevel:*'            # everything from Typelevel
 jvmup --include 'org.typelevel:cats-core*'   # cats-core_2.13, cats-core_3
 jvmup --exclude 'com.google.guava:*' --exclude 'org.scala-sbt:sbt'
+jvmup --exclude 'org.gradle:gradle'          # skip the Gradle wrapper check
 ```
 
 ## Detection
@@ -668,6 +670,18 @@ checked nothing and exited with code 2. Run `jvmup` in the build root, or
 pass the directory: `jvmup path/to/build`. See [usage](usage.md#detection)
 for the files that are detected. Folders holding only other build systems
 (npm, Cargo, Bazel and so on) are not supported.
+
+## The Gradle wrapper row fails or is unwanted
+
+Since 0.2.1 the version in `gradle/wrapper/gradle-wrapper.properties` is
+checked against `https://repo.gradle.org/gradle/libs-releases` (as
+`org.gradle:gradle-tooling-api`, which is released with every Gradle
+version). If that host is blocked, the row is reported as unchecked with
+an error, which makes `--strict` exit 2. A Maven `settings.xml` mirror whose
+`mirrorOf` matches `gradle-releases` (or `*`) is used instead; it must proxy
+`repo.gradle.org`, because Maven Central has only an old nightly of the
+Tooling API. Use `mirrorOf` `*,!gradle-releases` to leave it out of the
+mirror. To skip the check, pass `--exclude 'org.gradle:gradle'`.
 
 ## The build tool fails or is not found
 
@@ -1896,8 +1910,12 @@ change behaviour.
   coordinates: `7.4.17.Final (moved to org.hibernate.orm:hibernate-core)`,
   and JSON output has a `relocation` object.
 - The Gradle wrapper version (`gradle/wrapper/gradle-wrapper.properties`) is
-  checked, in a module named `gradle wrapper`, against Gradle's own
-  repository.
+  checked, in a module named `gradle wrapper`, against
+  `repo.gradle.org`. A newer Gradle counts for `--fail-on-updates`, and an
+  unreachable `repo.gradle.org` for `--strict`; skip the check with
+  `--exclude 'org.gradle:gradle'`.
+- `--include` and `--exclude` also match the name shown in the report
+  (`org.typelevel:cats-core` as well as `cats-core_2.13`).
 - In a folder with no sbt, Mill, Maven or Gradle build, the message lists
   the files that were looked for and says nothing was checked.
 - Documentation: comparison with other update checkers (sbt-updates, Mill,
