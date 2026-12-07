@@ -1,8 +1,13 @@
 import groovy.json.JsonOutput
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
 import org.gradle.api.artifacts.ExternalModuleDependency
+import org.gradle.api.artifacts.component.ModuleComponentSelector
+import org.gradle.api.artifacts.component.ProjectComponentSelector
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.attributes.Category
 import org.gradle.api.initialization.resolve.RepositoriesMode
+import org.gradle.api.provider.Property
 
 // Included builds and buildSrc receive the same init script. Each build
 // writes its own file; jvmup merges them.
@@ -43,22 +48,107 @@ gradle.beforeSettings { settings ->
     }
 }
 
-def mavenRepositories(handler) {
-    handler.withType(MavenArtifactRepository).collect { [id: it.name, url: it.url.toString()] }
+// Gradle's content DSL (content { }, mavenContent { }, exclusiveContent { },
+// which adds include rules to its repositories and exclude rules to the
+// others) is write-only. Read the rules from a copy of each repository's
+// descriptor, so the build's own one is not locked. Rules the model cannot
+// express (versions, configurations, attributes) are kept apart in `limits`
+// and `versioned`; `failed` marks a descriptor that could not be read.
+def repositoryContent(repo) {
+    def result = [limits: [], versioned: []]
+    try {
+        def descriptor = repo.repositoryDescriptorCopy
+        def content = [:]
+        [include: descriptor.includeSpecs, exclude: descriptor.excludeSpecs].each { side, specs ->
+            specs?.each { spec ->
+                def kind = spec.@matcherKind.name()
+                def rule = [group: spec.@group]
+                if (spec.@module != null) rule.module = spec.@module
+                if (kind == 'REGEX') {
+                    rule.match = 'regex'
+                } else if (kind == 'SUB_GROUP') {
+                    rule.match = 'subgroups'
+                } else if (kind != 'SIMPLE') {
+                    throw new IllegalStateException('Unknown content rule ' + kind)
+                }
+                if (spec.@version != null) {
+                    result.versioned << rule
+                    // Gradle lists a module's versions where a version rule includes
+                    // it, and ignores version rules that exclude when listing.
+                    if (side == 'exclude') return
+                }
+                content.get(side, []) << rule
+            }
+        }
+        // Gradle keeps the rules in hash sets; sort them for a stable export.
+        content.each { side, rules -> rules.sort { a, b -> a.group <=> b.group ?: a.module <=> b.module ?: a.match <=> b.match } }
+        if (descriptor.includedConfigurations || descriptor.excludedConfigurations) result.limits << 'configurations'
+        if (descriptor.requiredAttributes) result.limits << 'attributes'
+        if (descriptor.class.name.endsWith('MavenRepositoryContentDescriptor')) {
+            // Gradle makes mavenCentral() releases-only; Maven Central has no snapshots.
+            def central = repo.url.toString() ==~ 'https?://(repo1\\.maven\\.org|repo\\.maven\\.apache\\.org)/maven2/?'
+            if (!descriptor.@snapshots && !central) content.releasesOnly = true
+            if (!descriptor.@releases) content.snapshotsOnly = true
+        }
+        if (content) result.content = content
+    } catch (Throwable ignored) {
+        result.failed = true
+    }
+    result
 }
 
-// Gradle's public content DSL is write-only. Inspect a copy so this does not
-// finalize the build's repository configuration. The model cannot encode filters.
-def hasRepositoryFilter(handler) {
-    handler.withType(MavenArtifactRepository).any { repo ->
-        def descriptor = repo.repositoryDescriptorCopy
-        descriptor.includedConfigurations || descriptor.excludedConfigurations || descriptor.requiredAttributes ||
-            descriptor.includeSpecs || descriptor.excludeSpecs
+// The repositories and their content filters. `repo` is the model entry.
+def repositoryFilters(handler) {
+    handler.withType(MavenArtifactRepository).collect { repo ->
+        def filter = repositoryContent(repo)
+        filter.repo = [id: repo.name, url: repo.url.toString()]
+        if (filter.content) filter.repo.content = filter.content
+        filter
     }
 }
 
-def repositoryUrls(repos) {
-    repos.collect { it.url.replaceFirst('/+$', '') }.toSet()
+// The same as the jvmup check: equal, a subgroup or a whole-value regex.
+def ruleMatches(rule, String group, String module) {
+    if (rule.match == 'regex') return group ==~ rule.group && (rule.module == null || module ==~ rule.module)
+    (group == rule.group || rule.match == 'subgroups' && group.startsWith(rule.group + '.')) &&
+        (rule.module == null || module == rule.module)
+}
+
+def admitsModule(content, String group, String module) {
+    if (content == null) return true
+    (!content.include || content.include.any { ruleMatches(it, group, module) }) &&
+        !content.exclude?.any { ruleMatches(it, group, module) }
+}
+
+// Why the model's content filters cannot decide where the build looks
+// group:module up, or null when they can.
+def filterLimit(filters, String group, String module) {
+    try {
+        for (filter in filters) {
+            if (filter.failed) return 'Repository content filters cannot be represented'
+            if (!admitsModule(filter.content, group, module)) continue
+            if (filter.limits) return "Repository ${filter.repo.id} content filter depends on ${filter.limits.join(' and ')}".toString()
+            if (filter.versioned.any { ruleMatches(it, group, module) }) {
+                return "Repository ${filter.repo.id} content filter selects versions".toString()
+            }
+        }
+    } catch (Throwable ignored) {
+        return 'Repository content filters cannot be represented'
+    }
+    null
+}
+
+def applyFilterLimits(deps, filters) {
+    deps.each { dep ->
+        if (!dep.unchecked && dep.group) {
+            def limit = filterLimit(filters, dep.group, dep.artifact)
+            if (limit) dep.unchecked = limit
+        }
+    }
+}
+
+def repositoryKeys(repos) {
+    repos.collect { it.url.replaceFirst('/+$', '') + ' ' + JsonOutput.toJson(it.content) }.toSet()
 }
 
 def declaration(dep, scope, kind) {
@@ -105,6 +195,121 @@ def sourceSetConfigurations(project) {
     names
 }
 
+// Dependency substitution rules (resolutionStrategy.dependencySubstitution,
+// the dependencySubstitution of an included build, the modules included
+// builds provide) are actions, so ask them: run each resolvable
+// configuration's rules against a stand-in for the details Gradle passes
+// them while resolving, one declared module at a time. Nothing is resolved.
+// Returns a closure giving, for a dependency declared in a configuration, the
+// targets of the resolvable configurations that include it (null where a
+// configuration keeps the module), or null when the rules cannot be read.
+def substitutions(project) {
+    def loader = project.configurations.getClass().classLoader
+    def details, selectors, ids, parser
+    try {
+        details = Class.forName('org.gradle.api.internal.artifacts.DependencySubstitutionInternal', true, loader)
+        selectors = Class.forName('org.gradle.internal.component.external.model.DefaultModuleComponentSelector', true, loader)
+        ids = Class.forName('org.gradle.api.internal.artifacts.DefaultModuleIdentifier', true, loader)
+        parser = Class.forName('org.gradle.api.internal.artifacts.dsl.ComponentSelectorParsers', true, loader).parser()
+    } catch (Throwable ignored) {
+        return null
+    }
+    // A configuration without rules keeps every module (rule null).
+    def resolvable = []
+    try {
+        project.configurations.each { config ->
+            if (!config.canBeResolved) return
+            def rule = config.resolutionStrategy.dependencySubstitutionRule
+            resolvable << [names: config.hierarchy*.name as Set, rule: rule.isEmpty() ? null : rule]
+        }
+    } catch (Throwable ignored) {
+        return null
+    }
+    if (!resolvable.any { it.rule != null }) return { config, dep -> [] }
+    def target = { rule, requested ->
+        def selected = null
+        def handler = { proxy, method, args ->
+            switch (method.name) {
+                case 'getRequested': return requested
+                case 'getTarget': return selected ?: requested
+                case 'getConfiguredTargetSelector': return selected
+                case 'isUpdated': return selected != null
+                case 'useTarget': selected = parser.parseNotation(args[0]); return null
+                case 'artifactSelection': return null
+                case 'hashCode': return System.identityHashCode(proxy)
+                case 'equals': return proxy.is(args[0])
+                case 'toString': return 'jvmup substitution probe'
+            }
+            throw new UnsupportedOperationException(method.name)
+        }
+        rule.execute(Proxy.newProxyInstance(loader, [details] as Class[], handler as InvocationHandler))
+        selected
+    }
+    return { config, dep ->
+        def applicable = resolvable.findAll { config.name in it.names }
+        if (!applicable.any { it.rule != null }) return []
+        def requested = selectors.newSelector(ids.newId(dep.group, dep.name), dep.versionConstraint)
+        applicable.collect { it.rule == null ? null : target(it.rule, requested) }
+    }
+}
+
+// What a substitution target means for a declared dependency: null when the
+// build still uses the declared module (no rule, or a rule that only changes
+// its version, like a force), else [reason:] and, for another module, [row:].
+def substitution(selector, dep, scope, buildPath) {
+    if (selector instanceof ProjectComponentSelector) {
+        if (selector.buildPath != buildPath) {
+            return [reason: selector.buildPath == ':' ? 'Built by the main build' : 'Built by included build ' + selector.buildPath]
+        }
+        return [reason: 'Replaced by project ' + selector.projectPath + ' through dependencySubstitution']
+    }
+    if (selector instanceof ModuleComponentSelector) {
+        if (selector.group == dep.group && selector.module == dep.name) return null
+        def constraint = selector.versionConstraint
+        def version = constraint.strictVersion ?: constraint.requiredVersion ?: constraint.preferredVersion
+        // The rule names the version, so the build file owns it: check it.
+        def row = [group: selector.group, artifact: selector.module, version: version, scope: scope, kind: 'library']
+        return [reason: "Replaced by ${selector.group}:${selector.module}:${version} through dependencySubstitution".toString(), row: row]
+    }
+    selector == null ? null : [reason: 'Replaced by ' + selector.displayName + ' through dependencySubstitution']
+}
+
+// JVM test suites add their dependencies to their configurations lazily,
+// and the framework of useJUnitJupiter(), useKotlinTest(), useSpock() and the
+// like through a toolchain (Gradle 8.5 only while resolving). Returns, per
+// suite configuration, the framework dependencies, each with `explicit` when
+// the build set its version, or [] when the toolchain cannot be read.
+def testSuites(project) {
+    def configurations = [:]
+    def testing = project.extensions.findByName('testing')
+    if (testing == null || !testing.hasProperty('suites')) return configurations
+    testing.suites.each { suite ->
+        def sources
+        try {
+            sources = suite.sources
+        } catch (Throwable ignored) {
+            return
+        }
+        def framework = [:]
+        try {
+            def toolchain = suite.testToolchain.getOrNull()
+            def parameters = toolchain.parameters
+            // A version the build set, not the toolchain's default convention.
+            def explicit = parameters.class.methods.findAll {
+                it.name.startsWith('get') && it.parameterCount == 0 && Property.isAssignableFrom(it.returnType)
+            }.collect { it.invoke(parameters) }.findAll { it.getExplicitValue(null) != null }.collect { it.getOrNull()?.toString() } as Set
+            def mark = { deps -> deps.collect { [dep: it, explicit: it.version != null && it.version in explicit] } }
+            framework = [(sources.compileOnlyConfigurationName)   : mark(toolchain.compileOnlyDependencies),
+                         (sources.implementationConfigurationName): mark(toolchain.implementationDependencies),
+                         (sources.runtimeOnlyConfigurationName)   : mark(toolchain.runtimeOnlyDependencies)]
+        } catch (Throwable ignored) {
+        }
+        [sources.compileOnlyConfigurationName, sources.implementationConfigurationName, sources.runtimeOnlyConfigurationName,
+         sources.annotationProcessorConfigurationName].each { configurations[it] = framework[it] ?: [] }
+    }
+    configurations
+}
+
 def libraryDependencies(project) {
     def deps = []
     def kotlinPlugin = project.plugins.find {
@@ -112,7 +317,10 @@ def libraryDependencies(project) {
     }
     // kotlin-dsl fills these with the Kotlin that Gradle embeds.
     def kotlinDsl = project.plugins.hasPlugin('org.gradle.kotlin.kotlin-dsl')
+    def suites = testSuites(project)
     def sourceSetScopes = sourceSetConfigurations(project)
+    def substituted = substitutions(project)
+    def buildPath = project.gradle.identityPath.toString()
     project.configurations.each { config ->
         // KGP toolchain defaults can be versionless until resolution. Keep tools
         // with explicit version overrides and dependencies in user-facing scopes.
@@ -126,13 +334,39 @@ def libraryDependencies(project) {
 
         // Only read direct declarations. Accessing incoming.dependencies runs plugin
         // dependency hooks, which can resolve configurations during model collection.
-        config.dependencies.withType(ExternalModuleDependency).each {
+        // withType does not add what was declared lazily; only test suites need that.
+        def framework = suites[config.name]
+        def declared = framework == null ? config.dependencies.withType(ExternalModuleDependency).toList() :
+            config.dependencies.findAll { it instanceof ExternalModuleDependency }.toList()
+        if (framework) {
+            // Gradle owns the framework versions the build did not set, and the
+            // versionless junit-platform-launcher.
+            framework.each { f ->
+                def i = declared.findIndexOf { it.group == f.dep.group && it.name == f.dep.name && it.version == f.dep.version }
+                if (i >= 0) declared.remove(i)
+            }
+            declared += framework.findAll { it.explicit }*.dep
+        }
+        declared.each {
             def dep = declaration(it, config.name, libraryKind(it))
             if (kotlinTools && dep.group == 'org.jetbrains.kotlin' &&
                 (kotlinPinned || !dep.version || dep.version == kotlinPlugin.pluginVersion)) return
             if (embeddedKotlin && dep.group == 'org.jetbrains.kotlin') return
             if (sourceSetScope) dep.sourceSetScope = true
             deps << dep
+            if (substituted == null || dep.unchecked || dep.managedBy) return
+            def outcomes
+            try {
+                outcomes = substituted(config, it).collect { target -> substitution(target, it, config.name, buildPath) }
+            } catch (Throwable ignored) {
+                return
+            }
+            // The declared module is not checked when no configuration uses it.
+            if (outcomes && outcomes.every { o -> o != null }) dep.unchecked = outcomes[0].reason
+            outcomes.findAll { o -> o?.row }.collect { o -> o.row }.unique().each { row ->
+                if (sourceSetScope) row.sourceSetScope = true
+                deps << row
+            }
         }
         config.dependencyConstraints.each {
             def dep = declaration(it, config.name, libraryKind(it))
@@ -159,28 +393,28 @@ gradle.settingsEvaluated { settings ->
         }
         def management = settings.dependencyResolutionManagement
         def pluginRepos = settings.pluginManagement.repositories
-        def pluginRepositories = pluginRepos.empty ?
-            [[id: 'gradlePluginPortal', url: 'https://plugins.gradle.org/m2/']] : mavenRepositories(pluginRepos)
-        def filteredPlugins = hasRepositoryFilter(pluginRepos)
+        def pluginFilters = pluginRepos.empty ?
+            [[repo: [id: 'gradlePluginPortal', url: 'https://plugins.gradle.org/m2/'], limits: [], versioned: []]] : repositoryFilters(pluginRepos)
+        def pluginRepositories = pluginFilters*.repo
         def modules = gradle.rootProject.allprojects.collect { project ->
             def requests = pluginRequests[project.path].unique()
             def plugins = requests.findAll { !it.gradleOwned }
-            if (pluginRepositories.empty || filteredPlugins) {
+            if (pluginRepositories.empty) {
                 plugins.each { it.unchecked = 'No unrestricted Maven plugin repository list' }
             }
+            applyFilterLimits(plugins, pluginFilters)
             def repos = project.repositories
             if (repos.empty || management.repositoriesMode.get() != RepositoriesMode.PREFER_PROJECT) {
                 repos = management.repositories
             }
+            def filters = repositoryFilters(repos)
             def deps = libraryDependencies(project)
-            if (hasRepositoryFilter(repos)) {
-                deps.each { it.unchecked = 'Repository content filters cannot be represented' }
-            }
+            applyFilterLimits(deps, filters)
             deps.addAll(0, plugins)
             def classpath = project.buildscript.configurations.getByName('classpath')
-            def buildRepos = mavenRepositories(project.buildscript.repositories)
-            def sameRepositories = !pluginRepositories.empty && !filteredPlugins &&
-                !hasRepositoryFilter(project.buildscript.repositories) && repositoryUrls(buildRepos) == repositoryUrls(pluginRepositories)
+            def buildFilters = repositoryFilters(project.buildscript.repositories)
+            def sameRepositories = !pluginRepositories.empty && !(buildFilters + pluginFilters).any { it.failed } &&
+                repositoryKeys(buildFilters*.repo) == repositoryKeys(pluginRepositories)
             classpath.dependencies.withType(ExternalModuleDependency).each {
                 def buildDep = declaration(it, 'classpath', 'build')
                 // Gradle itself adds resolved plugin requests to the script classpath.
@@ -189,6 +423,7 @@ gradle.settingsEvaluated { settings ->
                     if (!sameRepositories) {
                         buildDep.unchecked = 'Buildscript repository rules cannot be represented by the plugin repository list'
                     }
+                    applyFilterLimits([buildDep], buildFilters)
                     deps << buildDep
                 }
             }
@@ -198,7 +433,7 @@ gradle.settingsEvaluated { settings ->
                 if (entries.any { it.sourceSetScope }) first.sourceSetScope = true
                 first
             }
-            [name: project.path, dependencies: distinct, repositories: mavenRepositories(repos),
+            [name: project.path, dependencies: distinct, repositories: filters*.repo,
              pluginRepositories: pluginRepositories,
              // Read by jvmup to find dependencies an included build provides; not part of the model.
              coordinates: "${project.group}:${project.name}".toString()]

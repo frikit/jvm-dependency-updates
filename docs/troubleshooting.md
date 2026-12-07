@@ -83,8 +83,12 @@ The reason column says why:
 | repository lookup failed | every repository that could have it failed |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
-| No unrestricted Maven plugin repository list | Gradle plugin repositories with content filters |
+| No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |
+| excluded from every declared repository by content filters | no Gradle repository's content filter admits the module |
+| content filter of repository *id*: … | a content filter regular expression jvmup cannot evaluate |
+| Repository *id* content filter selects versions / depends on configurations | a Gradle content filter rule the model cannot express |
 | Built by included build :name | Gradle replaces the dependency with a project of that included build |
+| Replaced by project :x / by group:name:version through dependencySubstitution | a `dependencySubstitution` rule replaces it; a module target is checked as its own row |
 | other text | set by the exporter (project dependency, file dependency, …) |
 
 ## An update I expected is not offered

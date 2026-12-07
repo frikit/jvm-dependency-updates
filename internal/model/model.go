@@ -95,7 +95,40 @@ type Repository struct {
 	ID     string `json:"id,omitempty"`
 	URL    string `json:"url"`
 	Layout string `json:"layout,omitempty"` // "" or "maven" (default) | "ivy"
+	// Content limits the modules the build looks up in this repository, as
+	// Gradle's content filters (content { }, mavenContent { },
+	// exclusiveContent { }) do. Nil means every module.
+	Content *RepositoryContent `json:"content,omitempty"`
 }
+
+// RepositoryContent is a repository's content filter. A module is looked up
+// in the repository only when it matches at least one Include rule (or there
+// are none) and no Exclude rule.
+type RepositoryContent struct {
+	Include []ContentRule `json:"include,omitempty"`
+	Exclude []ContentRule `json:"exclude,omitempty"`
+	// ReleasesOnly takes only versions not ending in -SNAPSHOT from the
+	// repository; SnapshotsOnly only versions ending in -SNAPSHOT.
+	ReleasesOnly  bool `json:"releasesOnly,omitempty"`
+	SnapshotsOnly bool `json:"snapshotsOnly,omitempty"`
+}
+
+// ContentRule matches modules by group and, optionally, module name.
+type ContentRule struct {
+	Group  string `json:"group"`
+	Module string `json:"module,omitempty"` // empty matches every module
+	// Match is how Group and Module are compared: "" for equality,
+	// "subgroups" for Group or a group below it (com.android matches
+	// com.android.tools), "regex" for regular expressions that must match
+	// the whole value.
+	Match string `json:"match,omitempty"`
+}
+
+// Content match kinds.
+const (
+	MatchSubgroups = "subgroups"
+	MatchRegex     = "regex"
+)
 
 // Well-known repositories exporters may use as implicit defaults.
 var (

@@ -1,0 +1,12 @@
+plugins {
+    id 'java-library'
+}
+
+// A rule on one configuration only: the others still use joda-time.
+configurations.compileClasspath.resolutionStrategy.dependencySubstitution {
+    substitute module('joda-time:joda-time') using module('joda-time:joda-time-other:1.0')
+}
+
+dependencies {
+    implementation 'joda-time:joda-time:2.10'
+}

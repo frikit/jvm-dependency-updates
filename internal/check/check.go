@@ -136,6 +136,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	var sources [][]*lookup
 	// crossSources holds, per result, the lookups of each cross artifact.
 	var crossSources [][][]*lookup
+	// contents and crossContents hold the content filter of each lookup's
+	// repository. Lookups are shared by coordinate, filters are not.
+	var contents [][]*model.RepositoryContent
+	var crossContents [][][]*model.RepositoryContent
 	for _, m := range p.Modules {
 		for _, row := range rows(m) {
 			d := row.dep
@@ -156,13 +160,37 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			r := Result{Module: m.Name, Dependency: d, Status: "unchecked", ScalaVersions: row.scalaVersions}
 			var deps []*lookup
 			var cross [][]*lookup
-			lookups := func(d model.Dependency) []*lookup {
-				var out []*lookup
+			var content []*model.RepositoryContent
+			var crossContent [][]*model.RepositoryContent
+			// lookups returns the lookups of d in the repositories whose content
+			// filters admit it, or the reason it cannot be looked up.
+			lookups := func(d model.Dependency) ([]*lookup, []*model.RepositoryContent, string) {
+				var admitted []model.Repository
 				for _, repo := range repos {
+					ok, err := admits(repo.Content, d.Group, d.Artifact)
+					if err != nil {
+						return nil, nil, fmt.Sprintf("content filter of repository %s: %v", repoLabel(repo), err)
+					}
+					// Gradle asks a snapshots-only repository only for snapshots, which
+					// are offered only to a snapshot or with --pre-release.
+					if ok && repo.Content != nil && repo.Content.SnapshotsOnly && !repo.Content.ReleasesOnly &&
+						!opts.AllowPreRelease && !strings.HasSuffix(d.Version, "-SNAPSHOT") {
+						ok = false
+					}
+					if ok {
+						admitted = append(admitted, repo)
+					}
+				}
+				var out []*lookup
+				var filters []*model.RepositoryContent
+				for _, repo := range admitted {
 					artifact := d.Artifact
 					if repo.Layout == "ivy" && d.IvyModule != "" {
 						artifact = d.IvyModule
 					}
+					filters = append(filters, repo.Content)
+					// Lookups are shared across modules whose filters differ.
+					repo.Content = nil
 					key := coordinate{repo, d.Group, artifact}
 					job := cache[key]
 					if job == nil {
@@ -172,7 +200,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 					}
 					out = append(out, job)
 				}
-				return out
+				if len(out) == 0 {
+					return nil, nil, "excluded from every declared repository by content filters"
+				}
+				return out, filters, ""
 			}
 			switch {
 			case managed(d.ManagedBy):
@@ -186,15 +217,27 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			case len(repos) == 0:
 				r.Reason = "no repositories declared"
 			default:
-				deps = lookups(d)
+				var reason string
+				if deps, content, reason = lookups(d); reason != "" {
+					r.Reason = reason
+					break
+				}
 				for _, c := range row.cross {
+					crossJobs, filters, reason := lookups(c)
+					if reason != "" {
+						r.Reason, deps, content, cross, crossContent, r.CrossArtifacts = reason, nil, nil, nil, nil, nil
+						break
+					}
 					r.CrossArtifacts = append(r.CrossArtifacts, c.Group+":"+c.Artifact)
-					cross = append(cross, lookups(c))
+					cross = append(cross, crossJobs)
+					crossContent = append(crossContent, filters)
 				}
 			}
 			report.Results = append(report.Results, r)
 			sources = append(sources, deps)
 			crossSources = append(crossSources, cross)
+			contents = append(contents, content)
+			crossContents = append(crossContents, crossContent)
 		}
 	}
 	client := opts.MetadataClient
@@ -204,9 +247,14 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	fetch(ctx, client, jobs, opts.Concurrency)
 	latest := make([]*lookup, len(sources))
 	for i, deps := range sources {
+		deps = served(deps, contents[i])
 		switch {
 		case len(crossSources[i]) > 0:
-			latest[i] = evaluateCross(&report.Results[i], deps, crossSources[i], opts.AllowPreRelease)
+			cross := make([][]*lookup, len(crossSources[i]))
+			for j, c := range crossSources[i] {
+				cross[j] = served(c, crossContents[i][j])
+			}
+			latest[i] = evaluateCross(&report.Results[i], deps, cross, opts.AllowPreRelease)
 		case len(deps) > 0:
 			latest[i] = evaluate(&report.Results[i], deps, opts.AllowPreRelease)
 		}
