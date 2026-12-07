@@ -6,6 +6,20 @@ change behaviour.
 
 ## Unreleased
 
+- Credentials: coursier credentials (`COURSIER_CREDENTIALS`,
+  `credentials.properties`, as sbt, Mill and scala-cli use them) are read
+  for every build, matched by host with coursier's https-only, realm and
+  pass-on-redirect rules. Gradle builds read `<name>Username` and
+  `<name>Password` from `gradle.properties` (build root, then Gradle user
+  home) and `ORG_GRADLE_PROJECT_*`, for repositories declared with
+  `credentials(PasswordCredentials::class)`. The order, a later source
+  winning: `~/.sbt` files, coursier, `settings.xml`, Gradle properties,
+  `JVMUP_REPO_*`. Private repositories that failed before can now answer
+  and add rows (`--fail-on-updates`); a stale coursier or Gradle credential
+  now takes precedence over `~/.sbt` files or `settings.xml` and can turn a
+  working lookup into a 401 (`--strict`).
+- A 401 or 403 now says where the refused credentials came from, or which
+  `JVMUP_REPO_*` variables (and Gradle properties) to set.
 - Windows: release zips for amd64 and arm64, and a Scoop package
   (`scoop bucket add frikit https://github.com/frikit/homebrew-tap`, then
   `scoop install frikit/jvmup`). sbt, Mill, Maven and Gradle

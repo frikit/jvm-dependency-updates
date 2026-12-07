@@ -140,6 +140,7 @@ also make the entry ignored.
 ### 4. Gradle properties
 
 A Gradle repository that takes its credentials from Gradle properties,
+declared in the build like this,
 
 ```kotlin
 repositories {
