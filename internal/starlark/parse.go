@@ -1,6 +1,7 @@
 package starlark
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,6 +13,9 @@ import (
 // characters); statements it does not understand are recorded in
 // File.Skipped.
 func Parse(name string, src []byte) (*File, error) {
+	// A UTF-8 byte order mark would otherwise join the first identifier, so
+	// a call on the first line went unrecognised.
+	src = bytes.TrimPrefix(src, []byte("\ufeff"))
 	toks, err := lex(string(src))
 	if err != nil {
 		var le *lexError
@@ -184,7 +188,7 @@ func (p *parser) skipBlock() {
 }
 
 func (p *parser) statement() {
-	start := p.pos
+	start, calls := p.pos, len(p.file.Calls)
 	line := p.peek().line
 	defer func() {
 		if r := recover(); r != nil {
@@ -192,6 +196,9 @@ func (p *parser) statement() {
 			if !ok {
 				panic(r)
 			}
+			// The statement is reported as skipped, so a call parsed before
+			// the error (f(1) junk) is not also returned as read.
+			p.file.Calls = p.file.Calls[:calls]
 			p.pos, p.depth = start, 0
 			p.skip(line, "unsupported syntax: "+e.msg, false)
 		}

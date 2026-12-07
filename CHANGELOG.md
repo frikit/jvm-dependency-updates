@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+- Fixes found by new edge-case and fuzz tests:
+  - Passwords containing `@`, and repository URLs that cannot be parsed,
+    are no longer partly shown in Amper, bld and script messages.
+  - Pants, Bazel, Please and Buck2 files that start with a byte order mark
+    now read their first section or call.
+  - A malformed statement such as `f(1) junk` no longer yields `f`'s
+    dependencies as well as reporting it skipped.
+  - sbt's `project/build.properties` is read as Java properties
+    (`sbt.version: 1.9.9`, the last value wins).
+  - Deeply nested TOML, YAML, version catalogs and bld `version()` calls
+    are rejected quickly instead of exhausting memory or time.
 - The JSON report (`--format json`) starts with `"schemaVersion": 1`, the
   version of the report format, separate from the model's
   `project.schemaVersion`.

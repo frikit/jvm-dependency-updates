@@ -26,12 +26,17 @@ func readTOML(name string, src string) (map[string]tomlValue, error) {
 }
 
 type tomlReader struct {
-	name string
-	src  string
-	pos  int
-	line int
-	out  map[string]tomlValue
+	name  string
+	src   string
+	pos   int
+	line  int
+	out   map[string]tomlValue
+	depth int
 }
+
+// maxTOMLDepth limits nested arrays and inline tables, so a hostile file
+// cannot exhaust the stack or build ever longer keys.
+const maxTOMLDepth = 64
 
 func (t *tomlReader) errorf(format string, args ...any) error {
 	return fmt.Errorf("%s:%d: %s", t.name, t.line, fmt.Sprintf(format, args...))
@@ -147,6 +152,11 @@ func isBare(c byte) bool {
 }
 
 func (t *tomlReader) value(key string) error {
+	if t.depth >= maxTOMLDepth {
+		return t.errorf("arrays and inline tables nested deeper than %d", maxTOMLDepth)
+	}
+	t.depth++
+	defer func() { t.depth-- }()
 	switch c := t.peek(); c {
 	case '"', '\'':
 		s, err := t.str()

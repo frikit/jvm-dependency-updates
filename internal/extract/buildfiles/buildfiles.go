@@ -69,7 +69,9 @@ func Repository(raw string) model.Repository {
 	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}
 }
 
-var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s"']*@`)
+// userinfo matches up to the last @ of a URL's authority, as net/url does,
+// so a password that contains an unencoded @ is removed whole.
+var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"']*@`)
 
 // Redact removes user information from every URL in s, for messages that
 // quote build file text.
@@ -157,7 +159,8 @@ type Setting struct {
 func ReadINI(name string, data []byte) ([]Setting, error) {
 	var out []Setting
 	section := ""
-	lines := strings.Split(string(data), "\n")
+	// Git, whose format this is, skips a UTF-8 byte order mark.
+	lines := strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n")
 	for i := 0; i < len(lines); i++ {
 		n := i + 1
 		line := strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))

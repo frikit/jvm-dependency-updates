@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -59,7 +60,9 @@ func redact(raw string) string {
 		u.User = nil
 		return u.String()
 	}
-	return raw
+	// Not a URL net/url can parse, such as one with a bad % escape in the
+	// password: remove the userinfo by pattern.
+	return buildfiles.Redact(raw)
 }
 
 // dynamic reports Ivy/Grape selectors that pick a version at resolution time.

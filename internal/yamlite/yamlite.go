@@ -81,7 +81,12 @@ type parser struct {
 	raw   []string // source lines, for block scalars
 	lines []line
 	pos   int
+	depth int
 }
+
+// maxDepth limits nesting, so that hostile input such as "- - - ..." or
+// "[[[..." cannot take quadratic time or exhaust the stack.
+const maxDepth = 128
 
 // Parse reads one YAML document. An empty document yields a null scalar.
 func Parse(data []byte) (*Node, error) {
@@ -192,9 +197,14 @@ func isItem(text string) bool { return text == "-" || strings.HasPrefix(text, "-
 
 // block parses the map or list whose lines start at indent.
 func (p *parser) block(indent int) (*Node, error) {
+	p.depth++
+	defer func() { p.depth-- }()
 	l, err := p.structural()
 	if err != nil {
 		return nil, err
+	}
+	if p.depth > maxDepth {
+		return nil, &Error{l.num, fmt.Sprintf("nested deeper than %d levels", maxDepth)}
 	}
 	if isItem(l.text) {
 		return p.list(indent)
@@ -499,9 +509,10 @@ func unquote(s string) (string, error) {
 
 // flow parses a flow collection held on one logical line.
 type flow struct {
-	s    string
-	i    int
-	line int
+	s     string
+	i     int
+	line  int
+	depth int
 }
 
 func (f *flow) space() {
@@ -513,6 +524,10 @@ func (f *flow) space() {
 func (f *flow) err(msg string) error { return &Error{f.line, msg} }
 
 func (f *flow) parse() (*Node, error) {
+	if f.depth++; f.depth > maxDepth {
+		return nil, f.err(fmt.Sprintf("nested deeper than %d levels", maxDepth))
+	}
+	defer func() { f.depth-- }()
 	f.space()
 	if f.i == len(f.s) {
 		return nil, f.err("unexpected end of flow collection")

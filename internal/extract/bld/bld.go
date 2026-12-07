@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -140,7 +141,12 @@ type value struct {
 type javaFile struct {
 	tokens []token
 	vars   map[string]value
+	// depth counts nested version(...) calls being evaluated. Each level
+	// rescans its arguments, so unbounded nesting took quadratic time.
+	depth int
 }
+
+const maxVersionDepth = 16
 
 // eval evaluates a string literal, a known variable, a concatenation of
 // those, or a version(...) / snapshot(...) call.
@@ -202,6 +208,11 @@ var number = regexp.MustCompile(`^[0-9]+$`)
 // as VersionNumber.toString does: 1, 1.5, 1.5.20, 1.5.20-beta.
 // version("text") is the text itself.
 func (j *javaFile) version(snapshot bool, a [][]token) value {
+	if j.depth >= maxVersionDepth {
+		return value{why: "version(...) nested too deeply"}
+	}
+	j.depth++
+	defer func() { j.depth-- }()
 	if !snapshot && len(a) == 1 && (len(a[0]) != 1 || !number.MatchString(a[0][0].text)) {
 		return j.eval(a[0])
 	}
@@ -454,7 +465,7 @@ func (b *builder) repository(file string, line int, nameOrURL string) (model.Rep
 	}
 	u, err := url.Parse(location)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		b.warn(fmt.Sprintf("%s:%d: repository %q is not a known bld repository or remote URL; it is not searched", file, line, nameOrURL))
+		b.warn(fmt.Sprintf("%s:%d: repository %q is not a known bld repository or remote URL; it is not searched", file, line, buildfiles.Redact(nameOrURL)))
 		return model.Repository{}, false
 	}
 	u.User = nil
