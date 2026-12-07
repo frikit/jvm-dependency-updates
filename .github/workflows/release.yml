@@ -101,16 +101,22 @@ jobs:
         shell: bash
         working-directory: dist
         run: sha256sum -c checksums.txt
+      # The same commands as the Windows install in docs/getting-started.md,
+      # without the download.
       - name: Unzip the windows/amd64 archive and run jvmup.exe version
         shell: pwsh
+        working-directory: dist
         run: |
-          $v = $env:VERSION -replace '^v', ''
-          $name = "jvmup_${v}_windows_amd64"
-          Expand-Archive "dist/$name.zip" -DestinationPath build
-          Get-ChildItem "build/$name"
-          $out = & "build/$name/jvmup.exe" version
+          $Version = $env:VERSION -replace '^v', ''
+          $Name = "jvmup_${Version}_windows_amd64"
+          $Want = (Select-String -Path checksums.txt -SimpleMatch "  $Name.zip").Line.Split(" ")[0]
+          if ((Get-FileHash "$Name.zip" -Algorithm SHA256).Hash -ne $Want) { throw "checksum mismatch" }
+          Expand-Archive "$Name.zip" -DestinationPath "$env:RUNNER_TEMP\jvmup"
+          $Dir = "$env:RUNNER_TEMP\jvmup\$Name"
+          Get-ChildItem $Dir
+          $out = & "$Dir\jvmup.exe" version
           Write-Output $out
-          if ($LASTEXITCODE -ne 0 -or $out -ne "jvmup $v") { exit 1 }
+          if ($LASTEXITCODE -ne 0 -or $out -ne "jvmup $Version") { exit 1 }
 
   homebrew:
     needs: build
