@@ -123,8 +123,12 @@ func (s *ivySettings) ibiblio(file string, n *node) {
 		s.repos = addRepository(s.repos, model.MavenCentral)
 		return
 	}
-	r, ok := repository(n.attr("name"), root)
-	if unresolved != "" || !ok {
+	r, err := repository(n.attr("name"), root)
+	if redact.Refused(err) {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: %v", file, n.line, err))
+		return
+	}
+	if unresolved != "" || err != nil {
 		if !strings.HasPrefix(root, "file:") {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact.URL(root)))
 		}

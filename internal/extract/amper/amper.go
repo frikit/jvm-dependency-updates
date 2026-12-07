@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -69,11 +68,12 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
 	for _, d := range dirs {
-		m, err := readModule(root, d, catalog)
+		m, warnings, err := readModule(root, d, catalog)
 		if err != nil {
 			return nil, err
 		}
 		p.Modules = append(p.Modules, *m)
+		p.Warnings = append(p.Warnings, warnings...)
 	}
 	if len(p.Modules) == 0 {
 		return nil, fmt.Errorf("no module.yaml found in %s or the modules its project.yaml lists", root)
@@ -159,12 +159,13 @@ type reader struct {
 	repos     []model.Repository
 	bomOwners []string
 	visited   map[string]bool
+	warnings  []string
 }
 
-func readModule(root, dir string, catalog map[string]library) (*model.Module, error) {
+func readModule(root, dir string, catalog map[string]library) (*model.Module, []string, error) {
 	r := &reader{root: root, catalog: catalog, repos: []model.Repository{mavenCentral, mavenGoogle}, visited: map[string]bool{}}
 	if err := r.readFile(filepath.Join(dir, moduleFile)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for i := range r.deps {
 		d := &r.deps[i]
@@ -179,7 +180,7 @@ func readModule(root, dir string, catalog map[string]library) (*model.Module, er
 	}
 	name, err := filepath.Rel(root, dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if name == "." {
 		name = filepath.Base(root)
@@ -187,7 +188,7 @@ func readModule(root, dir string, catalog map[string]library) (*model.Module, er
 	if r.deps == nil {
 		r.deps = []model.Dependency{}
 	}
-	return &model.Module{Name: filepath.ToSlash(name), Dependencies: r.deps, Repositories: r.repos}, nil
+	return &model.Module{Name: filepath.ToSlash(name), Dependencies: r.deps, Repositories: r.repos}, r.warnings, nil
 }
 
 // readFile reads a module file or template: first the templates it applies,
@@ -399,11 +400,14 @@ func (r *reader) repositories(file string, n *yamlite.Node) error {
 		if location == "mavenLocal" {
 			continue
 		}
-		u, err := url.Parse(redact.URL(location))
+		u, err := redact.Repository(location)
+		if redact.Refused(err) {
+			r.warnings = append(r.warnings, fmt.Sprintf("%s: line %d: %v", file, item.Line, err))
+			continue
+		}
 		if err != nil || u.Scheme == "" {
 			return fmt.Errorf("%s: line %d: invalid repository url %q", file, item.Line, buildfiles.Redact(location))
 		}
-		u.User = nil
 		if id == "" || id == location {
 			id = u.String()
 		}

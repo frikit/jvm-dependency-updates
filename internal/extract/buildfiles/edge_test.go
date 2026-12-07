@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -118,19 +119,43 @@ func TestRepositoryCases(t *testing.T) {
 		{"http://nexus.example.com:8081/repo//", "http://nexus.example.com:8081/repo/", "http://nexus.example.com:8081/repo//"},
 		{"file:///home/me/.m2/repository", "file:///home/me/.m2/repository", "file:///home/me/.m2/repository"},
 		{"file:///C:/Users/me/.m2/repository/", "file:///C:/Users/me/.m2/repository", "file:///C:/Users/me/.m2/repository/"},
-		// Not a URL net/url can parse (bad port): the userinfo is still removed.
-		{"https://u:p@host:port/m2", "https://host:port/m2", "https://host:port/m2"},
 		{"${REPO_URL}", "${REPO_URL}", "${REPO_URL}"},
-		// A password with an unencoded / ends the authority early for
-		// net/url (host "u", port "12"); it is removed all the same.
-		{"https://u:12/34@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
-		{"https://u:pa/ss@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
-		{"https://u:p@ss/w@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
 		{"\t https://x.invalid/m2 \r\n", "https://x.invalid/m2", "https://x.invalid/m2"},
+		// An @ in the path or query of a URL with a dotted host and no port
+		// stays there: the host is the one the build declared.
+		{"https://nexus.example.com/m2@v2/", "https://nexus.example.com/m2@v2", "https://nexus.example.com/m2@v2/"},
+		{"https://nexus.example.com/m2?x=a@b", "https://nexus.example.com/m2?x=a@b", "https://nexus.example.com/m2?x=a@b"},
 	} {
-		r := Repository(tc.in)
-		if r.ID != tc.id || r.URL != tc.url {
-			t.Errorf("%q: got %+v, want %s %s", tc.in, r, tc.id, tc.url)
+		r, err := Repository(tc.in)
+		if err != nil || r.ID != tc.id || r.URL != tc.url {
+			t.Errorf("%q: got %+v, %v, want %s %s", tc.in, r, err, tc.id, tc.url)
+		}
+	}
+	// A password with an unencoded /, ? or # moves the host net/url reads
+	// (host "u", port "12"), or makes the URL unparsable: the repository is
+	// refused, and the error quotes the URL without the password.
+	for _, in := range []string{
+		"https://u:p@host:port/m2",
+		"https://u:12/34@nexus.example.com/m2",
+		"https://u:pa/ss@nexus.example.com/m2",
+		"https://u:p@ss/w@nexus.example.com/m2",
+		"https://u:pa?ss@nexus.example.com/m2",
+		"https://u:12#34@nexus.example.com/m2",
+		"https://tok/en@nexus.example.com/m2",
+		// Refused too, though no password moved the host: an @ after a
+		// host with a port or without a dot cannot be told apart.
+		"https://nexus/m2@v2",
+		"https://nexus.example.com:8443/m2@v2",
+	} {
+		r, err := Repository(in)
+		if !redact.Refused(err) || r != (model.Repository{}) {
+			t.Errorf("%q: got %+v, %v", in, r, err)
+			continue
+		}
+		for _, secret := range []string{"34", "pa", "ss", "en", "u:"} {
+			if strings.Contains(err.Error(), "//"+secret) || strings.Contains(err.Error(), secret+"@") {
+				t.Errorf("%q: %v", in, err)
+			}
 		}
 	}
 }

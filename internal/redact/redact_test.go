@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -76,6 +77,61 @@ func TestURL(t *testing.T) {
 	}
 }
 
+func TestRepository(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://u:p@nexus.example.com/m2/", "https://nexus.example.com/m2/"},
+		{" https://tok@nexus.example.com:8443/m2 ", "https://nexus.example.com:8443/m2"},
+		{"https://u:p@ss@nexus.example.com/m2", "https://nexus.example.com/m2"},
+		// An @ after a dotted host without a port stays in the path or query.
+		{"https://nexus.example.com/path@v2", "https://nexus.example.com/path@v2"},
+		{"https://nexus.example.com/m2?q=a@b#c@d", "https://nexus.example.com/m2?q=a@b#c@d"},
+		{"http://10.0.0.1/m2@v2", "http://10.0.0.1/m2@v2"},
+		{"http://[::1]/m2@v2", "http://[::1]/m2@v2"},
+		{"https://nexus/m2", "https://nexus/m2"},
+		{"file:///home/me/.m2/repository", "file:///home/me/.m2/repository"},
+		{"ivy2Local", "ivy2Local"},
+	} {
+		u, err := Repository(tc.in)
+		if err != nil || u.String() != tc.want {
+			t.Errorf("Repository(%q) = %v, %v, want %s", tc.in, u, err, tc.want)
+		}
+	}
+	for _, in := range []string{
+		"https://u:12/Zq9@nexus.example.com/m2",
+		"https://u:Zq9/x@nexus.example.com/m2",
+		"https://u:Zq9?x@nexus.example.com/m2",
+		"https://u:12#Zq9@nexus.example.com/m2",
+		"https://u:Zq9%zz@nexus.example.com/m2",
+		"https://Zq9/tok@nexus.example.com/m2",
+		"https://first.last:12/Zq9@nexus.example.com/m2",
+		"https://nexus/m2@v2",
+		"https://nexus.example.com:8443/m2@v2",
+		// No host, or userinfo and an @ after the host.
+		"mvn:https://u:Zq9@host/m2:g:a",
+		"A://u:@#Zq9@0",
+		"//::A://u:0Zq9@0",
+		"http://[::1]:/Zq9@host.example",
+		"//.# A://u:Zq9@0",
+		"https://a..b/Zq9@host.example",
+		"https://a.example/m2#see:https://u:Zq9@host.example",
+		"file:///home/me/.m2@x/repository",
+		"https://u:@nexus.example.com#Zq9@host.example",
+	} {
+		u, err := Repository(in)
+		if !Refused(err) || u != nil || strings.Contains(err.Error(), "Zq9") ||
+			!strings.Contains(err.Error(), "is not searched") || !strings.Contains(err.Error(), "JVMUP_REPO_") {
+			t.Errorf("Repository(%q) = %v, %v", in, u, err)
+		}
+	}
+	// Other parse errors are not refusals, and quote no URL.
+	if _, err := Repository("http://[::1"); err == nil || Refused(err) || strings.Contains(err.Error(), "::1") {
+		t.Errorf("got %v", err)
+	}
+	if Refused(nil) || Refused(errors.New("x")) {
+		t.Error("Refused")
+	}
+}
+
 // FuzzRedact checks that a secret written as userinfo never survives Text or
 // URL, whatever the characters around it, that Text is idempotent, and that
 // net/url never finds userinfo in what URL returns.
@@ -93,6 +149,9 @@ func FuzzRedact(f *testing.F) {
 		for _, in := range []string{before + pass + after, before + "@" + after, pass} {
 			if u, err := url.Parse(URL(in)); err == nil && u.User != nil {
 				t.Fatalf("URL(%q) = %q: net/url reads userinfo %q", in, URL(in), u.User)
+			}
+			if u, err := Repository(in); err == nil && u.User != nil || Refused(err) && HasUserinfo(err.Error()) {
+				t.Fatalf("Repository(%q) = %v, %v", in, u, err)
 			}
 		}
 		const marker = "S3CR3T"
@@ -115,6 +174,11 @@ func FuzzRedact(f *testing.F) {
 			if strings.Contains(got, marker) {
 				t.Fatalf("%s(%q) = %q keeps the secret", name, s, got)
 			}
+		}
+		// Repository keeps the secret neither in the URL nor in its error.
+		if u, err := Repository(s); err != nil && strings.Contains(err.Error(), marker) ||
+			err == nil && (u.User != nil || strings.Contains(u.String(), marker)) {
+			t.Fatalf("Repository(%q) = %v, %v", s, u, err)
 		}
 		for _, in := range []string{s, before + after} {
 			r := Text(in)

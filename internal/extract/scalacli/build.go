@@ -2,7 +2,6 @@ package scalacli
 
 import (
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -291,10 +290,10 @@ func (b *build) repository(v string, src *model.Source) {
 			return
 		}
 	}
-	// Userinfo goes before parsing: a password with an unencoded / would
-	// otherwise become part of the host or path.
-	u, err := url.Parse(redact.URL(v))
+	u, err := redact.Repository(v)
 	switch {
+	case redact.Refused(err):
+		b.warnings = append(b.warnings, fmt.Sprintf("%s: %v", where, err))
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
 		b.addRepo(model.Repository{ID: extract.HostID(u), URL: u.String()})
 	case err == nil && u.Scheme == "file":

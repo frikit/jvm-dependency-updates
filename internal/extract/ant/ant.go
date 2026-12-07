@@ -282,10 +282,13 @@ func (b *build) repo(file string, n *node, seen map[string]bool) []model.Reposit
 		return out
 	}
 	expanded, unresolved := b.props.expand(n.attr("url"))
-	if r, ok := repository(n.attr("id"), expanded); ok && unresolved == "" {
+	r, err := repository(n.attr("id"), expanded)
+	if err == nil && unresolved == "" {
 		return []model.Repository{r}
 	}
-	if !strings.HasPrefix(expanded, "file:") {
+	if redact.Refused(err) {
+		b.warn(file, n.line, "%v", err)
+	} else if !strings.HasPrefix(expanded, "file:") {
 		b.warn(file, n.line, "repository %q has a URL jvmup cannot use: %s", n.attr("id"), redact.URL(expanded))
 	}
 	return nil

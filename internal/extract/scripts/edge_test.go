@@ -11,9 +11,9 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
-// Passwords net/url cannot parse (a bad % escape) or misreads (an unencoded
-// /) are removed before the URL is parsed, so the repository is used without
-// them; locations jvmup cannot use are quoted in warnings without them.
+// Repositories whose password net/url cannot parse (a bad % escape) or
+// reads as the host (an unencoded /) are refused, and every warning quotes
+// the URL without the password.
 func TestUnparsableRepositoryWarningsAreRedacted(t *testing.T) {
 	p := extractDir(t, map[string]string{
 		"a.java":     "//REPOS https://user:s3cret%zz@jbang.example.com/m2\n//DEPS g:a:1\n",
@@ -22,7 +22,7 @@ func TestUnparsableRepositoryWarningsAreRedacted(t *testing.T) {
 		"d.main.kts": "@file:Repository(\"ftp://user:s3cret@kts.example.com/m2\")\n@file:DependsOn(\"g:d:1\")\n",
 		"e.java":     "//REPOS https://user:12/s3cret@slash.example.com/m2\n//DEPS g:e:1\n",
 	})
-	if len(p.Warnings) != 2 {
+	if len(p.Warnings) != 5 {
 		t.Fatalf("warnings %q", p.Warnings)
 	}
 	out, _ := json.Marshal(p)
@@ -30,8 +30,8 @@ func TestUnparsableRepositoryWarningsAreRedacted(t *testing.T) {
 		t.Errorf("credentials in the model: %s", out)
 	}
 	for _, host := range []string{"jbang.example.com", "grape.example.com", "slash.example.com"} {
-		if !strings.Contains(string(out), `"url":"https://`+host+`/m2"`) {
-			t.Errorf("no repository on %s: %s", host, out)
+		if strings.Contains(string(out), `"url":"https://`+host) || !strings.Contains(string(out), "https://"+host+"/m2 is not searched") {
+			t.Errorf("%s not refused: %s", host, out)
 		}
 	}
 	for _, w := range p.Warnings {

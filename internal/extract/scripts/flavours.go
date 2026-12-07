@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
@@ -38,20 +39,27 @@ var centralURLs = map[string]bool{
 	"http://repo.maven.apache.org/maven2":  true,
 }
 
-// repository builds a Maven repository without credentials; false for
-// local or unknown locations.
-func repository(id, raw string) (model.Repository, bool) {
-	u, err := url.Parse(redact.URL(strings.TrimSpace(raw)))
+// errUnrecognised is repository's error for local or unknown locations.
+var errUnrecognised = errors.New("unrecognised repository")
+
+// repository builds a Maven repository without credentials. It fails with
+// errUnrecognised for local or unknown locations, and with a
+// *redact.RefusedError for a URL whose host a password would give.
+func repository(id, raw string) (model.Repository, error) {
+	u, err := redact.Repository(raw)
+	if redact.Refused(err) {
+		return model.Repository{}, err
+	}
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return model.Repository{}, false
+		return model.Repository{}, errUnrecognised
 	}
 	if centralURLs[strings.TrimSuffix(u.String(), "/")] {
-		return model.MavenCentral, true
+		return model.MavenCentral, nil
 	}
 	if id == "" || strings.Contains(id, "@") || strings.Contains(id, "/") {
 		id = extract.HostID(u)
 	}
-	return model.Repository{ID: id, URL: u.String()}, true
+	return model.Repository{ID: id, URL: u.String()}, nil
 }
 
 // dynamic reports Ivy/Grape selectors that pick a version at resolution time.
@@ -196,8 +204,12 @@ func (s *script) jbangRepo(tok string, line int) {
 		s.warn(line, "local repository %s is not checked", ref)
 		return
 	}
-	r, ok := repository(id, ref)
-	if !ok {
+	r, err := repository(id, ref)
+	if redact.Refused(err) {
+		s.warn(line, "%v", err)
+		return
+	}
+	if err != nil {
 		s.warn(line, "unrecognised repository %s", redact.URL(ref))
 		return
 	}
@@ -318,8 +330,12 @@ func (s *script) grape() error {
 				s.warn(a.line, "resolver %s uses the Ivy layout; jvmup cannot read it", redact.URL(root))
 				continue
 			}
-			r, ok := repository(name, root)
-			if !ok {
+			r, err := repository(name, root)
+			if redact.Refused(err) {
+				s.warn(a.line, "%v", err)
+				continue
+			}
+			if err != nil {
 				if !strings.HasPrefix(root, "file:") {
 					s.warn(a.line, "unrecognised resolver root %s", redact.URL(root))
 				}
@@ -367,8 +383,10 @@ func (s *script) kotlin() error {
 				}
 				urlRepos = true
 				s.declaredRepos = append(s.declaredRepos, l.value)
-				if r, ok := repository("", l.value); ok && !l.template {
+				if r, err := repository("", l.value); err == nil && !l.template {
 					s.addRepo(r)
+				} else if redact.Refused(err) {
+					s.warn(a.line, "%v", err)
 				} else if u.Scheme != "file" {
 					s.warn(a.line, "unrecognised repository %s", redact.URL(l.value))
 				}

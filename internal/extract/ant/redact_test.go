@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// A password with an unencoded / or @ is removed whole from repository URLs,
-// IDs and warnings, though net/url reads part of it as host, port or path.
+// A URL whose password holds an unencoded / gets its host from the password
+// as net/url reads it: the repository is refused with a warning that quotes
+// it without the password, and is never looked up.
 func TestSlashPasswordsNeverInModel(t *testing.T) {
 	p := extractDir(t, map[string]string{
 		"build.xml": `<project xmlns:resolver="antlib:org.apache.maven.resolver.ant">
@@ -39,12 +40,23 @@ func TestSlashPasswordsNeverInModel(t *testing.T) {
 	for _, m := range p.Modules {
 		got = append(got, urls(m.Repositories)...)
 	}
-	for _, want := range []string{"https://maven.example.com/r1/", "https://maven.example.com/r2/", "https://maven.example.com/r3/", "https://maven.example.com/r5/"} {
-		if !strings.Contains(strings.Join(got, " "), want) {
-			t.Errorf("no repository %s in %q", want, got)
+	if strings.Contains(strings.Join(got, " "), "example.com") {
+		t.Errorf("repositories %q", got)
+	}
+	if len(p.Warnings) != 6 {
+		t.Fatalf("warnings %q, want one per repository", p.Warnings)
+	}
+	for i, n := range []string{"r5", "r6", "r1", "r2", "r3", "r4"} {
+		if !strings.Contains(p.Warnings[i], "maven.example.com/"+n+"/ is not searched") {
+			t.Errorf("warning %q", p.Warnings[i])
 		}
 	}
-	if len(p.Warnings) != 2 {
-		t.Errorf("warnings %q, want one each for the ftp URLs", p.Warnings)
+}
+
+// An @ in the path of a URL with a dotted host keeps that host.
+func TestAtInPathKeepsHost(t *testing.T) {
+	r, err := repository("corp", "https://maven.example.com/r@v2/")
+	if err != nil || r.URL != "https://maven.example.com/r@v2/" || r.ID != "corp" {
+		t.Errorf("got %+v, %v", r, err)
 	}
 }

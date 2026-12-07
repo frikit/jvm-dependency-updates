@@ -50,12 +50,17 @@ func TestSlashPasswordsNeverPrinted(t *testing.T) {
 	}
 }
 
-// The file-based readers drop such a password before they parse the URL, so
-// jvmup export never prints it and the repository keeps its real host.
+// The file-based readers refuse such a URL, whose host net/url reads from
+// the password, so jvmup export never prints the password and never names a
+// host the build did not declare; a warning says how to fix the URL.
 func TestSlashPasswordsNotExported(t *testing.T) {
 	e2eHome(t, nil)
-	for _, pw := range []string{"12/Zq9a", "Zq9b/x"} {
+	// "" is a URL with an @ in its path, which keeps its host.
+	for _, pw := range []string{"12/Zq9a", "Zq9b/x", ""} {
 		url := "https://u:" + pw + "@host.example/m2"
+		if pw == "" {
+			url = "https://host.example/m2@v2"
+		}
 		for name, files := range map[string]map[string]string{
 			"amper":   {"module.yaml": "product: jvm/app\nrepositories:\n  - " + url + "\ndependencies:\n  - a:b:1\n"},
 			"bld":     {"lib/bld/bld-wrapper.properties": "bld.version=2.2.0\nbld.extension=a:b:1\nbld.repositories=" + url + "\n"},
@@ -77,8 +82,15 @@ func TestSlashPasswordsNotExported(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			code := run([]string{"export", dir}, &stdout, &stderr)
-			if code != 0 || strings.Contains(stdout.String()+stderr.String(), "Zq9") ||
-				!strings.Contains(stdout.String(), `"url": "https://host.example/m2"`) {
+			out := stdout.String() + stderr.String()
+			if pw == "" {
+				if code != 0 || strings.Contains(out, "is not searched") || !strings.Contains(stdout.String(), `"url": "https://host.example/m2@v2"`) {
+					t.Errorf("%s %s: exit %d\n%s", name, url, code, out)
+				}
+				continue
+			}
+			if code != 0 || strings.Contains(out, "Zq9") || strings.Contains(stdout.String(), `"url": "https://host.example`) ||
+				!strings.Contains(stderr.String(), "repository https://host.example/m2 is not searched") {
 				t.Errorf("%s %s: exit %d\n%s%s", name, pw, code, stdout.String(), stderr.String())
 			}
 		}

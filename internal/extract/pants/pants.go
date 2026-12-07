@@ -149,7 +149,12 @@ func readConfig(file string) (*config, error) {
 		repos = slices.DeleteFunc(repos, func(r string) bool { return slices.Contains(v.list, r) })
 	}
 	for _, r := range repos {
-		if repo := buildfiles.Repository(r); !slices.Contains(cfg.repos, repo) {
+		repo, err := buildfiles.Repository(r)
+		if err != nil {
+			cfg.warnings = append(cfg.warnings, "pants.toml: "+err.Error())
+			continue
+		}
+		if !slices.Contains(cfg.repos, repo) {
 			cfg.repos = append(cfg.repos, repo)
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -221,15 +220,18 @@ func (x *extractor) repositories(p *props) []model.Repository {
 			location = v
 		}
 		if strings.HasPrefix(location, "file:") {
-			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: local repository %s is not searched", p.paths[0], location))
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: local repository %s is not searched", p.paths[0], redact.URL(location)))
 			continue
 		}
-		u, err := url.Parse(redact.URL(location))
+		u, err := redact.Repository(location)
+		if redact.Refused(err) {
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %v", p.paths[0], err))
+			continue
+		}
 		if err != nil {
 			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: invalid repository URL %q", p.paths[0], redact.URL(location)))
 			continue
 		}
-		u.User = nil
 		id := item
 		if hasScheme(item) {
 			id = u.String()

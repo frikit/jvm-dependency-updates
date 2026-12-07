@@ -5,7 +5,6 @@ package buildfiles
 import (
 	"fmt"
 	"io/fs"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,20 +52,28 @@ func Rel(root, path string) string {
 // Repository turns a repository URL from a build file into a model
 // repository. Userinfo is dropped from both ID and URL, so credentials
 // written into a build file never reach the model; they come from the
-// sources in docs/repositories-and-credentials.md instead. Everything up to
-// the last @ counts as userinfo (see package redact). Maven Central's
-// canonical URL maps to model.MavenCentral, so it is looked up only once.
-func Repository(raw string) model.Repository {
-	raw = redact.URL(strings.TrimSpace(raw))
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		u.User = nil
-		// Escaping can join what whitespace kept apart: redact again.
-		raw = redact.URL(u.String())
+// sources in docs/repositories-and-credentials.md instead. The host is the
+// one net/url reads; a URL whose host a password would give is refused
+// with a *redact.RefusedError (see redact.Repository), and the repository
+// must be left out. Maven Central's canonical URL maps to
+// model.MavenCentral, so it is looked up only once.
+func Repository(raw string) (model.Repository, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := redact.Repository(raw)
+	if _, refused := err.(*redact.RefusedError); refused {
+		return model.Repository{}, err
+	}
+	if err == nil && u.Host != "" {
+		raw = u.String()
+	} else {
+		// Not a URL with a host: there is no userinfo to keep, but text
+		// shaped like one is still redacted.
+		raw = redact.URL(raw)
 	}
 	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
-		return model.MavenCentral
+		return model.MavenCentral, nil
 	}
-	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}
+	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}, nil
 }
 
 // Redact removes user information from every URL in s, for messages that
