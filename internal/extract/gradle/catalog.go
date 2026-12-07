@@ -21,21 +21,50 @@ func catalogKey(d model.Dependency) catalogCoordinate {
 	return catalogCoordinate{d.Group, d.Artifact, d.Version, d.Kind == model.KindPlugin}
 }
 
-func addCatalogSources(p *model.Project) error {
-	file := filepath.Join(p.Root, "gradle", "libs.versions.toml")
+type catalogFile struct {
+	file  string
+	lines map[catalogCoordinate]int
+}
+
+func readCatalog(root string) (*catalogFile, error) {
+	file := filepath.Join(root, "gradle", "libs.versions.toml")
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &catalogFile{file, catalogLines(string(data))}, nil
+}
+
+// addCatalogSources points dependencies at their line in gradle/libs.versions.toml:
+// that of the module's own build first, then the main build's, which nested
+// builds often import.
+func addCatalogSources(p *model.Project, buildRoots map[string]string) error {
+	catalogs := map[string]*catalogFile{}
+	for build, root := range buildRoots {
+		c, err := readCatalog(root)
+		if err != nil {
+			return err
+		}
+		catalogs[build] = c
+	}
+	main, err := readCatalog(p.Root)
 	if err != nil {
 		return err
 	}
-	lines := catalogLines(string(data))
 	for _, m := range p.Modules {
 		for i := range m.Dependencies {
 			d := &m.Dependencies[i]
-			if line := lines[catalogKey(*d)]; line != 0 {
-				d.Source = &model.Source{File: file, Line: line}
+			for _, c := range []*catalogFile{catalogs[m.Build], main} {
+				if c == nil {
+					continue
+				}
+				if line := c.lines[catalogKey(*d)]; line != 0 {
+					d.Source = &model.Source{File: c.file, Line: line}
+					break
+				}
 			}
 		}
 	}

@@ -1,0 +1,18 @@
+pluginManagement {
+    includeBuild 'build-logic'
+}
+
+dependencyResolutionManagement {
+    repositories { mavenCentral() }
+}
+
+rootProject.name = 'composite'
+include 'app'
+
+includeBuild 'libs'
+includeBuild('legacy') {
+    dependencySubstitution {
+        substitute module('com.example:legacy-api') using project(':api')
+    }
+}
+includeBuild 'unused'

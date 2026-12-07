@@ -47,3 +47,29 @@ dependencies {
 		t.Errorf("unexpected dependencies: %+v", m.Dependencies)
 	}
 }
+
+// kotlin-dsl requests the plugin version that Gradle expects and adds the Kotlin
+// that Gradle embeds; Kover adds its agent to configurations of its own. None of
+// it is written in the build, so only the user's plugin and library remain.
+func TestIntegrationPluginToolDependencies(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"settings.gradle.kts": `rootProject.name = "plugin-tools"`,
+		"build.gradle.kts": "plugins {\n    `kotlin-dsl`\n    id(\"org.jetbrains.kotlinx.kover\") version \"0.9.11\"\n}\n" +
+			`repositories { gradlePluginPortal() }
+dependencies { implementation("com.diffplug.spotless:spotless-plugin-gradle:6.0.0") }`,
+	})
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Modules[0]
+	wantDependency(t, m, "org.jetbrains.kotlinx.kover", "org.jetbrains.kotlinx.kover.gradle.plugin", "0.9.11", "plugins", "plugin")
+	wantDependency(t, m, "com.diffplug.spotless", "spotless-plugin-gradle", "6.0.0", "implementation", "library")
+	if len(m.Dependencies) != 2 {
+		t.Errorf("unexpected dependencies: %+v", m.Dependencies)
+	}
+}

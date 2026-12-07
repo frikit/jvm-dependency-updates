@@ -76,6 +76,7 @@ The reason column says why:
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
 | No unrestricted Maven plugin repository list | Gradle plugin repositories with content filters |
+| Built by included build :name | Gradle replaces the dependency with a project of that included build |
 | other text | set by the exporter (project dependency, file dependency, …) |
 
 ## An update I expected is not offered

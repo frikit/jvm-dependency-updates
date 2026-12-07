@@ -1,0 +1,2 @@
+[libraries]
+benmanes-versions = "com.github.ben-manes:gradle-versions-plugin:0.52.0"

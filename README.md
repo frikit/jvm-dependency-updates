@@ -117,8 +117,12 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   build. Gradle properties and coursier credentials are not read.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
-  decides); declarations in inactive profiles are not. Gradle included
-  builds and `buildSrc` are not exported.
+  decides); declarations in inactive profiles are not.
+* Gradle: dependencies behind repository content filters (`content { }`,
+  `exclusiveContent`) are unchecked; a dependency that an included build
+  replaces through an explicit `dependencySubstitution` rule is looked up
+  as declared; dependencies declared only in JVM test suites
+  (`testing.suites`, such as `useJUnitJupiter()`) are not exported.
 * Not checked yet: other `crossScalaVersions`
   than the current one. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).

@@ -102,6 +102,43 @@ func TestOutputHeldOpenAfterSuccess(t *testing.T) {
 	})
 }
 
+// Gradle may fail after the export was written, while configuring the
+// included builds that only jvmup asked for. That failure is a warning.
+func TestFailureAfterExport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		forced []string
+		ok     bool
+	}{
+		{"included builds configured for jvmup", []string{"legacy"}, true},
+		{"no included builds configured for jvmup", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			model, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "root": dir,
+				"modules": []map[string]any{{"name": ":"}}, "forcedBuilds": tc.forced})
+			if err != nil {
+				t.Fatal(err)
+			}
+			command := fakeTool(t, "write", "-Djvmup.out=", string(model))
+			t.Setenv("JVMUP_FAKE_EXIT", "1")
+			p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
+			if !tc.ok {
+				if err == nil {
+					t.Fatalf("no error, project %+v", p)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "while configuring included builds legacy") {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+		})
+	}
+}
+
 func TestParseModel(t *testing.T) {
 	const valid = `{"schemaVersion":1,"tool":"gradle","toolVersion":"8.5","root":"/fixture","modules":[{"name":":","dependencies":[]}]}`
 	m, err := parseModel([]byte(valid))
@@ -290,4 +327,46 @@ dependencies { declared 'example:direct:1.0' }
 	if len(m.Dependencies) != 1 {
 		t.Fatalf("unexpected dependencies: %+v", m.Dependencies)
 	}
+}
+
+func TestIntegrationComposite(t *testing.T) {
+	modules := fixtureModules(t, "composite")
+	builds := map[string]string{}
+	for name, m := range modules {
+		builds[name] = m.Build
+	}
+	for name, build := range map[string]string{
+		":": "", ":app": "", ":build-logic": ":build-logic", ":buildSrc": ":buildSrc", ":libs": ":libs", ":libs:core": ":libs",
+		":libs:buildSrc": ":libs:buildSrc", ":legacy": ":legacy", ":legacy:api": ":legacy", ":unused": ":unused",
+	} {
+		if got, ok := builds[name]; !ok || got != build {
+			t.Errorf("module %s: build %q (present %v), want %q", name, got, ok, build)
+		}
+	}
+	if len(modules) != 10 {
+		t.Errorf("unexpected modules: %v", builds)
+	}
+	app := modules[":app"]
+	wantDependency(t, app, "org.apache.commons", "commons-lang3", "3.12.0", "implementation", "library")
+	for _, d := range app.Dependencies {
+		if d.Artifact == "core" && d.Unchecked != "Built by included build :libs" {
+			t.Errorf("dependency built by an included build: %+v", d)
+		}
+	}
+	logic := modules[":build-logic"]
+	wantDependency(t, logic, "com.github.ben-manes", "gradle-versions-plugin", "0.52.0", "implementation", "library")
+	catalog, err := filepath.Abs("../../../testdata/gradle-composite/build-logic/gradle/libs.versions.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := logic.Dependencies[0].Source; s == nil || s.File != catalog || s.Line != 2 {
+		t.Errorf("source %+v, want %s:2", s, catalog)
+	}
+	wantRepository(t, logic.Repositories, "Gradle Central Plugin Repository", "https://plugins.gradle.org/m2/")
+	wantDependency(t, modules[":buildSrc"], "commons-io", "commons-io", "2.15.0", "implementation", "library")
+	wantDependency(t, modules[":libs:core"], "com.google.guava", "guava", "32.0.0-jre", "api", "library")
+	wantDependency(t, modules[":libs:buildSrc"], "org.slf4j", "slf4j-api", "2.0.0", "implementation", "library")
+	// Configured only because jvmup asks for its :help task.
+	wantDependency(t, modules[":legacy:api"], "joda-time", "joda-time", "2.10", "api", "library")
+	wantDependency(t, modules[":unused"], "org.yaml", "snakeyaml", "2.0", "implementation", "library")
 }

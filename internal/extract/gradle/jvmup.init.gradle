@@ -4,10 +4,25 @@ import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.attributes.Category
 import org.gradle.api.initialization.resolve.RepositoriesMode
 
-// Included builds and buildSrc receive the same init script.
-if (gradle.parent != null) return
+// Included builds and buildSrc receive the same init script. Each build
+// writes its own file; jvmup merges them.
+def nested = gradle.parent != null
+def exportFile = { File dir ->
+    def out = new File(System.getProperty('jvmup.out'))
+    nested ? new File(out.parentFile, 'nested-' + dir.canonicalPath.md5() + '.json') : out
+}
 
 def pluginRequests = [:].withDefault { [] }
+// The `kotlin-dsl` accessor requests the plugin version that this Gradle
+// release expects. Gradle owns that version, so it is not reported.
+def kotlinDslVersion = { ->
+    try {
+        Class.forName('org.gradle.kotlin.dsl.support.KotlinDslPluginsKt', true, gradle.class.classLoader)
+            .getMethod('getExpectedKotlinDslPluginsVersion').invoke(null)
+    } catch (Throwable ignored) {
+        null
+    }
+}()
 def evaluating = new ThreadLocal<String>()
 gradle.beforeProject { project -> evaluating.set(project.path) }
 gradle.afterProject { project, state -> evaluating.remove() }
@@ -17,12 +32,12 @@ gradle.beforeSettings { settings ->
         def request = details.requested
         if (request.version) {
             def id = request.id.id
+            def entry = [group: id, artifact: id + '.gradle.plugin', version: request.version, kind: 'plugin', scope: 'plugins']
+            // Kept to recognise the plugin on the script classpath; not reported.
+            if (id == 'org.gradle.kotlin.kotlin-dsl' && request.version == kotlinDslVersion) entry.gradleOwned = true
             synchronized (pluginRequests) {
                 // Settings plugins belong to the build's root module.
-                pluginRequests[evaluating.get() ?: ':'] << [
-                    group: id, artifact: id + '.gradle.plugin', version: request.version,
-                    kind: 'plugin', scope: 'plugins'
-                ]
+                pluginRequests[evaluating.get() ?: ':'] << entry
             }
         }
     }
@@ -67,11 +82,37 @@ def libraryKind(dep) {
     return 'library'
 }
 
+// Configurations of Java and Kotlin source sets, where build files declare
+// dependencies, also through helpers such as test suites that do not name them.
+def sourceSetConfigurations(project) {
+    def names = [] as Set
+    def add = { sourceSet, properties ->
+        properties.each { property ->
+            if (sourceSet.hasProperty(property) && sourceSet[property]) names << sourceSet[property]
+        }
+    }
+    project.extensions.findByName('sourceSets')?.each {
+        add(it, ['apiConfigurationName', 'implementationConfigurationName', 'compileOnlyConfigurationName',
+                 'compileOnlyApiConfigurationName', 'runtimeOnlyConfigurationName', 'annotationProcessorConfigurationName'])
+    }
+    def kotlin = project.extensions.findByName('kotlin')
+    if (kotlin?.hasProperty('sourceSets')) {
+        kotlin.sourceSets.each {
+            add(it, ['apiConfigurationName', 'implementationConfigurationName', 'compileOnlyConfigurationName',
+                     'runtimeOnlyConfigurationName'])
+        }
+    }
+    names
+}
+
 def libraryDependencies(project) {
     def deps = []
     def kotlinPlugin = project.plugins.find {
         it.class.name.startsWith('org.jetbrains.kotlin.gradle.') && it.hasProperty('pluginVersion')
     }
+    // kotlin-dsl fills these with the Kotlin that Gradle embeds.
+    def kotlinDsl = project.plugins.hasPlugin('org.gradle.kotlin.kotlin-dsl')
+    def sourceSetScopes = sourceSetConfigurations(project)
     project.configurations.each { config ->
         // KGP toolchain defaults can be versionless until resolution. Keep tools
         // with explicit version overrides and dependencies in user-facing scopes.
@@ -80,6 +121,8 @@ def libraryDependencies(project) {
         // KGP 2.4+ adds this classpath to every Kotlin project and pins its build tools
         // itself (kotlin-build-tools-impl strictly 2.4.0), so no version in it is the user's.
         def kotlinPinned = kotlinTools && config.name == 'kotlinAbiValidationCompatClasspath'
+        def embeddedKotlin = kotlinDsl && config.name in ['embeddedKotlin', 'compilePluginsBlocksPluginClasspath']
+        def sourceSetScope = config.name in sourceSetScopes
 
         // Only read direct declarations. Accessing incoming.dependencies runs plugin
         // dependency hooks, which can resolve configurations during model collection.
@@ -87,10 +130,14 @@ def libraryDependencies(project) {
             def dep = declaration(it, config.name, libraryKind(it))
             if (kotlinTools && dep.group == 'org.jetbrains.kotlin' &&
                 (kotlinPinned || !dep.version || dep.version == kotlinPlugin.pluginVersion)) return
+            if (embeddedKotlin && dep.group == 'org.jetbrains.kotlin') return
+            if (sourceSetScope) dep.sourceSetScope = true
             deps << dep
         }
         config.dependencyConstraints.each {
-            deps << declaration(it, config.name, libraryKind(it))
+            def dep = declaration(it, config.name, libraryKind(it))
+            if (sourceSetScope) dep.sourceSetScope = true
+            deps << dep
         }
     }
     deps
@@ -98,13 +145,26 @@ def libraryDependencies(project) {
 
 gradle.settingsEvaluated { settings ->
     gradle.projectsEvaluated {
+        // Gradle has configured the included builds that the main build needs. One
+        // with explicit substitutions is configured only when one of its tasks
+        // runs, so ask for its :help. jvmup tolerates a failure there.
+        def forced = nested ? [] : gradle.includedBuilds.findAll {
+            !new File(new File(System.getProperty('jvmup.out')).parentFile,
+                'nested-' + it.projectDir.canonicalPath.md5() + '.json').exists()
+        }
+        if (forced) {
+            gradle.rootProject.tasks.named('help').configure { help ->
+                forced.each { help.dependsOn(it.task(':help')) }
+            }
+        }
         def management = settings.dependencyResolutionManagement
         def pluginRepos = settings.pluginManagement.repositories
         def pluginRepositories = pluginRepos.empty ?
             [[id: 'gradlePluginPortal', url: 'https://plugins.gradle.org/m2/']] : mavenRepositories(pluginRepos)
         def filteredPlugins = hasRepositoryFilter(pluginRepos)
         def modules = gradle.rootProject.allprojects.collect { project ->
-            def plugins = pluginRequests[project.path].unique()
+            def requests = pluginRequests[project.path].unique()
+            def plugins = requests.findAll { !it.gradleOwned }
             if (pluginRepositories.empty || filteredPlugins) {
                 plugins.each { it.unchecked = 'No unrestricted Maven plugin repository list' }
             }
@@ -124,7 +184,7 @@ gradle.settingsEvaluated { settings ->
             classpath.dependencies.withType(ExternalModuleDependency).each {
                 def buildDep = declaration(it, 'classpath', 'build')
                 // Gradle itself adds resolved plugin requests to the script classpath.
-                if (!plugins.any { it.group == buildDep.group && it.artifact == buildDep.artifact && it.version == buildDep.version }) {
+                if (!requests.any { it.group == buildDep.group && it.artifact == buildDep.artifact && it.version == buildDep.version }) {
                     // The shared model has one repository list for both build and plugin kinds.
                     if (!sameRepositories) {
                         buildDep.unchecked = 'Buildscript repository rules cannot be represented by the plugin repository list'
@@ -135,13 +195,20 @@ gradle.settingsEvaluated { settings ->
             def distinct = deps.groupBy { [it.group, it.artifact, it.version, it.kind] }.values().collect { entries ->
                 def first = entries.first()
                 first.scope = entries*.scope.unique().sort().join(',')
+                if (entries.any { it.sourceSetScope }) first.sourceSetScope = true
                 first
             }
             [name: project.path, dependencies: distinct, repositories: mavenRepositories(repos),
-             pluginRepositories: pluginRepositories]
+             pluginRepositories: pluginRepositories,
+             // Read by jvmup to find dependencies an included build provides; not part of the model.
+             coordinates: "${project.group}:${project.name}".toString()]
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
-                     root: gradle.rootProject.projectDir.absolutePath, modules: modules]
-        new File(System.getProperty('jvmup.out')).setText(JsonOutput.toJson(model), 'UTF-8')
+                     root: gradle.rootProject.projectDir.absolutePath, modules: modules,
+                     // Read by jvmup to find the build's own files; not part of the model.
+                     buildDirectories: ([settings.settingsDir] + gradle.rootProject.allprojects*.projectDir)*.absolutePath.unique(),
+                     includedBuilds: gradle.includedBuilds.collect { [name: it.name, dir: it.projectDir.absolutePath] },
+                     forcedBuilds: forced*.name]
+        exportFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(model), 'UTF-8')
     }
 }
