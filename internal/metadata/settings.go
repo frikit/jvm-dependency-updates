@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -21,6 +24,10 @@ type server struct {
 	Password string `xml:"password"`
 	// unresolved is the first ${...} expression that could not be expanded.
 	unresolved string
+	// source names where the credentials came from, for error messages.
+	source string
+	// passOnRedirect and httpsOnly are coursier's options of the same names.
+	passOnRedirect, httpsOnly bool
 }
 
 type mirror struct {
@@ -66,16 +73,32 @@ type settings struct {
 	Servers []server `xml:"servers>server"`
 	Mirrors []mirror `xml:"mirrors>mirror"`
 	hosts   map[string]server
+	// coursier holds coursier's credentials, in coursier's order.
+	coursier []coursierCredential
+	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
+	gradle map[string]gradleProperty
+	// notes explain credentials that were skipped; they are added to 401
+	// and 403 errors when no credentials were sent.
+	notes []string
 }
 
-func readSettings(home string) (settings, error) {
+func readSettings(opts Options) (settings, error) {
 	var s settings
+	home := opts.HomeDir
 	if home == "" {
 		var err error
 		home, err = os.UserHomeDir()
 		if err != nil {
 			return s, err
 		}
+	}
+	// Unusable coursier or Gradle credentials never fail a lookup by
+	// themselves: they are skipped, and a 401 or 403 says why.
+	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.LookupEnv)
+	if opts.Tool == "gradle" {
+		var notes []string
+		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
+		s.notes = append(s.notes, notes...)
 	}
 	maven := filepath.Join(home, ".m2", "settings.xml")
 	data, err := os.ReadFile(maven)
@@ -112,6 +135,7 @@ func readSettings(home string) (settings, error) {
 			return s, err
 		}
 		if host != "" {
+			cred.source = "sbt credentials file " + f.Name()
 			s.hosts[strings.ToLower(host)] = cred
 		}
 	}
@@ -197,12 +221,19 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 	return r, nil
 }
 
-// credentials returns the credentials for repository id at u. The note
-// explains a settings.xml server entry that was ignored.
-func (s *settings) credentials(id string, u *url.URL) (server, string) {
+// credentials returns the credentials for repository id at u; a later
+// source overrides an earlier one: sbt credentials files and coursier
+// credentials (by host), settings.xml servers (by ID), Gradle properties (by
+// ID, for repositories a Gradle build declared) and JVMUP_REPO_<ID>_*. The
+// note explains a settings.xml server entry that was ignored.
+func (s *settings) credentials(id string, u *url.URL, declared bool) (server, string) {
 	c, ok := s.hosts[strings.ToLower(u.Host)]
 	if !ok {
 		c = s.hosts[strings.ToLower(u.Hostname())]
+	}
+	// Realm-bound coursier entries wait for a challenge naming the realm.
+	if cc, ok := s.coursierFor(u, ""); ok {
+		c = cc
 	}
 	var note string
 	for _, v := range s.Servers {
@@ -212,22 +243,80 @@ func (s *settings) credentials(id string, u *url.URL) (server, string) {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
 			} else {
 				c = v
+				c.source = "settings.xml server " + id
 			}
 			break
 		}
 	}
-	envID := strings.Map(func(r rune) rune {
+	if s.gradle != nil && declared && gradleIdentity(id) {
+		user, hasUser := s.gradle[id+"Username"]
+		pass, hasPass := s.gradle[id+"Password"]
+		// Empty placeholders never replace credentials from another source.
+		if hasUser && hasPass && user.value != "" {
+			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password"}
+		}
+	}
+	prefix := envPrefix(id)
+	if user, ok := os.LookupEnv(prefix + "USERNAME"); ok {
+		c.Username = user
+		c.source = prefix + "USERNAME"
+		c.passOnRedirect = false
+	}
+	if pass, ok := os.LookupEnv(prefix + "PASSWORD"); ok {
+		c.Password = pass
+		c.source = prefix + "PASSWORD"
+		c.passOnRedirect = false
+	}
+	return c, note
+}
+
+// coursierFor returns the first coursier credential for u with this realm
+// ("" for entries without a realm).
+func (s *settings) coursierFor(u *url.URL, realm string) (server, bool) {
+	for _, cc := range s.coursier {
+		if cc.realm == realm && cc.matches(u) {
+			return server{Username: cc.username, Password: cc.password, source: cc.source,
+				passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
+		}
+	}
+	return server{}, false
+}
+
+// envPrefix is JVMUP_REPO_<ID>_ for repository id.
+func envPrefix(id string) string {
+	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
 			return r
 		}
 		return '_'
-	}, strings.ToUpper(id))
-	prefix := "JVMUP_REPO_" + envID + "_"
-	if user, ok := os.LookupEnv(prefix + "USERNAME"); ok {
-		c.Username = user
+	}, strings.ToUpper(id)) + "_"
+}
+
+// authHint explains a 401 or 403: which credentials were sent, or why none
+// were and how to provide them. It never contains a secret.
+func (s *settings) authHint(status int, id string, sent server, note string) string {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return ""
 	}
-	if pass, ok := os.LookupEnv(prefix + "PASSWORD"); ok {
-		c.Password = pass
+	if note != "" {
+		return " (" + note + ")"
 	}
-	return c, note
+	if sent.Username != "" {
+		if status == http.StatusForbidden {
+			return " (credentials from " + sent.source + " have no access)"
+		}
+		return " (credentials from " + sent.source + " were rejected)"
+	}
+	parts := slices.Clone(s.notes)
+	if id != "" {
+		hint := "no credentials found; set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+		if s.gradle != nil && gradleIdentity(id) {
+			hint += ", or the Gradle properties " + id + "Username and " + id + "Password"
+		}
+		parts = append(parts, hint)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
 }
