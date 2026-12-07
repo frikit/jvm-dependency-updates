@@ -6,6 +6,21 @@ change behaviour.
 
 ## Unreleased
 
+- Gradle: dependencies behind repository content filters (`content { }`,
+  `mavenContent { }`, `exclusiveContent { }`) are checked, only in the
+  repositories the filters admit, instead of being unchecked. Repositories
+  in the model gain an optional `content` filter. On detekt, unchecked rows
+  went from 93 to 0.
+- Gradle: dependencies replaced through `dependencySubstitution` (by a
+  project or an included build) are unchecked with the reason instead of
+  looked up and reported missing; when the replacement is another module,
+  that module is checked as its own row.
+- Gradle: dependencies of JVM test suites (`testing.suites`) are exported,
+  with the framework version given to `useJUnitJupiter(v)`,
+  `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)`.
+- These Gradle changes check rows that were unchecked and add test-suite
+  rows, so `--fail-on-updates` can exit 1 where it did not; `--strict` sees
+  fewer unchecked rows on filtered builds and new ones for substitutions.
 - Credentials: coursier credentials (`COURSIER_CREDENTIALS`,
   `credentials.properties`, as sbt, Mill and scala-cli use them) are read
   for every build, matched by host with coursier's https-only, realm and

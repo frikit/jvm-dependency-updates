@@ -123,11 +123,10 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
-* Gradle: dependencies behind repository content filters (`content { }`,
-  `exclusiveContent`) are unchecked; a dependency that an included build
-  replaces through an explicit `dependencySubstitution` rule is looked up
-  as declared; dependencies declared only in JVM test suites
-  (`testing.suites`, such as `useJUnitJupiter()`) are not exported.
+* Gradle: content-filter rules on versions (`includeVersion`),
+  configurations (`onlyForConfigurations`) or attributes leave the
+  dependencies they may affect unchecked. A substitution that only changes
+  a dependency's version, like a force, keeps the declared version.
 * sbt: each other `crossScalaVersions` entry reuses the project's
   resolvers; a project sbt cannot evaluate at that Scala version is warned
   about and checked only at its current one. `--exclude` on one Scala

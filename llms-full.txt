@@ -132,11 +132,10 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
-* Gradle: dependencies behind repository content filters (`content { }`,
-  `exclusiveContent`) are unchecked; a dependency that an included build
-  replaces through an explicit `dependencySubstitution` rule is looked up
-  as declared; dependencies declared only in JVM test suites
-  (`testing.suites`, such as `useJUnitJupiter()`) are not exported.
+* Gradle: content-filter rules on versions (`includeVersion`),
+  configurations (`onlyForConfigurations`) or attributes leave the
+  dependencies they may affect unchecked. A substitution that only changes
+  a dependency's version, like a force, keeps the declared version.
 * sbt: each other `crossScalaVersions` entry reuses the project's
   resolvers; a project sbt cannot evaluate at that Scala version is warned
   about and checked only at its current one. `--exclude` on one Scala
@@ -887,9 +886,19 @@ implicit defaults that the exporter adds:
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
 
-Gradle repositories with content filters (`content { includeGroup(...) }`,
-`exclusiveContent`) cannot be reproduced exactly, so the dependencies they
-serve are reported as unchecked rather than looked up in the wrong place.
+Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
+releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
+(`content` in the model), so a dependency is looked up only in the
+repositories whose filters admit its group and module, and a releases-only or
+snapshots-only repository supplies only that kind of version (a snapshots-only
+one is asked only for a `-SNAPSHOT` declaration or with `--pre-release`). Rules the model
+cannot express leave the dependencies they may affect unchecked:
+version rules (`includeVersion`, `excludeVersionByRegex`, ...) for the modules
+they name, and `onlyForConfigurations`, `notForConfigurations` or
+`onlyForAttribute` for every module the repository admits. A regular
+expression that Go's `regexp` cannot read the way Java does (lookaround,
+class intersection) does the same. A dependency no repository admits is
+unchecked ("excluded from every declared repository by content filters").
 
 A coordinate is never sent to a repository the build does not use. If no
 declared repository has an artifact, it is reported as **missing**.
@@ -1239,8 +1248,12 @@ The reason column says why:
 | repository lookup failed | every repository that could have it failed |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
-| No unrestricted Maven plugin repository list | Gradle plugin repositories with content filters |
+| No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |
+| excluded from every declared repository by content filters | no Gradle repository's content filter admits the module |
+| content filter of repository *id*: … | a content filter regular expression jvmup cannot evaluate |
+| Repository *id* content filter selects versions / depends on configurations | a Gradle content filter rule the model cannot express |
 | Built by included build :name | Gradle replaces the dependency with a project of that included build |
+| Replaced by project :x / by group:name:version through dependencySubstitution | a `dependencySubstitution` rule replaces it; a module target is checked as its own row |
 | other text | set by the exporter (project dependency, file dependency, …) |
 
 ## An update I expected is not offered
@@ -1713,6 +1726,31 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | `id` | no | the build's name for it; used for credentials and mirrors. Must not contain credentials. |
 | `url` | yes | base URL (`https://`, `http://` or `file:`); userinfo is stripped from reports |
 | `layout` | no | `maven` (default) or `ivy` (sbt's Ivy-style patterns) |
+| `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
+
+`content` has `include` and `exclude` lists of rules and two flags. A
+dependency is looked up in the repository only when its `group` and
+`artifact` match at least one `include` rule (or there are none) and no
+`exclude` rule. `releasesOnly` takes only versions not ending in `-SNAPSHOT`
+from the repository, `snapshotsOnly` only versions ending in `-SNAPSHOT`; a
+snapshots-only repository is asked only for a `-SNAPSHOT` declaration or with
+`--pre-release`.
+A dependency that no repository admits is reported as unchecked.
+
+| Rule field | Required | Meaning |
+|---|---|---|
+| `group` | yes | the group, or a regular expression with `match: regex` |
+| `module` | no | the artifact (module name), or a regular expression with `match: regex`; absent matches all |
+| `match` | no | absent: equal; `subgroups`: the group or one below it (`com.android` matches `com.android.tools`); `regex`: Java-style regular expressions that must match the whole value |
+
+```json
+"repositories": [
+  {"id": "Google", "url": "https://dl.google.com/dl/android/maven2/",
+   "content": {"include": [{"group": "com.android", "match": "subgroups"}]}},
+  {"id": "MavenRepo", "url": "https://repo.maven.apache.org/maven2/",
+   "content": {"exclude": [{"group": "com.android", "match": "subgroups"}]}}
+]
+```
 
 ## Writing an adapter
 
@@ -1818,7 +1856,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
 | `internal/version` | Maven `ComparableVersion` ordering, pre-releases, flavours, patch/minor/major classification, dynamic selectors |
-| `internal/check` | model → results; repository routing, filters, error grouping, cross-built Scala modules |
+| `internal/check` | model → results; repository routing and content filters, coordinate filters, error grouping, cross-built Scala modules |
 | `internal/report` | text, JSON and Markdown output |
 | `plugins/<tool>` | optional build-tool plugins that run the binary (independent builds) |
 
@@ -1831,7 +1869,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. |
 | Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
 | Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows. Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). |
-| Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); dependencies replaced by explicit substitution rules are not recognised, and a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. |
+| Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. |
 
 The physical artifact name is computed by the exporter: `cats-core_2.13`,
 `sbt-scalafmt_2.12_1.0` (sbt 1 plugin), `mill-scalafix_mill1_3` (Mill 1.x
@@ -3141,6 +3179,21 @@ change behaviour.
 
 ## Unreleased
 
+- Gradle: dependencies behind repository content filters (`content { }`,
+  `mavenContent { }`, `exclusiveContent { }`) are checked, only in the
+  repositories the filters admit, instead of being unchecked. Repositories
+  in the model gain an optional `content` filter. On detekt, unchecked rows
+  went from 93 to 0.
+- Gradle: dependencies replaced through `dependencySubstitution` (by a
+  project or an included build) are unchecked with the reason instead of
+  looked up and reported missing; when the replacement is another module,
+  that module is checked as its own row.
+- Gradle: dependencies of JVM test suites (`testing.suites`) are exported,
+  with the framework version given to `useJUnitJupiter(v)`,
+  `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)`.
+- These Gradle changes check rows that were unchecked and add test-suite
+  rows, so `--fail-on-updates` can exit 1 where it did not; `--strict` sees
+  fewer unchecked rows on filtered builds and new ones for substitutions.
 - Credentials: coursier credentials (`COURSIER_CREDENTIALS`,
   `credentials.properties`, as sbt, Mill and scala-cli use them) are read
   for every build, matched by host with coursier's https-only, realm and
