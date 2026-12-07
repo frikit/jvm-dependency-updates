@@ -111,7 +111,10 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   (spring-petclinic, jhipster, maven-resolver, a Quarkus app) and Mill 1.0.6
   and 1.4.1 (fansi). Mill below 1.0 is refused with exit 2, as are
   `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
-* Credentials and mirrors are covered by unit tests only.
+* Credentials and mirrors (`settings.xml` servers and mirrors,
+  `JVMUP_REPO_*`, `~/.sbt` credentials) are tested end to end against local
+  HTTP repositories, but not yet through a real sbt, Maven, Gradle or Mill
+  build. Gradle properties and coursier credentials are not read.
 * Maven: modules of active profiles are exported, but dependencies,
   plugins and BOM imports declared inside profiles are not. Gradle included
   builds and `buildSrc` are not exported.
