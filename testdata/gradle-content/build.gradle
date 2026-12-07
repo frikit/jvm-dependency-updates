@@ -9,5 +9,6 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-reflect:2.1.0'
     implementation 'com.google.guava:guava:32.0.0-jre'
     implementation 'com.example:pinned:1.0'
+    implementation 'org.example:plain:1.0'
     compileOnly 'org.compile:lib:1.0'
 }

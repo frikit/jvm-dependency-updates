@@ -330,14 +330,18 @@ func TestIntegrationContent(t *testing.T) {
 	wantDependency(t, root, "com.android.tools", "r8", "8.5.35", "implementation", "library")
 	wantDependency(t, root, "org.jetbrains.kotlin", "kotlin-compiler-for-ide", "2.1.0", "implementation", "library")
 	wantDependency(t, root, "com.google.guava", "guava", "32.0.0-jre", "implementation", "library")
+	wantDependency(t, root, "org.example", "plain", "1.0", "implementation", "library")
 	wantUnchecked(t, root, "com.example", "pinned", "Repository pinned content filter selects versions")
 	wantUnchecked(t, root, "org.compile", "lib", "Repository compileOnly content filter depends on configurations")
 	android := model.ContentRule{Group: "com.android", Match: model.MatchSubgroups}
 	forIde := model.ContentRule{Group: "org.jetbrains.kotlin", Module: ".*-for-ide", Match: model.MatchRegex}
 	contents := map[string]*model.RepositoryContent{
-		"Google":      {Include: []model.ContentRule{android}, Exclude: []model.ContentRule{forIde}},
-		"intellij":    {Include: []model.ContentRule{forIde}, Exclude: []model.ContentRule{android}},
-		"snapshots":   {Exclude: []model.ContentRule{android, forIde}, SnapshotsOnly: true},
+		"Google":    {Include: []model.ContentRule{android}, Exclude: []model.ContentRule{forIde}},
+		"intellij":  {Include: []model.ContentRule{forIde}, Exclude: []model.ContentRule{android}},
+		"snapshots": {Exclude: []model.ContentRule{android, forIde}, SnapshotsOnly: true},
+		// includeModule is stored as a regular expression.
+		"releases": {Include: []model.ContentRule{{Group: "org.example", Module: "plain", Match: model.MatchRegex}},
+			Exclude: []model.ContentRule{android, forIde}, ReleasesOnly: true},
 		"pinned":      {Include: []model.ContentRule{{Group: "com.example", Module: "pinned"}}, Exclude: []model.ContentRule{android, forIde}},
 		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{android, forIde}},
 		// mavenCentral() is releases-only, which changes nothing there.
@@ -365,7 +369,8 @@ func TestIntegrationContent(t *testing.T) {
 }
 
 func TestIntegrationSubstitution(t *testing.T) {
-	app := fixtureModules(t, "substitution")[":app"]
+	modules := fixtureModules(t, "substitution")
+	app := modules[":app"]
 	wantUnchecked(t, app, "com.example", "lib", "Replaced by project :lib through dependencySubstitution")
 	wantUnchecked(t, app, "javax.inject", "javax.inject", "Replaced by jakarta.inject:jakarta.inject-api:2.0.1 through dependencySubstitution")
 	wantDependency(t, app, "jakarta.inject", "jakarta.inject-api", "2.0.1", "implementation", "library")
@@ -375,8 +380,20 @@ func TestIntegrationSubstitution(t *testing.T) {
 	wantDependency(t, app, "commons-io", "commons-io", "2.11.0", "implementation", "library")
 	// The runtime classpath still uses joda-time.
 	wantDependency(t, app, "joda-time", "joda-time", "2.10", "implementation", "library")
-	if len(app.Dependencies) != 7 {
-		t.Errorf("unexpected dependencies: %+v", app.Dependencies)
+	// A rule for one version replaces only that version.
+	wantUnchecked(t, app, "org.exact", "lib", "Replaced by org.exact:other:2.0 through dependencySubstitution")
+	wantDependency(t, app, "org.exact", "other", "2.0", "implementation", "library")
+	wantDependency(t, app, "org.exact", "kept", "1.1", "implementation", "library")
+	if len(app.Dependencies) != 10 {
+		t.Errorf("unexpected dependencies: %s", mustJSON(t, app.Dependencies))
+	}
+	// A rule only on the compile classpath: the runtime classpath, which has
+	// no rule, still uses joda-time; the compile classpath uses the target.
+	lib := modules[":lib"]
+	wantDependency(t, lib, "joda-time", "joda-time", "2.10", "implementation", "library")
+	wantDependency(t, lib, "joda-time", "joda-time-other", "1.0", "implementation", "library")
+	if len(lib.Dependencies) != 2 {
+		t.Errorf("unexpected dependencies: %s", mustJSON(t, lib.Dependencies))
 	}
 }
 

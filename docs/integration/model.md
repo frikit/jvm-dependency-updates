@@ -142,7 +142,9 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 dependency is looked up in the repository only when its `group` and
 `artifact` match at least one `include` rule (or there are none) and no
 `exclude` rule. `releasesOnly` takes only versions not ending in `-SNAPSHOT`
-from the repository, `snapshotsOnly` only versions ending in `-SNAPSHOT`.
+from the repository, `snapshotsOnly` only versions ending in `-SNAPSHOT`; a
+snapshots-only repository is asked only for a `-SNAPSHOT` declaration or with
+`--pre-release`.
 A dependency that no repository admits is reported as unchecked.
 
 | Rule field | Required | Meaning |

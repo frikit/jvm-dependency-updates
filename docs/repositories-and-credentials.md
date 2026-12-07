@@ -16,7 +16,8 @@ Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
 (`content` in the model), so a dependency is looked up only in the
 repositories whose filters admit its group and module, and a releases-only or
-snapshots-only repository supplies only that kind of version. Rules the model
+snapshots-only repository supplies only that kind of version (a snapshots-only
+one is asked only for a `-SNAPSHOT` declaration or with `--pre-release`). Rules the model
 cannot express leave the dependencies they may affect unchecked:
 version rules (`includeVersion`, `excludeVersionByRegex`, ...) for the modules
 they name, and `onlyForConfigurations`, `notForConfigurations` or

@@ -171,6 +171,12 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 					if err != nil {
 						return nil, nil, fmt.Sprintf("content filter of repository %s: %v", repoLabel(repo), err)
 					}
+					// Gradle asks a snapshots-only repository only for snapshots, which
+					// are offered only to a snapshot or with --pre-release.
+					if ok && repo.Content != nil && repo.Content.SnapshotsOnly && !repo.Content.ReleasesOnly &&
+						!opts.AllowPreRelease && !strings.HasSuffix(d.Version, "-SNAPSHOT") {
+						ok = false
+					}
 					if ok {
 						admitted = append(admitted, repo)
 					}

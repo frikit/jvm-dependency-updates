@@ -29,6 +29,14 @@ dependencyResolutionManagement {
             mavenContent { snapshotsOnly() }
         }
         maven {
+            name = 'releases'
+            url = uri('https://releases.invalid/maven/')
+            mavenContent {
+                releasesOnly()
+                includeModule 'org.example', 'plain'
+            }
+        }
+        maven {
             name = 'pinned'
             url = uri('https://pinned.invalid/maven/')
             content { includeVersion 'com.example', 'pinned', '1.0' }

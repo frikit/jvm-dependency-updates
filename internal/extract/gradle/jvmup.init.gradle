@@ -214,15 +214,18 @@ def substitutions(project) {
     } catch (Throwable ignored) {
         return null
     }
+    // A configuration without rules keeps every module (rule null).
     def resolvable = []
-    project.configurations.each { config ->
-        if (!config.canBeResolved) return
-        try {
+    try {
+        project.configurations.each { config ->
+            if (!config.canBeResolved) return
             def rule = config.resolutionStrategy.dependencySubstitutionRule
-            if (!rule.isEmpty()) resolvable << [names: config.hierarchy*.name as Set, rule: rule]
-        } catch (Throwable ignored) {
+            resolvable << [names: config.hierarchy*.name as Set, rule: rule.isEmpty() ? null : rule]
         }
+    } catch (Throwable ignored) {
+        return null
     }
+    if (!resolvable.any { it.rule != null }) return { config, dep -> [] }
     def target = { rule, requested ->
         def selected = null
         def handler = { proxy, method, args ->
@@ -244,9 +247,9 @@ def substitutions(project) {
     }
     return { config, dep ->
         def applicable = resolvable.findAll { config.name in it.names }
-        if (!applicable) return []
+        if (!applicable.any { it.rule != null }) return []
         def requested = selectors.newSelector(ids.newId(dep.group, dep.name), dep.versionConstraint)
-        applicable.collect { target(it.rule, requested) }
+        applicable.collect { it.rule == null ? null : target(it.rule, requested) }
     }
 }
 

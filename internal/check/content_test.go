@@ -129,12 +129,10 @@ func TestContentRouting(t *testing.T) {
 		return []string{"1.0", "2.0"}, nil
 	})
 	report := Run(t.Context(), p, Options{MetadataClient: client})
-	for _, ids := range calls {
-		slices.Sort(ids)
-	}
+	// The snapshots-only repository serves no release.
 	want := map[string][]string{
-		"com.android.tools:r8": {"google", "snapshots"},
-		"org.slf4j:slf4j-api":  {"central", "snapshots"},
+		"com.android.tools:r8": {"google"},
+		"org.slf4j:slf4j-api":  {"central"},
 	}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatal(calls)
@@ -151,6 +149,22 @@ func TestContentRouting(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, wantResults) || len(report.Errors) > 0 {
 		t.Fatal(got, report.Errors)
+	}
+	// Pre-releases, snapshots among them, make it worth asking.
+	clear(calls)
+	report = Run(t.Context(), p, Options{MetadataClient: client, AllowPreRelease: true})
+	for _, ids := range calls {
+		slices.Sort(ids)
+	}
+	want = map[string][]string{
+		"com.android.tools:r8": {"google", "snapshots"},
+		"org.slf4j:slf4j-api":  {"central", "snapshots"},
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatal(calls)
+	}
+	if r := report.Results[1]; r.Latest != "2.0" {
+		t.Fatal("a snapshot below the latest release", r)
 	}
 }
 

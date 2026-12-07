@@ -8,6 +8,9 @@ configurations.all {
         substitute module('javax.inject:javax.inject') using module('jakarta.inject:jakarta.inject-api:2.0.1')
         // Only the version changes, like a force: the declaration stays.
         substitute module('commons-io:commons-io') using module('commons-io:commons-io:2.15.0')
+        // Only this version is replaced.
+        substitute module('org.exact:lib:1.0') using module('org.exact:other:2.0')
+        substitute module('org.exact:kept:1.0') using module('org.exact:other:2.0')
         all { DependencySubstitution details ->
             if (details.requested instanceof ModuleComponentSelector && details.requested.group == 'old.group') {
                 details.useTarget 'org.slf4j:slf4j-api:2.0.0'
@@ -27,4 +30,6 @@ dependencies {
     implementation 'commons-io:commons-io:2.11.0'
     implementation 'old.group:old:1.0'
     implementation 'joda-time:joda-time:2.10'
+    implementation 'org.exact:lib:1.0'
+    implementation 'org.exact:kept:1.1'
 }
