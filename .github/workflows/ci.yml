@@ -32,7 +32,11 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test -timeout 5m ./...
+      - if: runner.os != 'Linux'
+        run: go test -timeout 5m ./...
+      # Linux runs the tests once, with the per-package coverage floors.
+      - if: runner.os == 'Linux'
+        run: scripts/coverage.sh
 
   docs:
     name: Docs
