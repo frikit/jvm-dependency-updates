@@ -47,7 +47,8 @@ project (sbt build)
 ## Quick start
 
 ```sh
-brew install frikit/tap/jvmup   # macOS and Linux; or a release archive, or build from source
+brew install frikit/tap/jvmup   # macOS and Linux
+scoop bucket add frikit https://github.com/frikit/homebrew-tap; scoop install frikit/jvmup   # Windows
 
 cd path/to/your/build
 jvmup                        # report
@@ -56,7 +57,8 @@ jvmup --fail-on-updates      # CI gate: exit 1 when something is outdated
 ```
 
 Prebuilt binaries are on [GitHub releases](https://github.com/frikit/jvm-dependency-updates/releases)
-(macOS and Linux, amd64 and arm64); the Homebrew formula lives in
+(macOS, Linux and Windows, amd64 and arm64); the Homebrew formula and the
+Scoop manifest live in
 [frikit/homebrew-tap](https://github.com/frikit/homebrew-tap). Other ways to
 install are in [getting started](docs/getting-started.md).
 
@@ -132,9 +134,9 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   Portal is out of scope for now: the `jvmup` command does the same work.
   Use a [drop-in file](docs/integration/build-tool-plugins.md) or build a
   plugin locally.
-* Windows: exports are tested in CI on windows-latest with JDK 21, and
-  release zips exist for amd64 and arm64, but there is no Scoop package
-  yet. An argument containing `%` cannot be passed to a `.bat` launcher.
+* Windows: jvmup refuses to pass an argument containing `%` (such as a
+  path with `%` in it) to a `.bat` or `.cmd` launcher, because `cmd.exe`
+  would expand it.
 
 ## Related projects
 

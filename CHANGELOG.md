@@ -6,7 +6,9 @@ change behaviour.
 
 ## Unreleased
 
-- Windows: release zips for amd64 and arm64. sbt, Mill, Maven and Gradle
+- Windows: release zips for amd64 and arm64, and a Scoop package
+  (`scoop bucket add frikit https://github.com/frikit/homebrew-tap`, then
+  `scoop install frikit/jvmup`). sbt, Mill, Maven and Gradle
   exports now run on Windows and are tested in CI, including builds and
   wrappers under paths with spaces. Before, they failed there.
 - Windows: `.bat` and `.cmd` launchers (`gradlew.bat`, `mvnw.cmd`,

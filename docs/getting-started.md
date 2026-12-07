@@ -48,8 +48,17 @@ $Dir = "$env:LOCALAPPDATA\jvmup\$Name"
 
 Open a new terminal for the `PATH` change. For sbt, Mill, Maven and Gradle
 builds, jvmup runs the project's `mill.bat`, `mvnw.cmd` or `gradlew.bat` if
-there is one, otherwise `sbt`, `mill`, `mvn` or `gradle` from `PATH`. A
-[Scoop](https://scoop.sh) package is coming.
+there is one, otherwise `sbt`, `mill`, `mvn` or `gradle` from `PATH`. 
+
+With [Scoop](https://scoop.sh), from 0.5.0:
+
+```powershell
+scoop bucket add frikit https://github.com/frikit/homebrew-tap
+scoop install frikit/jvmup
+```
+
+`scoop update jvmup` upgrades it. The bucket lives in the Homebrew tap
+repository, in `bucket/`.
 
 **From source** (Go 1.27, no third-party modules):
 

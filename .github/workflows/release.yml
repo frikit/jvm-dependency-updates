@@ -3,13 +3,15 @@ name: Release
 # Push a tag such as v0.2.0 to release:
 #   1. build: test, cross-compile, checksum, publish the GitHub release with
 #      the CHANGELOG.md section of that version as its notes;
-#   2. homebrew: regenerate Formula/jvmup.rb in frikit/homebrew-tap;
-#   3. verify: brew install frikit/tap/jvmup on macOS and Linux and check
-#      that it prints the tagged version;
+#   2. homebrew: regenerate Formula/jvmup.rb and the Scoop manifest
+#      bucket/jvmup.json in frikit/homebrew-tap;
+#   3. verify: brew install frikit/tap/jvmup on macOS and Linux, and
+#      verify-scoop: scoop install frikit/jvmup on Windows; each checks that
+#      it prints the tagged version;
 #   windows: unzip the windows/amd64 archive on Windows and check that
 #      jvmup.exe prints the version (after build; also on workflow_dispatch).
 # A tag with a hyphen (v0.3.0-rc.1) is published as a pre-release and leaves
-# the Homebrew formula alone.
+# the Homebrew formula and the Scoop manifest alone.
 #
 # Run it by hand (workflow_dispatch) to build the binaries as a workflow
 # artifact without releasing anything. Each job can be re-run on its own.
@@ -143,19 +145,23 @@ jobs:
           repository: frikit/homebrew-tap
           ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
           path: tap
-      - name: Update Formula/jvmup.rb
+      - name: Update Formula/jvmup.rb and bucket/jvmup.json
         run: |
           set -euo pipefail
           source/scripts/gen-formula.sh "${VERSION#v}" dist/checksums.txt > tap/Formula/jvmup.rb
+          mkdir -p tap/bucket
+          source/scripts/gen-scoop.sh "${VERSION#v}" dist/checksums.txt > tap/bucket/jvmup.json
+          jq -e . tap/bucket/jvmup.json > /dev/null
           cd tap
-          git diff
-          if git diff --quiet; then
-            echo "Formula already up to date"
+          git add -A
+          git diff --cached
+          if git diff --cached --quiet; then
+            echo "Formula and Scoop manifest already up to date"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "jvmup ${VERSION#v}"
+          git commit -m "jvmup ${VERSION#v}"
           git push
 
   verify:
@@ -177,3 +183,20 @@ jobs:
           echo "$out"
           test "$out" = "jvmup ${VERSION#v}"
           brew test frikit/tap/jvmup
+
+  verify-scoop:
+    needs: homebrew
+    runs-on: windows-latest
+    steps:
+      - name: scoop install jvmup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install-scoop.ps1
+          .\install-scoop.ps1 -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          scoop bucket add frikit https://github.com/frikit/homebrew-tap
+          scoop install frikit/jvmup
+          $out = (jvmup version | Out-String).Trim()
+          Write-Output $out
+          if ($out -ne "jvmup $($env:VERSION -replace '^v','')") { throw "unexpected version: $out" }
