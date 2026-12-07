@@ -1,0 +1,175 @@
+package metadata
+
+import (
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMavenSettingsFiles(t *testing.T) {
+	noMvn := func(string) (string, error) { return "", errors.New("not found") }
+	type want struct{ global, user string }
+	cases := []struct {
+		name  string
+		maven bool
+		files map[string]string // under the build directory
+		home  map[string]string // under the home directory
+		env   map[string]string
+		mvn   string // mvn on PATH, under the home directory
+		want  want   // paths: "build:" or "home:" prefixed, slash-separated
+	}{
+		{name: "not a Maven build ignores maven.config", maven: false,
+			files: map[string]string{".mvn/maven.config": "-s other.xml\n"},
+			want:  want{user: "home:.m2/settings.xml"}},
+		{name: "default", maven: true,
+			want: want{user: "home:.m2/settings.xml"}},
+		{name: "-s on its own line", maven: true,
+			files: map[string]string{".mvn/maven.config": "-B\n-s\n.mvn/settings.xml\n"},
+			want:  want{user: "build:.mvn/settings.xml"}},
+		{name: "-s and value on one line, -gs", maven: true,
+			files: map[string]string{".mvn/maven.config": "-s .mvn/settings.xml -gs conf/global.xml\n"},
+			want:  want{user: "build:.mvn/settings.xml", global: "build:conf/global.xml"}},
+		{name: "long options with =", maven: true,
+			files: map[string]string{".mvn/maven.config": "--settings=${maven.multiModuleProjectDirectory}/ci.xml --global-settings=g.xml\n"},
+			want:  want{user: "build:ci.xml", global: "build:g.xml"}},
+		{name: "MAVEN_ARGS after maven.config wins", maven: true,
+			files: map[string]string{".mvn/maven.config": "-s a.xml\n"},
+			env:   map[string]string{"MAVEN_ARGS": "-B --settings b.xml"},
+			want:  want{user: "build:b.xml"}},
+		{name: "user.home in the path", maven: true,
+			files: map[string]string{".mvn/maven.config": "-s ${user.home}/work.xml\n"},
+			want:  want{user: "home:work.xml"}},
+		{name: "comments and other options", maven: true,
+			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
+			want:  want{user: "home:.m2/settings.xml"}},
+		{name: "wrapper 3.3 layout", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"},
+			home: map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml": "<settings/>"},
+			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml"}},
+		{name: "older wrapper layout", maven: true,
+			files: map[string]string{
+				"mvnw.cmd": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
+			home: map[string]string{".m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
+			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
+		{name: "mvn on PATH, Homebrew layout", maven: true,
+			home: map[string]string{"maven/bin/mvn": "", "maven/libexec/conf/settings.xml": "<settings/>"},
+			mvn:  "maven/bin/mvn",
+			want: want{user: "home:.m2/settings.xml", global: "home:maven/libexec/conf/settings.xml"}},
+		{name: "mvn on PATH", maven: true,
+			home: map[string]string{"maven/bin/mvn": "", "maven/conf/settings.xml": "<settings/>"},
+			mvn:  "maven/bin/mvn",
+			want: want{user: "home:.m2/settings.xml", global: "home:maven/conf/settings.xml"}},
+		{name: "MAVEN_HOME", maven: true,
+			home: map[string]string{"m/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_HOME": "home:m"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m/conf/settings.xml"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, home := t.TempDir(), t.TempDir()
+			// mvn on PATH is followed through symlinks (macOS: /var -> /private/var).
+			if real, err := filepath.EvalSymlinks(home); err == nil {
+				home = real
+			}
+			writeFiles(t, dir, tc.files)
+			writeFiles(t, home, tc.home)
+			resolve := func(p string) string {
+				switch {
+				case p == "":
+					return ""
+				case len(p) > 5 && p[:5] == "home:":
+					return filepath.Join(home, filepath.FromSlash(p[5:]))
+				case len(p) > 6 && p[:6] == "build:":
+					return filepath.Join(dir, filepath.FromSlash(p[6:]))
+				}
+				return p
+			}
+			env := mavenEnv{
+				getenv:   func(k string) string { return resolve(tc.env[k]) },
+				lookPath: noMvn,
+			}
+			if tc.mvn != "" {
+				env.lookPath = func(string) (string, error) { return resolve("home:" + tc.mvn), nil }
+			}
+			got := mavenSettingsFiles(tc.maven, dir, home, env)
+			if got.user != resolve(tc.want.user) || got.global != resolve(tc.want.global) {
+				t.Errorf("got user %q global %q, want user %q global %q", got.user, got.global, resolve(tc.want.user), resolve(tc.want.global))
+			}
+			if got.userDefault != (tc.want.user == "home:.m2/settings.xml") {
+				t.Errorf("userDefault = %v", got.userDefault)
+			}
+		})
+	}
+}
+
+// The user settings win over the global settings, entry by entry, and a
+// server from a file named with -s says so in its source.
+func TestGlobalAndUserSettings(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	global := filepath.Join(dir, "global.xml")
+	writeFiles(t, dir, map[string]string{
+		".mvn/maven.config": "-s ci.xml -gs global.xml\n",
+		"ci.xml": `<settings><servers><server><id>corp</id><username>ci</username><password>p1</password></server></servers>
+<mirrors><mirror><id>m</id><mirrorOf>central</mirrorOf><url>https://user.example/</url></mirror></mirrors></settings>`,
+		"global.xml": `<settings><servers>
+<server><id>corp</id><username>global</username><password>p2</password></server>
+<server><id>other</id><username>g</username><password>p3</password></server></servers>
+<mirrors><mirror><id>m</id><mirrorOf>*</mirrorOf><url>https://global.example/</url></mirror>
+<mirror><id>g</id><mirrorOf>gradle</mirrorOf><url>https://g.example/</url></mirror></mirrors></settings>`,
+	})
+	// Ignored because of -s.
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>home</username><password>x</password></server></servers></settings>`})
+	s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]server{}
+	for _, v := range s.Servers {
+		byID[v.ID] = v
+	}
+	if byID["corp"].Username != "ci" || byID["other"].Username != "g" || byID["other"].file != global {
+		t.Errorf("servers = %+v", s.Servers)
+	}
+	if len(s.Mirrors) != 2 || s.Mirrors[0].URL != "https://user.example/" || s.Mirrors[1].ID != "g" {
+		t.Errorf("mirrors = %+v", s.Mirrors)
+	}
+	u, err := url.Parse("https://repo.example/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := s.credentials("corp", u, true)
+	if want := "settings.xml server corp (" + filepath.Join(dir, "ci.xml") + ")"; c.source != want {
+		t.Errorf("source = %q, want %q", c.source, want)
+	}
+
+	// A Gradle build still reads ~/.m2/settings.xml only.
+	s, err = readSettings(Options{HomeDir: home, Tool: "gradle", ProjectDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Servers) != 1 || s.Servers[0].Username != "home" {
+		t.Errorf("gradle servers = %+v", s.Servers)
+	}
+
+	// A file named with -s must exist, as in Maven.
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-s missing.xml\n"})
+	if _, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err == nil {
+		t.Error("missing -s file: no error")
+	}
+}

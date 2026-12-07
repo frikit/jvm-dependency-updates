@@ -350,9 +350,8 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 
 // mavenBuild writes a Maven build whose own Maven runs read an empty
 // settings file (-s in .mvn/maven.config), never ~/.m2/settings.xml.
-// jvmup does not read -s from .mvn/maven.config (it reads only
-// ~/.m2/settings.xml), which is what lets the check see other settings than
-// Maven; if it ever does, these tests must put the -s elsewhere.
+// jvmup reads that -s too, so exportMaven removes .mvn/maven.config after
+// the export: the check then reads the temporary home's settings.
 func mavenBuild(t *testing.T, repositories string) string {
 	t.Helper()
 	settings := filepath.Join(t.TempDir(), "settings.xml")
@@ -375,11 +374,22 @@ func mavenBuild(t *testing.T, repositories string) string {
 	})
 }
 
+// exportMaven exports the Maven build in dir, then removes its
+// .mvn/maven.config so that the check does not read its -s file.
+func exportMaven(t *testing.T, dir string) string {
+	t.Helper()
+	model := exportModel(t, "maven", dir)
+	if err := os.Remove(filepath.Join(dir, ".mvn", "maven.config")); err != nil {
+		t.Fatal(err)
+	}
+	return model
+}
+
 func TestIntegrationCredentialsMaven(t *testing.T) {
 	integrationOnly(t)
 	repo := newPrivateRepo(t)
 	dir := mavenBuild(t, `<repositories><repository><id>corp</id><url>`+repo.URL+`/</url></repository></repositories>`)
-	model := exportModel(t, "maven", dir)
+	model := exportMaven(t, dir)
 	runCredCases(t, repo, model, nil, nil, []credCase{
 		{"settings.xml server", map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", privUser, privPass), "")}, nil, wantOutdated, false},
 		{"settings.xml server with ${env.X}",
@@ -399,7 +409,7 @@ func TestIntegrationCredentialsMaven(t *testing.T) {
 func TestIntegrationMirrorMaven(t *testing.T) {
 	integrationOnly(t)
 	repo := newPrivateRepo(t)
-	model := exportModel(t, "maven", mavenBuild(t, ""))
+	model := exportMaven(t, mavenBuild(t, ""))
 	mirror := func(of string) string { return mirrorXML("corp-mirror", of, "{url}/") }
 	// Without credentials, the mirror is still there.
 	base := map[string]string{".m2/settings.xml": settingsXML("", mirror("central"))}
@@ -411,6 +421,28 @@ func TestIntegrationMirrorMaven(t *testing.T) {
 			wantRefused("(central via mirror corp-mirror)", "set JVMUP_REPO_CORP_MIRROR_USERNAME"), false},
 		refusedThenFixed("(central via mirror corp-mirror)", "no credentials found; set JVMUP_REPO_CORP_MIRROR_USERNAME and JVMUP_REPO_CORP_MIRROR_PASSWORD"),
 	})
+	repo.onlyJvmupAsked(t)
+}
+
+// A settings file named with -s in .mvn/maven.config replaces
+// ~/.m2/settings.xml, for the check as for Maven.
+func TestIntegrationMavenConfigSettings(t *testing.T) {
+	integrationOnly(t)
+	repo := newPrivateRepo(t)
+	dir := mavenBuild(t, `<repositories><repository><id>corp</id><url>`+repo.URL+`/</url></repository></repositories>`)
+	model := exportMaven(t, dir)
+	writeHomeFiles(t, dir, map[string]string{
+		".mvn/maven.config": "-s .mvn/settings.xml\n",
+		".mvn/settings.xml": settingsXML(serverXML("corp", privUser, privPass), ""),
+	})
+	home := t.TempDir()
+	// Ignored: Maven does not read ~/.m2/settings.xml when -s is given.
+	writeHomeFiles(t, home, map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", privUser, "wrong-corp-pass"), "")})
+	useHome(t, home)
+	wantOutdated(t, checkPrivate(t, model))
+
+	writeHomeFiles(t, dir, map[string]string{".mvn/settings.xml": settingsXML(serverXML("corp", privUser, "wrong-corp-pass"), "")})
+	wantRefused("(corp)", "credentials from settings.xml server corp ("+filepath.Join(dir, ".mvn", "settings.xml")+") were rejected")(t, checkPrivate(t, model))
 	repo.onlyJvmupAsked(t)
 }
 

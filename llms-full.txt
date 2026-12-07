@@ -125,12 +125,10 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Credentials and mirrors (`settings.xml` servers and mirrors,
   `JVMUP_REPO_*`, `~/.sbt` and coursier credentials, Gradle properties) are
   tested against local HTTP repositories, through exports of real sbt 1.9
-  and 2.1, Maven, Gradle and Mill builds. Not read: a Maven settings file
-  given with `-s` (also in `.mvn/maven.config`) and Maven's global
-  settings, Gradle credentials set in the build script under their own
-  property names, `gradle.properties` of subprojects or included builds,
-  `-P` properties, and scala-cli `config.json` credentials; use
-  `JVMUP_REPO_<ID>_*` for those.
+  and 2.1, Maven, Gradle and Mill builds. Not read: Gradle credentials set
+  in the build script under their own property names, `gradle.properties`
+  of subprojects or included builds, `-P` properties, and scala-cli
+  `config.json` credentials; use `JVMUP_REPO_<ID>_*` for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
@@ -958,7 +956,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | sbt credentials files in `~/.sbt/` | host | every build |
 | 2 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
-| 3 | Maven `~/.m2/settings.xml` `<servers>` | repository ID | every build |
+| 3 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 4 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
@@ -1039,7 +1037,23 @@ order above, and entries in a file sorted by prefix.
 
 ### 3. Maven settings.xml servers
 
-`~/.m2/settings.xml` `<servers>`, matched by repository ID:
+`<servers>` in Maven's settings files, matched by repository ID. Which
+files, as Maven reads them:
+
+* **Every build:** `~/.m2/settings.xml`.
+* **Maven builds** also take `-s` / `--settings` and `-gs` /
+  `--global-settings` from `.mvn/maven.config` and `MAVEN_ARGS`. A file
+  named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
+  path is resolved from the build root; `${maven.multiModuleProjectDirectory}`
+  and `${user.home}` are expanded.
+* **Maven builds** also read the global settings, `conf/settings.xml` of the
+  Maven that runs. That is the wrapper's distribution in
+  `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`) when the build has `mvnw`,
+  otherwise the installation of `mvn` on `PATH`, otherwise `MAVEN_HOME`.
+  As in Maven, a user-settings server or mirror wins over a global one with
+  the same ID.
+
+A 401 or 403 names the file when it is not `~/.m2/settings.xml`.
 
 ```xml
 <server>
@@ -1155,7 +1169,8 @@ credentials do not appear in reports.
 
 ## Mirrors
 
-`<mirrors>` in `~/.m2/settings.xml` apply to every **Maven-layout** lookup,
+`<mirrors>` in the settings files above (`~/.m2/settings.xml`; for Maven
+builds also `-s` and the global settings) apply to every **Maven-layout** lookup,
 whichever build tool declared the repository (Ivy-layout repositories are
 never mirrored). `mirrorOf` supports an exact ID, `*`, `external:*` (anything
 that is not `file:` or localhost) and `!id` exclusions, with comma-separated
@@ -3225,6 +3240,13 @@ change behaviour.
 
 ## Unreleased
 
+- Maven builds: the settings file named with `-s` / `--settings` in
+  `.mvn/maven.config` or `MAVEN_ARGS` is read instead of
+  `~/.m2/settings.xml`, and the global settings (`-gs`, else `conf/settings.xml`
+  of the wrapper's distribution, of `mvn` on `PATH` or of `MAVEN_HOME`) are
+  read too, user entries winning, as in Maven. Servers and mirrors there now
+  apply, so private repositories may answer and add rows
+  (`--fail-on-updates`); a 401 or 403 names the file.
 - Integration tests check credentials (`~/.sbt`, coursier, `settings.xml`,
   Gradle properties, `JVMUP_REPO_*`) and a `settings.xml` mirror through
   real sbt, Maven, Gradle and Mill builds.

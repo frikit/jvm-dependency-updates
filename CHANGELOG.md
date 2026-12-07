@@ -6,6 +6,13 @@ change behaviour.
 
 ## Unreleased
 
+- Maven builds: the settings file named with `-s` / `--settings` in
+  `.mvn/maven.config` or `MAVEN_ARGS` is read instead of
+  `~/.m2/settings.xml`, and the global settings (`-gs`, else `conf/settings.xml`
+  of the wrapper's distribution, of `mvn` on `PATH` or of `MAVEN_HOME`) are
+  read too, user entries winning, as in Maven. Servers and mirrors there now
+  apply, so private repositories may answer and add rows
+  (`--fail-on-updates`); a 401 or 403 names the file.
 - Integration tests check credentials (`~/.sbt`, coursier, `settings.xml`,
   Gradle properties, `JVMUP_REPO_*`) and a `settings.xml` mirror through
   real sbt, Maven, Gradle and Mill builds.

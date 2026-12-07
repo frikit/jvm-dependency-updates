@@ -26,6 +26,9 @@ type server struct {
 	unresolved string
 	// source names where the credentials came from, for error messages.
 	source string
+	// file names the settings file of a settings.xml server, when it is not
+	// ~/.m2/settings.xml.
+	file string
 	// passOnRedirect and httpsOnly are coursier's options of the same names.
 	passOnRedirect, httpsOnly bool
 }
@@ -100,22 +103,35 @@ func readSettings(opts Options) (settings, error) {
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
 		s.notes = append(s.notes, notes...)
 	}
-	maven := filepath.Join(home, ".m2", "settings.xml")
-	data, err := os.ReadFile(maven)
-	if err == nil {
-		if err := xml.Unmarshal(data, &s); err != nil {
-			return s, errors.New("invalid Maven settings.xml")
-		}
-		for i := range s.Servers {
-			v := &s.Servers[i]
-			v.unresolved = interpolate(home, &v.ID, &v.Username, &v.Password)
-		}
-		for i := range s.Mirrors {
-			m := &s.Mirrors[i]
-			m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, defaultMavenEnv)
+	user, err := readMavenSettings(files.user, home, !files.userDefault)
+	if err != nil {
 		return s, err
+	}
+	if !files.userDefault {
+		for i := range user.Servers {
+			user.Servers[i].file = files.user
+		}
+	}
+	s.Servers, s.Mirrors = user.Servers, user.Mirrors
+	if files.global != "" {
+		global, err := readMavenSettings(files.global, home, false)
+		if err != nil {
+			return s, err
+		}
+		// As in Maven, the user settings win; global entries with the same
+		// ID are dropped.
+		for _, v := range global.Servers {
+			if !slices.ContainsFunc(s.Servers, func(u server) bool { return u.ID == v.ID }) {
+				v.file = files.global
+				s.Servers = append(s.Servers, v)
+			}
+		}
+		for _, m := range global.Mirrors {
+			if !slices.ContainsFunc(s.Mirrors, func(u mirror) bool { return u.ID == m.ID }) {
+				s.Mirrors = append(s.Mirrors, m)
+			}
+		}
 	}
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
@@ -138,6 +154,31 @@ func readSettings(opts Options) (settings, error) {
 			cred.source = "sbt credentials file " + f.Name()
 			s.hosts[strings.ToLower(host)] = cred
 		}
+	}
+	return s, nil
+}
+
+// readMavenSettings reads one settings.xml and expands ${env.X} and
+// ${user.home}. A missing file is empty unless required (named with -s).
+func readMavenSettings(file, home string, required bool) (settings, error) {
+	var s settings
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) && !required {
+		return s, nil
+	}
+	if err != nil {
+		return s, fmt.Errorf("Maven settings %s: %w", file, err)
+	}
+	if err := xml.Unmarshal(data, &s); err != nil {
+		return s, fmt.Errorf("invalid Maven settings %s", file)
+	}
+	for i := range s.Servers {
+		v := &s.Servers[i]
+		v.unresolved = interpolate(home, &v.ID, &v.Username, &v.Password)
+	}
+	for i := range s.Mirrors {
+		m := &s.Mirrors[i]
+		m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
 	}
 	return s, nil
 }
@@ -241,9 +282,15 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
+				if v.file != "" {
+					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", id, v.file, v.unresolved)
+				}
 			} else {
 				c = v
 				c.source = "settings.xml server " + id
+				if v.file != "" {
+					c.source += " (" + v.file + ")"
+				}
 			}
 			break
 		}

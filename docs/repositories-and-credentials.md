@@ -40,7 +40,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | sbt credentials files in `~/.sbt/` | host | every build |
 | 2 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
-| 3 | Maven `~/.m2/settings.xml` `<servers>` | repository ID | every build |
+| 3 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 4 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
@@ -121,7 +121,23 @@ order above, and entries in a file sorted by prefix.
 
 ### 3. Maven settings.xml servers
 
-`~/.m2/settings.xml` `<servers>`, matched by repository ID:
+`<servers>` in Maven's settings files, matched by repository ID. Which
+files, as Maven reads them:
+
+* **Every build:** `~/.m2/settings.xml`.
+* **Maven builds** also take `-s` / `--settings` and `-gs` /
+  `--global-settings` from `.mvn/maven.config` and `MAVEN_ARGS`. A file
+  named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
+  path is resolved from the build root; `${maven.multiModuleProjectDirectory}`
+  and `${user.home}` are expanded.
+* **Maven builds** also read the global settings, `conf/settings.xml` of the
+  Maven that runs. That is the wrapper's distribution in
+  `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`) when the build has `mvnw`,
+  otherwise the installation of `mvn` on `PATH`, otherwise `MAVEN_HOME`.
+  As in Maven, a user-settings server or mirror wins over a global one with
+  the same ID.
+
+A 401 or 403 names the file when it is not `~/.m2/settings.xml`.
 
 ```xml
 <server>
@@ -237,7 +253,8 @@ credentials do not appear in reports.
 
 ## Mirrors
 
-`<mirrors>` in `~/.m2/settings.xml` apply to every **Maven-layout** lookup,
+`<mirrors>` in the settings files above (`~/.m2/settings.xml`; for Maven
+builds also `-s` and the global settings) apply to every **Maven-layout** lookup,
 whichever build tool declared the repository (Ivy-layout repositories are
 never mirrored). `mirrorOf` supports an exact ID, `*`, `external:*` (anything
 that is not `file:` or localhost) and `!id` exclusions, with comma-separated
