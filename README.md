@@ -115,8 +115,6 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven: modules of active profiles are exported, but dependencies,
   plugins and BOM imports declared inside profiles are not. Gradle included
   builds and `buildSrc` are not exported.
-* A failing repository does not turn a dependency "unchecked" when another
-  repository answered; the failure is reported and `--strict` exits 2.
 * Not checked yet: other `crossScalaVersions`
   than the current one, Maven plugin dependencies, `annotationProcessorPaths`,
   `.mvn/extensions.xml` and the scalafmt version. See

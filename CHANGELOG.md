@@ -6,6 +6,15 @@ change behaviour.
 
 ## Unreleased
 
+- When a repository fails and another answers, the result is still
+  decided from the answers, but now names the failed repository: the text
+  row ends with `(private failed)`, markdown adds it to the status, and
+  JSON results get `incompleteRepositories`. The grouped `Error` line says
+  how many results may be stale, and names the `settings.xml` mirror when
+  one was asked (`private via mirror corp: …`). Statuses, counts and exit
+  codes do not change; scripts that match the exact `Error` text may need
+  updating.
+
 ## 0.3.2 — 2026-12-07
 
 - Gradle: Kotlin Gradle plugin 2.4 and later no longer add

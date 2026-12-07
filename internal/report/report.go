@@ -132,8 +132,13 @@ func summarize(r *check.Report) (summary, int) {
 
 // collapse merges declarations for a module only in the human-readable view.
 func collapse(rows []check.Result) []check.Result {
+	// Result holds a slice, so the map key carries it joined.
+	type rowKey struct {
+		row        check.Result
+		incomplete string
+	}
 	var merged []check.Result
-	indices := make(map[check.Result]int)
+	indices := make(map[string]int)
 	var scopes [][]string
 	for _, row := range rows {
 		d := row.Dependency
@@ -145,10 +150,12 @@ func collapse(rows []check.Result) []check.Result {
 		if row.Status == "managed" {
 			key.Dependency.ManagedBy = d.ManagedBy
 		}
-		i, ok := indices[key]
+		key.IncompleteRepositories = nil
+		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.IncompleteRepositories, "\x00")})
+		i, ok := indices[k]
 		if !ok {
 			i = len(merged)
-			indices[key] = i
+			indices[k] = i
 			merged = append(merged, row)
 			scopes = append(scopes, nil)
 		}
@@ -259,10 +266,25 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		fmt.Fprintln(b, "  "+heading("Unchecked", color))
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 		for _, r := range unchecked {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version, r.Reason)
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version, withIncomplete(r.Reason, r))
 		}
 		tw.Flush()
 	}
+}
+
+// incomplete names the repositories a row was decided without.
+func incomplete(r check.Result) string {
+	if len(r.IncompleteRepositories) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(r.IncompleteRepositories, ", ") + " failed)"
+}
+
+func withIncomplete(s string, r check.Result) string {
+	if note := incomplete(r); note != "" {
+		return s + " " + note
+	}
+	return s
 }
 
 func arrow(v string) string {
@@ -289,8 +311,12 @@ func textRows(b *bytes.Buffer, rows []check.Result) {
 	tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "  Dependency\tCurrent\tPatch\tMinor\tMajor")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version,
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s", coordinate(r.Dependency), r.Dependency.Version,
 			arrow(moved(r, r.Patch)), arrow(moved(r, r.Minor)), arrow(moved(r, r.Major)))
+		if note := incomplete(r); note != "" {
+			fmt.Fprintf(tw, "\t%s", note)
+		}
+		fmt.Fprintln(tw)
 	}
 	tw.Flush()
 }
@@ -338,7 +364,7 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if r.Reason != "" {
 			status = r.Reason
 		}
-		markdownRow(b, coordinate(r.Dependency), kind, r.Dependency.Version, moved(r, r.Patch), moved(r, r.Minor), moved(r, r.Major), status)
+		markdownRow(b, coordinate(r.Dependency), kind, r.Dependency.Version, moved(r, r.Patch), moved(r, r.Minor), moved(r, r.Major), withIncomplete(status, r))
 	}
 }
 

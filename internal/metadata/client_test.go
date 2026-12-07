@@ -564,3 +564,23 @@ func unsetenv(t *testing.T, name string) {
 	t.Setenv(name, "")
 	os.Unsetenv(name)
 }
+
+func TestErrorNamesMirror(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer s.Close()
+	for _, tc := range []struct{ name, settings, mirror string }{
+		{"no mirror", `<settings/>`, ""},
+		{"mirror by ID", `<settings><mirrors><mirror><id>corp</id><mirrorOf>origin</mirrorOf><url>` + s.URL + `</url></mirror></mirrors></settings>`, "corp"},
+		{"mirror without ID", `<settings><mirrors><mirror><mirrorOf>*</mirrorOf><url>` + s.URL + `</url></mirror></mirrors></settings>`, "127.0.0.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeFile(t, filepath.Join(home, ".m2", "settings.xml"), tc.settings)
+			_, err := NewClient(Options{HomeDir: home}).Versions(t.Context(), model.Repository{ID: "origin", URL: s.URL}, "g", "a")
+			var typed *Error
+			if !errors.As(err, &typed) || typed.StatusCode != 503 || typed.Mirror != tc.mirror {
+				t.Fatalf("%#v", err)
+			}
+		})
+	}
+}

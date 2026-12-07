@@ -135,6 +135,10 @@ summary always counts everything:
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when
   there is none. `latest` is the newest of the three.
 * `dependency` is the model entry (see [the model](integration/model.md)).
+* `incompleteRepositories`: IDs of repositories whose lookup failed while
+  others answered; the status was decided without them, so a newer version
+  may be missing. Omitted when every repository answered (see
+  [failing repositories](repositories-and-credentials.md#failing-repositories)).
 * `summary.unchecked` counts both `unchecked` and `missing` results.
 
 Example with `jq` — list outdated coordinates and their newest version:

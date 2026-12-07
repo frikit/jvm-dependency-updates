@@ -104,11 +104,19 @@ A repository that answers with an error (HTTP 401/402/5xx, timeout, network
 failure) is reported once, grouped:
 
 ```
-Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. org.scala-lang:scala3-library_3)
+Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
 ```
 
-The dependency is still decided from the repositories that did answer. Use
-`--strict` to exit 2 when any repository failed. See
+The dependency is still decided from the repositories that did answer, so
+a newer version held only by the failed repository can be missed. Those
+results keep their status (`outdated`, `current`) and counts, but name the
+failed repository: the text report adds `(sonatype-releases failed)` to the
+row, markdown adds it to the status, and JSON lists it in
+`incompleteRepositories`. The error line counts them as "results may be
+stale"; it has no such note when no other repository answered (those
+dependencies are `unchecked`). When a `settings.xml` mirror was asked
+instead, the line names both: `private via mirror corp: …`. Use `--strict`
+to exit 2 when any repository failed. See
 [troubleshooting](troubleshooting.md) for common cases.
 
 ## Timeouts and concurrency

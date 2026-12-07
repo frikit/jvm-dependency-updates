@@ -3,6 +3,7 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -43,6 +44,10 @@ type Result struct {
 	Major        string           `json:"major,omitempty"`
 	Latest       string           `json:"latest,omitempty"`
 	RepositoryID string           `json:"repositoryId,omitempty"`
+	// IncompleteRepositories lists the repositories (IDs as configured) whose
+	// lookup failed while others answered: Status is decided without them,
+	// so a newer version they hold may be missing.
+	IncompleteRepositories []string `json:"incompleteRepositories,omitempty"`
 	// Relocation is set when the POM of Latest only points to new coordinates.
 	Relocation *metadata.Relocation `json:"relocation,omitempty"`
 }
@@ -176,40 +181,13 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		client = metadata.NewClient(metadata.Options{Concurrency: opts.Concurrency})
 	}
 	fetch(ctx, client, jobs, opts.Concurrency)
-	// One line per repository and failure, not per coordinate: a dead
-	// repository otherwise floods the report.
-	type failure struct{ repo, message string }
-	failures := map[failure][]string{}
-	var order []failure
-	for _, job := range jobs {
-		if job.err != nil {
-			id := job.repo.ID
-			if id == "" {
-				if u, err := url.Parse(job.repo.URL); err == nil {
-					id = u.Hostname()
-				}
-			}
-			f := failure{redactUserinfo(id), job.err.Error()}
-			if failures[f] == nil {
-				order = append(order, f)
-			}
-			failures[f] = append(failures[f], job.group+":"+job.artifact)
-		}
-	}
-	for _, f := range order {
-		coords := failures[f]
-		if len(coords) == 1 {
-			report.Errors = append(report.Errors, fmt.Sprintf("%s (%s): %s", coords[0], f.repo, f.message))
-		} else {
-			report.Errors = append(report.Errors, fmt.Sprintf("%s: %s (%d lookups, e.g. %s)", f.repo, f.message, len(coords), coords[0]))
-		}
-	}
 	latest := make([]*lookup, len(sources))
 	for i, deps := range sources {
 		if len(deps) > 0 {
 			latest[i] = evaluate(&report.Results[i], deps, opts.AllowPreRelease)
 		}
 	}
+	report.Errors = append(report.Errors, failures(jobs, report.Results, sources)...)
 	if rc, ok := client.(RelocationClient); ok {
 		relocations(ctx, rc, report.Results, latest, opts.Concurrency)
 	}
@@ -266,6 +244,78 @@ func relocations(ctx context.Context, client RelocationClient, results []Result,
 			results[i].Relocation = found[key{latest[i].repo, latest[i].group, latest[i].artifact, results[i].Latest}]
 		}
 	}
+}
+
+// failures returns one line per repository and failure, not per coordinate:
+// a dead repository otherwise floods the report. Each line counts the
+// results that other repositories decided without it.
+func failures(jobs []*lookup, results []Result, sources [][]*lookup) []string {
+	type failure struct{ repo, message string }
+	coords := map[failure][]string{}
+	stale := map[failure]map[int]bool{}
+	byJob := map[*lookup]failure{}
+	var order []failure
+	for _, job := range jobs {
+		if job.err == nil {
+			continue
+		}
+		label := repoLabel(job.repo)
+		var typed *metadata.Error
+		if errors.As(job.err, &typed) && typed.Mirror != "" {
+			label += " via mirror " + redactUserinfo(typed.Mirror)
+		}
+		f := failure{label, job.err.Error()}
+		if coords[f] == nil {
+			order = append(order, f)
+			stale[f] = map[int]bool{}
+		}
+		coords[f] = append(coords[f], job.group+":"+job.artifact)
+		byJob[job] = f
+	}
+	for i, deps := range sources {
+		if len(results[i].IncompleteRepositories) == 0 {
+			continue
+		}
+		for _, job := range deps {
+			if f, ok := byJob[job]; ok {
+				stale[f][i] = true
+			}
+		}
+	}
+	var lines []string
+	for _, f := range order {
+		c := coords[f]
+		var notes []string
+		if len(c) > 1 {
+			notes = append(notes, fmt.Sprintf("%d lookups, e.g. %s", len(c), c[0]))
+		}
+		if n := len(stale[f]); n == 1 {
+			notes = append(notes, "1 result may be stale")
+		} else if n > 1 {
+			notes = append(notes, fmt.Sprintf("%d results may be stale", n))
+		}
+		suffix := ""
+		if len(notes) > 0 {
+			suffix = " (" + strings.Join(notes, "; ") + ")"
+		}
+		if len(c) == 1 {
+			lines = append(lines, fmt.Sprintf("%s (%s): %s%s", c[0], f.repo, f.message, suffix))
+		} else {
+			lines = append(lines, fmt.Sprintf("%s: %s%s", f.repo, f.message, suffix))
+		}
+	}
+	return lines
+}
+
+// repoLabel names a repository in messages: its ID, else its host.
+func repoLabel(r model.Repository) string {
+	id := r.ID
+	if id == "" {
+		if u, err := url.Parse(r.URL); err == nil {
+			id = u.Hostname()
+		}
+	}
+	return redactUserinfo(id)
 }
 
 func fetch(ctx context.Context, client MetadataClient, jobs []*lookup, n int) {
@@ -334,12 +384,15 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
 	major := scalaLine(d.Version)
 	currentDate := version.IsDateStamp(d.Version)
-	var found, failed, hasVersions bool
+	var found, hasVersions bool
+	var failed []string
 	var latest *lookup
 	otherFlavour := "" // newest newer stable version skipped only for its flavour
 	for _, repo := range repos {
 		if repo.err != nil {
-			failed = true
+			if label := repoLabel(repo.repo); !slices.Contains(failed, label) {
+				failed = append(failed, label)
+			}
 			continue
 		}
 		if repo.versions == nil {
@@ -396,13 +449,16 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 		r.Reason = "newer versions use a different qualifier, e.g. " + otherFlavour
 	case hasVersions:
 		r.Status = "current"
-	case failed:
+	case len(failed) > 0:
 		r.Reason = "repository lookup failed"
 	case found:
 		r.Reason = "metadata contains no versions"
 	default:
 		r.Status = "missing"
 		r.Reason = "missing from declared repositories"
+	}
+	if hasVersions {
+		r.IncompleteRepositories = failed
 	}
 	return latest
 }

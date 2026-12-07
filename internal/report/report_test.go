@@ -214,3 +214,51 @@ func TestColorDestination(t *testing.T) {
 		t.Errorf("escape codes in file: %v, want %v", got, want)
 	}
 }
+
+func TestIncompleteRepositories(t *testing.T) {
+	mk := func(a, status string) check.Result {
+		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, IncompleteRepositories: []string{"private", "backup"}}
+	}
+	current := mk("current", "current")
+	outdated := mk("outdated", "outdated")
+	outdated.Minor, outdated.Latest = "1.1", "1.1"
+	flavour := mk("flavour", "unchecked")
+	flavour.Reason = "newer versions use a different qualifier, e.g. 2-jre"
+	compile, test := outdated, outdated
+	compile.Dependency.Scope, test.Dependency.Scope = "compile", "test"
+	r := &check.Report{Project: &model.Project{}, Results: []check.Result{current, compile, test, flavour}, Errors: []string{}}
+	for _, tc := range []struct {
+		format string
+		want   []string
+	}{
+		{"text", []string{
+			"  org.test:current                   1        -      -       -  (private, backup failed)\n",
+			"  org.test:outdated [compile, test]  1        -      -> 1.1  -  (private, backup failed)\n",
+			"org.test:flavour  1  newer versions use a different qualifier, e.g. 2-jre (private, backup failed)",
+		}},
+		{"markdown", []string{
+			"| org.test:current | library | 1 | | | | current (private, backup failed) |",
+			"| org.test:outdated [compile, test] | library | 1 | | 1.1 | | outdated (private, backup failed) |",
+		}},
+		{"json", []string{`"incompleteRepositories": [
+        "private",
+        "backup"
+      ]`}},
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, r, tc.format, Options{ShowCurrent: true}); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(b.String(), want) {
+				t.Errorf("%s: missing %q in\n%s", tc.format, want, b.String())
+			}
+		}
+	}
+	// Rows with different failed repositories are not merged.
+	other := test
+	other.IncompleteRepositories = nil
+	if rows := collapse([]check.Result{compile, other}); len(rows) != 2 {
+		t.Errorf("collapse merged rows with different incomplete repositories: %+v", rows)
+	}
+}

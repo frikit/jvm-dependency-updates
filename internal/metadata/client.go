@@ -32,8 +32,11 @@ type Options struct {
 // configuration, transport and decoding failures. Error messages omit URLs.
 type Error struct {
 	StatusCode int
-	message    string
-	cause      error
+	// Mirror is the ID (or host) of the settings.xml mirror that was asked
+	// instead of the repository; empty when no mirror applied.
+	Mirror  string
+	message string
+	cause   error
 }
 
 func (e *Error) Error() string { return e.message }
@@ -95,9 +98,19 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	if c.initErr != nil {
 		return nil, &Error{message: "cannot read repository settings: " + c.initErr.Error(), cause: c.initErr}
 	}
+	configured := repo
 	repo, err := c.settings.effective(repo)
 	if err != nil {
 		return nil, &Error{message: err.Error(), cause: err}
+	}
+	mirror := ""
+	if repo != configured {
+		mirror = repo.ID
+		if mirror == "" {
+			if u, err := url.Parse(repo.URL); err == nil {
+				mirror = u.Hostname()
+			}
+		}
 	}
 	// The ID is part of the key: two IDs on one URL may carry different credentials.
 	k := key{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
@@ -132,8 +145,10 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		if call.err != nil {
 			var typed *Error
 			if !errors.As(call.err, &typed) {
-				call.err = &Error{message: call.err.Error(), cause: call.err}
+				typed = &Error{message: call.err.Error(), cause: call.err}
+				call.err = typed
 			}
+			typed.Mirror = mirror
 			call.canceled = ctx.Err() != nil
 		}
 		c.mu.Lock()

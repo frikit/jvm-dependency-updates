@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -357,5 +358,71 @@ func TestRelocationOfLatest(t *testing.T) {
 	slices.Sort(client.requested)
 	if !reflect.DeepEqual(client.requested, []string{"two g:broken:7.4.17.Final", "two org.hibernate:hibernate-core:7.4.17.Final"}) {
 		t.Fatal(client.requested)
+	}
+}
+
+func TestIncompleteRepositories(t *testing.T) {
+	answers := map[string][]string{"ok": {"1", "2"}, "same": {"1"}, "flavour": {"2-jre"}, "empty": {}}
+	for _, tc := range []struct {
+		name       string
+		rs         []model.Repository
+		version    string
+		status     string
+		incomplete []string
+		errors     []string
+	}{
+		{"outdated", repos("ok", "fail"), "1", "outdated", []string{"fail"},
+			[]string{"org.typelevel:a (fail): denied (1 result may be stale)"}},
+		{"current", repos("fail", "same"), "1", "current", []string{"fail"},
+			[]string{"org.typelevel:a (fail): denied (1 result may be stale)"}},
+		{"only other flavours", repos("flavour", "fail"), "1", "unchecked", []string{"fail"},
+			[]string{"org.typelevel:a (fail): denied (1 result may be stale)"}},
+		{"two failures", repos("fail", "ok", "down"), "1", "outdated", []string{"fail", "down"},
+			[]string{"org.typelevel:a (fail): denied (1 result may be stale)", "org.typelevel:a (down): denied (1 result may be stale)"}},
+		{"no answer", repos("fail", "gone"), "1", "unchecked", nil,
+			[]string{"org.typelevel:a (fail): denied"}},
+		{"empty index", repos("empty", "fail"), "1", "unchecked", nil,
+			[]string{"org.typelevel:a (fail): denied"}},
+		{"no failure", repos("ok", "gone"), "1", "outdated", nil, nil},
+		{"host for empty ID", []model.Repository{{URL: "https://user:pw@fail.example/m2"}, {ID: "ok", URL: "https://ok.invalid"}}, "1", "outdated", []string{"fail.example"},
+			[]string{"org.typelevel:a (fail.example): denied (1 result may be stale)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := project(library("a", tc.version))
+			p.Modules[0].Repositories = tc.rs
+			r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+				if r.ID == "fail" || r.ID == "down" || r.ID == "" {
+					return nil, errors.New("denied")
+				}
+				return answers[r.ID], nil
+			})})
+			got := r.Results[0]
+			if got.Status != tc.status || !reflect.DeepEqual(got.IncompleteRepositories, tc.incomplete) || !reflect.DeepEqual(r.Errors, append([]string{}, tc.errors...)) {
+				t.Fatalf("got %+v, errors %q", got, r.Errors)
+			}
+		})
+	}
+}
+
+func TestStaleCountAndMirrorInErrorLine(t *testing.T) {
+	p := project(library("a", "1"), library("b", "1"), library("c", "1"))
+	p.Modules[0].Repositories = repos("ok", "private")
+	r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+		switch {
+		case r.ID == "private":
+			return nil, fmt.Errorf("metadata request returned HTTP 401%w", &metadata.Error{StatusCode: 401, Mirror: "corp"})
+		case a == "c":
+			return nil, nil // only the failed repository could have it
+		}
+		return []string{"1"}, nil
+	})})
+	want := []string{"private via mirror corp: metadata request returned HTTP 401 (3 lookups, e.g. org.typelevel:a; 2 results may be stale)"}
+	if !reflect.DeepEqual(r.Errors, want) || r.Unchecked() != 1 || r.Results[0].Status != "current" || r.Results[1].Status != "current" {
+		t.Fatalf("errors %q, results %+v", r.Errors, r.Results)
+	}
+	for i, res := range r.Results {
+		if want := []string{"private"}; i < 2 && !reflect.DeepEqual(res.IncompleteRepositories, want) || i == 2 && res.IncompleteRepositories != nil {
+			t.Errorf("result %d: %+v", i, res)
+		}
 	}
 }

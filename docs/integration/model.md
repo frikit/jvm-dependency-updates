@@ -112,6 +112,14 @@ easiest way to see real examples.
 To add a **built-in** exporter instead, see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#adding-a-build-tool).
 
+## Check results
+
+The model is what adapters write. What `jvmup check --format json` prints
+about it (status, update levels, `repositoryId`, `relocation`,
+`incompleteRepositories`) is described in
+[usage](../usage.md#json); new result fields are added the same way, as
+optional fields.
+
 ## Compatibility
 
 Fields are only added within `schemaVersion` 1; unknown fields are ignored.
