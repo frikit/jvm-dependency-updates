@@ -56,6 +56,24 @@ jobs:
         run: jvmup --fail-on-updates
 ```
 
+On a Windows runner (`windows-latest`; releases after 0.4.0), install the
+zip instead; Git Bash has `curl`, `sha256sum` and `unzip`:
+
+```yaml
+      - name: Install jvmup
+        shell: bash
+        env:
+          VERSION: <version>
+        run: |
+          name="jvmup_${VERSION}_windows_amd64"
+          base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
+          curl -fsSLO "$base/$name.zip"
+          curl -fsSLO "$base/checksums.txt"
+          sha256sum -c checksums.txt --ignore-missing
+          unzip -q "$name.zip"
+          cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
+```
+
 Private repositories: pass credentials as environment variables, see
 [repositories and credentials](../repositories-and-credentials.md):
 
