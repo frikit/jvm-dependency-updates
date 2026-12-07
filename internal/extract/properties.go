@@ -5,7 +5,9 @@ import "strings"
 // Property returns the last value of key in a Java .properties document, the
 // 1-based line its key starts on, and whether the key occurs. Logical lines
 // continued with a trailing backslash, both separators (=, :, whitespace) and
-// the common escapes are understood; \uXXXX escapes are left as they are.
+// the common escapes are understood; \uXXXX escapes are left as they are. A
+// key alone on its line is present with an empty value, as in
+// java.util.Properties.
 func Property(data []byte, key string) (value string, line int, found bool) {
 	lines := strings.Split(string(data), "\n")
 	for i := 0; i < len(lines); i++ {
@@ -19,7 +21,10 @@ func Property(data []byte, key string) (value string, line int, found bool) {
 			l = l[:len(l)-1] + strings.TrimLeft(strings.TrimSuffix(lines[i], "\r"), " \t\f")
 		}
 		sep := strings.IndexAny(l, " \t:=")
-		if sep < 0 || l[:sep] != key {
+		if sep < 0 {
+			sep = len(l)
+		}
+		if l[:sep] != key {
 			continue
 		}
 		v := strings.TrimLeft(l[sep:], " \t\f")
