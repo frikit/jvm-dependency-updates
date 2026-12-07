@@ -36,3 +36,16 @@ use_repo(maven, "maven")
 		t.Errorf("warnings %q", p.Warnings)
 	}
 }
+
+// A refused repository that was the only one does not bring Maven Central
+// back: the dependencies are not looked up.
+func TestRefusedOnlyRepository(t *testing.T) {
+	p, _ := run(t, map[string]string{"MODULE.bazel": `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"], repositories = ["https://u:12/Zq9@nexus.example.com/m2"])
+use_repo(maven, "maven")
+`})
+	m := p.Modules[0]
+	if len(m.Repositories) != 0 || !strings.Contains(m.Dependencies[0].UncheckedReason, "refused") {
+		t.Errorf("%+v", m)
+	}
+}

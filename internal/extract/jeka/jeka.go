@@ -195,9 +195,11 @@ func (x *extractor) base(dir string) error {
 var jekaGithub = model.Repository{ID: "jekaGithub", URL: "https://maven.pkg.github.com/jeka-dev/jeka"}
 
 // repositories reads jeka.repos.download: URLs or aliases, Maven Central
-// when it is empty.
+// when it is empty. A refused URL does not bring Maven Central back: the
+// build declared somewhere else.
 func (x *extractor) repositories(p *props) []model.Repository {
 	var repos []model.Repository
+	refused := false
 	value, _ := p.get("jeka.repos.download")
 	for _, item := range strings.Split(value, ",") {
 		item = strings.TrimSpace(item)
@@ -226,6 +228,7 @@ func (x *extractor) repositories(p *props) []model.Repository {
 		u, err := redact.Repository(location)
 		if redact.Refused(err) {
 			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %v", p.paths[0], err))
+			refused = true
 			continue
 		}
 		if err != nil {
@@ -238,7 +241,7 @@ func (x *extractor) repositories(p *props) []model.Repository {
 		}
 		repos = append(repos, model.Repository{ID: id, URL: u.String()})
 	}
-	if len(repos) == 0 {
+	if len(repos) == 0 && !refused {
 		repos = []model.Repository{model.MavenCentral}
 	}
 	return repos

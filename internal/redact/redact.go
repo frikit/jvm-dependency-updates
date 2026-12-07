@@ -87,8 +87,9 @@ func Repository(raw string) (*url.URL, error) {
 
 // movedHost reports whether the host of u, whose path, query or fragment
 // holds an @, may have come from a password: net/url found userinfo before
-// it, or it has a port (even an empty one), or it is not a dotted host name
-// or an IP address, as the "user" and "12" of https://user:12/pass@host are.
+// it, or it has a port (even an empty one), as the "user" and "12" of
+// https://user:12/pass@host do, or it is neither a host name nor an IP
+// address.
 func movedHost(u *url.URL) bool {
 	// The colon of a port, outside the brackets of an IPv6 address.
 	rest := u.Host
@@ -102,8 +103,7 @@ func movedHost(u *url.URL) bool {
 	if net.ParseIP(host) != nil {
 		return false
 	}
-	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
-	return len(labels) < 2 || slices.Contains(labels, "") || strings.IndexFunc(host, func(r rune) bool {
+	return slices.Contains(strings.Split(strings.TrimSuffix(host, "."), "."), "") || strings.IndexFunc(host, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_')
 	}) >= 0
 }

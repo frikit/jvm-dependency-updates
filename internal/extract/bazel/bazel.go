@@ -307,6 +307,8 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 		}
 		repo, err := buildfiles.Repository(url)
 		if err != nil {
+			// Not Maven Central instead: the build named another host.
+			in.unknownRepos = "a repository URL was refused"
 			r.warn(file, it.Line, "%v", err)
 			continue
 		}

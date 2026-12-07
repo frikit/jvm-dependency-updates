@@ -89,6 +89,11 @@ func TestSlashPasswordsNotExported(t *testing.T) {
 				}
 				continue
 			}
+			// JeKa declared only this repository: Maven Central does not
+			// replace it.
+			if name == "jeka" && strings.Contains(stdout.String(), "repo1.maven.org") {
+				t.Errorf("jeka %s: looked up at Maven Central\n%s", pw, out)
+			}
 			if code != 0 || strings.Contains(out, "Zq9") || strings.Contains(stdout.String(), `"url": "https://host.example`) ||
 				!strings.Contains(stderr.String(), "repository https://host.example/m2 is not searched") {
 				t.Errorf("%s %s: exit %d\n%s%s", name, pw, code, stdout.String(), stderr.String())

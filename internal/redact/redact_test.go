@@ -88,6 +88,13 @@ func TestRepository(t *testing.T) {
 		{"http://10.0.0.1/m2@v2", "http://10.0.0.1/m2@v2"},
 		{"http://[::1]/m2@v2", "http://[::1]/m2@v2"},
 		{"https://nexus/m2", "https://nexus/m2"},
+		{"https://host/path@v2", "https://host/path@v2"},
+		// The remedies the refusal names: a percent-encoded password, or @.
+		{"https://u:12%2FZq9@host.example/m2", "https://host.example/m2"},
+		{"https://nexus.example.com:8443/m2%40v2", "https://nexus.example.com:8443/m2%40v2"},
+		// Known gap: a token with a / and no colon reads as a valid host and
+		// a path, and is kept.
+		{"https://first.last/tok@host.example", "https://first.last/tok@host.example"},
 		{"file:///home/me/.m2/repository", "file:///home/me/.m2/repository"},
 		{"ivy2Local", "ivy2Local"},
 	} {
@@ -102,9 +109,9 @@ func TestRepository(t *testing.T) {
 		"https://u:Zq9?x@nexus.example.com/m2",
 		"https://u:12#Zq9@nexus.example.com/m2",
 		"https://u:Zq9%zz@nexus.example.com/m2",
-		"https://Zq9/tok@nexus.example.com/m2",
 		"https://first.last:12/Zq9@nexus.example.com/m2",
-		"https://nexus/m2@v2",
+		// Refused though no password moved the host: an @ after a host
+		// with a port cannot be told apart from https://user:12/pass@host.
 		"https://nexus.example.com:8443/m2@v2",
 		// No host, or userinfo and an @ after the host.
 		"mvn:https://u:Zq9@host/m2:g:a",
@@ -113,6 +120,7 @@ func TestRepository(t *testing.T) {
 		"http://[::1]:/Zq9@host.example",
 		"//.# A://u:Zq9@0",
 		"https://a..b/Zq9@host.example",
+		"https://a'b/Zq9@host.example",
 		"https://a.example/m2#see:https://u:Zq9@host.example",
 		"file:///home/me/.m2@x/repository",
 		"https://u:@nexus.example.com#Zq9@host.example",

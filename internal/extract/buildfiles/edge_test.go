@@ -125,6 +125,8 @@ func TestRepositoryCases(t *testing.T) {
 		// stays there: the host is the one the build declared.
 		{"https://nexus.example.com/m2@v2/", "https://nexus.example.com/m2@v2", "https://nexus.example.com/m2@v2/"},
 		{"https://nexus.example.com/m2?x=a@b", "https://nexus.example.com/m2?x=a@b", "https://nexus.example.com/m2?x=a@b"},
+		{"https://host/path@v2", "https://host/path@v2", "https://host/path@v2"},
+		{"https://u:12%2Fpw@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
 	} {
 		r, err := Repository(tc.in)
 		if err != nil || r.ID != tc.id || r.URL != tc.url {
@@ -141,10 +143,8 @@ func TestRepositoryCases(t *testing.T) {
 		"https://u:p@ss/w@nexus.example.com/m2",
 		"https://u:pa?ss@nexus.example.com/m2",
 		"https://u:12#34@nexus.example.com/m2",
-		"https://tok/en@nexus.example.com/m2",
 		// Refused too, though no password moved the host: an @ after a
-		// host with a port or without a dot cannot be told apart.
-		"https://nexus/m2@v2",
+		// host with a port cannot be told apart.
 		"https://nexus.example.com:8443/m2@v2",
 	} {
 		r, err := Repository(in)
@@ -152,7 +152,7 @@ func TestRepositoryCases(t *testing.T) {
 			t.Errorf("%q: got %+v, %v", in, r, err)
 			continue
 		}
-		for _, secret := range []string{"34", "pa", "ss", "en", "u:"} {
+		for _, secret := range []string{"34", "pa", "ss", "u:"} {
 			if strings.Contains(err.Error(), "//"+secret) || strings.Contains(err.Error(), secret+"@") {
 				t.Errorf("%q: %v", in, err)
 			}
