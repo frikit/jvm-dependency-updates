@@ -49,8 +49,15 @@ jobs:
           git diff --exit-code -- llms-full.txt || { echo "Run scripts/gen-llms-full.sh and commit llms-full.txt"; exit 1; }
 
   integration:
-    name: Integration tests (sbt, Mill, Maven, Gradle)
-    runs-on: ubuntu-latest
+    name: Integration tests (sbt, Mill, Maven, Gradle) on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     env:
       JVMUP_INTEGRATION: "1"
       MILL_VERSION: 1.4.1
@@ -65,13 +72,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
+      # Maven is preinstalled on the GitHub-hosted runners.
       - name: Install Mill
         run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL -o "$HOME/.local/bin/mill" \
-            "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}-mill.sh"
-          chmod +x "$HOME/.local/bin/mill"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          bin="$HOME/.local/bin"
+          mkdir -p "$bin"
+          base="https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -fsSL -o "$bin/mill.bat" "$base-mill.bat"
+            cygpath -w "$bin" >> "$GITHUB_PATH"
+          else
+            curl -fsSL -o "$bin/mill" "$base-mill.sh"
+            chmod +x "$bin/mill"
+            echo "$bin" >> "$GITHUB_PATH"
+          fi
       # Last, so no other setup step puts an older Go first on PATH.
       - uses: actions/setup-go@v7
         with:
@@ -81,16 +95,21 @@ jobs:
           java -version
           mvn -v | head -1
           gradle -v | grep '^Gradle'
-          mill --version | head -1
-          command -v sbt
+          if [ "$RUNNER_OS" = Windows ]; then
+            mill.bat --version | head -1
+            where sbt mvn gradle mill
+          else
+            mill --version | head -1
+            command -v sbt
+          fi
           go version
-      - run: go test ./internal/extract/...
+      - run: go test -timeout 45m ./internal/extract/...
       - name: Smoke run on every fixture
         run: |
-          go build -o jvmup ./cmd/jvmup
+          go build -o bin/ ./cmd/jvmup
           for d in testdata/*/; do
             echo "::group::$d"
-            ./jvmup check "$d" --no-color
+            bin/jvmup check "$d" --no-color
             echo "::endgroup::"
           done
 
