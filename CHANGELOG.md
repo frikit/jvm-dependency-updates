@@ -20,6 +20,28 @@ change behaviour.
   one new row, which can make `--fail-on-updates` exit 1, or `--strict`
   exit 2 when the version is a substitution. A `.scalafmt.conf` without a
   `version` adds a warning.
+- Maven: dependencies declared inside a `<plugin>` (in `<plugins>` or
+  `<pluginManagement>`) are checked, as `build` rows whose scope is the
+  plugin, e.g. `com.puppycrawl.tools:checkstyle [maven-checkstyle-plugin]`.
+  This adds rows, so `--fail-on-updates` and `--strict` can now exit 1 or 2
+  where they did not. Plugin dependencies inherited from an external parent
+  are not reported, like the parent's plugins.
+- Maven: maven-compiler-plugin `annotationProcessorPaths` (in the plugin's
+  and its executions' `<configuration>`) are checked as libraries in scope
+  `annotationProcessor`. A path without a version takes it, and its
+  `managedBy`, from dependency management, as the compiler plugin does; with
+  no entry there it is reported as unchecked. This adds rows.
+- Maven: build extensions in `.mvn/extensions.xml` are checked as `build`
+  rows of the first module. The file is found like Maven finds it, in the
+  nearest `.mvn` directory at or above the project. An extension whose
+  coordinates use `${...}` is reported as unchecked. This adds rows.
+- Maven: dependencies, dependency management, BOM imports and plugins (with
+  their dependencies and processor paths) declared in a profile are
+  reported when the profile is active in the export run, with their usual
+  scopes. A profile is active as Maven decides for that run (JDK, OS,
+  property, file, `.mvn/maven.config`, `settings.xml`); inactive profiles
+  are still left out. A top-level declaration that an active profile
+  overrides keeps its own row next to the profile's. This adds rows.
 
 ## 0.3.2 — 2026-12-07
 

@@ -121,6 +121,8 @@ coordinates, and the Gradle wrapper version is checked.
 Since 0.3.0, `jvmup` also reads Bazel, Pants, Please, Buck2, Kotlin
 Toolchain (Amper), Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant, scala-cli
 and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)).
+Maven plugin `<dependencies>`, `annotationProcessorPaths` and
+`.mvn/extensions.xml` are checked since the release after 0.3.2.
 
 **Coverage**
 
@@ -128,11 +130,6 @@ and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)).
    an update missing for another Scala version goes unnoticed. Scala Steward
    checks every Scala version; sbt-updates shows only updates available for
    all of them.
-2. **More Maven inputs:** plugin `<dependencies>`, `annotationProcessorPaths`
-   and `.mvn/extensions.xml` (versions-maven-plugin, Dependabot and Renovate
-   read some of these).
-3. **scalafmt version** in `.scalafmt.conf` (Scala Steward, Renovate):
-   now checked for sbt, Mill, scala-cli and Bleep builds.
 4. **Maven requirement of plugin updates.** versions-maven-plugin groups
    plugin updates by the Maven version they need.
 

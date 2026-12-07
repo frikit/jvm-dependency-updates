@@ -115,12 +115,12 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   `JVMUP_REPO_*`, `~/.sbt` credentials) are tested end to end against local
   HTTP repositories, but not yet through a real sbt, Maven, Gradle or Mill
   build. Gradle properties and coursier credentials are not read.
-* Maven: modules of active profiles are exported, but dependencies,
-  plugins and BOM imports declared inside profiles are not. Gradle included
+* Maven: only profiles active in the export run are reported (activated by
+  JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
+  decides); declarations in inactive profiles are not. Gradle included
   builds and `buildSrc` are not exported.
 * Not checked yet: other `crossScalaVersions`
-  than the current one, Maven plugin dependencies, `annotationProcessorPaths`
-  and `.mvn/extensions.xml`. See
+  than the current one. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
 * Windows is not supported yet. The code handles `file:` URLs with drive

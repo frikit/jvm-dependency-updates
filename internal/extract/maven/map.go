@@ -1,6 +1,7 @@
 package maven
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -28,7 +29,93 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 		Repositories:       repositories(eff.Repositories),
 		PluginRepositories: repositories(eff.PluginRepositories),
 	}
-	add := func(declared, effective []entry, kind string) {
+	// row maps one declaration to a dependency; scope, if set, replaces the
+	// declared scope. It returns false for a reactor project.
+	row := func(e, match entry, kind, scope string) (model.Dependency, bool) {
+		key := e.key(kind, m.props)
+		version := strings.TrimSpace(e.Version)
+		if version == "" || strings.Contains(version, "${") {
+			version = first(match.Version, m.props.expand(version))
+		}
+		if local[coordinate{key.group, key.artifact, version}] {
+			return model.Dependency{}, false
+		}
+		d := model.Dependency{
+			Group: key.group, Artifact: key.artifact, Version: version, Kind: kind,
+			Scope:  first(scope, first(m.props.expand(e.Scope), first(match.Scope, "compile"))),
+			Source: &model.Source{File: m.path, Line: e.pos.startLine(m.data)},
+		}
+		if prop, ok := propertyName(e.Version); ok {
+			d.ManagedBy = "property " + prop
+			d.Source = m.propertySource(prop, byGAV, d.Source)
+		} else if strings.TrimSpace(e.Version) == "" && (kind == model.KindLibrary || kind == model.KindPlugin) {
+			d.ManagedBy = owners.managedBy(kind, match.origin)
+		}
+		if kind == model.KindPlugin {
+			d.Scope = ""
+		}
+		// The external parent POM owns other versions but is itself an
+		// upgradable declaration, so it is never "managed".
+		if kind == model.KindBOM && d.Scope != "import" {
+			d.Scope = "parent"
+		}
+		switch {
+		case d.Scope == "system":
+			d.Unchecked = "system-scoped dependency uses a local file"
+		case version == "":
+			d.Unchecked = "effective POM has no version"
+		case strings.Contains(version, "${") || strings.Contains(key.group, "${") || strings.Contains(key.artifact, "${"):
+			d.Unchecked = "unresolved Maven property"
+		}
+		return d, true
+	}
+	var add func(declared, effective []entry, kind, scope string)
+	// nested adds what a declared plugin brings: its own dependencies, which
+	// Maven resolves from the plugin repositories, and the compiler plugin's
+	// annotation processor paths, which it resolves from the project's.
+	nested := func(plugin, match entry) {
+		add(plugin.Deps, match.Deps, model.KindBuildDep, m.props.expand(plugin.Artifact))
+		key := plugin.key(model.KindPlugin, m.props)
+		if key.group != "org.apache.maven.plugins" || key.artifact != "maven-compiler-plugin" {
+			return
+		}
+		type pathKey struct {
+			execution string
+			entryKey
+		}
+		index := make(map[pathKey]entry, len(match.Paths))
+		for _, p := range match.Paths {
+			index[pathKey{p.execution, p.key(model.KindLibrary, m.props)}] = p
+		}
+		managed := make(map[entryKey]entry, len(eff.Managed))
+		for _, e := range eff.Managed {
+			managed[e.key(model.KindLibrary, m.props)] = e
+		}
+		for _, p := range plugin.Paths {
+			key := p.key(model.KindLibrary, m.props)
+			pathMatch := index[pathKey{p.execution, key}]
+			// The compiler plugin takes a missing version from dependency
+			// management; the effective POM leaves it empty.
+			fromManagement := strings.TrimSpace(p.Version) == "" && strings.TrimSpace(pathMatch.Version) == ""
+			if fromManagement {
+				pathMatch = managed[key]
+			}
+			d, ok := row(p, pathMatch, model.KindLibrary, "annotationProcessor")
+			if !ok {
+				continue
+			}
+			if fromManagement {
+				d.ManagedBy = ""
+				d.Unchecked = "annotation processor path has no version and no dependencyManagement entry"
+				if pathMatch.Version != "" {
+					d.ManagedBy = owners.managedBy(model.KindLibrary, pathMatch.origin)
+					d.Unchecked = ""
+				}
+			}
+			module.Dependencies = append(module.Dependencies, d)
+		}
+	}
+	add = func(declared, effective []entry, kind, scope string) {
 		if len(declared) == 0 {
 			return
 		}
@@ -37,49 +124,19 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 			index[e.key(kind, m.props)] = e
 		}
 		for _, e := range declared {
-			key := e.key(kind, m.props)
-			match := index[key]
-			version := strings.TrimSpace(e.Version)
-			if version == "" || strings.Contains(version, "${") {
-				version = first(match.Version, m.props.expand(version))
-			}
-			if local[coordinate{key.group, key.artifact, version}] {
-				continue
-			}
-			d := model.Dependency{
-				Group: key.group, Artifact: key.artifact, Version: version, Kind: kind,
-				Scope:  first(m.props.expand(e.Scope), first(match.Scope, "compile")),
-				Source: &model.Source{File: m.path, Line: e.pos.startLine(m.data)},
-			}
-			if prop, ok := propertyName(e.Version); ok {
-				d.ManagedBy = "property " + prop
-				d.Source = m.propertySource(prop, byGAV, d.Source)
-			} else if strings.TrimSpace(e.Version) == "" && (kind == model.KindLibrary || kind == model.KindPlugin) {
-				d.ManagedBy = owners.managedBy(kind, match.origin)
+			match := index[e.key(kind, m.props)]
+			if d, ok := row(e, match, kind, scope); ok {
+				module.Dependencies = append(module.Dependencies, d)
 			}
 			if kind == model.KindPlugin {
-				d.Scope = ""
+				nested(e, match)
 			}
-			// The external parent POM owns other versions but is itself an
-			// upgradable declaration, so it is never "managed".
-			if kind == model.KindBOM && d.Scope != "import" {
-				d.Scope = "parent"
-			}
-			switch {
-			case d.Scope == "system":
-				d.Unchecked = "system-scoped dependency uses a local file"
-			case version == "":
-				d.Unchecked = "effective POM has no version"
-			case strings.Contains(version, "${") || strings.Contains(key.group, "${") || strings.Contains(key.artifact, "${"):
-				d.Unchecked = "unresolved Maven property"
-			}
-			module.Dependencies = append(module.Dependencies, d)
 		}
 	}
 	if raw.Parent.Artifact != "" {
-		add([]entry{raw.Parent}, []entry{eff.Parent}, model.KindBOM)
+		add([]entry{raw.Parent}, []entry{eff.Parent}, model.KindBOM, "")
 	}
-	add(raw.Dependencies, eff.Dependencies, model.KindLibrary)
+	add(raw.Dependencies, eff.Dependencies, model.KindLibrary, "")
 	// Imports are expanded out of the effective POM. Their original coordinates
 	// and property references survive only in the raw declaration.
 	var managed, imports []entry
@@ -90,12 +147,90 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 			managed = append(managed, e)
 		}
 	}
-	add(managed, eff.Managed, model.KindLibrary)
-	add(imports, nil, model.KindBOM)
-	add(raw.Plugins, eff.Plugins, model.KindPlugin)
-	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin)
-	add(raw.Extensions, eff.Extensions, model.KindBuildDep)
+	add(managed, eff.Managed, model.KindLibrary, "")
+	add(imports, nil, model.KindBOM, "")
+	add(raw.Plugins, eff.Plugins, model.KindPlugin, "")
+	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
+	add(raw.Extensions, eff.Extensions, model.KindBuildDep, "")
+	for _, p := range raw.Profiles {
+		a := m.activeProfile(p)
+		add(a.Dependencies, eff.Dependencies, model.KindLibrary, "")
+		add(a.Managed, eff.Managed, model.KindLibrary, "")
+		add(a.imports, nil, model.KindBOM, "")
+		add(a.Plugins, eff.Plugins, model.KindPlugin, "")
+		add(a.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
+	}
 	return module
+}
+
+// activeProfile returns the declarations of a profile that are in the
+// effective POM, with its BOM imports apart from the other managed entries.
+func (m modulePOM) activeProfile(p profile) (active struct {
+	profile
+	imports []entry
+}) {
+	eff := m.effective
+	var managed, imports []entry
+	for _, e := range p.Managed {
+		if m.props.expand(e.Scope) == "import" {
+			imports = append(imports, e)
+		} else {
+			managed = append(managed, e)
+		}
+	}
+	active.ID = p.ID
+	active.Dependencies = m.activeEntries(p.Dependencies, eff.Dependencies, model.KindLibrary)
+	active.Managed = m.activeEntries(managed, eff.Managed, model.KindLibrary)
+	active.Plugins = m.activeEntries(p.Plugins, eff.Plugins, model.KindPlugin)
+	active.ManagedPlugins = m.activeEntries(p.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin)
+	evidence := len(active.Dependencies)+len(active.Managed)+len(active.Plugins)+len(active.ManagedPlugins) > 0
+	active.imports = m.activeImports(imports, evidence)
+	return active
+}
+
+// activeEntries returns the declarations of a profile that Maven merged into
+// the effective POM: the verbose effective POM gives each entry's origin, and
+// an entry of an active profile comes from this POM at the line of its own
+// <artifactId>. Entries of inactive profiles are not in the effective POM.
+func (m modulePOM) activeEntries(declared, effective []entry, kind string) []entry {
+	from := make(map[entryKey]origin, len(effective))
+	for _, e := range effective {
+		from[e.key(kind, m.props)] = e.declared
+	}
+	var active []entry
+	for _, e := range declared {
+		o, ok := from[e.key(kind, m.props)]
+		if ok && o.line == e.artifactLine && m.declares(o) {
+			active = append(active, e)
+		}
+	}
+	return active
+}
+
+// declares reports whether an origin's POM id names this module.
+func (m modulePOM) declares(o origin) bool {
+	parts := strings.Split(o.id, ":")
+	return len(parts) == 3 && parts[0] == m.effective.Group && parts[1] == m.effective.Artifact
+}
+
+// activeImports returns a profile's BOM imports when the profile is active.
+// Imports are expanded out of the effective POM, so a profile with nothing
+// else is taken to be active when an imported entry names the BOM as origin.
+func (m modulePOM) activeImports(imports []entry, active bool) []entry {
+	if active {
+		return imports
+	}
+	origins := make(map[string]bool, len(m.effective.Managed))
+	for _, e := range m.effective.Managed {
+		origins[e.origin] = true
+	}
+	var found []entry
+	for _, e := range imports {
+		if origins[m.props.expand(e.coordinate.id())] {
+			found = append(found, e)
+		}
+	}
+	return found
 }
 
 func propertyName(version string) (string, bool) {
@@ -130,7 +265,11 @@ func (m modulePOM) versionOrigins(reactor map[coordinate]modulePOM) versionOrigi
 	o := versionOrigins{reactor: map[string]bool{}, imports: map[string]bool{}, inherited: map[string]bool{}}
 	for {
 		o.reactor[m.effective.coordinate.id()] = true
-		for _, e := range m.raw.Managed {
+		imports := slices.Clone(m.raw.Managed)
+		for _, p := range m.raw.Profiles {
+			imports = append(imports, m.activeProfile(p).imports...)
+		}
+		for _, e := range imports {
 			if m.props.expand(e.Scope) == "import" {
 				o.imports[m.props.expand(e.coordinate.id())] = true
 			}
