@@ -268,3 +268,35 @@ func TestCrossFilters(t *testing.T) {
 		t.Fatal(len(report.Results))
 	}
 }
+
+// A declaration missing from the module's own build but present in two cross
+// builds is one row: labelled with both, offered only common versions.
+func TestCrossOnlyInSeveralCrossBuilds(t *testing.T) {
+	m := crossModule()
+	m.CrossBuilds[1].Dependencies = append(m.CrossBuilds[1].Dependencies,
+		scalaDep("org.scala-lang.modules", "scala-collection-compat", "scala-collection-compat_3", "2.11.0"))
+	var compat []row
+	for _, r := range rows(m) {
+		if r.dep.Name == "scala-collection-compat" {
+			compat = append(compat, r)
+		}
+	}
+	if len(compat) != 1 || compat[0].dep.Artifact != "scala-collection-compat_2.12" || len(compat[0].cross) != 1 ||
+		compat[0].cross[0].Artifact != "scala-collection-compat_3" || !reflect.DeepEqual(compat[0].scalaVersions, []string{"2.12.18", "3.3.1"}) {
+		t.Fatalf("%+v", compat)
+	}
+	m.Dependencies, m.CrossBuilds[0].Dependencies = nil, m.CrossBuilds[0].Dependencies[3:4]
+	m.CrossBuilds[1].Dependencies = m.CrossBuilds[1].Dependencies[3:]
+	report := Run(t.Context(), &model.Project{Modules: []model.Module{m}}, Options{MetadataClient: versions(map[string][]string{
+		"scala-collection-compat_2.12": {"2.11.0", "2.12.0", "2.14.0"},
+		"scala-collection-compat_3":    {"2.11.0", "2.12.0"},
+	})})
+	if len(report.Results) != 1 {
+		t.Fatal(report.Results)
+	}
+	r := report.Results[0]
+	if r.Status != "outdated" || r.Latest != "2.12.0" || !reflect.DeepEqual(r.ScalaVersions, []string{"2.12.18", "3.3.1"}) ||
+		!reflect.DeepEqual(r.CrossArtifacts, []string{"org.scala-lang.modules:scala-collection-compat_3"}) {
+		t.Fatalf("%+v", r)
+	}
+}
