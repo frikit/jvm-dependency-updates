@@ -161,3 +161,39 @@ func TestBuildFilesMatchExtractors(t *testing.T) {
 		}
 	}
 }
+
+// Each warning is shown once: in the report for text and markdown, on stderr
+// for JSON (which also has it in project.warnings) and for export.
+func TestWarningsOnce(t *testing.T) {
+	s := repoServer(t)
+	path := filepath.Join(t.TempDir(), "model.json")
+	m := `{"schemaVersion":1,"tool":"test","warnings":["build.mill: something odd"],"modules":[{"name":"core",
+	  "repositories":[{"id":"local","url":"` + s.URL + `/"}],
+	  "dependencies":[{"group":"org.slf4j","artifact":"slf4j-api","version":"1.7.36"}]}]}`
+	if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const warning = "build.mill: something odd"
+	cases := []struct {
+		args           []string
+		stdout, stderr int
+	}{
+		{[]string{"--model", path}, 1, 0},
+		{[]string{"--model", path, "--format", "text"}, 1, 0},
+		{[]string{"--model", path, "--format", "markdown"}, 1, 0},
+		{[]string{"--model", path, "--format", "json"}, 1, 1}, // stdout: project.warnings
+		{[]string{"export", "--model", path}, 1, 1},           // stdout: the model's warnings
+	}
+	for _, c := range cases {
+		var out, errOut bytes.Buffer
+		if code := run(c.args, &out, &errOut); code != 0 {
+			t.Fatalf("%v: exit %d: %s", c.args, code, errOut.String())
+		}
+		if got := strings.Count(out.String(), warning); got != c.stdout {
+			t.Errorf("%v: warning %d times on stdout, want %d:\n%s", c.args, got, c.stdout, out.String())
+		}
+		if got := strings.Count(errOut.String(), warning); got != c.stderr {
+			t.Errorf("%v: warning %d times on stderr, want %d:\n%s", c.args, got, c.stderr, errOut.String())
+		}
+	}
+}

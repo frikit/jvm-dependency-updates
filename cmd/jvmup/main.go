@@ -237,8 +237,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "jvmup:", err)
 		return 2
 	}
-	for _, w := range p.Warnings {
-		fmt.Fprintln(stderr, "jvmup: warning:", w)
+	// Text and markdown reports print the warnings themselves; JSON keeps them
+	// in project.warnings, so people see them on stderr, as with export.
+	if sub == "export" || c.format == "json" {
+		for _, w := range p.Warnings {
+			fmt.Fprintln(stderr, "jvmup: warning:", w)
+		}
 	}
 	if sub == "export" {
 		enc := json.NewEncoder(stdout)

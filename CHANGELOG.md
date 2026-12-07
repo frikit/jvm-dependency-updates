@@ -55,6 +55,9 @@ change behaviour.
   when the model leaves it out (JBang scripts, scala-cli, hand-written
   models), so `select(.dependency.kind == "library")` finds every library.
   Exports and `project` in the report are unchanged.
+- Warnings are printed once: in text and Markdown reports as `Warning: …`
+  (no longer also as `jvmup: warning: …` on stderr), and on stderr for
+  `--format json` (also in `project.warnings`) and `jvmup export`.
 
 ## 0.6.0 — 2026-12-07
 
