@@ -94,7 +94,7 @@ func readSettings(opts Options) (settings, error) {
 	}
 	// Unusable coursier or Gradle credentials never fail a lookup by
 	// themselves: they are skipped, and a 401 or 403 says why.
-	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.Getenv)
+	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.LookupEnv)
 	if opts.Tool == "gradle" {
 		var notes []string
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
@@ -251,7 +251,8 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	if s.gradle != nil && declared && gradleIdentity(id) {
 		user, hasUser := s.gradle[id+"Username"]
 		pass, hasPass := s.gradle[id+"Password"]
-		if hasUser && hasPass {
+		// Empty placeholders never replace credentials from another source.
+		if hasUser && hasPass && user.value != "" {
 			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password"}
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -38,6 +39,13 @@ func TestMain(m *testing.M) {
 
 func env(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
+}
+
+func lookupEnv(vars map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := vars[k]
+		return v, ok
+	}
 }
 
 func TestParseProperties(t *testing.T) {
@@ -224,9 +232,10 @@ func TestReadCoursier(t *testing.T) {
 		{"file replaces the files", map[string]string{"COURSIER_CONFIG_DIR": dir, "COURSIER_CREDENTIALS": filepath.Join(dir, "inline-file")}, "file"},
 		{"file: URL", map[string]string{"COURSIER_CREDENTIALS": fileURL(filepath.Join(dir, "inline-file"))}, "file"},
 		{"missing file", map[string]string{"COURSIER_CONFIG_DIR": dir, "COURSIER_CREDENTIALS": fileURL(filepath.Join(dir, "absent"))}, ""},
+		{"set but empty replaces the files", map[string]string{"COURSIER_CONFIG_DIR": dir, "COURSIER_CREDENTIALS": ""}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			creds, notes := readCoursier(runtime.GOOS, t.TempDir(), env(tc.env))
+			creds, notes := readCoursier(runtime.GOOS, t.TempDir(), lookupEnv(tc.env))
 			if got := users(creds); got != tc.want || len(notes) != 0 {
 				t.Errorf("got %q %q, want %q", got, notes, tc.want)
 			}
@@ -279,7 +288,8 @@ func TestCredentialPrecedence(t *testing.T) {
 	coursier, _ := parseCoursierInline("repo.example.com coursier:p\nother.example nope:p")
 	realmOnly, _ := parseCoursierInline("repo.example.com(Corp) realm:p")
 	servers := []server{{ID: "corp", Username: "maven", Password: "p"}}
-	gradle := map[string]gradleProperty{"corpUsername": {"gradle", "g"}, "corpPassword": {"p", "g"}, "halfUsername": {"x", "g"}}
+	gradle := map[string]gradleProperty{"corpUsername": {"gradle", "g"}, "corpPassword": {"p", "g"}, "halfUsername": {"x", "g"},
+		"emptyUsername": {"", "g"}, "emptyPassword": {"", "g"}}
 	for _, tc := range []struct {
 		name     string
 		s        settings
@@ -297,6 +307,7 @@ func TestCredentialPrecedence(t *testing.T) {
 			"gradle from Gradle properties corpUsername and corpPassword"},
 		{"Gradle not for a mirror", settings{Servers: servers, gradle: gradle}, "corp", false, nil, "maven from settings.xml server corp"},
 		{"Gradle needs both properties", settings{coursier: coursier, gradle: gradle}, "half", true, nil, "coursier from COURSIER_CREDENTIALS"},
+		{"empty Gradle properties are placeholders", settings{coursier: coursier, gradle: gradle}, "empty", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"Gradle only for Gradle builds", settings{coursier: coursier}, "corp", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"environment over everything", settings{coursier: coursier, Servers: servers, gradle: gradle}, "corp", true,
 			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
@@ -395,15 +406,15 @@ func TestCoursierRealmChallenge(t *testing.T) {
 		{"no realm is sent at once", s.URL + " u:p", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var n int
+			var requests atomic.Int32
 			counting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				n++
+				requests.Add(1)
 				s.Config.Handler.ServeHTTP(w, r)
 			}))
 			defer counting.Close()
 			t.Setenv("COURSIER_CREDENTIALS", strings.ReplaceAll(tc.inline, s.URL, counting.URL))
 			vs, err := NewClient(Options{HomeDir: t.TempDir()}).Versions(t.Context(), model.Repository{ID: "corp", URL: counting.URL}, "g", "a")
-			if (err == nil && len(vs) == 2) != tc.ok || n != tc.requests {
+			if n := int(requests.Load()); (err == nil && len(vs) == 2) != tc.ok || n != tc.requests {
 				t.Fatalf("got %v %v after %d requests", vs, err, n)
 			}
 		})
@@ -420,9 +431,10 @@ func TestCoursierRedirect(t *testing.T) {
 		{"pass-on-redirect needs HTTPS", "r.pass-on-redirect=true\nr.https-only=true\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var targetAuth bool
+			var targetAuth atomic.Bool
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _, targetAuth = r.BasicAuth()
+				_, _, ok := r.BasicAuth()
+				targetAuth.Store(ok)
 				fmt.Fprint(w, fixture)
 			}))
 			defer target.Close()
@@ -445,8 +457,8 @@ func TestCoursierRedirect(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "credentials.properties"), "r.host="+host+"\nr.username=u\nr.password=p\n"+opts)
 			t.Setenv("COURSIER_CONFIG_DIR", dir)
 			vs, err := NewClient(Options{HomeDir: t.TempDir()}).Versions(t.Context(), model.Repository{ID: "corp", URL: start.URL}, "g", "a")
-			if err != nil || len(vs) != 2 || targetAuth != tc.forwarded {
-				t.Fatalf("got %v %v, credentials forwarded: %v", vs, err, targetAuth)
+			if err != nil || len(vs) != 2 || targetAuth.Load() != tc.forwarded {
+				t.Fatalf("got %v %v, credentials forwarded: %v", vs, err, targetAuth.Load())
 			}
 		})
 	}

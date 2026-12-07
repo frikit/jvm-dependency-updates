@@ -101,13 +101,19 @@ func coursierConfigDirs(goos, home string, getenv func(string) string) []string 
 }
 
 // readCoursier reads COURSIER_CREDENTIALS (inline lines, or a file path or
-// file: URL) or, when it is not set, credentials.properties and
+// file: URL) or, when it is not set at all, credentials.properties and
 // credentials/*.properties in the config directories. Entries that cannot be
 // used are skipped and described in the returned notes, which never quote
 // the content.
-func readCoursier(goos, home string, getenv func(string) string) ([]coursierCredential, []string) {
-	value := strings.TrimLeft(getenv("COURSIER_CREDENTIALS"), " ")
-	if value != "" {
+func readCoursier(goos, home string, lookupEnv func(string) (string, bool)) ([]coursierCredential, []string) {
+	getenv := func(name string) string {
+		v, _ := lookupEnv(name)
+		return v
+	}
+	// As in coursier, COURSIER_CREDENTIALS replaces the files even when it
+	// is set to an empty value.
+	if value, set := lookupEnv("COURSIER_CREDENTIALS"); set {
+		value = strings.TrimLeft(value, " ")
 		path, isFile, err := coursierFile(value, goos)
 		switch {
 		case err != nil:

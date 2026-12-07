@@ -55,8 +55,9 @@ sbt 1.3 and later, Mill and scala-cli download through
 [coursier](https://get-coursier.io/docs/other-credentials), so the
 credentials coursier reads are used for every build, matched by host.
 
-If the environment variable `COURSIER_CREDENTIALS` is set, it is the only
-coursier source; otherwise these files are read:
+If the environment variable `COURSIER_CREDENTIALS` is set (even to an
+empty value), it is the only coursier source; otherwise these files are
+read:
 
 * `credentials.properties` and every `credentials/*.properties` (names not
   starting with `.`) in coursier's config folder:
@@ -174,7 +175,7 @@ build root comes from the model's `root`). They are not used:
   `ivy`, `MavenRepo`, `Google`, `MavenLocal`), or names with characters other
   than letters and digits, which Gradle itself refuses for
   `credentials(PasswordCredentials::class)`;
-* when only one of the two properties is set.
+* when only one of the two properties is set, or the username is empty.
 
 The export does not say whether a repository declares
 `credentials(PasswordCredentials::class)`, so a named repository gets
