@@ -293,7 +293,7 @@ func toModules(values map[string]json.RawMessage, buildFile string) []model.Modu
 			for _, s := range a.deps[task] {
 				d, ok := parseDep(s)
 				if !ok {
-					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, Unchecked: "unparsed dependency " + s})
+					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, UncheckedReason: "unparsed dependency " + s})
 					continue
 				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
@@ -305,8 +305,8 @@ func toModules(values map[string]json.RawMessage, buildFile string) []model.Modu
 					md.Kind = model.KindBOM
 					md.Scope = "import"
 				}
-				if md.Unchecked == "" && md.CrossVersion != "none" && a.scalaVersion == "" {
-					md.Unchecked = "Scala cross-versioned dependency in a module without scalaVersion"
+				if md.UncheckedReason == "" && md.CrossVersion != "none" && a.scalaVersion == "" {
+					md.UncheckedReason = "Scala cross-versioned dependency in a module without scalaVersion"
 				}
 				md.Source = &model.Source{File: buildFile}
 				m.Dependencies = append(m.Dependencies, md)

@@ -33,14 +33,14 @@ func extractString(t *testing.T, content string) *model.Project {
 
 // row is a compact view of a dependency for table assertions.
 type row struct {
-	Group, Artifact, Version, Kind, Scope, Unchecked string
-	Line                                             int
+	Group, Artifact, Version, Kind, Scope, UncheckedReason string
+	Line                                                   int
 }
 
 func rows(ds []model.Dependency) []row {
 	var out []row
 	for _, d := range ds {
-		out = append(out, row{d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.Unchecked, d.Source.Line})
+		out = append(out, row{d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.UncheckedReason, d.Source.Line})
 	}
 	return out
 }

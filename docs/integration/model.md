@@ -44,7 +44,7 @@ easiest way to see real examples.
         { "group": "org.scalameta", "artifact": "sbt-scalafmt_2.12_1.0", "version": "2.5.0",
           "kind": "plugin", "ivyModule": "sbt-scalafmt/scala_2.12/sbt_1.0" },
         { "group": "com.example", "artifact": "local-lib", "version": "1.0",
-          "unchecked": "project dependency" }
+          "uncheckedReason": "project dependency" }
       ]
     }
   ],
@@ -89,7 +89,7 @@ easiest way to see real examples.
 | `managedBy` | no | who owns the version. Values starting with `parent`, `dependencyManagement`, `pluginManagement`, `bom` or `platform` make the dependency **managed** (not looked up). Other values (e.g. `property x`) are informational. |
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
-| `unchecked` | no | if set, the dependency is not looked up and is reported as unchecked with this reason |
+| `uncheckedReason` | no | if set, the dependency is not looked up and is reported as unchecked with this reason. Called `unchecked` before 0.7.0; that name is still read. |
 
 ## Cross builds
 
@@ -150,7 +150,7 @@ A dependency that no repository admits is reported as unchecked.
 | Rule field | Required | Meaning |
 |---|---|---|
 | `group` | yes | the group, or a regular expression with `match: regex` |
-| `module` | no | the artifact (module name), or a regular expression with `match: regex`; absent matches all |
+| `artifact` | no | the artifact (Gradle's module name), or a regular expression with `match: regex`; absent matches all. Called `module` before 0.7.0; that name is still read. |
 | `match` | no | absent: equal; `subgroups`: the group or one below it (`com.android` matches `com.android.tools`); `regex`: Java-style regular expressions that must match the whole value |
 
 ```json
@@ -168,7 +168,7 @@ A dependency that no repository admits is reported as unchecked.
 2. Compute the physical artifact name; the core never adds suffixes.
 3. Add the tool's implicit repositories; list them in the order the tool
    uses them.
-4. Mark what you cannot express as `unchecked` with a reason, rather than
+4. Mark what you cannot express with an `uncheckedReason`, rather than
    omitting it.
 5. Set `managedBy` for versions that come from a BOM, parent or platform.
 6. Check the result with `jvmup check --model your.json --show-current`.
@@ -187,5 +187,12 @@ optional fields.
 ## Compatibility
 
 Fields are only added within `schemaVersion` 1; unknown fields are ignored.
-A breaking change increments `schemaVersion`. The JSON report has its own
+A breaking change increments `schemaVersion`.
+
+Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
+`uncheckedReason` and the content rule's `module` is now `artifact`. jvmup
+still reads the old names, so models written by 0.6 load unchanged (when a
+dependency has both, the new name wins); `jvmup export` writes only the new
+ones. In the JSON report, `results[].dependency` and the repositories under
+`project` use the new names too. The JSON report has its own
 `schemaVersion`; see [compatibility](../compatibility.md).

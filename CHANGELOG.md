@@ -12,6 +12,13 @@ change behaviour.
 - New [compatibility](docs/compatibility.md) page: what stays stable across
   1.x releases (commands, flags, exit codes, the JSON report and the model,
   environment variables) and what may change.
+- Breaking: two model fields are renamed. `dependency.unchecked` is now
+  `uncheckedReason`, and the Gradle content-filter rule field `module` is now
+  `artifact`. `jvmup export` writes only the new names, and so does the JSON
+  report in `results[].dependency` and `project`. Models written by 0.6 still
+  load: the old names are read too. To adapt, read
+  `.uncheckedReason // .unchecked` (and `.artifact // .module`) in scripts that
+  must work with both versions.
 
 ## 0.6.0 — 2026-12-07
 

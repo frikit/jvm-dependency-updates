@@ -45,8 +45,8 @@ func render(m model.Module) []string {
 		if d.ManagedBy != "" {
 			s += " managed(" + d.ManagedBy + ")"
 		}
-		if d.Unchecked != "" {
-			s += " unchecked(" + d.Unchecked + ")"
+		if d.UncheckedReason != "" {
+			s += " unchecked(" + d.UncheckedReason + ")"
 		}
 		out = append(out, s)
 	}
@@ -284,7 +284,7 @@ func TestModuleOrderAndScala(t *testing.T) {
 	if p.Tool != "bleep" || p.SchemaVersion != model.SchemaVersion || !filepath.IsAbs(p.Root) || p.Modules[0].Dependencies[0].Source.File != filepath.Join(p.Root, "bleep.yaml") {
 		t.Fatal(p)
 	}
-	if d := p.Modules[2].Dependencies[0]; d.Unchecked != "bleep.yaml has no $version" {
+	if d := p.Modules[2].Dependencies[0]; d.UncheckedReason != "bleep.yaml has no $version" {
 		t.Fatal(d)
 	}
 }

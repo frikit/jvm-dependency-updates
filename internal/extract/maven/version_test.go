@@ -20,7 +20,7 @@ func TestMavenVersion(t *testing.T) {
 	}{
 		{"super POM origin", maven3, nil, "3.9.11"},
 		{"wrapper wins", maven3, wrapper, "3.8.8"},
-		{"unreadable wrapper", maven3, &model.Dependency{Unchecked: "cannot identify Maven version"}, "3.9.11"},
+		{"unreadable wrapper", maven3, &model.Dependency{UncheckedReason: "cannot identify Maven version"}, "3.9.11"},
 		// Maven 4's DefaultSuperPomProvider appends the model version.
 		{"Maven 4", `<!--org.apache.maven:maven-api-impl:4.0.0-rc-5:super-pom-4.1.0, line 3-->`, nil, "4.0.0-rc-5"},
 		{"wrapper only", `<project/>`, wrapper, "3.8.8"},

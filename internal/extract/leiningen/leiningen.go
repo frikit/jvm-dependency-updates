@@ -216,10 +216,10 @@ func (p *parser) dependency(dep edn.Value, scope, kind string) (model.Dependency
 	// An odd number of elements after the name means a version (possibly nil)
 	// comes first; otherwise only options follow.
 	if len(opts)%2 == 1 && opts[0].Kind != edn.Nil {
-		d.Version, d.Unchecked = p.version(opts[0])
+		d.Version, d.UncheckedReason = p.version(opts[0])
 	} else {
 		d.ManagedBy = managedBy
-		d.Unchecked = "version managed by :managed-dependencies"
+		d.UncheckedReason = "version managed by :managed-dependencies"
 	}
 	if len(opts)%2 == 1 {
 		opts = opts[1:]

@@ -269,13 +269,13 @@ func (x *extractor) propertyDeps(p *props) []model.Dependency {
 		for _, desc := range strings.FieldsFunc(p.interpolate(v, 0), func(r rune) bool { return r == ' ' || r == ',' || r == '\t' }) {
 			d := model.Dependency{Kind: model.KindBuildDep, Scope: key, Source: &model.Source{File: file, Line: line}}
 			if !strings.Contains(desc, ":") {
-				d.Artifact, d.Unchecked = desc, "file or project on the JeKa classpath"
+				d.Artifact, d.UncheckedReason = desc, "file or project on the JeKa classpath"
 				deps = append(deps, d)
 				continue
 			}
 			c, err := parseCoordinate(desc)
 			if err != nil {
-				d.Artifact, d.Unchecked = desc, err.Error()
+				d.Artifact, d.UncheckedReason = desc, err.Error()
 				deps = append(deps, d)
 				continue
 			}
@@ -284,11 +284,11 @@ func (x *extractor) propertyDeps(p *props) []model.Dependency {
 				// JeKa versions its own plugins with the running JeKa.
 				d.Version, d.ManagedBy = jekaVersion, "jeka.version"
 				if d.Version == "" {
-					d.Unchecked = "dev.jeka plugin without a version and no jeka.version"
+					d.UncheckedReason = "dev.jeka plugin without a version and no jeka.version"
 				}
 			}
-			if key == "jeka.inject.classpath" && d.Unchecked == "" {
-				d.Unchecked = "jeka.inject.classpath is no longer supported by JeKa; use jeka.classpath"
+			if key == "jeka.inject.classpath" && d.UncheckedReason == "" {
+				d.UncheckedReason = "jeka.inject.classpath is no longer supported by JeKa; use jeka.classpath"
 			}
 			unresolved(&d)
 			deps = append(deps, d)
@@ -298,8 +298,8 @@ func (x *extractor) propertyDeps(p *props) []model.Dependency {
 }
 
 func unresolved(d *model.Dependency) {
-	if d.Unchecked == "" && strings.Contains(d.Version, "${") {
-		d.Unchecked = "unresolved property in version " + d.Version
+	if d.UncheckedReason == "" && strings.Contains(d.Version, "${") {
+		d.UncheckedReason = "unresolved property in version " + d.Version
 	}
 }
 
@@ -410,7 +410,7 @@ func projectDeps(dir string, p *props) ([]model.Dependency, error) {
 	for _, l := range lines {
 		d := model.Dependency{Scope: l.section, Source: &model.Source{File: file, Line: l.line}}
 		if !strings.Contains(l.text, ":") {
-			d.Artifact, d.Unchecked = l.text, "local project or file dependency"
+			d.Artifact, d.UncheckedReason = l.text, "local project or file dependency"
 			deps = append(deps, d)
 			continue
 		}
@@ -435,7 +435,7 @@ func projectDeps(dir string, p *props) ([]model.Dependency, error) {
 	}
 	for i := range deps {
 		d := &deps[i]
-		if d.Version != "" || d.Unchecked != "" {
+		if d.Version != "" || d.UncheckedReason != "" {
 			continue
 		}
 		switch {
@@ -444,7 +444,7 @@ func projectDeps(dir string, p *props) ([]model.Dependency, error) {
 		case len(boms) > 0:
 			d.ManagedBy = "bom " + strings.Join(boms, ", ")
 		default:
-			d.Unchecked = "no version and no [version] entry"
+			d.UncheckedReason = "no version and no [version] entry"
 		}
 	}
 	return deps, nil

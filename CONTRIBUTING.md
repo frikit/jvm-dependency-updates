@@ -97,7 +97,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
    `go:embed`.
 3. Produce declared dependencies with physical artifact names, the tool's
    implicit repositories, `kind` for plugins/BOMs/build dependencies,
-   `managedBy` and `unchecked` where needed (see
+   `managedBy` and `uncheckedReason` where needed (see
    [the model](docs/integration/model.md)).
 4. Register it in `extractors` and `buildFiles` in `cmd/jvmup/main.go`
    (order matters for detection; a test keeps the two lists in step).

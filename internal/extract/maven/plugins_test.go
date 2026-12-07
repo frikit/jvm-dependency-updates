@@ -28,7 +28,7 @@ func exportRows(t *testing.T, raw, effective string) []string {
 		if d.Source != nil {
 			line = d.Source.Line
 		}
-		rows = append(rows, fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s:%d", d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.ManagedBy, d.Unchecked, line))
+		rows = append(rows, fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s:%d", d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.ManagedBy, d.UncheckedReason, line))
 	}
 	return rows
 }

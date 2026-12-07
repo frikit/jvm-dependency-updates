@@ -34,15 +34,15 @@ func wrapperModule(root string) (*model.Module, error) {
 	}
 	d := model.Dependency{
 		Group: "org.gradle", Artifact: "gradle-tooling-api", Name: "gradle", Kind: model.KindBuildDep,
-		Source: &model.Source{File: file, Line: 1}, Unchecked: "Gradle wrapper has no distributionUrl",
+		Source: &model.Source{File: file, Line: 1}, UncheckedReason: "Gradle wrapper has no distributionUrl",
 	}
 	if value, line, found := extract.Property(data, "distributionUrl"); found {
 		d.Source.Line = line
-		d.Unchecked = "cannot identify Gradle version in wrapper distributionUrl"
+		d.UncheckedReason = "cannot identify Gradle version in wrapper distributionUrl"
 		if u, err := url.Parse(value); err == nil {
 			if m := distributionName.FindStringSubmatch(path.Base(u.Path)); m != nil {
 				d.Version = m[1]
-				d.Unchecked = ""
+				d.UncheckedReason = ""
 			}
 		}
 	}

@@ -47,8 +47,8 @@ func render(p *model.Project) string {
 		out = append(out, m.Name+" ["+strings.Join(ids, ",")+"]")
 		for _, d := range m.Dependencies {
 			s := "  " + d.Group + ":" + d.Artifact + ":" + d.Version
-			if d.Unchecked != "" {
-				s += " (" + d.Unchecked + ")"
+			if d.UncheckedReason != "" {
+				s += " (" + d.UncheckedReason + ")"
 			}
 			out = append(out, s+" @"+strconv.Itoa(d.Source.Line))
 		}

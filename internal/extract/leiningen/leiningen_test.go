@@ -32,14 +32,14 @@ func extractString(t *testing.T, content string) *model.Project {
 }
 
 type row struct {
-	Group, Artifact, Version, Kind, Scope, ManagedBy, Unchecked string
-	Line                                                        int
+	Group, Artifact, Version, Kind, Scope, ManagedBy, UncheckedReason string
+	Line                                                              int
 }
 
 func rows(ds []model.Dependency) []row {
 	var out []row
 	for _, d := range ds {
-		out = append(out, row{d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.ManagedBy, d.Unchecked, d.Source.Line})
+		out = append(out, row{d.Group, d.Artifact, d.Version, d.Kind, d.Scope, d.ManagedBy, d.UncheckedReason, d.Source.Line})
 	}
 	return out
 }

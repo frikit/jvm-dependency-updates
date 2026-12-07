@@ -103,7 +103,7 @@ func TestUncheckedAndMissing(t *testing.T) {
 	}{
 		{"no repos", nil, library("a", "1"), "unchecked", "no repositories declared", 0},
 		{"dynamic", repos("fail"), library("a", "1.+"), "unchecked", "dynamic version", 0},
-		{"exporter", repos("fail"), model.Dependency{Unchecked: "local project"}, "unchecked", "local project", 0},
+		{"exporter", repos("fail"), model.Dependency{UncheckedReason: "local project"}, "unchecked", "local project", 0},
 		{"all missing", repos("gone", "absent"), library("a", "1"), "missing", "missing from declared repositories", 0},
 		{"all failed", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1},
 		{"failed and missing", repos("fail", "gone"), library("a", "1"), "unchecked", "repository lookup failed", 1},
@@ -215,7 +215,7 @@ func TestManagedOwnersSkipLookup(t *testing.T) {
 			dep.ManagedBy = owner
 			unresolved := dep
 			unresolved.Version = ""
-			unresolved.Unchecked = "no version"
+			unresolved.UncheckedReason = "no version"
 			property := library("user-owned", "1")
 			property.ManagedBy = "property jackson.version"
 			r := Run(t.Context(), project(dep, unresolved, property), Options{MetadataClient: source(func(ctx context.Context, repo model.Repository, g, a string) ([]string, error) {

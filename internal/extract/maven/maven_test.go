@@ -80,8 +80,8 @@ func assertModule(t *testing.T, m model.Module, want []string) {
 	var got []string
 	for _, d := range m.Dependencies {
 		got = append(got, strings.Join([]string{d.Group, d.Artifact, d.Version, d.Kind, d.Scope}, ":"))
-		if d.Unchecked != "" {
-			t.Errorf("%s unchecked: %s", d.Artifact, d.Unchecked)
+		if d.UncheckedReason != "" {
+			t.Errorf("%s unchecked: %s", d.Artifact, d.UncheckedReason)
 		}
 	}
 	slices.Sort(got)
@@ -343,7 +343,7 @@ func TestWrapperDistribution(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d == nil || d.Version != tc.version || (d.Unchecked == "") != (tc.version != "") || d.Source.File != file || d.Source.Line != tc.line {
+			if d == nil || d.Version != tc.version || (d.UncheckedReason == "") != (tc.version != "") || d.Source.File != file || d.Source.Line != tc.line {
 				t.Fatalf("wrapper: %+v", d)
 			}
 		})

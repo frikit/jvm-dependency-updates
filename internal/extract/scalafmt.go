@@ -36,9 +36,9 @@ func Scalafmt(root string) (*model.Dependency, string) {
 	}
 	switch {
 	case strings.Contains(version, "${"):
-		d.Unchecked = "scalafmt version is a substitution"
+		d.UncheckedReason = "scalafmt version is a substitution"
 	case version == "":
-		d.Unchecked = "scalafmt version is empty"
+		d.UncheckedReason = "scalafmt version is empty"
 	}
 	return d, ""
 }

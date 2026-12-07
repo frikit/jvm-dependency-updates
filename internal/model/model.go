@@ -4,6 +4,8 @@
 // `jvmup check --model file.json`.
 package model
 
+import "encoding/json"
+
 // SchemaVersion is the version of the JSON contract written by exporters.
 const SchemaVersion = 1
 
@@ -77,10 +79,30 @@ type Dependency struct {
 	// repository, e.g. "sbt-auto-build/scala_2.12/sbt_1.0" for an sbt 1 plugin.
 	// Defaults to Artifact. Only used with Repository.Layout "ivy".
 	IvyModule string `json:"ivyModule,omitempty"`
-	// Unchecked, when non-empty, tells the core not to look this dependency up
-	// and to report it as unchecked with this reason (local project, file dep,
-	// dynamic version the exporter could not resolve, ...).
-	Unchecked string `json:"unchecked,omitempty"`
+	// UncheckedReason, when non-empty, tells the core not to look this
+	// dependency up and to report it as unchecked with this reason (local
+	// project, file dep, dynamic version the exporter could not resolve, ...).
+	// Models written by jvmup 0.6 and earlier call it "unchecked"; both names
+	// are read.
+	UncheckedReason string `json:"uncheckedReason,omitempty"`
+}
+
+// UnmarshalJSON reads the field names of jvmup 0.6 and earlier too:
+// "unchecked" for "uncheckedReason". The new name wins when both are set.
+func (d *Dependency) UnmarshalJSON(data []byte) error {
+	type plain Dependency
+	var v struct {
+		plain
+		Unchecked *string `json:"unchecked"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.UncheckedReason == "" && v.Unchecked != nil {
+		v.UncheckedReason = *v.Unchecked
+	}
+	*d = Dependency(v.plain)
+	return nil
 }
 
 // Source points at the declaration, when the exporter knows it.
@@ -113,15 +135,34 @@ type RepositoryContent struct {
 	SnapshotsOnly bool `json:"snapshotsOnly,omitempty"`
 }
 
-// ContentRule matches modules by group and, optionally, module name.
+// ContentRule matches modules by group and, optionally, artifact (Gradle's
+// module name).
 type ContentRule struct {
-	Group  string `json:"group"`
-	Module string `json:"module,omitempty"` // empty matches every module
-	// Match is how Group and Module are compared: "" for equality,
+	Group    string `json:"group"`
+	Artifact string `json:"artifact,omitempty"` // empty matches every artifact
+	// Match is how Group and Artifact are compared: "" for equality,
 	// "subgroups" for Group or a group below it (com.android matches
 	// com.android.tools), "regex" for regular expressions that must match
 	// the whole value.
 	Match string `json:"match,omitempty"`
+}
+
+// UnmarshalJSON reads the field names of jvmup 0.6 and earlier too:
+// "module" for "artifact". The new name wins when both are set.
+func (r *ContentRule) UnmarshalJSON(data []byte) error {
+	type plain ContentRule
+	var v struct {
+		plain
+		Module *string `json:"module"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Artifact == "" && v.Module != nil {
+		v.Artifact = *v.Module
+	}
+	*r = ContentRule(v.plain)
+	return nil
 }
 
 // Content match kinds.

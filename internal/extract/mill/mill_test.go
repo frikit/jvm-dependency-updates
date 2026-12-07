@@ -69,7 +69,7 @@ func TestToModules(t *testing.T) {
 		t.Fatalf("modules %d", len(mods))
 	}
 	app, core, test := mods[0], mods[1], mods[2]
-	if app.Dependencies[0].Unchecked == "" {
+	if app.Dependencies[0].UncheckedReason == "" {
 		t.Errorf("cross dep in Java module must be unchecked")
 	}
 	if app.Dependencies[1].Kind != "bom" || len(app.Repositories) != 2 {

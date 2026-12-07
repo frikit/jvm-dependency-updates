@@ -44,13 +44,13 @@ func ruleMatches(r model.ContentRule, group, module string) (bool, error) {
 	switch r.Match {
 	case model.MatchRegex:
 		ok, err := fullMatch(r.Group, group)
-		if err != nil || !ok || r.Module == "" {
+		if err != nil || !ok || r.Artifact == "" {
 			return ok, err
 		}
-		return fullMatch(r.Module, module)
+		return fullMatch(r.Artifact, module)
 	case "", model.MatchSubgroups:
 		ok := group == r.Group || r.Match == model.MatchSubgroups && strings.HasPrefix(group, r.Group+".")
-		return ok && (r.Module == "" || r.Module == module), nil
+		return ok && (r.Artifact == "" || r.Artifact == module), nil
 	}
 	return false, fmt.Errorf("unknown match kind %q", r.Match)
 }

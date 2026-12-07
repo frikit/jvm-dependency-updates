@@ -219,8 +219,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			switch {
 			case managed(d.ManagedBy):
 				r.Status = "managed"
-			case d.Unchecked != "":
-				r.Reason = d.Unchecked
+			case d.UncheckedReason != "":
+				r.Reason = d.UncheckedReason
 			case version.IsDynamic(d.Version):
 				r.Reason = "dynamic version"
 			case strings.TrimSpace(d.Version) == "":

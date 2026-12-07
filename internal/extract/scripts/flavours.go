@@ -146,7 +146,7 @@ func (s *script) jbang() error {
 	}
 	for i := range s.deps {
 		d := &s.deps[i]
-		if d.Version == "" && d.Unchecked == "" && bom != "" && d.Kind != model.KindBOM {
+		if d.Version == "" && d.UncheckedReason == "" && bom != "" && d.Kind != model.KindBOM {
 			d.ManagedBy = "bom " + bom
 		}
 	}
@@ -163,7 +163,7 @@ func (s *script) jbang() error {
 // JBang resolves through JitPack.
 func (s *script) jbangDep(tok string, line int) bool {
 	if strings.Contains(tok, "://") {
-		s.deps = append(s.deps, model.Dependency{Artifact: redact(tok), Source: s.source(line), Unchecked: "URL dependency resolved through JitPack"})
+		s.deps = append(s.deps, model.Dependency{Artifact: redact(tok), Source: s.source(line), UncheckedReason: "URL dependency resolved through JitPack"})
 		return true
 	}
 	// ${prop:default} may contain colons: hide references while matching.
@@ -171,7 +171,7 @@ func (s *script) jbangDep(tok string, line int) bool {
 	masked := propertyRef.ReplaceAllString(tok, "\x00")
 	m := gavPattern.FindStringSubmatch(masked)
 	if m == nil || m[1] == "" || m[2] == "" {
-		s.deps = append(s.deps, model.Dependency{Artifact: tok, Source: s.source(line), Unchecked: "not a Maven coordinate"})
+		s.deps = append(s.deps, model.Dependency{Artifact: tok, Source: s.source(line), UncheckedReason: "not a Maven coordinate"})
 		return false
 	}
 	unmask := func(v string) string {
@@ -224,11 +224,11 @@ func (s *script) coordinate(c coordinate, template bool, line int) {
 	}
 	switch {
 	case template:
-		d.Unchecked = "coordinate uses string interpolation"
+		d.UncheckedReason = "coordinate uses string interpolation"
 	case strings.Contains(c.group+c.artifact+c.version, "${"):
-		d.Unchecked = "version uses a property: " + propertyRef.FindString(c.group+c.artifact+c.version)
+		d.UncheckedReason = "version uses a property: " + propertyRef.FindString(c.group+c.artifact+c.version)
 	case dynamic(c.version) && !version.IsDynamic(c.version):
-		d.Unchecked = "dynamic version"
+		d.UncheckedReason = "dynamic version"
 	}
 	s.deps = append(s.deps, d)
 }
@@ -395,11 +395,11 @@ func (s *script) kotlin() error {
 func (s *script) kotlinDep(l literal, line int) {
 	parts := strings.Split(l.value, ":")
 	if len(parts) < 3 {
-		s.deps = append(s.deps, model.Dependency{Artifact: l.value, Source: s.source(line), Unchecked: "local file dependency"})
+		s.deps = append(s.deps, model.Dependency{Artifact: l.value, Source: s.source(line), UncheckedReason: "local file dependency"})
 		return
 	}
 	if len(parts) > 5 {
-		s.deps = append(s.deps, model.Dependency{Artifact: l.value, Source: s.source(line), Unchecked: "unrecognised coordinate"})
+		s.deps = append(s.deps, model.Dependency{Artifact: l.value, Source: s.source(line), UncheckedReason: "unrecognised coordinate"})
 		return
 	}
 	c := coordinate{group: parts[0], artifact: parts[1], version: parts[len(parts)-1]}

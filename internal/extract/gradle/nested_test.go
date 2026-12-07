@@ -96,7 +96,7 @@ func TestMergeNested(t *testing.T) {
 	unchecked := map[string]string{}
 	for _, m := range p.Modules {
 		for _, d := range m.Dependencies {
-			unchecked[m.Name+" "+d.Artifact] = d.Unchecked
+			unchecked[m.Name+" "+d.Artifact] = d.UncheckedReason
 		}
 	}
 	for key, reason := range map[string]string{

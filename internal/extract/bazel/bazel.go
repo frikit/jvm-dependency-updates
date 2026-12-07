@@ -114,7 +114,7 @@ func (in *install) finish() model.Module {
 	}
 	for i := range in.deps {
 		d := &in.deps[i]
-		if d.Kind == model.KindBOM || d.Version != "" || d.Unchecked != "" {
+		if d.Kind == model.KindBOM || d.Version != "" || d.UncheckedReason != "" {
 			continue
 		}
 		if len(in.boms) > 0 {
@@ -123,8 +123,8 @@ func (in *install) finish() model.Module {
 	}
 	if len(in.repos) == 0 && in.unknownRepos != "" {
 		for i := range in.deps {
-			if in.deps[i].Unchecked == "" {
-				in.deps[i].Unchecked = "repositories could not be evaluated: " + in.unknownRepos
+			if in.deps[i].UncheckedReason == "" {
+				in.deps[i].UncheckedReason = "repositories could not be evaluated: " + in.unknownRepos
 			}
 		}
 	}
@@ -265,7 +265,7 @@ func (r *reader) readInstall(file string, c *starlark.Call, in *install, bzlmod 
 	if v, ok := c.Arg("boms", -1); ok {
 		for _, d := range r.list(file, c, "boms", v) {
 			d.Kind = model.KindBOM
-			if d.Unchecked == "" {
+			if d.UncheckedReason == "" {
 				in.boms = append(in.boms, d.Group+":"+d.Artifact)
 			}
 			in.deps = append(in.deps, d)
@@ -383,12 +383,12 @@ func coordinate(v starlark.Value, src *model.Source) model.Dependency {
 		d.Group, d.Artifact, d.Version = p[0], p[1], p[4]
 	default:
 		d.Artifact = v.Str
-		d.Unchecked = "cannot parse Maven coordinate"
+		d.UncheckedReason = "cannot parse Maven coordinate"
 		return d
 	}
 	d.Kind = buildfiles.Kind(d.Group, d.Artifact)
 	if !v.Resolved(v.Str) {
-		d.Unchecked = v.Unknown
+		d.UncheckedReason = v.Unknown
 	}
 	return d
 }

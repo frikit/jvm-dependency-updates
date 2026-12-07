@@ -126,7 +126,7 @@ func dependency(path string, lib, coord edn.Value) (model.Dependency, error) {
 	group, artifact := Lib(lib.Str)
 	d := model.Dependency{Group: group, Artifact: artifact, Kind: Kind(group, artifact), Source: &model.Source{File: path, Line: lib.Line}}
 	if coord.Kind != edn.Map {
-		d.Unchecked = "coordinate is not a map: " + coord.String()
+		d.UncheckedReason = "coordinate is not a map: " + coord.String()
 		return d, nil
 	}
 	has := func(k string) bool { _, ok := coord.Get(k); return ok }
@@ -136,19 +136,19 @@ func dependency(path string, lib, coord edn.Value) (model.Dependency, error) {
 		if v.Kind == edn.String {
 			d.Version = v.Str
 		} else {
-			d.Unchecked = ":mvn/version is not a string: " + v.String()
+			d.UncheckedReason = ":mvn/version is not a string: " + v.String()
 		}
 	case has("local/root"):
 		root, _ := coord.Get("local/root")
-		d.Unchecked = "local dependency " + root.String() + " (not followed)"
+		d.UncheckedReason = "local dependency " + root.String() + " (not followed)"
 	case has("git/url") || has("git/sha") || has("git/tag") || has("sha"):
-		d.Unchecked = "git dependency"
+		d.UncheckedReason = "git dependency"
 		if tag, ok := coord.Get("git/tag"); ok && tag.Kind == edn.String {
 			d.Version = tag.Str
-			d.Unchecked = "git dependency at tag " + tag.Str
+			d.UncheckedReason = "git dependency at tag " + tag.Str
 		}
 	default:
-		d.Unchecked = "unknown coordinate type " + coord.String()
+		d.UncheckedReason = "unknown coordinate type " + coord.String()
 	}
 	return d, nil
 }

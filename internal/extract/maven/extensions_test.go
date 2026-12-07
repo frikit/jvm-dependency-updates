@@ -50,7 +50,7 @@ func TestCoreExtensions(t *testing.T) {
 				if d.Source == nil || d.Source.File != filepath.Join(tmp, filepath.FromSlash(tc.file)) {
 					t.Errorf("%s source %+v", d.Artifact, d.Source)
 				}
-				got = append(got, fmt.Sprintf("%s:%s:%s:%s:%s:%d", d.Group, d.Artifact, d.Version, d.Kind, d.Unchecked, d.Source.Line))
+				got = append(got, fmt.Sprintf("%s:%s:%s:%s:%s:%d", d.Group, d.Artifact, d.Version, d.Kind, d.UncheckedReason, d.Source.Line))
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("extensions\n got %q\nwant %q", got, tc.want)

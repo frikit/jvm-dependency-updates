@@ -39,7 +39,7 @@ func TestWrapperModule(t *testing.T) {
 			}
 			d := m.Dependencies[0]
 			if d.Group != "org.gradle" || d.Artifact != "gradle-tooling-api" || d.Name != "gradle" || d.Kind != "build" ||
-				d.Version != tc.version || (d.Unchecked == "") != (tc.version != "") || d.Source.File != file || d.Source.Line != tc.line {
+				d.Version != tc.version || (d.UncheckedReason == "") != (tc.version != "") || d.Source.File != file || d.Source.Line != tc.line {
 				t.Fatalf("dependency: %+v", d)
 			}
 		})

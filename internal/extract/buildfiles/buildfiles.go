@@ -123,7 +123,7 @@ func Fields(arg func(name string, pos int) (starlark.Value, bool), src *model.So
 	}
 	d.Kind = Kind(d.Group, d.Artifact)
 	if len(reasons) > 0 {
-		d.Unchecked = reasons[0]
+		d.UncheckedReason = reasons[0]
 	}
 	return d
 }
