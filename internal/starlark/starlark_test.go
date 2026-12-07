@@ -235,11 +235,32 @@ func FuzzParse(f *testing.F) {
 		"f(**{}, *[], a = lambda: 1 if 2 else 3)",
 		"'{}{0}{x}'.format(1, x = 2)[0:1]",
 		"x = '%",
+		"\ufeffjvm_artifact(group = 'g')\r\nf(1) g(2)\n",
+		"x = r'''a\\\nb''' \\\n  + U\"\\x41\"\nD = {**E, K: [*L]}\nT = ('%r' % 'a')[-1]\n",
 	} {
 		f.Add(s)
 	}
+	// Parse never panics; errors name the file; every call and skipped
+	// statement is at a line inside the input.
 	f.Fuzz(func(t *testing.T, src string) {
-		Parse("BUILD", []byte(src))
+		file, err := Parse("BUILD", []byte(src))
+		if err != nil {
+			if !strings.HasPrefix(err.Error(), "BUILD:") {
+				t.Fatalf("error without the file name: %v", err)
+			}
+			return
+		}
+		lines := strings.Count(src, "\n") + 1
+		for _, c := range file.Calls {
+			if c.Line < 1 || c.Line > lines {
+				t.Fatalf("call %+v outside %d lines", c, lines)
+			}
+		}
+		for _, s := range file.Skipped {
+			if s.Line < 1 || s.Line > lines || s.Reason == "" {
+				t.Fatalf("skipped %+v outside %d lines", s, lines)
+			}
+		}
 	})
 }
 
