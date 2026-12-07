@@ -5,9 +5,15 @@ jvmup [check] [flags] [dir]     export the build in dir (default .) and check it
 jvmup export [flags] [dir]      print the exported dependency model as JSON
 jvmup check --model FILE        check a model written by any adapter (- for stdin)
 jvmup version
+jvmup help                      print this usage (also -h, --help)
 ```
 
 Flags may come before or after the directory (`jvmup . --format json`).
+`jvmup export` takes `--tool`, `--command`, `-v` and `--model`; it exits 2
+on the flags that only change the check or the report (`--format`,
+`--include`, `--exclude`, `--fail-on-updates`, `--strict`,
+`--show-current`, `--pre-release`, `--concurrency`, `--timeout`,
+`--no-color`) rather than ignore them.
 
 ## Flags
 
@@ -206,7 +212,9 @@ other-tool | jvmup check --model - # check a model from any adapter
 ```
 
 `export` is useful to see which modules, scopes and repositories `jvmup`
-found, and to debug a wrong result. The model format is documented in
+found, and to debug a wrong result. `jvmup export --model old.json` prints a
+model again with the current field names, for example one written by
+jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model format is documented in
 [the model](integration/model.md).
 
 ## Environment variables

@@ -10,7 +10,7 @@ A 1.x release does not remove or change the meaning of any of these. It may
 add to them.
 
 * **Commands**: `jvmup [check]`, `jvmup export`, `jvmup check --model`,
-  `jvmup version`.
+  `jvmup version`, `jvmup help`.
 * **Flags** listed by `jvmup --help`, their defaults and their meaning
   ([usage](usage.md#flags)). Flags may come before or after the directory.
 * **Exit codes**: `0` the check ran, `1` updates found with

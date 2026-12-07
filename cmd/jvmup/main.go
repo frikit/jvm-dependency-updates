@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,6 +131,7 @@ Usage:
   jvmup export [flags] [dir]      print the exported dependency model as JSON
   jvmup check --model FILE        check a model written by any adapter (- for stdin)
   jvmup version
+  jvmup help
 
 Supported builds (detected in this order; --tool picks one):
 %s
@@ -168,6 +170,11 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// checkOnly are the flags that only change how a build is checked and
+// reported; jvmup export rejects them rather than ignore them.
+var checkOnly = []string{"format", "include", "exclude", "fail-on-updates", "strict", "show-current",
+	"pre-release", "concurrency", "timeout", "no-color"}
+
 func run(args []string, stdout, stderr io.Writer) int {
 	sub := "check"
 	if len(args) > 0 {
@@ -177,14 +184,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "version", "--version":
 			fmt.Fprintln(stdout, "jvmup", versionString())
 			return 0
+		case "help":
+			args = []string{"-help"}
 		}
 	}
 	var c config
 	fs := flag.NewFlagSet("jvmup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, usage, buildFileList("  "))
+	// Usage is printed below: on stdout when asked for, on stderr after an error.
+	fs.Usage = func() {}
+	printUsage := func(w io.Writer) {
+		fmt.Fprintf(w, usage, buildFileList("  "))
+		fs.SetOutput(w)
 		fs.PrintDefaults()
+		fs.SetOutput(stderr)
 	}
 	fs.StringVar(&c.tool, "tool", "", "build tool to use: "+toolNames()+" (default: detect)")
 	fs.StringVar(&c.command, "command", "", "build tool executable to run (default: project wrapper, then PATH)")
@@ -205,8 +218,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
+				printUsage(stdout)
 				return 0
 			}
+			printUsage(stderr)
 			return 2
 		}
 		if fs.NArg() == 0 {
@@ -222,6 +237,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(positional) == 1 {
 		dir = positional[0]
+	}
+	if sub == "export" {
+		var rejected []string
+		fs.Visit(func(f *flag.Flag) {
+			if slices.Contains(checkOnly, f.Name) {
+				rejected = append(rejected, "--"+f.Name)
+			}
+		})
+		if len(rejected) > 0 {
+			fmt.Fprintf(stderr, "jvmup: export does not take %s: it prints the model as JSON; use jvmup check (or jvmup check --model FILE) with these flags\n", strings.Join(rejected, ", "))
+			return 2
+		}
 	}
 	// Bad flag values fail before the build is exported or anything is
 	// looked up.

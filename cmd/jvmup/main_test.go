@@ -247,3 +247,66 @@ func TestWarningsOnce(t *testing.T) {
 		}
 	}
 }
+
+// jvmup export rejects the flags that only change the check and the report,
+// before reading anything.
+func TestExportRejectsCheckFlags(t *testing.T) {
+	path := writeModel(t, "http://repo.invalid", "")
+	cases := [][]string{
+		{"--format", "json"},
+		{"--format", "markdown"},
+		{"--include", "org.slf4j:*"},
+		{"--exclude", "org.slf4j:*"},
+		{"--fail-on-updates"},
+		{"--strict"},
+		{"--show-current"},
+		{"--pre-release"},
+		{"--concurrency", "4"},
+		{"--timeout", "5s"},
+		{"--no-color"},
+		{"--strict=false"}, // set, even to its default
+	}
+	for _, flags := range cases {
+		for _, args := range [][]string{
+			append([]string{"export", "--model", path}, flags...),
+			append(append([]string{"export"}, flags...), t.TempDir()),
+		} {
+			var out, errOut bytes.Buffer
+			code := run(args, &out, &errOut)
+			name, _, _ := strings.Cut(flags[0], "=")
+			if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "export does not take "+name) || strings.Contains(errOut.String(), "no supported build") {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
+			}
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"export", "--strict", "--format", "json", "--model", path}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "--format, --strict") {
+		t.Errorf("several flags: exit %d, stderr %q", code, errOut.String())
+	}
+	// The flags export uses are accepted.
+	for _, args := range [][]string{
+		{"export", "--model", path},
+		{"export", "--model", path, "-v", "--tool", "sbt", "--command", "sbt"},
+		{"export", "-v", "--model", path},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 0 || !strings.Contains(out.String(), `"schemaVersion": 1`) {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errOut.String())
+		}
+	}
+}
+
+func TestHelp(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"-help"}, {"check", "--help"}, {"export", "-h"}, {".", "--help"}, {"help", "export"}} {
+		var out, errOut bytes.Buffer
+		code := run(args, &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), "Usage:") || !strings.Contains(out.String(), "-fail-on-updates") || errOut.Len() != 0 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
+		}
+	}
+	// A bad flag prints the error and the usage on stderr.
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--no-such-flag"}, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no-such-flag") || !strings.Contains(errOut.String(), "Usage:") {
+		t.Errorf("bad flag: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}

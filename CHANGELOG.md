@@ -69,6 +69,15 @@ change behaviour.
   before the build is exported, and a bad value exits 2 at once. Before, an
   invalid pattern such as `--include '['` exited 0 with the error only in
   the report, and `--format xml` failed only after the whole check.
+- Breaking: `jvmup export` exits 2 when given a flag that only changes the
+  check or the report (`--format`, `--include`, `--exclude`,
+  `--fail-on-updates`, `--strict`, `--show-current`, `--pre-release`,
+  `--concurrency`, `--timeout`, `--no-color`); it used to ignore them. Drop
+  them from `export` command lines. `--tool`, `--command`, `-v` and `--model`
+  still apply; `jvmup export --model old.json` rewrites a 0.6 model with the
+  new field names.
+- `jvmup help`, `-h` and `--help` print the usage on stdout and exit 0.
+  `help` was taken as a directory name before.
 
 ## 0.6.0 — 2026-12-07
 
