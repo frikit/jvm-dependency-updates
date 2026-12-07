@@ -256,12 +256,24 @@ with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 there, as coursier does.
 
 URLs are removed from error messages, and IDs never contain userinfo, so
-credentials do not appear in reports. Where jvmup removes userinfo from a
-repository URL read from a build file, or from a repository named in a
-message or the JSON report, everything between `://` and the last `@` of
-the URL counts as userinfo, so a password with an unencoded `/`, `?` or `@`
-is removed whole. Write an `@` that belongs to a repository's path as
-`%40`.
+credentials do not appear in reports. Userinfo written into a repository
+URL in a build file is dropped from the model (and so from `jvmup export`),
+Mill's included; give those credentials through the sources above.
+
+A repository is looked up at the host the URL names, as Java's and Go's
+URL parsers read it: `https://host/path@v2` stays on `host`. A password
+with an unencoded `/`, `?` or `#` ends the host early, so
+`https://user:12/pass@host/m2` would name host `user` on port 12. jvmup
+does not search such a repository: it warns, quoting the URL without the
+password, and asks you to percent-encode it (`%2F` for `/`, `%40` for `@`)
+or to give the credentials as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
+It also refuses a URL that cannot be parsed and has an `@`, and one with
+an `@` after a host that has a port, has no dot or follows userinfo, since
+these cannot be told apart from a password that moved the host; write an
+`@` that belongs to the path as `%40`.
+
+In messages and the JSON report, where hiding too much is harmless,
+everything between `://` and the last `@` of a URL counts as userinfo.
 
 ## Mirrors
 
