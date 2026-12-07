@@ -121,8 +121,10 @@ coordinates, and the Gradle wrapper version is checked.
 Since 0.3.0, `jvmup` also reads Bazel, Pants, Please, Buck2, Kotlin
 Toolchain (Amper), Bleep, JeKa, bld, Leiningen, Clojure CLI, Ant, scala-cli
 and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)).
-Maven plugin `<dependencies>`, `annotationProcessorPaths` and
-`.mvn/extensions.xml` are checked since 0.4.0.
+Since 0.4.0: Maven plugin `<dependencies>`, `annotationProcessorPaths`,
+`.mvn/extensions.xml` and active profiles, Gradle included builds and
+`buildSrc`, and the scalafmt version are checked; Gradle plugins' own tool
+dependencies are left out.
 
 **Coverage**
 
