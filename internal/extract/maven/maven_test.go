@@ -122,6 +122,18 @@ func TestMavenIntegration(t *testing.T) {
 				"org.springframework.boot:spring-boot-starter-web:3.1.0:library:compile",
 			},
 		}},
+		{"maven-inputs", map[string][]string{
+			"inputs": {
+				"org.codehaus.mojo:exec-maven-plugin:3.1.0:plugin:",
+				"org.ow2.asm:asm:9.6:build:exec-maven-plugin",
+				"org.apache.maven.plugins:maven-checkstyle-plugin:3.3.1:plugin:",
+				"com.puppycrawl.tools:checkstyle:9.3:build:maven-checkstyle-plugin",
+			},
+			"service": {
+				"org.slf4j:slf4j-api:2.0.9:library:compile",
+				"org.codehaus.mojo:exec-maven-plugin:3.1.0:plugin:",
+			},
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -184,6 +196,10 @@ func assertFixtureProvenance(t *testing.T, root string, m model.Module) {
 			{"jackson-databind", "dependencyManagement", "core/pom.xml", 10},
 			{"guava", "", "core/pom.xml", 14},
 			{"junit-jupiter", "property junit.version", "pom.xml", 13},
+		},
+		"inputs": {
+			{"asm", "", "pom.xml", 21},
+			{"checkstyle", "property checkstyle.version", "pom.xml", 11},
 		},
 		"boot": {
 			{"spring-boot-starter-parent", "", "pom.xml", 3},

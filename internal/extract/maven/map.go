@@ -28,7 +28,53 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 		Repositories:       repositories(eff.Repositories),
 		PluginRepositories: repositories(eff.PluginRepositories),
 	}
-	add := func(declared, effective []entry, kind string) {
+	// row maps one declaration to a dependency; scope, if set, replaces the
+	// declared scope. It returns false for a reactor project.
+	row := func(e, match entry, kind, scope string) (model.Dependency, bool) {
+		key := e.key(kind, m.props)
+		version := strings.TrimSpace(e.Version)
+		if version == "" || strings.Contains(version, "${") {
+			version = first(match.Version, m.props.expand(version))
+		}
+		if local[coordinate{key.group, key.artifact, version}] {
+			return model.Dependency{}, false
+		}
+		d := model.Dependency{
+			Group: key.group, Artifact: key.artifact, Version: version, Kind: kind,
+			Scope:  first(scope, first(m.props.expand(e.Scope), first(match.Scope, "compile"))),
+			Source: &model.Source{File: m.path, Line: e.pos.startLine(m.data)},
+		}
+		if prop, ok := propertyName(e.Version); ok {
+			d.ManagedBy = "property " + prop
+			d.Source = m.propertySource(prop, byGAV, d.Source)
+		} else if strings.TrimSpace(e.Version) == "" && (kind == model.KindLibrary || kind == model.KindPlugin) {
+			d.ManagedBy = owners.managedBy(kind, match.origin)
+		}
+		if kind == model.KindPlugin {
+			d.Scope = ""
+		}
+		// The external parent POM owns other versions but is itself an
+		// upgradable declaration, so it is never "managed".
+		if kind == model.KindBOM && d.Scope != "import" {
+			d.Scope = "parent"
+		}
+		switch {
+		case d.Scope == "system":
+			d.Unchecked = "system-scoped dependency uses a local file"
+		case version == "":
+			d.Unchecked = "effective POM has no version"
+		case strings.Contains(version, "${") || strings.Contains(key.group, "${") || strings.Contains(key.artifact, "${"):
+			d.Unchecked = "unresolved Maven property"
+		}
+		return d, true
+	}
+	var add func(declared, effective []entry, kind, scope string)
+	// nested adds a declared plugin's own dependencies, which Maven
+	// resolves from the plugin repositories.
+	nested := func(plugin, match entry) {
+		add(plugin.Deps, match.Deps, model.KindBuildDep, m.props.expand(plugin.Artifact))
+	}
+	add = func(declared, effective []entry, kind, scope string) {
 		if len(declared) == 0 {
 			return
 		}
@@ -37,49 +83,19 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 			index[e.key(kind, m.props)] = e
 		}
 		for _, e := range declared {
-			key := e.key(kind, m.props)
-			match := index[key]
-			version := strings.TrimSpace(e.Version)
-			if version == "" || strings.Contains(version, "${") {
-				version = first(match.Version, m.props.expand(version))
-			}
-			if local[coordinate{key.group, key.artifact, version}] {
-				continue
-			}
-			d := model.Dependency{
-				Group: key.group, Artifact: key.artifact, Version: version, Kind: kind,
-				Scope:  first(m.props.expand(e.Scope), first(match.Scope, "compile")),
-				Source: &model.Source{File: m.path, Line: e.pos.startLine(m.data)},
-			}
-			if prop, ok := propertyName(e.Version); ok {
-				d.ManagedBy = "property " + prop
-				d.Source = m.propertySource(prop, byGAV, d.Source)
-			} else if strings.TrimSpace(e.Version) == "" && (kind == model.KindLibrary || kind == model.KindPlugin) {
-				d.ManagedBy = owners.managedBy(kind, match.origin)
+			match := index[e.key(kind, m.props)]
+			if d, ok := row(e, match, kind, scope); ok {
+				module.Dependencies = append(module.Dependencies, d)
 			}
 			if kind == model.KindPlugin {
-				d.Scope = ""
+				nested(e, match)
 			}
-			// The external parent POM owns other versions but is itself an
-			// upgradable declaration, so it is never "managed".
-			if kind == model.KindBOM && d.Scope != "import" {
-				d.Scope = "parent"
-			}
-			switch {
-			case d.Scope == "system":
-				d.Unchecked = "system-scoped dependency uses a local file"
-			case version == "":
-				d.Unchecked = "effective POM has no version"
-			case strings.Contains(version, "${") || strings.Contains(key.group, "${") || strings.Contains(key.artifact, "${"):
-				d.Unchecked = "unresolved Maven property"
-			}
-			module.Dependencies = append(module.Dependencies, d)
 		}
 	}
 	if raw.Parent.Artifact != "" {
-		add([]entry{raw.Parent}, []entry{eff.Parent}, model.KindBOM)
+		add([]entry{raw.Parent}, []entry{eff.Parent}, model.KindBOM, "")
 	}
-	add(raw.Dependencies, eff.Dependencies, model.KindLibrary)
+	add(raw.Dependencies, eff.Dependencies, model.KindLibrary, "")
 	// Imports are expanded out of the effective POM. Their original coordinates
 	// and property references survive only in the raw declaration.
 	var managed, imports []entry
@@ -90,11 +106,11 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 			managed = append(managed, e)
 		}
 	}
-	add(managed, eff.Managed, model.KindLibrary)
-	add(imports, nil, model.KindBOM)
-	add(raw.Plugins, eff.Plugins, model.KindPlugin)
-	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin)
-	add(raw.Extensions, eff.Extensions, model.KindBuildDep)
+	add(managed, eff.Managed, model.KindLibrary, "")
+	add(imports, nil, model.KindBOM, "")
+	add(raw.Plugins, eff.Plugins, model.KindPlugin, "")
+	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
+	add(raw.Extensions, eff.Extensions, model.KindBuildDep, "")
 	return module
 }
 

@@ -6,6 +6,13 @@ change behaviour.
 
 ## Unreleased
 
+- Maven: dependencies declared inside a `<plugin>` (in `<plugins>` or
+  `<pluginManagement>`) are checked, as `build` rows whose scope is the
+  plugin, e.g. `com.puppycrawl.tools:checkstyle [maven-checkstyle-plugin]`.
+  This adds rows, so `--fail-on-updates` and `--strict` can now exit 1 or 2
+  where they did not. Plugin dependencies inherited from an external parent
+  are not reported, like the parent's plugins.
+
 ## 0.3.2 — 2026-12-07
 
 - Gradle: Kotlin Gradle plugin 2.4 and later no longer add

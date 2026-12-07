@@ -21,11 +21,13 @@ type coordinate struct {
 
 type entry struct {
 	pos    position
-	origin string
+	origin string // id of the POM that set the version (effective POM)
 	coordinate
 	Scope      string `xml:"scope"`
 	Type       string `xml:"type"`
 	Classifier string `xml:"classifier"`
+	// Deps are a plugin's <dependencies>.
+	Deps []entry
 }
 
 type property struct {
