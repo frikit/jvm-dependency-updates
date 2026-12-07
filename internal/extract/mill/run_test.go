@@ -56,6 +56,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	case "sleep":
 		time.Sleep(5 * time.Minute)
+	case "script":
+		os.Exit(scriptedMill(os.Args[1:]))
 	}
 	os.Exit(0)
 }

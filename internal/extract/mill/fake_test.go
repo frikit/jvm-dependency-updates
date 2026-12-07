@@ -1,0 +1,313 @@
+package mill
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// scriptedMill is the fake Mill of JVMUP_FAKE_MILL=script. It answers from
+// the files in JVMUP_FAKE_DIR: "version" for --version, "resolve" for
+// resolve __, "show" for the showNamed of the build, "fallback" for
+// showNamed __.mvnDeps and "meta" for the meta-build. A missing file makes
+// the call fail, writing "failed: <args>" on stderr. Every call is appended
+// to the file "calls".
+func scriptedMill(args []string) int {
+	dir := os.Getenv("JVMUP_FAKE_DIR")
+	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintln(f, strings.Join(args, " "))
+		f.Close()
+	}
+	name := ""
+	rest := strings.Join(args, " ")
+	switch {
+	case rest == "--version":
+		name = "version"
+	case rest == "--ticker false resolve __":
+		name = "resolve"
+	case rest == "--ticker false showNamed __.mvnDeps":
+		name = "fallback"
+	case rest == "--ticker false --meta-level 1 showNamed mvnDeps":
+		name = "meta"
+	case strings.HasPrefix(rest, "--ticker false showNamed "):
+		name = "show"
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if name == "" || err != nil {
+		fmt.Fprintln(os.Stderr, "log line")
+		fmt.Fprintln(os.Stderr, "failed: "+rest)
+		return 1
+	}
+	fmt.Fprintln(os.Stderr, "[info] compiling")
+	os.Stdout.Write(data)
+	return 0
+}
+
+// scripted sets up the fake Mill with the given answers and returns the
+// command to pass as extract.Options.Command and the file of calls.
+func scripted(t *testing.T, answers map[string]string) (bin, calls string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range answers {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("JVMUP_FAKE_MILL", "script")
+	t.Setenv("JVMUP_FAKE_DIR", dir)
+	return os.Args[0], filepath.Join(dir, "calls")
+}
+
+func callsOf(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+const resolved = `mvnDeps
+scalaVersion
+compile
+core.mvnDeps
+core.compileMvnDeps
+core.runMvnDeps
+core.bomMvnDeps
+core.scalaVersion
+core.repositories
+core.platformSuffix
+core.test.mvnDeps
+core.test.scalaVersion
+a line mill printed with spaces
+`
+
+const shown = `{
+  "mvnDeps": ["com.lihaoyi:mainargs_2.13:0.7.0"],
+  "scalaVersion": "2.13.16",
+  "core.mvnDeps": ["org.typelevel::cats-core:2.9.0", "com.lihaoyi::upickle::4.0.0"],
+  "core.compileMvnDeps": ["org.slf4j:slf4j-api:2.0.9"],
+  "core.runMvnDeps": ["ch.qos.logback:logback-classic:1.5.0;classifier=x"],
+  "core.bomMvnDeps": ["org.junit:junit-bom:5.12.2"],
+  "core.scalaVersion": "3.3.4",
+  "core.repositories": ["https://u:p@repo.example/m2/"],
+  "core.platformSuffix": "_sjs1",
+  "core.test.mvnDeps": ["org.scalameta::munit:1.0.0", "not a dependency"],
+  "core.test.scalaVersion": "3.3.4"
+}`
+
+// summarize lists a project's modules as "module: artifact:version:scope".
+func summarize(p *model.Project) []string {
+	var out []string
+	for _, m := range p.Modules {
+		for _, d := range m.Dependencies {
+			s := fmt.Sprintf("%s: %s:%s:%s:%s", m.Name, d.Group, d.Artifact, d.Version, d.Scope)
+			if d.Kind != model.KindLibrary && d.Kind != "" {
+				s += " " + d.Kind
+			}
+			if d.UncheckedReason != "" {
+				s += " (" + d.UncheckedReason + ")"
+			}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// The whole export against a fake Mill: tasks are listed first, only those
+// that exist are asked for in one showNamed call, and build plugins come
+// from the meta-build.
+func TestExtractWithFakeMill(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, calls := scripted(t, map[string]string{
+		"resolve": resolved,
+		"show":    shown,
+		"meta":    `{"mill-build.mvnDeps":["com.goyeau::mill-scalafix::0.5.0","bad"]}`,
+	})
+	var log strings.Builder
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Tool != "mill" || p.ToolVersion != "1.4.1" || p.SchemaVersion != model.SchemaVersion || len(p.Warnings) != 0 {
+		t.Errorf("project %+v", p)
+	}
+	root, _ := filepath.Abs(dir)
+	if p.Root != root {
+		t.Errorf("root %q, want %q", p.Root, root)
+	}
+	want := []string{
+		"(root): org.scala-lang:scala-library:2.13.16:compile language",
+		"(root): com.lihaoyi:mainargs_2.13:0.7.0:compile",
+		"core: org.scala-lang:scala3-library_3:3.3.4:compile language",
+		"core: org.typelevel:cats-core_3:2.9.0:compile",
+		"core: com.lihaoyi:upickle_sjs1_3:4.0.0:compile",
+		"core: org.slf4j:slf4j-api:2.0.9:provided",
+		"core: ch.qos.logback:logback-classic:1.5.0:runtime",
+		"core: org.junit:junit-bom:5.12.2:import bom",
+		"core.test: org.scalameta:munit_3:1.0.0:test",
+		"core.test: :not a dependency:: (unparsed dependency not a dependency)",
+		"mill-build: com.lihaoyi:mill-dist:1.4.1: build",
+		"mill-build: com.goyeau:mill-scalafix_mill1_3:0.5.0:build plugin",
+	}
+	if got := summarize(p); !reflect.DeepEqual(got, want) {
+		t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	core := p.Modules[1]
+	if len(core.Repositories) != 2 || core.Repositories[1].ID != "repo.example" || core.ScalaBinaryVersion != "3" {
+		t.Errorf("core: %+v", core)
+	}
+	if got := callsOf(t, calls); !reflect.DeepEqual(got, []string{
+		"--ticker false resolve __",
+		"--ticker false showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
+		"--ticker false --meta-level 1 showNamed mvnDeps",
+	}) {
+		t.Errorf("calls %q", got)
+	}
+	// -v streams the tool's stderr.
+	if !strings.Contains(log.String(), "[info] compiling") {
+		t.Errorf("log %q", log.String())
+	}
+}
+
+// When listing the tasks fails, only mvnDeps is exported, with a warning;
+// when that fails too, the export fails with the tool's last output.
+func TestExtractFallbacks(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		answers  map[string]string
+		warnings []string
+		err      string
+		modules  int
+		calls    int
+	}{
+		{
+			name:     "listing fails",
+			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
+			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
+			modules:  1, calls: 4,
+		},
+		{
+			name:    "listing and fallback fail",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n"},
+			err:     "mill showNamed __.mvnDeps: exit status 1\nlog line\nfailed: --ticker false showNamed __.mvnDeps",
+			calls:   3,
+		},
+		{
+			name:    "output is not JSON",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "mvnDeps\n", "show": "[info] not json", "fallback": "[info] not json"},
+			err:     "mill showNamed __.mvnDeps: unexpected output: ",
+			calls:   4,
+		},
+		{
+			name:     "no dependency task, meta-build fails",
+			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "compile\ncore.compile\n"},
+			warnings: []string{"could not read Mill build plugins: mill --meta-level 1 showNamed mvnDeps: exit status 1"},
+			calls:    3,
+		},
+		{
+			name: "old object form",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "mvnDeps\nscalaVersion\n", "meta": `{}`, "show": `{"scalaVersion":"2.13.16","mvnDeps":[
+			  {"dep":{"module":{"organization":"o","name":"plain"},"version":"1"},"cross":{"$type":"mill.scalalib.CrossVersion.Constant"}},
+			  {"dep":{"module":{"organization":"o","name":"bin"},"version":"2"},"cross":{"$type":"mill.scalalib.CrossVersion.Binary"}},
+			  {"dep":{"module":{"organization":"o","name":"full"},"version":"3"},"cross":{"$type":"mill.scalalib.CrossVersion.Full"}}]}`},
+			modules: 1, calls: 4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"build.mill": "package build\n"})
+			bin, calls := scripted(t, tc.answers)
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if got := len(callsOf(t, calls)); got != tc.calls {
+				t.Errorf("%d calls: %q", got, callsOf(t, calls))
+			}
+			if tc.err != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.err) {
+					t.Fatalf("error %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(p.Warnings, tc.warnings) || len(p.Modules) != tc.modules {
+				t.Errorf("warnings %q, modules %+v", p.Warnings, p.Modules)
+			}
+			// The version was probed, not pinned: no mill-dist row.
+			if p.ToolVersion != "" {
+				t.Errorf("tool version %q", p.ToolVersion)
+			}
+		})
+	}
+}
+
+func TestDepStrings(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{`["a:b:1","c::d:2"]`, []string{"a:b:1", "c::d:2"}},
+		{`[]`, []string{}},
+		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"},"cross":{"$type":"x.Binary"}}]`, []string{"o::n:1"}},
+		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"},"cross":{"$type":"x.Full"}}]`, []string{"o:::n:1"}},
+		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"}}]`, []string{"o:n:1"}},
+		{`{"a":1}`, nil},
+		{`"a:b:1"`, nil},
+		{`[1]`, nil},
+	} {
+		if got := depStrings(json.RawMessage(tc.raw)); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestDetectAndName(t *testing.T) {
+	if (Extractor{}).Name() != "mill" {
+		t.Error("name")
+	}
+	for _, tc := range []struct {
+		files map[string]string
+		want  bool
+	}{
+		{map[string]string{"build.mill": ""}, true},
+		{map[string]string{"build.mill.scala": ""}, true},
+		{map[string]string{"build.sc": ""}, true},
+		{map[string]string{"build.sbt": "", "mill": ""}, false},
+		{nil, false},
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, tc.files)
+		if got := (Extractor{}).Detect(dir); got != tc.want {
+			t.Errorf("%v: %v", tc.files, got)
+		}
+	}
+}
+
+func TestSmallHelpers(t *testing.T) {
+	if got := firstLine("one"); got != "one" {
+		t.Error(got)
+	}
+	var tl tail
+	tl.WriteString("a\nb\nc\n")
+	if got := tl.Tail(2); got != "b\nc" {
+		t.Errorf("tail %q", got)
+	}
+	if got := tl.Tail(5); got != "a\nb\nc" {
+		t.Errorf("tail %q", got)
+	}
+	for v, want := range map[string]string{"": "", "3.3.4": "3", "2.13.16": "2.13", "2": "2"} {
+		if got := scalaBinary(v); got != want {
+			t.Errorf("scalaBinary(%q) = %q", v, got)
+		}
+	}
+}

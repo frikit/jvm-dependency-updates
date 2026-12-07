@@ -345,6 +345,8 @@ func depStrings(raw json.RawMessage) []string {
 	if json.Unmarshal(raw, &ss) == nil {
 		return ss
 	}
+	// A failed decode leaves an empty string for every object it met.
+	ss = nil
 	var objs []struct {
 		Dep struct {
 			Module struct {
