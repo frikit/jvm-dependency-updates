@@ -97,10 +97,18 @@ jobs:
         with:
           name: jvmup-binaries
           path: dist
-      - name: Checksums
+      # The commands of the Windows install step in docs/integration/ci.md.
+      - name: Checksums, and unzip in Git Bash
         shell: bash
         working-directory: dist
-        run: sha256sum -c checksums.txt
+        run: |
+          set -euo pipefail
+          sha256sum -c checksums.txt
+          name="jvmup_${VERSION#v}_windows_amd64"
+          unzip -q "$name.zip" -d "$RUNNER_TEMP/bash"
+          out=$("$RUNNER_TEMP/bash/$name/jvmup" version | tr -d '\r')
+          echo "$out"
+          test "$out" = "jvmup ${VERSION#v}"
       # The same commands as the Windows install in docs/getting-started.md,
       # without the download.
       - name: Unzip the windows/amd64 archive and run jvmup.exe version
