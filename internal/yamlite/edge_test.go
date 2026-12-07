@@ -3,6 +3,7 @@ package yamlite
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseEdgeCases(t *testing.T) {
@@ -105,5 +106,37 @@ func TestErrorType(t *testing.T) {
 	e, ok := err.(*Error)
 	if !ok || e.Line != 2 || e.Error() != `line 2: duplicate key "a"` {
 		t.Fatalf("got %#v", err)
+	}
+}
+
+// Nesting is limited, so "- - - ..." or "[[[...]]]" cannot take quadratic
+// time or exhaust the stack.
+func TestNestingLimit(t *testing.T) {
+	indented := ""
+	for i := range maxDepth {
+		indented += strings.Repeat(" ", i) + "k:\n"
+	}
+	for _, tc := range []struct {
+		name, ok, deep string
+	}{
+		{"dashes", strings.Repeat("- ", maxDepth) + "x", strings.Repeat("- ", maxDepth+1) + "x"},
+		{"flow", "a: " + strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth), "a: " + strings.Repeat("[", maxDepth+1) + strings.Repeat("]", maxDepth+1)},
+		{"indentation", indented, indented + strings.Repeat(" ", maxDepth) + "k: v\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tc.ok)); err != nil {
+				t.Errorf("%d levels: %v", maxDepth, err)
+			}
+			if _, err := Parse([]byte(tc.deep)); err == nil || !strings.Contains(err.Error(), "nested deeper than 128 levels") {
+				t.Errorf("%d levels: %v", maxDepth+1, err)
+			}
+		})
+	}
+	start := time.Now()
+	if _, err := Parse([]byte(strings.Repeat("- ", 1_000_000) + "x")); err == nil {
+		t.Error("a million nested items accepted")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("a million nested items took %v", d)
 	}
 }
