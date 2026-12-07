@@ -256,7 +256,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.7.1-0.20261208120000-abcdef123456`.
+`0.7.1-0.20261207120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -3400,7 +3400,7 @@ change behaviour.
 
 ## Unreleased
 
-## 0.7.0 — 2026-12-08
+## 0.7.0 — 2026-12-07
 
 - Fixes found by new edge-case and fuzz tests:
   - Passwords containing `@`, and repository URLs that cannot be parsed,

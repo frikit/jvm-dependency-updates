@@ -6,7 +6,7 @@ change behaviour.
 
 ## Unreleased
 
-## 0.7.0 — 2026-12-08
+## 0.7.0 — 2026-12-07
 
 - Fixes found by new edge-case and fuzz tests:
   - Passwords containing `@`, and repository URLs that cannot be parsed,
