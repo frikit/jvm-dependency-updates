@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-08
+
 - Fixes found by new edge-case and fuzz tests:
   - Passwords containing `@`, and repository URLs that cannot be parsed,
     are no longer partly shown in Amper, bld and script messages.
