@@ -129,6 +129,7 @@ status, with or without `--show-current`, and the summary counts them:
       "major": "7.4.17.Final",
       "latest": "7.4.17.Final",
       "repositoryId": "central",
+      "failedRepositories": [ "backup" ],
       "relocation": { "group": "org.hibernate.orm", "artifact": "hibernate-core", "version": "7.4.17.Final" }
     },
     {
@@ -138,7 +139,7 @@ status, with or without `--show-current`, and the summary counts them:
       "reason": "missing from declared repositories"
     }
   ],
-  "errors": [ "org.example:internal (backup): HTTP 500" ],
+  "errors": [ "org.hibernate:hibernate-core (backup): HTTP 500 (1 result may be stale)" ],
   "summary": { "outdated": 2, "current": 0, "unchecked": 0, "missing": 1, "managed": 0, "errors": 1 }
 }
 ```
