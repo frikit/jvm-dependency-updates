@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-07
+
 - When a repository fails and another answers, the result is still
   decided from the answers, but now names the failed repository: the text
   row ends with `(private failed)`, markdown adds it to the status, and
