@@ -136,6 +136,29 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | `id` | no | the build's name for it; used for credentials and mirrors. Must not contain credentials. |
 | `url` | yes | base URL (`https://`, `http://` or `file:`); userinfo is stripped from reports |
 | `layout` | no | `maven` (default) or `ivy` (sbt's Ivy-style patterns) |
+| `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
+
+`content` has `include` and `exclude` lists of rules and two flags. A
+dependency is looked up in the repository only when its `group` and
+`artifact` match at least one `include` rule (or there are none) and no
+`exclude` rule. `releasesOnly` takes only versions not ending in `-SNAPSHOT`
+from the repository, `snapshotsOnly` only versions ending in `-SNAPSHOT`.
+A dependency that no repository admits is reported as unchecked.
+
+| Rule field | Required | Meaning |
+|---|---|---|
+| `group` | yes | the group, or a regular expression with `match: regex` |
+| `module` | no | the artifact (module name), or a regular expression with `match: regex`; absent matches all |
+| `match` | no | absent: equal; `subgroups`: the group or one below it (`com.android` matches `com.android.tools`); `regex`: Java-style regular expressions that must match the whole value |
+
+```json
+"repositories": [
+  {"id": "Google", "url": "https://dl.google.com/dl/android/maven2/",
+   "content": {"include": [{"group": "com.android", "match": "subgroups"}]}},
+  {"id": "MavenRepo", "url": "https://repo.maven.apache.org/maven2/",
+   "content": {"exclude": [{"group": "com.android", "match": "subgroups"}]}}
+]
+```
 
 ## Writing an adapter
 
