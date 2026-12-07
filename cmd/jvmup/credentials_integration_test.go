@@ -22,8 +22,9 @@ import (
 // from a local repository that requires Basic auth, exports it with the real
 // tool and checks the model with the credentials that tool's users keep.
 //
-// The JVM takes user.home from the OS, not from HOME or USERPROFILE, so a
-// temporary HOME would hide nothing from the build tools, while Mill's
+// The JVM takes user.home from the user database, not from HOME (on Windows
+// it asks the OS for the profile folder), so a temporary HOME would hide
+// nothing from the build tools, while Mill's
 // launcher (mill.sh, mill.bat) keeps its download under HOME or
 // USERPROFILE and would download Mill again for every build. So the
 // build is exported in the developer's environment, with only the
@@ -349,6 +350,9 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 
 // mavenBuild writes a Maven build whose own Maven runs read an empty
 // settings file (-s in .mvn/maven.config), never ~/.m2/settings.xml.
+// jvmup does not read -s from .mvn/maven.config (it reads only
+// ~/.m2/settings.xml), which is what lets the check see other settings than
+// Maven; if it ever does, these tests must put the -s elsewhere.
 func mavenBuild(t *testing.T, repositories string) string {
 	t.Helper()
 	settings := filepath.Join(t.TempDir(), "settings.xml")

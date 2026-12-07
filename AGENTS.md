@@ -20,7 +20,7 @@ go build -o jvmup ./cmd/jvmup
 gofmt -l .                     # must print nothing
 go vet ./...
 go test ./...                  # fast, offline
-JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # needs sbt, mill, mvn, gradle, JDK 21; slow
+JVMUP_INTEGRATION=1 go test ./internal/extract/...   # needs sbt, mill, mvn, gradle, JDK 21; slow
 ./jvmup testdata/<fixture>     # manual check; jvmup export shows the model
 ```
 

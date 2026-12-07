@@ -45,7 +45,7 @@ docs/                      user and design documentation
 gofmt -l .                     # must print nothing
 go vet ./...
 go test ./...                  # unit tests: no network, no build tools
-JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts real sbt, Mill, Maven and Gradle on testdata/
+JVMUP_INTEGRATION=1 go test ./internal/extract/...   # starts real sbt, Mill, Maven and Gradle on testdata/
 ```
 
 * Unit tests use local `httptest` servers for repositories; never call the
