@@ -124,11 +124,13 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
 * Credentials and mirrors (`settings.xml` servers and mirrors,
   `JVMUP_REPO_*`, `~/.sbt` and coursier credentials, Gradle properties) are
-  tested end to end against local HTTP repositories, but not yet through a
-  real sbt, Maven, Gradle or Mill build. Not read: Gradle credentials set
-  in the build script under their own property names, `gradle.properties`
-  of subprojects or included builds, `-P` properties, and scala-cli
-  `config.json` credentials; use `JVMUP_REPO_<ID>_*` for those.
+  tested against local HTTP repositories, through exports of real sbt 1.9
+  and 2.1, Maven, Gradle and Mill builds. Not read: a Maven settings file
+  given with `-s` (also in `.mvn/maven.config`) and Maven's global
+  settings, Gradle credentials set in the build script under their own
+  property names, `gradle.properties` of subprojects or included builds,
+  `-P` properties, and scala-cli `config.json` credentials; use
+  `JVMUP_REPO_<ID>_*` for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
@@ -2808,7 +2810,7 @@ docs/                      user and design documentation
 gofmt -l .                     # must print nothing
 go vet ./...
 go test ./...                  # unit tests: no network, no build tools
-JVMUP_INTEGRATION=1 go test ./internal/extract/...   # starts real sbt, Mill, Maven and Gradle on testdata/
+JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts real sbt, Mill, Maven and Gradle on testdata/
 ```
 
 * Unit tests use local `httptest` servers for repositories; never call the
@@ -2956,7 +2958,7 @@ go build -o jvmup ./cmd/jvmup
 gofmt -l .                     # must print nothing
 go vet ./...
 go test ./...                  # fast, offline
-JVMUP_INTEGRATION=1 go test ./internal/extract/...   # needs sbt, mill, mvn, gradle, JDK 21; slow
+JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # needs sbt, mill, mvn, gradle, JDK 21; slow
 ./jvmup testdata/<fixture>     # manual check; jvmup export shows the model
 ```
 
@@ -3223,6 +3225,9 @@ change behaviour.
 
 ## Unreleased
 
+- Integration tests check credentials (`~/.sbt`, coursier, `settings.xml`,
+  Gradle properties, `JVMUP_REPO_*`) and a `settings.xml` mirror through
+  real sbt, Maven, Gradle and Mill builds.
 - Maven: a plugin update that needs a newer Maven than the build's is
   labelled, such as `-> 2.26.0 (needs Maven 3.9.0)`, from the candidate
   POM's `<prerequisites>`; JSON results gain `requiresMaven`. The columns

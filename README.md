@@ -115,11 +115,13 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
 * Credentials and mirrors (`settings.xml` servers and mirrors,
   `JVMUP_REPO_*`, `~/.sbt` and coursier credentials, Gradle properties) are
-  tested end to end against local HTTP repositories, but not yet through a
-  real sbt, Maven, Gradle or Mill build. Not read: Gradle credentials set
-  in the build script under their own property names, `gradle.properties`
-  of subprojects or included builds, `-P` properties, and scala-cli
-  `config.json` credentials; use `JVMUP_REPO_<ID>_*` for those.
+  tested against local HTTP repositories, through exports of real sbt 1.9
+  and 2.1, Maven, Gradle and Mill builds. Not read: a Maven settings file
+  given with `-s` (also in `.mvn/maven.config`) and Maven's global
+  settings, Gradle credentials set in the build script under their own
+  property names, `gradle.properties` of subprojects or included builds,
+  `-P` properties, and scala-cli `config.json` credentials; use
+  `JVMUP_REPO_<ID>_*` for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.

@@ -6,6 +6,9 @@ change behaviour.
 
 ## Unreleased
 
+- Integration tests check credentials (`~/.sbt`, coursier, `settings.xml`,
+  Gradle properties, `JVMUP_REPO_*`) and a `settings.xml` mirror through
+  real sbt, Maven, Gradle and Mill builds.
 - Maven: a plugin update that needs a newer Maven than the build's is
   labelled, such as `-> 2.26.0 (needs Maven 3.9.0)`, from the candidate
   POM's `<prerequisites>`; JSON results gain `requiresMaven`. The columns
