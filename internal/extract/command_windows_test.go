@@ -35,7 +35,7 @@ func TestCommandRunsBatchFile(t *testing.T) {
 			{"--addPluginSbtFile=" + `"\"C:/R&D x/jvmup-inject.sbt\""`, "jvmupExport " + filepath.Join(dir, "model.json")},
 		} {
 			os.Remove(out)
-			cmd := Command(t.Context(), launcher, args...)
+			cmd := Command(t.Context(), "", launcher, args...)
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("%s %q: %v\n%s", name, args, err, output)
 				continue
@@ -58,7 +58,7 @@ func TestCommandRejectsPercent(t *testing.T) {
 	if err := os.WriteFile(launcher, []byte("@echo off\r\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := Command(t.Context(), launcher, "100%").Run(); err == nil {
+	if err := Command(t.Context(), "", launcher, "100%").Run(); err == nil {
 		t.Error("ran with an argument cmd.exe would expand")
 	}
 }
@@ -70,11 +70,44 @@ func TestCommandFindsBatchFileOnPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	cmd := Command(t.Context(), "faketool", "a")
+	cmd := Command(t.Context(), "", "faketool", "a")
 	if cmd.Err != nil || cmd.SysProcAttr == nil || cmd.SysProcAttr.CmdLine == "" {
 		t.Fatalf("not wrapped: %+v", cmd)
 	}
 	if err := cmd.Run(); err != nil {
 		t.Error(err)
+	}
+}
+
+// --command .\launcher finds launcher.cmd in the build directory, not in the
+// working directory of jvmup, and wraps it.
+func TestCommandFindsRelativeBatchFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "build dir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "launcher.cmd"), []byte("@echo off\r\n\""+exe+"\" %*\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "args.json")
+	t.Setenv("JVMUP_FAKE_ARGS", out)
+	cmd := Command(t.Context(), dir, `.\launcher`, "k=v", "a b")
+	if cmd.SysProcAttr == nil {
+		t.Fatalf("not wrapped: %+v", cmd)
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := json.Unmarshal(data, &got); err != nil || !slices.Equal(got, []string{"k=v", "a b"}) {
+		t.Errorf("got %q (%v)", got, err)
 	}
 }

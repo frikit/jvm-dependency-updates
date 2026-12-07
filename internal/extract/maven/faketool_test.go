@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	case "mvn-with-settings":
-		cmd := extract.Command(context.Background(), "mvn", append([]string{"-s", os.Getenv("JVMUP_TEST_SETTINGS")}, os.Args[1:]...)...)
+		cmd := extract.Command(context.Background(), "", "mvn", append([]string{"-s", os.Getenv("JVMUP_TEST_SETTINGS")}, os.Args[1:]...)...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

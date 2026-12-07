@@ -71,8 +71,9 @@ func TestQuoteArg(t *testing.T) {
 }
 
 func TestCommandLeavesOtherProgramsAlone(t *testing.T) {
-	cmd := Command(t.Context(), os.Args[0], "a b", "c=d")
-	if cmd.Err != nil || cmd.SysProcAttr != nil || strings.Join(cmd.Args[1:], "|") != "a b|c=d" {
+	dir := t.TempDir()
+	cmd := Command(t.Context(), dir, os.Args[0], "a b", "c=d")
+	if cmd.Err != nil || cmd.SysProcAttr != nil || cmd.Dir != dir || strings.Join(cmd.Args[1:], "|") != "a b|c=d" {
 		t.Errorf("unexpected command: %+v", cmd)
 	}
 }

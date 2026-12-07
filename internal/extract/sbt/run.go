@@ -12,12 +12,13 @@ import (
 // metaTargetDir returns the directory the meta-build compiles the injected
 // plugin to, and a function that removes it. It is in tmp unless tmp is on
 // another volume than the build in dir (Windows: a project on D: and %TEMP%
-// on C:). sbt 2 stores the meta-build's output relative to the build's
-// output directory and fails across drives ("'other' has different root"),
-// so then it is a new directory in project/target, which sbt itself writes
-// to on every load, and it is removed after the run.
-func metaTargetDir(dir, tmp string) (string, func(), error) {
-	if strings.EqualFold(filepath.VolumeName(dir), filepath.VolumeName(tmp)) {
+// on C:) and the build does not pin sbt 1.x. sbt 2 stores the meta-build's
+// output relative to the build's output directory and fails across drives
+// ("'other' has different root"), so then it is a new directory in
+// project/target, which sbt itself writes to on every load, and it is removed
+// after the run.
+func metaTargetDir(dir, tmp, sbtVersion string) (string, func(), error) {
+	if strings.EqualFold(filepath.VolumeName(dir), filepath.VolumeName(tmp)) || strings.HasPrefix(sbtVersion, "1.") {
 		return filepath.Join(tmp, "meta-target"), func() {}, nil
 	}
 	parent := filepath.Join(dir, "project", "target")
@@ -28,7 +29,16 @@ func metaTargetDir(dir, tmp string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return target, func() { os.RemoveAll(target) }, nil
+	remove := func() {
+		// A file still open on Windows makes the first attempt fail.
+		for range 5 {
+			if os.RemoveAll(target) == nil {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	return target, remove, nil
 }
 
 // invocation returns the arguments and the extra environment that run sbt

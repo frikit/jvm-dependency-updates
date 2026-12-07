@@ -29,7 +29,7 @@ func TestInvocation(t *testing.T) {
 
 func TestMetaTargetDir(t *testing.T) {
 	dir, tmp := t.TempDir(), t.TempDir()
-	got, remove, err := metaTargetDir(dir, tmp)
+	got, remove, err := metaTargetDir(dir, tmp, "2.1.1")
 	if err != nil || got != filepath.Join(tmp, "meta-target") {
 		t.Fatalf("same volume: %s, %v", got, err)
 	}
@@ -47,7 +47,10 @@ func TestMetaTargetDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	got, remove, err = metaTargetDir(dir, tmp)
+	if got, _, err := metaTargetDir(dir, tmp, "1.9.9"); err != nil || got != filepath.Join(tmp, "meta-target") {
+		t.Fatalf("other volume, sbt 1: %s, %v", got, err)
+	}
+	got, remove, err = metaTargetDir(dir, tmp, "")
 	if err != nil || filepath.Dir(got) != filepath.Join(dir, "project", "target") {
 		t.Fatalf("other volume: %s, %v", got, err)
 	}

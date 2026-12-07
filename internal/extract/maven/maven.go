@@ -41,8 +41,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 
 	command := mavenCommand(root, opts.Command, runtime.GOOS)
 	output := filepath.Join(tmp, "effective.xml")
-	cmd := extract.Command(ctx, command, "-q", "-B", effectiveGoal, "-Doutput="+output, "-Dverbose")
-	cmd.Dir = root
+	cmd := extract.Command(ctx, root, command, "-q", "-B", effectiveGoal, "-Doutput="+output, "-Dverbose")
 	var tail logTail
 	cmd.Stdout = &tail
 	if opts.Log != nil {

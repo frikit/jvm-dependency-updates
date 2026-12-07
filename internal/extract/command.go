@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// Command returns the exec.Cmd that runs a build tool, like
-// exec.CommandContext. On Windows a batch file (gradlew.bat, mvnw.cmd,
+// Command returns the exec.Cmd that runs a build tool in dir, like
+// exec.CommandContext with Dir set. On Windows a batch file (gradlew.bat, mvnw.cmd,
 // mill.bat, sbt.bat, or mvn.cmd and gradle.bat found on PATH) runs through
 // cmd.exe, which mangles the command line Go builds for it: it strips the
 // first and last quote when the line starts with one, which breaks a launcher
@@ -22,12 +22,40 @@ import (
 // so every argument arrives as one. It fails (when the command starts) for an
 // argument cmd.exe would change whatever the quoting: one with '%' or a line
 // break, or with a cmd.exe operator outside quotes.
-func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
+//
+// A relative name with a separator (--command .\gradlew) is looked up in dir
+// with the Windows extensions, as exec.Cmd.Start would do, so that it is
+// wrapped as well.
+func Command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	if cmd.Err == nil && isRelativePath(name) {
+		if path, err := lookPathIn(dir, name); err == nil && isBatchFile(path) {
+			cmd.Path = path
+		}
+	}
 	if cmd.Err == nil && isBatchFile(cmd.Path) {
 		wrapBatch(cmd, args)
 	}
 	return cmd
+}
+
+// isRelativePath reports whether name is a relative path rather than a
+// command name to look up on PATH.
+func isRelativePath(name string) bool {
+	return !filepath.IsAbs(name) && strings.ContainsAny(name, `/`+string(filepath.Separator))
+}
+
+// lookPathIn finds the relative path name in dir, adding the executable
+// extensions on Windows.
+func lookPathIn(dir, name string) (string, error) {
+	if dir == "" {
+		var err error
+		if dir, err = os.Getwd(); err != nil {
+			return "", err
+		}
+	}
+	return exec.LookPath(filepath.Join(dir, name))
 }
 
 // isBatchFile reports whether path is a Windows batch file.

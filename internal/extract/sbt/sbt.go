@@ -97,7 +97,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if err := os.WriteFile(filepath.Join(src, "JvmupExportPlugin.scala"), pluginSource, 0o644); err != nil {
 		return nil, err
 	}
-	metaTarget, removeMetaTarget, err := metaTargetDir(dir, tmp)
+	metaTarget, removeMetaTarget, err := metaTargetDir(dir, tmp, readSbtVersion(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -125,11 +125,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	args, env := invocation(props, commands, runtime.GOOS, os.Getenv("JAVA_TOOL_OPTIONS"))
 	var logBuf tailBuffer
-	cmd := extract.Command(ctx, bin, args...)
+	cmd := extract.Command(ctx, dir, bin, args...)
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	cmd.Dir = dir
 	cmd.Stdin = nil
 	if opts.Log != nil {
 		cmd.Stdout = io.MultiWriter(opts.Log, &logBuf)

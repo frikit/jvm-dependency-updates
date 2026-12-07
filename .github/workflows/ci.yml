@@ -110,6 +110,12 @@ jobs:
             bin/jvmup check "$d" --no-color
             echo "::endgroup::"
           done
+      # sbt 2 on Windows compiles the meta-build in project/target when the
+      # project is on another drive than %TEMP% (D: and C: here).
+      - name: No jvmup files left in the fixtures
+        run: |
+          left=$(compgen -G 'testdata/*/project/target/jvmup-meta-*' || true)
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi
 
   plugins:
     name: Plugin (${{ matrix.tool }})
