@@ -6,6 +6,19 @@ change behaviour.
 
 ## Unreleased
 
+- sbt: other `crossScalaVersions` are checked. A dependency is offered only
+  versions published for every Scala version the project builds for;
+  dependencies declared only for some of them (`scala3-library`,
+  `scala-library` 2.12, compiler plugins) get their own rows, labelled with
+  their Scala version, such as `(Scala 3.3.1)`. Existing `scala-library` rows
+  of cross-built projects gain the same label. When newer versions exist but
+  none is published for every Scala version, the row is unchecked with the
+  reason, as for other version qualifiers. The export gains `crossBuilds`
+  and results gain `scalaVersions` and `crossArtifacts`. This adds rows to
+  cross-built sbt projects, so `--fail-on-updates` can exit 1 and `--strict`
+  can exit 2 where they did not. A project sbt cannot evaluate at another
+  Scala version is warned about and checked at its current one.
+
 ## 0.4.0 — 2026-12-07
 
 - When a repository fails and another answers, the result is still

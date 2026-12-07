@@ -123,9 +123,11 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   replaces through an explicit `dependencySubstitution` rule is looked up
   as declared; dependencies declared only in JVM test suites
   (`testing.suites`, such as `useJUnitJupiter()`) are not exported.
-* Not checked yet: other `crossScalaVersions`
-  than the current one. See
-  [the comparison](docs/comparison.md#what-jvmup-is-missing).
+* sbt: each other `crossScalaVersions` entry reuses the project's
+  resolvers; a project sbt cannot evaluate at that Scala version is warned
+  about and checked only at its current one. `--exclude` on one Scala
+  version's artifact (`cats-core_3`) does not remove a row shared with
+  other Scala versions.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
 * Windows is not supported yet. The code handles `file:` URLs with drive
   letters, `mvnw.cmd`, `mill.bat` and console colours, and the unit tests

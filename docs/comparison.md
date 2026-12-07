@@ -125,28 +125,26 @@ Since 0.4.0: Maven plugin `<dependencies>`, `annotationProcessorPaths`,
 `.mvn/extensions.xml` and active profiles, Gradle included builds and
 `buildSrc`, and the scalafmt version are checked; Gradle plugins' own tool
 dependencies are left out.
+Since 0.5.0: sbt `crossScalaVersions` are checked, showing only updates
+published for all of them.
 
 **Coverage**
 
-1. **`crossScalaVersions`.** Only the current `scalaVersion` is checked, so
-   an update missing for another Scala version goes unnoticed. Scala Steward
-   checks every Scala version; sbt-updates shows only updates available for
-   all of them.
-2. **Maven requirement of plugin updates.** versions-maven-plugin groups
+1. **Maven requirement of plugin updates.** versions-maven-plugin groups
    plugin updates by the Maven version they need.
 
 **Policy**
 
-3. **Ignore rules by version** (exact, regex, "stay on 2.x") and caps on
+2. **Ignore rules by version** (exact, regex, "stay on 2.x") and caps on
    update kind (patch or minor only). `--exclude` works on coordinates only.
-4. **Minimum release age.** `maven-metadata.xml` has no per-version dates;
+3. **Minimum release age.** `maven-metadata.xml` has no per-version dates;
    Renovate takes them from the candidate POM's `Last-Modified` header.
-5. **Ignore markers in build files**, such as `// scala-steward:off` or
+4. **Ignore markers in build files**, such as `// scala-steward:off` or
    `# @pin`.
-6. **Pre-release current versions.** From `1.5.0-alpha01` jvmup offers the
+5. **Pre-release current versions.** From `1.5.0-alpha01` jvmup offers the
    newest pre-release (`1.14.0-alpha02`); versions-maven-plugin and Renovate
    offer the newest stable (`1.13.1`). Showing both may be more useful.
-7. **Check that the candidate exists.** Renovate fetches the candidate's
+6. **Check that the candidate exists.** Renovate fetches the candidate's
    POM and drops versions that return 404, which guards against stale
    proxy metadata.
 

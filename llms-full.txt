@@ -132,9 +132,11 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   replaces through an explicit `dependencySubstitution` rule is looked up
   as declared; dependencies declared only in JVM test suites
   (`testing.suites`, such as `useJUnitJupiter()`) are not exported.
-* Not checked yet: other `crossScalaVersions`
-  than the current one. See
-  [the comparison](docs/comparison.md#what-jvmup-is-missing).
+* sbt: each other `crossScalaVersions` entry reuses the project's
+  resolvers; a project sbt cannot evaluate at that Scala version is warned
+  about and checked only at its current one. `--exclude` on one Scala
+  version's artifact (`cats-core_3`) does not remove a row shared with
+  other Scala versions.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
 * Windows is not supported yet. The code handles `file:` URLs with drive
   letters, `mvnw.cmd`, `mill.bat` and console colours, and the unit tests
@@ -237,24 +239,26 @@ declares.
 
 ```
 root
-  Dependency                              Current  Patch       Minor  Major
-  org.scala-lang:scala-library [compile]  2.13.12  -> 2.13.18  -      -
-  org.slf4j:slf4j-api [compile]           1.7.36   -           -      -> 2.0.20
+  Dependency                                              Current  Patch       Minor      Major
+  org.scala-lang:scala-library [compile] (Scala 2.13.12)  2.13.12  -> 2.13.18  -          -
+  org.slf4j:slf4j-api [compile]                           1.7.36   -           -          -> 2.0.20
+  org.scala-lang:scala3-library [compile] (Scala 3.3.1)   3.3.1    -> 3.3.9    -> 3.10.1  -
 
 core
-  Dependency                              Current     Patch          Minor          Major
-  org.scala-lang:scala-library [compile]  2.13.12     -> 2.13.18     -              -
-  org.typelevel:cats-core [compile]       2.9.0       -              -> 2.13.0      -
-  com.google.guava:guava [compile]        32.0.0-jre  -> 32.0.1-jre  -> 32.1.3-jre  -> 33.8.0-jre
-  org.scalameta:munit [test]              0.7.29      -              -              -> 1.3.6
+  Dependency                                              Current     Patch          Minor          Major
+  org.scala-lang:scala-library [compile] (Scala 2.13.12)  2.13.12     -> 2.13.18     -              -
+  org.typelevel:cats-core [compile]                       2.9.0       -              -> 2.13.0      -
+  com.google.guava:guava [compile]                        32.0.0-jre  -> 32.0.1-jre  -> 32.1.3-jre  -> 33.8.0-jre
+  org.scalameta:munit [test]                              0.7.29      -              -              -> 1.3.6
+  org.scala-lang:scala3-library [compile] (Scala 3.3.1)   3.3.1       -> 3.3.9       -> 3.10.1      -
 
 project (sbt build)
   Plugins
   Dependency                            Current  Patch     Minor      Major
-  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.1  -> 2.1.2
+  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.2  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-8 outdated (7 distinct), 0 current, 0 unchecked
+10 outdated (8 distinct), 0 current, 0 unchecked
 ```
 
 * One section per module. Build plugins and the build tool itself are in
@@ -263,8 +267,13 @@ project (sbt build)
 * **Patch / Minor / Major** show the newest version at each level. `-` means
   none.
 * `[compile]`, `[test]`, … is the declared scope or configuration.
-* The summary counts rows; "(7 distinct)" means one dependency appears in
-  more than one module (here `scala-library`).
+* This build is also cross-built for Scala 3 (`crossScalaVersions`), and
+  every Scala version is checked. `(Scala 3.3.1)` marks a row only that
+  Scala version declares; rows without it are declared for every Scala
+  version, and their updates are offered only when published for all of
+  them (`cats-core_2.13` and `cats-core_3`).
+* The summary counts rows; "(8 distinct)" means some updates appear in
+  more than one module (here `scala-library` and `scala3-library`).
 
 When a repository fails, an `Error` line above the summary names it; the
 check still uses the repositories that answered. For example, a build that
@@ -431,6 +440,13 @@ summary always counts everything:
   others answered; the status was decided without them, so a newer version
   may be missing. Omitted when every repository answered (see
   [failing repositories](repositories-and-credentials.md#failing-repositories)).
+* `scalaVersions`: in a cross-built sbt module, the Scala versions that
+  declare this dependency, when not all of them do. Text and Markdown show
+  it after the coordinate: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`.
+* `crossArtifacts`: the other physical artifacts (`group:artifact`) the
+  module's other Scala versions use for this dependency; updates are only
+  offered when published for all of them (see
+  [version rules](version-rules.md#cross-built-scala-modules)).
 * `summary.unchecked` counts both `unchecked` and `missing` results.
 
 Example with `jq` — list outdated coordinates and their newest version:
@@ -755,6 +771,33 @@ checked.
 `scalap` stay on their binary line: 2.12.x is only offered 2.12.y, never 2.13
 or 3. `scala3-library` follows the normal rules.
 
+## Cross-built Scala modules
+
+An sbt module with other `crossScalaVersions` is checked for each of them
+(the model's [`crossBuilds`](integration/model.md#cross-builds)):
+
+* A dependency declared for every Scala version, or for the module's own
+  and some others, is one row. It is only offered versions published for
+  every artifact those Scala versions use: `cats-core` 2.9.0 on 2.13 and 3
+  is offered 2.10.0 only if both `cats-core_2.13` and `cats-core_3` have it.
+* When newer versions exist but none is published for all of them, the row
+  is **unchecked** ("newer versions are not published for every Scala
+  version, e.g. 2.10.0 is not published as org.typelevel:cats-core_3")
+  rather than current.
+* A cross artifact that is missing makes the row **missing**; one whose
+  lookup failed in every repository makes it **unchecked** ("repository
+  lookup failed for …"). A repository that failed for it while others
+  answered is listed in `incompleteRepositories`.
+* A dependency found only in cross builds, or with another version there,
+  is its own row. Each Scala version's `scala-library` is therefore its own
+  row and stays on its binary line.
+* A row that not every Scala version of the module declares names the ones
+  that do: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`, or
+  `org.typelevel:kind-projector [compiler-plugin] (Scala 2.13.12, 2.12.18)`
+  for a compiler plugin used only with Scala 2.
+* Rows keep declaration order: the module's own dependencies first, then
+  those found only in cross builds, in `crossScalaVersions` order.
+
 ## Managed versions
 
 A version owned by something else is reported as **managed** and not looked
@@ -783,7 +826,7 @@ Selectors are reported as **unchecked** ("dynamic version"): ranges
 | `current` | the newest eligible version is in use |
 | `managed` | a parent, BOM, platform or dependency management owns the version |
 | `missing` | no declared repository has the artifact |
-| `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, exporter reason) |
+| `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, no newer version for every Scala version, exporter reason) |
 
 `missing` and `unchecked` count as incomplete for `--strict`.
 
@@ -1375,6 +1418,7 @@ easiest way to see real examples.
 | `name` | yes | module name shown in the report |
 | `build` | no | the nested build the module belongs to, such as a Gradle included build (`:build-logic`) or `:buildSrc`; absent for the main build |
 | `scalaVersion`, `scalaBinaryVersion` | no | informational |
+| `crossBuilds` | no | the module evaluated at its other Scala versions (sbt `crossScalaVersions`); see [cross builds](#cross-builds) |
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
@@ -1394,6 +1438,44 @@ easiest way to see real examples.
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
 | `unchecked` | no | if set, the dependency is not looked up and is reported as unchecked with this reason |
+
+## Cross builds
+
+A module built for more than one Scala version lists the others in
+`crossBuilds`, one entry per Scala version other than the module's own
+`scalaVersion`:
+
+```json
+"crossBuilds": [
+  { "scalaVersion": "3.3.1", "scalaBinaryVersion": "3",
+    "dependencies": [
+      { "group": "org.scala-lang", "artifact": "scala3-library_3", "name": "scala3-library", "version": "3.3.1", "kind": "language" },
+      { "group": "org.typelevel", "artifact": "cats-core_3", "name": "cats-core", "version": "2.9.0" },
+      { "group": "com.google.guava", "artifact": "guava", "version": "32.0.0-jre" }
+    ] }
+]
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `scalaVersion` | yes | the Scala version this entry was evaluated at |
+| `scalaBinaryVersion` | no | informational |
+| `dependencies` | yes | **every** dependency declared for that Scala version, as in the module's own list |
+
+`dependencies` is the full list, including dependencies identical to the
+module's own (`guava` above). The check needs that to tell "declared for this
+Scala version too" from "not declared for it". Repositories are the
+module's. The check matches dependencies across Scala versions by `group`,
+`name` (else `artifact`) and `version`:
+
+* declared for the module's own Scala version: one result, whose updates
+  are only those published for every physical artifact the Scala versions
+  use (`cats-core_2.13` and `cats-core_3`);
+* declared only in cross builds, or with another version there
+  (`scala3-library_3`, `scala-library` 2.12.18, a compiler plugin for
+  Scala 2 only): its own result.
+
+See [version rules](../version-rules.md#cross-built-scala-modules).
 
 ## Repository
 
@@ -1421,7 +1503,7 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`incompleteRepositories`) is described in
+`incompleteRepositories`, `scalaVersions`, `crossArtifacts`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 
@@ -1507,7 +1589,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
 | `internal/version` | Maven `ComparableVersion` ordering, pre-releases, flavours, patch/minor/major classification, dynamic selectors |
-| `internal/check` | model → results; repository routing, filters, error grouping |
+| `internal/check` | model → results; repository routing, filters, error grouping, cross-built Scala modules |
 | `internal/report` | text, JSON and Markdown output |
 | `plugins/<tool>` | optional build-tool plugins that run the binary (independent builds) |
 
@@ -1517,7 +1599,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 
 | Tool | How it reads the build |
 |---|---|
-| sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. |
+| sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. |
 | Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
 | Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows. Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); dependencies replaced by explicit substitution rules are not recognised, and a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. |
@@ -1706,28 +1788,26 @@ Since 0.4.0: Maven plugin `<dependencies>`, `annotationProcessorPaths`,
 `.mvn/extensions.xml` and active profiles, Gradle included builds and
 `buildSrc`, and the scalafmt version are checked; Gradle plugins' own tool
 dependencies are left out.
+Since 0.5.0: sbt `crossScalaVersions` are checked, showing only updates
+published for all of them.
 
 **Coverage**
 
-1. **`crossScalaVersions`.** Only the current `scalaVersion` is checked, so
-   an update missing for another Scala version goes unnoticed. Scala Steward
-   checks every Scala version; sbt-updates shows only updates available for
-   all of them.
-2. **Maven requirement of plugin updates.** versions-maven-plugin groups
+1. **Maven requirement of plugin updates.** versions-maven-plugin groups
    plugin updates by the Maven version they need.
 
 **Policy**
 
-3. **Ignore rules by version** (exact, regex, "stay on 2.x") and caps on
+2. **Ignore rules by version** (exact, regex, "stay on 2.x") and caps on
    update kind (patch or minor only). `--exclude` works on coordinates only.
-4. **Minimum release age.** `maven-metadata.xml` has no per-version dates;
+3. **Minimum release age.** `maven-metadata.xml` has no per-version dates;
    Renovate takes them from the candidate POM's `Last-Modified` header.
-5. **Ignore markers in build files**, such as `// scala-steward:off` or
+4. **Ignore markers in build files**, such as `// scala-steward:off` or
    `# @pin`.
-6. **Pre-release current versions.** From `1.5.0-alpha01` jvmup offers the
+5. **Pre-release current versions.** From `1.5.0-alpha01` jvmup offers the
    newest pre-release (`1.14.0-alpha02`); versions-maven-plugin and Renovate
    offer the newest stable (`1.13.1`). Showing both may be more useful.
-7. **Check that the candidate exists.** Renovate fetches the candidate's
+6. **Check that the candidate exists.** Renovate fetches the candidate's
    POM and drops versions that return 404, which guards against stale
    proxy metadata.
 
@@ -2825,6 +2905,19 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+- sbt: other `crossScalaVersions` are checked. A dependency is offered only
+  versions published for every Scala version the project builds for;
+  dependencies declared only for some of them (`scala3-library`,
+  `scala-library` 2.12, compiler plugins) get their own rows, labelled with
+  their Scala version, such as `(Scala 3.3.1)`. Existing `scala-library` rows
+  of cross-built projects gain the same label. When newer versions exist but
+  none is published for every Scala version, the row is unchecked with the
+  reason, as for other version qualifiers. The export gains `crossBuilds`
+  and results gain `scalaVersions` and `crossArtifacts`. This adds rows to
+  cross-built sbt projects, so `--fail-on-updates` can exit 1 and `--strict`
+  can exit 2 where they did not. A project sbt cannot evaluate at another
+  Scala version is warned about and checked at its current one.
 
 ## 0.4.0 — 2026-12-07
 
