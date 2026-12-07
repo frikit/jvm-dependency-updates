@@ -1,7 +1,6 @@
 package gradle
 
 import (
-	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,13 +15,26 @@ import (
 type exportExtras struct {
 	// BuildDirectories are the settings directory and every project directory.
 	BuildDirectories []string `json:"buildDirectories"`
-	Modules          []struct {
+	// IncludedBuilds are the builds this build includes, by name and directory.
+	IncludedBuilds []includedBuild `json:"includedBuilds"`
+	// ForcedBuilds are the included builds that only jvmup's request for
+	// their :help task configures.
+	ForcedBuilds []string `json:"forcedBuilds"`
+	Modules      []struct {
+		// Coordinates are the project's group:name, which Gradle substitutes
+		// for an external dependency when the build is included.
+		Coordinates  string `json:"coordinates"`
 		Dependencies []struct {
 			// SourceSetScope marks a dependency in a configuration of a Java or
 			// Kotlin source set (implementation, testImplementation, ...).
 			SourceSetScope bool `json:"sourceSetScope"`
 		} `json:"dependencies"`
 	} `json:"modules"`
+}
+
+type includedBuild struct {
+	Name string `json:"name"`
+	Dir  string `json:"dir"`
 }
 
 // buildWords are the words written in a build's own files: build scripts,
@@ -47,16 +59,23 @@ func settingsFile(dir string) bool {
 	return regularFile(filepath.Join(dir, "settings.gradle")) || regularFile(filepath.Join(dir, "settings.gradle.kts"))
 }
 
+// buildDir is a directory with build files. Nested builds (buildSrc and
+// included builds) also hold convention plugins, whose Kotlin, Java and Groovy
+// sources declare dependencies, so those sources are read too.
+type buildDir struct {
+	path   string
+	nested bool
+}
+
 // readBuildWords reads the build files below dirs. The first directory is the
-// main build's; a directory below it with its own settings file, or named
-// buildSrc, is a nested build whose Kotlin, Java and Groovy sources are read
-// too, because convention plugins declare dependencies there.
-func readBuildWords(dirs []string) (buildWords, error) {
+// main build's root; it must exist. A directory below any of them with its own
+// settings file, or named buildSrc, is a nested build.
+func readBuildWords(dirs []buildDir) (buildWords, error) {
 	w := buildWords{whole: map[string]bool{}, parts: map[string]bool{}}
 	visited := map[string]bool{}
-	for i, top := range dirs {
-		top = filepath.Clean(top)
-		nested := map[string]bool{}
+	for i, dir := range dirs {
+		top := filepath.Clean(dir.path)
+		nested := map[string]bool{filepath.Dir(top): dir.nested}
 		err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if path == top {
@@ -124,16 +143,8 @@ func (w buildWords) pluginTool(d model.Dependency, sourceSetScope bool) bool {
 }
 
 // dropPluginTools removes the dependencies that plugins added to their own
-// tool configurations. The export's buildDirectories name the files to read.
-func dropPluginTools(p *model.Project, data []byte) error {
-	var extras exportExtras
-	if err := json.Unmarshal(data, &extras); err != nil {
-		return err
-	}
-	words, err := readBuildWords(append([]string{p.Root}, extras.BuildDirectories...))
-	if err != nil {
-		return err
-	}
+// tool configurations.
+func dropPluginTools(p *model.Project, extras *exportExtras, words buildWords) {
 	for i := range p.Modules {
 		m := &p.Modules[i]
 		kept := m.Dependencies[:0]
@@ -145,5 +156,4 @@ func dropPluginTools(p *model.Project, data []byte) error {
 		}
 		m.Dependencies = kept
 	}
-	return nil
 }

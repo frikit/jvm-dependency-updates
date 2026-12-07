@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -66,24 +67,44 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		cmd.Stdout = io.MultiWriter(&tail, opts.Log)
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := run(cmd); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
+	runErr := run(cmd)
+	if runErr != nil && ctx.Err() != nil {
+		runErr = ctx.Err()
+	}
+	main, nested, err := readExports(output)
+	if runErr != nil {
+		// The main build is exported before Gradle configures the included builds
+		// that only jvmup asks for. Their failure must not fail an export that
+		// worked before they were exported.
+		if err != nil || ctx.Err() != nil || len(main.extras.ForcedBuilds) == 0 {
+			return nil, fmt.Errorf("gradle export in %s: %w\n%s", root, runErr, bytes.TrimSpace(tail))
 		}
-		return nil, fmt.Errorf("gradle export in %s: %w\n%s", root, err, bytes.TrimSpace(tail))
-	}
-	data, err := os.ReadFile(output)
-	if err != nil {
-		return nil, fmt.Errorf("read Gradle export: %w", err)
-	}
-	p, err := parseModel(data)
-	if err != nil {
+		main.project.Warnings = append(main.project.Warnings, fmt.Sprintf(
+			"Gradle failed (%v) after the export, while configuring included builds %s for it; see the log with --verbose",
+			runErr, strings.Join(main.extras.ForcedBuilds, ", ")))
+	} else if err != nil {
 		return nil, err
 	}
-	if err := dropPluginTools(p, data); err != nil {
+	p := main.project
+	dirs := []buildDir{{path: p.Root}}
+	for _, e := range append([]*buildExport{main}, nested...) {
+		for _, dir := range append([]string{e.project.Root}, e.extras.BuildDirectories...) {
+			dirs = append(dirs, buildDir{dir, e != main})
+		}
+	}
+	words, err := readBuildWords(dirs)
+	if err != nil {
 		return nil, fmt.Errorf("read Gradle build files: %w", err)
 	}
-	if err := addCatalogSources(p); err != nil {
+	for _, e := range append([]*buildExport{main}, nested...) {
+		dropPluginTools(e.project, &e.extras, words)
+	}
+	mergeNested(main, nested)
+	buildRoots := map[string]string{}
+	for _, e := range nested {
+		buildRoots[e.path] = e.project.Root
+	}
+	if err := addCatalogSources(p, buildRoots); err != nil {
 		return nil, fmt.Errorf("read Gradle version catalog: %w", err)
 	}
 	wrapper, err := wrapperModule(p.Root)

@@ -32,7 +32,8 @@ func TestMain(m *testing.M) {
 
 // fakeWrite writes JVMUP_FAKE_CONTENT to the path in the argument that starts
 // with JVMUP_FAKE_PREFIX and prints the path. With JVMUP_FAKE_LEAK set, it
-// first starts a child that keeps stdout open and writes its PID there.
+// first starts a child that keeps stdout open and writes its PID there. It
+// exits with JVMUP_FAKE_EXIT, 0 by default.
 func fakeWrite() int {
 	prefix := os.Getenv("JVMUP_FAKE_PREFIX")
 	for _, arg := range os.Args[1:] {
@@ -52,7 +53,8 @@ func fakeWrite() int {
 				}
 				os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0600)
 			}
-			return 0
+			code, _ := strconv.Atoi(os.Getenv("JVMUP_FAKE_EXIT"))
+			return code
 		}
 	}
 	fmt.Fprintln(os.Stderr, "no argument with prefix", prefix)

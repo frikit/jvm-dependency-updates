@@ -113,8 +113,12 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
 * Credentials and mirrors are covered by unit tests only.
 * Maven: modules of active profiles are exported, but dependencies,
-  plugins and BOM imports declared inside profiles are not. Gradle included
-  builds and `buildSrc` are not exported.
+  plugins and BOM imports declared inside profiles are not.
+* Gradle: dependencies behind repository content filters (`content { }`,
+  `exclusiveContent`) are unchecked; a dependency that an included build
+  replaces through an explicit `dependencySubstitution` rule is looked up
+  as declared; dependencies declared only in JVM test suites
+  (`testing.suites`, such as `useJUnitJupiter()`) are not exported.
 * A failing repository does not turn a dependency "unchecked" when another
   repository answered; the failure is reported and `--strict` exits 2.
 * Not checked yet: other `crossScalaVersions`

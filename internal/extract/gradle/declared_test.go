@@ -83,12 +83,22 @@ func TestReadBuildWords(t *testing.T) {
 		"app/src/main/resources/small.kts":            `resource-script`,
 		"app/src/main/resources/not-a-build-file.txt": `text-word`,
 	})
-	writeFiles(t, outside, map[string]string{"build.gradle": `dependencies { flatScope 'g:flat-lib:1' }`})
-	w, err := readBuildWords([]string{root, outside, root})
+	writeFiles(t, outside, map[string]string{
+		"build.gradle":            `dependencies { flatScope 'g:flat-lib:1' }`,
+		"src/main/kotlin/Flat.kt": `val flatSource = "flat-source"`,
+	})
+	shared := t.TempDir()
+	writeFiles(t, shared, map[string]string{
+		"settings.gradle.kts":              `rootProject.name = "shared"`,
+		"src/main/kotlin/SharedPlugin.kt":  `val shared = "shared-source"`,
+		"build/classes/Generated.kt":       `shared-generated`,
+		"buildSrc/src/main/kotlin/Deep.kt": `val deep = "deep-source"`,
+	})
+	w, err := readBuildWords([]buildDir{{path: root}, {path: outside}, {path: root}, {path: shared, nested: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, word := range []string{"include", "catalog-lib", "app-lib", "appScope", "buildSrcScope", "buildsrc-lib", "logic-lib", "resource-script", "flatScope", "flat-lib", "configurations.logicScope"} {
+	for _, word := range []string{"include", "catalog-lib", "app-lib", "appScope", "buildSrcScope", "buildsrc-lib", "logic-lib", "resource-script", "flatScope", "flat-lib", "configurations.logicScope", "shared-source", "deep-source"} {
 		if !w.whole[word] {
 			t.Errorf("missing word %q", word)
 		}
@@ -96,15 +106,15 @@ func TestReadBuildWords(t *testing.T) {
 	if !w.parts["logicScope"] {
 		t.Error("missing dot-separated part logicScope")
 	}
-	for _, word := range []string{"app-source", "generatedScope", "cacheScope", "generated-logic", "readme-word", "text-word", strings.Repeat("x", maxBuildFile+1)} {
+	for _, word := range []string{"app-source", "flat-source", "shared-generated", "generatedScope", "cacheScope", "generated-logic", "readme-word", "text-word", strings.Repeat("x", maxBuildFile+1)} {
 		if w.whole[word] {
 			t.Errorf("unexpected word %q", word)
 		}
 	}
-	if _, err := readBuildWords([]string{filepath.Join(root, "missing")}); err == nil {
+	if _, err := readBuildWords([]buildDir{{path: filepath.Join(root, "missing")}}); err == nil {
 		t.Error("no error for a missing build directory")
 	}
-	if _, err := readBuildWords([]string{root, filepath.Join(root, "missing")}); err != nil {
+	if _, err := readBuildWords([]buildDir{{path: root}, {path: filepath.Join(root, "missing")}}); err != nil {
 		t.Errorf("error for a missing extra directory: %v", err)
 	}
 }
@@ -131,13 +141,20 @@ func TestDropPluginTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := parseModel(data)
+	file := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := readExport(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dropPluginTools(p, data); err != nil {
+	words, err := readBuildWords([]buildDir{{path: root}, {path: flat}})
+	if err != nil {
 		t.Fatal(err)
 	}
+	p := e.project
+	dropPluginTools(p, &e.extras, words)
 	var got []string
 	for _, d := range p.Modules[0].Dependencies {
 		got = append(got, d.Artifact)

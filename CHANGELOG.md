@@ -6,6 +6,24 @@ change behaviour.
 
 ## Unreleased
 
+- Gradle: included builds (also those included in `pluginManagement`) and
+  `buildSrc` are exported, so their dependencies and plugins are new rows.
+  Their modules come after the main build's and are named by their place in
+  the build tree, as Gradle names tasks: `:build-logic`, `:libs:core`,
+  `:buildSrc`, `:libs:buildSrc`. Each carries the nested build in the
+  model's `build` field and the repositories that build declares. Their
+  dependencies keep the kind `library`. To configure every included build,
+  jvmup asks for the `:help` task of each one Gradle has not configured by
+  then (one with explicit `dependencySubstitution`); Gradle may create
+  `.gradle` or `build` directories there, as it does for any build it
+  configures. If such a build fails to configure, the export still succeeds
+  with a warning. An included build that exports nothing is named in a
+  warning.
+  Dependencies whose `group:name` is a project of an included build are
+  now unchecked ("Built by included build :libs") instead of "missing from
+  declared repositories". On detekt this adds 28 rows (14 on detekt 1.23); on Exposed, 4.
+  `--fail-on-updates` can exit 1 and `--strict` exit 2 where they did not.
+
 - Gradle: dependencies that plugins add to tool configurations of their own
   are no longer reported, so there are fewer rows and fewer updates. On
   Exposed this removes 218 of 528 rows: binary-compatibility-validator's

@@ -4,8 +4,13 @@ import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.attributes.Category
 import org.gradle.api.initialization.resolve.RepositoriesMode
 
-// Included builds and buildSrc receive the same init script.
-if (gradle.parent != null) return
+// Included builds and buildSrc receive the same init script. Each build
+// writes its own file; jvmup merges them.
+def nested = gradle.parent != null
+def exportFile = { File dir ->
+    def out = new File(System.getProperty('jvmup.out'))
+    nested ? new File(out.parentFile, 'nested-' + dir.canonicalPath.md5() + '.json') : out
+}
 
 def pluginRequests = [:].withDefault { [] }
 // The `kotlin-dsl` accessor requests the plugin version that this Gradle
@@ -140,6 +145,18 @@ def libraryDependencies(project) {
 
 gradle.settingsEvaluated { settings ->
     gradle.projectsEvaluated {
+        // Gradle has configured the included builds that the main build needs. One
+        // with explicit substitutions is configured only when one of its tasks
+        // runs, so ask for its :help. jvmup tolerates a failure there.
+        def forced = nested ? [] : gradle.includedBuilds.findAll {
+            !new File(new File(System.getProperty('jvmup.out')).parentFile,
+                'nested-' + it.projectDir.canonicalPath.md5() + '.json').exists()
+        }
+        if (forced) {
+            gradle.rootProject.tasks.named('help').configure { help ->
+                forced.each { help.dependsOn(it.task(':help')) }
+            }
+        }
         def management = settings.dependencyResolutionManagement
         def pluginRepos = settings.pluginManagement.repositories
         def pluginRepositories = pluginRepos.empty ?
@@ -182,12 +199,16 @@ gradle.settingsEvaluated { settings ->
                 first
             }
             [name: project.path, dependencies: distinct, repositories: mavenRepositories(repos),
-             pluginRepositories: pluginRepositories]
+             pluginRepositories: pluginRepositories,
+             // Read by jvmup to find dependencies an included build provides; not part of the model.
+             coordinates: "${project.group}:${project.name}".toString()]
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
                      root: gradle.rootProject.projectDir.absolutePath, modules: modules,
                      // Read by jvmup to find the build's own files; not part of the model.
-                     buildDirectories: ([settings.settingsDir] + gradle.rootProject.allprojects*.projectDir)*.absolutePath.unique()]
-        new File(System.getProperty('jvmup.out')).setText(JsonOutput.toJson(model), 'UTF-8')
+                     buildDirectories: ([settings.settingsDir] + gradle.rootProject.allprojects*.projectDir)*.absolutePath.unique(),
+                     includedBuilds: gradle.includedBuilds.collect { [name: it.name, dir: it.projectDir.absolutePath] },
+                     forcedBuilds: forced*.name]
+        exportFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(model), 'UTF-8')
     }
 }
