@@ -141,7 +141,7 @@ Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. o
 See [troubleshooting](troubleshooting.md).
 
 Up-to-date and BOM-managed dependencies are hidden; add `--show-current` to
-list them.
+list them. `--format json` always lists them.
 
 ## 4. Next steps
 

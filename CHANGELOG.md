@@ -48,6 +48,9 @@ change behaviour.
   (`missing: missing from declared repositories`, `unchecked: dynamic
   version`). `--strict` still treats both as incomplete. Scripts that want
   the old total can add `.summary.unchecked + (.summary.missing // 0)`.
+- Breaking: `--format json` lists every row, `current` ones included;
+  `--show-current` now only affects text and Markdown. Scripts that relied
+  on JSON leaving out current rows should filter on `.status`.
 
 ## 0.6.0 — 2026-12-07
 

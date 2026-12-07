@@ -16,6 +16,8 @@ import (
 )
 
 type Options struct {
+	// ShowCurrent also lists current and managed rows in text and markdown.
+	// JSON always lists every row.
 	ShowCurrent bool
 	Color       bool // Enable terminal colors for text output.
 }
@@ -31,7 +33,7 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	counts, distinct := summarize(r)
 	visible := make([]check.Result, 0, len(r.Results))
 	for _, v := range r.Results {
-		if opts.ShowCurrent || (v.Status != "current" && (v.Status != "managed" || format == "json")) {
+		if format == "json" || opts.ShowCurrent || (v.Status != "current" && v.Status != "managed") {
 			visible = append(visible, v)
 		}
 	}

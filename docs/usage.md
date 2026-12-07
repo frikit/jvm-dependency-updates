@@ -17,7 +17,7 @@ Flags may come before or after the directory (`jvmup . --format json`).
 | `--fail-on-updates` | off | exit 1 when anything is outdated |
 | `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
 | `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
-| `--show-current` | off | also list up-to-date and managed dependencies |
+| `--show-current` | off | also list up-to-date and managed dependencies in text and markdown (JSON always lists them) |
 | `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
@@ -99,9 +99,8 @@ repositories`) and the repositories that failed (`outdated (backup failed)`):
 
 ### json
 
-Stable, machine-readable output. It lists outdated, managed, missing and
-unchecked results; add `--show-current` to include current ones too. The
-summary always counts everything:
+Stable, machine-readable output. It lists every result, whatever its
+status, with or without `--show-current`, and the summary counts them:
 
 ```json
 {

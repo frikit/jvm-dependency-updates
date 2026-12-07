@@ -192,7 +192,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&c.failOnUpdates, "fail-on-updates", false, "exit 1 when updates are available")
 	fs.BoolVar(&c.strict, "strict", false, "exit 2 when any dependency could not be checked")
 	fs.BoolVar(&c.pre, "pre-release", false, "also offer pre-releases for stable versions")
-	fs.BoolVar(&c.showCurrent, "show-current", false, "also list up-to-date dependencies")
+	fs.BoolVar(&c.showCurrent, "show-current", false, "also list up-to-date and managed dependencies in text and markdown (JSON always lists them)")
 	fs.BoolVar(&c.verbose, "v", false, "show the build tool's output on stderr")
 	fs.BoolVar(&c.noColor, "no-color", false, "disable colours")
 	fs.Var(&c.include, "include", "only check group:artifact patterns, e.g. 'org.typelevel:*' (repeatable)")

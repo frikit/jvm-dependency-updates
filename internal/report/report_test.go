@@ -73,7 +73,8 @@ func TestDisplayOptions(t *testing.T) {
 		if err := Write(&shown, example(), format, Options{ShowCurrent: true, Color: true}); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(plain.String(), "stable") || !strings.Contains(shown.String(), "stable") {
+		// JSON lists every row; --show-current only changes text and markdown.
+		if strings.Contains(plain.String(), "stable") != (format == "json") || !strings.Contains(shown.String(), "stable") {
 			t.Error(format, "current visibility")
 		}
 		if strings.Contains(plain.String(), "owned") != (format == "json") || !strings.Contains(shown.String(), "parent org.example:parent") {
