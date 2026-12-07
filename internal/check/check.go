@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -116,9 +118,21 @@ func matches(patterns []string, value string) bool {
 	return false
 }
 
+// managed reports whether owner names a version owner the check leaves
+// alone: one of the words below, alone or followed by a separator such as a
+// space ("bom org.example:bom", "platform(project(:versions))"). A longer word
+// ("bombastic", "parentheses") is only informational, like "property x".
 func managed(owner string) bool {
-	for _, prefix := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform"} {
-		if strings.HasPrefix(owner, prefix) {
+	for _, word := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform"} {
+		rest, ok := strings.CutPrefix(owner, word)
+		if !ok {
+			continue
+		}
+		if rest == "" {
+			return true
+		}
+		next, _ := utf8.DecodeRuneInString(rest)
+		if !unicode.IsLetter(next) && !unicode.IsDigit(next) && !strings.ContainsRune("-_.", next) {
 			return true
 		}
 	}

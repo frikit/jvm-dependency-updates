@@ -19,6 +19,12 @@ change behaviour.
   load: the old names are read too. To adapt, read
   `.uncheckedReason // .unchecked` (and `.artifact // .module`) in scripts that
   must work with both versions.
+- `managedBy` must name its owner word on its own: `bom x`, `parent x`,
+  `platform(...)` and `dependencyManagement [version]` are managed as before,
+  but a value that merely starts with the letters, such as `bombastic` or
+  `parentheses`, is now informational and the dependency is looked up. No
+  exporter writes such values; a hand-written model that does gains rows
+  (`--fail-on-updates`).
 
 ## 0.6.0 — 2026-12-07
 

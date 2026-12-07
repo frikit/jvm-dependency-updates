@@ -231,6 +231,40 @@ func TestManagedOwnersSkipLookup(t *testing.T) {
 	}
 }
 
+func TestManagedOwners(t *testing.T) {
+	cases := []struct {
+		owner string
+		want  bool
+	}{
+		{"parent org.springframework.boot:spring-boot-starter-parent", true},
+		{"parent", true},
+		{"dependencyManagement", true},
+		{"dependencyManagement [version]", true},
+		{"pluginManagement", true},
+		{"bom org.example:versions", true},
+		{"bom com.example:a, com.example:b", true},
+		{"platform", true},
+		{"platform(project(:versions))", true},
+		{"", false},
+		{"bombastic", false},
+		{"parentheses", false},
+		{"platforms", false},
+		{"bom-generator", false},
+		{"bom_x", false},
+		{"bom.x", false},
+		{"bom2", false},
+		{"Bom x", false},
+		{"property jackson.version", false},
+		{"managed-dependencies", false},
+		{"jeka.version", false},
+	}
+	for _, c := range cases {
+		if got := managed(c.owner); got != c.want {
+			t.Errorf("managed(%q) = %v, want %v", c.owner, got, c.want)
+		}
+	}
+}
+
 func TestRepositoryErrorsAreGrouped(t *testing.T) {
 	p := project(library("a", "1"), library("b", "1"), library("c", "1"))
 	r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {

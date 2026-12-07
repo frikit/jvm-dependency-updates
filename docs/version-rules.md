@@ -147,6 +147,9 @@ up; update the owner instead. Exporters set `managedBy` to:
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms).
 
+The word must stand alone: `bom com.example:bom` is managed, `bombastic`
+is not. Any other value is informational.
+
 A version taken from a Maven property (`property X`) is not managed; it is
 checked and the report points at the declaration.
 
