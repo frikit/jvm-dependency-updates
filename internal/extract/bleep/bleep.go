@@ -12,6 +12,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
@@ -131,7 +132,7 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 				return lineErr(item, "resolver type %q is not maven, ivy or maven-folder", kind)
 			}
 		}
-		u, err := url.Parse(uri)
+		u, err := url.Parse(redact.URL(uri))
 		if uri == "" || err != nil || u.Scheme == "" {
 			return lineErr(item, "resolver needs a URI")
 		}

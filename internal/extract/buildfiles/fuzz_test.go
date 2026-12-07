@@ -26,7 +26,7 @@ func FuzzRedact(f *testing.F) {
 		}
 		repo := Repository(s)
 		for _, v := range []string{repo.ID, repo.URL} {
-			if u, err := url.Parse(v); err == nil && u.User != nil && u.Host != "" || redact.HasUserinfo(v) {
+			if u, err := url.Parse(v); err == nil && u.User != nil && u.Host != "" || redact.URLHasUserinfo(v) {
 				t.Fatalf("Repository(%q) = %+v keeps userinfo", s, repo)
 			}
 		}

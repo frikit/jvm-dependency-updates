@@ -1,6 +1,7 @@
 package amper
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,13 +38,25 @@ func TestErrorsEdgeCases(t *testing.T) {
 	}
 }
 
-// A repository URL that net/url rejects (here a bad % escape in the
-// password) used to be quoted whole in the error, password included.
-func TestInvalidRepositoryURLIsRedacted(t *testing.T) {
-	dir := write(t, map[string]string{"module.yaml": "repositories:\n  - https://user:s3cret%zz@nexus.example.com/m2\n"})
-	_, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
-	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "https://nexus.example.com/m2") {
-		t.Fatalf("got %v", err)
+// A password net/url would reject (a bad % escape) or misread (an
+// unencoded /) is removed before the URL is parsed, so the repository is
+// used without it.
+func TestRepositoryPasswordsRemoved(t *testing.T) {
+	for _, raw := range []string{"https://user:s3cret%zz@nexus.example.com/m2", "https://user:12/s3cret@nexus.example.com/m2"} {
+		dir := write(t, map[string]string{"module.yaml": "repositories:\n  - " + raw + "\n"})
+		p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := json.Marshal(p)
+		if strings.Contains(string(out), "s3cret") || !strings.Contains(string(out), `"url":"https://nexus.example.com/m2"`) {
+			t.Errorf("%s: %s", raw, out)
+		}
+	}
+	// A URL that is still invalid is quoted without its userinfo.
+	dir := write(t, map[string]string{"module.yaml": "repositories:\n  - https://user:s3cret@nexus.example.com/%zz\n"})
+	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err == nil || strings.Contains(err.Error(), "s3cret@") {
+		t.Errorf("got %v", err)
 	}
 }
 

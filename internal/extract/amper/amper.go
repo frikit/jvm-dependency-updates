@@ -17,6 +17,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
@@ -398,7 +399,7 @@ func (r *reader) repositories(file string, n *yamlite.Node) error {
 		if location == "mavenLocal" {
 			continue
 		}
-		u, err := url.Parse(location)
+		u, err := url.Parse(redact.URL(location))
 		if err != nil || u.Scheme == "" {
 			return fmt.Errorf("%s: line %d: invalid repository url %q", file, item.Line, buildfiles.Redact(location))
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 const (
@@ -223,9 +224,9 @@ func (x *extractor) repositories(p *props) []model.Repository {
 			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: local repository %s is not searched", p.paths[0], location))
 			continue
 		}
-		u, err := url.Parse(location)
+		u, err := url.Parse(redact.URL(location))
 		if err != nil {
-			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: invalid repository URL %q", p.paths[0], location))
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: invalid repository URL %q", p.paths[0], redact.URL(location)))
 			continue
 		}
 		u.User = nil

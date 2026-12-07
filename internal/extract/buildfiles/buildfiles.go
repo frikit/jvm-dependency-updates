@@ -57,11 +57,11 @@ func Rel(root, path string) string {
 // the last @ counts as userinfo (see package redact). Maven Central's
 // canonical URL maps to model.MavenCentral, so it is looked up only once.
 func Repository(raw string) model.Repository {
-	raw = Redact(strings.TrimSpace(raw))
+	raw = redact.URL(strings.TrimSpace(raw))
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
 		u.User = nil
 		// Escaping can join what whitespace kept apart: redact again.
-		raw = Redact(u.String())
+		raw = redact.URL(u.String())
 	}
 	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
 		return model.MavenCentral

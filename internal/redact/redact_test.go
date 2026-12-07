@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -25,9 +26,9 @@ func TestText(t *testing.T) {
 		{"git+ssh://git@github.com:x/y", "git+ssh://github.com:x/y"},
 		{"https://host/x", "https://host/x"},
 		{"user@host", "user@host"},
-		// Scheme-relative URLs too.
-		{"//u:p%@host/x", "//host/x"},
-		{"see //tok@host", "see //host"},
+		// Text leaves // without a scheme alone: Bazel labels start with it.
+		{"//app:lib,@maven//:guava", "//app:lib,@maven//:guava"},
+		{"see //tok@host", "see //tok@host"},
 		{"", ""},
 	} {
 		if got := Text(tc.in); got != tc.want {
@@ -49,22 +50,35 @@ func TestURL(t *testing.T) {
 		{"https://u:pa/ss@host/x", "https://host/x"},
 		{"https://u:p@ss/w@host/x", "https://host/x"},
 		{"https://u:p@host:port/m2", "https://host:port/m2"},
+		// A whole scheme-relative URL loses its userinfo.
+		{"//u:p%@host/x", "//host/x"},
+		{"//@A://%@0", "//0"},
+		{"//app:lib,@maven//:guava", "//maven//:guava"},
 		// The fragment holds the rest of the password for net/url.
 		{"https://u:@#secret@host/x", "https://host/x"},
 		{"a://u:@#secret@0", "a://0"},
 		// Without userinfo the URL is kept as written.
 		{"${REPO_URL}", "${REPO_URL}"},
 		{"https://host/a b", "https://host/a b"},
+		// Quotes and spaces do not end a whole URL.
+		{"https://u:p'w x@host/x", "https://host/x"},
+		{"//'@//'@0#@'@//'@0", "//0"},
+		{"mvn:https://u:p@h/m2:g:a", "mvn:https://h/m2:g:a"},
 		{"file:///C:/m2", "file:///C:/m2"},
 	} {
-		if got := URL(tc.in); got != tc.want {
+		got := URL(tc.in)
+		if got != tc.want || URLHasUserinfo(got) {
 			t.Errorf("URL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if u, err := url.Parse(got); err == nil && u.User != nil {
+			t.Errorf("URL(%q) = %q: net/url reads userinfo %q", tc.in, got, u.User)
 		}
 	}
 }
 
 // FuzzRedact checks that a secret written as userinfo never survives Text or
-// URL, whatever the characters around it, and that both are idempotent.
+// URL, whatever the characters around it, that Text is idempotent, and that
+// net/url never finds userinfo in what URL returns.
 func FuzzRedact(f *testing.F) {
 	for _, s := range [][3]string{
 		{"https://", "user", "host/x"},
@@ -75,6 +89,12 @@ func FuzzRedact(f *testing.F) {
 		f.Add(s[0], s[1], s[2])
 	}
 	f.Fuzz(func(t *testing.T, before, pass, after string) {
+		// Whatever the string, net/url finds no userinfo in what URL returns.
+		for _, in := range []string{before + pass + after, before + "@" + after, pass} {
+			if u, err := url.Parse(URL(in)); err == nil && u.User != nil {
+				t.Fatalf("URL(%q) = %q: net/url reads userinfo %q", in, URL(in), u.User)
+			}
+		}
 		const marker = "S3CR3T"
 		if strings.ContainsAny(pass, " \t\n\r\f\v\"'`<>") || strings.Contains(before+after, marker) ||
 			!strings.HasSuffix(before, "://") || len(before) < 4 {
