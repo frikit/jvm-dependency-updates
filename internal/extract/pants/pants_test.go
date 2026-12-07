@@ -209,3 +209,99 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("result: %+v", r)
 	}
 }
+
+func TestExtractEdgeCases(t *testing.T) {
+	p := extractDir(t, map[string]string{
+		"pants.toml": "\r\n[coursier]\r\nrepos = \"['https://a.example.com/m2'], +['https://b.example.com/m2']\"\r\n",
+		"BUILD": `jvm_artifacts(name = "lock", file = "lock.txt")
+def macro():
+    jvm_artifact(group = "g", artifact = "hidden", version = "1")
+scala_artifact(group = "g", artifact = "x", version = "1", crossversion = "partial")
+scala_artifact(group = "g", artifact = "y", version = "1", crossversion = CROSS)
+scala_artifact(group = "g", artifact = "z", version = "1", resolve = RESOLVE)
+scala_artifact(group = "g", artifact = "w", version = "1", resolve = None, crossversion = None)
+jvm_artifact(group = "g", artifact = "v", version = "1", jar = None, url = UNKNOWN)
+jvm_artifact(artifact = "nogroup", version = "1", jar = "x.jar")
+`,
+	})
+	want := `g:x:1 (unsupported crossversion partial) @4
+g:y:1 (unsupported crossversion ${CROSS}) @5
+g:z:1 (resolve could not be evaluated: unresolved name RESOLVE) @6
+g:w_2.13:1 name=w @7
+g:v:1 @8
+:nogroup:1 (no group) @9`
+	if got := summary(p.Modules[0]); got != want {
+		t.Errorf("deps:\n%s\nwant\n%s", got, want)
+	}
+	if ids := repoIDs(p.Modules[0]); ids != "https://a.example.com/m2,https://b.example.com/m2" {
+		t.Errorf("repositories: %s", ids)
+	}
+	if len(p.Warnings) != 2 || !strings.HasPrefix(p.Warnings[0], "BUILD:2: jvm_artifact in a ") || p.Warnings[1] != "BUILD:1: jvm_artifacts(...) generates targets from another file and was not read" {
+		t.Errorf("warnings: %q", p.Warnings)
+	}
+}
+
+func TestEditList(t *testing.T) {
+	base := []string{"a", "b"}
+	for _, tc := range []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"['x']", "x", true},
+		{"  +['x'] ", "a,b,x", true},
+		{"-['a']", "b", true},
+		{"-['a'],+['c'],['d']", "d", true},
+		{"[]", "", true},
+		{"+[", "a,b", false},
+		{"x", "a,b", false},
+		{"{'a': 1}", "a,b", false},
+		{"['x'] , bogus", "x", false},
+		{"[unclosed('x']", "a,b", false},
+	} {
+		got, ok := editList(base, tc.in)
+		if strings.Join(got, ",") != tc.want || ok != tc.ok {
+			t.Errorf("editList(%q) = %q, %v; want %s, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+	if strings.Join(base, ",") != "a,b" {
+		t.Errorf("base changed: %q", base)
+	}
+}
+
+func TestConfigWarnings(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"pants.toml": "[coursier]\nrepos = \"%(env.REPO)s https://u:secret@x/\"\n[scala]\nversion_for_resolve = \"not a dict\"\n"})
+	cfg, err := readConfig(filepath.Join(dir, "pants.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.warnings) != 1 || strings.Contains(cfg.warnings[0], "secret") || !strings.Contains(cfg.warnings[0], "was not understood") {
+		t.Errorf("warnings %q", cfg.warnings)
+	}
+	if repoIDs(model.Module{Repositories: cfg.repos}) != "https://maven-central.storage-download.googleapis.com/maven2,central" {
+		t.Errorf("repos %+v", cfg.repos)
+	}
+	if len(cfg.scala) != 0 {
+		t.Errorf("scala %v", cfg.scala)
+	}
+	if _, err := readConfig(filepath.Join(dir, "missing.toml")); err == nil {
+		t.Error("missing file: no error")
+	}
+}
+
+func TestDetectDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "pants.toml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if (Extractor{}).Detect(dir) {
+		t.Error("a pants.toml directory was detected")
+	}
+	if (Extractor{}).Name() != "pants" {
+		t.Error("name")
+	}
+	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err == nil {
+		t.Error("pants.toml directory: no error")
+	}
+}
