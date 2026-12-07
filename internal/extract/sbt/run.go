@@ -2,10 +2,34 @@ package sbt
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
+
+// metaTargetDir returns the directory the meta-build compiles the injected
+// plugin to, and a function that removes it. It is in tmp unless tmp is on
+// another volume than the build in dir (Windows: a project on D: and %TEMP%
+// on C:). sbt 2 stores the meta-build's output relative to the build's
+// output directory and fails across drives ("'other' has different root"),
+// so then it is a new directory in project/target, which sbt itself writes
+// to on every load, and it is removed after the run.
+func metaTargetDir(dir, tmp string) (string, func(), error) {
+	if strings.EqualFold(filepath.VolumeName(dir), filepath.VolumeName(tmp)) {
+		return filepath.Join(tmp, "meta-target"), func() {}, nil
+	}
+	parent := filepath.Join(dir, "project", "target")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", nil, err
+	}
+	target, err := os.MkdirTemp(parent, "jvmup-meta-")
+	if err != nil {
+		return "", nil, err
+	}
+	return target, func() { os.RemoveAll(target) }, nil
+}
 
 // invocation returns the arguments and the extra environment that run sbt
 // with the JVM system properties props and the sbt commands. --server: sbt 2

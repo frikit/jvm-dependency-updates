@@ -97,9 +97,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if err := os.WriteFile(filepath.Join(src, "JvmupExportPlugin.scala"), pluginSource, 0o644); err != nil {
 		return nil, err
 	}
+	metaTarget, removeMetaTarget, err := metaTargetDir(dir, tmp)
+	if err != nil {
+		return nil, err
+	}
+	defer removeMetaTarget()
 	inject := strings.NewReplacer(
 		"@SRC@", scalaPath(src),
-		"@TARGET@", scalaPath(filepath.Join(tmp, "meta-target")),
+		"@TARGET@", scalaPath(metaTarget),
 	).Replace(injectTemplate)
 	injectFile := filepath.Join(tmp, "jvmup-inject.sbt")
 	if err := os.WriteFile(injectFile, []byte(inject), 0o644); err != nil {

@@ -1,7 +1,10 @@
 package sbt
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -21,5 +24,35 @@ func TestInvocation(t *testing.T) {
 		if !slices.Equal(args, tc.args) || !slices.Equal(env, tc.env) {
 			t.Errorf("%s %q: got %q %q, want %q %q", tc.goos, tc.toolOptions, args, env, tc.args, tc.env)
 		}
+	}
+}
+
+func TestMetaTargetDir(t *testing.T) {
+	dir, tmp := t.TempDir(), t.TempDir()
+	got, remove, err := metaTargetDir(dir, tmp)
+	if err != nil || got != filepath.Join(tmp, "meta-target") {
+		t.Fatalf("same volume: %s, %v", got, err)
+	}
+	remove()
+	// The working directory is on D: and %TEMP% on C: on GitHub's Windows runners.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.EqualFold(filepath.VolumeName(wd), filepath.VolumeName(tmp)) {
+		t.Skip("the working directory and the temp directory are on the same volume")
+	}
+	dir, err = os.MkdirTemp(wd, "jvmup-meta-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	got, remove, err = metaTargetDir(dir, tmp)
+	if err != nil || filepath.Dir(got) != filepath.Join(dir, "project", "target") {
+		t.Fatalf("other volume: %s, %v", got, err)
+	}
+	remove()
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Errorf("%s not removed: %v", got, err)
 	}
 }
