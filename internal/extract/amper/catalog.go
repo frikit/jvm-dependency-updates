@@ -120,7 +120,15 @@ func catalogPath(tokens []string) []string {
 	return path
 }
 
+// maxCatalogPath bounds the keys of nested inline tables. Each level copies
+// the path, so without a bound a line of a few kilobytes of { took
+// quadratic time and memory.
+const maxCatalogPath = 32
+
 func catalogAssignments(tokens []string, path []string, record func([]string, string)) []string {
+	if len(path) > maxCatalogPath {
+		return nil
+	}
 	for len(tokens) > 0 {
 		switch tokens[0] {
 		case "}":
