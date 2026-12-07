@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -111,17 +111,19 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if bin == "" {
 		bin = "sbt"
 	}
-	// --server: sbt 2 runners default to the thin client. -batch: never wait
-	// for input. Server autostart is off so we never collide with an IDE's sbt.
-	args := []string{
-		"--server", "--batch",
-		"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false",
+	// Server autostart is off so we never collide with an IDE's sbt.
+	props := []string{"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false"}
+	commands := []string{
 		"--addPluginSbtFile=" + pluginFileArg(injectFile),
 		// jvmupExport takes the rest of the command as the path, spaces included.
 		"jvmupExport " + out,
 	}
+	args, env := invocation(props, commands, runtime.GOOS, os.Getenv("JAVA_TOOL_OPTIONS"))
 	var logBuf tailBuffer
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := extract.Command(ctx, bin, args...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	if opts.Log != nil {

@@ -3,8 +3,26 @@ package sbt
 import (
 	"errors"
 	"os/exec"
+	"strings"
 	"time"
 )
+
+// invocation returns the arguments and the extra environment that run sbt
+// with the JVM system properties props and the sbt commands. --server: sbt 2
+// runners default to the thin client. --batch: never wait for input.
+//
+// The sbt runner script for Unix passes -D arguments to the JVM. sbt.bat on
+// Windows passes them on to sbt as commands, which sbt rejects ("Not a valid
+// command"), so there they go in JAVA_TOOL_OPTIONS, which every JVM reads,
+// after the value toolOptions it already has.
+func invocation(props, commands []string, goos, toolOptions string) (args, env []string) {
+	args = []string{"--server", "--batch"}
+	if goos != "windows" {
+		return append(append(args, props...), commands...), nil
+	}
+	options := strings.TrimSpace(strings.TrimSpace(toolOptions) + " " + strings.Join(props, " "))
+	return append(args, commands...), []string{"JAVA_TOOL_OPTIONS=" + options}
+}
 
 // waitDelay bounds how long run waits for the output pipes to close after the
 // build tool exits: a daemon it started may keep them open.
