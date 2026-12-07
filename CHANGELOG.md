@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-07
+
 - Maven builds: the settings file named with `-s` / `--settings` in
   `.mvn/maven.config` or `MAVEN_ARGS` is read instead of
   `~/.m2/settings.xml`, and the global settings (`-gs`, else `conf/settings.xml`
