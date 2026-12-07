@@ -42,7 +42,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.4.0
+          VERSION: 0.5.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -56,7 +56,7 @@ jobs:
         run: jvmup --fail-on-updates
 ```
 
-On a Windows runner (`windows-latest`; releases after 0.4.0), install the
+On a Windows runner (`windows-latest`; releases after 0.5.0), install the
 zip instead; Git Bash has `curl`, `sha256sum` and `unzip`:
 
 ```yaml
@@ -105,8 +105,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.4.0/jvmup_0.4.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.4.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.4.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.5.0/jvmup_0.5.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.5.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.5.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:

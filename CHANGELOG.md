@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-07
+
 - Gradle: dependencies behind repository content filters (`content { }`,
   `mavenContent { }`, `exclusiveContent { }`) are checked, only in the
   repositories the filters admit, instead of being unchecked. Repositories
