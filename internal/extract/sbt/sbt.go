@@ -6,7 +6,6 @@
 package sbt
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -326,20 +325,16 @@ func repos(rs []rawRepo) []model.Repository {
 	return out
 }
 
+// readSbtVersion returns sbt.version from project/build.properties, read as
+// java.util.Properties does, as the sbt launcher reads it: the last
+// occurrence wins and ':' or whitespace may separate key and value.
 func readSbtVersion(dir string) string {
-	f, err := os.Open(filepath.Join(dir, "project", "build.properties"))
+	data, err := os.ReadFile(filepath.Join(dir, "project", "build.properties"))
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "sbt.version" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+	v, _, _ := extract.Property(data, "sbt.version")
+	return strings.TrimSpace(v)
 }
 
 func scalaPath(p string) string { return filepath.ToSlash(p) }
