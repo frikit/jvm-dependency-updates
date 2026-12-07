@@ -192,7 +192,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install-scoop.ps1
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install-scoop.ps1 -MaximumRetryCount 5 -RetryIntervalSec 10
           .\install-scoop.ps1 -RunAsAdmin
           $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
           scoop bucket add frikit https://github.com/frikit/homebrew-tap

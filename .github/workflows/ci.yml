@@ -77,10 +77,10 @@ jobs:
           mkdir -p "$bin"
           base="https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}"
           if [ "$RUNNER_OS" = Windows ]; then
-            curl -fsSL -o "$bin/mill.bat" "$base-mill.bat"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$bin/mill.bat" "$base-mill.bat"
             cygpath -w "$bin" >> "$GITHUB_PATH"
           else
-            curl -fsSL -o "$bin/mill" "$base-mill.sh"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$bin/mill" "$base-mill.sh"
             chmod +x "$bin/mill"
             echo "$bin" >> "$GITHUB_PATH"
           fi
@@ -142,7 +142,7 @@ jobs:
         name: Install Mill
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL -o "$HOME/.local/bin/mill" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$HOME/.local/bin/mill" \
             "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}-mill.sh"
           chmod +x "$HOME/.local/bin/mill"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
