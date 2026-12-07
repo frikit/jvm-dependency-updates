@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -42,7 +41,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 
 	command := mavenCommand(root, opts.Command, runtime.GOOS)
 	output := filepath.Join(tmp, "effective.xml")
-	cmd := exec.CommandContext(ctx, command, "-q", "-B", effectiveGoal, "-Doutput="+output, "-Dverbose")
+	cmd := extract.Command(ctx, command, "-q", "-B", effectiveGoal, "-Doutput="+output, "-Dverbose")
 	cmd.Dir = root
 	var tail logTail
 	cmd.Stdout = &tail
