@@ -6,6 +6,19 @@ change behaviour.
 
 ## Unreleased
 
+- Gradle: dependencies that plugins add to tool configurations of their own
+  are no longer reported, so there are fewer rows and fewer updates. On
+  Exposed this removes 218 of 528 rows: binary-compatibility-validator's
+  asm, asm-tree and kotlin-metadata-jvm, Dokka's own plugins and Kover's
+  agent, repeated in every module. The rule keeps a dependency whenever a
+  build script, version catalog or the source of `buildSrc` or an included
+  build names its artifact or any of its configurations, or one of its
+  configurations belongs to a Java or Kotlin source set. The `kotlin-dsl`
+  plugin at the version Gradle expects, and the Kotlin it adds to
+  `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, are no longer
+  reported either: Gradle sets those versions. `--fail-on-updates` can
+  exit 0 where it exited 1.
+
 ## 0.3.2 — 2026-12-07
 
 - Gradle: Kotlin Gradle plugin 2.4 and later no longer add

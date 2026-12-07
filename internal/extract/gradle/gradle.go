@@ -80,6 +80,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
+	if err := dropPluginTools(p, data); err != nil {
+		return nil, fmt.Errorf("read Gradle build files: %w", err)
+	}
 	if err := addCatalogSources(p); err != nil {
 		return nil, fmt.Errorf("read Gradle version catalog: %w", err)
 	}
