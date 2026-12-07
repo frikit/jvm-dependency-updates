@@ -138,3 +138,71 @@ func TestReviewCases(t *testing.T) {
 		t.Error("prefix selector")
 	}
 }
+
+// Maven 3's ComparableVersion drops a leading zero before a nested
+// qualifier, so "0a0" parses as [[alpha]] and sorts after the qualifier
+// "a" while sorting before "0". jvmup follows Maven here; real versions
+// start with a number and are not affected.
+func TestCompareMavenIntransitive(t *testing.T) {
+	if Compare("0a0", "0") >= 0 || Compare("0", "a") >= 0 || Compare("0a0", "a") <= 0 {
+		t.Errorf("0a0/0: %d, 0/a: %d, 0a0/a: %d", Compare("0a0", "0"), Compare("0", "a"), Compare("0a0", "a"))
+	}
+}
+
+func TestCompareEdgeCases(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"", "", 0},
+		{"", "0", 0},
+		{"", "1", -1},
+		{"", "SNAPSHOT", 1}, // a qualifier below release
+		{"1.0", "1.0.", 0},  // trailing separators add nothing
+		{"1--1", "1-1", -1}, // each dash nests a list, as in Maven
+		{"1..2", "1.0.2", 0},
+		{"1.0-ALPHA", "1.0-alpha", 0},
+		{"1-Final", "1-final", 0},
+		{"1-é", "1-e", 1}, // unknown qualifiers compare by bytes
+		{"1-sp", "1-zzz", -1},
+		{"1-xyz", "1-sp", 1},   // unknown qualifiers sort after sp
+		{"1.2.3", "v1.2.3", 1}, // "v" is a qualifier for Compare; only Classify trims it
+		{"0001", "1", 0},
+		{strings.Repeat("9", 400), strings.Repeat("9", 399), 1},
+		{"1-" + strings.Repeat("a", 10000), "1-" + strings.Repeat("a", 10000), 0},
+		{strings.Repeat("1.", 5000) + "1", strings.Repeat("1.", 5000), 1},
+		{strings.Repeat("1-", 2000) + "rc", strings.Repeat("1-", 2000), -1},
+	} {
+		if got := Compare(tc.a, tc.b); got != tc.want {
+			t.Errorf("Compare(%.40q, %.40q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestPolicyEdgeCases(t *testing.T) {
+	for _, v := range []string{"", " ", "v", "V1", "-", "+", "日本語"} {
+		IsPreRelease(v)
+		Flavour(v)
+	}
+	if got := Classify("", "1"); got != "other" {
+		t.Errorf("Classify empty current: %q", got)
+	}
+	if got := Classify("V1.2", "v1.3"); got != "minor" {
+		t.Errorf("Classify V prefix: %q", got)
+	}
+	if got := Classify("1.0.0", "1"); got != "patch" {
+		t.Errorf("Classify padding: %q", got)
+	}
+	if got := Classify("1.2.3.4", "1.2.3.5"); got != "patch" {
+		t.Errorf("Classify fourth component: %q", got)
+	}
+	if !IsDynamic(" [1,2) ") || !IsDynamic("LATEST.Integration") || IsDynamic("") {
+		t.Error("IsDynamic trims and folds case")
+	}
+	if IsReleaseOf("1.0", "1.0") || IsReleaseOf("1.1", "1.0-rc1") || IsReleaseOf("1.0-jre", "1.0-rc1") || !IsReleaseOf("v1.0", "1.0-RC1") {
+		t.Error("IsReleaseOf")
+	}
+	if IsDateStamp("") || !IsDateStamp("v20040616") {
+		t.Error("IsDateStamp")
+	}
+}
