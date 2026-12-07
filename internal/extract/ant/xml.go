@@ -35,20 +35,6 @@ func (n *node) within(names ...string) bool {
 	return false
 }
 
-func (n *node) has(names ...string) bool {
-	for _, c := range n.children {
-		for _, name := range names {
-			if c.name == name {
-				return true
-			}
-		}
-		if c.has(names...) {
-			return true
-		}
-	}
-	return false
-}
-
 var encodingDecl = regexp.MustCompile(`^\s*<\?xml[^>]*encoding\s*=\s*["']([A-Za-z0-9._-]+)["']`)
 
 func singleByte(label string) bool {
