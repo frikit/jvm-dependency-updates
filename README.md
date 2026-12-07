@@ -129,10 +129,9 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   version's artifact (`cats-core_3`) does not remove a row shared with
   other Scala versions.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
-* Windows is not supported yet. The code handles `file:` URLs with drive
-  letters, `mvnw.cmd`, `mill.bat` and console colours, and the unit tests
-  run on Windows in CI, but nothing has been tried on Windows and there are
-  no Windows release archives.
+* Windows: exports are tested in CI on windows-latest with JDK 21, and
+  release zips exist for amd64 and arm64, but there is no Scoop package
+  yet. An argument containing `%` cannot be passed to a `.bat` launcher.
 
 ## Related projects
 

@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+- Windows: release zips for amd64 and arm64. sbt, Mill, Maven and Gradle
+  exports now run on Windows and are tested in CI, including builds and
+  wrappers under paths with spaces. Before, they failed there.
+- Windows: `.bat` and `.cmd` launchers (`gradlew.bat`, `mvnw.cmd`,
+  `mill.bat`, `sbt.bat`) run through `cmd.exe` with every argument quoted;
+  an argument containing `%` is refused. sbt's JVM properties are passed in
+  `JAVA_TOOL_OPTIONS`, after any value it already has. For sbt 2 with the
+  project and `%TEMP%` on different drives, the injected plugin compiles in
+  `project\target\jvmup-meta-*`, removed after the run.
+- Windows: a relative `--command` (`.\gradlew`) is looked up in the build
+  directory, as on other systems.
 - sbt: other `crossScalaVersions` are checked. A dependency is offered only
   versions published for every Scala version the project builds for;
   dependencies declared only for some of them (`scala3-library`,

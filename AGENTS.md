@@ -38,7 +38,10 @@ Run the narrowest test first, then `go test ./...` before finishing.
 * Look up versions only in repositories the build declares (plus the tool's
   implicit defaults added by the exporter). Never add public repositories.
 * Exporters write JSON to a temp file; never parse build logs for data.
-  Never leave files in the user's project.
+  Never leave files in the user's project. The one temporary write inside
+  it: sbt 2 on Windows with the project and `%TEMP%` on different drives
+  compiles the injected plugin in `project/target/jvmup-meta-*`, removed
+  after the run.
 * Nothing is silently dropped or shown as current when it could not be
   checked: use `unchecked`/`missing` with a reason.
 * Credentials never appear in output: redact URLs, keep repository IDs free
@@ -77,7 +80,8 @@ Run the narrowest test first, then `go test ./...` before finishing.
   `httptest` servers.
 * Do not modify `testdata/` builds to make a test pass; copy them to a temp
   dir when a test needs changes.
-* Windows is unsupported; do not claim otherwise.
+* Windows is supported: run build tools through `extract.Command`, and
+  integration tests run on windows-latest.
 
 ## Docs
 

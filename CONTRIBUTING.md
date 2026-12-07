@@ -20,8 +20,7 @@ go build -o jvmup ./cmd/jvmup
 ./jvmup testdata/maven-multi
 ```
 
-macOS and Linux are supported. Windows is not yet (see the README's known
-gaps); fixes for it are welcome.
+macOS, Linux and Windows are supported.
 
 ## Layout
 

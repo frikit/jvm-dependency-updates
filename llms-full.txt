@@ -138,10 +138,9 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   version's artifact (`cats-core_3`) does not remove a row shared with
   other Scala versions.
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
-* Windows is not supported yet. The code handles `file:` URLs with drive
-  letters, `mvnw.cmd`, `mill.bat` and console colours, and the unit tests
-  run on Windows in CI, but nothing has been tried on Windows and there are
-  no Windows release archives.
+* Windows: exports are tested in CI on windows-latest with JDK 21, and
+  release zips exist for amd64 and arm64, but there is no Scoop package
+  yet. An argument containing `%` cannot be passed to a `.bat` launcher.
 
 ## Related projects
 
@@ -204,6 +203,29 @@ shasum -a 256 -c checksums.txt --ignore-missing
 tar xzf "jvmup_${VERSION}_darwin_arm64.tar.gz"
 install "jvmup_${VERSION}_darwin_arm64/jvmup" ~/.local/bin/
 ```
+
+**On Windows** (amd64 and arm64; releases after 0.4.0), download
+`jvmup_<version>_windows_amd64.zip` (or `_arm64`), check it and put the
+folder that holds `jvmup.exe` on your `PATH`. In PowerShell:
+
+```powershell
+$Version = "<version>"   # without the leading v
+$Name = "jvmup_${Version}_windows_amd64"
+$Base = "https://github.com/frikit/jvm-dependency-updates/releases/download/v$Version"
+Invoke-WebRequest "$Base/$Name.zip" -OutFile "$Name.zip"
+Invoke-WebRequest "$Base/checksums.txt" -OutFile checksums.txt
+$Want = (Select-String -Path checksums.txt -SimpleMatch "  $Name.zip").Line.Split(" ")[0]
+if ((Get-FileHash "$Name.zip" -Algorithm SHA256).Hash -ne $Want) { throw "checksum mismatch" }
+Expand-Archive "$Name.zip" -DestinationPath "$env:LOCALAPPDATA\jvmup"
+$Dir = "$env:LOCALAPPDATA\jvmup\$Name"
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$Dir", "User")
+& "$Dir\jvmup.exe" version
+```
+
+Open a new terminal for the `PATH` change. For sbt, Mill, Maven and Gradle
+builds, jvmup runs the project's `mill.bat`, `mvnw.cmd` or `gradlew.bat` if
+there is one, otherwise `sbt`, `mill`, `mvn` or `gradle` from `PATH`. A
+[Scoop](https://scoop.sh) package is coming.
 
 **From source** (Go 1.27, no third-party modules):
 
@@ -1072,11 +1094,23 @@ on `PATH` or set `JVMUP_BIN`.
 
 ## Windows
 
-Not supported yet. macOS and Linux are supported. Code for `file:`
-repository URLs with a drive letter, `mvnw.cmd` and console colours is in
-place but has not been run on Windows. The unit tests run on Windows in CI
-but may fail, and the sbt, Mill, Maven and Gradle exports are not tested
-there.
+CI runs the unit tests and real sbt, Mill, Maven and Gradle exports on
+Windows (windows-latest, JDK 21), including a project and `%TEMP%` under
+paths with spaces. jvmup runs the project's `gradlew.bat`, `mvnw.cmd` or
+`mill.bat`, otherwise `sbt.bat`, `mill.bat`, `mvn.cmd` or `gradle.bat` from
+`PATH`, through `cmd.exe`.
+
+* **"cannot pass ... cmd.exe would change it"**: an argument jvmup passes
+  to a `.bat` or `.cmd` launcher, usually the project or temp path,
+  contains `%`, or a cmd.exe operator that the quoting cannot protect.
+  Move the project, or set `TEMP` and `TMP` to a directory without them.
+* **sbt**: `sbt.bat` hands `-D` arguments to sbt as commands, so jvmup
+  passes its JVM properties in `JAVA_TOOL_OPTIONS`; every JVM then prints
+  "Picked up JAVA_TOOL_OPTIONS" in the `--verbose` log.
+* **sbt 2, project on another drive than `%TEMP%`**: sbt 2 cannot store
+  build output across drives ("'other' has different root"), so jvmup
+  compiles its plugin in `project\target\jvmup-meta-*` instead of the temp
+  directory and deletes it after the run.
 
 ================================================================
 FILE: docs/integration/build-tool-plugins.md
@@ -1289,6 +1323,24 @@ jobs:
         run: jvmup --format markdown --show-current >> "$GITHUB_STEP_SUMMARY"
       - name: Gate
         run: jvmup --fail-on-updates
+```
+
+On a Windows runner (`windows-latest`; releases after 0.4.0), install the
+zip instead; Git Bash has `curl`, `sha256sum` and `unzip`:
+
+```yaml
+      - name: Install jvmup
+        shell: bash
+        env:
+          VERSION: <version>
+        run: |
+          name="jvmup_${VERSION}_windows_amd64"
+          base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
+          curl -fsSLO "$base/$name.zip"
+          curl -fsSLO "$base/checksums.txt"
+          sha256sum -c checksums.txt --ignore-missing
+          unzip -q "$name.zip"
+          cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
 ```
 
 Private repositories: pass credentials as environment variables, see
@@ -1609,8 +1661,11 @@ The physical artifact name is computed by the exporter: `cats-core_2.13`,
 plugin), `cats-core_sjs1_2.13` (Scala.js). The core never guesses suffixes.
 
 The build tool executable is the project wrapper when there is one
-(`./gradlew`, `./mvnw`, `./mill`), else the tool on `PATH`; `--command`
-overrides both.
+(`./gradlew`, `./mvnw`, `./mill`; `gradlew.bat`, `mvnw.cmd`, `mill.bat` on
+Windows), else the tool on `PATH`; `--command` overrides both. On Windows a
+`.bat` or `.cmd` launcher runs through `cmd.exe /d /s /c` with every
+argument quoted (`extract.Command`), because `cmd.exe` would otherwise
+break a quoted launcher path with spaces and split arguments at `=`.
 
 ## Metadata client
 
@@ -2469,8 +2524,7 @@ go build -o jvmup ./cmd/jvmup
 ./jvmup testdata/maven-multi
 ```
 
-macOS and Linux are supported. Windows is not yet (see the README's known
-gaps); fixes for it are welcome.
+macOS, Linux and Windows are supported.
 
 ## Layout
 
@@ -2661,7 +2715,10 @@ Run the narrowest test first, then `go test ./...` before finishing.
 * Look up versions only in repositories the build declares (plus the tool's
   implicit defaults added by the exporter). Never add public repositories.
 * Exporters write JSON to a temp file; never parse build logs for data.
-  Never leave files in the user's project.
+  Never leave files in the user's project. The one temporary write inside
+  it: sbt 2 on Windows with the project and `%TEMP%` on different drives
+  compiles the injected plugin in `project/target/jvmup-meta-*`, removed
+  after the run.
 * Nothing is silently dropped or shown as current when it could not be
   checked: use `unchecked`/`missing` with a reason.
 * Credentials never appear in output: redact URLs, keep repository IDs free
@@ -2700,7 +2757,8 @@ Run the narrowest test first, then `go test ./...` before finishing.
   `httptest` servers.
 * Do not modify `testdata/` builds to make a test pass; copy them to a temp
   dir when a test needs changes.
-* Windows is unsupported; do not claim otherwise.
+* Windows is supported: run build tools through `extract.Command`, and
+  integration tests run on windows-latest.
 
 ## Docs
 
@@ -2906,6 +2964,17 @@ change behaviour.
 
 ## Unreleased
 
+- Windows: release zips for amd64 and arm64. sbt, Mill, Maven and Gradle
+  exports now run on Windows and are tested in CI, including builds and
+  wrappers under paths with spaces. Before, they failed there.
+- Windows: `.bat` and `.cmd` launchers (`gradlew.bat`, `mvnw.cmd`,
+  `mill.bat`, `sbt.bat`) run through `cmd.exe` with every argument quoted;
+  an argument containing `%` is refused. sbt's JVM properties are passed in
+  `JAVA_TOOL_OPTIONS`, after any value it already has. For sbt 2 with the
+  project and `%TEMP%` on different drives, the injected plugin compiles in
+  `project\target\jvmup-meta-*`, removed after the run.
+- Windows: a relative `--command` (`.\gradlew`) is looked up in the build
+  directory, as on other systems.
 - sbt: other `crossScalaVersions` are checked. A dependency is offered only
   versions published for every Scala version the project builds for;
   dependencies declared only for some of them (`scala3-library`,
