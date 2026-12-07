@@ -28,7 +28,10 @@ type Project struct {
 
 // Module is one sub-project / module / Gradle project.
 type Module struct {
-	Name               string       `json:"name"`
+	Name string `json:"name"`
+	// Build names the nested build the module belongs to, such as a Gradle
+	// included build (":build-logic") or ":buildSrc". Empty for the main build.
+	Build              string       `json:"build,omitempty"`
 	ScalaVersion       string       `json:"scalaVersion,omitempty"`
 	ScalaBinaryVersion string       `json:"scalaBinaryVersion,omitempty"`
 	Dependencies       []Dependency `json:"dependencies"`

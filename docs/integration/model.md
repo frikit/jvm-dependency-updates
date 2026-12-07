@@ -68,6 +68,7 @@ easiest way to see real examples.
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | yes | module name shown in the report |
+| `build` | no | the nested build the module belongs to, such as a Gradle included build (`:build-logic`) or `:buildSrc`; absent for the main build |
 | `scalaVersion`, `scalaBinaryVersion` | no | informational |
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
