@@ -132,6 +132,9 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
+* Maven: the Maven version a plugin update needs is read from its POM's
+  `<prerequisites>`; plugins that state it only in the jar's `plugin.xml`
+  (quarkus-maven-plugin, openapi-generator-maven-plugin) are not labelled.
 * Gradle: content-filter rules on versions (`includeVersion`),
   configurations (`onlyForConfigurations`) or attributes leave the
   dependencies they may affect unchecked. A substitution that only changes
@@ -485,6 +488,12 @@ summary always counts everything:
   module's other Scala versions use for this dependency; updates are only
   offered when published for all of them (see
   [version rules](version-rules.md#cross-built-scala-modules)).
+* `requiresMaven`: for a Maven plugin in a Maven build, maps each offered
+  version (`patch`, `minor`, `major`) that needs a newer Maven than the
+  build's to the Maven version its POM requires, e.g.
+  `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
+  `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
+  [version rules](version-rules.md#maven-version-of-plugin-updates)).
 * `summary.unchecked` counts both `unchecked` and `missing` results.
 
 Example with `jq` — list outdated coordinates and their newest version:
@@ -802,6 +811,39 @@ org.hibernate.orm:hibernate-core)`. JSON output carries a `relocation`
 object with `group`, `artifact` and `version`. Only the newest version's POM
 is read; a failed read is ignored, and Ivy-layout repositories are not
 checked.
+
+## Maven version of plugin updates
+
+A Maven plugin can require a newer Maven than the build uses:
+maven-compiler-plugin 4.0.0-beta-5 needs Maven 4.0.0-rc-6, and
+versions-maven-plugin 2.26.0 needs 3.9.0. In a Maven build, `jvmup` reads
+the POM of each offered plugin version (patch, minor and major) and labels
+the versions whose `<prerequisites><maven>` is newer than the build's Maven:
+
+```
+org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0)  -
+```
+
+* The update is still offered and the row stays outdated: the label tells
+  you to upgrade Maven first, as versions-maven-plugin's "Require Maven
+  3.9.0 to use the following plugin updates" does. Older versions that the
+  build's Maven can run are not looked for.
+* The build's Maven is the wrapper's version
+  (`.mvn/wrapper/maven-wrapper.properties`), else the version of the Maven
+  that exported the build. A model file gives it in
+  [`toolVersion`](integration/model.md#project) with `"tool": "maven"`;
+  without it nothing is read or labelled.
+* `${property}` values are resolved from the plugin's POM and up to four
+  parent POMs in the same repository; a version range such as `[3.9.0,)`
+  counts as its lower bound.
+* Only `<prerequisites>` is read. Plugins that state their requirement only
+  in the jar's `META-INF/maven/plugin.xml` (`requiredMavenVersion`), such as
+  quarkus-maven-plugin and openapi-generator-maven-plugin, are not labelled,
+  nor are plugins that state none (spring-boot-maven-plugin,
+  kotlin-maven-plugin). A POM that cannot be read leaves the update
+  unlabelled; it is not an error.
+* JSON output carries `requiresMaven`, mapping each labelled version to the
+  Maven version it needs.
 
 ## Scala
 
@@ -1648,7 +1690,7 @@ easiest way to see real examples.
 |---|---|---|
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
-| `toolVersion` | no | shown in reports |
+| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#4-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | printed on stderr before the report |
@@ -1770,7 +1812,7 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`incompleteRepositories`, `scalaVersions`, `crossArtifacts`) is described in
+`incompleteRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 
@@ -1868,7 +1910,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. |
 | Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins come from `--meta-level 1`. Mill itself is checked as `com.lihaoyi:mill-dist`. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
-| Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows. Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). |
+| Maven | One `help:effective-pom` (maven-help-plugin 3.6.0) for the reactor, matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows. `toolVersion` is the wrapper's Maven version, else the version of the Maven that ran, taken from the super POM's origin comments in the verbose effective POM (`org.apache.maven:maven-model-builder:3.9.11:super-pom`). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. |
 
 The physical artifact name is computed by the exporter: `cats-core_2.13`,
@@ -1895,6 +1937,11 @@ break a quoted launcher path with spaces and split arguments at `=`.
 * At most `--concurrency` requests at once; identical requests share one
   in-flight call and a per-run cache keyed by repository ID, URL, group and
   artifact.
+* POMs are read only for offered versions: the newest version's, for
+  [relocations](version-rules.md#relocations), and, in a Maven build, each
+  offered plugin version's and up to four parents', for
+  [the Maven version a plugin needs](version-rules.md#maven-version-of-plugin-updates).
+  Each POM is read once per run and shared by both checks.
 * Credentials and mirrors: see
   [repositories and credentials](repositories-and-credentials.md). URLs are
   removed from error text so credentials never reach a report.
@@ -2060,24 +2107,21 @@ Since 0.4.0: Maven plugin `<dependencies>`, `annotationProcessorPaths`,
 dependencies are left out.
 Since 0.5.0: sbt `crossScalaVersions` are checked, showing only updates
 published for all of them.
-
-**Coverage**
-
-1. **Maven requirement of plugin updates.** versions-maven-plugin groups
-   plugin updates by the Maven version they need.
+Since 0.6.0: Maven plugin updates that need a newer Maven than the build's
+are labelled with the version they need (`2.26.0 (needs Maven 3.9.0)`).
 
 **Policy**
 
-2. **Ignore rules by version** (exact, regex, "stay on 2.x") and caps on
+1. **Ignore rules by version** (exact, regex, "stay on 2.x") and caps on
    update kind (patch or minor only). `--exclude` works on coordinates only.
-3. **Minimum release age.** `maven-metadata.xml` has no per-version dates;
+2. **Minimum release age.** `maven-metadata.xml` has no per-version dates;
    Renovate takes them from the candidate POM's `Last-Modified` header.
-4. **Ignore markers in build files**, such as `// scala-steward:off` or
+3. **Ignore markers in build files**, such as `// scala-steward:off` or
    `# @pin`.
-5. **Pre-release current versions.** From `1.5.0-alpha01` jvmup offers the
+4. **Pre-release current versions.** From `1.5.0-alpha01` jvmup offers the
    newest pre-release (`1.14.0-alpha02`); versions-maven-plugin and Renovate
    offer the newest stable (`1.13.1`). Showing both may be more useful.
-6. **Check that the candidate exists.** Renovate fetches the candidate's
+5. **Check that the candidate exists.** Renovate fetches the candidate's
    POM and drops versions that return 404, which guards against stale
    proxy metadata.
 
@@ -3179,6 +3223,12 @@ change behaviour.
 
 ## Unreleased
 
+- Maven: a plugin update that needs a newer Maven than the build's is
+  labelled, such as `-> 2.26.0 (needs Maven 3.9.0)`, from the candidate
+  POM's `<prerequisites>`; JSON results gain `requiresMaven`. The columns
+  still show the newest versions; no rows, statuses or exit codes change.
+- Maven exports set `toolVersion`: the wrapper's Maven version, otherwise
+  the version of the Maven that ran.
 ## 0.5.0 — 2026-12-07
 
 - Gradle: dependencies behind repository content filters (`content { }`,

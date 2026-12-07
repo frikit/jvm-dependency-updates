@@ -6,6 +6,12 @@ change behaviour.
 
 ## Unreleased
 
+- Maven: a plugin update that needs a newer Maven than the build's is
+  labelled, such as `-> 2.26.0 (needs Maven 3.9.0)`, from the candidate
+  POM's `<prerequisites>`; JSON results gain `requiresMaven`. The columns
+  still show the newest versions; no rows, statuses or exit codes change.
+- Maven exports set `toolVersion`: the wrapper's Maven version, otherwise
+  the version of the Maven that ran.
 ## 0.5.0 — 2026-12-07
 
 - Gradle: dependencies behind repository content filters (`content { }`,

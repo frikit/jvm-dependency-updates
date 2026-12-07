@@ -123,6 +123,9 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
+* Maven: the Maven version a plugin update needs is read from its POM's
+  `<prerequisites>`; plugins that state it only in the jar's `plugin.xml`
+  (quarkus-maven-plugin, openapi-generator-maven-plugin) are not labelled.
 * Gradle: content-filter rules on versions (`includeVersion`),
   configurations (`onlyForConfigurations`) or attributes leave the
   dependencies they may affect unchecked. A substitution that only changes
