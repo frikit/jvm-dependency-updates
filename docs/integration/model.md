@@ -83,7 +83,7 @@ easiest way to see real examples.
 | `artifact` | yes | **physical** artifact name in the repository, with any cross-version suffix (`cats-core_2.13`, `sbt-scalafmt_2.12_1.0`, `mill-scalafix_mill1_3`) |
 | `name` | no | declared name before cross-versioning, used in reports |
 | `version` | yes | declared version or selector |
-| `kind` | no | `library` (default), `plugin`, `bom`, `build` (meta-build or buildscript dependency, or the build tool itself), `language` (scala-library, kotlin-stdlib) |
+| `kind` | no | `library` (default), `plugin`, `bom`, `build` (meta-build or buildscript dependency, or the build tool itself), `language` (scala-library, kotlin-stdlib). Exporters may leave it out for libraries; the JSON report always fills it in. |
 | `scope` | no | as the build calls it: `compile`, `test`, `implementation`, … |
 | `crossVersion` | no | informational: `none`, `binary`, `full`, `platform`, … |
 | `managedBy` | no | who owns the version. The words `parent`, `dependencyManagement`, `pluginManagement`, `bom` and `platform`, alone or followed by a space or another separator (`bom com.example:bom`, `platform(project(:versions))`), make the dependency **managed** (not looked up). Other values (e.g. `property x`, `bombastic`) are informational. |

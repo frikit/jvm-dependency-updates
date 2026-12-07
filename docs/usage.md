@@ -109,7 +109,7 @@ status, with or without `--show-current`, and the summary counts them:
   "results": [
     {
       "module": "app",
-      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "scope": "compile" },
+      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "kind": "library", "scope": "compile" },
       "status": "outdated",
       "patch": "2.9.1",
       "minor": "2.13.0",
@@ -118,7 +118,7 @@ status, with or without `--show-current`, and the summary counts them:
     },
     {
       "module": "app",
-      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final" },
+      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final", "kind": "library" },
       "status": "outdated",
       "major": "7.4.17.Final",
       "latest": "7.4.17.Final",
@@ -127,7 +127,7 @@ status, with or without `--show-current`, and the summary counts them:
     },
     {
       "module": "app",
-      "dependency": { "group": "org.example", "artifact": "internal", "version": "1" },
+      "dependency": { "group": "org.example", "artifact": "internal", "version": "1", "kind": "library" },
       "status": "missing",
       "reason": "missing from declared repositories"
     }
@@ -145,7 +145,9 @@ status, with or without `--show-current`, and the summary counts them:
   (see [version rules](version-rules.md#statuses)).
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when
   there is none. `latest` is the newest of the three.
-* `dependency` is the model entry (see [the model](integration/model.md)).
+* `dependency` is the model entry (see [the model](integration/model.md)),
+  with `kind` always set: `library` when the model leaves it out, so
+  `select(.dependency.kind == "library")` finds every library.
 * `repositoryId`: the repository that answered, named as in error
   messages: its ID, else its host. It is the one that supplied `latest`,
   else the one that lists the current version, else the first that had

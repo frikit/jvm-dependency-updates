@@ -51,6 +51,10 @@ change behaviour.
 - Breaking: `--format json` lists every row, `current` ones included;
   `--show-current` now only affects text and Markdown. Scripts that relied
   on JSON leaving out current rows should filter on `.status`.
+- JSON report: `results[].dependency.kind` is always set; it is `library`
+  when the model leaves it out (JBang scripts, scala-cli, hand-written
+  models), so `select(.dependency.kind == "library")` finds every library.
+  Exports and `project` in the report are unchanged.
 
 ## 0.6.0 — 2026-12-07
 

@@ -62,8 +62,10 @@ func TestCheckUnionAndDedup(t *testing.T) {
 	if report.Project != p || report.Outdated() != 2 || report.Unchecked() != 0 || len(report.Errors) > 0 || len(report.Results) != 2 {
 		t.Fatal(report)
 	}
+	withKind := dep
+	withKind.Kind = model.KindLibrary
 	for i, r := range report.Results {
-		if r.Module != p.Modules[i].Name || r.Dependency != dep || r.Status != "outdated" || r.Patch != "1.0.3" || r.Minor != "1.3" || r.Major != "3" || r.Latest != "3" || r.RepositoryID != "two" {
+		if r.Module != p.Modules[i].Name || r.Dependency != withKind || r.Status != "outdated" || r.Patch != "1.0.3" || r.Minor != "1.3" || r.Major != "3" || r.Latest != "3" || r.RepositoryID != "two" {
 			t.Fatal(r)
 		}
 	}
@@ -236,6 +238,36 @@ func TestManagedOwnersSkipLookup(t *testing.T) {
 				t.Fatalf("%+v", r)
 			}
 		})
+	}
+}
+
+func TestKindDefaultsToLibrary(t *testing.T) {
+	cases := []struct{ kind, want string }{
+		{"", model.KindLibrary},
+		{model.KindLibrary, model.KindLibrary},
+		{model.KindPlugin, model.KindPlugin},
+		{model.KindBOM, model.KindBOM},
+		{model.KindBuildDep, model.KindBuildDep},
+		{model.KindScala, model.KindScala},
+	}
+	for _, c := range cases {
+		d := library("a", "1")
+		d.Kind = c.kind
+		unchecked := d
+		unchecked.UncheckedReason = "local project"
+		p := project(d, unchecked)
+		r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+			return []string{"1"}, nil
+		})})
+		for _, res := range r.Results {
+			if res.Dependency.Kind != c.want {
+				t.Errorf("kind %q: result kind %q, want %q", c.kind, res.Dependency.Kind, c.want)
+			}
+		}
+		// The model itself is left as it was read.
+		if got := p.Modules[0].Dependencies[0].Kind; got != c.kind {
+			t.Errorf("kind %q: the model's kind became %q", c.kind, got)
+		}
 	}
 }
 

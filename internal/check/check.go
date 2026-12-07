@@ -186,6 +186,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				repos = m.PluginRepositories
 			}
 			r := Result{Module: m.Name, Dependency: d, Status: "unchecked", ScalaVersions: row.scalaVersions}
+			// The model's kind defaults to library; results always carry one.
+			if r.Dependency.Kind == "" {
+				r.Dependency.Kind = model.KindLibrary
+			}
 			var deps []*lookup
 			var cross [][]*lookup
 			var content []*model.RepositoryContent
