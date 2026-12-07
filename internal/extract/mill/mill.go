@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -84,8 +83,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
 		full := append([]string{"--ticker", "false"}, args...)
-		cmd := exec.CommandContext(ctx, bin, full...)
-		cmd.Dir = dir
+		cmd := extract.Command(ctx, dir, bin, full...)
 		var stdout bytes.Buffer
 		var stderr tail
 		cmd.Stdout = &stdout
@@ -184,8 +182,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
 func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string, error) {
-	cmd := exec.CommandContext(ctx, bin, "--ticker", "false", "resolve", "__")
-	cmd.Dir = dir
+	cmd := extract.Command(ctx, dir, bin, "--ticker", "false", "resolve", "__")
 	var stdout bytes.Buffer
 	var stderr tail
 	cmd.Stdout = &stdout
@@ -512,8 +509,7 @@ func millCommand(dir, command, goos string) string {
 // version 1.4.1"). It returns "" if the command fails or prints something
 // else; the export then runs as usual.
 func probeMillVersion(ctx context.Context, bin, dir string) string {
-	cmd := exec.CommandContext(ctx, bin, "--version")
-	cmd.Dir = dir
+	cmd := extract.Command(ctx, dir, bin, "--version")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	// --version may start a Mill daemon that keeps stdout open.

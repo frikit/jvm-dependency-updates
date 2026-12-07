@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -46,7 +45,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := os.MkdirTemp("", "jvmup-gradle-")
+	tmp, err := extract.TempDir("jvmup-gradle-")
 	if err != nil {
 		return nil, err
 	}
@@ -57,10 +56,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	command := gradleCommand(root, opts.Command, runtime.GOOS)
-	cmd := exec.CommandContext(ctx, command, "-q", "--no-configuration-cache", "--no-configure-on-demand",
+	cmd := extract.Command(ctx, root, command, "-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out="+output, ":help")
-	cmd.Dir = root
 	var tail logTail
 	cmd.Stdout = &tail
 	if opts.Log != nil {

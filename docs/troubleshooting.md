@@ -106,8 +106,20 @@ on `PATH` or set `JVMUP_BIN`.
 
 ## Windows
 
-Not supported yet. macOS and Linux are supported. Code for `file:`
-repository URLs with a drive letter, `mvnw.cmd` and console colours is in
-place but has not been run on Windows. The unit tests run on Windows in CI
-but may fail, and the sbt, Mill, Maven and Gradle exports are not tested
-there.
+CI runs the unit tests and real sbt, Mill, Maven and Gradle exports on
+Windows (windows-latest, JDK 21), including a project and `%TEMP%` under
+paths with spaces. jvmup runs the project's `gradlew.bat`, `mvnw.cmd` or
+`mill.bat`, otherwise `sbt.bat`, `mill.bat`, `mvn.cmd` or `gradle.bat` from
+`PATH`, through `cmd.exe`.
+
+* **"cannot pass ... cmd.exe would change it"**: an argument jvmup passes
+  to a `.bat` or `.cmd` launcher, usually the project or temp path,
+  contains `%`, or a cmd.exe operator that the quoting cannot protect.
+  Move the project, or set `TEMP` and `TMP` to a directory without them.
+* **sbt**: `sbt.bat` hands `-D` arguments to sbt as commands, so jvmup
+  passes its JVM properties in `JAVA_TOOL_OPTIONS`; every JVM then prints
+  "Picked up JAVA_TOOL_OPTIONS" in the `--verbose` log.
+* **sbt 2, project on another drive than `%TEMP%`**: sbt 2 cannot store
+  build output across drives ("'other' has different root"), so jvmup
+  compiles its plugin in `project\target\jvmup-meta-*` instead of the temp
+  directory and deletes it after the run.

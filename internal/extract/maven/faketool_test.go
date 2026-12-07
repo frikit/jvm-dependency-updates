@@ -1,6 +1,7 @@
 package maven
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 // The test binary doubles as a fake build tool, so exec tests need no shell
@@ -26,6 +29,13 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeWrite())
 	case "sleep":
 		time.Sleep(5 * time.Minute)
+	case "mvn-with-settings":
+		cmd := extract.Command(context.Background(), "", "mvn", append([]string{"-s", os.Getenv("JVMUP_TEST_SETTINGS")}, os.Args[1:]...)...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	os.Exit(0)
 }

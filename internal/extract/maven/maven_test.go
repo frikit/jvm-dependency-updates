@@ -156,10 +156,12 @@ func TestMavenIntegration(t *testing.T) {
 			if tc.fixture == "maven-multi" {
 				tmp := t.TempDir()
 				settings := filepath.Join(tmp, "settings.xml")
-				writeFile(t, settings, `<settings><mirrors><mirror><id>test-mirror</id><mirrorOf>sonatype-releases</mirrorOf><url>file://`+tmp+`/empty</url></mirror></mirrors></settings>`, 0600)
+				empty := "file:///" + strings.TrimPrefix(filepath.ToSlash(tmp), "/") + "/empty"
+				writeFile(t, settings, `<settings><mirrors><mirror><id>test-mirror</id><mirrorOf>sonatype-releases</mirrorOf><url>`+empty+`</url></mirror></mirrors></settings>`, 0600)
+				// The test binary runs mvn -s settings.xml with its arguments.
+				t.Setenv("JVMUP_FAKE_TOOL", "mvn-with-settings")
 				t.Setenv("JVMUP_TEST_SETTINGS", settings)
-				opts.Command = filepath.Join(tmp, "mvn-with-settings")
-				writeFile(t, opts.Command, "#!/bin/sh\nexec mvn -s \"$JVMUP_TEST_SETTINGS\" \"$@\"\n", 0700)
+				opts.Command = os.Args[0]
 			}
 			p, err := (Extractor{}).Extract(t.Context(), root, opts)
 			if err != nil {

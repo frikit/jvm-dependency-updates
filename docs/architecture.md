@@ -91,8 +91,11 @@ The physical artifact name is computed by the exporter: `cats-core_2.13`,
 plugin), `cats-core_sjs1_2.13` (Scala.js). The core never guesses suffixes.
 
 The build tool executable is the project wrapper when there is one
-(`./gradlew`, `./mvnw`, `./mill`), else the tool on `PATH`; `--command`
-overrides both.
+(`./gradlew`, `./mvnw`, `./mill`; `gradlew.bat`, `mvnw.cmd`, `mill.bat` on
+Windows), else the tool on `PATH`; `--command` overrides both. On Windows a
+`.bat` or `.cmd` launcher runs through `cmd.exe /d /s /c` with every
+argument quoted (`extract.Command`), because `cmd.exe` would otherwise
+break a quoted launcher path with spaces and split arguments at `=`.
 
 ## Metadata client
 

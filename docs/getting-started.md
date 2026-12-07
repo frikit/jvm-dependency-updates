@@ -28,6 +28,29 @@ tar xzf "jvmup_${VERSION}_darwin_arm64.tar.gz"
 install "jvmup_${VERSION}_darwin_arm64/jvmup" ~/.local/bin/
 ```
 
+**On Windows** (amd64 and arm64; releases after 0.4.0), download
+`jvmup_<version>_windows_amd64.zip` (or `_arm64`), check it and put the
+folder that holds `jvmup.exe` on your `PATH`. In PowerShell:
+
+```powershell
+$Version = "<version>"   # without the leading v
+$Name = "jvmup_${Version}_windows_amd64"
+$Base = "https://github.com/frikit/jvm-dependency-updates/releases/download/v$Version"
+Invoke-WebRequest "$Base/$Name.zip" -OutFile "$Name.zip"
+Invoke-WebRequest "$Base/checksums.txt" -OutFile checksums.txt
+$Want = (Select-String -Path checksums.txt -SimpleMatch "  $Name.zip").Line.Split(" ")[0]
+if ((Get-FileHash "$Name.zip" -Algorithm SHA256).Hash -ne $Want) { throw "checksum mismatch" }
+Expand-Archive "$Name.zip" -DestinationPath "$env:LOCALAPPDATA\jvmup"
+$Dir = "$env:LOCALAPPDATA\jvmup\$Name"
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$Dir", "User")
+& "$Dir\jvmup.exe" version
+```
+
+Open a new terminal for the `PATH` change. For sbt, Mill, Maven and Gradle
+builds, jvmup runs the project's `mill.bat`, `mvnw.cmd` or `gradlew.bat` if
+there is one, otherwise `sbt`, `mill`, `mvn` or `gradle` from `PATH`. A
+[Scoop](https://scoop.sh) package is coming.
+
 **From source** (Go 1.27, no third-party modules):
 
 ```sh
