@@ -84,6 +84,16 @@ func (e *entry) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 					return err
 				}
 				continue
+			case "configuration":
+				if err := e.decodeConfiguration(d); err != nil {
+					return err
+				}
+				continue
+			case "executions":
+				if err := eachChild(d, "execution", e.decodeExecution(d)); err != nil {
+					return err
+				}
+				continue
 			default:
 				if err := d.Skip(); err != nil {
 					return err
@@ -127,5 +137,49 @@ func eachChild(d *xml.Decoder, name string, f func(xml.StartElement) error) erro
 		case xml.EndElement:
 			return nil
 		}
+	}
+}
+
+// decodeConfiguration reads annotationProcessorPaths from a plugin's or an
+// execution's <configuration>. Their elements can have any name (<path>).
+func (e *entry) decodeConfiguration(d *xml.Decoder) error {
+	return eachChild(d, "", func(child xml.StartElement) error {
+		if child.Name.Local != "annotationProcessorPaths" {
+			return d.Skip()
+		}
+		return eachChild(d, "", func(path xml.StartElement) error {
+			var p entry
+			err := d.DecodeElement(&p, &path)
+			e.Paths = append(e.Paths, p)
+			return err
+		})
+	})
+}
+
+func (e *entry) decodeExecution(d *xml.Decoder) func(xml.StartElement) error {
+	return func(xml.StartElement) error {
+		var id string
+		var configs []entry
+		err := eachChild(d, "", func(child xml.StartElement) error {
+			switch child.Name.Local {
+			case "id":
+				return d.DecodeElement(&id, &child)
+			case "configuration":
+				var c entry
+				err := c.decodeConfiguration(d)
+				configs = append(configs, c)
+				return err
+			}
+			return d.Skip()
+		})
+		// Maven names an execution without an id "default".
+		id = first(id, "default")
+		for _, c := range configs {
+			for _, p := range c.Paths {
+				p.execution = id
+				e.Paths = append(e.Paths, p)
+			}
+		}
+		return err
 	}
 }

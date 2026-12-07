@@ -128,10 +128,16 @@ func TestMavenIntegration(t *testing.T) {
 				"org.ow2.asm:asm:9.6:build:exec-maven-plugin",
 				"org.apache.maven.plugins:maven-checkstyle-plugin:3.3.1:plugin:",
 				"com.puppycrawl.tools:checkstyle:9.3:build:maven-checkstyle-plugin",
+				"org.mapstruct:mapstruct-processor:1.5.5.Final:library:compile",
+				"org.apache.maven.plugins:maven-compiler-plugin:3.13.0:plugin:",
+				"org.projectlombok:lombok:1.18.30:library:annotationProcessor",
+				"org.mapstruct:mapstruct-processor:1.5.5.Final:library:annotationProcessor",
 			},
 			"service": {
 				"org.slf4j:slf4j-api:2.0.9:library:compile",
 				"org.codehaus.mojo:exec-maven-plugin:3.1.0:plugin:",
+				"org.apache.maven.plugins:maven-compiler-plugin:3.13.0:plugin:",
+				"com.google.auto.service:auto-service:1.1.1:library:annotationProcessor",
 			},
 		}},
 	}
@@ -198,8 +204,12 @@ func assertFixtureProvenance(t *testing.T, root string, m model.Module) {
 			{"junit-jupiter", "property junit.version", "pom.xml", 13},
 		},
 		"inputs": {
-			{"asm", "", "pom.xml", 21},
+			{"asm", "", "pom.xml", 48},
 			{"checkstyle", "property checkstyle.version", "pom.xml", 11},
+			{"lombok", "property lombok.version", "pom.xml", 12},
+		},
+		"service": {
+			{"auto-service", "", "service/pom.xml", 25},
 		},
 		"boot": {
 			{"spring-boot-starter-parent", "", "pom.xml", 3},

@@ -69,10 +69,50 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 		return d, true
 	}
 	var add func(declared, effective []entry, kind, scope string)
-	// nested adds a declared plugin's own dependencies, which Maven
-	// resolves from the plugin repositories.
+	// nested adds what a declared plugin brings: its own dependencies, which
+	// Maven resolves from the plugin repositories, and the compiler plugin's
+	// annotation processor paths, which it resolves from the project's.
 	nested := func(plugin, match entry) {
 		add(plugin.Deps, match.Deps, model.KindBuildDep, m.props.expand(plugin.Artifact))
+		key := plugin.key(model.KindPlugin, m.props)
+		if key.group != "org.apache.maven.plugins" || key.artifact != "maven-compiler-plugin" {
+			return
+		}
+		type pathKey struct {
+			execution string
+			entryKey
+		}
+		index := make(map[pathKey]entry, len(match.Paths))
+		for _, p := range match.Paths {
+			index[pathKey{p.execution, p.key(model.KindLibrary, m.props)}] = p
+		}
+		managed := make(map[entryKey]entry, len(eff.Managed))
+		for _, e := range eff.Managed {
+			managed[e.key(model.KindLibrary, m.props)] = e
+		}
+		for _, p := range plugin.Paths {
+			key := p.key(model.KindLibrary, m.props)
+			pathMatch := index[pathKey{p.execution, key}]
+			// The compiler plugin takes a missing version from dependency
+			// management; the effective POM leaves it empty.
+			fromManagement := strings.TrimSpace(p.Version) == "" && strings.TrimSpace(pathMatch.Version) == ""
+			if fromManagement {
+				pathMatch = managed[key]
+			}
+			d, ok := row(p, pathMatch, model.KindLibrary, "annotationProcessor")
+			if !ok {
+				continue
+			}
+			if fromManagement {
+				d.ManagedBy = ""
+				d.Unchecked = "annotation processor path has no version and no dependencyManagement entry"
+				if pathMatch.Version != "" {
+					d.ManagedBy = owners.managedBy(model.KindLibrary, pathMatch.origin)
+					d.Unchecked = ""
+				}
+			}
+			module.Dependencies = append(module.Dependencies, d)
+		}
 	}
 	add = func(declared, effective []entry, kind, scope string) {
 		if len(declared) == 0 {

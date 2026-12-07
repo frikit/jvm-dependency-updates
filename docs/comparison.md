@@ -128,9 +128,8 @@ and JBang, Kotlin and Groovy scripts ([supported builds](supported-builds.md)).
    an update missing for another Scala version goes unnoticed. Scala Steward
    checks every Scala version; sbt-updates shows only updates available for
    all of them.
-2. **More Maven inputs:** `annotationProcessorPaths` and
-   `.mvn/extensions.xml` (versions-maven-plugin, Dependabot and Renovate
-   read some of these).
+2. **More Maven inputs:** `.mvn/extensions.xml` (Dependabot and Renovate
+   read it).
 3. **scalafmt version** in `.scalafmt.conf` (Scala Steward, Renovate).
 4. **Maven requirement of plugin updates.** versions-maven-plugin groups
    plugin updates by the Maven version they need.

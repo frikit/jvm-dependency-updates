@@ -12,6 +12,11 @@ change behaviour.
   This adds rows, so `--fail-on-updates` and `--strict` can now exit 1 or 2
   where they did not. Plugin dependencies inherited from an external parent
   are not reported, like the parent's plugins.
+- Maven: maven-compiler-plugin `annotationProcessorPaths` (in the plugin's
+  and its executions' `<configuration>`) are checked as libraries in scope
+  `annotationProcessor`. A path without a version takes it, and its
+  `managedBy`, from dependency management, as the compiler plugin does; with
+  no entry there it is reported as unchecked. This adds rows.
 
 ## 0.3.2 — 2026-12-07
 

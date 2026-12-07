@@ -22,12 +22,16 @@ type coordinate struct {
 type entry struct {
 	pos    position
 	origin string // id of the POM that set the version (effective POM)
+	// execution is the execution id of an annotation processor path, empty
+	// for the plugin's own configuration.
+	execution string
 	coordinate
 	Scope      string `xml:"scope"`
 	Type       string `xml:"type"`
 	Classifier string `xml:"classifier"`
-	// Deps are a plugin's <dependencies>.
-	Deps []entry
+	// Deps are a plugin's <dependencies>; Paths are the annotationProcessorPaths
+	// of its configuration and its executions' configurations.
+	Deps, Paths []entry
 }
 
 type property struct {
