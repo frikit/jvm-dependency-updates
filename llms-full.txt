@@ -1515,7 +1515,7 @@ jobs:
         run: jvmup --fail-on-updates
 ```
 
-On a Windows runner (`windows-latest`; releases after 0.5.0), install the
+On a Windows runner (`windows-latest`; from 0.5.0), install the
 zip instead; Git Bash has `curl`, `sha256sum` and `unzip`:
 
 ```yaml
