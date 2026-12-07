@@ -1,0 +1,485 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+)
+
+// Credentials and mirrors through real builds: each test writes a small sbt,
+// Maven, Gradle or Mill build that depends on com.example.private:lib:1.0
+// from a local repository that requires Basic auth, exports it with the real
+// tool and checks the model with the credentials that tool's users keep.
+//
+// The JVM takes user.home from the OS, not from HOME or USERPROFILE, so a
+// temporary HOME would hide nothing from the build tools, while Mill's
+// launcher (mill.sh, mill.bat) keeps its download under HOME or
+// USERPROFILE and would download Mill again for every build. So the
+// build is exported in the developer's environment, with only the
+// credential sources the tool reads itself pointed at temporary files
+// (GRADLE_USER_HOME, a Maven -s settings file in .mvn/maven.config), and
+// the model is then checked with a temporary home as the only source of
+// settings, as in credentials_test.go.
+
+const (
+	privUser = "corp-reader-5d1e"
+	privPass = "corp-secret-8b47"
+)
+
+// privateRepo serves com.example.private:lib 1.0 and 1.1 (metadata and
+// POMs, no jars) to requests that authenticate as privUser.
+type privateRepo struct {
+	*httptest.Server
+	mu    sync.Mutex
+	asked []string // "User-Agent path"
+}
+
+func newPrivateRepo(t *testing.T) *privateRepo {
+	t.Helper()
+	const base = "/com/example/private/lib/"
+	pom := func(v string) string {
+		return `<project><modelVersion>4.0.0</modelVersion><groupId>com.example.private</groupId>` +
+			`<artifactId>lib</artifactId><version>` + v + `</version></project>`
+	}
+	files := map[string]string{
+		base + "maven-metadata.xml": `<metadata><groupId>com.example.private</groupId><artifactId>lib</artifactId>` +
+			`<versioning><latest>1.1</latest><release>1.1</release><versions><version>1.0</version><version>1.1</version></versions></versioning></metadata>`,
+		base + "1.0/lib-1.0.pom": pom("1.0"),
+		base + "1.1/lib-1.1.pom": pom("1.1"),
+	}
+	r := &privateRepo{}
+	r.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		r.asked = append(r.asked, req.UserAgent()+" "+req.URL.Path)
+		r.mu.Unlock()
+		if user, pass, ok := req.BasicAuth(); !ok || user != privUser || pass != privPass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="corp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, ok := files[req.URL.Path]
+		if !ok {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(r.Close)
+	return r
+}
+
+// onlyJvmupAsked fails if anything other than jvmup (a build tool resolving
+// the dependency) requested a file from the repository.
+func (r *privateRepo) onlyJvmupAsked(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.asked) == 0 {
+		t.Error("the repository was never asked")
+	}
+	for _, a := range r.asked {
+		if !strings.HasPrefix(a, "jvmup ") {
+			t.Errorf("not asked by jvmup: %q", a)
+		}
+	}
+}
+
+// privResult is the part of the JSON report these tests read.
+type privResult struct {
+	Results []struct {
+		Dependency struct {
+			Group    string `json:"group"`
+			Artifact string `json:"artifact"`
+			Version  string `json:"version"`
+		} `json:"dependency"`
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+		Latest string `json:"latest"`
+	} `json:"results"`
+	Errors []string `json:"errors"`
+}
+
+// credCase is one way of providing (or not) the credentials. Files are
+// relative to the temporary home; files and env may use {home}, {url}
+// (http://127.0.0.1:port), {port} and {coursier} (coursier's config folder,
+// relative to home).
+type credCase struct {
+	name  string
+	files map[string]string
+	env   map[string]string
+	want  func(*testing.T, privResult)
+	// fix: the error names JVMUP_REPO_* variables; set them and check again.
+	fix bool
+}
+
+func integrationOnly(t *testing.T) {
+	t.Helper()
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run sbt, Maven, Gradle and Mill")
+	}
+	// Neither the export nor the check may see the developer's credentials.
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == "COURSIER_CREDENTIALS" || k == "COURSIER_CONFIG_DIR" || k == "GRADLE_USER_HOME" ||
+			strings.HasPrefix(k, "ORG_GRADLE_PROJECT_") || strings.HasPrefix(k, "JVMUP_REPO_") {
+			unsetenv(t, k)
+		}
+	}
+}
+
+// writeBuild writes files (forward-slash names) into a new temporary folder.
+func writeBuild(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeHomeFiles(t, dir, files)
+	return dir
+}
+
+// exportModel runs jvmup export on dir and writes the model to a file.
+func exportModel(t *testing.T, tool, dir string) string {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"export", "--tool", tool, dir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("export: exit %d\n%s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), privPass) {
+		t.Fatalf("model contains the password:\n%s", stdout.String())
+	}
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, stdout.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// checkPrivate checks the model in every format with home as the only
+// source of settings and returns the JSON report. Only the private library
+// is looked up.
+func checkPrivate(t *testing.T, model string) privResult {
+	t.Helper()
+	var report privResult
+	for _, format := range []string{"text", "json"} {
+		var stdout, stderr bytes.Buffer
+		args := []string{"check", "--model", model, "--format", format, "--include", "com.example.private:*",
+			"--show-current", "--no-color", "--timeout", "10s"}
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("%s: exit %d\n%s%s", format, code, stdout.String(), stderr.String())
+		}
+		out := stdout.String() + stderr.String()
+		for _, secret := range []string{privPass, "wrong-corp-pass"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("%s output contains %q:\n%s", format, secret, out)
+			}
+		}
+		if format == "json" {
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatalf("%v\n%s", err, stdout.String())
+			}
+		}
+	}
+	return report
+}
+
+// useHome makes home the only home folder jvmup reads settings from.
+func useHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+}
+
+// privateLib returns the result of com.example.private:lib.
+func privateLib(t *testing.T, r privResult) (status, reason, latest string) {
+	t.Helper()
+	found := 0
+	for _, res := range r.Results {
+		if res.Dependency.Group == "com.example.private" && res.Dependency.Artifact == "lib" {
+			if res.Dependency.Version != "1.0" {
+				t.Errorf("declared version %q, want 1.0", res.Dependency.Version)
+			}
+			status, reason, latest = res.Status, res.Reason, res.Latest
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("want one com.example.private:lib result, got %d: %+v", found, r)
+	}
+	return status, reason, latest
+}
+
+// privateErrors drops errors about Maven Central, which sbt, Maven and Mill
+// builds also declare: it is asked for the made-up coordinate too, and its
+// answer must not decide these tests.
+func privateErrors(r privResult) []string {
+	var errs []string
+	for _, e := range r.Errors {
+		if !strings.Contains(e, "(central)") {
+			errs = append(errs, e)
+		}
+	}
+	return errs
+}
+
+func wantOutdated(t *testing.T, r privResult) {
+	t.Helper()
+	if status, _, latest := privateLib(t, r); status != "outdated" || latest != "1.1" || len(privateErrors(r)) != 0 {
+		t.Fatalf("want 1.0 -> 1.1, got %+v", r)
+	}
+}
+
+// wantRefused checks for an unchecked row and one 401 error that names the
+// repository and contains every part.
+func wantRefused(parts ...string) func(*testing.T, privResult) {
+	return func(t *testing.T, r privResult) {
+		t.Helper()
+		errs := privateErrors(r)
+		if status, reason, _ := privateLib(t, r); status != "unchecked" || reason != "repository lookup failed" || len(errs) != 1 {
+			t.Fatalf("want an unchecked row and one error, got %+v", r)
+		}
+		for _, part := range append(parts, "HTTP 401") {
+			if !strings.Contains(errs[0], part) {
+				t.Errorf("error %q does not mention %q", errs[0], part)
+			}
+		}
+	}
+}
+
+var fixVariables = regexp.MustCompile(`set (JVMUP_REPO_[A-Z0-9_]+_USERNAME) and (JVMUP_REPO_[A-Z0-9_]+_PASSWORD)`)
+
+// refusedThenFixed is the case without credentials: the error must name the
+// JVMUP_REPO_* variables, and setting them must work.
+func refusedThenFixed(parts ...string) credCase {
+	return credCase{name: "no credentials, then the variables the error names", want: wantRefused(parts...), fix: true}
+}
+
+// runCredCases checks the model once per case, with the base files (relative
+// to the home) under the case's own. export, when not nil, is called per case
+// after the case's files and environment are in place (for a tool that reads
+// them itself); otherwise model is checked.
+func runCredCases(t *testing.T, repo *privateRepo, model string, export func(*testing.T) string, base map[string]string, cases []credCase) {
+	t.Helper()
+	port := strings.TrimPrefix(repo.URL, "http://127.0.0.1:")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			rel, err := filepath.Rel(home, coursierDir(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expand := strings.NewReplacer("{url}", repo.URL, "{port}", port, "{coursier}", filepath.ToSlash(rel)).Replace
+			files := map[string]string{}
+			for _, fs := range []map[string]string{base, tc.files} {
+				for name, content := range fs {
+					files[expand(name)] = expand(content)
+				}
+			}
+			writeHomeFiles(t, home, files)
+			for k, v := range tc.env {
+				if strings.HasPrefix(v, "{home}") {
+					v = filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(v, "{home}/")))
+				}
+				t.Setenv(k, expand(v))
+			}
+			m := model
+			if export != nil {
+				m = export(t)
+			}
+			useHome(t, home)
+			r := checkPrivate(t, m)
+			tc.want(t, r)
+			if !tc.fix || t.Failed() {
+				return
+			}
+			msg := privateErrors(r)[0]
+			t.Logf("without credentials: %s", msg)
+			names := fixVariables.FindStringSubmatch(msg)
+			if names == nil {
+				t.Fatalf("error %q names no JVMUP_REPO_* variables", msg)
+			}
+			t.Setenv(names[1], privUser)
+			t.Setenv(names[2], privPass)
+			wantOutdated(t, checkPrivate(t, m))
+		})
+	}
+}
+
+func TestIntegrationCredentialsSbt(t *testing.T) {
+	integrationOnly(t)
+	// The sbt versions of testdata/sbt1-basic and sbt2-basic, so nothing new
+	// is downloaded.
+	for _, version := range []string{"1.9.9", "2.1.1"} {
+		t.Run("sbt "+version, func(t *testing.T) {
+			repo := newPrivateRepo(t)
+			dir := writeBuild(t, map[string]string{
+				"project/build.properties": "sbt.version=" + version + "\n",
+				"build.sbt": `scalaVersion := "2.13.12"
+resolvers += ("corp" at "` + repo.URL + `/").withAllowInsecureProtocol(true)
+credentials += Credentials(Path.userHome / ".sbt" / ".credentials")
+libraryDependencies += "com.example.private" % "lib" % "1.0"
+`,
+			})
+			model := exportModel(t, "sbt", dir)
+			sbtCredentials := "realm=corp\nhost=127.0.0.1\nuser=" + privUser + "\npassword=" + privPass + "\n"
+			runCredCases(t, repo, model, nil, nil, []credCase{
+				{"~/.sbt/.credentials", map[string]string{".sbt/.credentials": sbtCredentials}, nil, wantOutdated, false},
+				{"coursier credentials.properties",
+					map[string]string{"{coursier}/credentials.properties": "corp.host={url}\ncorp.username=" + privUser + "\ncorp.password=" + privPass + "\n"},
+					nil, wantOutdated, false},
+				{"COURSIER_CREDENTIALS", nil, map[string]string{"COURSIER_CREDENTIALS": "{url} " + privUser + ":" + privPass}, wantOutdated, false},
+				{"wrong password", map[string]string{".sbt/.credentials": strings.Replace(sbtCredentials, privPass, "wrong-corp-pass", 1)}, nil,
+					wantRefused("(corp)", "credentials from sbt credentials file .credentials were rejected"), false},
+				refusedThenFixed("(corp)", "no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD"),
+			})
+			repo.onlyJvmupAsked(t)
+		})
+	}
+}
+
+// mavenBuild writes a Maven build whose own Maven runs read an empty
+// settings file (-s in .mvn/maven.config), never ~/.m2/settings.xml.
+func mavenBuild(t *testing.T, repositories string) string {
+	t.Helper()
+	settings := filepath.Join(t.TempDir(), "settings.xml")
+	if err := os.WriteFile(settings, []byte("<settings/>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return writeBuild(t, map[string]string{
+		".mvn/maven.config": "-s\n" + settings + "\n",
+		"pom.xml": `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>app</artifactId>
+  <version>1</version>
+  ` + repositories + `
+  <dependencies>
+    <dependency><groupId>com.example.private</groupId><artifactId>lib</artifactId><version>1.0</version></dependency>
+  </dependencies>
+</project>
+`,
+	})
+}
+
+func TestIntegrationCredentialsMaven(t *testing.T) {
+	integrationOnly(t)
+	repo := newPrivateRepo(t)
+	dir := mavenBuild(t, `<repositories><repository><id>corp</id><url>`+repo.URL+`/</url></repository></repositories>`)
+	model := exportModel(t, "maven", dir)
+	runCredCases(t, repo, model, nil, nil, []credCase{
+		{"settings.xml server", map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", privUser, privPass), "")}, nil, wantOutdated, false},
+		{"settings.xml server with ${env.X}",
+			map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", "${env.CORP_USER}", "${env.CORP_TOKEN}"), "")},
+			map[string]string{"CORP_USER": privUser, "CORP_TOKEN": privPass}, wantOutdated, false},
+		{"wrong password", map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", privUser, "wrong-corp-pass"), "")}, nil,
+			wantRefused("(corp)", "credentials from settings.xml server corp were rejected"), false},
+		refusedThenFixed("(corp)", "no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD"),
+	})
+	repo.onlyJvmupAsked(t)
+}
+
+// A settings.xml mirror sends Maven Central, which the build does not
+// declare, to the private repository. Maven itself never sees the mirror
+// (it reads an empty -s settings file), so it fetches its help plugin as
+// usual, and its default http blocker has nothing to block.
+func TestIntegrationMirrorMaven(t *testing.T) {
+	integrationOnly(t)
+	repo := newPrivateRepo(t)
+	model := exportModel(t, "maven", mavenBuild(t, ""))
+	mirror := func(of string) string { return mirrorXML("corp-mirror", of, "{url}/") }
+	// Without credentials, the mirror is still there.
+	base := map[string]string{".m2/settings.xml": settingsXML("", mirror("central"))}
+	runCredCases(t, repo, model, nil, base, []credCase{
+		{"mirror of central", map[string]string{".m2/settings.xml": settingsXML(serverXML("corp-mirror", privUser, privPass), mirror("central"))}, nil, wantOutdated, false},
+		{"mirror of *", map[string]string{".m2/settings.xml": settingsXML(serverXML("corp-mirror", privUser, privPass), mirror("*"))}, nil, wantOutdated, false},
+		{"credentials of central are not the mirror's",
+			map[string]string{".m2/settings.xml": settingsXML(serverXML("central", privUser, privPass), mirror("central"))}, nil,
+			wantRefused("(central via mirror corp-mirror)", "set JVMUP_REPO_CORP_MIRROR_USERNAME"), false},
+		refusedThenFixed("(central via mirror corp-mirror)", "no credentials found; set JVMUP_REPO_CORP_MIRROR_USERNAME and JVMUP_REPO_CORP_MIRROR_PASSWORD"),
+	})
+	repo.onlyJvmupAsked(t)
+}
+
+func TestIntegrationCredentialsGradle(t *testing.T) {
+	integrationOnly(t)
+	repo := newPrivateRepo(t)
+	dir := writeBuild(t, map[string]string{
+		"settings.gradle": "rootProject.name = 'app'\n",
+		// No daemon: it would outlive the test in a temporary Gradle home.
+		"gradle.properties": "org.gradle.daemon=false\n",
+		"build.gradle": `plugins { id 'java' }
+repositories {
+    maven {
+        name = 'corp'
+        url = '` + repo.URL + `/'
+        allowInsecureProtocol = true
+        credentials(PasswordCredentials)
+    }
+}
+dependencies { implementation 'com.example.private:lib:1.0' }
+`,
+	})
+	// Gradle reads the credentials itself, so each case exports with its own
+	// Gradle user home in place.
+	export := func(t *testing.T) string {
+		if os.Getenv("GRADLE_USER_HOME") == "" {
+			t.Setenv("GRADLE_USER_HOME", t.TempDir())
+		}
+		return exportModel(t, "gradle", dir)
+	}
+	props := func(pass string) string { return "corpUsername=" + privUser + "\ncorpPassword=" + pass + "\n" }
+	runCredCases(t, repo, "", export, nil, []credCase{
+		{"gradle.properties in GRADLE_USER_HOME", map[string]string{"gradle-home/gradle.properties": props(privPass)},
+			map[string]string{"GRADLE_USER_HOME": "{home}/gradle-home"}, wantOutdated, false},
+		{"ORG_GRADLE_PROJECT_ variables", nil,
+			map[string]string{"ORG_GRADLE_PROJECT_corpUsername": privUser, "ORG_GRADLE_PROJECT_corpPassword": privPass}, wantOutdated, false},
+		{"wrong password", map[string]string{"gradle-home/gradle.properties": props("wrong-corp-pass")},
+			map[string]string{"GRADLE_USER_HOME": "{home}/gradle-home"},
+			wantRefused("(corp)", "credentials from Gradle properties corpUsername and corpPassword were rejected"), false},
+		refusedThenFixed("(corp)", "no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD, or the Gradle properties corpUsername and corpPassword"),
+	})
+	repo.onlyJvmupAsked(t)
+}
+
+func TestIntegrationCredentialsMill(t *testing.T) {
+	integrationOnly(t)
+	repo := newPrivateRepo(t)
+	// The Mill version of testdata/mill-basic.
+	dir := writeBuild(t, map[string]string{
+		"build.mill": `//| mill-version: 1.4.1
+package build
+import mill.*, javalib.*
+
+object app extends JavaModule {
+  def repositories = Seq("` + repo.URL + `/")
+  def mvnDeps = Seq(mvn"com.example.private:lib:1.0")
+}
+`,
+	})
+	// The Mill daemon keeps files open in the build until it exits.
+	t.Cleanup(func() {
+		cmd := extract.Command(context.Background(), dir, "mill", "shutdown")
+		cmd.Run()
+	})
+	model := exportModel(t, "mill", dir)
+	entry := "corp.host={url}\ncorp.username=" + privUser + "\ncorp.password=" + privPass + "\n"
+	runCredCases(t, repo, model, nil, nil, []credCase{
+		{"coursier credentials.properties", map[string]string{"{coursier}/credentials.properties": entry}, nil, wantOutdated, false},
+		{"COURSIER_CREDENTIALS file", map[string]string{"corp.properties": entry},
+			map[string]string{"COURSIER_CREDENTIALS": "{home}/corp.properties"}, wantOutdated, false},
+		{"wrong password", map[string]string{"{coursier}/credentials.properties": strings.Replace(entry, privPass, "wrong-corp-pass", 1)}, nil,
+			wantRefused("credentials from coursier credentials.properties were rejected"), false},
+		refusedThenFixed("no credentials found; set JVMUP_REPO_"),
+	})
+	repo.onlyJvmupAsked(t)
+}

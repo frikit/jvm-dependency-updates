@@ -101,7 +101,7 @@ jobs:
             command -v sbt
           fi
           go version
-      - run: go test -timeout 45m ./internal/extract/...
+      - run: go test -timeout 45m ./internal/extract/... ./cmd/jvmup/...
       - name: Smoke run on every fixture
         run: |
           go build -o bin/ ./cmd/jvmup
