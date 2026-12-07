@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.3.2 — 2026-12-07
+
 - Gradle: Kotlin Gradle plugin 2.4 and later no longer add
   `kotlin-build-tools-compat` and `kotlin-build-tools-impl` rows in the
   `kotlinAbiValidationCompatClasspath` scope to every Kotlin module. The
