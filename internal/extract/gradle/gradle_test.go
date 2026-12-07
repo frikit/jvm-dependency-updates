@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,16 @@ func TestParseModel(t *testing.T) {
 	if err != nil || m.ToolVersion != "8.5" || len(m.Modules) != 1 || m.Modules[0].Name != ":" {
 		t.Fatalf("model %v, err %v", m, err)
 	}
+	// The init script writes content filters in the model's shape.
+	const filtered = `{"schemaVersion":1,"tool":"gradle","root":"/fixture","modules":[{"name":":","dependencies":[],"repositories":[` +
+		`{"id":"google","url":"https://google.invalid/","content":{"include":[{"group":"com.android","match":"subgroups"}],` +
+		`"exclude":[{"group":"org\\.jetbrains.*","module":".*-for-ide","match":"regex"}],"snapshotsOnly":true}}]}]}`
+	m, err = parseModel([]byte(filtered))
+	want := &model.RepositoryContent{Include: []model.ContentRule{{Group: "com.android", Match: model.MatchSubgroups}},
+		Exclude: []model.ContentRule{{Group: `org\.jetbrains.*`, Module: ".*-for-ide", Match: model.MatchRegex}}, SnapshotsOnly: true}
+	if err != nil || !reflect.DeepEqual(m.Modules[0].Repositories[0].Content, want) {
+		t.Fatalf("model %v, err %v", m, err)
+	}
 	for _, invalid := range []string{"null", "{}", valid + " garbage", strings.Replace(valid, `"schemaVersion":1`, `"schemaVersion":2`, 1)} {
 		if _, err := parseModel([]byte(invalid)); err == nil {
 			t.Errorf("accepted %s", invalid)
@@ -244,7 +255,10 @@ func TestIntegrationGroovy(t *testing.T) {
 	wantRepository(t, root.PluginRepositories, "fixturePlugins", "https://plugins.gradle.org/m2/")
 }
 
-func TestUnrepresentableRepositories(t *testing.T) {
+// Content filters reach the model; only the rules it cannot express, and the
+// buildscript repositories that differ from the plugin repositories, leave
+// dependencies unchecked.
+func TestContentFilterRepositories(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
@@ -270,14 +284,113 @@ func TestUnrepresentableRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := p.Modules[0].Dependencies
-	if len(deps) != 2 {
-		t.Fatalf("unexpected dependencies: %v", deps)
+	m := p.Modules[0]
+	if len(m.Dependencies) != 2 {
+		t.Fatalf("unexpected dependencies: %v", m.Dependencies)
 	}
-	for _, d := range deps {
-		if d.Unchecked == "" {
-			t.Errorf("lookup could use an unauthorized repository: %+v", d)
+	for _, d := range m.Dependencies {
+		if (d.Unchecked == "") != (d.Artifact == "internal") {
+			t.Errorf("unexpected dependency: %+v", d)
 		}
+	}
+	want := []model.Repository{
+		{ID: "MavenRepo", URL: "https://repo.maven.apache.org/maven2/", Content: &model.RepositoryContent{Exclude: []model.ContentRule{{Group: "private.example"}}}},
+		{ID: "maven", URL: "https://private.example/maven/"},
+	}
+	if !reflect.DeepEqual(m.Repositories, want) {
+		t.Errorf("repositories %s", mustJSON(t, m.Repositories))
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func wantUnchecked(t *testing.T, m model.Module, group, artifact, reason string) {
+	t.Helper()
+	for _, d := range m.Dependencies {
+		if d.Group == group && d.Artifact == artifact {
+			if d.Unchecked != reason {
+				t.Errorf("%s:%s unchecked %q, want %q", group, artifact, d.Unchecked, reason)
+			}
+			return
+		}
+	}
+	t.Errorf("missing %s:%s in module %+v", group, artifact, m)
+}
+
+func TestIntegrationContent(t *testing.T) {
+	root := fixtureModules(t, "content")[":"]
+	wantDependency(t, root, "com.github.ben-manes.versions", "com.github.ben-manes.versions.gradle.plugin", "0.52.0", "plugins", "plugin")
+	wantDependency(t, root, "com.android.tools", "r8", "8.5.35", "implementation", "library")
+	wantDependency(t, root, "org.jetbrains.kotlin", "kotlin-compiler-for-ide", "2.1.0", "implementation", "library")
+	wantDependency(t, root, "com.google.guava", "guava", "32.0.0-jre", "implementation", "library")
+	wantUnchecked(t, root, "com.example", "pinned", "Repository pinned content filter selects versions")
+	wantUnchecked(t, root, "org.compile", "lib", "Repository compileOnly content filter depends on configurations")
+	android := model.ContentRule{Group: "com.android", Match: model.MatchSubgroups}
+	forIde := model.ContentRule{Group: "org.jetbrains.kotlin", Module: ".*-for-ide", Match: model.MatchRegex}
+	contents := map[string]*model.RepositoryContent{
+		"Google":      {Include: []model.ContentRule{android}, Exclude: []model.ContentRule{forIde}},
+		"intellij":    {Include: []model.ContentRule{forIde}, Exclude: []model.ContentRule{android}},
+		"snapshots":   {Exclude: []model.ContentRule{android, forIde}, SnapshotsOnly: true},
+		"pinned":      {Include: []model.ContentRule{{Group: "com.example", Module: "pinned"}}, Exclude: []model.ContentRule{android, forIde}},
+		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{android, forIde}},
+		// mavenCentral() is releases-only, which changes nothing there.
+		"MavenRepo": {Exclude: []model.ContentRule{android, forIde}},
+	}
+	if len(root.Repositories) != len(contents) {
+		t.Errorf("repositories %s", mustJSON(t, root.Repositories))
+	}
+	for _, r := range root.Repositories {
+		if !reflect.DeepEqual(r.Content, contents[r.ID]) {
+			t.Errorf("repository %s content %s", r.ID, mustJSON(t, r.Content))
+		}
+	}
+	plugins := []model.Repository{
+		{ID: "Gradle Central Plugin Repository", URL: "https://plugins.gradle.org/m2", Content: &model.RepositoryContent{Include: []model.ContentRule{{Group: `com\.github\.ben-manes.*`, Match: model.MatchRegex}}}},
+		{ID: "MavenRepo", URL: "https://repo.maven.apache.org/maven2/", Content: &model.RepositoryContent{Exclude: []model.ContentRule{{Group: `com\.github\.ben-manes.*`, Match: model.MatchRegex}}}},
+	}
+	for i := range root.PluginRepositories {
+		root.PluginRepositories[i].URL = strings.TrimSuffix(root.PluginRepositories[i].URL, "/")
+		plugins[i].URL = strings.TrimSuffix(plugins[i].URL, "/")
+	}
+	if !reflect.DeepEqual(root.PluginRepositories, plugins) {
+		t.Errorf("plugin repositories %s", mustJSON(t, root.PluginRepositories))
+	}
+}
+
+func TestIntegrationSubstitution(t *testing.T) {
+	app := fixtureModules(t, "substitution")[":app"]
+	wantUnchecked(t, app, "com.example", "lib", "Replaced by project :lib through dependencySubstitution")
+	wantUnchecked(t, app, "javax.inject", "javax.inject", "Replaced by jakarta.inject:jakarta.inject-api:2.0.1 through dependencySubstitution")
+	wantDependency(t, app, "jakarta.inject", "jakarta.inject-api", "2.0.1", "implementation", "library")
+	wantUnchecked(t, app, "old.group", "old", "Replaced by org.slf4j:slf4j-api:2.0.0 through dependencySubstitution")
+	wantDependency(t, app, "org.slf4j", "slf4j-api", "2.0.0", "implementation", "library")
+	// A version-only substitution, like a force, keeps the declaration.
+	wantDependency(t, app, "commons-io", "commons-io", "2.11.0", "implementation", "library")
+	// The runtime classpath still uses joda-time.
+	wantDependency(t, app, "joda-time", "joda-time", "2.10", "implementation", "library")
+	if len(app.Dependencies) != 7 {
+		t.Errorf("unexpected dependencies: %+v", app.Dependencies)
+	}
+}
+
+func TestIntegrationSuites(t *testing.T) {
+	root := fixtureModules(t, "suites")[":"]
+	wantDependency(t, root, "org.junit.jupiter", "junit-jupiter", "5.10.0", "testImplementation", "library")
+	wantDependency(t, root, "org.jetbrains.kotlin", "kotlin-test-junit5", "2.0.0", "integrationTestImplementation", "library")
+	wantDependency(t, root, "com.google.guava", "guava", "32.0.0-jre", "integrationTestImplementation", "library")
+	wantDependency(t, root, "org.slf4j", "slf4j-simple", "2.0.0", "integrationTestRuntimeOnly", "library")
+	wantDependency(t, root, "org.spockframework", "spock-core", "2.3-groovy-4.0", "spockTestImplementation", "library")
+	wantDependency(t, root, "junit", "junit", "4.13.1", "legacyTestImplementation", "library")
+	// Gradle's default Jupiter version and the versionless launcher are Gradle's.
+	if len(root.Dependencies) != 6 {
+		t.Errorf("unexpected dependencies: %s", mustJSON(t, root.Dependencies))
 	}
 }
 
@@ -348,11 +461,9 @@ func TestIntegrationComposite(t *testing.T) {
 	}
 	app := modules[":app"]
 	wantDependency(t, app, "org.apache.commons", "commons-lang3", "3.12.0", "implementation", "library")
-	for _, d := range app.Dependencies {
-		if d.Artifact == "core" && d.Unchecked != "Built by included build :libs" {
-			t.Errorf("dependency built by an included build: %+v", d)
-		}
-	}
+	wantUnchecked(t, app, "com.example", "core", "Built by included build :libs")
+	// Replaced through the included build's dependencySubstitution.
+	wantUnchecked(t, app, "com.example", "legacy-api", "Built by included build :legacy")
 	logic := modules[":build-logic"]
 	wantDependency(t, logic, "com.github.ben-manes", "gradle-versions-plugin", "0.52.0", "implementation", "library")
 	catalog, err := filepath.Abs("../../../testdata/gradle-composite/build-logic/gradle/libs.versions.toml")

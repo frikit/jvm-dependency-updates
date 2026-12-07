@@ -1,0 +1,13 @@
+plugins {
+    id 'java'
+    id 'com.github.ben-manes.versions' version '0.52.0'
+}
+
+dependencies {
+    implementation 'com.android.tools:r8:8.5.35'
+    implementation 'org.jetbrains.kotlin:kotlin-compiler-for-ide:2.1.0'
+    implementation 'org.jetbrains.kotlin:kotlin-reflect:2.1.0'
+    implementation 'com.google.guava:guava:32.0.0-jre'
+    implementation 'com.example:pinned:1.0'
+    compileOnly 'org.compile:lib:1.0'
+}

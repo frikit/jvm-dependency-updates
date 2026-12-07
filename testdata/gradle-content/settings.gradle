@@ -1,0 +1,48 @@
+pluginManagement {
+    repositories {
+        exclusiveContent {
+            forRepository { gradlePluginPortal() }
+            filter { includeGroupByRegex 'com\\.github\\.ben-manes.*' }
+        }
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        exclusiveContent {
+            forRepository { google() }
+            filter { includeGroupAndSubgroups 'com.android' }
+        }
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = 'intellij'
+                    url = uri('https://redirector.kotlinlang.org/maven/intellij-dependencies')
+                }
+            }
+            filter { includeModuleByRegex 'org.jetbrains.kotlin', '.*-for-ide' }
+        }
+        maven {
+            name = 'snapshots'
+            url = uri('https://central.sonatype.com/repository/maven-snapshots/')
+            mavenContent { snapshotsOnly() }
+        }
+        maven {
+            name = 'pinned'
+            url = uri('https://pinned.invalid/maven/')
+            content { includeVersion 'com.example', 'pinned', '1.0' }
+        }
+        maven {
+            name = 'compileOnly'
+            url = uri('https://compile.invalid/maven/')
+            content {
+                includeGroup 'org.compile'
+                onlyForConfigurations 'compileClasspath'
+            }
+        }
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'content'

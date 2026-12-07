@@ -1,0 +1,27 @@
+plugins {
+    id 'java'
+}
+
+testing {
+    suites {
+        test {
+            useJUnitJupiter('5.10.0')
+        }
+        integrationTest(JvmTestSuite) {
+            useKotlinTest('2.0.0')
+            dependencies {
+                implementation project()
+                implementation 'com.google.guava:guava:32.0.0-jre'
+                runtimeOnly 'org.slf4j:slf4j-simple:2.0.0'
+            }
+        }
+        spockTest(JvmTestSuite) {
+            useSpock('2.3-groovy-4.0')
+        }
+        legacyTest(JvmTestSuite) {
+            useJUnit('4.13.1')
+        }
+        // Gradle's default framework version is Gradle's, not the build's.
+        defaultTest(JvmTestSuite)
+    }
+}

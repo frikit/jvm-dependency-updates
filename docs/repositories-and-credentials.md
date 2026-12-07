@@ -12,9 +12,18 @@ implicit defaults that the exporter adds:
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
 
-Gradle repositories with content filters (`content { includeGroup(...) }`,
-`exclusiveContent`) cannot be reproduced exactly, so the dependencies they
-serve are reported as unchecked rather than looked up in the wrong place.
+Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
+releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
+(`content` in the model), so a dependency is looked up only in the
+repositories whose filters admit its group and module, and a releases-only or
+snapshots-only repository supplies only that kind of version. Rules the model
+cannot express leave the dependencies they may affect unchecked:
+version rules (`includeVersion`, `excludeVersionByRegex`, ...) for the modules
+they name, and `onlyForConfigurations`, `notForConfigurations` or
+`onlyForAttribute` for every module the repository admits. A regular
+expression that Go's `regexp` cannot read the way Java does (lookaround,
+class intersection) does the same. A dependency no repository admits is
+unchecked ("excluded from every declared repository by content filters").
 
 A coordinate is never sent to a repository the build does not use. If no
 declared repository has an artifact, it is reported as **missing**.
