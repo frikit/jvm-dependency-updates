@@ -23,8 +23,9 @@ The binary is found in this order: the plugin's own setting, the
 
 Each tool has two options:
 
-* **Plugin**: a normal plugin build in `plugins/<tool>/`. Not published yet:
-  build and install it locally (version `0.1.0-SNAPSHOT`, group
+* **Plugin**: a normal plugin build in `plugins/<tool>/`. Publishing is out
+  of scope for now (the `jvmup` command does the same work): build and
+  install it locally (version `0.1.0-SNAPSHOT`, group
   `io.github.frikit`).
 * **Drop-in**: one file in `plugins/<tool>/drop-in/` that you copy into
   your build or your user configuration. Nothing to build.

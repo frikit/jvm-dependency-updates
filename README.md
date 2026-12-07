@@ -128,7 +128,10 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   about and checked only at its current one. `--exclude` on one Scala
   version's artifact (`cats-core_3`) does not remove a row shared with
   other Scala versions.
-* Plugins are not published to Maven Central or the Gradle Plugin Portal.
+* Publishing the build-tool plugins to Maven Central or the Gradle Plugin
+  Portal is out of scope for now: the `jvmup` command does the same work.
+  Use a [drop-in file](docs/integration/build-tool-plugins.md) or build a
+  plugin locally.
 * Windows: exports are tested in CI on windows-latest with JDK 21, and
   release zips exist for amd64 and arm64, but there is no Scoop package
   yet. An argument containing `%` cannot be passed to a `.bat` launcher.
