@@ -83,3 +83,114 @@ func TestModelFromVersion06(t *testing.T) {
 		}
 	}
 }
+
+// A value of the wrong type fails the decode, with or without the 0.6
+// names, rather than being dropped.
+func TestFieldNamesWrongType(t *testing.T) {
+	for _, in := range []string{
+		`[]`, `"x"`, `{"group":1}`, `{"unchecked":1}`, `{"uncheckedReason":true}`, `{"source":"build.sbt"}`,
+	} {
+		var d Dependency
+		if err := json.Unmarshal([]byte(in), &d); err == nil {
+			t.Errorf("Dependency %s: decoded as %+v", in, d)
+		}
+	}
+	for _, in := range []string{`[]`, `{"module":1}`, `{"artifact":[]}`, `{"match":{}}`} {
+		var r ContentRule
+		if err := json.Unmarshal([]byte(in), &r); err == nil {
+			t.Errorf("ContentRule %s: decoded as %+v", in, r)
+		}
+	}
+	// null is an empty dependency. (A plain Go struct would keep its old
+	// value; models are always decoded into new values, so that never shows.)
+	d := Dependency{Group: "g"}
+	if err := json.Unmarshal([]byte(`null`), &d); err != nil || d != (Dependency{}) {
+		t.Errorf("null: %+v, %v", d, err)
+	}
+}
+
+// An empty "unchecked" or "module" is the same as none, and an empty new
+// name does not hide the old one.
+func TestFieldNamesEmptyValues(t *testing.T) {
+	cases := []struct{ in, unchecked string }{
+		{`{"unchecked":""}`, ""},
+		{`{"uncheckedReason":"","unchecked":"old"}`, "old"},
+		{`{"unchecked":null}`, ""},
+	}
+	for _, c := range cases {
+		var d Dependency
+		if err := json.Unmarshal([]byte(c.in), &d); err != nil || d.UncheckedReason != c.unchecked {
+			t.Errorf("%s: %+v, %v", c.in, d, err)
+		}
+	}
+	var r ContentRule
+	if err := json.Unmarshal([]byte(`{"group":"g","artifact":"","module":"old"}`), &r); err != nil || r.Artifact != "old" {
+		t.Errorf("rule %+v, %v", r, err)
+	}
+}
+
+// Optional fields are left out when empty, and kind is not filled in: the
+// model's kind defaults to library only when it is checked.
+func TestMinimalModelRoundTrip(t *testing.T) {
+	in := `{"schemaVersion":1,"tool":"x","modules":[{"name":"m","dependencies":[{"group":"g","artifact":"a","version":"1"}]}]}`
+	var p Project
+	if err := json.Unmarshal([]byte(in), &p); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != in {
+		t.Errorf("got  %s\nwant %s", out, in)
+	}
+}
+
+// FuzzModel decodes any JSON as a model. A model that decodes encodes to
+// JSON that decodes and encodes to the same bytes: the 0.6 names are read
+// once and written with the new names.
+func FuzzModel(f *testing.F) {
+	for _, s := range []string{
+		`{"schemaVersion":1,"tool":"sbt","toolVersion":"1.9.9","root":"/x","modules":[{"name":"app","build":":b","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13",
+		  "crossBuilds":[{"scalaVersion":"3.3.1","dependencies":[{"group":"g","artifact":"a_3","version":"1"}]}],
+		  "dependencies":[{"group":"g","artifact":"a_2.13","name":"a","version":"1","kind":"plugin","scope":"compile","crossVersion":"binary",
+		    "managedBy":"bom x","source":{"file":"build.sbt","line":3},"ivyModule":"a/scala_2.12/sbt_1.0","uncheckedReason":"r"}],
+		  "repositories":[{"id":"r","url":"https://r.invalid/","layout":"ivy","content":{"include":[{"group":"g","artifact":"a","match":"regex"}],"exclude":[{"group":"h"}],"releasesOnly":true,"snapshotsOnly":true}}],
+		  "pluginRepositories":[{"url":"https://p.invalid/"}]}],"warnings":["w"]}`,
+		`{"modules":[{"dependencies":[{"unchecked":"old"}],"repositories":[{"content":{"include":[{"module":"m"}]}}]}]}`,
+		`{"warnings":[],"modules":[]}`,
+		`{"modules":null}`,
+		`{"modules":[{"dependencies":[{"source":{}}]}]}`,
+		`{"Tool":"case","MODULES":[{"Name":"m"}]}`,
+		`{"tool":"a\u0000\ud800b"}`,
+		`[]`, `null`, `1`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var p Project
+		if json.Unmarshal(data, &p) != nil {
+			return
+		}
+		first, err := json.Marshal(p)
+		if err != nil {
+			t.Fatalf("encode %+v: %v", p, err)
+		}
+		var again Project
+		if err := json.Unmarshal(first, &again); err != nil {
+			t.Fatalf("decode of %s: %v", first, err)
+		}
+		second, err := json.Marshal(again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(first) != string(second) {
+			t.Fatalf("not stable:\n%s\n%s", first, second)
+		}
+		for _, old := range []string{`"unchecked":`, `"module":`} {
+			if strings.Contains(string(first), old) {
+				t.Fatalf("written with a 0.6 name: %s", first)
+			}
+		}
+	})
+}
