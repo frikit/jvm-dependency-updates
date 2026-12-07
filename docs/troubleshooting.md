@@ -51,9 +51,17 @@ it only makes `--strict` exit 2.
 
 ## `Error: <repo>: metadata request returned HTTP 401` (or 403)
 
-The repository needs credentials. See
-[repositories and credentials](repositories-and-credentials.md); check the
+The repository needs credentials. The text in brackets says which
+credentials were sent and were refused, or, when none were found, the
+`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` variables to set. See
+[repositories and credentials](repositories-and-credentials.md) for every
+source (sbt, coursier, `settings.xml`, Gradle properties); check the
 repository ID with `jvmup export | jq '.modules[].repositories'`.
+
+Gradle builds that read credentials in the build script under their own
+property names (`providers.gradleProperty("artifactoryUser")`) need the
+`JVMUP_REPO_*` variables: jvmup only knows Gradle's `<name>Username` and
+`<name>Password` convention.
 
 ## A dependency is "missing from declared repositories"
 

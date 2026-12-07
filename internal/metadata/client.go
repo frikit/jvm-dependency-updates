@@ -26,6 +26,11 @@ type Options struct {
 	Concurrency int
 	Timeout     time.Duration
 	HomeDir     string // Defaults to the user's home directory.
+	// Tool is the build tool the model came from; "gradle" makes Gradle
+	// properties a credentials source.
+	Tool string
+	// ProjectDir is the build root, whose gradle.properties Gradle reads.
+	ProjectDir string
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,
@@ -85,10 +90,20 @@ func (c *Client) init() {
 		first := via[0].URL
 		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
 			req.Header.Del("Authorization")
+			// Coursier forwards credentials to another host only for
+			// pass-on-redirect=true, and otherwise uses its own entry for
+			// the new host, if any.
+			sent, _ := req.Context().Value(sentKey{}).(server)
+			scheme := strings.ToLower(req.URL.Scheme)
+			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
+				req.SetBasicAuth(sent.Username, sent.Password)
+			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok {
+				req.SetBasicAuth(cc.Username, cc.Password)
+			}
 		}
 		return nil
 	}
-	c.settings, c.initErr = readSettings(c.opts.HomeDir)
+	c.settings, c.initErr = readSettings(c.opts)
 }
 
 // Versions returns nil, nil for an absent artifact and a non-nil slice for
@@ -137,7 +152,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		c.mu.Unlock()
 		select {
 		case c.slots <- struct{}{}:
-			call.versions, call.err = c.fetch(ctx, repo, group, artifact)
+			call.versions, call.err = c.fetch(ctx, repo, repo == configured, group, artifact)
 			<-c.slots
 		case <-ctx.Done():
 			call.err = ctx.Err()
@@ -161,7 +176,76 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	}
 }
 
-func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
+// sentKey marks a request with the credentials sent with it.
+type sentKey struct{}
+
+// get requests u from repository repo with its credentials. declared is
+// false when a settings.xml mirror stands in for the declared repository.
+// A 401 that names a Basic realm is retried once with a coursier entry for
+// that realm, as coursier does. hint explains a 401 or 403.
+func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
+	cred, note := c.settings.credentials(repo.ID, u, declared)
+	resp, err = c.send(ctx, u, cred)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && cred.Username == "" {
+		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
+			if rc, ok := c.settings.coursierFor(u, realm); ok {
+				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				resp.Body.Close()
+				if resp, err = c.send(ctx, u, rc); err != nil {
+					return nil, "", err
+				}
+				cred = rc
+			}
+		}
+	}
+	if cred.Username == "" && u.User != nil {
+		// net/http sent the URL's userinfo.
+		cred = server{Username: u.User.Username(), source: "the repository URL"}
+	}
+	return resp, c.settings.authHint(resp.StatusCode, repo.ID, cred, note), nil
+}
+
+func (c *Client) send(ctx context.Context, u *url.URL, cred server) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(context.WithValue(ctx, sentKey{}, cred), http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, errors.New("invalid request")
+	}
+	req.Header.Set("User-Agent", "jvmup")
+	if cred.Username != "" {
+		req.SetBasicAuth(cred.Username, cred.Password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// net/http wraps errors with the requested URL (possibly containing secrets).
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+// basicRealm returns the realm of a Basic challenge.
+func basicRealm(challenges []string) string {
+	for _, ch := range challenges {
+		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
+		if !strings.EqualFold(scheme, "Basic") {
+			continue
+		}
+		if m := realmParam.FindStringSubmatch(params); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+var realmParam = regexp.MustCompile(`(?i)(?:^|[\s,])realm="([^"]*)"`)
+
+func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool, group, artifact string) ([]string, error) {
 	// A coordinate is a sequence of path components under the repository root.
 	// Maven: group/with/slashes/artifact. Ivy: dotted.group/module[/scala_x/sbt_y].
 	parts := append(strings.Split(group, "."), artifact)
@@ -190,25 +274,11 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 	}
 	dir := u.JoinPath(parts...)
 	if ivy {
-		return c.listVersions(ctx, repo, dir)
+		return c.listVersions(ctx, repo, declared, dir)
 	}
 	u = u.JoinPath(append(parts, "maven-metadata.xml")...)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
-		return nil, errors.New("invalid metadata request")
-	}
-	req.Header.Set("User-Agent", "jvmup")
-	cred, note := c.settings.credentials(repo.ID, u)
-	if cred.Username != "" {
-		req.SetBasicAuth(cred.Username, cred.Password)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		// net/http wraps errors with the requested URL (possibly containing secrets).
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
 		message := "metadata request failed: " + redactURLs(err.Error())
 		if errors.Is(err, context.DeadlineExceeded) {
 			message = "metadata request timed out"
@@ -223,21 +293,12 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, group, artifa
 	case http.StatusNotFound:
 		// Some repositories (Artifactory "open" mirrors, plain file servers)
 		// publish no maven-metadata.xml; fall back to the directory listing.
-		return c.listVersions(ctx, repo, dir)
+		return c.listVersions(ctx, repo, declared, dir)
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
-		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode) + authNote(resp.StatusCode, note)}
+		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode) + hint}
 	}
-}
-
-// authNote explains an authentication failure caused by a settings.xml
-// server entry that was ignored.
-func authNote(status int, note string) string {
-	if note == "" || (status != http.StatusUnauthorized && status != http.StatusForbidden) {
-		return ""
-	}
-	return " (" + note + ")"
 }
 
 func decode(r io.Reader) ([]string, error) {
@@ -306,24 +367,11 @@ var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 // listVersions lists the version directories of a module (Ivy layout, or a
 // Maven layout without maven-metadata.xml) from the server's HTML directory listing (Artifactory, Nexus, nginx autoindex and
 // S3-style listings all link each revision as "<revision>/").
-func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *url.URL) ([]string, error) {
+func (c *Client) listVersions(ctx context.Context, repo model.Repository, declared bool, dir *url.URL) ([]string, error) {
 	listing := *dir
 	listing.Path = strings.TrimRight(listing.Path, "/") + "/"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listing.String(), nil)
+	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
-		return nil, errors.New("invalid listing request")
-	}
-	req.Header.Set("User-Agent", "jvmup")
-	cred, note := c.settings.credentials(repo.ID, &listing)
-	if cred.Username != "" {
-		req.SetBasicAuth(cred.Username, cred.Password)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
 		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()), cause: err}
 	}
 	defer resp.Body.Close()
@@ -332,7 +380,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, dir *u
 		return nil, nil
 	case http.StatusOK:
 	default:
-		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + authNote(resp.StatusCode, note)}
+		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
@@ -387,6 +435,7 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 	if repo.Layout == "ivy" {
 		return nil, nil
 	}
+	configured := repo
 	repo, err := c.settings.effective(repo)
 	if err != nil {
 		return nil, err
@@ -422,26 +471,14 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		body = f
 	case u.Host != "" && (u.Scheme == "http" || u.Scheme == "https"):
 		u = u.JoinPath(parts...)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, errors.New("invalid POM request")
-		}
-		req.Header.Set("User-Agent", "jvmup")
-		if cred, _ := c.settings.credentials(repo.ID, u); cred.Username != "" {
-			req.SetBasicAuth(cred.Username, cred.Password)
-		}
 		select {
 		case c.slots <- struct{}{}:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		resp, err := c.http.Do(req)
+		resp, _, err := c.get(ctx, repo, repo == configured, u)
 		<-c.slots
 		if err != nil {
-			var ue *url.Error
-			if errors.As(err, &ue) {
-				err = ue.Err
-			}
 			return nil, errors.New("POM request failed: " + redactURLs(err.Error()))
 		}
 		defer resp.Body.Close()

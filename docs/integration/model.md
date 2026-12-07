@@ -59,7 +59,7 @@ easiest way to see real examples.
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
 | `toolVersion` | no | shown in reports |
-| `root` | no | absolute build directory |
+| `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#4-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | printed on stderr before the report |
 

@@ -26,53 +26,202 @@ Run `jvmup export` to see exactly which repositories each module uses.
 For each repository, credentials are looked up in this order; a later source
 overrides an earlier one:
 
-1. **sbt credentials files**: every file in `~/.sbt/` whose name contains
-   `credentials` (e.g. `~/.sbt/.credentials`), matched by host:
-
-   ```properties
-   realm=Artifactory Realm
-   host=repo.example.com
-   user=reader
-   password=secret
-   ```
-
-2. **Maven `~/.m2/settings.xml`** `<servers>`, matched by repository ID:
-
-   ```xml
-   <server>
-     <id>company-releases</id>
-     <username>reader</username>
-     <password>secret</password>
-   </server>
-   ```
-
-   As in Maven, `${env.NAME}` reads the environment variable `NAME` and
-   `${user.home}` is your home directory:
-
-   ```xml
-   <server>
-     <id>company-releases</id>
-     <username>${env.REPO_USER}</username>
-     <password>${env.REPO_TOKEN}</password>
-   </server>
-   ```
-
-   If a variable is not set, the server entry is ignored (nothing is sent
-   for it) and a 401 or 403 from that repository names the variable. Other
-   expressions, such as `${settings.localRepository}`, are not expanded and
-   also make the entry ignored.
-
-3. **Environment variables** `JVMUP_REPO_<ID>_USERNAME` and
-   `JVMUP_REPO_<ID>_PASSWORD`, where `<ID>` is the repository ID upper-cased
-   with every character other than `A–Z` and `0–9` replaced by `_`
-   (`company-releases` → `JVMUP_REPO_COMPANY_RELEASES_USERNAME`).
+| # | Source | Matched by | Applies to |
+|---|---|---|---|
+| 1 | sbt credentials files in `~/.sbt/` | host | every build |
+| 2 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
+| 3 | Maven `~/.m2/settings.xml` `<servers>` | repository ID | every build |
+| 4 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
+| 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
 The repository ID is the one the build gives it (sbt resolver name, Maven
 `<id>`, Gradle `name`). `jvmup export` shows it.
 
-Credentials are only sent over the connection to that repository. URLs are
-removed from error messages, and IDs never contain userinfo, so credentials do
-not appear in reports.
+### 1. sbt credentials files
+
+Every file in `~/.sbt/` whose name contains `credentials` (e.g.
+`~/.sbt/.credentials`), matched by host:
+
+```properties
+realm=Artifactory Realm
+host=repo.example.com
+user=reader
+password=secret
+```
+
+### 2. Coursier credentials
+
+sbt 1.3 and later, Mill and scala-cli download through
+[coursier](https://get-coursier.io/docs/other-credentials), so the
+credentials coursier reads are used for every build, matched by host.
+
+If the environment variable `COURSIER_CREDENTIALS` is set, it is the only
+coursier source; otherwise these files are read:
+
+* `credentials.properties` and every `credentials/*.properties` (names not
+  starting with `.`) in coursier's config folder:
+
+  | OS | Folder |
+  |---|---|
+  | Linux and other Unix | `$XDG_CONFIG_HOME/coursier`, default `~/.config/coursier` |
+  | macOS | `~/Library/Application Support/Coursier` and `~/Library/Preferences/Coursier` |
+  | Windows | `%APPDATA%\Coursier\config` |
+
+  `COURSIER_CONFIG_DIR` replaces the folder, as in coursier.
+
+Each entry has a prefix of your choice:
+
+```properties
+corp.host=repo.example.com
+corp.username=reader
+corp.password=secret
+# optional
+corp.realm=Artifactory Realm
+corp.https-only=true
+corp.auto=true
+corp.pass-on-redirect=false
+```
+
+* `host` is a bare host (`repo.example.com`, any port), a host and port
+  (`repo.example.com:8443`), or an origin with a scheme
+  (`http://nexus.internal:8081`, that scheme and port only).
+* `https-only` (default `true`): a bare host is used for HTTPS only; set it
+  to `false`, or write the host with `http://`, for a plain HTTP repository.
+* `realm`: the entry is sent only after the repository answers 401 with a
+  Basic challenge for that realm (one retry, as coursier does). Entries
+  without a realm are sent with the first request.
+* `auto=false`: the entry is never matched by host, so jvmup does not use it.
+* `pass-on-redirect` (default `false`): see [redirects](#redirects).
+
+`COURSIER_CREDENTIALS` holds either a file in the format above (a value
+starting with `/` or `file:`; on Windows also `C:\...`) or the entries
+themselves, one per line, `host[(realm)] user:password`:
+
+```sh
+export COURSIER_CREDENTIALS="repo.example.com reader:secret
+http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
+```
+
+Inline entries are HTTPS-only unless the host starts with `http://`. As in
+coursier, one malformed line makes the whole value ignored. An entry or
+file that cannot be used is skipped; a 401 or 403 then says which (without
+its content). When several entries match, the first one wins: files in the
+order above, and entries in a file sorted by prefix.
+
+### 3. Maven settings.xml servers
+
+`~/.m2/settings.xml` `<servers>`, matched by repository ID:
+
+```xml
+<server>
+  <id>company-releases</id>
+  <username>reader</username>
+  <password>secret</password>
+</server>
+```
+
+As in Maven, `${env.NAME}` reads the environment variable `NAME` and
+`${user.home}` is your home directory:
+
+```xml
+<server>
+  <id>company-releases</id>
+  <username>${env.REPO_USER}</username>
+  <password>${env.REPO_TOKEN}</password>
+</server>
+```
+
+If a variable is not set, the server entry is ignored (nothing is sent
+for it) and a 401 or 403 from that repository names the variable. Other
+expressions, such as `${settings.localRepository}`, are not expanded and
+also make the entry ignored.
+
+### 4. Gradle properties
+
+A Gradle repository that takes its credentials from Gradle properties,
+
+```kotlin
+repositories {
+    maven {
+        name = "mySecure"
+        url = uri("https://repo.example.com/maven2")
+        credentials(PasswordCredentials::class)
+    }
+}
+```
+
+reads `mySecureUsername` and `mySecurePassword`. jvmup reads them from the
+same places Gradle does, a later one winning:
+
+1. `gradle.properties` in the build root;
+2. `gradle.properties` in the Gradle user home (`GRADLE_USER_HOME`, default
+   `~/.gradle`);
+3. environment variables `ORG_GRADLE_PROJECT_mySecureUsername` and
+   `ORG_GRADLE_PROJECT_mySecurePassword`.
+
+`-P` and `-Dorg.gradle.project.*` exist only on Gradle's command line, so
+jvmup cannot see them; use the environment variables instead. A
+subproject's or included build's own `gradle.properties` is not read.
+
+Gradle properties are used only when the model comes from a Gradle build
+(`jvmup` on a Gradle project, or `--model` with `"tool": "gradle"`; the
+build root comes from the model's `root`). They are not used:
+
+* for Maven, sbt or other builds, even when a repository has the same ID;
+* for a `settings.xml` mirror that replaces the repository (its credentials
+  come from `settings.xml`);
+* for names Gradle makes up for unnamed repositories (`maven`, `maven2`,
+  `ivy`, `MavenRepo`, `Google`, `MavenLocal`), or names with characters other
+  than letters and digits, which Gradle itself refuses for
+  `credentials(PasswordCredentials::class)`;
+* when only one of the two properties is set.
+
+The export does not say whether a repository declares
+`credentials(PasswordCredentials::class)`, so a named repository gets
+`<name>Username` / `<name>Password` whenever both exist.
+
+Gradle properties override a `settings.xml` server with the same ID, because
+they are what Gradle itself sends; `JVMUP_REPO_*` overrides both.
+
+**Credentials set in the build script** (`credentials { username =
+providers.gradleProperty("artifactoryUser").get() }`, or from
+`System.getenv`) cannot be found: their property names are only in the
+script. The repository answers 401, and the error names the variables to
+set:
+
+```
+Error: corp: metadata request returned HTTP 401 (no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD, or the Gradle properties corpUsername and corpPassword)
+```
+
+### 5. Environment variables
+
+`JVMUP_REPO_<ID>_USERNAME` and `JVMUP_REPO_<ID>_PASSWORD`, where `<ID>` is
+the repository ID upper-cased with every character other than `A–Z` and
+`0–9` replaced by `_` (`company-releases` →
+`JVMUP_REPO_COMPANY_RELEASES_USERNAME`, `mySecure` →
+`JVMUP_REPO_MYSECURE_USERNAME`). Each one overrides only its own field.
+
+### When a repository refuses
+
+A 401 or 403 says what happened, never the secret:
+
+* credentials were sent: `(credentials from settings.xml server corp were
+  rejected)` (403: `have no access`), naming the source;
+* none were found: the `JVMUP_REPO_*` names to set, and any source that
+  was skipped (`settings.xml server corp ignored: ${env.REPO_TOKEN} is not
+  defined`, `COURSIER_CREDENTIALS ignored: entry 2 is not "host
+  user:password"`).
+
+### Redirects
+
+Credentials are only sent over the connection to that repository. On a
+redirect to another host, port or scheme they are dropped. A coursier entry
+with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
+`https-only=false`), and a coursier entry that matches the new host is used
+there, as coursier does.
+
+URLs are removed from error messages, and IDs never contain userinfo, so
+credentials do not appear in reports.
 
 ## Mirrors
 
