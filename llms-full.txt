@@ -29,7 +29,7 @@ project (sbt build)
   org.scala-sbt:sbt                     1.9.9    -         -> 1.13.1  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-4 outdated, 0 current, 0 unchecked
+4 outdated, 0 current, 0 unchecked, 0 missing
 ```
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle
@@ -299,7 +299,7 @@ project (sbt build)
   org.scala-sbt:sbt                     1.9.9    -         -> 1.13.2  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-10 outdated (8 distinct), 0 current, 0 unchecked
+10 outdated (8 distinct), 0 current, 0 unchecked, 0 missing
 ```
 
 * One section per module. Build plugins and the build tool itself are in
@@ -327,7 +327,7 @@ Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. o
 See [troubleshooting](troubleshooting.md).
 
 Up-to-date and BOM-managed dependencies are hidden; add `--show-current` to
-list them.
+list them. `--format json` always lists them.
 
 ## 4. Next steps
 
@@ -347,9 +347,15 @@ jvmup [check] [flags] [dir]     export the build in dir (default .) and check it
 jvmup export [flags] [dir]      print the exported dependency model as JSON
 jvmup check --model FILE        check a model written by any adapter (- for stdin)
 jvmup version
+jvmup help                      print this usage (also -h, --help)
 ```
 
 Flags may come before or after the directory (`jvmup . --format json`).
+`jvmup export` takes `--tool`, `--command`, `-v` and `--model`; it exits 2
+on the flags that only change the check or the report (`--format`,
+`--include`, `--exclude`, `--fail-on-updates`, `--strict`,
+`--show-current`, `--pre-release`, `--concurrency`, `--timeout`,
+`--no-color`) rather than ignore them.
 
 ## Flags
 
@@ -357,12 +363,12 @@ Flags may come before or after the directory (`jvmup . --format json`).
 |---|---|---|
 | `--format text\|json\|markdown` | `text` | output format, see below |
 | `--fail-on-updates` | off | exit 1 when anything is outdated |
-| `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
+| `--strict` | off | exit 3 when anything is unchecked or missing, or a repository failed |
 | `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
-| `--show-current` | off | also list up-to-date and managed dependencies |
+| `--show-current` | off | also list up-to-date and managed dependencies in text and markdown (JSON always lists them) |
 | `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
-| `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
+| `--tool NAME` | detect | skip detection and use this tool: `sbt`, `mill`, `gradle`, `maven`, `bazel`, `pants`, `please`, `buck2`, `amper`, `bleep`, `jeka`, `bld`, `leiningen`, `clojure`, `ant`, `scala-cli` or `scripts` (see [detection](#detection)) |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
@@ -420,9 +426,16 @@ with a leftover `build.gradle`). What each tool's reader understands is in
 Human-readable, grouped by module, with plugins in their own group. See
 [getting started](getting-started.md#3-read-the-report).
 
+Rows that could not be decided are listed per module under **Unchecked**
+and **Missing**, with the reason, and the summary line counts each status:
+`4 outdated, 12 current, 1 unchecked, 2 missing, 3 managed`.
+
 ### markdown
 
-The same content as tables, for pull request comments or job summaries:
+The same content as tables, for pull request comments or job summaries.
+The Status column shows the status, followed by the reason when there is
+one (`unchecked: dynamic version`, `missing: missing from declared
+repositories`) and the repositories that failed (`outdated (backup failed)`):
 
 ```markdown
 ## core
@@ -434,9 +447,8 @@ The same content as tables, for pull request comments or job summaries:
 
 ### json
 
-Stable, machine-readable output. It lists outdated, managed, missing and
-unchecked results; add `--show-current` to include current ones too. The
-summary always counts everything:
+Stable, machine-readable output. It lists every result, whatever its
+status, with or without `--show-current`, and the summary counts them:
 
 ```json
 {
@@ -445,7 +457,7 @@ summary always counts everything:
   "results": [
     {
       "module": "app",
-      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "scope": "compile" },
+      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "kind": "library", "scope": "compile" },
       "status": "outdated",
       "patch": "2.9.1",
       "minor": "2.13.0",
@@ -454,22 +466,23 @@ summary always counts everything:
     },
     {
       "module": "app",
-      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final" },
+      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final", "kind": "library" },
       "status": "outdated",
       "major": "7.4.17.Final",
       "latest": "7.4.17.Final",
       "repositoryId": "central",
+      "failedRepositories": [ "backup" ],
       "relocation": { "group": "org.hibernate.orm", "artifact": "hibernate-core", "version": "7.4.17.Final" }
     },
     {
       "module": "app",
-      "dependency": { "group": "org.example", "artifact": "internal", "version": "1" },
+      "dependency": { "group": "org.example", "artifact": "internal", "version": "1", "kind": "library" },
       "status": "missing",
       "reason": "missing from declared repositories"
     }
   ],
-  "errors": [ "org.example:internal (backup): HTTP 500" ],
-  "summary": { "outdated": 2, "current": 0, "unchecked": 1, "managed": 0, "errors": 1 }
+  "errors": [ "org.hibernate:hibernate-core (backup): HTTP 500 (1 result may be stale)" ],
+  "summary": { "outdated": 2, "current": 0, "unchecked": 0, "missing": 1, "managed": 0, "errors": 1 }
 }
 ```
 
@@ -479,13 +492,26 @@ summary always counts everything:
   version of the [model](integration/model.md), which is separate.
 * `status`: `outdated`, `current`, `managed`, `missing` or `unchecked`
   (see [version rules](version-rules.md#statuses)).
+* `reason`: why a `missing` or `unchecked` row was not decided, e.g.
+  `dynamic version`, `repository lookup failed`, `missing from declared
+  repositories`, or the exporter's `uncheckedReason`. Omitted for the other
+  statuses. The wording may change between releases; match on `status`.
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when
   there is none. `latest` is the newest of the three.
-* `dependency` is the model entry (see [the model](integration/model.md)).
-* `incompleteRepositories`: IDs of repositories whose lookup failed while
-  others answered; the status was decided without them, so a newer version
-  may be missing. Omitted when every repository answered (see
+* `dependency` is the model entry (see [the model](integration/model.md)),
+  with `kind` always set: `library` when the model leaves it out, so
+  `select(.dependency.kind == "library")` finds every library.
+* `repositoryId`: the repository that answered, named as in error
+  messages: its ID, else its host. It is the one that supplied `latest`,
+  else the one that lists the current version, else the first that had
+  metadata for the dependency. Omitted only when no repository had any:
+  `missing` rows, failed lookups, and rows that were not looked up.
+* `failedRepositories`: repositories whose lookup failed while others
+  answered, named as `repositoryId` is; the status was decided without
+  them, so a newer version may be missing. Omitted when every repository
+  answered (see
   [failing repositories](repositories-and-credentials.md#failing-repositories)).
+  Called `incompleteRepositories` before 0.7.0.
 * `scalaVersions`: in a cross-built sbt module, the Scala versions that
   declare this dependency, when not all of them do. Text and Markdown show
   it after the coordinate: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`.
@@ -499,7 +525,13 @@ summary always counts everything:
   `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
   `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
   [version rules](version-rules.md#maven-version-of-plugin-updates)).
-* `summary.unchecked` counts both `unchecked` and `missing` results.
+* `summary` counts every row by status: `outdated`, `current`,
+  `unchecked`, `missing` and `managed`, and the `errors`. `unchecked` and
+  `missing` are counted apart (before 0.7.0 `summary.unchecked` counted
+  both); `--strict` treats both as incomplete.
+
+* `errors` and `project.warnings` are always lists of strings, empty when
+  there are none.
 
 Example with `jq` — list outdated coordinates and their newest version:
 
@@ -514,9 +546,12 @@ jvmup --format json | jq -r '.results[] | select(.status=="outdated")
 |---|---|
 | `0` | the check ran (updates may exist) |
 | `1` | with `--fail-on-updates`: at least one dependency is outdated |
-| `2` | the build could not be read, bad flags, or with `--strict`: something is unchecked or missing, or a repository failed |
+| `2` | error: bad flags or flag values, the build could not be read or exported, or the report could not be written |
+| `3` | with `--strict`: something is unchecked or missing, or a repository failed |
 
-`2` wins over `1`.
+`2` wins over `3`, and `3` over `1`. `--format`, `--include` and `--exclude`
+are checked before the build is exported, so a typo fails at once with `2`.
+Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 ## Exporting and checking models
 
@@ -527,7 +562,9 @@ other-tool | jvmup check --model - # check a model from any adapter
 ```
 
 `export` is useful to see which modules, scopes and repositories `jvmup`
-found, and to debug a wrong result. The model format is documented in
+found, and to debug a wrong result. `jvmup export --model old.json` prints a
+model again with the current field names, for example one written by
+jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model format is documented in
 [the model](integration/model.md).
 
 ## Environment variables
@@ -537,7 +574,6 @@ found, and to debug a wrong result. The model format is documented in
 | `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
-| `JVMUP_INTEGRATION=1` | tests | run the integration tests that start real build tools |
 
 ## Examples
 
@@ -872,7 +908,7 @@ An sbt module with other `crossScalaVersions` is checked for each of them
 * A cross artifact that is missing makes the row **missing**; one whose
   lookup failed in every repository makes it **unchecked** ("repository
   lookup failed for …"). A repository that failed for it while others
-  answered is listed in `incompleteRepositories`.
+  answered is listed in `failedRepositories`.
 * A dependency found only in cross builds, or with another version there,
   is its own row. Each Scala version's `scala-library` is therefore its own
   row and stays on its binary line.
@@ -893,6 +929,9 @@ up; update the owner instead. Exporters set `managedBy` to:
   versionless declarations under a dependency-management plugin),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms).
+
+The word must stand alone: `bom com.example:bom` is managed, `bombastic`
+is not. Any other value is informational.
 
 A version taken from a Maven property (`property X`) is not managed; it is
 checked and the report points at the declaration.
@@ -966,7 +1005,14 @@ overrides an earlier one:
 | 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
 The repository ID is the one the build gives it (sbt resolver name, Maven
-`<id>`, Gradle `name`). `jvmup export` shows it.
+`<id>`, Gradle `name`). Repositories the build does not name, such as Mill's
+and scala-cli's, are named by the URL's host, with the port when it is not
+the scheme's default: `https://repo.example.com/maven2` is
+`repo.example.com` (so `JVMUP_REPO_REPO_EXAMPLE_COM_USERNAME`), and
+`https://repo.example.com:8443/maven2` is `repo.example.com:8443`. Two such
+repositories on the same host share the ID and so its credentials.
+`jvmup export` shows the IDs; reports name a repository by its ID, or by its
+host when a model gives none.
 
 ### 1. sbt credentials files
 
@@ -1211,11 +1257,11 @@ a newer version held only by the failed repository can be missed. Those
 results keep their status (`outdated`, `current`) and counts, but name the
 failed repository: the text report adds `(sonatype-releases failed)` to the
 row, markdown adds it to the status, and JSON lists it in
-`incompleteRepositories`. The error line counts them as "results may be
+`failedRepositories` (named as in the error line). The error line counts them as "results may be
 stale"; it has no such note when no other repository answered (those
 dependencies are `unchecked`). When a `settings.xml` mirror was asked
 instead, the line names both: `private via mirror corp: …`. Use `--strict`
-to exit 2 when any repository failed. See
+to exit 3 when any repository failed. See
 [troubleshooting](troubleshooting.md) for common cases.
 
 ## Timeouts and concurrency
@@ -1246,7 +1292,7 @@ Since 0.2.1 the version in `gradle/wrapper/gradle-wrapper.properties` is
 checked against `https://repo.gradle.org/gradle/libs-releases` (as
 `org.gradle:gradle-tooling-api`, which is released with every Gradle
 version). If that host is blocked, the row is reported as unchecked with
-an error, which makes `--strict` exit 2. A Maven `settings.xml` mirror whose
+an error, which makes `--strict` exit 3. A Maven `settings.xml` mirror whose
 `mirrorOf` matches `gradle-releases` (or `*`) is used instead; it must proxy
 `repo.gradle.org`, because Maven Central has only an old nightly of the
 Tooling API. Use `mirrorOf` `*,!gradle-releases` to leave it out of the
@@ -1276,7 +1322,7 @@ it. Everything published there is on Maven Central, so the result is not
 affected. To silence it, find where the resolver comes from (`sbt "show
 resolvers"`, `jvmup export | jq '.modules[].repositories'`) and remove it
 from the build or from the plugin settings that add it. Or ignore the line:
-it only makes `--strict` exit 2.
+it only makes `--strict` exit 3.
 
 ## `Error: <repo>: metadata request returned HTTP 401` (or 403)
 
@@ -1345,6 +1391,10 @@ The binary ran but could not finish; run `jvmup -v` directly in the same
 directory to see why. If the plugin cannot start `jvmup` at all, install it
 on `PATH` or set `JVMUP_BIN`.
 
+"jvmup: check incomplete (exit 3)" means the check ran with `--strict` and
+something could not be checked: the report above it lists the `Error` lines
+and the unchecked and missing rows.
+
 ## Windows
 
 CI runs the unit tests and real sbt, Mill, Maven and Gradle exports on
@@ -1381,15 +1431,17 @@ A 1.x release does not remove or change the meaning of any of these. It may
 add to them.
 
 * **Commands**: `jvmup [check]`, `jvmup export`, `jvmup check --model`,
-  `jvmup version`.
+  `jvmup version`, `jvmup help`.
 * **Flags** listed by `jvmup --help`, their defaults and their meaning
   ([usage](usage.md#flags)). Flags may come before or after the directory.
 * **Exit codes**: `0` the check ran, `1` updates found with
-  `--fail-on-updates`, `2` error or, with `--strict`, an incomplete check
-  ([usage](usage.md#exit-codes)). `2` wins over `1`.
+  `--fail-on-updates`, `2` error, `3` an incomplete check with `--strict`
+  ([usage](usage.md#exit-codes)). `2` wins over `3`, `3` over `1`.
 * **The JSON report** (`--format json`), version `schemaVersion: 1`
-  ([usage](usage.md#json)): its fields, their types and the status values
-  `outdated`, `current`, `managed`, `missing`, `unchecked`.
+  ([usage](usage.md#json)): its fields, their types, the status values
+  `outdated`, `current`, `managed`, `missing`, `unchecked` and the
+  `summary` counts of each, and that it lists every result whatever
+  `--show-current` says.
 * **The model** (`jvmup export`, `check --model`), version
   `schemaVersion: 1` ([the model](integration/model.md)). A 1.x release
   reads every model a 1.0 release reads.
@@ -1458,6 +1510,7 @@ from the build root, streams the report, and maps the exit code:
 |---|---|
 | `0` | success |
 | `1` (updates found, with `--fail-on-updates`) | failure: `jvmup: updates available` |
+| `3` (incomplete check, with `--strict`) | failure: `jvmup: check incomplete (exit 3)` |
 | `2` or other | failure: `jvmup failed (exit N)` |
 
 The binary is found in this order: the plugin's own setting, the
@@ -1605,9 +1658,23 @@ faster.
 | Goal | Flags | Fails when |
 |---|---|---|
 | report only | none | never (exit 0) |
-| fail on updates | `--fail-on-updates` | something is outdated |
-| fail on incomplete checks | `--strict` | a dependency is unchecked or missing, or a repository failed |
-| both | `--fail-on-updates --strict` | either |
+| fail on updates | `--fail-on-updates` | something is outdated (exit 1) |
+| fail on incomplete checks | `--strict` | a dependency is unchecked or missing, or a repository failed (exit 3) |
+| both | `--fail-on-updates --strict` | either (3 when the check is incomplete, else 1) |
+
+Every mode exits 2 on an error: a bad flag, a build that cannot be read.
+To tell the cases apart in a script:
+
+```sh
+status=0
+jvmup --fail-on-updates --strict || status=$?
+case $status in
+  0) echo "up to date" ;;
+  1) echo "updates available" ;;
+  3) echo "check incomplete: see the Error lines and the Unchecked and Missing groups" ;;
+  *) echo "jvmup failed"; exit "$status" ;;
+esac
+```
 
 Use `--exclude` for dependencies you deliberately pin, so the gate stays
 meaningful.
@@ -1769,11 +1836,11 @@ easiest way to see real examples.
         { "group": "org.scalameta", "artifact": "sbt-scalafmt_2.12_1.0", "version": "2.5.0",
           "kind": "plugin", "ivyModule": "sbt-scalafmt/scala_2.12/sbt_1.0" },
         { "group": "com.example", "artifact": "local-lib", "version": "1.0",
-          "unchecked": "project dependency" }
+          "uncheckedReason": "project dependency" }
       ]
     }
   ],
-  "warnings": ["optional text shown on stderr"]
+  "warnings": ["optional text shown to the user"]
 }
 ```
 
@@ -1786,7 +1853,7 @@ easiest way to see real examples.
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#4-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
-| `warnings` | no | printed on stderr before the report |
+| `warnings` | no | shown to the user: in the text and Markdown report as `Warning: …` lines, and on stderr (`jvmup: warning: …`) with `--format json` and `jvmup export` |
 
 ## Module
 
@@ -1808,13 +1875,13 @@ easiest way to see real examples.
 | `artifact` | yes | **physical** artifact name in the repository, with any cross-version suffix (`cats-core_2.13`, `sbt-scalafmt_2.12_1.0`, `mill-scalafix_mill1_3`) |
 | `name` | no | declared name before cross-versioning, used in reports |
 | `version` | yes | declared version or selector |
-| `kind` | no | `library` (default), `plugin`, `bom`, `build` (meta-build or buildscript dependency, or the build tool itself), `language` (scala-library, kotlin-stdlib) |
+| `kind` | no | `library` (default), `plugin`, `bom`, `build` (meta-build or buildscript dependency, or the build tool itself), `language` (scala-library, kotlin-stdlib). Exporters may leave it out for libraries; the JSON report always fills it in. |
 | `scope` | no | as the build calls it: `compile`, `test`, `implementation`, … |
 | `crossVersion` | no | informational: `none`, `binary`, `full`, `platform`, … |
-| `managedBy` | no | who owns the version. Values starting with `parent`, `dependencyManagement`, `pluginManagement`, `bom` or `platform` make the dependency **managed** (not looked up). Other values (e.g. `property x`) are informational. |
+| `managedBy` | no | who owns the version. The words `parent`, `dependencyManagement`, `pluginManagement`, `bom` and `platform`, alone or followed by a space or another separator (`bom com.example:bom`, `platform(project(:versions))`), make the dependency **managed** (not looked up). Other values (e.g. `property x`, `bombastic`) are informational. |
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
-| `unchecked` | no | if set, the dependency is not looked up and is reported as unchecked with this reason |
+| `uncheckedReason` | no | if set, the dependency is not looked up and is reported as unchecked with this reason. Called `unchecked` before 0.7.0; that name is still read. |
 
 ## Cross builds
 
@@ -1875,7 +1942,7 @@ A dependency that no repository admits is reported as unchecked.
 | Rule field | Required | Meaning |
 |---|---|---|
 | `group` | yes | the group, or a regular expression with `match: regex` |
-| `module` | no | the artifact (module name), or a regular expression with `match: regex`; absent matches all |
+| `artifact` | no | the artifact (Gradle's module name), or a regular expression with `match: regex`; absent matches all. Called `module` before 0.7.0; that name is still read. |
 | `match` | no | absent: equal; `subgroups`: the group or one below it (`com.android` matches `com.android.tools`); `regex`: Java-style regular expressions that must match the whole value |
 
 ```json
@@ -1893,7 +1960,7 @@ A dependency that no repository admits is reported as unchecked.
 2. Compute the physical artifact name; the core never adds suffixes.
 3. Add the tool's implicit repositories; list them in the order the tool
    uses them.
-4. Mark what you cannot express as `unchecked` with a reason, rather than
+4. Mark what you cannot express with an `uncheckedReason`, rather than
    omitting it.
 5. Set `managedBy` for versions that come from a BOM, parent or platform.
 6. Check the result with `jvmup check --model your.json --show-current`.
@@ -1905,14 +1972,21 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`incompleteRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
+`failedRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 
 ## Compatibility
 
 Fields are only added within `schemaVersion` 1; unknown fields are ignored.
-A breaking change increments `schemaVersion`. The JSON report has its own
+A breaking change increments `schemaVersion`.
+
+Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
+`uncheckedReason` and the content rule's `module` is now `artifact`. jvmup
+still reads the old names, so models written by 0.6 load unchanged (when a
+dependency has both, the new name wins); `jvmup export` writes only the new
+ones. In the JSON report, `results[].dependency` and the repositories under
+`project` use the new names too. The JSON report has its own
 `schemaVersion`; see [compatibility](../compatibility.md).
 
 ================================================================
@@ -2047,9 +2121,9 @@ See [version rules](version-rules.md). Implemented in `internal/version`
 
 ## Exit codes
 
-`0` ok · `1` updates found (only with `--fail-on-updates`) · `2` error, or an
-incomplete check (an unchecked or missing dependency, a failed repository)
-with `--strict`. `2` wins over `1`.
+`0` ok · `1` updates found (only with `--fail-on-updates`) · `2` error ·
+`3` an incomplete check (an unchecked or missing dependency, a failed
+repository) with `--strict`. `2` wins over `3`, `3` over `1`.
 
 ## Plugins
 
@@ -2276,7 +2350,7 @@ release 2019), Buildr (2019, now in the Apache Attic), Kobalt (2020), CBT
 
 Model limits that apply to every tool: repository `layout` is `maven` or
 sbt-style `ivy` only, so custom Ivy patterns cannot be expressed; git and
-local-path dependencies must be reported as `unchecked`.
+local-path dependencies must be reported as unchecked (`uncheckedReason`).
 
 ## Summary
 
@@ -2908,7 +2982,8 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 * Unit tests use local `httptest` servers for repositories; never call the
   real internet from a unit test.
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
-  build tools on `PATH` and download dependencies on first run.
+  build tools on `PATH` and download dependencies on first run. The variable
+  is for this repository's tests only; the binary does not read it.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.
@@ -2954,7 +3029,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
    `go:embed`.
 3. Produce declared dependencies with physical artifact names, the tool's
    implicit repositories, `kind` for plugins/BOMs/build dependencies,
-   `managedBy` and `unchecked` where needed (see
+   `managedBy` and `uncheckedReason` where needed (see
    [the model](docs/integration/model.md)).
 4. Register it in `extractors` and `buildFiles` in `cmd/jvmup/main.go`
    (order matters for detection; a test keeps the two lists in step).
@@ -2970,7 +3045,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
 
 Plugins only run the binary and map its exit code; keep checking logic out
 of them. Each plugin keeps a drop-in variant in `plugins/<tool>/drop-in/`
-and a test that uses a stub binary to cover exit codes 0, 1 and 2, the
+and a test that uses a stub binary to cover exit codes 0, 1, 2 and 3, the
 arguments and the working directory.
 
 ## Style
@@ -3152,7 +3227,9 @@ Global / jvmupBinary := Some("/path/to/jvmup")
 ```
 
 The report streams to the console. Exit 1 fails the command with
-`updates available`. Other nonzero exits show `jvmup failed (exit N)`.
+`updates available`, exit 3 (an incomplete check with `--strict`) with
+`jvmup: check incomplete (exit 3)`. Other nonzero exits show
+`jvmup failed (exit N)`.
 
 For a single-file installation, see [the drop-in](drop-in/JvmupPlugin.scala).
 
@@ -3190,7 +3267,9 @@ plugins {
 ```
 
 Run `gradle --no-daemon jvmupUpdates`. The task streams the report and fails
-if jvmup exits with a nonzero status. It supports Gradle 8.5+ and the
+if jvmup exits with a nonzero status: `jvmup: updates available` for exit 1,
+`jvmup: check incomplete (exit 3)` for an incomplete check with `--strict`,
+`jvmup failed (exit N)` otherwise. It supports Gradle 8.5+ and the
 configuration cache. To override the executable or supply arguments:
 
 ```kotlin
@@ -3234,7 +3313,9 @@ Set `-Djvmup.binary=/path/to/jvmup` to select the executable. Otherwise the
 goal uses `JVMUP_BIN`, then `jvmup` on PATH. Set `-Djvmup.skip=true` to skip
 the check. Pass CLI arguments with `-Djvmup.args='--format markdown --fail-on-updates'`.
 Use quotes inside the property value for arguments containing spaces.
-The goal streams the report and fails if jvmup exits with a nonzero status.
+The goal streams the report and fails if jvmup exits with a nonzero status:
+`jvmup: updates available` for exit 1, `jvmup: check incomplete (exit 3)`
+for an incomplete check with `--strict`, `jvmup failed (exit N)` otherwise.
 
 ## Zero-install alternative
 
@@ -3301,7 +3382,9 @@ object `package` extends JvmupModule
 Both commands stream the report and forward their arguments to the native binary.
 Use `mill -Djvmup.binary=/path/to/jvmup jvmupUpdates --fail-on-updates` to
 override `JVMUP_BIN` and the default `jvmup` on PATH. Exit 1 fails the command
-with `updates available`. Other nonzero exits show `jvmup failed (exit N)`.
+with `updates available`, exit 3 (an incomplete check with `--strict`) with
+`jvmup: check incomplete (exit 3)`. Other nonzero exits show
+`jvmup failed (exit N)`.
 
 For a single-file installation, see [the drop-in](drop-in/jvmup.mill).
 
@@ -3323,6 +3406,78 @@ change behaviour.
 - New [compatibility](docs/compatibility.md) page: what stays stable across
   1.x releases (commands, flags, exit codes, the JSON report and the model,
   environment variables) and what may change.
+- Breaking: two model fields are renamed. `dependency.unchecked` is now
+  `uncheckedReason`, and the Gradle content-filter rule field `module` is now
+  `artifact`. `jvmup export` writes only the new names, and so does the JSON
+  report in `results[].dependency` and `project`. Models written by 0.6 still
+  load: the old names are read too. To adapt, read
+  `.uncheckedReason // .unchecked` (and `.artifact // .module`) in scripts that
+  must work with both versions.
+- `managedBy` must name its owner word on its own: `bom x`, `parent x`,
+  `platform(...)` and `dependencyManagement [version]` are managed as before,
+  but a value that merely starts with the letters, such as `bombastic` or
+  `parentheses`, is now informational and the dependency is looked up. No
+  exporter writes such values; a hand-written model that does gains rows
+  (`--fail-on-updates`).
+- Breaking: Mill repositories are identified by the URL's host (with the
+  port when it is not the default) instead of the whole URL, as scala-cli,
+  Ant and script repositories are, so `JVMUP_REPO_<ID>_*` for
+  `https://repo.example.com/maven2` is now
+  `JVMUP_REPO_REPO_EXAMPLE_COM_USERNAME`, and a `settings.xml` `<server>` or
+  mirror with that host as `<id>` now applies. Set the new variable names.
+  scala-cli, Ant and script repositories on a non-default port now keep the
+  port in their ID (`repo.example.com:8443`).
+- Breaking: in the JSON report, `incompleteRepositories` is renamed
+  `failedRepositories`. `repositoryId` is now set whenever a repository had
+  metadata for the dependency (also for `current` rows whose version it does
+  not list, and for rows a qualifier or cross build leaves `unchecked`), and
+  is the repository's ID, else its host, as in error messages, instead of
+  the bare, possibly empty ID. Read `.failedRepositories // .incompleteRepositories`
+  to support both versions.
+- Breaking: `missing` is counted on its own. The JSON `summary` gains
+  `missing`, and `summary.unchecked` now counts only `unchecked` rows (it
+  counted both). Text lists missing rows in their own `Missing` group, the
+  summary line reads `… 1 unchecked, 2 missing`, and the Markdown Status
+  column always starts with the status word, followed by the reason
+  (`missing: missing from declared repositories`, `unchecked: dynamic
+  version`). `--strict` still treats both as incomplete. Scripts that want
+  the old total can add `.summary.unchecked + (.summary.missing // 0)`.
+- Breaking: `--format json` lists every row, `current` ones included;
+  `--show-current` now only affects text and Markdown. Scripts that relied
+  on JSON leaving out current rows should filter on `.status`.
+- JSON report: `results[].dependency.kind` is always set; it is `library`
+  when the model leaves it out (JBang scripts, scala-cli, hand-written
+  models), so `select(.dependency.kind == "library")` finds every library.
+  Exports and `project` in the report are unchanged.
+- Warnings are printed once: in text and Markdown reports as `Warning: …`
+  (no longer also as `jvmup: warning: …` on stderr), and on stderr for
+  `--format json` (also in `project.warnings`) and `jvmup export`.
+- Breaking: `--strict` exits **3** when the check is incomplete (a row is
+  unchecked or missing, or a repository failed), instead of 2. Exit 2 now
+  means only an error: bad flags, an unreadable build, a failed export.
+  Precedence is 2, then 3, then 1. CI jobs that treated exit 2 as
+  "incomplete" should test for 3; jobs that fail on any nonzero exit need
+  no change. The sbt, Gradle, Maven and Mill plugins (and the sbt and Gradle
+  drop-ins) report exit 3 as `jvmup: check incomplete (exit 3)`.
+- Breaking: `--format` and every `--include`/`--exclude` pattern are checked
+  before the build is exported, and a bad value exits 2 at once. Before, an
+  invalid pattern such as `--include '['` exited 0 with the error only in
+  the report, and `--format xml` failed only after the whole check.
+- Breaking: `jvmup export` exits 2 when given a flag that only changes the
+  check or the report (`--format`, `--include`, `--exclude`,
+  `--fail-on-updates`, `--strict`, `--show-current`, `--pre-release`,
+  `--concurrency`, `--timeout`, `--no-color`); it used to ignore them. Drop
+  them from `export` command lines. `--tool`, `--command`, `-v` and `--model`
+  still apply; `jvmup export --model old.json` rewrites a 0.6 model with the
+  new field names.
+- `jvmup help`, `-h` and `--help` print the usage on stdout and exit 0.
+  `help` was taken as a directory name before.
+- JSON report: `project.warnings` is always a list, empty when there are no
+  warnings, like `errors` (it was left out when empty).
+- Docs: the `--tool` flag lists all 17 tools, the JSON fields `reason` and
+  `repositoryId` are described, and `JVMUP_INTEGRATION` moved from the
+  public environment variables to CONTRIBUTING (it only affects this
+  repository's tests).
 
 ## 0.6.0 — 2026-12-07
 
