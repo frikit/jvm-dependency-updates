@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -80,24 +81,73 @@ func TestExitCodes(t *testing.T) {
 	s := repoServer(t)
 	clean := writeModel(t, s.URL, "")
 	broken := writeModel(t, s.URL, `,{"group":"broken","artifact":"lib","version":"1.0"}`)
+	absent := writeModel(t, s.URL, `,{"group":"org.example","artifact":"absent","version":"1.0"}`)
+	unchecked := writeModel(t, s.URL, `,{"group":"org.example","artifact":"local","version":"1.0","uncheckedReason":"project dependency"}`)
 	cases := []struct {
 		args []string
 		want int
 	}{
 		{[]string{"--model", clean}, 0},
+		{[]string{"--model", clean, "--strict"}, 0},
 		{[]string{"--model", clean, "--fail-on-updates"}, 1},
 		{[]string{"--model", broken}, 0},
-		{[]string{"--model", broken, "--strict"}, 2},
-		{[]string{"--model", broken, "--strict", "--fail-on-updates"}, 2},
+		{[]string{"--model", broken, "--strict"}, 3},
+		{[]string{"--model", broken, "--strict", "--fail-on-updates"}, 3},
+		{[]string{"--model", absent, "--strict"}, 3},
+		{[]string{"--model", absent, "--fail-on-updates"}, 1},
+		{[]string{"--model", unchecked, "--strict"}, 3},
 		{[]string{"--model", clean, "--include", "org.slf4j:*", "--fail-on-updates"}, 0},
+		{[]string{"--model", clean, "--include", "org.slf4j:*", "--strict"}, 0},
 		{[]string{"--model", filepath.Join(t.TempDir(), "missing.json")}, 2},
+		{[]string{"--model", filepath.Join(t.TempDir(), "missing.json"), "--strict", "--fail-on-updates"}, 2},
+		{[]string{"--model", broken, "--strict", "--fail-on-updates", "--format", "xml"}, 2},
+		{[]string{"--model", broken, "--strict", "--include", "["}, 2},
 		{[]string{t.TempDir()}, 2}, // no build found
+		{[]string{"--no-such-flag"}, 2},
 	}
 	for _, c := range cases {
 		var out, errOut bytes.Buffer
 		if got := run(c.args, &out, &errOut); got != c.want {
 			t.Errorf("%v: exit %d, want %d\n%s%s", c.args, got, c.want, out.String(), errOut.String())
 		}
+	}
+}
+
+// Bad --format, --include and --exclude values fail before anything is
+// exported or looked up.
+func TestFlagValuesCheckedUpFront(t *testing.T) {
+	var requests atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(s.Close)
+	model := writeModel(t, s.URL, "")
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--format", "xml"}, `unknown report format "xml"`},
+		{[]string{"--format", "JSON"}, `unknown report format "JSON"`},
+		{[]string{"--include", "["}, `--include: invalid coordinate filter "["`},
+		{[]string{"--include", "org.slf4j:*,["}, `--include: invalid coordinate filter "["`},
+		{[]string{"--exclude", "org.example:[a-"}, `--exclude: invalid coordinate filter "org.example:[a-"`},
+		{[]string{"--exclude", `org\`}, `--exclude: invalid coordinate filter`},
+	}
+	for _, c := range cases {
+		// With a model, and with a build directory that would otherwise be
+		// exported (an empty folder: nothing to detect).
+		for _, target := range [][]string{{"--model", model}, {t.TempDir()}} {
+			args := append(append([]string{}, target...), c.args...)
+			var out, errOut bytes.Buffer
+			code := run(args, &out, &errOut)
+			if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), c.want) || strings.Contains(errOut.String(), "no supported build") {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
+			}
+		}
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("%d repository requests", n)
 	}
 }
 

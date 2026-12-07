@@ -52,8 +52,8 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(output)
 	}
-	if format != "" && format != "text" && format != "markdown" {
-		return fmt.Errorf("unknown report format %q", format)
+	if err := CheckFormat(format); err != nil {
+		return err
 	}
 	if opts.Color && format != "markdown" {
 		opts.Color = colorSupported(w)
@@ -111,6 +111,16 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	fmt.Fprintln(&buf)
 	_, err := buf.WriteTo(w)
 	return err
+}
+
+// CheckFormat reports an error for a format Write does not know. The empty
+// format is text.
+func CheckFormat(format string) error {
+	switch format {
+	case "", "text", "markdown", "json":
+		return nil
+	}
+	return fmt.Errorf("unknown report format %q (choose text, json or markdown)", format)
 }
 
 type summary struct {

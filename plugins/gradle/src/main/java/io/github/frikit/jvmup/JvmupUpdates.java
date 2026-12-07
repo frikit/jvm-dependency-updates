@@ -32,6 +32,9 @@ public abstract class JvmupUpdates extends DefaultTask {
         if (exit == 1) {
             throw new GradleException("jvmup: updates available");
         }
+        if (exit == 3) {
+            throw new GradleException("jvmup: check incomplete (exit 3)");
+        }
         if (exit != 0) {
             throw new GradleException("jvmup failed (exit " + exit + ")");
         }

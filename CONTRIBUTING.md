@@ -113,7 +113,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
 
 Plugins only run the binary and map its exit code; keep checking logic out
 of them. Each plugin keeps a drop-in variant in `plugins/<tool>/drop-in/`
-and a test that uses a stub binary to cover exit codes 0, 1 and 2, the
+and a test that uses a stub binary to cover exit codes 0, 1, 2 and 3, the
 arguments and the working directory.
 
 ## Style

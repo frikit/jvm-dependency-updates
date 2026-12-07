@@ -14,8 +14,8 @@ add to them.
 * **Flags** listed by `jvmup --help`, their defaults and their meaning
   ([usage](usage.md#flags)). Flags may come before or after the directory.
 * **Exit codes**: `0` the check ran, `1` updates found with
-  `--fail-on-updates`, `2` error or, with `--strict`, an incomplete check
-  ([usage](usage.md#exit-codes)). `2` wins over `1`.
+  `--fail-on-updates`, `2` error, `3` an incomplete check with `--strict`
+  ([usage](usage.md#exit-codes)). `2` wins over `3`, `3` over `1`.
 * **The JSON report** (`--format json`), version `schemaVersion: 1`
   ([usage](usage.md#json)): its fields, their types and the status values
   `outdated`, `current`, `managed`, `missing`, `unchecked`.

@@ -137,7 +137,8 @@ sbt, Mill, Maven and Gradle are exported by running the tool (or its wrapper);
 the others are read from their files without running anything.
 
 Exit codes: 0 ok, 1 updates found (with --fail-on-updates),
-            2 error, or incomplete check (with --strict).
+            2 error (bad flags, unreadable build, failed export),
+            3 incomplete check (with --strict). 2 wins over 3, 3 over 1.
 
 Flags:
 `
@@ -190,7 +191,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.modelFile, "model", "", "check this model JSON instead of exporting a build (- for stdin)")
 	fs.StringVar(&c.format, "format", "text", "output format: text, json or markdown")
 	fs.BoolVar(&c.failOnUpdates, "fail-on-updates", false, "exit 1 when updates are available")
-	fs.BoolVar(&c.strict, "strict", false, "exit 2 when any dependency could not be checked")
+	fs.BoolVar(&c.strict, "strict", false, "exit 3 when any dependency is unchecked or missing, or a repository failed")
 	fs.BoolVar(&c.pre, "pre-release", false, "also offer pre-releases for stable versions")
 	fs.BoolVar(&c.showCurrent, "show-current", false, "also list up-to-date and managed dependencies in text and markdown (JSON always lists them)")
 	fs.BoolVar(&c.verbose, "v", false, "show the build tool's output on stderr")
@@ -221,6 +222,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(positional) == 1 {
 		dir = positional[0]
+	}
+	// Bad flag values fail before the build is exported or anything is
+	// looked up.
+	if err := validate(&c); err != nil {
+		fmt.Fprintln(stderr, "jvmup:", err)
+		return 2
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -267,13 +274,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	// Text, markdown and JSON reports carry r.Errors themselves.
+	// Precedence: 2 (error, above) over 3 (incomplete) over 1 (updates).
 	switch {
 	case c.strict && (r.Unchecked() > 0 || r.Missing() > 0 || len(r.Errors) > 0):
-		return 2
+		return 3
 	case c.failOnUpdates && r.Outdated() > 0:
 		return 1
 	}
 	return 0
+}
+
+// validate checks the flag values that need no build: the report format and
+// the coordinate patterns.
+func validate(c *config) error {
+	if err := report.CheckFormat(c.format); err != nil {
+		return err
+	}
+	for _, f := range []struct {
+		name     string
+		patterns []string
+	}{{"--include", c.include}, {"--exclude", c.exclude}} {
+		for _, p := range f.patterns {
+			if err := check.CheckPattern(p); err != nil {
+				return fmt.Errorf("%s: %w", f.name, err)
+			}
+		}
+	}
+	return nil
 }
 
 func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, error) {

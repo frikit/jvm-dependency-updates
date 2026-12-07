@@ -142,13 +142,22 @@ func managed(owner string) bool {
 	return false
 }
 
+// CheckPattern reports an error for an --include or --exclude pattern that
+// is not a valid glob.
+func CheckPattern(pattern string) error {
+	if _, err := path.Match(pattern, ""); err != nil {
+		return fmt.Errorf("invalid coordinate filter %q: %v", pattern, err)
+	}
+	return nil
+}
+
 // Run preserves declaration and repository order independently of request timing.
 func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	report := &Report{Project: p, Results: []Result{}, Errors: []string{}}
 	for _, patterns := range [][]string{opts.Include, opts.Exclude} {
 		for _, pattern := range patterns {
-			if _, err := path.Match(pattern, ""); err != nil {
-				report.Errors = append(report.Errors, fmt.Sprintf("invalid coordinate filter %q: %v", pattern, err))
+			if err := CheckPattern(pattern); err != nil {
+				report.Errors = append(report.Errors, err.Error())
 			}
 		}
 	}

@@ -17,6 +17,13 @@ gradle.rootProject { root ->
         if (extra) args.addAll(extra.split(/\s+/))
         args.add(root.rootDir.absolutePath)
         commandLine args
+        ignoreExitValue = true
+        doLast {
+            def code = executionResult.get().exitValue
+            if (code == 1) throw new GradleException("jvmup: updates available")
+            if (code == 3) throw new GradleException("jvmup: check incomplete (exit 3)")
+            if (code != 0) throw new GradleException("jvmup failed (exit $code)")
+        }
         // Do not run inside the configuration cache: jvmup starts its own Gradle.
         notCompatibleWithConfigurationCache("runs an external Gradle invocation")
     }

@@ -15,7 +15,7 @@ Flags may come before or after the directory (`jvmup . --format json`).
 |---|---|---|
 | `--format text\|json\|markdown` | `text` | output format, see below |
 | `--fail-on-updates` | off | exit 1 when anything is outdated |
-| `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
+| `--strict` | off | exit 3 when anything is unchecked or missing, or a repository failed |
 | `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
 | `--show-current` | off | also list up-to-date and managed dependencies in text and markdown (JSON always lists them) |
 | `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
@@ -190,9 +190,12 @@ jvmup --format json | jq -r '.results[] | select(.status=="outdated")
 |---|---|
 | `0` | the check ran (updates may exist) |
 | `1` | with `--fail-on-updates`: at least one dependency is outdated |
-| `2` | the build could not be read, bad flags, or with `--strict`: something is unchecked or missing, or a repository failed |
+| `2` | error: bad flags or flag values, the build could not be read or exported, or the report could not be written |
+| `3` | with `--strict`: something is unchecked or missing, or a repository failed |
 
-`2` wins over `1`.
+`2` wins over `3`, and `3` over `1`. `--format`, `--include` and `--exclude`
+are checked before the build is exported, so a typo fails at once with `2`.
+Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 ## Exporting and checking models
 

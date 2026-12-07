@@ -26,7 +26,8 @@ object JvmupAdapterPlugin extends AutoPlugin {
       val code = Process(bin +: (args :+ dir.getAbsolutePath)).!
       if (code == 0) s
       else if (code == 1) { s.log.warn("jvmup: updates available"); s.fail }
-      else s.fail
+      else if (code == 3) { s.log.error("jvmup: check incomplete (exit 3)"); s.fail }
+      else { s.log.error(s"jvmup failed (exit $code)"); s.fail }
     }
   )
 }

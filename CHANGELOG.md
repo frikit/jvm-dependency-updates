@@ -58,6 +58,17 @@ change behaviour.
 - Warnings are printed once: in text and Markdown reports as `Warning: …`
   (no longer also as `jvmup: warning: …` on stderr), and on stderr for
   `--format json` (also in `project.warnings`) and `jvmup export`.
+- Breaking: `--strict` exits **3** when the check is incomplete (a row is
+  unchecked or missing, or a repository failed), instead of 2. Exit 2 now
+  means only an error: bad flags, an unreadable build, a failed export.
+  Precedence is 2, then 3, then 1. CI jobs that treated exit 2 as
+  "incomplete" should test for 3; jobs that fail on any nonzero exit need
+  no change. The sbt, Gradle, Maven and Mill plugins (and the sbt and Gradle
+  drop-ins) report exit 3 as `jvmup: check incomplete (exit 3)`.
+- Breaking: `--format` and every `--include`/`--exclude` pattern are checked
+  before the build is exported, and a bad value exits 2 at once. Before, an
+  invalid pattern such as `--include '['` exited 0 with the error only in
+  the report, and `--format xml` failed only after the whole check.
 
 ## 0.6.0 — 2026-12-07
 

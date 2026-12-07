@@ -301,7 +301,7 @@ row, markdown adds it to the status, and JSON lists it in
 stale"; it has no such note when no other repository answered (those
 dependencies are `unchecked`). When a `settings.xml` mirror was asked
 instead, the line names both: `private via mirror corp: …`. Use `--strict`
-to exit 2 when any repository failed. See
+to exit 3 when any repository failed. See
 [troubleshooting](troubleshooting.md) for common cases.
 
 ## Timeouts and concurrency

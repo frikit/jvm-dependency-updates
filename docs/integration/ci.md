@@ -11,9 +11,23 @@ faster.
 | Goal | Flags | Fails when |
 |---|---|---|
 | report only | none | never (exit 0) |
-| fail on updates | `--fail-on-updates` | something is outdated |
-| fail on incomplete checks | `--strict` | a dependency is unchecked or missing, or a repository failed |
-| both | `--fail-on-updates --strict` | either |
+| fail on updates | `--fail-on-updates` | something is outdated (exit 1) |
+| fail on incomplete checks | `--strict` | a dependency is unchecked or missing, or a repository failed (exit 3) |
+| both | `--fail-on-updates --strict` | either (3 when the check is incomplete, else 1) |
+
+Every mode exits 2 on an error: a bad flag, a build that cannot be read.
+To tell the cases apart in a script:
+
+```sh
+status=0
+jvmup --fail-on-updates --strict || status=$?
+case $status in
+  0) echo "up to date" ;;
+  1) echo "updates available" ;;
+  3) echo "check incomplete: see the Error lines and the Unchecked and Missing groups" ;;
+  *) echo "jvmup failed"; exit "$status" ;;
+esac
+```
 
 Use `--exclude` for dependencies you deliberately pin, so the gate stays
 meaningful.

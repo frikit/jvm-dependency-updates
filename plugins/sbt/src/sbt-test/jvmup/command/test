@@ -8,3 +8,6 @@ $ exec sh verify updates
 $ exec sh with-exit 2
 -> jvmupUpdates --format "two words"
 $ exec sh verify 2
+$ exec sh with-exit 3
+-> jvmupUpdates --format "two words"
+$ exec sh verify 3

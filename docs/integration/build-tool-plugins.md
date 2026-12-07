@@ -16,6 +16,7 @@ from the build root, streams the report, and maps the exit code:
 |---|---|
 | `0` | success |
 | `1` (updates found, with `--fail-on-updates`) | failure: `jvmup: updates available` |
+| `3` (incomplete check, with `--strict`) | failure: `jvmup: check incomplete (exit 3)` |
 | `2` or other | failure: `jvmup failed (exit N)` |
 
 The binary is found in this order: the plugin's own setting, the

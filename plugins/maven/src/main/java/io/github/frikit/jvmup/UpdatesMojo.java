@@ -67,6 +67,9 @@ public class UpdatesMojo extends AbstractMojo {
         if (exit == 1) {
             throw new MojoFailureException("jvmup: updates available");
         }
+        if (exit == 3) {
+            throw new MojoFailureException("jvmup: check incomplete (exit 3)");
+        }
         if (exit != 0) {
             throw new MojoExecutionException("jvmup failed (exit " + exit + ")");
         }

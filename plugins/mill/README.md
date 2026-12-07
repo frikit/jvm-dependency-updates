@@ -29,6 +29,8 @@ object `package` extends JvmupModule
 Both commands stream the report and forward their arguments to the native binary.
 Use `mill -Djvmup.binary=/path/to/jvmup jvmupUpdates --fail-on-updates` to
 override `JVMUP_BIN` and the default `jvmup` on PATH. Exit 1 fails the command
-with `updates available`. Other nonzero exits show `jvmup failed (exit N)`.
+with `updates available`, exit 3 (an incomplete check with `--strict`) with
+`jvmup: check incomplete (exit 3)`. Other nonzero exits show
+`jvmup failed (exit N)`.
 
 For a single-file installation, see [the drop-in](drop-in/jvmup.mill).
