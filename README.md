@@ -118,7 +118,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * A failing repository does not turn a dependency "unchecked" when another
   repository answered; the failure is reported and `--strict` exits 2.
 * Not checked yet: other `crossScalaVersions`
-  than the current one, `.mvn/extensions.xml` and the scalafmt version. See
+  than the current one and the scalafmt version. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
 * Windows is not supported yet. The code handles `file:` URLs with drive

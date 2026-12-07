@@ -17,6 +17,10 @@ change behaviour.
   `annotationProcessor`. A path without a version takes it, and its
   `managedBy`, from dependency management, as the compiler plugin does; with
   no entry there it is reported as unchecked. This adds rows.
+- Maven: build extensions in `.mvn/extensions.xml` are checked as `build`
+  rows of the first module. The file is found like Maven finds it, in the
+  nearest `.mvn` directory at or above the project. An extension whose
+  coordinates use `${...}` is reported as unchecked. This adds rows.
 
 ## 0.3.2 — 2026-12-07
 

@@ -132,6 +132,7 @@ func TestMavenIntegration(t *testing.T) {
 				"org.apache.maven.plugins:maven-compiler-plugin:3.13.0:plugin:",
 				"org.projectlombok:lombok:1.18.30:library:annotationProcessor",
 				"org.mapstruct:mapstruct-processor:1.5.5.Final:library:annotationProcessor",
+				"kr.motd.maven:os-maven-plugin:1.7.1:build:",
 			},
 			"service": {
 				"org.slf4j:slf4j-api:2.0.9:library:compile",
@@ -207,6 +208,7 @@ func assertFixtureProvenance(t *testing.T, root string, m model.Module) {
 			{"asm", "", "pom.xml", 48},
 			{"checkstyle", "property checkstyle.version", "pom.xml", 11},
 			{"lombok", "property lombok.version", "pom.xml", 12},
+			{"os-maven-plugin", "", ".mvn/extensions.xml", 3},
 		},
 		"service": {
 			{"auto-service", "", "service/pom.xml", 25},
