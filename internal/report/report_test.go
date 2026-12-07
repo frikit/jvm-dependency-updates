@@ -333,3 +333,53 @@ func TestScalaVersionsLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingIsItsOwnStatus(t *testing.T) {
+	mk := func(a, status, reason string) check.Result {
+		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, Reason: reason}
+	}
+	r := &check.Report{Results: []check.Result{
+		mk("gone", "missing", "missing from declared repositories"),
+		mk("dynamic", "unchecked", "dynamic version"),
+		mk("other", "missing", "org.test:other_3 is missing from declared repositories"),
+	}}
+	cases := map[string]string{
+		"text": `app
+  Unchecked
+  org.test:dynamic  1  dynamic version
+
+  Missing
+  org.test:gone   1  missing from declared repositories
+  org.test:other  1  org.test:other_3 is missing from declared repositories
+
+0 outdated, 0 current, 1 unchecked, 2 missing
+`,
+		"markdown": `## app
+
+| Dependency | Kind | Current | Patch | Minor | Major | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| org.test:gone | library | 1 | | | | missing: missing from declared repositories |
+| org.test:dynamic | library | 1 | | | | unchecked: dynamic version |
+| org.test:other | library | 1 | | | | missing: org.test:other_3 is missing from declared repositories |
+
+0 outdated, 0 current, 1 unchecked, 2 missing
+`,
+	}
+	for format, want := range cases {
+		var b bytes.Buffer
+		if err := Write(&b, r, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if b.String() != want {
+			t.Errorf("%s:\n%s\nwant:\n%s", format, b.String(), want)
+		}
+	}
+	var b bytes.Buffer
+	if err := Write(&b, r, "json", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `"unchecked": 1,
+    "missing": 2,`) {
+		t.Errorf("json summary:\n%s", b.String())
+	}
+}

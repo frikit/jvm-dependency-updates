@@ -40,6 +40,14 @@ change behaviour.
   is the repository's ID, else its host, as in error messages, instead of
   the bare, possibly empty ID. Read `.failedRepositories // .incompleteRepositories`
   to support both versions.
+- Breaking: `missing` is counted on its own. The JSON `summary` gains
+  `missing`, and `summary.unchecked` now counts only `unchecked` rows (it
+  counted both). Text lists missing rows in their own `Missing` group, the
+  summary line reads `… 1 unchecked, 2 missing`, and the Markdown Status
+  column always starts with the status word, followed by the reason
+  (`missing: missing from declared repositories`, `unchecked: dynamic
+  version`). `--strict` still treats both as incomplete. Scripts that want
+  the old total can add `.summary.unchecked + (.summary.missing // 0)`.
 
 ## 0.6.0 — 2026-12-07
 

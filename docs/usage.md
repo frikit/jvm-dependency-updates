@@ -78,9 +78,16 @@ with a leftover `build.gradle`). What each tool's reader understands is in
 Human-readable, grouped by module, with plugins in their own group. See
 [getting started](getting-started.md#3-read-the-report).
 
+Rows that could not be decided are listed per module under **Unchecked**
+and **Missing**, with the reason, and the summary line counts each status:
+`4 outdated, 12 current, 1 unchecked, 2 missing, 3 managed`.
+
 ### markdown
 
-The same content as tables, for pull request comments or job summaries:
+The same content as tables, for pull request comments or job summaries.
+The Status column shows the status, followed by the reason when there is
+one (`unchecked: dynamic version`, `missing: missing from declared
+repositories`) and the repositories that failed (`outdated (backup failed)`):
 
 ```markdown
 ## core
@@ -127,7 +134,7 @@ summary always counts everything:
     }
   ],
   "errors": [ "org.example:internal (backup): HTTP 500" ],
-  "summary": { "outdated": 2, "current": 0, "unchecked": 1, "managed": 0, "errors": 1 }
+  "summary": { "outdated": 2, "current": 0, "unchecked": 0, "missing": 1, "managed": 0, "errors": 1 }
 }
 ```
 
@@ -164,7 +171,10 @@ summary always counts everything:
   `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
   `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
   [version rules](version-rules.md#maven-version-of-plugin-updates)).
-* `summary.unchecked` counts both `unchecked` and `missing` results.
+* `summary` counts every row by status: `outdated`, `current`,
+  `unchecked`, `missing` and `managed`, and the `errors`. `unchecked` and
+  `missing` are counted apart (before 0.7.0 `summary.unchecked` counted
+  both); `--strict` treats both as incomplete.
 
 Example with `jq` — list outdated coordinates and their newest version:
 

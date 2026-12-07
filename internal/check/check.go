@@ -82,20 +82,19 @@ type Report struct {
 	Errors  []string       `json:"errors"`
 }
 
-func (r *Report) Outdated() int {
-	n := 0
-	for _, v := range r.Results {
-		if v.Status == "outdated" {
-			n++
-		}
-	}
-	return n
-}
+func (r *Report) Outdated() int { return r.count("outdated") }
 
-func (r *Report) Unchecked() int {
+// Unchecked counts the results with status unchecked. Missing ones are
+// counted by Missing; both make a check incomplete.
+func (r *Report) Unchecked() int { return r.count("unchecked") }
+
+// Missing counts the results no declared repository has.
+func (r *Report) Missing() int { return r.count("missing") }
+
+func (r *Report) count(status string) int {
 	n := 0
 	for _, v := range r.Results {
-		if v.Status == "unchecked" || v.Status == "missing" {
+		if v.Status == status {
 			n++
 		}
 	}

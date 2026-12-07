@@ -264,7 +264,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	// Text, markdown and JSON reports carry r.Errors themselves.
 	switch {
-	case c.strict && (r.Unchecked() > 0 || len(r.Errors) > 0):
+	case c.strict && (r.Unchecked() > 0 || r.Missing() > 0 || len(r.Errors) > 0):
 		return 2
 	case c.failOnUpdates && r.Outdated() > 0:
 		return 1

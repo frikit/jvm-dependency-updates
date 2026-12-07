@@ -125,11 +125,19 @@ func TestUncheckedAndMissing(t *testing.T) {
 				return nil, nil
 			})})
 			got := r.Results[0]
-			if got.Status != tc.status || got.Reason != tc.reason || len(r.Errors) != tc.errors || (r.Unchecked() == 1) != (tc.status != "outdated") {
+			if got.Status != tc.status || got.Reason != tc.reason || len(r.Errors) != tc.errors ||
+				r.Unchecked() != btoi(tc.status == "unchecked") || r.Missing() != btoi(tc.status == "missing") {
 				t.Fatal(got, r.Errors)
 			}
 		})
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func TestCandidatePolicies(t *testing.T) {
@@ -203,7 +211,7 @@ func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
 	p := project(library("cats_2.13", "2.9.0"), library("absent", "1"))
 	p.Modules[0].Repositories = []model.Repository{{ID: "mavenLocal", URL: (&url.URL{Scheme: "file", Path: root}).String()}}
 	r := Run(t.Context(), p, Options{})
-	if len(r.Errors) != 0 || r.Outdated() != 1 || r.Unchecked() != 1 || r.Results[0].Minor != "2.10.0" || r.Results[0].RepositoryID != "mavenLocal" || r.Results[1].Status != "missing" {
+	if len(r.Errors) != 0 || r.Outdated() != 1 || r.Unchecked() != 0 || r.Missing() != 1 || r.Results[0].Minor != "2.10.0" || r.Results[0].RepositoryID != "mavenLocal" || r.Results[1].Status != "missing" {
 		t.Fatalf("%+v", r)
 	}
 }

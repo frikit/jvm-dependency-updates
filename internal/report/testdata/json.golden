@@ -108,7 +108,8 @@
   "summary": {
     "outdated": 4,
     "current": 1,
-    "unchecked": 2,
+    "unchecked": 1,
+    "missing": 1,
     "managed": 1,
     "errors": 1
   }

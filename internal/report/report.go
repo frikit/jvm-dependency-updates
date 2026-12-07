@@ -95,7 +95,7 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	if format != "markdown" && distinct < counts.Outdated {
 		fmt.Fprintf(&buf, " (%d distinct)", distinct)
 	}
-	fmt.Fprintf(&buf, ", %d current, %d unchecked", counts.Current, counts.Unchecked)
+	fmt.Fprintf(&buf, ", %d current, %d unchecked, %d missing", counts.Current, counts.Unchecked, counts.Missing)
 	if counts.Managed > 0 {
 		fmt.Fprintf(&buf, ", %d managed", counts.Managed)
 	}
@@ -115,12 +115,13 @@ type summary struct {
 	Outdated  int `json:"outdated"`
 	Current   int `json:"current"`
 	Unchecked int `json:"unchecked"`
+	Missing   int `json:"missing"`
 	Managed   int `json:"managed"`
 	Errors    int `json:"errors"`
 }
 
 func summarize(r *check.Report) (summary, int) {
-	counts := summary{Outdated: r.Outdated(), Unchecked: r.Unchecked(), Errors: len(r.Errors)}
+	counts := summary{Outdated: r.Outdated(), Unchecked: r.Unchecked(), Missing: r.Missing(), Errors: len(r.Errors)}
 	type update struct{ group, artifact, from, to string }
 	distinct := make(map[update]struct{})
 	for _, row := range r.Results {
@@ -241,13 +242,15 @@ func heading(name string, color bool) string {
 
 func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 	fmt.Fprintln(b, heading(name, color))
-	var libs, plugins, unchecked, managed []check.Result
+	var libs, plugins, unchecked, missing, managed []check.Result
 	for _, r := range rows {
 		switch {
 		case r.Status == "managed":
 			managed = append(managed, r)
-		case r.Status == "unchecked" || r.Status == "missing":
+		case r.Status == "unchecked":
 			unchecked = append(unchecked, r)
+		case r.Status == "missing":
+			missing = append(missing, r)
 		case r.Dependency.Kind == model.KindPlugin || r.Dependency.Kind == model.KindBuildDep:
 			plugins = append(plugins, r)
 		default:
@@ -276,13 +279,21 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		}
 		tw.Flush()
 	}
-	if len(unchecked) > 0 {
-		if len(libs)+len(plugins)+len(managed) > 0 {
+	before := len(libs) + len(plugins) + len(managed)
+	for _, group := range []struct {
+		title string
+		rows  []check.Result
+	}{{"Unchecked", unchecked}, {"Missing", missing}} {
+		if len(group.rows) == 0 {
+			continue
+		}
+		if before > 0 {
 			fmt.Fprintln(b)
 		}
-		fmt.Fprintln(b, "  "+heading("Unchecked", color))
+		before += len(group.rows)
+		fmt.Fprintln(b, "  "+heading(group.title, color))
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
-		for _, r := range unchecked {
+		for _, r := range group.rows {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r), r.Dependency.Version, withIncomplete(r.Reason, r))
 		}
 		tw.Flush()
@@ -387,9 +398,10 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if kind == "" {
 			kind = model.KindLibrary
 		}
+		// The status word, then the reason, as the text report's groups do.
 		status := r.Status
 		if r.Reason != "" {
-			status = r.Reason
+			status += ": " + r.Reason
 		}
 		markdownRow(b, dependency(r), kind, r.Dependency.Version, offered(r, r.Patch), offered(r, r.Minor), offered(r, r.Major), withIncomplete(status, r))
 	}
