@@ -48,6 +48,7 @@ func parseOrigin(comment string) origin {
 
 // In verbose effective POMs Maven puts the version's origin in the XML
 // comment immediately after </version>. Other fields can have different owners.
+// The comment after </artifactId> tells where the entry itself was declared.
 func (e *entry) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	e.pos = atStart(d)
 	var after string
@@ -64,6 +65,7 @@ func (e *entry) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			case "groupId":
 				field = &e.Group
 			case "artifactId":
+				e.artifactLine, _ = d.InputPos()
 				field = &e.Artifact
 			case "version":
 				field = &e.Version
@@ -104,8 +106,11 @@ func (e *entry) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 				return err
 			}
 		case xml.Comment:
-			if after == "version" {
+			switch after {
+			case "version":
 				e.origin = parseOrigin(string(t)).id
+			case "artifactId":
+				e.declared = parseOrigin(string(t))
 			}
 			after = ""
 		case xml.EndElement:

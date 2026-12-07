@@ -21,6 +21,13 @@ change behaviour.
   rows of the first module. The file is found like Maven finds it, in the
   nearest `.mvn` directory at or above the project. An extension whose
   coordinates use `${...}` is reported as unchecked. This adds rows.
+- Maven: dependencies, dependency management, BOM imports and plugins (with
+  their dependencies and processor paths) declared in a profile are
+  reported when the profile is active in the export run, with their usual
+  scopes. A profile is active as Maven decides for that run (JDK, OS,
+  property, file, `.mvn/maven.config`, `settings.xml`); inactive profiles
+  are still left out. A top-level declaration that an active profile
+  overrides keeps its own row next to the profile's. This adds rows.
 
 ## 0.3.2 — 2026-12-07
 

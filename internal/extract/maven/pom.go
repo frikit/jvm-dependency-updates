@@ -22,6 +22,10 @@ type coordinate struct {
 type entry struct {
 	pos    position
 	origin string // id of the POM that set the version (effective POM)
+	// declared is where the entry itself was declared (effective POM);
+	// artifactLine is the line of its <artifactId> (raw POM).
+	declared     origin
+	artifactLine int
 	// execution is the execution id of an annotation processor path, empty
 	// for the plugin's own configuration.
 	execution string
@@ -59,6 +63,17 @@ type pom struct {
 	Extensions         []entry      `xml:"build>extensions>extension"`
 	Repositories       []repository `xml:"repositories>repository"`
 	PluginRepositories []repository `xml:"pluginRepositories>pluginRepository"`
+	Profiles           []profile    `xml:"profiles>profile"`
+}
+
+// profile holds the declarations of a raw POM's profile. Maven merges the
+// active ones into the effective POM.
+type profile struct {
+	ID             string  `xml:"id"`
+	Dependencies   []entry `xml:"dependencies>dependency"`
+	Managed        []entry `xml:"dependencyManagement>dependencies>dependency"`
+	Plugins        []entry `xml:"build>plugins>plugin"`
+	ManagedPlugins []entry `xml:"build>pluginManagement>plugins>plugin"`
 }
 
 func effectiveProjects(r io.Reader) ([]pom, error) {

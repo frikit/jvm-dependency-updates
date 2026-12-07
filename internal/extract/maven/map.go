@@ -1,6 +1,7 @@
 package maven
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -151,7 +152,85 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 	add(raw.Plugins, eff.Plugins, model.KindPlugin, "")
 	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
 	add(raw.Extensions, eff.Extensions, model.KindBuildDep, "")
+	for _, p := range raw.Profiles {
+		a := m.activeProfile(p)
+		add(a.Dependencies, eff.Dependencies, model.KindLibrary, "")
+		add(a.Managed, eff.Managed, model.KindLibrary, "")
+		add(a.imports, nil, model.KindBOM, "")
+		add(a.Plugins, eff.Plugins, model.KindPlugin, "")
+		add(a.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
+	}
 	return module
+}
+
+// activeProfile returns the declarations of a profile that are in the
+// effective POM, with its BOM imports apart from the other managed entries.
+func (m modulePOM) activeProfile(p profile) (active struct {
+	profile
+	imports []entry
+}) {
+	eff := m.effective
+	var managed, imports []entry
+	for _, e := range p.Managed {
+		if m.props.expand(e.Scope) == "import" {
+			imports = append(imports, e)
+		} else {
+			managed = append(managed, e)
+		}
+	}
+	active.ID = p.ID
+	active.Dependencies = m.activeEntries(p.Dependencies, eff.Dependencies, model.KindLibrary)
+	active.Managed = m.activeEntries(managed, eff.Managed, model.KindLibrary)
+	active.Plugins = m.activeEntries(p.Plugins, eff.Plugins, model.KindPlugin)
+	active.ManagedPlugins = m.activeEntries(p.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin)
+	evidence := len(active.Dependencies)+len(active.Managed)+len(active.Plugins)+len(active.ManagedPlugins) > 0
+	active.imports = m.activeImports(imports, evidence)
+	return active
+}
+
+// activeEntries returns the declarations of a profile that Maven merged into
+// the effective POM: the verbose effective POM gives each entry's origin, and
+// an entry of an active profile comes from this POM at the line of its own
+// <artifactId>. Entries of inactive profiles are not in the effective POM.
+func (m modulePOM) activeEntries(declared, effective []entry, kind string) []entry {
+	from := make(map[entryKey]origin, len(effective))
+	for _, e := range effective {
+		from[e.key(kind, m.props)] = e.declared
+	}
+	var active []entry
+	for _, e := range declared {
+		o, ok := from[e.key(kind, m.props)]
+		if ok && o.line == e.artifactLine && m.declares(o) {
+			active = append(active, e)
+		}
+	}
+	return active
+}
+
+// declares reports whether an origin's POM id names this module.
+func (m modulePOM) declares(o origin) bool {
+	parts := strings.Split(o.id, ":")
+	return len(parts) == 3 && parts[0] == m.effective.Group && parts[1] == m.effective.Artifact
+}
+
+// activeImports returns a profile's BOM imports when the profile is active.
+// Imports are expanded out of the effective POM, so a profile with nothing
+// else is taken to be active when an imported entry names the BOM as origin.
+func (m modulePOM) activeImports(imports []entry, active bool) []entry {
+	if active {
+		return imports
+	}
+	origins := make(map[string]bool, len(m.effective.Managed))
+	for _, e := range m.effective.Managed {
+		origins[e.origin] = true
+	}
+	var found []entry
+	for _, e := range imports {
+		if origins[m.props.expand(e.coordinate.id())] {
+			found = append(found, e)
+		}
+	}
+	return found
 }
 
 func propertyName(version string) (string, bool) {
@@ -186,7 +265,11 @@ func (m modulePOM) versionOrigins(reactor map[coordinate]modulePOM) versionOrigi
 	o := versionOrigins{reactor: map[string]bool{}, imports: map[string]bool{}, inherited: map[string]bool{}}
 	for {
 		o.reactor[m.effective.coordinate.id()] = true
-		for _, e := range m.raw.Managed {
+		imports := slices.Clone(m.raw.Managed)
+		for _, p := range m.raw.Profiles {
+			imports = append(imports, m.activeProfile(p).imports...)
+		}
+		for _, e := range imports {
 			if m.props.expand(e.Scope) == "import" {
 				o.imports[m.props.expand(e.coordinate.id())] = true
 			}
