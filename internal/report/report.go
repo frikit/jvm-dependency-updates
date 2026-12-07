@@ -21,6 +21,12 @@ type Options struct {
 }
 
 // Write writes a report in declaration order. The empty format selects text.
+
+// ReportSchemaVersion is the version of the JSON report (`check --format
+// json`). Fields are only added within a version; a breaking change
+// increments it. It is independent of the model's schemaVersion.
+const ReportSchemaVersion = 1
+
 func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	counts, distinct := summarize(r)
 	visible := make([]check.Result, 0, len(r.Results))
@@ -31,9 +37,10 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	}
 	if format == "json" {
 		output := struct {
+			SchemaVersion int `json:"schemaVersion"`
 			check.Report
 			Summary summary `json:"summary"`
-		}{*r, counts}
+		}{ReportSchemaVersion, *r, counts}
 		output.Results = visible
 		output.Project = publicProject(r.Project)
 		if output.Errors == nil {

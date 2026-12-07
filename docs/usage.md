@@ -98,6 +98,7 @@ summary always counts everything:
 
 ```json
 {
+  "schemaVersion": 1,
   "project": { "schemaVersion": 1, "tool": "sbt", "modules": [ ... ], "warnings": [] },
   "results": [
     {
@@ -130,6 +131,10 @@ summary always counts everything:
 }
 ```
 
+* `schemaVersion`: the version of this report format, `1`. Fields are only
+  added within a version; a breaking change increments it (see
+  [compatibility](compatibility.md)). `project.schemaVersion` is the
+  version of the [model](integration/model.md), which is separate.
 * `status`: `outdated`, `current`, `managed`, `missing` or `unchecked`
   (see [version rules](version-rules.md#statuses)).
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when

@@ -9,6 +9,7 @@
 * [Version rules](version-rules.md): what counts as an update, statuses
 * [Repositories and credentials](repositories-and-credentials.md): which repositories are queried, private repositories, mirrors
 * [Troubleshooting](troubleshooting.md)
+* [Compatibility](compatibility.md): what stays stable across 1.x releases
 
 ## Integrating
 

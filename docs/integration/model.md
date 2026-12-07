@@ -187,4 +187,5 @@ optional fields.
 ## Compatibility
 
 Fields are only added within `schemaVersion` 1; unknown fields are ignored.
-A breaking change increments `schemaVersion`.
+A breaking change increments `schemaVersion`. The JSON report has its own
+`schemaVersion`; see [compatibility](../compatibility.md).

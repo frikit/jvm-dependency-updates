@@ -25,6 +25,7 @@ Key facts:
 - [Version rules](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/version-rules.md): ordering, pre-releases, flavours, managed and dynamic versions, statuses
 - [Repositories and credentials](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/repositories-and-credentials.md): which repositories are queried, credentials, mirrors, failures
 - [Troubleshooting](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/troubleshooting.md): common errors and unchecked reasons
+- [Compatibility](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/compatibility.md): what stays stable across 1.x releases
 
 ## Integration
 

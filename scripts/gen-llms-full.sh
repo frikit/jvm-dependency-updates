@@ -13,6 +13,7 @@ docs/supported-builds.md
 docs/version-rules.md
 docs/repositories-and-credentials.md
 docs/troubleshooting.md
+docs/compatibility.md
 docs/integration/build-tool-plugins.md
 docs/integration/ci.md
 docs/integration/model.md

@@ -6,6 +6,13 @@ change behaviour.
 
 ## Unreleased
 
+- The JSON report (`--format json`) starts with `"schemaVersion": 1`, the
+  version of the report format, separate from the model's
+  `project.schemaVersion`.
+- New [compatibility](docs/compatibility.md) page: what stays stable across
+  1.x releases (commands, flags, exit codes, the JSON report and the model,
+  environment variables) and what may change.
+
 ## 0.6.0 — 2026-12-07
 
 - Maven builds: the settings file named with `-s` / `--settings` in
