@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func TestToModules(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	mods := toModules(values, "build.mill")
+	mods, _ := toModules(values, "build.mill", nil)
 	if len(mods) != 3 {
 		t.Fatalf("modules %d", len(mods))
 	}
@@ -98,7 +99,7 @@ func TestDeclaredScalaLibraryIsNotDuplicated(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	mods := toModules(values, "build.mill")
+	mods, _ := toModules(values, "build.mill", nil)
 	if len(mods) != 1 || len(mods[0].Dependencies) != 1 || mods[0].Dependencies[0].Version != "2.13.10" {
 		t.Fatalf("%+v", mods)
 	}
@@ -112,7 +113,7 @@ func TestRootModulePlatformAndRepoIDs(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		t.Fatal(err)
 	}
-	mods := toModules(values, "build.mill")
+	mods, _ := toModules(values, "build.mill", nil)
 	if len(mods) != 2 {
 		t.Fatalf("modules: %+v", mods)
 	}
@@ -133,6 +134,11 @@ func TestRepoID(t *testing.T) {
 		{"https://repo1.maven.org/maven2", "repo1.maven.org"},
 		{"https://oss.sonatype.org/content/repositories/releases", "oss.sonatype.org"},
 		{"https://reader:secret@repo.example.com/m2/", "repo.example.com"},
+		// A password with an unencoded / or @ is removed whole, though
+		// net/url reads part of it as host, port or path.
+		{"https://reader:12/34@repo.example.com/m2/", "repo.example.com"},
+		{"https://reader:se/cret@repo.example.com/m2/", "repo.example.com"},
+		{"https://reader:se@cr/et@repo.example.com:8443/m2/", "repo.example.com:8443"},
 		{"https://repo.example.com:443/m2/", "repo.example.com"},
 		{"https://repo.example.com:8443/m2/", "repo.example.com:8443"},
 		{"http://localhost:8081/repository/maven-public/", "localhost:8081"},
@@ -152,7 +158,8 @@ func modulesFrom(t *testing.T, raw string) map[string]model.Module {
 		t.Fatal(err)
 	}
 	out := map[string]model.Module{}
-	for _, m := range toModules(values, "build.mill") {
+	mods, _ := toModules(values, "build.mill", nil)
+	for _, m := range mods {
 		out[m.Name] = m
 	}
 	return out
@@ -370,5 +377,30 @@ func TestMill1IsRun(t *testing.T) {
 				t.Errorf("Mill was not run")
 			}
 		})
+	}
+}
+
+// Mill reports its repositories with any userinfo the build wrote: it is
+// dropped from the model, so jvmup export never prints it, and the ID is
+// still the host. A URL whose host a password would give is refused.
+func TestRepositoryUserinfoDropped(t *testing.T) {
+	raw := `{"mvnDeps":["g:a:1"],"repositories":["https://reader:s3cret@repo.example.com/m2/",
+	"https://reader:12/s3cret@other.example.com/m2/","https://repo.example.com/x@v2/","ivy2Local"]}`
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		t.Fatal(err)
+	}
+	mods, warnings := toModules(values, "build.mill", nil)
+	want := []model.Repository{
+		model.MavenCentral,
+		{ID: "repo.example.com", URL: "https://repo.example.com/m2/"},
+		{ID: "repo.example.com", URL: "https://repo.example.com/x@v2/"},
+		{ID: "ivy2Local", URL: "ivy2Local"},
+	}
+	if len(mods) != 1 || !slices.Equal(mods[0].Repositories, want) {
+		t.Errorf("repositories %+v", mods)
+	}
+	if len(warnings) != 1 || strings.Contains(warnings[0], "s3cret") || !strings.Contains(warnings[0], "https://other.example.com/m2/ is not searched") {
+		t.Errorf("warnings %q", warnings)
 	}
 }

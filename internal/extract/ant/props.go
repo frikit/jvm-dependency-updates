@@ -1,12 +1,13 @@
 package ant
 
 import (
-	"net/url"
+	"errors"
 	"os"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // props holds Ant and Ivy properties in definition order. Ant properties are
@@ -98,21 +99,28 @@ var centralURLs = map[string]bool{
 	"http://repo.maven.apache.org/maven2":  true,
 }
 
-// repository builds a Maven repository without credentials. It reports false
-// for URLs jvmup cannot look up (local paths, unknown schemes).
-func repository(id, raw string) (model.Repository, bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return model.Repository{}, false
+// errUnusable is repository's error for URLs jvmup cannot look up (local
+// paths, unknown schemes).
+var errUnusable = errors.New("unusable repository URL")
+
+// repository builds a Maven repository without credentials. It fails with
+// errUnusable for URLs jvmup cannot look up, and with a
+// *redact.RefusedError for one whose host a password would give.
+func repository(id, raw string) (model.Repository, error) {
+	u, err := redact.Repository(raw)
+	if redact.Refused(err) {
+		return model.Repository{}, err
 	}
-	u.User = nil
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return model.Repository{}, errUnusable
+	}
 	if centralURLs[strings.TrimSuffix(u.String(), "/")] {
-		return model.MavenCentral, true
+		return model.MavenCentral, nil
 	}
 	if id == "" || strings.Contains(id, "@") {
 		id = extract.HostID(u)
 	}
-	return model.Repository{ID: id, URL: u.String()}, true
+	return model.Repository{ID: id, URL: u.String()}, nil
 }
 
 func addRepository(list []model.Repository, r model.Repository) []model.Repository {

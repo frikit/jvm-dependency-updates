@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,17 +11,28 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
-// Repository locations net/url cannot parse (a bad % escape in the password)
-// used to be quoted whole in warnings, password included.
+// Repositories whose password net/url cannot parse (a bad % escape) or
+// reads as the host (an unencoded /) are refused, and every warning quotes
+// the URL without the password.
 func TestUnparsableRepositoryWarningsAreRedacted(t *testing.T) {
 	p := extractDir(t, map[string]string{
 		"a.java":     "//REPOS https://user:s3cret%zz@jbang.example.com/m2\n//DEPS g:a:1\n",
 		"b.groovy":   "@GrabResolver(name = 'r', root = 'https://user:s3cret%zz@grape.example.com/m2')\n@Grab('g:b:1')\nprintln 1\n",
 		"c.groovy":   "@GrabResolver(root = 'https://user:s3cret@ivy.example.com/', m2Compatible = false)\n@Grab('g:c:1')\n",
 		"d.main.kts": "@file:Repository(\"ftp://user:s3cret@kts.example.com/m2\")\n@file:DependsOn(\"g:d:1\")\n",
+		"e.java":     "//REPOS https://user:12/s3cret@slash.example.com/m2\n//DEPS g:e:1\n",
 	})
-	if len(p.Warnings) != 4 {
+	if len(p.Warnings) != 5 {
 		t.Fatalf("warnings %q", p.Warnings)
+	}
+	out, _ := json.Marshal(p)
+	if strings.Contains(string(out), "s3cret") {
+		t.Errorf("credentials in the model: %s", out)
+	}
+	for _, host := range []string{"jbang.example.com", "grape.example.com", "slash.example.com"} {
+		if strings.Contains(string(out), `"url":"https://`+host) || !strings.Contains(string(out), "https://"+host+"/m2 is not searched") {
+			t.Errorf("%s not refused: %s", host, out)
+		}
 	}
 	for _, w := range p.Warnings {
 		if strings.Contains(w, "s3cret") || strings.Contains(w, "user:") {

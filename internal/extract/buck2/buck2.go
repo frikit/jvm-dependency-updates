@@ -15,6 +15,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -100,12 +101,19 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 				if !ok {
 					i = len(p.Modules)
 					index[key] = i
-					r := buildfiles.Repository(server)
-					name := rel
-					if server != repo {
-						name += " (" + r.ID + ")"
+					m := model.Module{Name: rel}
+					r, err := buildfiles.Repository(server)
+					if err != nil {
+						// Left out: the module's dependencies are not looked up.
+						p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %v", rel, u.Line, err))
+						r.ID = redact.URL(server)
+					} else {
+						m.Repositories = []model.Repository{r}
 					}
-					p.Modules = append(p.Modules, model.Module{Name: name, Repositories: []model.Repository{r}})
+					if server != repo {
+						m.Name += " (" + r.ID + ")"
+					}
+					p.Modules = append(p.Modules, m)
 				}
 				p.Modules[i].Dependencies = append(p.Modules[i].Dependencies, d)
 			}

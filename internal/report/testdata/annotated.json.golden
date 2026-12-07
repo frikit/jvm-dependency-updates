@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "project": {
+    "schemaVersion": 1,
+    "tool": "maven",
+    "toolVersion": "3.8.8",
+    "modules": [
+      {
+        "name": "core",
+        "dependencies": [],
+        "repositories": [
+          {
+            "id": "corp",
+            "url": "https://repo.example/m2"
+          },
+          {
+            "id": "central",
+            "url": "https://repo1.maven.org/maven2/"
+          }
+        ]
+      }
+    ],
+    "warnings": [
+      "pom.xml: profile dev not read"
+    ]
+  },
+  "results": [
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "cats-core_2.13",
+        "name": "cats-core",
+        "version": "2.9.0",
+        "kind": "library",
+        "scope": "compile"
+      },
+      "status": "outdated",
+      "patch": "2.9.1",
+      "minor": "2.13.0",
+      "latest": "2.13.0",
+      "repositoryId": "central",
+      "failedRepositories": [
+        "corp"
+      ],
+      "crossArtifacts": [
+        "org.test:cats-core_3"
+      ]
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "scala3-library_3",
+        "name": "scala3-library",
+        "version": "3.3.1",
+        "kind": "language"
+      },
+      "status": "current",
+      "repositoryId": "central",
+      "scalaVersions": [
+        "3.3.1"
+      ]
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "maven-compiler-plugin",
+        "version": "3.11.0",
+        "kind": "plugin",
+        "scope": "build"
+      },
+      "status": "outdated",
+      "patch": "3.11.1",
+      "minor": "3.15.0",
+      "major": "4.0.0",
+      "latest": "4.0.0",
+      "repositoryId": "central",
+      "requiresMaven": {
+        "3.15.0": "3.9.0",
+        "4.0.0": "4.0.0-rc-6"
+      }
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "hibernate-core",
+        "version": "5.6.15.Final",
+        "kind": "library"
+      },
+      "status": "outdated",
+      "major": "7.4.17.Final",
+      "latest": "7.4.17.Final",
+      "repositoryId": "central",
+      "relocation": {
+        "group": "org.hibernate.orm",
+        "artifact": "hibernate-core",
+        "version": "7.4.17.Final"
+      }
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test.lint",
+        "artifact": "org.test.lint.gradle.plugin",
+        "version": "1.0",
+        "kind": "plugin"
+      },
+      "status": "current",
+      "repositoryId": "gradlePluginPortal"
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "gradle-tooling-api",
+        "name": "gradle",
+        "version": "8.5",
+        "kind": "build"
+      },
+      "status": "outdated",
+      "minor": "8.14",
+      "latest": "8.14",
+      "repositoryId": "gradle"
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "owned",
+        "version": "1.0",
+        "kind": "library",
+        "managedBy": "bom org.test:bom"
+      },
+      "status": "managed"
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "internal",
+        "version": "1",
+        "kind": "library"
+      },
+      "status": "missing",
+      "reason": "missing from declared repositories"
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "changing",
+        "version": "1.+"
+      },
+      "status": "unchecked",
+      "reason": "dynamic version"
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "guava",
+        "version": "32.0.0-jre",
+        "kind": "library"
+      },
+      "status": "unchecked",
+      "reason": "newer versions use a different qualifier, e.g. 33.0.0-android",
+      "repositoryId": "central",
+      "failedRepositories": [
+        "corp"
+      ]
+    },
+    {
+      "module": "core",
+      "dependency": {
+        "group": "org.test",
+        "artifact": "private",
+        "version": "2",
+        "kind": "library"
+      },
+      "status": "unchecked",
+      "reason": "repository lookup failed"
+    }
+  ],
+  "errors": [
+    "org.test:private (corp): metadata request returned HTTP 500 (2 lookups, e.g. org.test:private; 2 results may be stale)"
+  ],
+  "summary": {
+    "outdated": 4,
+    "current": 2,
+    "unchecked": 3,
+    "missing": 1,
+    "managed": 1,
+    "errors": 1
+  }
+}

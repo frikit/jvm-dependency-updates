@@ -5,13 +5,12 @@ package buildfiles
 import (
 	"fmt"
 	"io/fs"
-	"net/url"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -53,29 +52,34 @@ func Rel(root, path string) string {
 // Repository turns a repository URL from a build file into a model
 // repository. Userinfo is dropped from both ID and URL, so credentials
 // written into a build file never reach the model; they come from the
-// sources in docs/repositories-and-credentials.md instead. Maven Central's
-// canonical URL maps to model.MavenCentral, so it is looked up only once.
-func Repository(raw string) model.Repository {
+// sources in docs/repositories-and-credentials.md instead. The host is the
+// one net/url reads; a URL whose host a password would give is refused
+// with a *redact.RefusedError (see redact.Repository), and the repository
+// must be left out. Maven Central's canonical URL maps to
+// model.MavenCentral, so it is looked up only once.
+func Repository(raw string) (model.Repository, error) {
 	raw = strings.TrimSpace(raw)
-	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		u.User = nil
+	u, err := redact.Repository(raw)
+	if _, refused := err.(*redact.RefusedError); refused {
+		return model.Repository{}, err
+	}
+	if err == nil && u.Host != "" {
 		raw = u.String()
 	} else {
-		raw = Redact(raw)
+		// Not a URL with a host: there is no userinfo to keep, but text
+		// shaped like one is still redacted.
+		raw = redact.URL(raw)
 	}
 	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
-		return model.MavenCentral
+		return model.MavenCentral, nil
 	}
-	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}
+	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}, nil
 }
 
-// userinfo matches up to the last @ of a URL's authority, as net/url does,
-// so a password that contains an unencoded @ is removed whole.
-var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"']*@`)
-
 // Redact removes user information from every URL in s, for messages that
-// quote build file text.
-func Redact(s string) string { return userinfo.ReplaceAllString(s, "$1") }
+// quote build file text: everything from "://" to the last @ of the URL, so
+// a password with an unencoded @, / or ? is removed whole.
+func Redact(s string) string { return redact.Text(s) }
 
 // Kind returns model.KindScala for the language libraries and
 // model.KindLibrary otherwise.

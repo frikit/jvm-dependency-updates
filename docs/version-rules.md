@@ -11,6 +11,15 @@ Versions are ordered like Maven's `ComparableVersion`: `1.0-RC1 < 1.0`,
 1.0-SNAPSHOT < 1.0 < 1.0-sp`. Only versions of the same physical artifact are
 compared (`cats-core_2.13` and `cats-core_3` are different artifacts).
 
+Maven's order is not transitive for some strings that mix letters into
+numbers (`0a0 < 0 < a`, yet `0a0 > a`; also `1alpha00-a1- < 1 < 1.a-RC`,
+yet `1alpha00-a1- > 1.a-RC`). `jvmup` keeps Maven's answers rather than invent
+its own. It never sorts a version list: it keeps the newest eligible
+version in one pass over the repositories in declaration order, so the
+same metadata gives the same result on every run, but among versions
+caught in such a cycle the one picked depends on the order the metadata
+lists them in.
+
 ## Columns
 
 For every outdated dependency the report shows the newest eligible version in

@@ -1,9 +1,12 @@
 package amper
 
 import (
+	"encoding/json"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,13 +40,26 @@ func TestErrorsEdgeCases(t *testing.T) {
 	}
 }
 
-// A repository URL that net/url rejects (here a bad % escape in the
-// password) used to be quoted whole in the error, password included.
-func TestInvalidRepositoryURLIsRedacted(t *testing.T) {
-	dir := write(t, map[string]string{"module.yaml": "repositories:\n  - https://user:s3cret%zz@nexus.example.com/m2\n"})
-	_, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
-	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "https://nexus.example.com/m2") {
-		t.Fatalf("got %v", err)
+// A URL whose password net/url rejects (a bad % escape) or reads as the
+// host (an unencoded /) is refused with a warning that quotes it without the
+// password; an @ in the path of a dotted host keeps that host.
+func TestRepositoryPasswordsRefused(t *testing.T) {
+	for _, raw := range []string{"https://user:s3cret%zz@nexus.example.com/m2", "https://user:12/s3cret@nexus.example.com/m2", "https://user:s3cret@nexus.example.com/%zz"} {
+		dir := write(t, map[string]string{"module.yaml": "repositories:\n  - " + raw + "\n"})
+		p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := json.Marshal(p)
+		if strings.Contains(string(out), "s3cret") || strings.Contains(string(out), `"url":"https://nexus`) ||
+			len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "is not searched") {
+			t.Errorf("%s: %s", raw, out)
+		}
+	}
+	dir := write(t, map[string]string{"module.yaml": "repositories:\n  - https://nexus.example.com/m2@v2\n"})
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil || len(p.Warnings) != 0 || !slices.Contains(p.Modules[0].Repositories, model.Repository{ID: "https://nexus.example.com/m2@v2", URL: "https://nexus.example.com/m2@v2"}) {
+		t.Errorf("got %+v, %v", p, err)
 	}
 }
 

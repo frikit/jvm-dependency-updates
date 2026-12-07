@@ -73,6 +73,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/version` | Maven `ComparableVersion` ordering, pre-releases, flavours, patch/minor/major classification, dynamic selectors |
 | `internal/check` | model → results; repository routing and content filters, coordinate filters, error grouping, cross-built Scala modules |
 | `internal/report` | text, JSON and Markdown output |
+| `internal/redact` | removes user information from URLs and from text that quotes them; parses repository URLs for lookups, refusing those whose host a password may have moved |
 | `plugins/<tool>` | optional build-tool plugins that run the binary (independent builds) |
 
 ## Exporters

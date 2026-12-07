@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +16,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 var wrapperPath = filepath.Join("lib", "bld", "bld-wrapper.properties")
@@ -463,12 +463,15 @@ func (b *builder) repository(file string, line int, nameOrURL string) (model.Rep
 	} else if nameOrURL == "MAVEN_LOCAL" {
 		return model.Repository{}, false
 	}
-	u, err := url.Parse(location)
+	u, err := redact.Repository(location)
+	if redact.Refused(err) {
+		b.warn(fmt.Sprintf("%s:%d: %v", file, line, err))
+		return model.Repository{}, false
+	}
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		b.warn(fmt.Sprintf("%s:%d: repository %q is not a known bld repository or remote URL; it is not searched", file, line, buildfiles.Redact(nameOrURL)))
 		return model.Repository{}, false
 	}
-	u.User = nil
 	id := nameOrURL
 	if id == location {
 		id = u.String()

@@ -6,9 +6,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // Stock files under ${ivy.default.settings.dir} that bring in the "public"
@@ -95,7 +97,7 @@ func (s *ivySettings) include(file string, n *node) {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: included Ivy settings %s were not read", file, n.line, target))
 			return
 		}
-		target = u.Path
+		target = fileURLPath(u, runtime.GOOS)
 	}
 	target = resolvePath(file, target)
 	if _, err := os.Stat(target); err != nil {
@@ -121,10 +123,14 @@ func (s *ivySettings) ibiblio(file string, n *node) {
 		s.repos = addRepository(s.repos, model.MavenCentral)
 		return
 	}
-	r, ok := repository(n.attr("name"), root)
-	if unresolved != "" || !ok {
+	r, err := repository(n.attr("name"), root)
+	if redact.Refused(err) {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: %v", file, n.line, err))
+		return
+	}
+	if unresolved != "" || err != nil {
 		if !strings.HasPrefix(root, "file:") {
-			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact(root)))
+			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact.URL(root)))
 		}
 		return
 	}
@@ -217,10 +223,12 @@ func resolvePath(from, p string) string {
 	return filepath.Join(filepath.Dir(from), p)
 }
 
-func redact(raw string) string {
-	if u, err := url.Parse(raw); err == nil && u.User != nil {
-		u.User = nil
-		return u.String()
+// fileURLPath is the local path a file: URL names. On Windows the path of
+// file:///C:/x is /C:/x, which names C:\x.
+func fileURLPath(u *url.URL, goos string) string {
+	p := u.Path
+	if goos == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
 	}
-	return raw
+	return filepath.FromSlash(p)
 }

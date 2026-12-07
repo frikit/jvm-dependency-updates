@@ -34,11 +34,11 @@ func TestRedact(t *testing.T) {
 }
 
 func TestRepository(t *testing.T) {
-	if r := Repository("https://repo1.maven.org/maven2"); r != model.MavenCentral {
-		t.Errorf("central: %+v", r)
+	if r, err := Repository("https://repo1.maven.org/maven2"); r != model.MavenCentral || err != nil {
+		t.Errorf("central: %+v, %v", r, err)
 	}
-	r := Repository(" https://user:secret@nexus.example.com/repo/ ")
-	if r.ID != "https://nexus.example.com/repo" || r.URL != "https://nexus.example.com/repo/" {
+	r, err := Repository(" https://user:secret@nexus.example.com/repo/ ")
+	if err != nil || r.ID != "https://nexus.example.com/repo" || r.URL != "https://nexus.example.com/repo/" {
 		t.Errorf("got %+v", r)
 	}
 }

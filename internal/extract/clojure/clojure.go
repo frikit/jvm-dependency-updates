@@ -5,7 +5,6 @@ package clojure
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/edn"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 const file = "deps.edn"
@@ -180,11 +180,13 @@ func Defaults() []model.Repository {
 // AddRepository appends a repository, or replaces the URL of the one with the
 // same ID in place. Credentials in the URL are removed.
 func AddRepository(repos []model.Repository, id, raw string) ([]model.Repository, error) {
-	u, err := url.Parse(raw)
+	u, err := redact.Repository(raw)
+	if redact.Refused(err) {
+		return repos, err
+	}
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return repos, fmt.Errorf("repository %q: unsupported URL", id)
 	}
-	u.User = nil
 	r := model.Repository{ID: id, URL: u.String()}
 	for i := range repos {
 		if repos[i].ID == id {

@@ -26,9 +26,15 @@ func TestPropertyEdgeCases(t *testing.T) {
 		{"value with separators", "key=a=b:c d\n", "a=b:c d", 1, true},
 		{"unicode", "key=日本\n", "日本", 1, true},
 		{"line of a continued key", "x=1\\\nkey=2\nkey=3\n", "3", 3, true},
-		// Questionable, pinned: java.util.Properties reads a key alone on its
-		// line as present with an empty value, and skips no byte order mark.
-		{"key without separator", "key\n", "", 0, false},
+		// A key alone on its line is present with an empty value, as in
+		// java.util.Properties, and overrides an earlier value.
+		{"key without separator", "key\n", "", 1, true},
+		{"key without separator at end of file", "key=1\nkey", "", 2, true},
+		{"key without separator, crlf", "key\r\n", "", 1, true},
+		{"continued key alone", "ke\\\n  y\n", "", 1, true},
+		{"longer key alone", "keys\n", "", 0, false},
+		// java.util.Properties skips no byte order mark either: it is part
+		// of the first key.
 		{"byte order mark", "\ufeffkey=v\n", "", 0, false},
 		{"empty", "", "", 0, false},
 	} {

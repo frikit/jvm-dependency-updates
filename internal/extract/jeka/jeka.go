@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 const (
@@ -195,9 +195,11 @@ func (x *extractor) base(dir string) error {
 var jekaGithub = model.Repository{ID: "jekaGithub", URL: "https://maven.pkg.github.com/jeka-dev/jeka"}
 
 // repositories reads jeka.repos.download: URLs or aliases, Maven Central
-// when it is empty.
+// when it is empty. A refused URL does not bring Maven Central back: the
+// build declared somewhere else.
 func (x *extractor) repositories(p *props) []model.Repository {
 	var repos []model.Repository
+	refused := false
 	value, _ := p.get("jeka.repos.download")
 	for _, item := range strings.Split(value, ",") {
 		item = strings.TrimSpace(item)
@@ -220,22 +222,26 @@ func (x *extractor) repositories(p *props) []model.Repository {
 			location = v
 		}
 		if strings.HasPrefix(location, "file:") {
-			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: local repository %s is not searched", p.paths[0], location))
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: local repository %s is not searched", p.paths[0], redact.URL(location)))
 			continue
 		}
-		u, err := url.Parse(location)
+		u, err := redact.Repository(location)
+		if redact.Refused(err) {
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %v", p.paths[0], err))
+			refused = true
+			continue
+		}
 		if err != nil {
-			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: invalid repository URL %q", p.paths[0], location))
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: invalid repository URL %q", p.paths[0], redact.URL(location)))
 			continue
 		}
-		u.User = nil
 		id := item
 		if hasScheme(item) {
 			id = u.String()
 		}
 		repos = append(repos, model.Repository{ID: id, URL: u.String()})
 	}
-	if len(repos) == 0 {
+	if len(repos) == 0 && !refused {
 		repos = []model.Repository{model.MavenCentral}
 	}
 	return repos

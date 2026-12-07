@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -118,14 +119,43 @@ func TestRepositoryCases(t *testing.T) {
 		{"http://nexus.example.com:8081/repo//", "http://nexus.example.com:8081/repo/", "http://nexus.example.com:8081/repo//"},
 		{"file:///home/me/.m2/repository", "file:///home/me/.m2/repository", "file:///home/me/.m2/repository"},
 		{"file:///C:/Users/me/.m2/repository/", "file:///C:/Users/me/.m2/repository", "file:///C:/Users/me/.m2/repository/"},
-		// Not a URL net/url can parse (bad port): the userinfo is still removed.
-		{"https://u:p@host:port/m2", "https://host:port/m2", "https://host:port/m2"},
 		{"${REPO_URL}", "${REPO_URL}", "${REPO_URL}"},
 		{"\t https://x.invalid/m2 \r\n", "https://x.invalid/m2", "https://x.invalid/m2"},
+		// An @ in the path or query of a URL with a dotted host and no port
+		// stays there: the host is the one the build declared.
+		{"https://nexus.example.com/m2@v2/", "https://nexus.example.com/m2@v2", "https://nexus.example.com/m2@v2/"},
+		{"https://nexus.example.com/m2?x=a@b", "https://nexus.example.com/m2?x=a@b", "https://nexus.example.com/m2?x=a@b"},
+		{"https://host/path@v2", "https://host/path@v2", "https://host/path@v2"},
+		{"https://u:12%2Fpw@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
 	} {
-		r := Repository(tc.in)
-		if r.ID != tc.id || r.URL != tc.url {
-			t.Errorf("%q: got %+v, want %s %s", tc.in, r, tc.id, tc.url)
+		r, err := Repository(tc.in)
+		if err != nil || r.ID != tc.id || r.URL != tc.url {
+			t.Errorf("%q: got %+v, %v, want %s %s", tc.in, r, err, tc.id, tc.url)
+		}
+	}
+	// A password with an unencoded /, ? or # moves the host net/url reads
+	// (host "u", port "12"), or makes the URL unparsable: the repository is
+	// refused, and the error quotes the URL without the password.
+	for _, in := range []string{
+		"https://u:p@host:port/m2",
+		"https://u:12/34@nexus.example.com/m2",
+		"https://u:pa/ss@nexus.example.com/m2",
+		"https://u:p@ss/w@nexus.example.com/m2",
+		"https://u:pa?ss@nexus.example.com/m2",
+		"https://u:12#34@nexus.example.com/m2",
+		// Refused too, though no password moved the host: an @ after a
+		// host with a port cannot be told apart.
+		"https://nexus.example.com:8443/m2@v2",
+	} {
+		r, err := Repository(in)
+		if !redact.Refused(err) || r != (model.Repository{}) {
+			t.Errorf("%q: got %+v, %v", in, r, err)
+			continue
+		}
+		for _, secret := range []string{"34", "pa", "ss", "u:"} {
+			if strings.Contains(err.Error(), "//"+secret) || strings.Contains(err.Error(), secret+"@") {
+				t.Errorf("%q: %v", in, err)
+			}
 		}
 	}
 }
@@ -134,11 +164,20 @@ func TestRedactCases(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://u:p@ss@host/x":                     "https://host/x",
 		"see https://u:p@host and mail a@b.example": "see https://host and mail a@b.example",
-		"https://host/path@v2":                      "https://host/path@v2",
-		"https://host?q=a@b":                        "https://host?q=a@b",
-		"git+ssh://git@github.com:x/y":              "git+ssh://github.com:x/y",
-		"'https://a@h1' \"http://b@h2\"":            "'https://h1' \"http://h2\"",
-		"no url here":                               "no url here",
+		// Everything up to the last @ is userinfo, so a password with an
+		// unencoded /, ? or @ goes whole; an @ in a path or query is read
+		// the same way (percent-encode it there).
+		"https://u:pa/ss@host/x":         "https://host/x",
+		"https://u:p@ss/w@host/x":        "https://host/x",
+		"https://AbC/dEf+==@host/m2":     "https://host/m2",
+		"https://u:p?w#x@host/m2":        "https://host/m2",
+		"https://u:12/34@host:8443/m2":   "https://host:8443/m2",
+		"https://host/path@v2":           "https://v2",
+		"https://host?q=a@b":             "https://b",
+		"https://host/path%40v2":         "https://host/path%40v2",
+		"git+ssh://git@github.com:x/y":   "git+ssh://github.com:x/y",
+		"'https://a@h1' \"http://b@h2\"": "'https://h1' \"http://h2\"",
+		"no url here":                    "no url here",
 	} {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)

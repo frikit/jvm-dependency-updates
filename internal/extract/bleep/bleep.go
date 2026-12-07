@@ -5,13 +5,13 @@ package bleep
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
@@ -131,11 +131,14 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 				return lineErr(item, "resolver type %q is not maven, ivy or maven-folder", kind)
 			}
 		}
-		u, err := url.Parse(uri)
+		u, err := redact.Repository(uri)
+		if redact.Refused(err) {
+			b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s:%d: %v", b.file, item.Line, err))
+			continue
+		}
 		if uri == "" || err != nil || u.Scheme == "" {
 			return lineErr(item, "resolver needs a URI")
 		}
-		u.User = nil
 		id := name
 		if id == "" {
 			id = u.String()

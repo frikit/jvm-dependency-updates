@@ -305,7 +305,14 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 			r.warn(file, it.Line, "the m2Local repository (the local ~/.m2 cache) is not checked")
 			continue
 		}
-		if repo := buildfiles.Repository(url); !slices.Contains(in.repos, repo) {
+		repo, err := buildfiles.Repository(url)
+		if err != nil {
+			// Not Maven Central instead: the build named another host.
+			in.unknownRepos = "a repository URL was refused"
+			r.warn(file, it.Line, "%v", err)
+			continue
+		}
+		if !slices.Contains(in.repos, repo) {
 			in.repos = append(in.repos, repo)
 		}
 	}

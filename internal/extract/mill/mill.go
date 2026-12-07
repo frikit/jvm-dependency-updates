@@ -19,6 +19,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // Extractor implements extract.Extractor for Mill.
@@ -142,7 +143,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		Root:          dir,
 		Warnings:      warnings,
 	}
-	p.Modules = toModules(values, buildFile)
+	p.Modules, p.Warnings = toModules(values, buildFile, p.Warnings)
 
 	// Build plugins live in the meta-build (level 1).
 	meta := model.Module{Name: "mill-build", Repositories: []model.Repository{model.MavenCentral}}
@@ -211,6 +212,7 @@ const rootModule = "(root)"
 // (and port, when not the default), as scala-cli and Coursier repositories
 // elsewhere are named. The URL is only used for one that has no host.
 func repoID(raw string) string {
+	raw = redact.URL(raw)
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
 		return extract.HostID(u)
 	}
@@ -226,7 +228,7 @@ func parentModule(name string) string {
 	return rootModule
 }
 
-func toModules(values map[string]json.RawMessage, buildFile string) []model.Module {
+func toModules(values map[string]json.RawMessage, buildFile string, warnings []string) ([]model.Module, []string) {
 	type acc struct {
 		scalaVersion string
 		platform     string // Scala.js/Native platform suffix without "_", e.g. sjs1
@@ -258,7 +260,17 @@ func toModules(values map[string]json.RawMessage, buildFile string) []model.Modu
 			var rs []string
 			if json.Unmarshal(raw, &rs) == nil {
 				for _, r := range rs {
-					a.repos = append(a.repos, model.Repository{ID: repoID(r), URL: r})
+					// Userinfo is dropped: credentials come from JVMUP_REPO_*
+					// or coursier, never from the model.
+					u, err := redact.Repository(r)
+					switch {
+					case redact.Refused(err):
+						warnings = append(warnings, err.Error())
+					case err == nil && u.Host != "":
+						a.repos = append(a.repos, model.Repository{ID: extract.HostID(u), URL: u.String()})
+					default:
+						a.repos = append(a.repos, model.Repository{ID: repoID(r), URL: redact.URL(r)})
+					}
 				}
 			}
 		default:
@@ -332,7 +344,7 @@ func toModules(values map[string]json.RawMessage, buildFile string) []model.Modu
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, warnings
 }
 
 // depStrings accepts the string form of a dependency list that Mill 1.x
@@ -343,6 +355,8 @@ func depStrings(raw json.RawMessage) []string {
 	if json.Unmarshal(raw, &ss) == nil {
 		return ss
 	}
+	// A failed decode leaves an empty string for every object it met.
+	ss = nil
 	var objs []struct {
 		Dep struct {
 			Module struct {

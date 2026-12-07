@@ -14,6 +14,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -97,7 +98,12 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 					m.Name += " (" + repoNames(ruleRepos) + ")"
 				}
 				for _, r := range ruleRepos {
-					m.Repositories = append(m.Repositories, buildfiles.Repository(r))
+					repo, err := buildfiles.Repository(r)
+					if err != nil {
+						p.Warnings = append(p.Warnings, fmt.Sprintf("%s: %v", rel, err))
+						continue
+					}
+					m.Repositories = append(m.Repositories, repo)
 				}
 				p.Modules = append(p.Modules, m)
 			}
@@ -117,7 +123,11 @@ func repoNames(urls []string) string {
 	}
 	var ids []string
 	for _, u := range urls {
-		ids = append(ids, buildfiles.Repository(u).ID)
+		r, err := buildfiles.Repository(u)
+		if err != nil {
+			r.ID = redact.URL(u)
+		}
+		ids = append(ids, r.ID)
 	}
 	return strings.Join(ids, ", ")
 }

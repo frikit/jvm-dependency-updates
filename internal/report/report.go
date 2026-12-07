@@ -13,6 +13,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 type Options struct {
@@ -218,6 +219,8 @@ func publicProject(p *model.Project) *model.Project {
 func publicRepos(repos []model.Repository) []model.Repository {
 	out := slices.Clone(repos)
 	for i, r := range out {
+		// An ID that is a URL, as messages name it, loses its userinfo too.
+		out[i].ID = redact.URL(r.ID)
 		u, err := url.Parse(r.URL)
 		if err != nil || u.Opaque != "" {
 			out[i].URL = "[invalid repository URL]"
@@ -227,7 +230,8 @@ func publicRepos(repos []model.Repository) []model.Repository {
 		u.RawQuery = ""
 		u.ForceQuery = false
 		u.Fragment = ""
-		out[i].URL = u.String()
+		// A password with an unencoded / or @ is not userinfo for net/url.
+		out[i].URL = redact.Text(u.String())
 	}
 	return out
 }
