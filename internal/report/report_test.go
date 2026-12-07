@@ -251,9 +251,9 @@ func TestColorDestination(t *testing.T) {
 	}
 }
 
-func TestIncompleteRepositories(t *testing.T) {
+func TestFailedRepositories(t *testing.T) {
 	mk := func(a, status string) check.Result {
-		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, IncompleteRepositories: []string{"private", "backup"}}
+		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, FailedRepositories: []string{"private", "backup"}}
 	}
 	current := mk("current", "current")
 	outdated := mk("outdated", "outdated")
@@ -276,7 +276,7 @@ func TestIncompleteRepositories(t *testing.T) {
 			"| org.test:current | library | 1 | | | | current (private, backup failed) |",
 			"| org.test:outdated [compile, test] | library | 1 | | 1.1 | | outdated (private, backup failed) |",
 		}},
-		{"json", []string{`"incompleteRepositories": [
+		{"json", []string{`"failedRepositories": [
         "private",
         "backup"
       ]`}},
@@ -293,7 +293,7 @@ func TestIncompleteRepositories(t *testing.T) {
 	}
 	// Rows with different failed repositories are not merged.
 	other := test
-	other.IncompleteRepositories = nil
+	other.FailedRepositories = nil
 	if rows := collapse([]check.Result{compile, other}); len(rows) != 2 {
 		t.Errorf("collapse merged rows with different incomplete repositories: %+v", rows)
 	}

@@ -44,19 +44,23 @@ type Options struct {
 }
 
 type Result struct {
-	Module       string           `json:"module"`
-	Dependency   model.Dependency `json:"dependency"`
-	Status       string           `json:"status"`
-	Reason       string           `json:"reason,omitempty"`
-	Patch        string           `json:"patch,omitempty"`
-	Minor        string           `json:"minor,omitempty"`
-	Major        string           `json:"major,omitempty"`
-	Latest       string           `json:"latest,omitempty"`
-	RepositoryID string           `json:"repositoryId,omitempty"`
-	// IncompleteRepositories lists the repositories (IDs as configured) whose
-	// lookup failed while others answered: Status is decided without them,
-	// so a newer version they hold may be missing.
-	IncompleteRepositories []string `json:"incompleteRepositories,omitempty"`
+	Module     string           `json:"module"`
+	Dependency model.Dependency `json:"dependency"`
+	Status     string           `json:"status"`
+	Reason     string           `json:"reason,omitempty"`
+	Patch      string           `json:"patch,omitempty"`
+	Minor      string           `json:"minor,omitempty"`
+	Major      string           `json:"major,omitempty"`
+	Latest     string           `json:"latest,omitempty"`
+	// RepositoryID names, as messages do (its ID, else its host), the
+	// repository that supplied Latest, else the one that lists the current
+	// version, else the first that had metadata for the dependency. Empty
+	// when no repository had any (missing, failed, not looked up).
+	RepositoryID string `json:"repositoryId,omitempty"`
+	// FailedRepositories lists the repositories (named as RepositoryID is)
+	// whose lookup failed while others answered: Status is decided without
+	// them, so a newer version they hold may be missing.
+	FailedRepositories []string `json:"failedRepositories,omitempty"`
 	// Relocation is set when the POM of Latest only points to new coordinates.
 	Relocation *metadata.Relocation `json:"relocation,omitempty"`
 	// ScalaVersions lists the Scala versions whose build declares the
@@ -463,7 +467,7 @@ func failures(jobs []*lookup, results []Result, sources [][]*lookup) []string {
 		byJob[job] = f
 	}
 	for i, deps := range sources {
-		if len(results[i].IncompleteRepositories) == 0 {
+		if len(results[i].FailedRepositories) == 0 {
 			continue
 		}
 		for _, job := range deps {
@@ -593,7 +597,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 			hasVersions = true
 			order := version.Compare(v, d.Version)
 			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
-				r.RepositoryID = repo.repo.ID
+				r.RepositoryID = repoLabel(repo.repo)
 			}
 			// Maven orders unknown qualifiers above the release (1.0-dev > 1.0);
 			// the release of a recognised pre-release is still an update.
@@ -626,7 +630,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 			}
 			if r.Latest == "" || version.Compare(v, r.Latest) > 0 {
 				r.Latest = v
-				r.RepositoryID = repo.repo.ID
+				r.RepositoryID = repoLabel(repo.repo)
 				latest = repo
 			}
 		}
@@ -648,9 +652,23 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 		r.Reason = "missing from declared repositories"
 	}
 	if hasVersions {
-		r.IncompleteRepositories = failed
+		r.FailedRepositories = failed
+	}
+	if r.RepositoryID == "" {
+		r.RepositoryID = answeredBy(repos)
 	}
 	return latest
+}
+
+// answeredBy names the first repository that had metadata for a lookup, or
+// "" when none had.
+func answeredBy(lookups []*lookup) string {
+	for _, l := range lookups {
+		if l.err == nil && l.versions != nil {
+			return repoLabel(l.repo)
+		}
+	}
+	return ""
 }
 
 // redactUserinfo removes credentials from a repository ID that is a URL.

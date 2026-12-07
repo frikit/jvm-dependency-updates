@@ -207,10 +207,12 @@ func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string
 const rootModule = "(root)"
 
 // repoID is a credential-free ID for a repository given only as a URL.
+// repoID names a Mill repository, which has no name of its own, by its host
+// (and port, when not the default), as scala-cli and Coursier repositories
+// elsewhere are named. The URL is only used for one that has no host.
 func repoID(raw string) string {
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		u.User = nil
-		return u.String()
+		return extract.HostID(u)
 	}
 	return raw
 }

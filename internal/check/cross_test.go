@@ -169,11 +169,16 @@ func TestCrossUpdatesCommonToAllArtifacts(t *testing.T) {
 			}
 			r := report.Results[0]
 			if r.Status != tc.status || r.Patch != tc.patch || r.Minor != tc.minor || r.Reason != tc.reason ||
-				!reflect.DeepEqual(r.IncompleteRepositories, tc.incomplete) || !reflect.DeepEqual(r.CrossArtifacts, []string{"org.typelevel:cats-core_3"}) || r.ScalaVersions != nil {
+				!reflect.DeepEqual(r.FailedRepositories, tc.incomplete) || !reflect.DeepEqual(r.CrossArtifacts, []string{"org.typelevel:cats-core_3"}) || r.ScalaVersions != nil {
 				t.Fatalf("%+v", r)
 			}
 			if got := strings.Join(report.Errors, "\n"); !strings.Contains(got, tc.errorsContain) || (tc.errorsContain == "" && got != "") {
 				t.Fatalf("errors %q", got)
+			}
+			// The repository that answered for the main artifact is named
+			// even when a cross artifact leaves the row undecided.
+			if want := "central"; tc.name == "main artifact missing" && r.RepositoryID != "" || tc.name != "main artifact missing" && r.RepositoryID != want {
+				t.Fatalf("repositoryId %q", r.RepositoryID)
 			}
 		})
 	}
@@ -192,7 +197,7 @@ func TestCrossIncompleteRepository(t *testing.T) {
 	})
 	report := Run(t.Context(), p, Options{MetadataClient: client})
 	r := report.Results[0]
-	if r.Status != "outdated" || r.Minor != "2.10.0" || !reflect.DeepEqual(r.IncompleteRepositories, []string{"two"}) {
+	if r.Status != "outdated" || r.Minor != "2.10.0" || !reflect.DeepEqual(r.FailedRepositories, []string{"two"}) {
 		t.Fatalf("%+v", r)
 	}
 	if len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "1 result may be stale") {

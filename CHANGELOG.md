@@ -25,6 +25,21 @@ change behaviour.
   `parentheses`, is now informational and the dependency is looked up. No
   exporter writes such values; a hand-written model that does gains rows
   (`--fail-on-updates`).
+- Breaking: Mill repositories are identified by the URL's host (with the
+  port when it is not the default) instead of the whole URL, as scala-cli,
+  Ant and script repositories are, so `JVMUP_REPO_<ID>_*` for
+  `https://repo.example.com/maven2` is now
+  `JVMUP_REPO_REPO_EXAMPLE_COM_USERNAME`, and a `settings.xml` `<server>` or
+  mirror with that host as `<id>` now applies. Set the new variable names.
+  scala-cli, Ant and script repositories on a non-default port now keep the
+  port in their ID (`repo.example.com:8443`).
+- Breaking: in the JSON report, `incompleteRepositories` is renamed
+  `failedRepositories`. `repositoryId` is now set whenever a repository had
+  metadata for the dependency (also for `current` rows whose version it does
+  not list, and for rows a qualifier or cross build leaves `unchecked`), and
+  is the repository's ID, else its host, as in error messages, instead of
+  the bare, possibly empty ID. Read `.failedRepositories // .incompleteRepositories`
+  to support both versions.
 
 ## 0.6.0 — 2026-12-07
 

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -48,7 +49,7 @@ func repository(id, raw string) (model.Repository, bool) {
 		return model.MavenCentral, true
 	}
 	if id == "" || strings.Contains(id, "@") || strings.Contains(id, "/") {
-		id = u.Hostname()
+		id = extract.HostID(u)
 	}
 	return model.Repository{ID: id, URL: u.String()}, true
 }

@@ -140,10 +140,17 @@ summary always counts everything:
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when
   there is none. `latest` is the newest of the three.
 * `dependency` is the model entry (see [the model](integration/model.md)).
-* `incompleteRepositories`: IDs of repositories whose lookup failed while
-  others answered; the status was decided without them, so a newer version
-  may be missing. Omitted when every repository answered (see
+* `repositoryId`: the repository that answered, named as in error
+  messages: its ID, else its host. It is the one that supplied `latest`,
+  else the one that lists the current version, else the first that had
+  metadata for the dependency. Omitted only when no repository had any:
+  `missing` rows, failed lookups, and rows that were not looked up.
+* `failedRepositories`: repositories whose lookup failed while others
+  answered, named as `repositoryId` is; the status was decided without
+  them, so a newer version may be missing. Omitted when every repository
+  answered (see
   [failing repositories](repositories-and-credentials.md#failing-repositories)).
+  Called `incompleteRepositories` before 0.7.0.
 * `scalaVersions`: in a cross-built sbt module, the Scala versions that
   declare this dependency, when not all of them do. Text and Markdown show
   it after the coordinate: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`.

@@ -157,8 +157,8 @@ func collapse(rows []check.Result) []check.Result {
 		if row.Status == "managed" {
 			key.Dependency.ManagedBy = d.ManagedBy
 		}
-		key.IncompleteRepositories = nil
-		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.IncompleteRepositories, "\x00")})
+		key.FailedRepositories = nil
+		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.FailedRepositories, "\x00")})
 		i, ok := indices[k]
 		if !ok {
 			i = len(merged)
@@ -291,10 +291,10 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 
 // incomplete names the repositories a row was decided without.
 func incomplete(r check.Result) string {
-	if len(r.IncompleteRepositories) == 0 {
+	if len(r.FailedRepositories) == 0 {
 		return ""
 	}
-	return "(" + strings.Join(r.IncompleteRepositories, ", ") + " failed)"
+	return "(" + strings.Join(r.FailedRepositories, ", ") + " failed)"
 }
 
 func withIncomplete(s string, r check.Result) string {

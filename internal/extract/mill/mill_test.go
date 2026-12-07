@@ -123,8 +123,25 @@ func TestRootModulePlatformAndRepoIDs(t *testing.T) {
 	if js.Dependencies[1].Artifact != "cats-core_sjs1_2.13" {
 		t.Errorf("scala.js artifact %s", js.Dependencies[1].Artifact)
 	}
-	if id := js.Repositories[1].ID; strings.Contains(id, "secret") {
-		t.Errorf("repository ID leaks credentials: %s", id)
+	if id := js.Repositories[1].ID; id != "repo.invalid" {
+		t.Errorf("repository ID %q, want the host", id)
+	}
+}
+
+func TestRepoID(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"https://repo1.maven.org/maven2", "repo1.maven.org"},
+		{"https://oss.sonatype.org/content/repositories/releases", "oss.sonatype.org"},
+		{"https://reader:secret@repo.example.com/m2/", "repo.example.com"},
+		{"https://repo.example.com:443/m2/", "repo.example.com"},
+		{"https://repo.example.com:8443/m2/", "repo.example.com:8443"},
+		{"http://localhost:8081/repository/maven-public/", "localhost:8081"},
+		{"file:///home/me/.m2/repository", "file:///home/me/.m2/repository"},
+	}
+	for _, c := range cases {
+		if got := repoID(c.raw); got != c.want {
+			t.Errorf("repoID(%s) = %q, want %q", c.raw, got, c.want)
+		}
 	}
 }
 

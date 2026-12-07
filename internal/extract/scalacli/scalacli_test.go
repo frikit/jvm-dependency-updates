@@ -312,3 +312,20 @@ func TestScalafmtVersion(t *testing.T) {
 		t.Fatalf("no version: %+v", p)
 	}
 }
+
+func TestRepositoryIDIsHost(t *testing.T) {
+	cases := []struct{ url, id string }{
+		{"https://repo.example.com/maven2", "repo.example.com"},
+		{"https://user:secret@repo.example.com/maven2", "repo.example.com"},
+		{"https://repo.example.com:443/maven2", "repo.example.com"},
+		{"https://repo.example.com:8443/maven2", "repo.example.com:8443"},
+		{"http://localhost:8081/repository/maven-public", "localhost:8081"},
+	}
+	for _, c := range cases {
+		b := newBuild()
+		b.repository(c.url, &model.Source{File: "project.scala", Line: 1})
+		if len(b.repos) != 1 || b.repos[0].ID != c.id {
+			t.Errorf("%s: repositories %+v, want ID %q", c.url, b.repos, c.id)
+		}
+	}
+}

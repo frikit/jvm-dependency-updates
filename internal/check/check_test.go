@@ -341,6 +341,53 @@ func TestRepositoryIDCredentialsRedacted(t *testing.T) {
 	}
 }
 
+func TestRepositoryID(t *testing.T) {
+	// Repository "one" has an ID; the other has none and is named by its host,
+	// as in error messages.
+	repositories := []model.Repository{
+		{ID: "one", URL: "https://one.invalid/"},
+		{URL: "https://reader:secret@repo.example.com:8443/m2/"},
+	}
+	type answer struct {
+		versions []string
+		err      error
+	}
+	cases := []struct {
+		name      string
+		version   string
+		one, host answer
+		status    string
+		id        string
+	}{
+		{"latest wins", "1.0", answer{versions: []string{"1.0", "1.1"}}, answer{versions: []string{"1.0", "2.0"}}, "outdated", "repo.example.com"},
+		{"latest from the one with an ID", "1.0", answer{versions: []string{"1.0", "3.0"}}, answer{versions: []string{"2.0"}}, "outdated", "one"},
+		{"current: the one that lists it", "1.0", answer{versions: []string{"0.9"}}, answer{versions: []string{"1.0"}}, "current", "repo.example.com"},
+		{"current but not listed: the first that answered", "1.0", answer{err: errors.New("HTTP 500")}, answer{versions: []string{"0.9"}}, "current", "repo.example.com"},
+		{"metadata without versions", "1.0", answer{versions: []string{}}, answer{}, "unchecked", "one"},
+		{"other qualifier", "1.0-jre", answer{versions: []string{"2.0-android"}}, answer{}, "unchecked", "one"},
+		{"missing", "1.0", answer{}, answer{}, "missing", ""},
+		{"every lookup failed", "1.0", answer{err: errors.New("HTTP 500")}, answer{err: errors.New("HTTP 500")}, "unchecked", ""},
+		{"not looked up", "1.+", answer{versions: []string{"1.0"}}, answer{}, "unchecked", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: repositories,
+				Dependencies: []model.Dependency{{Group: "g", Artifact: "a", Version: c.version}}}}}
+			r := Run(t.Context(), p, Options{MetadataClient: source(func(_ context.Context, repo model.Repository, _, _ string) ([]string, error) {
+				a := c.host
+				if repo.ID == "one" {
+					a = c.one
+				}
+				return a.versions, a.err
+			})})
+			got := r.Results[0]
+			if got.Status != c.status || got.RepositoryID != c.id {
+				t.Errorf("status %q, repositoryId %q; want %q, %q", got.Status, got.RepositoryID, c.status, c.id)
+			}
+		})
+	}
+}
+
 type relocatingSource struct {
 	source
 	mu        sync.Mutex
@@ -395,7 +442,7 @@ func TestRelocationOfLatest(t *testing.T) {
 	}
 }
 
-func TestIncompleteRepositories(t *testing.T) {
+func TestFailedRepositories(t *testing.T) {
 	answers := map[string][]string{"ok": {"1", "2"}, "same": {"1"}, "flavour": {"2-jre"}, "empty": {}}
 	for _, tc := range []struct {
 		name       string
@@ -431,7 +478,7 @@ func TestIncompleteRepositories(t *testing.T) {
 				return answers[r.ID], nil
 			})})
 			got := r.Results[0]
-			if got.Status != tc.status || !reflect.DeepEqual(got.IncompleteRepositories, tc.incomplete) || !reflect.DeepEqual(r.Errors, append([]string{}, tc.errors...)) {
+			if got.Status != tc.status || !reflect.DeepEqual(got.FailedRepositories, tc.incomplete) || !reflect.DeepEqual(r.Errors, append([]string{}, tc.errors...)) {
 				t.Fatalf("got %+v, errors %q", got, r.Errors)
 			}
 		})
@@ -455,7 +502,7 @@ func TestStaleCountAndMirrorInErrorLine(t *testing.T) {
 		t.Fatalf("errors %q, results %+v", r.Errors, r.Results)
 	}
 	for i, res := range r.Results {
-		if want := []string{"private"}; i < 2 && !reflect.DeepEqual(res.IncompleteRepositories, want) || i == 2 && res.IncompleteRepositories != nil {
+		if want := []string{"private"}; i < 2 && !reflect.DeepEqual(res.FailedRepositories, want) || i == 2 && res.FailedRepositories != nil {
 			t.Errorf("result %d: %+v", i, res)
 		}
 	}

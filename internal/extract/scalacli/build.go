@@ -294,7 +294,7 @@ func (b *build) repository(v string, src *model.Source) {
 	switch {
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
 		u.User = nil
-		b.addRepo(model.Repository{ID: u.Hostname(), URL: u.String()})
+		b.addRepo(model.Repository{ID: extract.HostID(u), URL: u.String()})
 	case err == nil && u.Scheme == "file":
 		// a local repository
 	default:
