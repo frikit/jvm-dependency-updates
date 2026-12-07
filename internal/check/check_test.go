@@ -62,8 +62,10 @@ func TestCheckUnionAndDedup(t *testing.T) {
 	if report.Project != p || report.Outdated() != 2 || report.Unchecked() != 0 || len(report.Errors) > 0 || len(report.Results) != 2 {
 		t.Fatal(report)
 	}
+	withKind := dep
+	withKind.Kind = model.KindLibrary
 	for i, r := range report.Results {
-		if r.Module != p.Modules[i].Name || r.Dependency != dep || r.Status != "outdated" || r.Patch != "1.0.3" || r.Minor != "1.3" || r.Major != "3" || r.Latest != "3" || r.RepositoryID != "two" {
+		if r.Module != p.Modules[i].Name || r.Dependency != withKind || r.Status != "outdated" || r.Patch != "1.0.3" || r.Minor != "1.3" || r.Major != "3" || r.Latest != "3" || r.RepositoryID != "two" {
 			t.Fatal(r)
 		}
 	}
@@ -103,7 +105,7 @@ func TestUncheckedAndMissing(t *testing.T) {
 	}{
 		{"no repos", nil, library("a", "1"), "unchecked", "no repositories declared", 0},
 		{"dynamic", repos("fail"), library("a", "1.+"), "unchecked", "dynamic version", 0},
-		{"exporter", repos("fail"), model.Dependency{Unchecked: "local project"}, "unchecked", "local project", 0},
+		{"exporter", repos("fail"), model.Dependency{UncheckedReason: "local project"}, "unchecked", "local project", 0},
 		{"all missing", repos("gone", "absent"), library("a", "1"), "missing", "missing from declared repositories", 0},
 		{"all failed", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1},
 		{"failed and missing", repos("fail", "gone"), library("a", "1"), "unchecked", "repository lookup failed", 1},
@@ -125,11 +127,19 @@ func TestUncheckedAndMissing(t *testing.T) {
 				return nil, nil
 			})})
 			got := r.Results[0]
-			if got.Status != tc.status || got.Reason != tc.reason || len(r.Errors) != tc.errors || (r.Unchecked() == 1) != (tc.status != "outdated") {
+			if got.Status != tc.status || got.Reason != tc.reason || len(r.Errors) != tc.errors ||
+				r.Unchecked() != btoi(tc.status == "unchecked") || r.Missing() != btoi(tc.status == "missing") {
 				t.Fatal(got, r.Errors)
 			}
 		})
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func TestCandidatePolicies(t *testing.T) {
@@ -203,7 +213,7 @@ func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
 	p := project(library("cats_2.13", "2.9.0"), library("absent", "1"))
 	p.Modules[0].Repositories = []model.Repository{{ID: "mavenLocal", URL: (&url.URL{Scheme: "file", Path: root}).String()}}
 	r := Run(t.Context(), p, Options{})
-	if len(r.Errors) != 0 || r.Outdated() != 1 || r.Unchecked() != 1 || r.Results[0].Minor != "2.10.0" || r.Results[0].RepositoryID != "mavenLocal" || r.Results[1].Status != "missing" {
+	if len(r.Errors) != 0 || r.Outdated() != 1 || r.Unchecked() != 0 || r.Missing() != 1 || r.Results[0].Minor != "2.10.0" || r.Results[0].RepositoryID != "mavenLocal" || r.Results[1].Status != "missing" {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -215,7 +225,7 @@ func TestManagedOwnersSkipLookup(t *testing.T) {
 			dep.ManagedBy = owner
 			unresolved := dep
 			unresolved.Version = ""
-			unresolved.Unchecked = "no version"
+			unresolved.UncheckedReason = "no version"
 			property := library("user-owned", "1")
 			property.ManagedBy = "property jackson.version"
 			r := Run(t.Context(), project(dep, unresolved, property), Options{MetadataClient: source(func(ctx context.Context, repo model.Repository, g, a string) ([]string, error) {
@@ -228,6 +238,70 @@ func TestManagedOwnersSkipLookup(t *testing.T) {
 				t.Fatalf("%+v", r)
 			}
 		})
+	}
+}
+
+func TestKindDefaultsToLibrary(t *testing.T) {
+	cases := []struct{ kind, want string }{
+		{"", model.KindLibrary},
+		{model.KindLibrary, model.KindLibrary},
+		{model.KindPlugin, model.KindPlugin},
+		{model.KindBOM, model.KindBOM},
+		{model.KindBuildDep, model.KindBuildDep},
+		{model.KindScala, model.KindScala},
+	}
+	for _, c := range cases {
+		d := library("a", "1")
+		d.Kind = c.kind
+		unchecked := d
+		unchecked.UncheckedReason = "local project"
+		p := project(d, unchecked)
+		r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+			return []string{"1"}, nil
+		})})
+		for _, res := range r.Results {
+			if res.Dependency.Kind != c.want {
+				t.Errorf("kind %q: result kind %q, want %q", c.kind, res.Dependency.Kind, c.want)
+			}
+		}
+		// The model itself is left as it was read.
+		if got := p.Modules[0].Dependencies[0].Kind; got != c.kind {
+			t.Errorf("kind %q: the model's kind became %q", c.kind, got)
+		}
+	}
+}
+
+func TestManagedOwners(t *testing.T) {
+	cases := []struct {
+		owner string
+		want  bool
+	}{
+		{"parent org.springframework.boot:spring-boot-starter-parent", true},
+		{"parent", true},
+		{"dependencyManagement", true},
+		{"dependencyManagement [version]", true},
+		{"pluginManagement", true},
+		{"bom org.example:versions", true},
+		{"bom com.example:a, com.example:b", true},
+		{"platform", true},
+		{"platform(project(:versions))", true},
+		{"", false},
+		{"bombastic", false},
+		{"parentheses", false},
+		{"platforms", false},
+		{"bom-generator", false},
+		{"bom_x", false},
+		{"bom.x", false},
+		{"bom2", false},
+		{"Bom x", false},
+		{"property jackson.version", false},
+		{"managed-dependencies", false},
+		{"jeka.version", false},
+	}
+	for _, c := range cases {
+		if got := managed(c.owner); got != c.want {
+			t.Errorf("managed(%q) = %v, want %v", c.owner, got, c.want)
+		}
 	}
 }
 
@@ -307,6 +381,53 @@ func TestRepositoryIDCredentialsRedacted(t *testing.T) {
 	}
 }
 
+func TestRepositoryID(t *testing.T) {
+	// Repository "one" has an ID; the other has none and is named by its host,
+	// as in error messages.
+	repositories := []model.Repository{
+		{ID: "one", URL: "https://one.invalid/"},
+		{URL: "https://reader:secret@repo.example.com:8443/m2/"},
+	}
+	type answer struct {
+		versions []string
+		err      error
+	}
+	cases := []struct {
+		name      string
+		version   string
+		one, host answer
+		status    string
+		id        string
+	}{
+		{"latest wins", "1.0", answer{versions: []string{"1.0", "1.1"}}, answer{versions: []string{"1.0", "2.0"}}, "outdated", "repo.example.com"},
+		{"latest from the one with an ID", "1.0", answer{versions: []string{"1.0", "3.0"}}, answer{versions: []string{"2.0"}}, "outdated", "one"},
+		{"current: the one that lists it", "1.0", answer{versions: []string{"0.9"}}, answer{versions: []string{"1.0"}}, "current", "repo.example.com"},
+		{"current but not listed: the first that answered", "1.0", answer{err: errors.New("HTTP 500")}, answer{versions: []string{"0.9"}}, "current", "repo.example.com"},
+		{"metadata without versions", "1.0", answer{versions: []string{}}, answer{}, "unchecked", "one"},
+		{"other qualifier", "1.0-jre", answer{versions: []string{"2.0-android"}}, answer{}, "unchecked", "one"},
+		{"missing", "1.0", answer{}, answer{}, "missing", ""},
+		{"every lookup failed", "1.0", answer{err: errors.New("HTTP 500")}, answer{err: errors.New("HTTP 500")}, "unchecked", ""},
+		{"not looked up", "1.+", answer{versions: []string{"1.0"}}, answer{}, "unchecked", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: repositories,
+				Dependencies: []model.Dependency{{Group: "g", Artifact: "a", Version: c.version}}}}}
+			r := Run(t.Context(), p, Options{MetadataClient: source(func(_ context.Context, repo model.Repository, _, _ string) ([]string, error) {
+				a := c.host
+				if repo.ID == "one" {
+					a = c.one
+				}
+				return a.versions, a.err
+			})})
+			got := r.Results[0]
+			if got.Status != c.status || got.RepositoryID != c.id {
+				t.Errorf("status %q, repositoryId %q; want %q, %q", got.Status, got.RepositoryID, c.status, c.id)
+			}
+		})
+	}
+}
+
 type relocatingSource struct {
 	source
 	mu        sync.Mutex
@@ -361,7 +482,7 @@ func TestRelocationOfLatest(t *testing.T) {
 	}
 }
 
-func TestIncompleteRepositories(t *testing.T) {
+func TestFailedRepositories(t *testing.T) {
 	answers := map[string][]string{"ok": {"1", "2"}, "same": {"1"}, "flavour": {"2-jre"}, "empty": {}}
 	for _, tc := range []struct {
 		name       string
@@ -397,7 +518,7 @@ func TestIncompleteRepositories(t *testing.T) {
 				return answers[r.ID], nil
 			})})
 			got := r.Results[0]
-			if got.Status != tc.status || !reflect.DeepEqual(got.IncompleteRepositories, tc.incomplete) || !reflect.DeepEqual(r.Errors, append([]string{}, tc.errors...)) {
+			if got.Status != tc.status || !reflect.DeepEqual(got.FailedRepositories, tc.incomplete) || !reflect.DeepEqual(r.Errors, append([]string{}, tc.errors...)) {
 				t.Fatalf("got %+v, errors %q", got, r.Errors)
 			}
 		})
@@ -421,7 +542,7 @@ func TestStaleCountAndMirrorInErrorLine(t *testing.T) {
 		t.Fatalf("errors %q, results %+v", r.Errors, r.Results)
 	}
 	for i, res := range r.Results {
-		if want := []string{"private"}; i < 2 && !reflect.DeepEqual(res.IncompleteRepositories, want) || i == 2 && res.IncompleteRepositories != nil {
+		if want := []string{"private"}; i < 2 && !reflect.DeepEqual(res.FailedRepositories, want) || i == 2 && res.FailedRepositories != nil {
 			t.Errorf("result %d: %+v", i, res)
 		}
 	}

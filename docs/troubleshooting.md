@@ -17,7 +17,7 @@ Since 0.2.1 the version in `gradle/wrapper/gradle-wrapper.properties` is
 checked against `https://repo.gradle.org/gradle/libs-releases` (as
 `org.gradle:gradle-tooling-api`, which is released with every Gradle
 version). If that host is blocked, the row is reported as unchecked with
-an error, which makes `--strict` exit 2. A Maven `settings.xml` mirror whose
+an error, which makes `--strict` exit 3. A Maven `settings.xml` mirror whose
 `mirrorOf` matches `gradle-releases` (or `*`) is used instead; it must proxy
 `repo.gradle.org`, because Maven Central has only an old nightly of the
 Tooling API. Use `mirrorOf` `*,!gradle-releases` to leave it out of the
@@ -47,7 +47,7 @@ it. Everything published there is on Maven Central, so the result is not
 affected. To silence it, find where the resolver comes from (`sbt "show
 resolvers"`, `jvmup export | jq '.modules[].repositories'`) and remove it
 from the build or from the plugin settings that add it. Or ignore the line:
-it only makes `--strict` exit 2.
+it only makes `--strict` exit 3.
 
 ## `Error: <repo>: metadata request returned HTTP 401` (or 403)
 
@@ -115,6 +115,10 @@ later runs. Run `gradle --stop` and try again.
 The binary ran but could not finish; run `jvmup -v` directly in the same
 directory to see why. If the plugin cannot start `jvmup` at all, install it
 on `PATH` or set `JVMUP_BIN`.
+
+"jvmup: check incomplete (exit 3)" means the check ran with `--strict` and
+something could not be checked: the report above it lists the `Error` lines
+and the unchecked and missing rows.
 
 ## Windows
 

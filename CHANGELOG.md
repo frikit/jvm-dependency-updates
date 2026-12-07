@@ -12,6 +12,78 @@ change behaviour.
 - New [compatibility](docs/compatibility.md) page: what stays stable across
   1.x releases (commands, flags, exit codes, the JSON report and the model,
   environment variables) and what may change.
+- Breaking: two model fields are renamed. `dependency.unchecked` is now
+  `uncheckedReason`, and the Gradle content-filter rule field `module` is now
+  `artifact`. `jvmup export` writes only the new names, and so does the JSON
+  report in `results[].dependency` and `project`. Models written by 0.6 still
+  load: the old names are read too. To adapt, read
+  `.uncheckedReason // .unchecked` (and `.artifact // .module`) in scripts that
+  must work with both versions.
+- `managedBy` must name its owner word on its own: `bom x`, `parent x`,
+  `platform(...)` and `dependencyManagement [version]` are managed as before,
+  but a value that merely starts with the letters, such as `bombastic` or
+  `parentheses`, is now informational and the dependency is looked up. No
+  exporter writes such values; a hand-written model that does gains rows
+  (`--fail-on-updates`).
+- Breaking: Mill repositories are identified by the URL's host (with the
+  port when it is not the default) instead of the whole URL, as scala-cli,
+  Ant and script repositories are, so `JVMUP_REPO_<ID>_*` for
+  `https://repo.example.com/maven2` is now
+  `JVMUP_REPO_REPO_EXAMPLE_COM_USERNAME`, and a `settings.xml` `<server>` or
+  mirror with that host as `<id>` now applies. Set the new variable names.
+  scala-cli, Ant and script repositories on a non-default port now keep the
+  port in their ID (`repo.example.com:8443`).
+- Breaking: in the JSON report, `incompleteRepositories` is renamed
+  `failedRepositories`. `repositoryId` is now set whenever a repository had
+  metadata for the dependency (also for `current` rows whose version it does
+  not list, and for rows a qualifier or cross build leaves `unchecked`), and
+  is the repository's ID, else its host, as in error messages, instead of
+  the bare, possibly empty ID. Read `.failedRepositories // .incompleteRepositories`
+  to support both versions.
+- Breaking: `missing` is counted on its own. The JSON `summary` gains
+  `missing`, and `summary.unchecked` now counts only `unchecked` rows (it
+  counted both). Text lists missing rows in their own `Missing` group, the
+  summary line reads `… 1 unchecked, 2 missing`, and the Markdown Status
+  column always starts with the status word, followed by the reason
+  (`missing: missing from declared repositories`, `unchecked: dynamic
+  version`). `--strict` still treats both as incomplete. Scripts that want
+  the old total can add `.summary.unchecked + (.summary.missing // 0)`.
+- Breaking: `--format json` lists every row, `current` ones included;
+  `--show-current` now only affects text and Markdown. Scripts that relied
+  on JSON leaving out current rows should filter on `.status`.
+- JSON report: `results[].dependency.kind` is always set; it is `library`
+  when the model leaves it out (JBang scripts, scala-cli, hand-written
+  models), so `select(.dependency.kind == "library")` finds every library.
+  Exports and `project` in the report are unchanged.
+- Warnings are printed once: in text and Markdown reports as `Warning: …`
+  (no longer also as `jvmup: warning: …` on stderr), and on stderr for
+  `--format json` (also in `project.warnings`) and `jvmup export`.
+- Breaking: `--strict` exits **3** when the check is incomplete (a row is
+  unchecked or missing, or a repository failed), instead of 2. Exit 2 now
+  means only an error: bad flags, an unreadable build, a failed export.
+  Precedence is 2, then 3, then 1. CI jobs that treated exit 2 as
+  "incomplete" should test for 3; jobs that fail on any nonzero exit need
+  no change. The sbt, Gradle, Maven and Mill plugins (and the sbt and Gradle
+  drop-ins) report exit 3 as `jvmup: check incomplete (exit 3)`.
+- Breaking: `--format` and every `--include`/`--exclude` pattern are checked
+  before the build is exported, and a bad value exits 2 at once. Before, an
+  invalid pattern such as `--include '['` exited 0 with the error only in
+  the report, and `--format xml` failed only after the whole check.
+- Breaking: `jvmup export` exits 2 when given a flag that only changes the
+  check or the report (`--format`, `--include`, `--exclude`,
+  `--fail-on-updates`, `--strict`, `--show-current`, `--pre-release`,
+  `--concurrency`, `--timeout`, `--no-color`); it used to ignore them. Drop
+  them from `export` command lines. `--tool`, `--command`, `-v` and `--model`
+  still apply; `jvmup export --model old.json` rewrites a 0.6 model with the
+  new field names.
+- `jvmup help`, `-h` and `--help` print the usage on stdout and exit 0.
+  `help` was taken as a directory name before.
+- JSON report: `project.warnings` is always a list, empty when there are no
+  warnings, like `errors` (it was left out when empty).
+- Docs: the `--tool` flag lists all 17 tools, the JSON fields `reason` and
+  `repositoryId` are described, and `JVMUP_INTEGRATION` moved from the
+  public environment variables to CONTRIBUTING (it only affects this
+  repository's tests).
 
 ## 0.6.0 — 2026-12-07
 

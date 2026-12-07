@@ -46,8 +46,8 @@ func render(root string, m model.Module) []string {
 		if d.ManagedBy != "" {
 			s += " managed(" + d.ManagedBy + ")"
 		}
-		if d.Unchecked != "" {
-			s += " unchecked(" + d.Unchecked + ")"
+		if d.UncheckedReason != "" {
+			s += " unchecked(" + d.UncheckedReason + ")"
 		}
 		out = append(out, s)
 	}
@@ -180,7 +180,7 @@ ignored = { id = "x", version = "1" }
 
 func TestVersionlessWithoutBOM(t *testing.T) {
 	p, _ := extractFiles(t, map[string]string{"module.yaml": "dependencies:\n  - io.ktor:ktor-client-core\n"})
-	if d := p.Modules[0].Dependencies[0]; d.Unchecked != "no version and no BOM" || d.ManagedBy != "" {
+	if d := p.Modules[0].Dependencies[0]; d.UncheckedReason != "no version and no BOM" || d.ManagedBy != "" {
 		t.Fatal(d)
 	}
 }

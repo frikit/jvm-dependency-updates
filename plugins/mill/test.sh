@@ -25,7 +25,7 @@ STUB
 chmod +x jvmup
 export PATH="$PWD:$PATH"
 unset JVMUP_BIN
-for code in 0 1 2 17; do
+for code in 0 1 2 3 17; do
   export JVMUP_TEST_EXIT="$code"
   set -- jvmupUpdates
   case $code in
@@ -35,7 +35,7 @@ for code in 0 1 2 17; do
       set -- io.github.frikit.mill.jvmup.Jvmup/updates
       ;;
     2) export JVMUP_BIN="$PWD/missing"; set -- "-Djvmup.binary=$PWD/stub binary" jvmupUpdates ;;
-    17) export JVMUP_BIN="$PWD/stub binary" ;;
+    3 | 17) export JVMUP_BIN="$PWD/stub binary" ;;
   esac
   status=0
   mill --no-daemon "$@" --format 'two words' > log 2>&1 || status=$?
@@ -48,6 +48,7 @@ for code in 0 1 2 17; do
   case $code in
     0) test "$status" -eq 0 ;;
     1) test "$status" -ne 0 && grep -Fq 'updates available' log ;;
+    3) test "$status" -ne 0 && grep -Fq 'jvmup: check incomplete (exit 3)' log ;;
     *) test "$status" -ne 0 && grep -Fq "jvmup failed (exit $code)" log ;;
   esac || exit 1
 done

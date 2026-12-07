@@ -25,6 +25,9 @@ object JvmupPlugin extends AutoPlugin {
         case 1 =>
           state.log.error("jvmup: updates available")
           state.fail
+        case 3 =>
+          state.log.error("jvmup: check incomplete (exit 3)")
+          state.fail
         case n =>
           state.log.error(s"jvmup failed (exit $n)")
           state.fail

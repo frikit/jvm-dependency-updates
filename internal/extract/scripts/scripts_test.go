@@ -51,7 +51,7 @@ func summaries(m model.Module) []string {
 	var out []string
 	for _, d := range m.Dependencies {
 		s := d.Group + ":" + d.Artifact + ":" + d.Version
-		for _, extra := range []struct{ k, v string }{{"kind", d.Kind}, {"managed", d.ManagedBy}, {"unchecked", d.Unchecked}} {
+		for _, extra := range []struct{ k, v string }{{"kind", d.Kind}, {"managed", d.ManagedBy}, {"unchecked", d.UncheckedReason}} {
 			if extra.v != "" {
 				s += " " + extra.k + "=" + extra.v
 			}

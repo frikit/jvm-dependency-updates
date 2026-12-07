@@ -323,7 +323,7 @@ func (b *builder) javaModule(file, src string) (*model.Module, error) {
 			d := j.dependency(t.text, a)
 			d.Scope = scope
 			d.Source = &model.Source{File: file, Line: t.line}
-			if d.Kind == model.KindBOM && d.Unchecked == "" {
+			if d.Kind == model.KindBOM && d.UncheckedReason == "" {
 				boms = append(boms, d.Group+":"+d.Artifact)
 			}
 			m.Dependencies = append(m.Dependencies, d)
@@ -332,13 +332,13 @@ func (b *builder) javaModule(file, src string) (*model.Module, error) {
 	}
 	for i := range m.Dependencies {
 		d := &m.Dependencies[i]
-		if d.Version != "" || d.Unchecked != "" {
+		if d.Version != "" || d.UncheckedReason != "" {
 			continue
 		}
 		if len(boms) > 0 {
 			d.ManagedBy = "bom " + strings.Join(boms, ", ")
 		} else {
-			d.Unchecked = "no version declared"
+			d.UncheckedReason = "no version declared"
 		}
 	}
 	if len(m.Dependencies) == 0 && !foundRepos {
@@ -366,7 +366,7 @@ func (j *javaFile) dependency(call string, a [][]token) model.Dependency {
 	var d model.Dependency
 	if call == "local" || call == "localModule" {
 		v := j.eval(firstArg(a))
-		d.Artifact, d.Unchecked = v.text, "local file dependency"
+		d.Artifact, d.UncheckedReason = v.text, "local file dependency"
 		if v.why != "" {
 			d.Artifact = joinTokens(firstArg(a))
 		}
@@ -380,19 +380,19 @@ func (j *javaFile) dependency(call string, a [][]token) model.Dependency {
 	case 1:
 		desc := j.eval(a[0])
 		if desc.why != "" {
-			d.Artifact, d.Unchecked = joinTokens(a[0]), "coordinates computed by code: "+desc.why
+			d.Artifact, d.UncheckedReason = joinTokens(a[0]), "coordinates computed by code: "+desc.why
 			return d
 		}
 		m := depPattern.FindStringSubmatch(desc.text)
 		if m == nil {
-			d.Artifact, d.Unchecked = desc.text, "cannot read coordinates "+desc.text
+			d.Artifact, d.UncheckedReason = desc.text, "cannot read coordinates "+desc.text
 			return d
 		}
 		d.Group, d.Artifact, version = m[1], m[2], value{text: m[3]}
 	default:
 		g, art := j.eval(a[0]), j.eval(a[1])
 		if g.why != "" || art.why != "" {
-			d.Artifact, d.Unchecked = joinTokens(a[0])+":"+joinTokens(a[1]), "coordinates computed by code"
+			d.Artifact, d.UncheckedReason = joinTokens(a[0])+":"+joinTokens(a[1]), "coordinates computed by code"
 			return d
 		}
 		d.Group, d.Artifact = g.text, art.text
@@ -401,7 +401,7 @@ func (j *javaFile) dependency(call string, a [][]token) model.Dependency {
 		}
 	}
 	if version.why != "" {
-		d.Unchecked = "version computed by code: " + version.why
+		d.UncheckedReason = "version computed by code: " + version.why
 		return d
 	}
 	d.Version = version.text
@@ -473,9 +473,9 @@ func (b *builder) wrapperModules() {
 		return
 	}
 	file := b.wrapperFile
-	d := model.Dependency{Group: "com.uwyn.rife2", Artifact: "bld", Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: 1}, Unchecked: "bld-wrapper.properties has no bld.version"}
+	d := model.Dependency{Group: "com.uwyn.rife2", Artifact: "bld", Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: 1}, UncheckedReason: "bld-wrapper.properties has no bld.version"}
 	if v, line, ok := extract.Property(b.wrapper, "bld.version"); ok {
-		d.Version, d.Source.Line, d.Unchecked = v, line, ""
+		d.Version, d.Source.Line, d.UncheckedReason = v, line, ""
 	}
 	b.project.Modules = append(b.project.Modules, model.Module{Name: "bld", Dependencies: []model.Dependency{d}, Repositories: []model.Repository{model.MavenCentral}})
 
@@ -493,10 +493,10 @@ func (b *builder) wrapperModules() {
 			if m := depPattern.FindStringSubmatch(c); m != nil {
 				d.Group, d.Artifact, d.Version = m[1], m[2], m[3]
 				if d.Version == "" {
-					d.Unchecked = "no version declared"
+					d.UncheckedReason = "no version declared"
 				}
 			} else {
-				d.Artifact, d.Unchecked = c, "cannot read coordinates "+c
+				d.Artifact, d.UncheckedReason = c, "cannot read coordinates "+c
 			}
 			ext.Dependencies = append(ext.Dependencies, d)
 		}

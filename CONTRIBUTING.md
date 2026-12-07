@@ -51,7 +51,8 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 * Unit tests use local `httptest` servers for repositories; never call the
   real internet from a unit test.
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
-  build tools on `PATH` and download dependencies on first run.
+  build tools on `PATH` and download dependencies on first run. The variable
+  is for this repository's tests only; the binary does not read it.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.
@@ -97,7 +98,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
    `go:embed`.
 3. Produce declared dependencies with physical artifact names, the tool's
    implicit repositories, `kind` for plugins/BOMs/build dependencies,
-   `managedBy` and `unchecked` where needed (see
+   `managedBy` and `uncheckedReason` where needed (see
    [the model](docs/integration/model.md)).
 4. Register it in `extractors` and `buildFiles` in `cmd/jvmup/main.go`
    (order matters for detection; a test keeps the two lists in step).
@@ -113,7 +114,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
 
 Plugins only run the binary and map its exit code; keep checking logic out
 of them. Each plugin keeps a drop-in variant in `plugins/<tool>/drop-in/`
-and a test that uses a stub binary to cover exit codes 0, 1 and 2, the
+and a test that uses a stub binary to cover exit codes 0, 1, 2 and 3, the
 arguments and the working directory.
 
 ## Style

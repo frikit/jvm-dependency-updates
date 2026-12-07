@@ -50,7 +50,7 @@ func module(t *testing.T, p *model.Project, name string) model.Module {
 // summary renders a dependency compactly for table comparisons.
 func summary(d model.Dependency) string {
 	s := d.Group + ":" + d.Artifact + ":" + d.Version
-	for _, extra := range []struct{ k, v string }{{"kind", d.Kind}, {"scope", d.Scope}, {"managed", d.ManagedBy}, {"unchecked", d.Unchecked}} {
+	for _, extra := range []struct{ k, v string }{{"kind", d.Kind}, {"scope", d.Scope}, {"managed", d.ManagedBy}, {"unchecked", d.UncheckedReason}} {
 		if extra.v != "" {
 			s += " " + extra.k + "=" + extra.v
 		}

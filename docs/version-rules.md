@@ -125,7 +125,7 @@ An sbt module with other `crossScalaVersions` is checked for each of them
 * A cross artifact that is missing makes the row **missing**; one whose
   lookup failed in every repository makes it **unchecked** ("repository
   lookup failed for …"). A repository that failed for it while others
-  answered is listed in `incompleteRepositories`.
+  answered is listed in `failedRepositories`.
 * A dependency found only in cross builds, or with another version there,
   is its own row. Each Scala version's `scala-library` is therefore its own
   row and stays on its binary line.
@@ -146,6 +146,9 @@ up; update the owner instead. Exporters set `managedBy` to:
   versionless declarations under a dependency-management plugin),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms).
+
+The word must stand alone: `bom com.example:bom` is managed, `bombastic`
+is not. Any other value is informational.
 
 A version taken from a Maven property (`property X`) is not managed; it is
 checked and the report points at the declaration.

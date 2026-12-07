@@ -16,6 +16,8 @@ import (
 )
 
 type Options struct {
+	// ShowCurrent also lists current and managed rows in text and markdown.
+	// JSON always lists every row.
 	ShowCurrent bool
 	Color       bool // Enable terminal colors for text output.
 }
@@ -31,18 +33,24 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	counts, distinct := summarize(r)
 	visible := make([]check.Result, 0, len(r.Results))
 	for _, v := range r.Results {
-		if opts.ShowCurrent || (v.Status != "current" && (v.Status != "managed" || format == "json")) {
+		if format == "json" || opts.ShowCurrent || (v.Status != "current" && v.Status != "managed") {
 			visible = append(visible, v)
 		}
 	}
 	if format == "json" {
 		output := struct {
-			SchemaVersion int `json:"schemaVersion"`
-			check.Report
-			Summary summary `json:"summary"`
-		}{ReportSchemaVersion, *r, counts}
-		output.Results = visible
-		output.Project = publicProject(r.Project)
+			SchemaVersion int            `json:"schemaVersion"`
+			Project       *jsonProject   `json:"project"`
+			Results       []check.Result `json:"results"`
+			Errors        []string       `json:"errors"`
+			Summary       summary        `json:"summary"`
+		}{SchemaVersion: ReportSchemaVersion, Results: visible, Errors: r.Errors, Summary: counts}
+		if p := publicProject(r.Project); p != nil {
+			output.Project = &jsonProject{Project: p, Warnings: p.Warnings}
+			if output.Project.Warnings == nil {
+				output.Project.Warnings = []string{}
+			}
+		}
 		if output.Errors == nil {
 			output.Errors = []string{}
 		}
@@ -50,8 +58,8 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(output)
 	}
-	if format != "" && format != "text" && format != "markdown" {
-		return fmt.Errorf("unknown report format %q", format)
+	if err := CheckFormat(format); err != nil {
+		return err
 	}
 	if opts.Color && format != "markdown" {
 		opts.Color = colorSupported(w)
@@ -95,7 +103,7 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	if format != "markdown" && distinct < counts.Outdated {
 		fmt.Fprintf(&buf, " (%d distinct)", distinct)
 	}
-	fmt.Fprintf(&buf, ", %d current, %d unchecked", counts.Current, counts.Unchecked)
+	fmt.Fprintf(&buf, ", %d current, %d unchecked, %d missing", counts.Current, counts.Unchecked, counts.Missing)
 	if counts.Managed > 0 {
 		fmt.Fprintf(&buf, ", %d managed", counts.Managed)
 	}
@@ -111,16 +119,27 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	return err
 }
 
+// CheckFormat reports an error for a format Write does not know. The empty
+// format is text.
+func CheckFormat(format string) error {
+	switch format {
+	case "", "text", "markdown", "json":
+		return nil
+	}
+	return fmt.Errorf("unknown report format %q (choose text, json or markdown)", format)
+}
+
 type summary struct {
 	Outdated  int `json:"outdated"`
 	Current   int `json:"current"`
 	Unchecked int `json:"unchecked"`
+	Missing   int `json:"missing"`
 	Managed   int `json:"managed"`
 	Errors    int `json:"errors"`
 }
 
 func summarize(r *check.Report) (summary, int) {
-	counts := summary{Outdated: r.Outdated(), Unchecked: r.Unchecked(), Errors: len(r.Errors)}
+	counts := summary{Outdated: r.Outdated(), Unchecked: r.Unchecked(), Missing: r.Missing(), Errors: len(r.Errors)}
 	type update struct{ group, artifact, from, to string }
 	distinct := make(map[update]struct{})
 	for _, row := range r.Results {
@@ -157,8 +176,8 @@ func collapse(rows []check.Result) []check.Result {
 		if row.Status == "managed" {
 			key.Dependency.ManagedBy = d.ManagedBy
 		}
-		key.IncompleteRepositories = nil
-		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.IncompleteRepositories, "\x00")})
+		key.FailedRepositories = nil
+		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.FailedRepositories, "\x00")})
 		i, ok := indices[k]
 		if !ok {
 			i = len(merged)
@@ -174,6 +193,13 @@ func collapse(rows []check.Result) []check.Result {
 		merged[i].Dependency.Scope = strings.Join(scopes[i], ", ")
 	}
 	return merged
+}
+
+// jsonProject is the model in the JSON report: project.warnings is always a
+// list, like errors, where the model leaves it out when empty.
+type jsonProject struct {
+	*model.Project
+	Warnings []string `json:"warnings"`
 }
 
 func publicProject(p *model.Project) *model.Project {
@@ -241,13 +267,15 @@ func heading(name string, color bool) string {
 
 func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 	fmt.Fprintln(b, heading(name, color))
-	var libs, plugins, unchecked, managed []check.Result
+	var libs, plugins, unchecked, missing, managed []check.Result
 	for _, r := range rows {
 		switch {
 		case r.Status == "managed":
 			managed = append(managed, r)
-		case r.Status == "unchecked" || r.Status == "missing":
+		case r.Status == "unchecked":
 			unchecked = append(unchecked, r)
+		case r.Status == "missing":
+			missing = append(missing, r)
 		case r.Dependency.Kind == model.KindPlugin || r.Dependency.Kind == model.KindBuildDep:
 			plugins = append(plugins, r)
 		default:
@@ -276,13 +304,21 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		}
 		tw.Flush()
 	}
-	if len(unchecked) > 0 {
-		if len(libs)+len(plugins)+len(managed) > 0 {
+	before := len(libs) + len(plugins) + len(managed)
+	for _, group := range []struct {
+		title string
+		rows  []check.Result
+	}{{"Unchecked", unchecked}, {"Missing", missing}} {
+		if len(group.rows) == 0 {
+			continue
+		}
+		if before > 0 {
 			fmt.Fprintln(b)
 		}
-		fmt.Fprintln(b, "  "+heading("Unchecked", color))
+		before += len(group.rows)
+		fmt.Fprintln(b, "  "+heading(group.title, color))
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
-		for _, r := range unchecked {
+		for _, r := range group.rows {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r), r.Dependency.Version, withIncomplete(r.Reason, r))
 		}
 		tw.Flush()
@@ -291,10 +327,10 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 
 // incomplete names the repositories a row was decided without.
 func incomplete(r check.Result) string {
-	if len(r.IncompleteRepositories) == 0 {
+	if len(r.FailedRepositories) == 0 {
 		return ""
 	}
-	return "(" + strings.Join(r.IncompleteRepositories, ", ") + " failed)"
+	return "(" + strings.Join(r.FailedRepositories, ", ") + " failed)"
 }
 
 func withIncomplete(s string, r check.Result) string {
@@ -387,9 +423,10 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if kind == "" {
 			kind = model.KindLibrary
 		}
+		// The status word, then the reason, as the text report's groups do.
 		status := r.Status
 		if r.Reason != "" {
-			status = r.Reason
+			status += ": " + r.Reason
 		}
 		markdownRow(b, dependency(r), kind, r.Dependency.Version, offered(r, r.Patch), offered(r, r.Minor), offered(r, r.Major), withIncomplete(status, r))
 	}

@@ -5,9 +5,15 @@ jvmup [check] [flags] [dir]     export the build in dir (default .) and check it
 jvmup export [flags] [dir]      print the exported dependency model as JSON
 jvmup check --model FILE        check a model written by any adapter (- for stdin)
 jvmup version
+jvmup help                      print this usage (also -h, --help)
 ```
 
 Flags may come before or after the directory (`jvmup . --format json`).
+`jvmup export` takes `--tool`, `--command`, `-v` and `--model`; it exits 2
+on the flags that only change the check or the report (`--format`,
+`--include`, `--exclude`, `--fail-on-updates`, `--strict`,
+`--show-current`, `--pre-release`, `--concurrency`, `--timeout`,
+`--no-color`) rather than ignore them.
 
 ## Flags
 
@@ -15,12 +21,12 @@ Flags may come before or after the directory (`jvmup . --format json`).
 |---|---|---|
 | `--format text\|json\|markdown` | `text` | output format, see below |
 | `--fail-on-updates` | off | exit 1 when anything is outdated |
-| `--strict` | off | exit 2 when anything is unchecked or missing, or a repository failed |
+| `--strict` | off | exit 3 when anything is unchecked or missing, or a repository failed |
 | `--pre-release` | off | also offer alpha/beta/RC/milestone/snapshot versions to stable versions |
-| `--show-current` | off | also list up-to-date and managed dependencies |
+| `--show-current` | off | also list up-to-date and managed dependencies in text and markdown (JSON always lists them) |
 | `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
-| `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
+| `--tool NAME` | detect | skip detection and use this tool: `sbt`, `mill`, `gradle`, `maven`, `bazel`, `pants`, `please`, `buck2`, `amper`, `bleep`, `jeka`, `bld`, `leiningen`, `clojure`, `ant`, `scala-cli` or `scripts` (see [detection](#detection)) |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
@@ -78,9 +84,16 @@ with a leftover `build.gradle`). What each tool's reader understands is in
 Human-readable, grouped by module, with plugins in their own group. See
 [getting started](getting-started.md#3-read-the-report).
 
+Rows that could not be decided are listed per module under **Unchecked**
+and **Missing**, with the reason, and the summary line counts each status:
+`4 outdated, 12 current, 1 unchecked, 2 missing, 3 managed`.
+
 ### markdown
 
-The same content as tables, for pull request comments or job summaries:
+The same content as tables, for pull request comments or job summaries.
+The Status column shows the status, followed by the reason when there is
+one (`unchecked: dynamic version`, `missing: missing from declared
+repositories`) and the repositories that failed (`outdated (backup failed)`):
 
 ```markdown
 ## core
@@ -92,9 +105,8 @@ The same content as tables, for pull request comments or job summaries:
 
 ### json
 
-Stable, machine-readable output. It lists outdated, managed, missing and
-unchecked results; add `--show-current` to include current ones too. The
-summary always counts everything:
+Stable, machine-readable output. It lists every result, whatever its
+status, with or without `--show-current`, and the summary counts them:
 
 ```json
 {
@@ -103,7 +115,7 @@ summary always counts everything:
   "results": [
     {
       "module": "app",
-      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "scope": "compile" },
+      "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "kind": "library", "scope": "compile" },
       "status": "outdated",
       "patch": "2.9.1",
       "minor": "2.13.0",
@@ -112,22 +124,23 @@ summary always counts everything:
     },
     {
       "module": "app",
-      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final" },
+      "dependency": { "group": "org.hibernate", "artifact": "hibernate-core", "version": "5.6.15.Final", "kind": "library" },
       "status": "outdated",
       "major": "7.4.17.Final",
       "latest": "7.4.17.Final",
       "repositoryId": "central",
+      "failedRepositories": [ "backup" ],
       "relocation": { "group": "org.hibernate.orm", "artifact": "hibernate-core", "version": "7.4.17.Final" }
     },
     {
       "module": "app",
-      "dependency": { "group": "org.example", "artifact": "internal", "version": "1" },
+      "dependency": { "group": "org.example", "artifact": "internal", "version": "1", "kind": "library" },
       "status": "missing",
       "reason": "missing from declared repositories"
     }
   ],
-  "errors": [ "org.example:internal (backup): HTTP 500" ],
-  "summary": { "outdated": 2, "current": 0, "unchecked": 1, "managed": 0, "errors": 1 }
+  "errors": [ "org.hibernate:hibernate-core (backup): HTTP 500 (1 result may be stale)" ],
+  "summary": { "outdated": 2, "current": 0, "unchecked": 0, "missing": 1, "managed": 0, "errors": 1 }
 }
 ```
 
@@ -137,13 +150,26 @@ summary always counts everything:
   version of the [model](integration/model.md), which is separate.
 * `status`: `outdated`, `current`, `managed`, `missing` or `unchecked`
   (see [version rules](version-rules.md#statuses)).
+* `reason`: why a `missing` or `unchecked` row was not decided, e.g.
+  `dynamic version`, `repository lookup failed`, `missing from declared
+  repositories`, or the exporter's `uncheckedReason`. Omitted for the other
+  statuses. The wording may change between releases; match on `status`.
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when
   there is none. `latest` is the newest of the three.
-* `dependency` is the model entry (see [the model](integration/model.md)).
-* `incompleteRepositories`: IDs of repositories whose lookup failed while
-  others answered; the status was decided without them, so a newer version
-  may be missing. Omitted when every repository answered (see
+* `dependency` is the model entry (see [the model](integration/model.md)),
+  with `kind` always set: `library` when the model leaves it out, so
+  `select(.dependency.kind == "library")` finds every library.
+* `repositoryId`: the repository that answered, named as in error
+  messages: its ID, else its host. It is the one that supplied `latest`,
+  else the one that lists the current version, else the first that had
+  metadata for the dependency. Omitted only when no repository had any:
+  `missing` rows, failed lookups, and rows that were not looked up.
+* `failedRepositories`: repositories whose lookup failed while others
+  answered, named as `repositoryId` is; the status was decided without
+  them, so a newer version may be missing. Omitted when every repository
+  answered (see
   [failing repositories](repositories-and-credentials.md#failing-repositories)).
+  Called `incompleteRepositories` before 0.7.0.
 * `scalaVersions`: in a cross-built sbt module, the Scala versions that
   declare this dependency, when not all of them do. Text and Markdown show
   it after the coordinate: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`.
@@ -157,7 +183,13 @@ summary always counts everything:
   `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
   `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
   [version rules](version-rules.md#maven-version-of-plugin-updates)).
-* `summary.unchecked` counts both `unchecked` and `missing` results.
+* `summary` counts every row by status: `outdated`, `current`,
+  `unchecked`, `missing` and `managed`, and the `errors`. `unchecked` and
+  `missing` are counted apart (before 0.7.0 `summary.unchecked` counted
+  both); `--strict` treats both as incomplete.
+
+* `errors` and `project.warnings` are always lists of strings, empty when
+  there are none.
 
 Example with `jq` — list outdated coordinates and their newest version:
 
@@ -172,9 +204,12 @@ jvmup --format json | jq -r '.results[] | select(.status=="outdated")
 |---|---|
 | `0` | the check ran (updates may exist) |
 | `1` | with `--fail-on-updates`: at least one dependency is outdated |
-| `2` | the build could not be read, bad flags, or with `--strict`: something is unchecked or missing, or a repository failed |
+| `2` | error: bad flags or flag values, the build could not be read or exported, or the report could not be written |
+| `3` | with `--strict`: something is unchecked or missing, or a repository failed |
 
-`2` wins over `1`.
+`2` wins over `3`, and `3` over `1`. `--format`, `--include` and `--exclude`
+are checked before the build is exported, so a typo fails at once with `2`.
+Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 ## Exporting and checking models
 
@@ -185,7 +220,9 @@ other-tool | jvmup check --model - # check a model from any adapter
 ```
 
 `export` is useful to see which modules, scopes and repositories `jvmup`
-found, and to debug a wrong result. The model format is documented in
+found, and to debug a wrong result. `jvmup export --model old.json` prints a
+model again with the current field names, for example one written by
+jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model format is documented in
 [the model](integration/model.md).
 
 ## Environment variables
@@ -195,7 +232,6 @@ found, and to debug a wrong result. The model format is documented in
 | `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
-| `JVMUP_INTEGRATION=1` | tests | run the integration tests that start real build tools |
 
 ## Examples
 

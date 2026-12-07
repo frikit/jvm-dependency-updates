@@ -188,9 +188,9 @@ func ivyDependency(file string, line int, group, name, rev, conf string, p *prop
 		Source: &model.Source{File: file, Line: line}}
 	switch {
 	case len(bad) > 0:
-		d.Unchecked = "unresolved property " + bad[0]
+		d.UncheckedReason = "unresolved property " + bad[0]
 	case dynamicRevision(rev):
-		d.Unchecked = "dynamic version"
+		d.UncheckedReason = "dynamic version"
 	}
 	return d
 }

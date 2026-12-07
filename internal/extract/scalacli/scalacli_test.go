@@ -43,7 +43,7 @@ func summaries(m model.Module) []string {
 	var out []string
 	for _, d := range m.Dependencies {
 		s := d.Group + ":" + d.Artifact + ":" + d.Version
-		for _, extra := range []struct{ k, v string }{{"kind", d.Kind}, {"scope", d.Scope}, {"unchecked", d.Unchecked}} {
+		for _, extra := range []struct{ k, v string }{{"kind", d.Kind}, {"scope", d.Scope}, {"unchecked", d.UncheckedReason}} {
 			if extra.v != "" {
 				s += " " + extra.k + "=" + extra.v
 			}
@@ -310,5 +310,22 @@ func TestScalafmtVersion(t *testing.T) {
 	p = extractDir(t, map[string]string{"project.scala": "//> using dep a:b:1\n", ".scalafmt.conf": "maxColumn = 100\n"})
 	if len(p.Warnings) != 1 || len(p.Modules[0].Dependencies) != 1 {
 		t.Fatalf("no version: %+v", p)
+	}
+}
+
+func TestRepositoryIDIsHost(t *testing.T) {
+	cases := []struct{ url, id string }{
+		{"https://repo.example.com/maven2", "repo.example.com"},
+		{"https://user:secret@repo.example.com/maven2", "repo.example.com"},
+		{"https://repo.example.com:443/maven2", "repo.example.com"},
+		{"https://repo.example.com:8443/maven2", "repo.example.com:8443"},
+		{"http://localhost:8081/repository/maven-public", "localhost:8081"},
+	}
+	for _, c := range cases {
+		b := newBuild()
+		b.repository(c.url, &model.Source{File: "project.scala", Line: 1})
+		if len(b.repos) != 1 || b.repos[0].ID != c.id {
+			t.Errorf("%s: repositories %+v, want ID %q", c.url, b.repos, c.id)
+		}
 	}
 }

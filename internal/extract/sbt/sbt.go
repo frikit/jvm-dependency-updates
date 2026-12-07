@@ -256,7 +256,7 @@ func dep(d rawDep, kind string) model.Dependency {
 		md.Kind = model.KindPlugin
 	}
 	if strings.HasPrefix(d.Version, "$") || d.Version == "" {
-		md.Unchecked = "no version"
+		md.UncheckedReason = "no version"
 	}
 	return md
 }

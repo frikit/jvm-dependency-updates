@@ -174,11 +174,11 @@ func (b *build) add(group, name, v, cross string, platform bool, scope string, s
 	}
 	switch {
 	case cross == "full" && !b.fullScala():
-		d.Unchecked = "full Scala version not declared"
+		d.UncheckedReason = "full Scala version not declared"
 	case scope == "scalafix" && cross != "":
-		d.Unchecked = "scalafix rule: the Scala suffix depends on scalafix"
+		d.UncheckedReason = "scalafix rule: the Scala suffix depends on scalafix"
 	case strings.HasPrefix(v, "latest.") && !version.IsDynamic(v):
-		d.Unchecked = "dynamic version"
+		d.UncheckedReason = "dynamic version"
 	}
 	b.deps = append(b.deps, d)
 }
@@ -207,7 +207,7 @@ func (b *build) toolkit(value string, test bool, src *model.Source) {
 	add := func(name, scope string) {
 		b.add(org, name, v, "binary", true, scope, src)
 		if v == "default" {
-			b.deps[len(b.deps)-1].Unchecked = "toolkit version 'default' is fixed by the scala-cli release"
+			b.deps[len(b.deps)-1].UncheckedReason = "toolkit version 'default' is fixed by the scala-cli release"
 		}
 	}
 	if !test {
@@ -294,7 +294,7 @@ func (b *build) repository(v string, src *model.Source) {
 	switch {
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
 		u.User = nil
-		b.addRepo(model.Repository{ID: u.Hostname(), URL: u.String()})
+		b.addRepo(model.Repository{ID: extract.HostID(u), URL: u.String()})
 	case err == nil && u.Scheme == "file":
 		// a local repository
 	default:

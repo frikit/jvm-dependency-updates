@@ -126,9 +126,9 @@ See [version rules](version-rules.md). Implemented in `internal/version`
 
 ## Exit codes
 
-`0` ok · `1` updates found (only with `--fail-on-updates`) · `2` error, or an
-incomplete check (an unchecked or missing dependency, a failed repository)
-with `--strict`. `2` wins over `1`.
+`0` ok · `1` updates found (only with `--fail-on-updates`) · `2` error ·
+`3` an incomplete check (an unchecked or missing dependency, a failed
+repository) with `--strict`. `2` wins over `3`, `3` over `1`.
 
 ## Plugins
 

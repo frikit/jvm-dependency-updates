@@ -207,10 +207,12 @@ func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string
 const rootModule = "(root)"
 
 // repoID is a credential-free ID for a repository given only as a URL.
+// repoID names a Mill repository, which has no name of its own, by its host
+// (and port, when not the default), as scala-cli and Coursier repositories
+// elsewhere are named. The URL is only used for one that has no host.
 func repoID(raw string) string {
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		u.User = nil
-		return u.String()
+		return extract.HostID(u)
 	}
 	return raw
 }
@@ -293,7 +295,7 @@ func toModules(values map[string]json.RawMessage, buildFile string) []model.Modu
 			for _, s := range a.deps[task] {
 				d, ok := parseDep(s)
 				if !ok {
-					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, Unchecked: "unparsed dependency " + s})
+					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, UncheckedReason: "unparsed dependency " + s})
 					continue
 				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
@@ -305,8 +307,8 @@ func toModules(values map[string]json.RawMessage, buildFile string) []model.Modu
 					md.Kind = model.KindBOM
 					md.Scope = "import"
 				}
-				if md.Unchecked == "" && md.CrossVersion != "none" && a.scalaVersion == "" {
-					md.Unchecked = "Scala cross-versioned dependency in a module without scalaVersion"
+				if md.UncheckedReason == "" && md.CrossVersion != "none" && a.scalaVersion == "" {
+					md.UncheckedReason = "Scala cross-versioned dependency in a module without scalaVersion"
 				}
 				md.Source = &model.Source{File: buildFile}
 				m.Dependencies = append(m.Dependencies, md)

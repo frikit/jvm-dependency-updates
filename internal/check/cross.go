@@ -154,16 +154,21 @@ func evaluateCross(r *Result, main []*lookup, cross [][]*lookup, allowPre bool) 
 	for i, lookups := range cross {
 		versions, found, failed := available(lookups)
 		artifact := r.CrossArtifacts[i]
+		// A row left undecided by a cross artifact still names the
+		// repository that answered for the main one.
 		switch {
 		case len(versions) == 0 && len(failed) > 0:
 			r.Reason = "repository lookup failed for " + artifact
+			r.RepositoryID = answeredBy(main)
 			return nil
 		case !found:
 			r.Status = "missing"
 			r.Reason = artifact + " is missing from declared repositories"
+			r.RepositoryID = answeredBy(main)
 			return nil
 		case len(versions) == 0:
 			r.Reason = "metadata for " + artifact + " contains no versions"
+			r.RepositoryID = answeredBy(main)
 			return nil
 		}
 		sets = append(sets, versions)
@@ -197,8 +202,8 @@ func evaluateCross(r *Result, main []*lookup, cross [][]*lookup, allowPre bool) 
 	}
 	latest := evaluate(r, filtered, allowPre)
 	for _, f := range failedCross {
-		if !slices.Contains(r.IncompleteRepositories, f) {
-			r.IncompleteRepositories = append(r.IncompleteRepositories, f)
+		if !slices.Contains(r.FailedRepositories, f) {
+			r.FailedRepositories = append(r.FailedRepositories, f)
 		}
 	}
 	if r.Latest != "" {

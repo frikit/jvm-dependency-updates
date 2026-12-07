@@ -80,7 +80,7 @@ func TestScalafmt(t *testing.T) {
 			}
 			want := model.Dependency{
 				Group: "org.scalameta", Artifact: "scalafmt-core_2.13", Name: "scalafmt", Version: tc.version,
-				Kind: model.KindBuildDep, Source: &model.Source{File: filepath.Join(root, ScalafmtConf), Line: 1}, Unchecked: tc.unchecked,
+				Kind: model.KindBuildDep, Source: &model.Source{File: filepath.Join(root, ScalafmtConf), Line: 1}, UncheckedReason: tc.unchecked,
 			}
 			if d == nil || !reflect.DeepEqual(*d, want) {
 				t.Fatalf("got %+v, want %+v", d, want)

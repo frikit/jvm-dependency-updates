@@ -110,7 +110,7 @@ func repository(id, raw string) (model.Repository, bool) {
 		return model.MavenCentral, true
 	}
 	if id == "" || strings.Contains(id, "@") {
-		id = u.Hostname()
+		id = extract.HostID(u)
 	}
 	return model.Repository{ID: id, URL: u.String()}, true
 }

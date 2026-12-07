@@ -5,4 +5,5 @@ rm args cwd
 case ${1:-ok} in
   updates) grep -Fq 'jvmup: updates available' target/global-logging/*.log ;;
   2) grep -Fq 'jvmup failed (exit 2)' target/global-logging/*.log ;;
+  3) grep -Fq 'jvmup: check incomplete (exit 3)' target/global-logging/*.log ;;
 esac

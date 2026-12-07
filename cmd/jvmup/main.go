@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,6 +131,7 @@ Usage:
   jvmup export [flags] [dir]      print the exported dependency model as JSON
   jvmup check --model FILE        check a model written by any adapter (- for stdin)
   jvmup version
+  jvmup help
 
 Supported builds (detected in this order; --tool picks one):
 %s
@@ -137,7 +139,8 @@ sbt, Mill, Maven and Gradle are exported by running the tool (or its wrapper);
 the others are read from their files without running anything.
 
 Exit codes: 0 ok, 1 updates found (with --fail-on-updates),
-            2 error, or incomplete check (with --strict).
+            2 error (bad flags, unreadable build, failed export),
+            3 incomplete check (with --strict). 2 wins over 3, 3 over 1.
 
 Flags:
 `
@@ -167,6 +170,11 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// checkOnly are the flags that only change how a build is checked and
+// reported; jvmup export rejects them rather than ignore them.
+var checkOnly = []string{"format", "include", "exclude", "fail-on-updates", "strict", "show-current",
+	"pre-release", "concurrency", "timeout", "no-color"}
+
 func run(args []string, stdout, stderr io.Writer) int {
 	sub := "check"
 	if len(args) > 0 {
@@ -176,23 +184,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "version", "--version":
 			fmt.Fprintln(stdout, "jvmup", versionString())
 			return 0
+		case "help":
+			args = []string{"-help"}
 		}
 	}
 	var c config
 	fs := flag.NewFlagSet("jvmup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, usage, buildFileList("  "))
+	// Usage is printed below: on stdout when asked for, on stderr after an error.
+	fs.Usage = func() {}
+	printUsage := func(w io.Writer) {
+		fmt.Fprintf(w, usage, buildFileList("  "))
+		fs.SetOutput(w)
 		fs.PrintDefaults()
+		fs.SetOutput(stderr)
 	}
 	fs.StringVar(&c.tool, "tool", "", "build tool to use: "+toolNames()+" (default: detect)")
 	fs.StringVar(&c.command, "command", "", "build tool executable to run (default: project wrapper, then PATH)")
 	fs.StringVar(&c.modelFile, "model", "", "check this model JSON instead of exporting a build (- for stdin)")
 	fs.StringVar(&c.format, "format", "text", "output format: text, json or markdown")
 	fs.BoolVar(&c.failOnUpdates, "fail-on-updates", false, "exit 1 when updates are available")
-	fs.BoolVar(&c.strict, "strict", false, "exit 2 when any dependency could not be checked")
+	fs.BoolVar(&c.strict, "strict", false, "exit 3 when any dependency is unchecked or missing, or a repository failed")
 	fs.BoolVar(&c.pre, "pre-release", false, "also offer pre-releases for stable versions")
-	fs.BoolVar(&c.showCurrent, "show-current", false, "also list up-to-date dependencies")
+	fs.BoolVar(&c.showCurrent, "show-current", false, "also list up-to-date and managed dependencies in text and markdown (JSON always lists them)")
 	fs.BoolVar(&c.verbose, "v", false, "show the build tool's output on stderr")
 	fs.BoolVar(&c.noColor, "no-color", false, "disable colours")
 	fs.Var(&c.include, "include", "only check group:artifact patterns, e.g. 'org.typelevel:*' (repeatable)")
@@ -204,8 +218,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
+				printUsage(stdout)
 				return 0
 			}
+			printUsage(stderr)
 			return 2
 		}
 		if fs.NArg() == 0 {
@@ -222,6 +238,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(positional) == 1 {
 		dir = positional[0]
 	}
+	if sub == "export" {
+		var rejected []string
+		fs.Visit(func(f *flag.Flag) {
+			if slices.Contains(checkOnly, f.Name) {
+				rejected = append(rejected, "--"+f.Name)
+			}
+		})
+		if len(rejected) > 0 {
+			fmt.Fprintf(stderr, "jvmup: export does not take %s: it prints the model as JSON; use jvmup check (or jvmup check --model FILE) with these flags\n", strings.Join(rejected, ", "))
+			return 2
+		}
+	}
+	// Bad flag values fail before the build is exported or anything is
+	// looked up.
+	if err := validate(&c); err != nil {
+		fmt.Fprintln(stderr, "jvmup:", err)
+		return 2
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -237,8 +271,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "jvmup:", err)
 		return 2
 	}
-	for _, w := range p.Warnings {
-		fmt.Fprintln(stderr, "jvmup: warning:", w)
+	// Text and markdown reports print the warnings themselves; JSON keeps them
+	// in project.warnings, so people see them on stderr, as with export.
+	if sub == "export" || c.format == "json" {
+		for _, w := range p.Warnings {
+			fmt.Fprintln(stderr, "jvmup: warning:", w)
+		}
 	}
 	if sub == "export" {
 		enc := json.NewEncoder(stdout)
@@ -263,13 +301,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	// Text, markdown and JSON reports carry r.Errors themselves.
+	// Precedence: 2 (error, above) over 3 (incomplete) over 1 (updates).
 	switch {
-	case c.strict && (r.Unchecked() > 0 || len(r.Errors) > 0):
-		return 2
+	case c.strict && (r.Unchecked() > 0 || r.Missing() > 0 || len(r.Errors) > 0):
+		return 3
 	case c.failOnUpdates && r.Outdated() > 0:
 		return 1
 	}
 	return 0
+}
+
+// validate checks the flag values that need no build: the report format and
+// the coordinate patterns.
+func validate(c *config) error {
+	if err := report.CheckFormat(c.format); err != nil {
+		return err
+	}
+	for _, f := range []struct {
+		name     string
+		patterns []string
+	}{{"--include", c.include}, {"--exclude", c.exclude}} {
+		for _, p := range f.patterns {
+			if err := check.CheckPattern(p); err != nil {
+				return fmt.Errorf("%s: %w", f.name, err)
+			}
+		}
+	}
+	return nil
 }
 
 func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, error) {

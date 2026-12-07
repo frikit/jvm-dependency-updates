@@ -86,8 +86,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 					continue
 				}
 				d, server := parse(text, &model.Source{File: file, Line: u.Line})
-				if unknown != "" && d.Unchecked == "" {
-					d.Unchecked = unknown
+				if unknown != "" && d.UncheckedReason == "" {
+					d.UncheckedReason = unknown
 				}
 				switch {
 				case override != "":
@@ -169,7 +169,7 @@ func parse(raw string, src *model.Source) (model.Dependency, string) {
 		d.Group, d.Artifact, d.Version = p[0], p[1], p[4]
 	default:
 		d.Artifact = buildfiles.Redact(raw)
-		d.Unchecked = "cannot parse mvn: URL"
+		d.UncheckedReason = "cannot parse mvn: URL"
 		return d, server
 	}
 	d.Kind = buildfiles.Kind(d.Group, d.Artifact)

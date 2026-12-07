@@ -17,7 +17,9 @@ Set `-Djvmup.binary=/path/to/jvmup` to select the executable. Otherwise the
 goal uses `JVMUP_BIN`, then `jvmup` on PATH. Set `-Djvmup.skip=true` to skip
 the check. Pass CLI arguments with `-Djvmup.args='--format markdown --fail-on-updates'`.
 Use quotes inside the property value for arguments containing spaces.
-The goal streams the report and fails if jvmup exits with a nonzero status.
+The goal streams the report and fails if jvmup exits with a nonzero status:
+`jvmup: updates available` for exit 1, `jvmup: check incomplete (exit 3)`
+for an incomplete check with `--strict`, `jvmup failed (exit N)` otherwise.
 
 ## Zero-install alternative
 

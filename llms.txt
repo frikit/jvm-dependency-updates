@@ -5,7 +5,7 @@
 Key facts:
 
 - Usage: `jvmup [check] [flags] [dir]`, `jvmup export [dir]`, `jvmup check --model FILE|-`, `jvmup version`.
-- Exit codes: 0 ok; 1 updates found with `--fail-on-updates`; 2 error, or incomplete check with `--strict`.
+- Exit codes: 0 ok; 1 updates found with `--fail-on-updates`; 2 error; 3 incomplete check with `--strict`. 2 wins over 3, 3 over 1.
 - Statuses: outdated, current, managed (owned by a parent/BOM/platform), missing (no declared repository has it), unchecked (with a reason).
 - Stable versions are never offered pre-releases unless `--pre-release`; flavours like `-jre` stay put; scala-library stays on its binary line.
 - `--include`/`--exclude` globs match `group:physicalArtifact` (e.g. `org.typelevel:cats-core*`).

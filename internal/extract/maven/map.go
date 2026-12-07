@@ -61,11 +61,11 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 		}
 		switch {
 		case d.Scope == "system":
-			d.Unchecked = "system-scoped dependency uses a local file"
+			d.UncheckedReason = "system-scoped dependency uses a local file"
 		case version == "":
-			d.Unchecked = "effective POM has no version"
+			d.UncheckedReason = "effective POM has no version"
 		case strings.Contains(version, "${") || strings.Contains(key.group, "${") || strings.Contains(key.artifact, "${"):
-			d.Unchecked = "unresolved Maven property"
+			d.UncheckedReason = "unresolved Maven property"
 		}
 		return d, true
 	}
@@ -106,10 +106,10 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 			}
 			if fromManagement {
 				d.ManagedBy = ""
-				d.Unchecked = "annotation processor path has no version and no dependencyManagement entry"
+				d.UncheckedReason = "annotation processor path has no version and no dependencyManagement entry"
 				if pathMatch.Version != "" {
 					d.ManagedBy = owners.managedBy(model.KindLibrary, pathMatch.origin)
-					d.Unchecked = ""
+					d.UncheckedReason = ""
 				}
 			}
 			module.Dependencies = append(module.Dependencies, d)

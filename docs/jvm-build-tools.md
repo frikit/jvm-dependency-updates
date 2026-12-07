@@ -38,7 +38,7 @@ release 2019), Buildr (2019, now in the Apache Attic), Kobalt (2020), CBT
 
 Model limits that apply to every tool: repository `layout` is `maven` or
 sbt-style `ivy` only, so custom Ivy patterns cannot be expressed; git and
-local-path dependencies must be reported as `unchecked`.
+local-path dependencies must be reported as unchecked (`uncheckedReason`).
 
 ## Summary
 

@@ -51,8 +51,8 @@ func render(p *model.Project) string {
 			if d.Scope != "" {
 				s += " " + d.Scope
 			}
-			if d.Unchecked != "" {
-				s += " (" + d.Unchecked + ")"
+			if d.UncheckedReason != "" {
+				s += " (" + d.UncheckedReason + ")"
 			}
 			out = append(out, s+" @"+strconv.Itoa(d.Source.Line))
 		}

@@ -15,7 +15,7 @@ class JvmupPluginTest {
     @TempDir Path project;
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 1, 2, 7})
+    @ValueSource(ints = {0, 1, 2, 3, 7})
     void runsFromRootAndReportsExitCode(int code) throws Exception {
         Path root = project.toRealPath();
         Path stub = Files.writeString(root.resolve("stub jvmup"), """
@@ -48,7 +48,12 @@ class JvmupPluginTest {
         assertTrue(result.getOutput().contains("stdout-marker"));
         assertTrue(result.getOutput().contains("stderr-marker"));
         if (code != 0) {
-            assertTrue(result.getOutput().contains(code == 1 ? "updates available" : "jvmup failed (exit " + code + ")"));
+            String message = switch (code) {
+                case 1 -> "jvmup: updates available";
+                case 3 -> "jvmup: check incomplete (exit 3)";
+                default -> "jvmup failed (exit " + code + ")";
+            };
+            assertTrue(result.getOutput().contains(message));
         }
     }
 }

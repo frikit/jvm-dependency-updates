@@ -28,7 +28,9 @@ plugins {
 ```
 
 Run `gradle --no-daemon jvmupUpdates`. The task streams the report and fails
-if jvmup exits with a nonzero status. It supports Gradle 8.5+ and the
+if jvmup exits with a nonzero status: `jvmup: updates available` for exit 1,
+`jvmup: check incomplete (exit 3)` for an incomplete check with `--strict`,
+`jvmup failed (exit N)` otherwise. It supports Gradle 8.5+ and the
 configuration cache. To override the executable or supply arguments:
 
 ```kotlin

@@ -25,18 +25,18 @@ func wrapperDependency(root string) (*model.Dependency, error) {
 	}
 	d := &model.Dependency{
 		Group: "org.apache.maven", Artifact: "apache-maven", Kind: model.KindBuildDep,
-		Source: &model.Source{File: file, Line: 1}, Unchecked: "Maven wrapper has no distributionUrl",
+		Source: &model.Source{File: file, Line: 1}, UncheckedReason: "Maven wrapper has no distributionUrl",
 	}
 	value, line, found := extract.Property(data, "distributionUrl")
 	if !found {
 		return d, nil
 	}
 	d.Source.Line = line
-	d.Unchecked = "cannot identify Maven version in wrapper distributionUrl"
+	d.UncheckedReason = "cannot identify Maven version in wrapper distributionUrl"
 	if u, err := url.Parse(value); err == nil {
 		if m := distributionName.FindStringSubmatch(path.Base(u.Path)); m != nil {
 			d.Version = m[1]
-			d.Unchecked = ""
+			d.UncheckedReason = ""
 		}
 	}
 	return d, nil
@@ -51,7 +51,7 @@ var superPOM = regexp.MustCompile(`<!--\s*org\.apache\.maven:[A-Za-z0-9._-]+:([0
 // distribution, which the build declares, else the version of the Maven that
 // wrote the effective POM. "" when neither is known.
 func mavenVersion(effective []byte, wrapper *model.Dependency) string {
-	if wrapper != nil && wrapper.Unchecked == "" && wrapper.Version != "" {
+	if wrapper != nil && wrapper.UncheckedReason == "" && wrapper.Version != "" {
 		return wrapper.Version
 	}
 	if m := superPOM.FindSubmatch(effective); m != nil {

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -42,19 +44,23 @@ type Options struct {
 }
 
 type Result struct {
-	Module       string           `json:"module"`
-	Dependency   model.Dependency `json:"dependency"`
-	Status       string           `json:"status"`
-	Reason       string           `json:"reason,omitempty"`
-	Patch        string           `json:"patch,omitempty"`
-	Minor        string           `json:"minor,omitempty"`
-	Major        string           `json:"major,omitempty"`
-	Latest       string           `json:"latest,omitempty"`
-	RepositoryID string           `json:"repositoryId,omitempty"`
-	// IncompleteRepositories lists the repositories (IDs as configured) whose
-	// lookup failed while others answered: Status is decided without them,
-	// so a newer version they hold may be missing.
-	IncompleteRepositories []string `json:"incompleteRepositories,omitempty"`
+	Module     string           `json:"module"`
+	Dependency model.Dependency `json:"dependency"`
+	Status     string           `json:"status"`
+	Reason     string           `json:"reason,omitempty"`
+	Patch      string           `json:"patch,omitempty"`
+	Minor      string           `json:"minor,omitempty"`
+	Major      string           `json:"major,omitempty"`
+	Latest     string           `json:"latest,omitempty"`
+	// RepositoryID names, as messages do (its ID, else its host), the
+	// repository that supplied Latest, else the one that lists the current
+	// version, else the first that had metadata for the dependency. Empty
+	// when no repository had any (missing, failed, not looked up).
+	RepositoryID string `json:"repositoryId,omitempty"`
+	// FailedRepositories lists the repositories (named as RepositoryID is)
+	// whose lookup failed while others answered: Status is decided without
+	// them, so a newer version they hold may be missing.
+	FailedRepositories []string `json:"failedRepositories,omitempty"`
 	// Relocation is set when the POM of Latest only points to new coordinates.
 	Relocation *metadata.Relocation `json:"relocation,omitempty"`
 	// ScalaVersions lists the Scala versions whose build declares the
@@ -76,20 +82,19 @@ type Report struct {
 	Errors  []string       `json:"errors"`
 }
 
-func (r *Report) Outdated() int {
-	n := 0
-	for _, v := range r.Results {
-		if v.Status == "outdated" {
-			n++
-		}
-	}
-	return n
-}
+func (r *Report) Outdated() int { return r.count("outdated") }
 
-func (r *Report) Unchecked() int {
+// Unchecked counts the results with status unchecked. Missing ones are
+// counted by Missing; both make a check incomplete.
+func (r *Report) Unchecked() int { return r.count("unchecked") }
+
+// Missing counts the results no declared repository has.
+func (r *Report) Missing() int { return r.count("missing") }
+
+func (r *Report) count(status string) int {
 	n := 0
 	for _, v := range r.Results {
-		if v.Status == "unchecked" || v.Status == "missing" {
+		if v.Status == status {
 			n++
 		}
 	}
@@ -116,13 +121,34 @@ func matches(patterns []string, value string) bool {
 	return false
 }
 
+// managed reports whether owner names a version owner the check leaves
+// alone: one of the words below, alone or followed by a separator such as a
+// space ("bom org.example:bom", "platform(project(:versions))"). A longer word
+// ("bombastic", "parentheses") is only informational, like "property x".
 func managed(owner string) bool {
-	for _, prefix := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform"} {
-		if strings.HasPrefix(owner, prefix) {
+	for _, word := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform"} {
+		rest, ok := strings.CutPrefix(owner, word)
+		if !ok {
+			continue
+		}
+		if rest == "" {
+			return true
+		}
+		next, _ := utf8.DecodeRuneInString(rest)
+		if !unicode.IsLetter(next) && !unicode.IsDigit(next) && !strings.ContainsRune("-_.", next) {
 			return true
 		}
 	}
 	return false
+}
+
+// CheckPattern reports an error for an --include or --exclude pattern that
+// is not a valid glob.
+func CheckPattern(pattern string) error {
+	if _, err := path.Match(pattern, ""); err != nil {
+		return fmt.Errorf("invalid coordinate filter %q: %v", pattern, err)
+	}
+	return nil
 }
 
 // Run preserves declaration and repository order independently of request timing.
@@ -130,8 +156,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	report := &Report{Project: p, Results: []Result{}, Errors: []string{}}
 	for _, patterns := range [][]string{opts.Include, opts.Exclude} {
 		for _, pattern := range patterns {
-			if _, err := path.Match(pattern, ""); err != nil {
-				report.Errors = append(report.Errors, fmt.Sprintf("invalid coordinate filter %q: %v", pattern, err))
+			if err := CheckPattern(pattern); err != nil {
+				report.Errors = append(report.Errors, err.Error())
 			}
 		}
 	}
@@ -169,6 +195,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				repos = m.PluginRepositories
 			}
 			r := Result{Module: m.Name, Dependency: d, Status: "unchecked", ScalaVersions: row.scalaVersions}
+			// The model's kind defaults to library; results always carry one.
+			if r.Dependency.Kind == "" {
+				r.Dependency.Kind = model.KindLibrary
+			}
 			var deps []*lookup
 			var cross [][]*lookup
 			var content []*model.RepositoryContent
@@ -219,8 +249,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			switch {
 			case managed(d.ManagedBy):
 				r.Status = "managed"
-			case d.Unchecked != "":
-				r.Reason = d.Unchecked
+			case d.UncheckedReason != "":
+				r.Reason = d.UncheckedReason
 			case version.IsDynamic(d.Version):
 				r.Reason = "dynamic version"
 			case strings.TrimSpace(d.Version) == "":
@@ -449,7 +479,7 @@ func failures(jobs []*lookup, results []Result, sources [][]*lookup) []string {
 		byJob[job] = f
 	}
 	for i, deps := range sources {
-		if len(results[i].IncompleteRepositories) == 0 {
+		if len(results[i].FailedRepositories) == 0 {
 			continue
 		}
 		for _, job := range deps {
@@ -579,7 +609,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 			hasVersions = true
 			order := version.Compare(v, d.Version)
 			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
-				r.RepositoryID = repo.repo.ID
+				r.RepositoryID = repoLabel(repo.repo)
 			}
 			// Maven orders unknown qualifiers above the release (1.0-dev > 1.0);
 			// the release of a recognised pre-release is still an update.
@@ -612,7 +642,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 			}
 			if r.Latest == "" || version.Compare(v, r.Latest) > 0 {
 				r.Latest = v
-				r.RepositoryID = repo.repo.ID
+				r.RepositoryID = repoLabel(repo.repo)
 				latest = repo
 			}
 		}
@@ -634,9 +664,23 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 		r.Reason = "missing from declared repositories"
 	}
 	if hasVersions {
-		r.IncompleteRepositories = failed
+		r.FailedRepositories = failed
+	}
+	if r.RepositoryID == "" {
+		r.RepositoryID = answeredBy(repos)
 	}
 	return latest
+}
+
+// answeredBy names the first repository that had metadata for a lookup, or
+// "" when none had.
+func answeredBy(lookups []*lookup) string {
+	for _, l := range lookups {
+		if l.err == nil && l.versions != nil {
+			return repoLabel(l.repo)
+		}
+	}
+	return ""
 }
 
 // redactUserinfo removes credentials from a repository ID that is a URL.

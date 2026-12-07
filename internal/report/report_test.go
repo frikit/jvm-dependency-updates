@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -73,7 +74,8 @@ func TestDisplayOptions(t *testing.T) {
 		if err := Write(&shown, example(), format, Options{ShowCurrent: true, Color: true}); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(plain.String(), "stable") || !strings.Contains(shown.String(), "stable") {
+		// JSON lists every row; --show-current only changes text and markdown.
+		if strings.Contains(plain.String(), "stable") != (format == "json") || !strings.Contains(shown.String(), "stable") {
 			t.Error(format, "current visibility")
 		}
 		if strings.Contains(plain.String(), "owned") != (format == "json") || !strings.Contains(shown.String(), "parent org.example:parent") {
@@ -251,9 +253,9 @@ func TestColorDestination(t *testing.T) {
 	}
 }
 
-func TestIncompleteRepositories(t *testing.T) {
+func TestFailedRepositories(t *testing.T) {
 	mk := func(a, status string) check.Result {
-		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, IncompleteRepositories: []string{"private", "backup"}}
+		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, FailedRepositories: []string{"private", "backup"}}
 	}
 	current := mk("current", "current")
 	outdated := mk("outdated", "outdated")
@@ -276,7 +278,7 @@ func TestIncompleteRepositories(t *testing.T) {
 			"| org.test:current | library | 1 | | | | current (private, backup failed) |",
 			"| org.test:outdated [compile, test] | library | 1 | | 1.1 | | outdated (private, backup failed) |",
 		}},
-		{"json", []string{`"incompleteRepositories": [
+		{"json", []string{`"failedRepositories": [
         "private",
         "backup"
       ]`}},
@@ -293,7 +295,7 @@ func TestIncompleteRepositories(t *testing.T) {
 	}
 	// Rows with different failed repositories are not merged.
 	other := test
-	other.IncompleteRepositories = nil
+	other.FailedRepositories = nil
 	if rows := collapse([]check.Result{compile, other}); len(rows) != 2 {
 		t.Errorf("collapse merged rows with different incomplete repositories: %+v", rows)
 	}
@@ -330,6 +332,80 @@ func TestScalaVersionsLabel(t *testing.T) {
 			if !strings.Contains(b.String(), w) {
 				t.Errorf("%s: no %q in\n%s", format, w, b.String())
 			}
+		}
+	}
+}
+
+func TestMissingIsItsOwnStatus(t *testing.T) {
+	mk := func(a, status, reason string) check.Result {
+		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, Reason: reason}
+	}
+	r := &check.Report{Results: []check.Result{
+		mk("gone", "missing", "missing from declared repositories"),
+		mk("dynamic", "unchecked", "dynamic version"),
+		mk("other", "missing", "org.test:other_3 is missing from declared repositories"),
+	}}
+	cases := map[string]string{
+		"text": `app
+  Unchecked
+  org.test:dynamic  1  dynamic version
+
+  Missing
+  org.test:gone   1  missing from declared repositories
+  org.test:other  1  org.test:other_3 is missing from declared repositories
+
+0 outdated, 0 current, 1 unchecked, 2 missing
+`,
+		"markdown": `## app
+
+| Dependency | Kind | Current | Patch | Minor | Major | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| org.test:gone | library | 1 | | | | missing: missing from declared repositories |
+| org.test:dynamic | library | 1 | | | | unchecked: dynamic version |
+| org.test:other | library | 1 | | | | missing: org.test:other_3 is missing from declared repositories |
+
+0 outdated, 0 current, 1 unchecked, 2 missing
+`,
+	}
+	for format, want := range cases {
+		var b bytes.Buffer
+		if err := Write(&b, r, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if b.String() != want {
+			t.Errorf("%s:\n%s\nwant:\n%s", format, b.String(), want)
+		}
+	}
+	var b bytes.Buffer
+	if err := Write(&b, r, "json", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `"unchecked": 1,
+    "missing": 2,`) {
+		t.Errorf("json summary:\n%s", b.String())
+	}
+}
+
+// project.warnings and errors are always lists in the JSON report, even
+// where the model leaves warnings out.
+func TestJSONListsAlwaysPresent(t *testing.T) {
+	for _, warnings := range [][]string{nil, {}, {"w"}} {
+		r := &check.Report{Project: &model.Project{SchemaVersion: 1, Tool: "sbt", Modules: []model.Module{}, Warnings: warnings}}
+		var b bytes.Buffer
+		if err := Write(&b, r, "json", Options{}); err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Project map[string]any `json:"project"`
+			Results []any          `json:"results"`
+			Errors  []string       `json:"errors"`
+		}
+		if err := json.Unmarshal(b.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := doc.Project["warnings"].([]any)
+		if !ok || len(got) != len(warnings) || doc.Errors == nil || doc.Results == nil {
+			t.Errorf("warnings %v:\n%s", warnings, b.String())
 		}
 	}
 }

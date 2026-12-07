@@ -152,7 +152,7 @@ func TestParseModel(t *testing.T) {
 		`"exclude":[{"group":"org\\.jetbrains.*","module":".*-for-ide","match":"regex"}],"snapshotsOnly":true}}]}]}`
 	m, err = parseModel([]byte(filtered))
 	want := &model.RepositoryContent{Include: []model.ContentRule{{Group: "com.android", Match: model.MatchSubgroups}},
-		Exclude: []model.ContentRule{{Group: `org\.jetbrains.*`, Module: ".*-for-ide", Match: model.MatchRegex}}, SnapshotsOnly: true}
+		Exclude: []model.ContentRule{{Group: `org\.jetbrains.*`, Artifact: ".*-for-ide", Match: model.MatchRegex}}, SnapshotsOnly: true}
 	if err != nil || !reflect.DeepEqual(m.Modules[0].Repositories[0].Content, want) {
 		t.Fatalf("model %v, err %v", m, err)
 	}
@@ -194,7 +194,7 @@ func fixtureModules(t *testing.T, fixture string) map[string]model.Module {
 func wantDependency(t *testing.T, m model.Module, group, artifact, version, scope, kind string) {
 	t.Helper()
 	for _, d := range m.Dependencies {
-		if d.Group == group && d.Artifact == artifact && d.Version == version && d.Scope == scope && d.Kind == kind && d.Unchecked == "" {
+		if d.Group == group && d.Artifact == artifact && d.Version == version && d.Scope == scope && d.Kind == kind && d.UncheckedReason == "" {
 			return
 		}
 	}
@@ -289,7 +289,7 @@ func TestContentFilterRepositories(t *testing.T) {
 		t.Fatalf("unexpected dependencies: %v", m.Dependencies)
 	}
 	for _, d := range m.Dependencies {
-		if (d.Unchecked == "") != (d.Artifact == "internal") {
+		if (d.UncheckedReason == "") != (d.Artifact == "internal") {
 			t.Errorf("unexpected dependency: %+v", d)
 		}
 	}
@@ -315,8 +315,8 @@ func wantUnchecked(t *testing.T, m model.Module, group, artifact, reason string)
 	t.Helper()
 	for _, d := range m.Dependencies {
 		if d.Group == group && d.Artifact == artifact {
-			if d.Unchecked != reason {
-				t.Errorf("%s:%s unchecked %q, want %q", group, artifact, d.Unchecked, reason)
+			if d.UncheckedReason != reason {
+				t.Errorf("%s:%s unchecked %q, want %q", group, artifact, d.UncheckedReason, reason)
 			}
 			return
 		}
@@ -334,15 +334,15 @@ func TestIntegrationContent(t *testing.T) {
 	wantUnchecked(t, root, "com.example", "pinned", "Repository pinned content filter selects versions")
 	wantUnchecked(t, root, "org.compile", "lib", "Repository compileOnly content filter depends on configurations")
 	android := model.ContentRule{Group: "com.android", Match: model.MatchSubgroups}
-	forIde := model.ContentRule{Group: "org.jetbrains.kotlin", Module: ".*-for-ide", Match: model.MatchRegex}
+	forIde := model.ContentRule{Group: "org.jetbrains.kotlin", Artifact: ".*-for-ide", Match: model.MatchRegex}
 	contents := map[string]*model.RepositoryContent{
 		"Google":    {Include: []model.ContentRule{android}, Exclude: []model.ContentRule{forIde}},
 		"intellij":  {Include: []model.ContentRule{forIde}, Exclude: []model.ContentRule{android}},
 		"snapshots": {Exclude: []model.ContentRule{android, forIde}, SnapshotsOnly: true},
 		// includeModule is stored as a regular expression.
-		"releases": {Include: []model.ContentRule{{Group: "org.example", Module: "plain", Match: model.MatchRegex}},
+		"releases": {Include: []model.ContentRule{{Group: "org.example", Artifact: "plain", Match: model.MatchRegex}},
 			Exclude: []model.ContentRule{android, forIde}, ReleasesOnly: true},
-		"pinned":      {Include: []model.ContentRule{{Group: "com.example", Module: "pinned"}}, Exclude: []model.ContentRule{android, forIde}},
+		"pinned":      {Include: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}, Exclude: []model.ContentRule{android, forIde}},
 		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{android, forIde}},
 		// mavenCentral() is releases-only, which changes nothing there.
 		"MavenRepo": {Exclude: []model.ContentRule{android, forIde}},

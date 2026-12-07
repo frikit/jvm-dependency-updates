@@ -63,7 +63,7 @@ def repositoryContent(repo) {
             specs?.each { spec ->
                 def kind = spec.@matcherKind.name()
                 def rule = [group: spec.@group]
-                if (spec.@module != null) rule.module = spec.@module
+                if (spec.@module != null) rule.artifact = spec.@module
                 if (kind == 'REGEX') {
                     rule.match = 'regex'
                 } else if (kind == 'SUB_GROUP') {
@@ -81,7 +81,7 @@ def repositoryContent(repo) {
             }
         }
         // Gradle keeps the rules in hash sets; sort them for a stable export.
-        content.each { side, rules -> rules.sort { a, b -> a.group <=> b.group ?: a.module <=> b.module ?: a.match <=> b.match } }
+        content.each { side, rules -> rules.sort { a, b -> a.group <=> b.group ?: a.artifact <=> b.artifact ?: a.match <=> b.match } }
         if (descriptor.includedConfigurations || descriptor.excludedConfigurations) result.limits << 'configurations'
         if (descriptor.requiredAttributes) result.limits << 'attributes'
         if (descriptor.class.name.endsWith('MavenRepositoryContentDescriptor')) {
@@ -109,9 +109,9 @@ def repositoryFilters(handler) {
 
 // The same as the jvmup check: equal, a subgroup or a whole-value regex.
 def ruleMatches(rule, String group, String module) {
-    if (rule.match == 'regex') return group ==~ rule.group && (rule.module == null || module ==~ rule.module)
+    if (rule.match == 'regex') return group ==~ rule.group && (rule.artifact == null || module ==~ rule.artifact)
     (group == rule.group || rule.match == 'subgroups' && group.startsWith(rule.group + '.')) &&
-        (rule.module == null || module == rule.module)
+        (rule.artifact == null || module == rule.artifact)
 }
 
 def admitsModule(content, String group, String module) {
@@ -140,9 +140,9 @@ def filterLimit(filters, String group, String module) {
 
 def applyFilterLimits(deps, filters) {
     deps.each { dep ->
-        if (!dep.unchecked && dep.group) {
+        if (!dep.uncheckedReason && dep.group) {
             def limit = filterLimit(filters, dep.group, dep.artifact)
-            if (limit) dep.unchecked = limit
+            if (limit) dep.uncheckedReason = limit
         }
     }
 }
@@ -156,7 +156,7 @@ def declaration(dep, scope, kind) {
     def version = constraint.strictVersion ?: constraint.requiredVersion ?: constraint.preferredVersion
     def result = [group: dep.group ?: '', artifact: dep.name, version: version, scope: scope, kind: kind]
     if (!dep.group) {
-        result.unchecked = 'No declared group'
+        result.uncheckedReason = 'No declared group'
     } else if (!version) {
         // A versionless declaration takes its version from a platform/BOM, a
         // constraint or a dependency-management plugin, which own the update.
@@ -354,7 +354,7 @@ def libraryDependencies(project) {
             if (embeddedKotlin && dep.group == 'org.jetbrains.kotlin') return
             if (sourceSetScope) dep.sourceSetScope = true
             deps << dep
-            if (substituted == null || dep.unchecked || dep.managedBy) return
+            if (substituted == null || dep.uncheckedReason || dep.managedBy) return
             def outcomes
             try {
                 outcomes = substituted(config, it).collect { target -> substitution(target, it, config.name, buildPath) }
@@ -362,7 +362,7 @@ def libraryDependencies(project) {
                 return
             }
             // The declared module is not checked when no configuration uses it.
-            if (outcomes && outcomes.every { o -> o != null }) dep.unchecked = outcomes[0].reason
+            if (outcomes && outcomes.every { o -> o != null }) dep.uncheckedReason = outcomes[0].reason
             outcomes.findAll { o -> o?.row }.collect { o -> o.row }.unique().each { row ->
                 if (sourceSetScope) row.sourceSetScope = true
                 deps << row
@@ -400,7 +400,7 @@ gradle.settingsEvaluated { settings ->
             def requests = pluginRequests[project.path].unique()
             def plugins = requests.findAll { !it.gradleOwned }
             if (pluginRepositories.empty) {
-                plugins.each { it.unchecked = 'No unrestricted Maven plugin repository list' }
+                plugins.each { it.uncheckedReason = 'No unrestricted Maven plugin repository list' }
             }
             applyFilterLimits(plugins, pluginFilters)
             def repos = project.repositories
@@ -421,7 +421,7 @@ gradle.settingsEvaluated { settings ->
                 if (!requests.any { it.group == buildDep.group && it.artifact == buildDep.artifact && it.version == buildDep.version }) {
                     // The shared model has one repository list for both build and plugin kinds.
                     if (!sameRepositories) {
-                        buildDep.unchecked = 'Buildscript repository rules cannot be represented by the plugin repository list'
+                        buildDep.uncheckedReason = 'Buildscript repository rules cannot be represented by the plugin repository list'
                     }
                     applyFilterLimits([buildDep], buildFilters)
                     deps << buildDep

@@ -24,6 +24,7 @@ object Jvmup extends ExternalModule {
     code match {
       case 0 => Result.Success(())
       case 1 => Result.Failure("jvmup: updates available")
+      case 3 => Result.Failure("jvmup: check incomplete (exit 3)")
       case n => Result.Failure(s"jvmup failed (exit $n)")
     }
   }

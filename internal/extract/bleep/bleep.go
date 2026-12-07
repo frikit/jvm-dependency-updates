@@ -405,11 +405,11 @@ func (b *build) addModule(name string, p *project) error {
 		if err != nil {
 			return err
 		}
-		if d.Version == "" && d.Unchecked == "" {
+		if d.Version == "" && d.UncheckedReason == "" {
 			if len(managedBy) > 0 {
 				d.ManagedBy = "bom " + strings.Join(managedBy, ", ")
 			} else {
-				d.Unchecked = "no version and no BOM"
+				d.UncheckedReason = "no version and no BOM"
 			}
 		}
 		m.Dependencies = append(m.Dependencies, d)
@@ -448,23 +448,23 @@ func (b *build) dependency(n *yamlite.Node, p *project, scope string) (model.Dep
 	case len(parts) == 2 || len(parts) == 3:
 		parts = append(parts, "")[:3]
 	default:
-		d.Artifact, d.Unchecked = coordinate, "not a valid dependency string"
+		d.Artifact, d.UncheckedReason = coordinate, "not a valid dependency string"
 		return d, nil
 	}
 	d.Group, d.Name, d.Version = parts[0], parts[1], parts[2]
 	d.Artifact = d.Name
 	if d.Group == "" || d.Name == "" {
-		d.Artifact, d.Unchecked = coordinate, "not a valid dependency string"
+		d.Artifact, d.UncheckedReason = coordinate, "not a valid dependency string"
 		return d, nil
 	}
 	d.Version = b.expand(d.Version, p)
 	if strings.Contains(d.Version, "${") {
-		d.Unchecked = "unresolved placeholder in version " + d.Version
+		d.UncheckedReason = "unresolved placeholder in version " + d.Version
 	}
 	if opts.sbtPlugin {
 		d.Kind = model.KindPlugin
-		if d.Unchecked == "" {
-			d.Unchecked = "sbt plugin artifact names are not computed"
+		if d.UncheckedReason == "" {
+			d.UncheckedReason = "sbt plugin artifact names are not computed"
 		}
 	}
 	if cross == "" {
@@ -473,8 +473,8 @@ func (b *build) dependency(n *yamlite.Node, p *project, scope string) (model.Dep
 	}
 	d.CrossVersion = cross
 	if p.scala.value == "" {
-		if d.Unchecked == "" {
-			d.Unchecked = "Scala dependency in a project without a Scala version"
+		if d.UncheckedReason == "" {
+			d.UncheckedReason = "Scala dependency in a project without a Scala version"
 		}
 		return d, nil
 	}
@@ -484,18 +484,18 @@ func (b *build) dependency(n *yamlite.Node, p *project, scope string) (model.Dep
 		case "", "jvm":
 		case "js":
 			if p.js.value == "" {
-				d.Unchecked = "Scala.js project without platform.jsVersion"
+				d.UncheckedReason = "Scala.js project without platform.jsVersion"
 				return d, nil
 			}
 			platform = "sjs" + platformBinary(p.js.value)
 		case "native":
 			if p.native.value == "" {
-				d.Unchecked = "Scala Native project without platform.nativeVersion"
+				d.UncheckedReason = "Scala Native project without platform.nativeVersion"
 				return d, nil
 			}
 			platform = "native" + platformBinary(p.native.value)
 		default:
-			d.Unchecked = "unknown platform " + p.platform.value
+			d.UncheckedReason = "unknown platform " + p.platform.value
 			return d, nil
 		}
 	}
@@ -545,9 +545,9 @@ func (b *build) addBleepVersion(doc *yamlite.Node) {
 	}
 	switch {
 	case b.version == "":
-		d.Unchecked = "bleep.yaml has no $version"
+		d.UncheckedReason = "bleep.yaml has no $version"
 	case !strings.ContainsAny(b.version[:1], "0123456789"):
-		d.Unchecked = "$version is not a release number"
+		d.UncheckedReason = "$version is not a release number"
 	}
 	b.project.Modules = append(b.project.Modules, model.Module{
 		Name: buildModuleName, Dependencies: []model.Dependency{d}, Repositories: []model.Repository{model.MavenCentral},

@@ -166,13 +166,13 @@ func readModule(root, dir string, catalog map[string]library) (*model.Module, er
 	}
 	for i := range r.deps {
 		d := &r.deps[i]
-		if d.Version != "" || d.Unchecked != "" || d.Kind == model.KindBOM {
+		if d.Version != "" || d.UncheckedReason != "" || d.Kind == model.KindBOM {
 			continue
 		}
 		if len(r.bomOwners) > 0 {
 			d.ManagedBy = "bom " + strings.Join(r.bomOwners, ", ")
 		} else {
-			d.Unchecked = "no version and no BOM"
+			d.UncheckedReason = "no version and no BOM"
 		}
 	}
 	name, err := filepath.Rel(root, dir)
@@ -315,7 +315,7 @@ func (r *reader) dependency(file, section string, item *yamlite.Node) (model.Dep
 			if what == "" {
 				what, _ = e.Value.Get("path").Text()
 			}
-			return model.Dependency{Artifact: what, Scope: section, Source: &model.Source{File: file, Line: item.Line}, Unchecked: "Swift package, not a Maven dependency"}, nil
+			return model.Dependency{Artifact: what, Scope: section, Source: &model.Source{File: file, Line: item.Line}, UncheckedReason: "Swift package, not a Maven dependency"}, nil
 		case e.Value.Kind == yamlite.Map:
 			scope, _ = e.Value.Get("scope").Text()
 		default:
@@ -344,26 +344,26 @@ func (r *reader) dependency(file, section string, item *yamlite.Node) (model.Dep
 func (r *reader) coordinate(s string) model.Dependency {
 	switch {
 	case strings.HasPrefix(s, "//") || strings.HasPrefix(s, "."):
-		return model.Dependency{Artifact: s, Unchecked: "module dependency"}
+		return model.Dependency{Artifact: s, UncheckedReason: "module dependency"}
 	case strings.HasPrefix(s, "$"):
 		catalog, key, _ := strings.Cut(s[1:], ".")
 		if catalog != "libs" {
-			return model.Dependency{Artifact: s, Unchecked: "built-in $" + catalog + " catalog; its version comes from the toolchain settings"}
+			return model.Dependency{Artifact: s, UncheckedReason: "built-in $" + catalog + " catalog; its version comes from the toolchain settings"}
 		}
 		lib, ok := r.catalog[key]
 		if !ok {
-			return model.Dependency{Artifact: s, Unchecked: "not in the project catalog libs.versions.toml"}
+			return model.Dependency{Artifact: s, UncheckedReason: "not in the project catalog libs.versions.toml"}
 		}
 		d := model.Dependency{Group: lib.group, Artifact: lib.artifact, Version: lib.version, Source: &model.Source{File: lib.file, Line: lib.line}}
 		if d.Group == "" || d.Artifact == "" {
-			d.Artifact, d.Unchecked = s, "catalog entry has no module coordinates"
+			d.Artifact, d.UncheckedReason = s, "catalog entry has no module coordinates"
 		}
 		return d
 	}
 	coordinate, _, _ := strings.Cut(s, "@")
 	parts := strings.Split(coordinate, ":")
 	if len(parts) < 2 || len(parts) > 4 || slices.Contains(parts[:2], "") {
-		return model.Dependency{Artifact: s, Unchecked: "cannot read coordinates " + s}
+		return model.Dependency{Artifact: s, UncheckedReason: "cannot read coordinates " + s}
 	}
 	d := model.Dependency{Group: parts[0], Artifact: parts[1]}
 	if len(parts) > 2 {
@@ -437,11 +437,11 @@ func (w wrapper) module(root string) (*model.Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := model.Dependency{Group: w.group, Artifact: w.artifact, Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: 1}, Unchecked: "wrapper script pins no " + w.variable}
+	d := model.Dependency{Group: w.group, Artifact: w.artifact, Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: 1}, UncheckedReason: "wrapper script pins no " + w.variable}
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	version := regexp.MustCompile(`(?m)^` + w.variable + `=([A-Za-z0-9._+-]+)[ \t]*$`)
 	if loc := version.FindStringSubmatchIndex(text); loc != nil {
-		d.Version, d.Unchecked = text[loc[2]:loc[3]], ""
+		d.Version, d.UncheckedReason = text[loc[2]:loc[3]], ""
 		d.Source.Line = strings.Count(text[:loc[0]], "\n") + 1
 	}
 	repo := model.Repository{ID: "jetbrains-amper", URL: toolchainRepository}

@@ -41,7 +41,7 @@ func run(t *testing.T, files map[string]string) (*model.Project, string) {
 // managedBy unchecked @line.
 func summary(d model.Dependency) string {
 	s := d.Group + ":" + d.Artifact + ":" + d.Version
-	for _, extra := range []string{d.Kind, d.Scope, d.ManagedBy, d.Unchecked} {
+	for _, extra := range []string{d.Kind, d.Scope, d.ManagedBy, d.UncheckedReason} {
 		if extra != "" && extra != model.KindLibrary {
 			s += " " + extra
 		}
@@ -164,7 +164,7 @@ func TestUnevaluatedRepositories(t *testing.T) {
 maven.install(artifacts = ["a:b:1"], repositories = REPOS)
 `})
 	m := p.Modules[0]
-	if len(m.Repositories) != 0 || !strings.Contains(m.Dependencies[0].Unchecked, "repositories could not be evaluated") {
+	if len(m.Repositories) != 0 || !strings.Contains(m.Dependencies[0].UncheckedReason, "repositories could not be evaluated") {
 		t.Errorf("got %+v", m)
 	}
 }

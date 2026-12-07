@@ -208,11 +208,11 @@ func (cfg *config) artifact(file string, c *starlark.Call) model.Dependency {
 		cfg.scalaSuffix(c, &d)
 	}
 	switch {
-	case d.Unchecked != "":
+	case d.UncheckedReason != "":
 	case has(c, "jar"):
-		d.Unchecked = "provided by a local jar file"
+		d.UncheckedReason = "provided by a local jar file"
 	case has(c, "url"):
-		d.Unchecked = "downloaded from a fixed URL"
+		d.UncheckedReason = "downloaded from a fixed URL"
 	}
 	return d
 }
@@ -229,7 +229,7 @@ func (cfg *config) scalaSuffix(c *starlark.Call, d *model.Dependency) {
 	if v, ok := c.Arg("crossversion", -1); ok && v.Kind != starlark.None {
 		s, unknown := buildfiles.Text(v)
 		if unknown != "" || s != "binary" && s != "full" {
-			d.Unchecked = "unsupported crossversion " + s
+			d.UncheckedReason = "unsupported crossversion " + s
 			return
 		}
 		cross = s
@@ -238,7 +238,7 @@ func (cfg *config) scalaSuffix(c *starlark.Call, d *model.Dependency) {
 	if v, ok := c.Arg("resolve", -1); ok && v.Kind != starlark.None {
 		s, unknown := buildfiles.Text(v)
 		if unknown != "" {
-			d.Unchecked = "resolve could not be evaluated: " + unknown
+			d.UncheckedReason = "resolve could not be evaluated: " + unknown
 			return
 		}
 		resolve = s

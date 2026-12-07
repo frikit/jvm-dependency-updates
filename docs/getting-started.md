@@ -113,7 +113,7 @@ project (sbt build)
   org.scala-sbt:sbt                     1.9.9    -         -> 1.13.2  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-10 outdated (8 distinct), 0 current, 0 unchecked
+10 outdated (8 distinct), 0 current, 0 unchecked, 0 missing
 ```
 
 * One section per module. Build plugins and the build tool itself are in
@@ -141,7 +141,7 @@ Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. o
 See [troubleshooting](troubleshooting.md).
 
 Up-to-date and BOM-managed dependencies are hidden; add `--show-current` to
-list them.
+list them. `--format json` always lists them.
 
 ## 4. Next steps
 

@@ -52,9 +52,9 @@ func coreExtensions(root string) ([]model.Dependency, error) {
 		}
 		switch {
 		case strings.Contains(d.Group+d.Artifact+d.Version, "${"):
-			d.Unchecked = "Maven property in .mvn/extensions.xml"
+			d.UncheckedReason = "Maven property in .mvn/extensions.xml"
 		case d.Version == "":
-			d.Unchecked = "extension has no version"
+			d.UncheckedReason = "extension has no version"
 		}
 		deps = append(deps, d)
 	}

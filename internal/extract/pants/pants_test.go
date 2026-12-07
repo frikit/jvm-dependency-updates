@@ -47,8 +47,8 @@ func summary(m model.Module) string {
 		if d.Kind != model.KindLibrary {
 			s += " " + d.Kind
 		}
-		if d.Unchecked != "" {
-			s += " (" + d.Unchecked + ")"
+		if d.UncheckedReason != "" {
+			s += " (" + d.UncheckedReason + ")"
 		}
 		s += " @" + strconv.Itoa(d.Source.Line)
 		out = append(out, s)

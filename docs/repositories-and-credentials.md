@@ -45,7 +45,14 @@ overrides an earlier one:
 | 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
 The repository ID is the one the build gives it (sbt resolver name, Maven
-`<id>`, Gradle `name`). `jvmup export` shows it.
+`<id>`, Gradle `name`). Repositories the build does not name, such as Mill's
+and scala-cli's, are named by the URL's host, with the port when it is not
+the scheme's default: `https://repo.example.com/maven2` is
+`repo.example.com` (so `JVMUP_REPO_REPO_EXAMPLE_COM_USERNAME`), and
+`https://repo.example.com:8443/maven2` is `repo.example.com:8443`. Two such
+repositories on the same host share the ID and so its credentials.
+`jvmup export` shows the IDs; reports name a repository by its ID, or by its
+host when a model gives none.
 
 ### 1. sbt credentials files
 
@@ -290,11 +297,11 @@ a newer version held only by the failed repository can be missed. Those
 results keep their status (`outdated`, `current`) and counts, but name the
 failed repository: the text report adds `(sonatype-releases failed)` to the
 row, markdown adds it to the status, and JSON lists it in
-`incompleteRepositories`. The error line counts them as "results may be
+`failedRepositories` (named as in the error line). The error line counts them as "results may be
 stale"; it has no such note when no other repository answered (those
 dependencies are `unchecked`). When a `settings.xml` mirror was asked
 instead, the line names both: `private via mirror corp: …`. Use `--strict`
-to exit 2 when any repository failed. See
+to exit 3 when any repository failed. See
 [troubleshooting](troubleshooting.md) for common cases.
 
 ## Timeouts and concurrency

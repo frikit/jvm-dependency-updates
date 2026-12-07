@@ -61,6 +61,15 @@
       "module": "app",
       "dependency": {
         "group": "org.test",
+        "artifact": "stable",
+        "version": "3"
+      },
+      "status": "current"
+    },
+    {
+      "module": "app",
+      "dependency": {
+        "group": "org.test",
         "artifact": "cats-core_2.13",
         "name": "cats-core",
         "version": "2.9.0",
@@ -108,7 +117,8 @@
   "summary": {
     "outdated": 4,
     "current": 1,
-    "unchecked": 2,
+    "unchecked": 1,
+    "missing": 1,
     "managed": 1,
     "errors": 1
   }

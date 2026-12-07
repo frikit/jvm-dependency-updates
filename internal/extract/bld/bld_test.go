@@ -44,8 +44,8 @@ func render(m model.Module) []string {
 		if d.ManagedBy != "" {
 			s += " managed(" + d.ManagedBy + ")"
 		}
-		if d.Unchecked != "" {
-			s += " unchecked(" + d.Unchecked + ")"
+		if d.UncheckedReason != "" {
+			s += " unchecked(" + d.UncheckedReason + ")"
 		}
 		out = append(out, s)
 	}

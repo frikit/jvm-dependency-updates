@@ -20,7 +20,7 @@ project (sbt build)
   org.scala-sbt:sbt                     1.9.9    -         -> 1.13.1  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-4 outdated, 0 current, 0 unchecked
+4 outdated, 0 current, 0 unchecked, 0 missing
 ```
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle

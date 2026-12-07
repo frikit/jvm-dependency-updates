@@ -82,8 +82,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			}
 			d := dependency(file, c)
 			ruleRepos, unknown := repositories(c, repos)
-			if unknown != "" && d.Unchecked == "" {
-				d.Unchecked = "repository could not be evaluated: " + unknown
+			if unknown != "" && d.UncheckedReason == "" {
+				d.UncheckedReason = "repository could not be evaluated: " + unknown
 			}
 			// A rule with its own repositories gets its own module, so it is
 			// looked up only there.
@@ -149,7 +149,7 @@ func dependency(file string, c *starlark.Call) model.Dependency {
 	d := model.Dependency{Source: &model.Source{File: file, Line: c.Line}}
 	v, ok := c.Arg("id", 1)
 	if !ok {
-		d.Unchecked = "maven_jar has no id"
+		d.UncheckedReason = "maven_jar has no id"
 		return d
 	}
 	id, unknown := buildfiles.Text(v)
@@ -159,16 +159,16 @@ func dependency(file string, c *starlark.Call) model.Dependency {
 	parts := strings.Split(id, ":")
 	if len(parts) < 3 || len(parts) > 5 {
 		d.Artifact = buildfiles.Redact(id)
-		d.Unchecked = "cannot parse Maven id"
+		d.UncheckedReason = "cannot parse Maven id"
 		if unknown != "" {
-			d.Unchecked = unknown
+			d.UncheckedReason = unknown
 		}
 		return d
 	}
 	d.Group, d.Artifact, d.Version = parts[0], parts[1], parts[2]
 	d.Kind = buildfiles.Kind(d.Group, d.Artifact)
 	if unknown != "" && !v.Resolved(strings.Join(parts[:3], ":")) {
-		d.Unchecked = unknown
+		d.UncheckedReason = unknown
 	}
 	for _, flag := range []string{"test_only", "testonly"} {
 		if t, ok := c.Arg(flag, -1); ok && t.Kind == starlark.Bool && t.Str == "True" {

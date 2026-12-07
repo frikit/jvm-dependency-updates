@@ -146,7 +146,7 @@ func mergeNested(main *buildExport, nested []*buildExport) {
 			// Versionless declarations stay managed, as before.
 			if build := provided[d.Group+":"+d.Artifact]; build != "" && d.Version != "" && d.ManagedBy == "" &&
 				d.Kind != model.KindPlugin && d.Kind != model.KindBuildDep && build != p.Modules[i].Build {
-				d.Unchecked = "Built by included build " + build
+				d.UncheckedReason = "Built by included build " + build
 			}
 		}
 	}

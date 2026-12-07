@@ -337,9 +337,9 @@ func (b *build) add(c coords, src *model.Source, managed, system bool) {
 	}
 	switch {
 	case bad != "":
-		d.Unchecked = "unresolved property " + bad
+		d.UncheckedReason = "unresolved property " + bad
 	case system || c.scope == "system":
-		d.Unchecked = "system-scoped dependency"
+		d.UncheckedReason = "system-scoped dependency"
 	}
 	b.deps = append(b.deps, d)
 }
@@ -348,7 +348,7 @@ func (b *build) add(c coords, src *model.Source, managed, system bool) {
 func (b *build) manage() {
 	for i := range b.deps {
 		d := &b.deps[i]
-		if strings.TrimSpace(d.Version) != "" || d.Unchecked != "" {
+		if strings.TrimSpace(d.Version) != "" || d.UncheckedReason != "" {
 			continue
 		}
 		switch {

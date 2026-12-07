@@ -10,15 +10,17 @@ A 1.x release does not remove or change the meaning of any of these. It may
 add to them.
 
 * **Commands**: `jvmup [check]`, `jvmup export`, `jvmup check --model`,
-  `jvmup version`.
+  `jvmup version`, `jvmup help`.
 * **Flags** listed by `jvmup --help`, their defaults and their meaning
   ([usage](usage.md#flags)). Flags may come before or after the directory.
 * **Exit codes**: `0` the check ran, `1` updates found with
-  `--fail-on-updates`, `2` error or, with `--strict`, an incomplete check
-  ([usage](usage.md#exit-codes)). `2` wins over `1`.
+  `--fail-on-updates`, `2` error, `3` an incomplete check with `--strict`
+  ([usage](usage.md#exit-codes)). `2` wins over `3`, `3` over `1`.
 * **The JSON report** (`--format json`), version `schemaVersion: 1`
-  ([usage](usage.md#json)): its fields, their types and the status values
-  `outdated`, `current`, `managed`, `missing`, `unchecked`.
+  ([usage](usage.md#json)): its fields, their types, the status values
+  `outdated`, `current`, `managed`, `missing`, `unchecked` and the
+  `summary` counts of each, and that it lists every result whatever
+  `--show-current` says.
 * **The model** (`jvmup export`, `check --model`), version
   `schemaVersion: 1` ([the model](integration/model.md)). A 1.x release
   reads every model a 1.0 release reads.
