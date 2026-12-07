@@ -70,6 +70,39 @@ object with `group`, `artifact` and `version`. Only the newest version's POM
 is read; a failed read is ignored, and Ivy-layout repositories are not
 checked.
 
+## Maven version of plugin updates
+
+A Maven plugin can require a newer Maven than the build uses:
+maven-compiler-plugin 4.0.0-beta-5 needs Maven 4.0.0-rc-6, and
+versions-maven-plugin 2.26.0 needs 3.9.0. In a Maven build, `jvmup` reads
+the POM of each offered plugin version (patch, minor and major) and labels
+the versions whose `<prerequisites><maven>` is newer than the build's Maven:
+
+```
+org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0)  -
+```
+
+* The update is still offered and the row stays outdated: the label tells
+  you to upgrade Maven first, as versions-maven-plugin's "Require Maven
+  3.9.0 to use the following plugin updates" does. Older versions that the
+  build's Maven can run are not looked for.
+* The build's Maven is the wrapper's version
+  (`.mvn/wrapper/maven-wrapper.properties`), else the version of the Maven
+  that exported the build. A model file gives it in
+  [`toolVersion`](integration/model.md#project) with `"tool": "maven"`;
+  without it nothing is read or labelled.
+* `${property}` values are resolved from the plugin's POM and up to four
+  parent POMs in the same repository; a version range such as `[3.9.0,)`
+  counts as its lower bound.
+* Only `<prerequisites>` is read. Plugins that state their requirement only
+  in the jar's `META-INF/maven/plugin.xml` (`requiredMavenVersion`), such as
+  quarkus-maven-plugin and openapi-generator-maven-plugin, are not labelled,
+  nor are plugins that state none (spring-boot-maven-plugin,
+  kotlin-maven-plugin). A POM that cannot be read leaves the update
+  unlabelled; it is not an error.
+* JSON output carries `requiresMaven`, mapping each labelled version to the
+  Maven version it needs.
+
 ## Scala
 
 `org.scala-lang:scala-library`, `scala-reflect`, `scala-compiler` and

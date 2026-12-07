@@ -58,7 +58,7 @@ easiest way to see real examples.
 |---|---|---|
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
-| `toolVersion` | no | shown in reports |
+| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#4-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | printed on stderr before the report |
@@ -180,7 +180,7 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`incompleteRepositories`, `scalaVersions`, `crossArtifacts`) is described in
+`incompleteRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 

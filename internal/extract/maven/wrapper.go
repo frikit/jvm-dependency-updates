@@ -41,3 +41,21 @@ func wrapperDependency(root string) (*model.Dependency, error) {
 	}
 	return d, nil
 }
+
+// superPOM matches the origin comment a verbose effective POM gives values
+// from Maven's super POM: "org.apache.maven:maven-model-builder:3.9.11:super-pom"
+// in Maven 3, "org.apache.maven:maven-api-impl:<version>:super-pom-4.0.0" in Maven 4.
+var superPOM = regexp.MustCompile(`<!--\s*org\.apache\.maven:[A-Za-z0-9._-]+:([0-9][A-Za-z0-9._+-]*):super-pom\b`)
+
+// mavenVersion is the Maven version the build uses: the wrapper's
+// distribution, which the build declares, else the version of the Maven that
+// wrote the effective POM. "" when neither is known.
+func mavenVersion(effective []byte, wrapper *model.Dependency) string {
+	if wrapper != nil && wrapper.Unchecked == "" && wrapper.Version != "" {
+		return wrapper.Version
+	}
+	if m := superPOM.FindSubmatch(effective); m != nil {
+		return string(m[1])
+	}
+	return ""
+}

@@ -27,6 +27,13 @@ type RelocationClient interface {
 	Relocation(context.Context, model.Repository, string, string, string) (*metadata.Relocation, error)
 }
 
+// MavenRequirementClient is implemented by metadata clients that can read the
+// Maven version a plugin version's POM requires (<prerequisites><maven>). It
+// returns "" when the POM names none or it cannot be resolved.
+type MavenRequirementClient interface {
+	MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error)
+}
+
 type Options struct {
 	Concurrency      int
 	AllowPreRelease  bool
@@ -57,6 +64,10 @@ type Result struct {
 	// the module's cross builds use for this dependency. Patch, Minor and
 	// Major only offer versions published for all of them.
 	CrossArtifacts []string `json:"crossArtifacts,omitempty"`
+	// RequiresMaven maps each of Patch, Minor and Major that needs a newer
+	// Maven than the build runs (Project.ToolVersion of a Maven build) to the
+	// Maven version its plugin POM requires. Plugin rows only.
+	RequiresMaven map[string]string `json:"requiresMaven,omitempty"`
 }
 
 type Report struct {
@@ -246,8 +257,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	}
 	fetch(ctx, client, jobs, opts.Concurrency)
 	latest := make([]*lookup, len(sources))
+	// answered holds, per result, the lookups its own versions came from.
+	answered := make([][]*lookup, len(sources))
 	for i, deps := range sources {
 		deps = served(deps, contents[i])
+		answered[i] = deps
 		switch {
 		case len(crossSources[i]) > 0:
 			cross := make([][]*lookup, len(crossSources[i]))
@@ -266,10 +280,92 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		}
 	}
 	report.Errors = append(report.Errors, failures(jobs, report.Results, sources)...)
+	// Both read POMs; the metadata client reads each POM once for both.
+	var poms sync.WaitGroup
 	if rc, ok := client.(RelocationClient); ok {
-		relocations(ctx, rc, report.Results, latest, opts.Concurrency)
+		poms.Go(func() { relocations(ctx, rc, report.Results, latest, opts.Concurrency) })
 	}
+	if mc, ok := client.(MavenRequirementClient); ok && p.Tool == "maven" && strings.TrimSpace(p.ToolVersion) != "" {
+		poms.Go(func() {
+			mavenRequirements(ctx, mc, strings.TrimSpace(p.ToolVersion), report.Results, answered, opts.Concurrency)
+		})
+	}
+	poms.Wait()
 	return report
+}
+
+// mavenRequirements labels the updates of Maven plugins whose POM requires a
+// newer Maven than the build's. Only the offered versions' POMs are read, at
+// most three per plugin; a failed read leaves the update unlabelled.
+func mavenRequirements(ctx context.Context, client MavenRequirementClient, buildMaven string, results []Result, answered [][]*lookup, n int) {
+	type key struct {
+		repo                     model.Repository
+		group, artifact, version string
+	}
+	required := map[key]string{}
+	var keys []key
+	// slot finds the repository that offered v to results[i].
+	slot := func(i int, v string) (key, bool) {
+		for _, job := range answered[i] {
+			if job.err == nil && job.repo.Layout != "ivy" && slices.Contains(job.versions, v) {
+				return key{job.repo, job.group, job.artifact, v}, true
+			}
+		}
+		return key{}, false
+	}
+	// Results are read by field: relocations fills another field meanwhile.
+	offered := func(r *Result) []string {
+		if r.Status != "outdated" || r.Dependency.Kind != model.KindPlugin {
+			return nil
+		}
+		return slices.DeleteFunc([]string{r.Patch, r.Minor, r.Major}, func(v string) bool { return v == "" })
+	}
+	for i := range results {
+		for _, v := range offered(&results[i]) {
+			if k, ok := slot(i, v); ok {
+				if _, seen := required[k]; !seen {
+					required[k] = ""
+					keys = append(keys, k)
+				}
+			}
+		}
+	}
+	if n <= 0 {
+		n = 16
+	}
+	var mu sync.Mutex
+	queue := make(chan key)
+	var workers sync.WaitGroup
+	for range min(n, len(keys)) {
+		workers.Go(func() {
+			for k := range queue {
+				if ctx.Err() != nil {
+					continue
+				}
+				if req, err := client.MavenPrerequisite(ctx, k.repo, k.group, k.artifact, k.version); err == nil && req != "" {
+					mu.Lock()
+					required[k] = req
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	for _, k := range keys {
+		queue <- k
+	}
+	close(queue)
+	workers.Wait()
+	for i := range results {
+		for _, v := range offered(&results[i]) {
+			k, ok := slot(i, v)
+			if req := required[k]; ok && req != "" && version.Compare(req, buildMaven) > 0 {
+				if results[i].RequiresMaven == nil {
+					results[i].RequiresMaven = map[string]string{}
+				}
+				results[i].RequiresMaven[v] = req
+			}
+		}
+	}
 }
 
 // relocations marks results whose newest version is a relocation POM, such
@@ -282,7 +378,9 @@ func relocations(ctx context.Context, client RelocationClient, results []Result,
 	}
 	found := map[key]*metadata.Relocation{}
 	var keys []key
-	for i, r := range results {
+	// Results are read by field: mavenRequirements fills another field meanwhile.
+	for i := range results {
+		r := &results[i]
 		if latest[i] == nil || r.Latest == "" || latest[i].repo.Layout == "ivy" {
 			continue
 		}

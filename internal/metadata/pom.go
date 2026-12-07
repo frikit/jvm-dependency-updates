@@ -1,0 +1,268 @@
+package metadata
+
+import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// pomDoc holds the parts of a POM that the checks use.
+type pomDoc struct {
+	parent       struct{ group, artifact, version string }
+	relocation   *Relocation // as declared; empty fields are kept
+	prerequisite string      // <prerequisites><maven>, as declared
+	properties   map[string]string
+}
+
+type pomKey struct{ repo, group, artifact, version string }
+
+type pomCall struct {
+	done     chan struct{}
+	doc      *pomDoc
+	err      error
+	canceled bool
+}
+
+// pom reads the POM of group:artifact:version once per client: later calls
+// for the same repository and coordinate, concurrent or not, share the first
+// read and its error. It returns nil, nil when the repository has no such POM.
+func (c *Client) pom(ctx context.Context, repo model.Repository, group, artifact, version string) (*pomDoc, error) {
+	c.once.Do(c.init)
+	if c.initErr != nil {
+		return nil, c.initErr
+	}
+	parts := append(strings.Split(group, "."), artifact, version, artifact+"-"+version+".pom")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\%\x00") {
+			return nil, errors.New("invalid Maven coordinate")
+		}
+	}
+	k := pomKey{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact, version}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if c.poms == nil {
+			c.poms = make(map[pomKey]*pomCall)
+		}
+		if existing := c.poms[k]; existing != nil {
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-existing.done:
+				if existing.canceled {
+					continue
+				}
+				return existing.doc, existing.err
+			}
+		}
+		call := &pomCall{done: make(chan struct{})}
+		c.poms[k] = call
+		c.mu.Unlock()
+		call.doc, call.err = c.readPOM(ctx, repo, parts)
+		call.canceled = call.err != nil && ctx.Err() != nil
+		c.mu.Lock()
+		if call.canceled {
+			delete(c.poms, k)
+		}
+		close(call.done)
+		c.mu.Unlock()
+		return call.doc, call.err
+	}
+}
+
+func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []string) (*pomDoc, error) {
+	configured := repo
+	repo, err := c.settings.effective(repo)
+	if err != nil {
+		return nil, err
+	}
+	var body io.Reader
+	var u *url.URL
+	if !isFileURL(repo.URL) {
+		if u, err = url.Parse(repo.URL); err != nil {
+			return nil, errors.New("invalid repository URL")
+		}
+	}
+	switch {
+	case u == nil:
+		root, err := localPath(repo.URL, runtime.GOOS)
+		if err != nil {
+			return nil, err
+		}
+		f, err := os.Open(filepath.Join(root, filepath.Join(parts...)))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		body = f
+	case u.Host != "" && (u.Scheme == "http" || u.Scheme == "https"):
+		u = u.JoinPath(parts...)
+		select {
+		case c.slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		resp, _, err := c.get(ctx, repo, repo == configured, u)
+		<-c.slots
+		if err != nil {
+			return nil, errors.New("POM request failed: " + redactURLs(err.Error()))
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("POM request returned HTTP %d", resp.StatusCode)
+		}
+		body = resp.Body
+	default:
+		return nil, errors.New("expected an HTTP(S) or file repository URL")
+	}
+	return decodePOM(io.LimitReader(body, 4<<20))
+}
+
+func decodePOM(r io.Reader) (*pomDoc, error) {
+	type gav struct {
+		Group    string `xml:"groupId"`
+		Artifact string `xml:"artifactId"`
+		Version  string `xml:"version"`
+	}
+	var doc struct {
+		XMLName      xml.Name `xml:"project"`
+		Parent       gav      `xml:"parent"`
+		Relocation   *gav     `xml:"distributionManagement>relocation"`
+		Prerequisite string   `xml:"prerequisites>maven"`
+		Properties   struct {
+			Entries []struct {
+				XMLName xml.Name
+				Value   string `xml:",chardata"`
+			} `xml:",any"`
+		} `xml:"properties"`
+	}
+	dec := xml.NewDecoder(r)
+	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) { return input, nil }
+	// POMs may use entities such as &nbsp; in descriptions.
+	dec.Strict = false
+	if err := dec.Decode(&doc); err != nil {
+		return nil, errors.New("invalid POM XML")
+	}
+	p := &pomDoc{
+		prerequisite: strings.TrimSpace(doc.Prerequisite),
+		properties:   map[string]string{},
+	}
+	p.parent.group = strings.TrimSpace(doc.Parent.Group)
+	p.parent.artifact = strings.TrimSpace(doc.Parent.Artifact)
+	p.parent.version = strings.TrimSpace(doc.Parent.Version)
+	if doc.Relocation != nil {
+		p.relocation = &Relocation{doc.Relocation.Group, doc.Relocation.Artifact, doc.Relocation.Version}
+	}
+	for _, e := range doc.Properties.Entries {
+		p.properties[e.XMLName.Local] = strings.TrimSpace(e.Value)
+	}
+	return p, nil
+}
+
+// maxParents bounds the parent POMs read to resolve one property.
+const maxParents = 4
+
+var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
+
+// MavenPrerequisite returns the lowest Maven version that the POM of
+// group:artifact:version requires in <prerequisites><maven>, which
+// versions-maven-plugin also reads. Properties are resolved from the POM and
+// up to four parent POMs in the same repository. It returns "" when the POM
+// is absent, declares no prerequisite (prerequisites are not inherited) or
+// the value cannot be resolved; an error only when a POM could not be read.
+func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string) (string, error) {
+	if repo.Layout == "ivy" {
+		return "", nil
+	}
+	doc, err := c.pom(ctx, repo, group, artifact, version)
+	if doc == nil || err != nil || doc.prerequisite == "" {
+		return "", err
+	}
+	// chain holds the POM and the parents read so far.
+	chain := []*pomDoc{doc}
+	var readErr error
+	lookup := func(name string) (string, bool) {
+		for i := 0; ; i++ {
+			if i == len(chain) {
+				last := chain[i-1]
+				if i > maxParents || last.parent.artifact == "" || readErr != nil {
+					return "", false
+				}
+				parent, err := c.pom(ctx, repo, last.parent.group, last.parent.artifact, last.parent.version)
+				if parent == nil || err != nil {
+					readErr = err
+					return "", false
+				}
+				chain = append(chain, parent)
+			}
+			p := chain[i]
+			// Built-in values are the requested POM's, also in a parent's properties.
+			if i == 0 {
+				switch name {
+				case "project.version", "pom.version", "version":
+					return version, true
+				case "project.groupId", "pom.groupId", "groupId":
+					return group, true
+				case "project.parent.version", "parent.version":
+					return p.parent.version, p.parent.version != ""
+				}
+			}
+			if v, ok := p.properties[name]; ok {
+				return v, true
+			}
+		}
+	}
+	value := doc.prerequisite
+	for range 10 {
+		if !strings.Contains(value, "${") {
+			break
+		}
+		value = pomProperty.ReplaceAllStringFunc(value, func(m string) string {
+			if v, ok := lookup(m[2 : len(m)-1]); ok {
+				return v
+			}
+			return m
+		})
+	}
+	if strings.Contains(value, "${") {
+		return "", readErr
+	}
+	return lowerBound(value), nil
+}
+
+// lowerBound returns the version itself, or the lower bound of a range such
+// as [3.9.0,); "" when there is none or it does not start with a digit.
+func lowerBound(v string) string {
+	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(") {
+		v = strings.TrimLeft(v, "[(")
+		if end := strings.IndexAny(v, ",])"); end >= 0 {
+			v = v[:end]
+		}
+		v = strings.TrimSpace(v)
+	}
+	if v == "" || v[0] < '0' || v[0] > '9' || strings.ContainsAny(v, " ,[]()") {
+		return ""
+	}
+	return v
+}
