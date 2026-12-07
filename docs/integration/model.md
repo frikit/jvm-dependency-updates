@@ -180,7 +180,7 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`incompleteRepositories`, `scalaVersions`, `crossArtifacts`) is described in
+`incompleteRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 
