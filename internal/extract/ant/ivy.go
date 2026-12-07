@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -96,7 +97,7 @@ func (s *ivySettings) include(file string, n *node) {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: included Ivy settings %s were not read", file, n.line, target))
 			return
 		}
-		target = u.Path
+		target = fileURLPath(u, runtime.GOOS)
 	}
 	target = resolvePath(file, target)
 	if _, err := os.Stat(target); err != nil {
@@ -216,4 +217,14 @@ func resolvePath(from, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Join(filepath.Dir(from), p)
+}
+
+// fileURLPath is the local path a file: URL names. On Windows the path of
+// file:///C:/x is /C:/x, which names C:\x.
+func fileURLPath(u *url.URL, goos string) string {
+	p := u.Path
+	if goos == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p)
 }

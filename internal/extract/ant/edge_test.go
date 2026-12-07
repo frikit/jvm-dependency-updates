@@ -2,6 +2,7 @@ package ant
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -252,6 +253,21 @@ func TestHelpers(t *testing.T) {
 	for label, want := range map[string]bool{"ISO-8859-1": true, "cp1252": true, "US-ASCII": true, "UTF-8": false, "utf-16": false} {
 		if got := singleByte(label); got != want {
 			t.Errorf("singleByte(%q) = %v", label, got)
+		}
+	}
+	for _, tc := range []struct{ raw, goos, want string }{
+		{"file:///C:/ivy/settings.xml", "windows", filepath.FromSlash("C:/ivy/settings.xml")},
+		{"file:/C:/ivy/settings.xml", "windows", filepath.FromSlash("C:/ivy/settings.xml")},
+		{"file:///home/me/settings.xml", "windows", filepath.FromSlash("/home/me/settings.xml")},
+		{"file:///C:/ivy/settings.xml", "linux", filepath.FromSlash("/C:/ivy/settings.xml")},
+		{"file:///home/me/settings.xml", "linux", filepath.FromSlash("/home/me/settings.xml")},
+	} {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fileURLPath(u, tc.goos); got != tc.want {
+			t.Errorf("fileURLPath(%s, %s) = %q, want %q", tc.raw, tc.goos, got, tc.want)
 		}
 	}
 	at := lineCounter([]byte("a\nb\nc"))

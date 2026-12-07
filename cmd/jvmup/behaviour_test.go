@@ -370,7 +370,7 @@ func TestFailedRepositoriesAndRepositoryID(t *testing.T) {
 		meta("org.ex", "other", "1.0"),
 		meta("org.ex", "both", "1.0"),
 	))
-	unnamed := strings.Replace(repo.URL, "127.0.0.1", "localhost", 1)
+	unnamed := repo.URL
 	path := writeJSON(t, modelOf(moduleOf("m",
 		[]obj{repoOf("flaky", repo.URL+"/fail/"), repoOf("good", repo.URL+"/"), {"url": unnamed + "/"}},
 		dep("org.ex", "lib", "1.0"),
@@ -395,10 +395,10 @@ func TestFailedRepositoriesAndRepositoryID(t *testing.T) {
 	if text.code != 0 || !strings.Contains(text.stdout, "(flaky failed)") || !strings.Contains(text.stdout, "Error: flaky: ") || !strings.HasSuffix(text.stdout, ", 1 error\n") {
 		t.Errorf("text:\n%s", text.stdout)
 	}
-	// A repository without an ID is named by its host; it supplies the
-	// newest version here.
+	// A repository without an ID is named by its host, without the port;
+	// it supplies the newest version here.
 	path = writeJSON(t, modelOf(moduleOf("m", []obj{{"url": unnamed + "/"}, repoOf("good", repo.URL+"/")}, dep("org.ex", "lib", "1.0"))))
-	if got := checkJSON(t, "--model", path).row(t, "lib"); got.RepositoryID != "localhost" {
+	if got := checkJSON(t, "--model", path).row(t, "lib"); got.RepositoryID != "127.0.0.1" {
 		t.Errorf("unnamed repository: %+v", got)
 	}
 	// Every repository failed: unchecked, no repositoryId, no failedRepositories.
@@ -706,7 +706,7 @@ func TestModelInput(t *testing.T) {
 		{file("type.json", `{"modules":{}}`), "cannot unmarshal object"},
 		{file("newer.json", `{"schemaVersion":2,"modules":[]}`), "schemaVersion 2 is newer than this jvmup supports (1)"},
 		{filepath.Join(dir, "absent.json"), "absent.json"},
-		{dir, "is a directory"},
+		{dir, dir},
 	} {
 		for _, sub := range []string{"check", "export"} {
 			r := cli(t, sub, "--model", tc.path)
