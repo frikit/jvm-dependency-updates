@@ -39,12 +39,18 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	}
 	if format == "json" {
 		output := struct {
-			SchemaVersion int `json:"schemaVersion"`
-			check.Report
-			Summary summary `json:"summary"`
-		}{ReportSchemaVersion, *r, counts}
-		output.Results = visible
-		output.Project = publicProject(r.Project)
+			SchemaVersion int            `json:"schemaVersion"`
+			Project       *jsonProject   `json:"project"`
+			Results       []check.Result `json:"results"`
+			Errors        []string       `json:"errors"`
+			Summary       summary        `json:"summary"`
+		}{SchemaVersion: ReportSchemaVersion, Results: visible, Errors: r.Errors, Summary: counts}
+		if p := publicProject(r.Project); p != nil {
+			output.Project = &jsonProject{Project: p, Warnings: p.Warnings}
+			if output.Project.Warnings == nil {
+				output.Project.Warnings = []string{}
+			}
+		}
 		if output.Errors == nil {
 			output.Errors = []string{}
 		}
@@ -187,6 +193,13 @@ func collapse(rows []check.Result) []check.Result {
 		merged[i].Dependency.Scope = strings.Join(scopes[i], ", ")
 	}
 	return merged
+}
+
+// jsonProject is the model in the JSON report: project.warnings is always a
+// list, like errors, where the model leaves it out when empty.
+type jsonProject struct {
+	*model.Project
+	Warnings []string `json:"warnings"`
 }
 
 func publicProject(p *model.Project) *model.Project {

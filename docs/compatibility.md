@@ -17,8 +17,10 @@ add to them.
   `--fail-on-updates`, `2` error, `3` an incomplete check with `--strict`
   ([usage](usage.md#exit-codes)). `2` wins over `3`, `3` over `1`.
 * **The JSON report** (`--format json`), version `schemaVersion: 1`
-  ([usage](usage.md#json)): its fields, their types and the status values
-  `outdated`, `current`, `managed`, `missing`, `unchecked`.
+  ([usage](usage.md#json)): its fields, their types, the status values
+  `outdated`, `current`, `managed`, `missing`, `unchecked` and the
+  `summary` counts of each, and that it lists every result whatever
+  `--show-current` says.
 * **The model** (`jvmup export`, `check --model`), version
   `schemaVersion: 1` ([the model](integration/model.md)). A 1.x release
   reads every model a 1.0 release reads.

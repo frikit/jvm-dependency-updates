@@ -51,7 +51,8 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 * Unit tests use local `httptest` servers for repositories; never call the
   real internet from a unit test.
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
-  build tools on `PATH` and download dependencies on first run.
+  build tools on `PATH` and download dependencies on first run. The variable
+  is for this repository's tests only; the binary does not read it.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

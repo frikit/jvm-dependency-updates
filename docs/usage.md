@@ -26,7 +26,7 @@ on the flags that only change the check or the report (`--format`,
 | `--show-current` | off | also list up-to-date and managed dependencies in text and markdown (JSON always lists them) |
 | `--include PATTERN` | all | only check `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
-| `--tool sbt\|mill\|maven\|gradle` | detect | skip detection |
+| `--tool NAME` | detect | skip detection and use this tool: `sbt`, `mill`, `gradle`, `maven`, `bazel`, `pants`, `please`, `buck2`, `amper`, `bleep`, `jeka`, `bld`, `leiningen`, `clojure`, `ant`, `scala-cli` or `scripts` (see [detection](#detection)) |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
@@ -149,6 +149,10 @@ status, with or without `--show-current`, and the summary counts them:
   version of the [model](integration/model.md), which is separate.
 * `status`: `outdated`, `current`, `managed`, `missing` or `unchecked`
   (see [version rules](version-rules.md#statuses)).
+* `reason`: why a `missing` or `unchecked` row was not decided, e.g.
+  `dynamic version`, `repository lookup failed`, `missing from declared
+  repositories`, or the exporter's `uncheckedReason`. Omitted for the other
+  statuses. The wording may change between releases; match on `status`.
 * `patch`, `minor`, `major`: newest eligible version per level; omitted when
   there is none. `latest` is the newest of the three.
 * `dependency` is the model entry (see [the model](integration/model.md)),
@@ -182,6 +186,9 @@ status, with or without `--show-current`, and the summary counts them:
   `unchecked`, `missing` and `managed`, and the `errors`. `unchecked` and
   `missing` are counted apart (before 0.7.0 `summary.unchecked` counted
   both); `--strict` treats both as incomplete.
+
+* `errors` and `project.warnings` are always lists of strings, empty when
+  there are none.
 
 Example with `jq` — list outdated coordinates and their newest version:
 
@@ -224,7 +231,6 @@ jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model forma
 | `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
-| `JVMUP_INTEGRATION=1` | tests | run the integration tests that start real build tools |
 
 ## Examples
 

@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -382,5 +383,29 @@ func TestMissingIsItsOwnStatus(t *testing.T) {
 	if !strings.Contains(b.String(), `"unchecked": 1,
     "missing": 2,`) {
 		t.Errorf("json summary:\n%s", b.String())
+	}
+}
+
+// project.warnings and errors are always lists in the JSON report, even
+// where the model leaves warnings out.
+func TestJSONListsAlwaysPresent(t *testing.T) {
+	for _, warnings := range [][]string{nil, {}, {"w"}} {
+		r := &check.Report{Project: &model.Project{SchemaVersion: 1, Tool: "sbt", Modules: []model.Module{}, Warnings: warnings}}
+		var b bytes.Buffer
+		if err := Write(&b, r, "json", Options{}); err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Project map[string]any `json:"project"`
+			Results []any          `json:"results"`
+			Errors  []string       `json:"errors"`
+		}
+		if err := json.Unmarshal(b.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := doc.Project["warnings"].([]any)
+		if !ok || len(got) != len(warnings) || doc.Errors == nil || doc.Results == nil {
+			t.Errorf("warnings %v:\n%s", warnings, b.String())
+		}
 	}
 }

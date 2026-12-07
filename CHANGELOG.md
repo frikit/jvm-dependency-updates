@@ -78,6 +78,12 @@ change behaviour.
   new field names.
 - `jvmup help`, `-h` and `--help` print the usage on stdout and exit 0.
   `help` was taken as a directory name before.
+- JSON report: `project.warnings` is always a list, empty when there are no
+  warnings, like `errors` (it was left out when empty).
+- Docs: the `--tool` flag lists all 17 tools, the JSON fields `reason` and
+  `repositoryId` are described, and `JVMUP_INTEGRATION` moved from the
+  public environment variables to CONTRIBUTING (it only affects this
+  repository's tests).
 
 ## 0.6.0 — 2026-12-07
 
