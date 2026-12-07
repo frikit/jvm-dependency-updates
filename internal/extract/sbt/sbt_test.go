@@ -115,3 +115,23 @@ func TestExportInTempDirWithSpaces(t *testing.T) {
 		}
 	})
 }
+
+// The scalafmt version goes to the meta-build, looked up in its resolvers.
+func TestScalafmtVersion(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, ".scalafmt.conf")
+	if err := os.WriteFile(conf, []byte("runner.dialect = scala213\nversion = \"3.8.3\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := fakeTool(t, "write", "jvmupExport ", sample)
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := p.Modules[len(p.Modules)-1]
+	d := meta.Dependencies[len(meta.Dependencies)-1]
+	if meta.Name != metaModule || len(meta.Repositories) != 1 || d.Artifact != "scalafmt-core_2.13" || d.Name != "scalafmt" || d.Version != "3.8.3" ||
+		d.Kind != "build" || d.Source == nil || d.Source.File != conf || d.Source.Line != 2 {
+		t.Fatalf("meta module %+v", meta)
+	}
+}

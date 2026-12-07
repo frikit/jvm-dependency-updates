@@ -141,8 +141,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("sbt export: bad JSON: %w", err)
 	}
-	return toModel(dir, &raw), nil
+	p := toModel(dir, &raw)
+	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
+	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories))
+	return p, nil
 }
+
+// metaModule names the module of sbt itself and its plugins.
+const metaModule = "project (sbt build)"
 
 func toModel(dir string, raw *rawExport) *model.Project {
 	p := &model.Project{
@@ -167,7 +173,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 
 	// The meta-build: sbt itself, sbt plugins and other build dependencies.
 	meta := model.Module{
-		Name:               "project (sbt build)",
+		Name:               metaModule,
 		ScalaVersion:       raw.Meta.ScalaVersion,
 		ScalaBinaryVersion: raw.Meta.ScalaBinaryVersion,
 		Repositories:       repos(raw.Meta.Repositories),

@@ -298,3 +298,17 @@ func TestEndToEnd(t *testing.T) {
 		"munit_3 current ",
 	})
 }
+
+func TestScalafmtVersion(t *testing.T) {
+	p := extractDir(t, map[string]string{"project.scala": "//> using dep a:b:1\n", ".scalafmt.conf": "version = 3.8.3\n"})
+	m := p.Modules[0]
+	d := m.Dependencies[len(m.Dependencies)-1]
+	if d.Group != "org.scalameta" || d.Artifact != "scalafmt-core_2.13" || d.Version != "3.8.3" || d.Kind != model.KindBuildDep ||
+		d.Source == nil || filepath.Base(d.Source.File) != ".scalafmt.conf" || d.Source.Line != 1 || len(m.Repositories) == 0 {
+		t.Fatalf("module %+v", m)
+	}
+	p = extractDir(t, map[string]string{"project.scala": "//> using dep a:b:1\n", ".scalafmt.conf": "maxColumn = 100\n"})
+	if len(p.Warnings) != 1 || len(p.Modules[0].Dependencies) != 1 {
+		t.Fatalf("no version: %+v", p)
+	}
+}

@@ -119,8 +119,8 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   plugins and BOM imports declared inside profiles are not. Gradle included
   builds and `buildSrc` are not exported.
 * Not checked yet: other `crossScalaVersions`
-  than the current one, Maven plugin dependencies, `annotationProcessorPaths`,
-  `.mvn/extensions.xml` and the scalafmt version. See
+  than the current one, Maven plugin dependencies, `annotationProcessorPaths`
+  and `.mvn/extensions.xml`. See
   [the comparison](docs/comparison.md#what-jvmup-is-missing).
 * Plugins are not published to Maven Central or the Gradle Plugin Portal.
 * Windows is not supported yet. The code handles `file:` URLs with drive

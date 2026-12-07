@@ -47,6 +47,19 @@ sbt (`project/build.properties`), Mill, the Maven wrapper and the Gradle
 wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
 `repo.gradle.org`).
 
+## scalafmt
+
+For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
+build root's `.scalafmt.conf` is checked as
+`org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
+`org.scalameta:scalafmt`), with the file and line as its source. sbt looks
+it up in the meta-build's resolvers, like plugins; Mill in its build
+module's repositories (Maven Central); scala-cli in the project's
+repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
+`version` gives a warning; a `${?VAR}` substitution is reported as
+unchecked. Only the root file is read: `version` keys inside objects such
+as `fileOverride` are skipped.
+
 ## Bazel
 
 `rules_jvm_external` declarations:

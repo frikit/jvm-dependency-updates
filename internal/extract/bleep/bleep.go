@@ -51,6 +51,7 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 	if err := b.read(doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
+	extract.AddScalafmt(b.project, root, buildModuleName, []model.Repository{model.MavenCentral})
 	return b.project, nil
 }
 

@@ -202,5 +202,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if m.Dependencies == nil {
 		m.Dependencies = []model.Dependency{}
 	}
-	return &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}, nil
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
+	extract.AddScalafmt(p, root, m.Name, m.Repositories)
+	return p, nil
 }

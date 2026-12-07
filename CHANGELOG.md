@@ -14,6 +14,12 @@ change behaviour.
   one was asked (`private via mirror corp: …`). Statuses, counts and exit
   codes do not change; scripts that match the exact `Error` text may need
   updating.
+- sbt, Mill, scala-cli and Bleep: the scalafmt `version` in the root
+  `.scalafmt.conf` is checked as `org.scalameta:scalafmt` (artifact
+  `scalafmt-core_2.13`, kind `build`). Builds with a `.scalafmt.conf` get
+  one new row, which can make `--fail-on-updates` exit 1, or `--strict`
+  exit 2 when the version is a substitution. A `.scalafmt.conf` without a
+  `version` adds a warning.
 
 ## 0.3.2 — 2026-12-07
 

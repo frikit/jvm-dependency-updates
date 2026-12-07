@@ -178,6 +178,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if len(meta.Dependencies) > 0 {
 		p.Modules = append(p.Modules, meta)
 	}
+	extract.AddScalafmt(p, dir, meta.Name, meta.Repositories)
 	return p, nil
 }
 

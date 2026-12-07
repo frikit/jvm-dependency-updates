@@ -411,3 +411,22 @@ projects:
 		t.Fatal(got)
 	}
 }
+
+func TestScalafmtVersion(t *testing.T) {
+	dir := write(t, map[string]string{
+		"bleep.yaml":     "$version: 0.0.12\nprojects:\n  app:\n    dependencies: com.lihaoyi::os-lib:0.10.0\n    scala:\n      version: 3.3.4\n",
+		".scalafmt.conf": "version = \"3.8.3\"\n",
+	})
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := p.Modules[len(p.Modules)-1]
+	if build.Name != buildModuleName || len(build.Dependencies) != 2 {
+		t.Fatalf("build module %+v", build)
+	}
+	d := build.Dependencies[1]
+	if d.Artifact != "scalafmt-core_2.13" || d.Version != "3.8.3" || d.Kind != model.KindBuildDep || d.Source.File != filepath.Join(p.Root, ".scalafmt.conf") || d.Source.Line != 1 {
+		t.Fatalf("scalafmt %+v", d)
+	}
+}
