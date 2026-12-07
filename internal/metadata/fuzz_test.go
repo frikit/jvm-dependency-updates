@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -118,6 +120,7 @@ func FuzzCoursier(f *testing.F) {
 		"b.username=u\nb.host=https://[::1]:8443/\nb.password=p\nb.pass-on-redirect=maybe\n",
 		"Nexus.example.com(Realm) user:pass\n  https://h:8443 u:p:q\r\n",
 		"bad line\n",
+		"a.username\na.password\na.host [[",
 	} {
 		f.Add(s)
 	}
@@ -127,11 +130,53 @@ func FuzzCoursier(f *testing.F) {
 		if len(notes) > 0 && len(inline) > 0 {
 			t.Fatalf("inline value both ignored and read: %+v %q", inline, notes)
 		}
+		// Inline notes never quote the value; they number the entry.
+		for _, n := range notes {
+			if !strings.HasPrefix(n, "COURSIER_CREDENTIALS ignored: entry ") {
+				t.Fatalf("note %q", n)
+			}
+		}
 		for _, c := range append(props, inline...) {
 			// A malformed host such as "[[" is kept as written (less its
 			// brackets); it never matches a request URL.
 			if c.host != strings.ToLower(c.host) {
 				t.Fatalf("host %q", c.host)
+			}
+		}
+	})
+}
+
+// FuzzMavenSettings checks that reading a settings.xml never panics, that a
+// rejected file is reported by name only, and that an expression left
+// unexpanded is reported and kept in place.
+func FuzzMavenSettings(f *testing.F) {
+	for _, s := range []string{
+		`<settings><servers><server><id>a</id><username>${env.JVMUP_FUZZ_UNSET}</username><password>${user.home}</password></server></servers></settings>`,
+		`<settings><mirrors><mirror><id>m</id><url>${${x}}</url><mirrorOf>*,!a</mirrorOf></mirror></mirrors></settings>`,
+		"\ufeff<settings/>", `<settings><servers><server><password>p`,
+	} {
+		f.Add(s)
+	}
+	file := filepath.Join(f.TempDir(), "settings.xml")
+	f.Fuzz(func(t *testing.T, data string) {
+		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s, err := readMavenSettings(file, "/home", true)
+		if err != nil {
+			if err.Error() != "invalid Maven settings "+file {
+				t.Fatalf("error %q", err)
+			}
+			return
+		}
+		for _, v := range s.Servers {
+			if v.unresolved != "" && (!expression.MatchString(v.unresolved) || !strings.Contains(v.ID+v.Username+v.Password, v.unresolved)) {
+				t.Fatalf("server %+v", v)
+			}
+		}
+		for _, m := range s.Mirrors {
+			if m.unresolved != "" && !strings.Contains(m.ID+m.URL+m.MirrorOf, m.unresolved) {
+				t.Fatalf("mirror %+v", m)
 			}
 		}
 	})
