@@ -199,6 +199,16 @@ func publicRepos(repos []model.Repository) []model.Repository {
 	return out
 }
 
+// dependency names a row: its coordinate, plus the Scala versions it belongs
+// to when its module is cross-built and not every Scala version declares it.
+func dependency(r check.Result) string {
+	s := coordinate(r.Dependency)
+	if len(r.ScalaVersions) > 0 {
+		s += " (Scala " + strings.Join(r.ScalaVersions, ", ") + ")"
+	}
+	return s
+}
+
 func coordinate(d model.Dependency) string {
 	name := d.Name
 	if name == "" {
@@ -255,7 +265,7 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "  Dependency\tCurrent\tOwner")
 		for _, r := range managed {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version, r.Dependency.ManagedBy)
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r), r.Dependency.Version, r.Dependency.ManagedBy)
 		}
 		tw.Flush()
 	}
@@ -266,7 +276,7 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		fmt.Fprintln(b, "  "+heading("Unchecked", color))
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 		for _, r := range unchecked {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", coordinate(r.Dependency), r.Dependency.Version, withIncomplete(r.Reason, r))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r), r.Dependency.Version, withIncomplete(r.Reason, r))
 		}
 		tw.Flush()
 	}
@@ -311,7 +321,7 @@ func textRows(b *bytes.Buffer, rows []check.Result) {
 	tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "  Dependency\tCurrent\tPatch\tMinor\tMajor")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s", coordinate(r.Dependency), r.Dependency.Version,
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s", dependency(r), r.Dependency.Version,
 			arrow(moved(r, r.Patch)), arrow(moved(r, r.Minor)), arrow(moved(r, r.Major)))
 		if note := incomplete(r); note != "" {
 			fmt.Fprintf(tw, "\t%s", note)
@@ -347,7 +357,7 @@ func markdown(b *bytes.Buffer, name string, rows []check.Result) {
 		fmt.Fprintln(b, "| Dependency | Current | Owner |")
 		fmt.Fprintln(b, "| --- | --- | --- |")
 		for _, r := range managed {
-			markdownRow(b, coordinate(r.Dependency), r.Dependency.Version, r.Dependency.ManagedBy)
+			markdownRow(b, dependency(r), r.Dependency.Version, r.Dependency.ManagedBy)
 		}
 	}
 }
@@ -364,7 +374,7 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if r.Reason != "" {
 			status = r.Reason
 		}
-		markdownRow(b, coordinate(r.Dependency), kind, r.Dependency.Version, moved(r, r.Patch), moved(r, r.Minor), moved(r, r.Major), withIncomplete(status, r))
+		markdownRow(b, dependency(r), kind, r.Dependency.Version, moved(r, r.Patch), moved(r, r.Minor), moved(r, r.Major), withIncomplete(status, r))
 	}
 }
 

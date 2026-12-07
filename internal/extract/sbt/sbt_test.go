@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,5 +135,69 @@ func TestScalafmtVersion(t *testing.T) {
 	if meta.Name != metaModule || len(meta.Repositories) != 1 || d.Artifact != "scalafmt-core_2.13" || d.Name != "scalafmt" || d.Version != "3.8.3" ||
 		d.Kind != "build" || d.Source == nil || d.Source.File != conf || d.Source.Line != 2 {
 		t.Fatalf("meta module %+v", meta)
+	}
+}
+
+// crossSample is what the plugin writes for a module cross-built for Scala
+// 2.12 and 3, with a third Scala version sbt could not evaluate.
+const crossSample = `{"sbtVersion":"1.9.9",
+"warnings":["core: crossScalaVersions entry 2.11.12 could not be evaluated, so only the current scalaVersion is checked: boom"],
+"modules":[{"name":"core","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13",
+"dependencies":[
+ {"group":"org.scala-lang","name":"scala-library","artifact":"scala-library","version":"2.13.12","crossVersion":"disabled","scope":"","attributes":{}},
+ {"group":"org.typelevel","name":"cats-core","artifact":"cats-core_2.13","version":"2.9.0","crossVersion":"binary","scope":"","attributes":{}}],
+"repositories":[{"id":"public","url":"https://repo1.maven.org/maven2/"}],
+"crossBuilds":[
+ {"scalaVersion":"2.12.18","scalaBinaryVersion":"2.12","dependencies":[
+  {"group":"org.scala-lang","name":"scala-library","artifact":"scala-library","version":"2.12.18","crossVersion":"disabled","scope":"","attributes":{}},
+  {"group":"org.typelevel","name":"cats-core","artifact":"cats-core_2.12","version":"2.9.0","crossVersion":"binary","scope":"","attributes":{}},
+  {"group":"org.typelevel","name":"kind-projector","artifact":"kind-projector_2.12.18","version":"0.13.2","crossVersion":"full","scope":"plugin->default(compile)","attributes":{}}]},
+ {"scalaVersion":"3.3.1","scalaBinaryVersion":"3","dependencies":[
+  {"group":"org.scala-lang","name":"scala3-library","artifact":"scala3-library_3","version":"3.3.1","crossVersion":"binary","scope":"","attributes":{}},
+  {"group":"org.typelevel","name":"cats-core","artifact":"cats-core_3","version":"2.9.0","crossVersion":"binary","scope":"","attributes":{}}]},
+ {"scalaVersion":"2.13.12","scalaBinaryVersion":"2.13","dependencies":[]}]},
+ {"name":"plain","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13","dependencies":[],"repositories":[],"crossBuilds":[]}],
+"meta":{"scalaVersion":"2.12.18","scalaBinaryVersion":"2.12","sbtBinaryVersion":"1.0","dependencies":[],"repositories":[]}}`
+
+func TestCrossBuilds(t *testing.T) {
+	dir := t.TempDir()
+	command := fakeTool(t, "write", "jvmupExport ", crossSample)
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "2.11.12 could not be evaluated") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	core, plain := p.Modules[0], p.Modules[1]
+	if plain.CrossBuilds != nil {
+		t.Errorf("plain: %+v", plain.CrossBuilds)
+	}
+	type dep struct{ artifact, kind, scope string }
+	want := []struct {
+		scala, binary string
+		deps          []dep
+	}{
+		{"2.12.18", "2.12", []dep{{"scala-library", "language", "compile"}, {"cats-core_2.12", "library", "compile"}, {"kind-projector_2.12.18", "library", "compiler-plugin"}}},
+		{"3.3.1", "3", []dep{{"scala3-library_3", "language", "compile"}, {"cats-core_3", "library", "compile"}}},
+		// The module's own Scala version is not a cross build.
+	}
+	if len(core.CrossBuilds) != len(want) {
+		t.Fatalf("cross builds %+v", core.CrossBuilds)
+	}
+	for i, w := range want {
+		cb := core.CrossBuilds[i]
+		var got []dep
+		for _, d := range cb.Dependencies {
+			got = append(got, dep{d.Artifact, d.Kind, d.Scope})
+		}
+		if cb.ScalaVersion != w.scala || cb.ScalaBinaryVersion != w.binary || !reflect.DeepEqual(got, w.deps) {
+			t.Errorf("cross build %d: %+v", i, cb)
+		}
+	}
+	// Without cross builds the model is unchanged: no crossBuilds key.
+	data, err := json.Marshal(plain)
+	if err != nil || strings.Contains(string(data), "crossBuilds") {
+		t.Errorf("%s %v", data, err)
 	}
 }

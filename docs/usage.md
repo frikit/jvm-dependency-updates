@@ -139,6 +139,13 @@ summary always counts everything:
   others answered; the status was decided without them, so a newer version
   may be missing. Omitted when every repository answered (see
   [failing repositories](repositories-and-credentials.md#failing-repositories)).
+* `scalaVersions`: in a cross-built sbt module, the Scala versions that
+  declare this dependency, when not all of them do. Text and Markdown show
+  it after the coordinate: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`.
+* `crossArtifacts`: the other physical artifacts (`group:artifact`) the
+  module's other Scala versions use for this dependency; updates are only
+  offered when published for all of them (see
+  [version rules](version-rules.md#cross-built-scala-modules)).
 * `summary.unchecked` counts both `unchecked` and `missing` results.
 
 Example with `jq` — list outdated coordinates and their newest version:

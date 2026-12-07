@@ -3,6 +3,9 @@ package sbt
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -37,6 +40,113 @@ func TestIntegration(t *testing.T) {
 			for _, a := range want {
 				if find(p, a) == nil {
 					t.Errorf("%s missing", a)
+				}
+			}
+		})
+	}
+}
+
+// crossBuild returns the module's cross build for a Scala version.
+func crossBuild(p *model.Project, module, scala string) *model.CrossBuild {
+	for _, m := range p.Modules {
+		for i := range m.CrossBuilds {
+			if m.Name == module && m.CrossBuilds[i].ScalaVersion == scala {
+				return &m.CrossBuilds[i]
+			}
+		}
+	}
+	return nil
+}
+
+func artifacts(deps []model.Dependency) []string {
+	var out []string
+	for _, d := range deps {
+		out = append(out, d.Artifact+":"+d.Version)
+	}
+	return out
+}
+
+// copyFixture copies a testdata build to a temp dir and applies edits.
+func copyFixture(t *testing.T, name string, edits map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "..", "testdata", name))); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range edits {
+		path := filepath.Join(dir, filepath.FromSlash(file))
+		if strings.HasPrefix(content, "+") {
+			old, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content = string(old) + content[1:]
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestIntegrationCrossScalaVersions(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	full := map[string][]string{
+		"core/2.12.18": {"scala-library:2.12.18", "cats-core_2.12:2.9.0", "guava:32.0.0-jre", "munit_2.12:0.7.29", "scala-collection-compat_2.12:2.11.0", "kind-projector_2.12.18:0.13.2"},
+		"core/3.3.1":   {"scala3-library_3:3.3.1", "cats-core_3:2.9.0", "guava:32.0.0-jre", "munit_3:0.7.29"},
+		"app/3.3.1":    {"scala3-library_3:3.3.1", "circe-core_3:0.14.6"},
+	}
+	broken := `
+lazy val broken = project.settings(
+  crossScalaVersions := Seq("2.13.12", "3.3.1"),
+  libraryDependencies ++= {
+    if (scalaVersion.value.startsWith("3.")) sys.error("jvmup test: no Scala 3 here") else Nil
+  }
+)
+`
+	for _, tc := range []struct {
+		name     string
+		edits    map[string]string
+		want     map[string][]string
+		warnings []string
+	}{
+		{"sbt 1", nil, full, nil},
+		{"sbt 2", map[string]string{"project/build.properties": "sbt.version=2.1.1\n"}, full, nil},
+		// One project cannot be evaluated for Scala 3: it keeps its main
+		// build, and the other projects keep their Scala 3 cross builds.
+		{"broken Scala 3 setting", map[string]string{"build.sbt": "+" + broken}, full,
+			[]string{"broken: crossScalaVersions entry 3.3.1 could not be evaluated, so only the current scalaVersion is checked: "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := copyFixture(t, "sbt1-cross", tc.edits)
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"core/2.12.18", "core/3.3.1", "app/3.3.1", "root/2.12.18", "root/3.3.1", "broken/3.3.1"} {
+				module, scala, _ := strings.Cut(key, "/")
+				cb := crossBuild(p, module, scala)
+				want, ok := tc.want[key]
+				switch {
+				case !ok && cb != nil:
+					t.Errorf("%s: unexpected cross build %v", key, artifacts(cb.Dependencies))
+				case ok && cb == nil:
+					t.Errorf("%s: no cross build", key)
+				case ok && !reflect.DeepEqual(artifacts(cb.Dependencies), want):
+					t.Errorf("%s: got %v, want %v", key, artifacts(cb.Dependencies), want)
+				}
+			}
+			if find(p, "cats-core_2.13") == nil || find(p, "kind-projector_2.13.12") == nil {
+				t.Error("main build missing")
+			}
+			if len(p.Warnings) != len(tc.warnings) {
+				t.Fatalf("warnings %q", p.Warnings)
+			}
+			for i, w := range tc.warnings {
+				if !strings.HasPrefix(p.Warnings[i], w) {
+					t.Errorf("warning %q, want prefix %q", p.Warnings[i], w)
 				}
 			}
 		})

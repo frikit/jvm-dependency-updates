@@ -70,6 +70,7 @@ easiest way to see real examples.
 | `name` | yes | module name shown in the report |
 | `build` | no | the nested build the module belongs to, such as a Gradle included build (`:build-logic`) or `:buildSrc`; absent for the main build |
 | `scalaVersion`, `scalaBinaryVersion` | no | informational |
+| `crossBuilds` | no | the module evaluated at its other Scala versions (sbt `crossScalaVersions`); see [cross builds](#cross-builds) |
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
@@ -89,6 +90,44 @@ easiest way to see real examples.
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
 | `unchecked` | no | if set, the dependency is not looked up and is reported as unchecked with this reason |
+
+## Cross builds
+
+A module built for more than one Scala version lists the others in
+`crossBuilds`, one entry per Scala version other than the module's own
+`scalaVersion`:
+
+```json
+"crossBuilds": [
+  { "scalaVersion": "3.3.1", "scalaBinaryVersion": "3",
+    "dependencies": [
+      { "group": "org.scala-lang", "artifact": "scala3-library_3", "name": "scala3-library", "version": "3.3.1", "kind": "language" },
+      { "group": "org.typelevel", "artifact": "cats-core_3", "name": "cats-core", "version": "2.9.0" },
+      { "group": "com.google.guava", "artifact": "guava", "version": "32.0.0-jre" }
+    ] }
+]
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `scalaVersion` | yes | the Scala version this entry was evaluated at |
+| `scalaBinaryVersion` | no | informational |
+| `dependencies` | yes | **every** dependency declared for that Scala version, as in the module's own list |
+
+`dependencies` is the full list, including dependencies identical to the
+module's own (`guava` above). The check needs that to tell "declared for this
+Scala version too" from "not declared for it". Repositories are the
+module's. The check matches dependencies across Scala versions by `group`,
+`name` (else `artifact`) and `version`:
+
+* declared for the module's own Scala version: one result, whose updates
+  are only those published for every physical artifact the Scala versions
+  use (`cats-core_2.13` and `cats-core_3`);
+* declared only in cross builds, or with another version there
+  (`scala3-library_3`, `scala-library` 2.12.18, a compiler plugin for
+  Scala 2 only): its own result.
+
+See [version rules](../version-rules.md#cross-built-scala-modules).
 
 ## Repository
 
@@ -116,7 +155,7 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`incompleteRepositories`) is described in
+`incompleteRepositories`, `scalaVersions`, `crossArtifacts`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 
