@@ -19,6 +19,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // Extractor implements extract.Extractor for Mill.
@@ -211,6 +212,7 @@ const rootModule = "(root)"
 // (and port, when not the default), as scala-cli and Coursier repositories
 // elsewhere are named. The URL is only used for one that has no host.
 func repoID(raw string) string {
+	raw = redact.URL(raw)
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
 		return extract.HostID(u)
 	}

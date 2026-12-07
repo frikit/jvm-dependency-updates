@@ -7,11 +7,11 @@ import (
 	"io/fs"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -53,15 +53,15 @@ func Rel(root, path string) string {
 // Repository turns a repository URL from a build file into a model
 // repository. Userinfo is dropped from both ID and URL, so credentials
 // written into a build file never reach the model; they come from the
-// sources in docs/repositories-and-credentials.md instead. Maven Central's
+// sources in docs/repositories-and-credentials.md instead. Everything up to
+// the last @ counts as userinfo (see package redact). Maven Central's
 // canonical URL maps to model.MavenCentral, so it is looked up only once.
 func Repository(raw string) model.Repository {
-	raw = strings.TrimSpace(raw)
+	raw = Redact(strings.TrimSpace(raw))
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
 		u.User = nil
-		raw = u.String()
-	} else {
-		raw = Redact(raw)
+		// Escaping can join what whitespace kept apart: redact again.
+		raw = Redact(u.String())
 	}
 	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
 		return model.MavenCentral
@@ -69,13 +69,10 @@ func Repository(raw string) model.Repository {
 	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}
 }
 
-// userinfo matches up to the last @ of a URL's authority, as net/url does,
-// so a password that contains an unencoded @ is removed whole.
-var userinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"']*@`)
-
 // Redact removes user information from every URL in s, for messages that
-// quote build file text.
-func Redact(s string) string { return userinfo.ReplaceAllString(s, "$1") }
+// quote build file text: everything from "://" to the last @ of the URL, so
+// a password with an unencoded @, / or ? is removed whole.
+func Redact(s string) string { return redact.Text(s) }
 
 // Kind returns model.KindScala for the language libraries and
 // model.KindLibrary otherwise.

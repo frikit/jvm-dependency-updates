@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // FuzzRedact checks that no userinfo survives Redact or Repository.
@@ -19,12 +21,12 @@ func FuzzRedact(f *testing.F) {
 		if again := Redact(r); again != r {
 			t.Fatalf("Redact(%q) = %q, but Redact of that is %q", s, r, again)
 		}
-		if userinfo.MatchString(r) {
+		if redact.HasUserinfo(r) {
 			t.Fatalf("Redact(%q) = %q still has userinfo", s, r)
 		}
 		repo := Repository(s)
 		for _, v := range []string{repo.ID, repo.URL} {
-			if u, err := url.Parse(v); err == nil && u.User != nil && u.Host != "" {
+			if u, err := url.Parse(v); err == nil && u.User != nil && u.Host != "" || redact.HasUserinfo(v) {
 				t.Fatalf("Repository(%q) = %+v keeps userinfo", s, repo)
 			}
 		}

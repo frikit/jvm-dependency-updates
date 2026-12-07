@@ -379,6 +379,17 @@ func TestRepositoryIDCredentialsRedacted(t *testing.T) {
 	if len(r.Errors) != 1 || strings.Contains(r.Errors[0], "secret") {
 		t.Fatalf("%q", r.Errors)
 	}
+	// A password with an unencoded / or @ is removed whole, though net/url
+	// reads part of it as host, port or path; so is the mirror's.
+	for _, id := range []string{"https://reader:12/secret@repo.invalid/m2", "https://reader:se/cret@repo.invalid/m2", "https://reader:s@e/cret@repo.invalid/m2"} {
+		p.Modules[0].Repositories[0].ID = id
+		r := Run(t.Context(), p, Options{MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+			return nil, fmt.Errorf("boom%w", &metadata.Error{Mirror: id})
+		})})
+		if len(r.Errors) != 1 || strings.Contains(r.Errors[0], "cret") || !strings.Contains(r.Errors[0], "https://repo.invalid/m2 via mirror https://repo.invalid/m2") {
+			t.Errorf("%s: %q", id, r.Errors)
+		}
+	}
 }
 
 func TestRepositoryID(t *testing.T) {

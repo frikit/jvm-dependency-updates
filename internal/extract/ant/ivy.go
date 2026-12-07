@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // Stock files under ${ivy.default.settings.dir} that bring in the "public"
@@ -124,7 +125,7 @@ func (s *ivySettings) ibiblio(file string, n *node) {
 	r, ok := repository(n.attr("name"), root)
 	if unresolved != "" || !ok {
 		if !strings.HasPrefix(root, "file:") {
-			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact(root)))
+			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact.URL(root)))
 		}
 		return
 	}
@@ -215,12 +216,4 @@ func resolvePath(from, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Join(filepath.Dir(from), p)
-}
-
-func redact(raw string) string {
-	if u, err := url.Parse(raw); err == nil && u.User != nil {
-		u.User = nil
-		return u.String()
-	}
-	return raw
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 type Extractor struct{}
@@ -285,7 +286,7 @@ func (b *build) repo(file string, n *node, seen map[string]bool) []model.Reposit
 		return []model.Repository{r}
 	}
 	if !strings.HasPrefix(expanded, "file:") {
-		b.warn(file, n.line, "repository %q has a URL jvmup cannot use: %s", n.attr("id"), redact(expanded))
+		b.warn(file, n.line, "repository %q has a URL jvmup cannot use: %s", n.attr("id"), redact.URL(expanded))
 	}
 	return nil
 }

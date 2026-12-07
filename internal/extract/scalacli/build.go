@@ -8,6 +8,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -277,7 +278,7 @@ func (b *build) repository(v string, src *model.Source) {
 	}
 	for _, p := range []string{"ivy:", "bintray-ivy:", "typesafe:ivy-", "sbt-plugin:"} {
 		if strings.HasPrefix(v, p) {
-			b.warnings = append(b.warnings, fmt.Sprintf("%s: Ivy repository %s is not supported; dependencies only available there are reported as not found", where, redact(v)))
+			b.warnings = append(b.warnings, fmt.Sprintf("%s: Ivy repository %s is not supported; dependencies only available there are reported as not found", where, redact.URL(v)))
 			return
 		}
 	}
@@ -290,15 +291,16 @@ func (b *build) repository(v string, src *model.Source) {
 			return
 		}
 	}
-	u, err := url.Parse(v)
+	// Userinfo goes before parsing: a password with an unencoded / would
+	// otherwise become part of the host or path.
+	u, err := url.Parse(redact.URL(v))
 	switch {
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
-		u.User = nil
 		b.addRepo(model.Repository{ID: extract.HostID(u), URL: u.String()})
 	case err == nil && u.Scheme == "file":
 		// a local repository
 	default:
-		b.warnings = append(b.warnings, fmt.Sprintf("%s: unrecognised repository %s", where, redact(v)))
+		b.warnings = append(b.warnings, fmt.Sprintf("%s: unrecognised repository %s", where, redact.URL(v)))
 	}
 }
 
@@ -321,12 +323,4 @@ func (b *build) repositories() []model.Repository {
 		}
 	}
 	return out
-}
-
-func redact(s string) string {
-	if u, err := url.Parse(s); err == nil && u.User != nil {
-		u.User = nil
-		return u.String()
-	}
-	return s
 }

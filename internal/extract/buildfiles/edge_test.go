@@ -121,6 +121,11 @@ func TestRepositoryCases(t *testing.T) {
 		// Not a URL net/url can parse (bad port): the userinfo is still removed.
 		{"https://u:p@host:port/m2", "https://host:port/m2", "https://host:port/m2"},
 		{"${REPO_URL}", "${REPO_URL}", "${REPO_URL}"},
+		// A password with an unencoded / ends the authority early for
+		// net/url (host "u", port "12"); it is removed all the same.
+		{"https://u:12/34@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
+		{"https://u:pa/ss@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
+		{"https://u:p@ss/w@nexus.example.com/m2", "https://nexus.example.com/m2", "https://nexus.example.com/m2"},
 		{"\t https://x.invalid/m2 \r\n", "https://x.invalid/m2", "https://x.invalid/m2"},
 	} {
 		r := Repository(tc.in)
@@ -134,11 +139,20 @@ func TestRedactCases(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://u:p@ss@host/x":                     "https://host/x",
 		"see https://u:p@host and mail a@b.example": "see https://host and mail a@b.example",
-		"https://host/path@v2":                      "https://host/path@v2",
-		"https://host?q=a@b":                        "https://host?q=a@b",
-		"git+ssh://git@github.com:x/y":              "git+ssh://github.com:x/y",
-		"'https://a@h1' \"http://b@h2\"":            "'https://h1' \"http://h2\"",
-		"no url here":                               "no url here",
+		// Everything up to the last @ is userinfo, so a password with an
+		// unencoded /, ? or @ goes whole; an @ in a path or query is read
+		// the same way (percent-encode it there).
+		"https://u:pa/ss@host/x":         "https://host/x",
+		"https://u:p@ss/w@host/x":        "https://host/x",
+		"https://AbC/dEf+==@host/m2":     "https://host/m2",
+		"https://u:p?w#x@host/m2":        "https://host/m2",
+		"https://u:12/34@host:8443/m2":   "https://host:8443/m2",
+		"https://host/path@v2":           "https://v2",
+		"https://host?q=a@b":             "https://b",
+		"https://host/path%40v2":         "https://host/path%40v2",
+		"git+ssh://git@github.com:x/y":   "git+ssh://github.com:x/y",
+		"'https://a@h1' \"http://b@h2\"": "'https://h1' \"http://h2\"",
+		"no url here":                    "no url here",
 	} {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)

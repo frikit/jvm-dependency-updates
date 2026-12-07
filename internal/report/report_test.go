@@ -121,7 +121,7 @@ func TestWriteErrors(t *testing.T) {
 
 func TestJSONRedactsRepositoryCredentials(t *testing.T) {
 	r := example()
-	repo := model.Repository{URL: "https://reader:private-pass@repo.example/maven?token=private-token"}
+	repo := model.Repository{ID: "https://reader:private-id@repo.example/maven", URL: "https://reader:private-pass@repo.example/maven?token=private-token"}
 	r.Project.Modules = []model.Module{{Name: "app", Repositories: []model.Repository{repo}, PluginRepositories: []model.Repository{repo}}}
 	var b bytes.Buffer
 	if err := Write(&b, r, "json", Options{}); err != nil {
@@ -132,6 +132,24 @@ func TestJSONRedactsRepositoryCredentials(t *testing.T) {
 	}
 	if r.Project.Modules[0].Repositories[0] != repo {
 		t.Error("mutated input")
+	}
+	// A password with an unencoded / or @, which net/url reads as part of
+	// the host or path, and a URL net/url rejects.
+	for raw, want := range map[string]string{
+		"https://reader:12/private-a@repo.example/maven":      `"url": "https://repo.example/maven"`,
+		"https://reader:pr/ivate-b@repo.example/maven":        `"url": "https://repo.example/maven"`,
+		"https://reader:p@ss/private-c@repo.example:8443/m2/": `"url": "https://repo.example:8443/m2/"`,
+		"https://reader:private-d@repo.example:port/maven":    `"url": "[invalid repository URL]"`,
+		"mailto:private-e@example.com":                        `"url": "[invalid repository URL]"`,
+	} {
+		r.Project.Modules[0].Repositories = []model.Repository{{URL: raw}}
+		var b bytes.Buffer
+		if err := Write(&b, r, "json", Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(b.String(), "private-") || !strings.Contains(b.String(), want) {
+			t.Errorf("%s:\n%s", raw, b.String())
+		}
 	}
 }
 

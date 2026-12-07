@@ -256,7 +256,12 @@ with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 there, as coursier does.
 
 URLs are removed from error messages, and IDs never contain userinfo, so
-credentials do not appear in reports.
+credentials do not appear in reports. Where jvmup removes userinfo from a
+repository URL read from a build file, or from a repository named in a
+message or the JSON report, everything between `://` and the last `@` of
+the URL counts as userinfo, so a password with an unencoded `/`, `?` or `@`
+is removed whole. Write an `@` that belongs to a repository's path as
+`%40`.
 
 ## Mirrors
 

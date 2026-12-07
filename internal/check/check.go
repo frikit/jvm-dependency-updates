@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -683,11 +684,7 @@ func answeredBy(lookups []*lookup) string {
 	return ""
 }
 
-// redactUserinfo removes credentials from a repository ID that is a URL.
-func redactUserinfo(id string) string {
-	if u, err := url.Parse(id); err == nil && u.User != nil {
-		u.User = nil
-		return u.String()
-	}
-	return id
-}
+// redactUserinfo removes credentials from a repository ID that is a URL,
+// including a password with an unencoded / or @ that net/url reads as part
+// of the host or path.
+func redactUserinfo(id string) string { return redact.URL(id) }

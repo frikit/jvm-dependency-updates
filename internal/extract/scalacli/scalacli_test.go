@@ -317,6 +317,8 @@ func TestRepositoryIDIsHost(t *testing.T) {
 	cases := []struct{ url, id string }{
 		{"https://repo.example.com/maven2", "repo.example.com"},
 		{"https://user:secret@repo.example.com/maven2", "repo.example.com"},
+		{"https://user:12/secret@repo.example.com/maven2", "repo.example.com"},
+		{"https://user:se/cret@repo.example.com/maven2", "repo.example.com"},
 		{"https://repo.example.com:443/maven2", "repo.example.com"},
 		{"https://repo.example.com:8443/maven2", "repo.example.com:8443"},
 		{"http://localhost:8081/repository/maven-public", "localhost:8081"},
@@ -324,8 +326,29 @@ func TestRepositoryIDIsHost(t *testing.T) {
 	for _, c := range cases {
 		b := newBuild()
 		b.repository(c.url, &model.Source{File: "project.scala", Line: 1})
-		if len(b.repos) != 1 || b.repos[0].ID != c.id {
+		if len(b.repos) != 1 || b.repos[0].ID != c.id || strings.Contains(b.repos[0].URL, "secret") || strings.Contains(b.repos[0].URL, "cret") {
 			t.Errorf("%s: repositories %+v, want ID %q", c.url, b.repos, c.id)
+		}
+	}
+}
+
+// Repositories jvmup cannot use are quoted in warnings without their
+// userinfo, also when the password holds an unencoded / or @.
+func TestRepositoryWarningsRedacted(t *testing.T) {
+	for _, v := range []string{
+		"ivy:https://u:Zq9/a@repo.example.com/ivy/",
+		"ftp://u:Zq9/b@repo.example.com/m2",
+		"https://u:Zq9@c/d@:bad",
+	} {
+		b := newBuild()
+		b.repository(v, &model.Source{File: "project.scala", Line: 3})
+		if len(b.warnings) != 1 || strings.Contains(b.warnings[0], "Zq9") || !strings.HasPrefix(b.warnings[0], "project.scala:3: ") {
+			t.Errorf("%s: warnings %q", v, b.warnings)
+		}
+		for _, r := range b.repos {
+			if strings.Contains(r.URL+r.ID, "Zq9") {
+				t.Errorf("%s: repository %+v", v, r)
+			}
 		}
 	}
 }

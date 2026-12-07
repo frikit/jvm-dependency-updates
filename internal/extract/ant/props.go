@@ -7,6 +7,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // props holds Ant and Ivy properties in definition order. Ant properties are
@@ -101,11 +102,12 @@ var centralURLs = map[string]bool{
 // repository builds a Maven repository without credentials. It reports false
 // for URLs jvmup cannot look up (local paths, unknown schemes).
 func repository(id, raw string) (model.Repository, bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	// Userinfo goes before parsing: a password with an unencoded / would
+	// otherwise become part of the host or path.
+	u, err := url.Parse(redact.URL(strings.TrimSpace(raw)))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return model.Repository{}, false
 	}
-	u.User = nil
 	if centralURLs[strings.TrimSuffix(u.String(), "/")] {
 		return model.MavenCentral, true
 	}
