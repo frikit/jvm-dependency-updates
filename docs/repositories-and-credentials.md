@@ -268,9 +268,11 @@ does not search such a repository: it warns, quoting the URL without the
 password, and asks you to percent-encode it (`%2F` for `/`, `%40` for `@`)
 or to give the credentials as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
 It also refuses a URL that cannot be parsed and has an `@`, and one with
-an `@` after a host that has a port, has no dot or follows userinfo, since
-these cannot be told apart from a password that moved the host; write an
-`@` that belongs to the path as `%40`.
+an `@` after a host that has a port or follows userinfo, since these
+cannot be told apart from a password that moved the host; write an `@`
+that belongs to such a path as `%40`. A refused repository is not replaced
+by a default such as Maven Central; dependencies found nowhere else are
+reported as not looked up.
 
 In messages and the JSON report, where hiding too much is harmless,
 everything between `://` and the last `@` of a URL counts as userinfo.
