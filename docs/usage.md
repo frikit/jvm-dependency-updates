@@ -146,6 +146,12 @@ summary always counts everything:
   module's other Scala versions use for this dependency; updates are only
   offered when published for all of them (see
   [version rules](version-rules.md#cross-built-scala-modules)).
+* `requiresMaven`: for a Maven plugin in a Maven build, maps each offered
+  version (`patch`, `minor`, `major`) that needs a newer Maven than the
+  build's to the Maven version its POM requires, e.g.
+  `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
+  `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
+  [version rules](version-rules.md#maven-version-of-plugin-updates)).
 * `summary.unchecked` counts both `unchecked` and `missing` results.
 
 Example with `jq` — list outdated coordinates and their newest version:

@@ -170,6 +170,10 @@ func TestMavenIntegration(t *testing.T) {
 			if p.SchemaVersion != 1 || p.Root != root || p.Tool != "maven" || len(p.Modules) != len(tc.modules) {
 				t.Fatalf("incorrect model: %+v", p)
 			}
+			// The wrapper's version, else the version of the Maven that ran.
+			if v := p.ToolVersion; (tc.fixture == "maven-multi" && v != "3.8.8") || v == "" || v[0] < '0' || v[0] > '9' {
+				t.Errorf("toolVersion %q", v)
+			}
 			for _, m := range p.Modules {
 				assertModule(t, m, tc.modules[m.Name])
 				central := func(r model.Repository) bool { return r.ID == "central" && strings.HasPrefix(r.URL, "https://") }

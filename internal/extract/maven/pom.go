@@ -1,6 +1,7 @@
 package maven
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -130,7 +131,11 @@ type modulePOM struct {
 }
 
 func readProject(root string, r io.Reader) (*model.Project, error) {
-	effective, err := effectiveProjects(r)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	effective, err := effectiveProjects(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +218,7 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 	if wrapper != nil {
 		project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, *wrapper)
 	}
+	project.ToolVersion = mavenVersion(data, wrapper)
 	extensions, err := coreExtensions(root)
 	if err != nil {
 		return nil, err

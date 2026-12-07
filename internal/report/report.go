@@ -317,12 +317,22 @@ func moved(r check.Result, v string) string {
 	return v + " (moved to " + to + ")"
 }
 
+// offered is a version cell: the version with its relocation and the Maven
+// version it needs when that is newer than the build's.
+func offered(r check.Result, v string) string {
+	s := moved(r, v)
+	if maven := r.RequiresMaven[v]; v != "" && maven != "" {
+		s += " (needs Maven " + maven + ")"
+	}
+	return s
+}
+
 func textRows(b *bytes.Buffer, rows []check.Result) {
 	tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "  Dependency\tCurrent\tPatch\tMinor\tMajor")
 	for _, r := range rows {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s", dependency(r), r.Dependency.Version,
-			arrow(moved(r, r.Patch)), arrow(moved(r, r.Minor)), arrow(moved(r, r.Major)))
+			arrow(offered(r, r.Patch)), arrow(offered(r, r.Minor)), arrow(offered(r, r.Major)))
 		if note := incomplete(r); note != "" {
 			fmt.Fprintf(tw, "\t%s", note)
 		}
@@ -374,7 +384,7 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if r.Reason != "" {
 			status = r.Reason
 		}
-		markdownRow(b, dependency(r), kind, r.Dependency.Version, moved(r, r.Patch), moved(r, r.Minor), moved(r, r.Major), withIncomplete(status, r))
+		markdownRow(b, dependency(r), kind, r.Dependency.Version, offered(r, r.Patch), offered(r, r.Minor), offered(r, r.Major), withIncomplete(status, r))
 	}
 }
 

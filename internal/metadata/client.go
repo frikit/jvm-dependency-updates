@@ -68,6 +68,7 @@ type Client struct {
 	http     http.Client
 	mu       sync.Mutex
 	lookups  map[key]*lookup
+	poms     map[pomKey]*pomCall
 }
 
 func NewClient(opts Options) *Client { return &Client{opts: opts} }
@@ -427,92 +428,14 @@ type Relocation struct {
 // Relocation reads the POM of group:artifact:version in a Maven-layout
 // repository and returns its distributionManagement relocation, or nil when
 // the POM declares none. Coordinates the relocation omits keep their values.
+// The POM is read once per client and shared with MavenPrerequisite.
 func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, artifact, version string) (*Relocation, error) {
-	c.once.Do(c.init)
-	if c.initErr != nil {
-		return nil, c.initErr
-	}
 	if repo.Layout == "ivy" {
 		return nil, nil
 	}
-	configured := repo
-	repo, err := c.settings.effective(repo)
-	if err != nil {
+	doc, err := c.pom(ctx, repo, group, artifact, version)
+	if doc == nil || err != nil || doc.relocation == nil {
 		return nil, err
-	}
-	parts := append(strings.Split(group, "."), artifact, version, artifact+"-"+version+".pom")
-	for _, p := range parts {
-		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\%\x00") {
-			return nil, errors.New("invalid Maven coordinate")
-		}
-	}
-	var body io.Reader
-	var u *url.URL
-	if !isFileURL(repo.URL) {
-		var err error
-		if u, err = url.Parse(repo.URL); err != nil {
-			return nil, errors.New("invalid repository URL")
-		}
-	}
-	switch {
-	case u == nil:
-		root, err := localPath(repo.URL, runtime.GOOS)
-		if err != nil {
-			return nil, err
-		}
-		f, err := os.Open(filepath.Join(root, filepath.Join(parts...)))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		body = f
-	case u.Host != "" && (u.Scheme == "http" || u.Scheme == "https"):
-		u = u.JoinPath(parts...)
-		select {
-		case c.slots <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		resp, _, err := c.get(ctx, repo, repo == configured, u)
-		<-c.slots
-		if err != nil {
-			return nil, errors.New("POM request failed: " + redactURLs(err.Error()))
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, nil
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("POM request returned HTTP %d", resp.StatusCode)
-		}
-		body = resp.Body
-	default:
-		return nil, errors.New("expected an HTTP(S) or file repository URL")
-	}
-	return decodeRelocation(io.LimitReader(body, 4<<20), group, artifact, version)
-}
-
-func decodeRelocation(r io.Reader, group, artifact, version string) (*Relocation, error) {
-	var doc struct {
-		XMLName    xml.Name `xml:"project"`
-		Relocation *struct {
-			Group    string `xml:"groupId"`
-			Artifact string `xml:"artifactId"`
-			Version  string `xml:"version"`
-		} `xml:"distributionManagement>relocation"`
-	}
-	dec := xml.NewDecoder(r)
-	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) { return input, nil }
-	// POMs may use entities such as &nbsp; in descriptions.
-	dec.Strict = false
-	if err := dec.Decode(&doc); err != nil {
-		return nil, errors.New("invalid POM XML")
-	}
-	if doc.Relocation == nil {
-		return nil, nil
 	}
 	// An omitted or unresolved value (${project.version}) keeps the original.
 	value := func(v, original string) string {
@@ -522,9 +445,9 @@ func decodeRelocation(r io.Reader, group, artifact, version string) (*Relocation
 		return v
 	}
 	rel := &Relocation{
-		Group:    value(doc.Relocation.Group, group),
-		Artifact: value(doc.Relocation.Artifact, artifact),
-		Version:  value(doc.Relocation.Version, version),
+		Group:    value(doc.relocation.Group, group),
+		Artifact: value(doc.relocation.Artifact, artifact),
+		Version:  value(doc.relocation.Version, version),
 	}
 	if *rel == (Relocation{group, artifact, version}) {
 		return nil, nil

@@ -188,6 +188,42 @@ func TestRelocationNote(t *testing.T) {
 	}
 }
 
+func TestMavenRequirementNote(t *testing.T) {
+	row := check.Result{Module: "app", Status: "outdated", Patch: "3.11.1", Minor: "3.15.0", Major: "4.0.0", Latest: "4.0.0",
+		Dependency:    model.Dependency{Group: "org.apache.maven.plugins", Artifact: "maven-compiler-plugin", Version: "3.11.0", Kind: model.KindPlugin, Scope: "build"},
+		RequiresMaven: map[string]string{"3.15.0": "3.9.0", "4.0.0": "4.0.0-rc-6"}}
+	scoped := row
+	scoped.Dependency.Scope = "pluginManagement"
+	r := &check.Report{Project: &model.Project{Tool: "maven", ToolVersion: "3.8.8"}, Results: []check.Result{row, scoped}}
+	for format, want := range map[string]string{
+		"text":     "3.11.0   -> 3.11.1  -> 3.15.0 (needs Maven 3.9.0)  -> 4.0.0 (needs Maven 4.0.0-rc-6)\n",
+		"markdown": "| plugin | 3.11.0 | 3.11.1 | 3.15.0 (needs Maven 3.9.0) | 4.0.0 (needs Maven 4.0.0-rc-6) | outdated |",
+		"json":     "\"requiresMaven\": {\n        \"3.15.0\": \"3.9.0\",\n        \"4.0.0\": \"4.0.0-rc-6\"\n      }",
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, r, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%s: missing %q in\n%s", format, want, b.String())
+		}
+		// Rows that differ only in scope still merge.
+		if format != "json" && strings.Count(b.String(), "maven-compiler-plugin") != 1 {
+			t.Errorf("%s: rows not merged:\n%s", format, b.String())
+		}
+	}
+	row.Relocation = &metadata.Relocation{Group: "org.example", Artifact: "compiler", Version: "4.0.0"}
+	if got := offered(row, row.Major); got != "4.0.0 (moved to org.example:compiler) (needs Maven 4.0.0-rc-6)" {
+		t.Error(got)
+	}
+	if got := offered(row, row.Patch); got != "3.11.1" {
+		t.Error(got)
+	}
+	if got := offered(row, ""); got != "" {
+		t.Error(got)
+	}
+}
+
 // Colour reaches writers that are not files (and terminals outside Windows);
 // on Windows a file that is not a console gets no escape codes.
 func TestColorDestination(t *testing.T) {
