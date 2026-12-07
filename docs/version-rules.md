@@ -76,6 +76,33 @@ checked.
 `scalap` stay on their binary line: 2.12.x is only offered 2.12.y, never 2.13
 or 3. `scala3-library` follows the normal rules.
 
+## Cross-built Scala modules
+
+An sbt module with other `crossScalaVersions` is checked for each of them
+(the model's [`crossBuilds`](integration/model.md#cross-builds)):
+
+* A dependency declared for every Scala version, or for the module's own
+  and some others, is one row. It is only offered versions published for
+  every artifact those Scala versions use: `cats-core` 2.9.0 on 2.13 and 3
+  is offered 2.10.0 only if both `cats-core_2.13` and `cats-core_3` have it.
+* When newer versions exist but none is published for all of them, the row
+  is **unchecked** ("newer versions are not published for every Scala
+  version, e.g. 2.10.0 is not published as org.typelevel:cats-core_3")
+  rather than current.
+* A cross artifact that is missing makes the row **missing**; one whose
+  lookup failed in every repository makes it **unchecked** ("repository
+  lookup failed for …"). A repository that failed for it while others
+  answered is listed in `incompleteRepositories`.
+* A dependency found only in cross builds, or with another version there,
+  is its own row. Each Scala version's `scala-library` is therefore its own
+  row and stays on its binary line.
+* A row that not every Scala version of the module declares names the ones
+  that do: `org.scala-lang:scala3-library [compile] (Scala 3.3.1)`, or
+  `org.typelevel:kind-projector [compiler-plugin] (Scala 2.13.12, 2.12.18)`
+  for a compiler plugin used only with Scala 2.
+* Rows keep declaration order: the module's own dependencies first, then
+  those found only in cross builds, in `crossScalaVersions` order.
+
 ## Managed versions
 
 A version owned by something else is reported as **managed** and not looked
@@ -104,6 +131,6 @@ Selectors are reported as **unchecked** ("dynamic version"): ranges
 | `current` | the newest eligible version is in use |
 | `managed` | a parent, BOM, platform or dependency management owns the version |
 | `missing` | no declared repository has the artifact |
-| `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, exporter reason) |
+| `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, no newer version for every Scala version, exporter reason) |
 
 `missing` and `unchecked` count as incomplete for `--strict`.

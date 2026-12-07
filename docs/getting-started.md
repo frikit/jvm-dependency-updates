@@ -62,24 +62,26 @@ declares.
 
 ```
 root
-  Dependency                              Current  Patch       Minor  Major
-  org.scala-lang:scala-library [compile]  2.13.12  -> 2.13.18  -      -
-  org.slf4j:slf4j-api [compile]           1.7.36   -           -      -> 2.0.20
+  Dependency                                              Current  Patch       Minor      Major
+  org.scala-lang:scala-library [compile] (Scala 2.13.12)  2.13.12  -> 2.13.18  -          -
+  org.slf4j:slf4j-api [compile]                           1.7.36   -           -          -> 2.0.20
+  org.scala-lang:scala3-library [compile] (Scala 3.3.1)   3.3.1    -> 3.3.9    -> 3.10.1  -
 
 core
-  Dependency                              Current     Patch          Minor          Major
-  org.scala-lang:scala-library [compile]  2.13.12     -> 2.13.18     -              -
-  org.typelevel:cats-core [compile]       2.9.0       -              -> 2.13.0      -
-  com.google.guava:guava [compile]        32.0.0-jre  -> 32.0.1-jre  -> 32.1.3-jre  -> 33.8.0-jre
-  org.scalameta:munit [test]              0.7.29      -              -              -> 1.3.6
+  Dependency                                              Current     Patch          Minor          Major
+  org.scala-lang:scala-library [compile] (Scala 2.13.12)  2.13.12     -> 2.13.18     -              -
+  org.typelevel:cats-core [compile]                       2.9.0       -              -> 2.13.0      -
+  com.google.guava:guava [compile]                        32.0.0-jre  -> 32.0.1-jre  -> 32.1.3-jre  -> 33.8.0-jre
+  org.scalameta:munit [test]                              0.7.29      -              -              -> 1.3.6
+  org.scala-lang:scala3-library [compile] (Scala 3.3.1)   3.3.1       -> 3.3.9       -> 3.10.1      -
 
 project (sbt build)
   Plugins
   Dependency                            Current  Patch     Minor      Major
-  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.1  -> 2.1.2
+  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.2  -> 2.1.2
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
-8 outdated (7 distinct), 0 current, 0 unchecked
+10 outdated (8 distinct), 0 current, 0 unchecked
 ```
 
 * One section per module. Build plugins and the build tool itself are in
@@ -88,8 +90,13 @@ project (sbt build)
 * **Patch / Minor / Major** show the newest version at each level. `-` means
   none.
 * `[compile]`, `[test]`, … is the declared scope or configuration.
-* The summary counts rows; "(7 distinct)" means one dependency appears in
-  more than one module (here `scala-library`).
+* This build is also cross-built for Scala 3 (`crossScalaVersions`), and
+  every Scala version is checked. `(Scala 3.3.1)` marks a row only that
+  Scala version declares; rows without it are declared for every Scala
+  version, and their updates are offered only when published for all of
+  them (`cats-core_2.13` and `cats-core_3`).
+* The summary counts rows; "(8 distinct)" means some updates appear in
+  more than one module (here `scala-library` and `scala3-library`).
 
 When a repository fails, an `Error` line above the summary names it; the
 check still uses the repositories that answered. For example, a build that

@@ -34,6 +34,7 @@ type Module struct {
 	Build              string       `json:"build,omitempty"`
 	ScalaVersion       string       `json:"scalaVersion,omitempty"`
 	ScalaBinaryVersion string       `json:"scalaBinaryVersion,omitempty"`
+	CrossBuilds        []CrossBuild `json:"crossBuilds,omitempty"` // the other crossScalaVersions entries
 	Dependencies       []Dependency `json:"dependencies"`
 	// Repositories used for library lookups. Empty means "none declared"; the
 	// exporter is responsible for adding the build tool's implicit defaults
@@ -42,6 +43,15 @@ type Module struct {
 	// PluginRepositories used for dependencies of kind plugin / build. If
 	// empty, Repositories is used.
 	PluginRepositories []Repository `json:"pluginRepositories,omitempty"`
+}
+
+// CrossBuild is the module evaluated at another crossScalaVersions entry.
+// Dependencies is the full list declared for that Scala version, including
+// the ones identical to the module's own list.
+type CrossBuild struct {
+	ScalaVersion       string       `json:"scalaVersion"`
+	ScalaBinaryVersion string       `json:"scalaBinaryVersion,omitempty"`
+	Dependencies       []Dependency `json:"dependencies"`
 }
 
 // Dependency is one declared dependency.

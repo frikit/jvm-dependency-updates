@@ -262,3 +262,38 @@ func TestIncompleteRepositories(t *testing.T) {
 		t.Errorf("collapse merged rows with different incomplete repositories: %+v", rows)
 	}
 }
+
+// A row that only some Scala versions of a cross-built module declare names
+// them; the same coordinate for other Scala versions stays a separate row.
+func TestScalaVersionsLabel(t *testing.T) {
+	base := example().Results[0]
+	scala3 := base
+	scala3.Dependency.Artifact = "cats-core_3"
+	scala3.ScalaVersions = []string{"3.3.1"}
+	scala2 := base
+	scala2.ScalaVersions = []string{"2.13.12", "2.12.18"}
+	rows := []check.Result{base, scala3, scala2}
+	for format, want := range map[string][]string{
+		"text": {
+			"  org.test:cats-core [compile]                           2.9.0",
+			"  org.test:cats-core [compile] (Scala 3.3.1)             2.9.0",
+			"  org.test:cats-core [compile] (Scala 2.13.12, 2.12.18)  2.9.0",
+		},
+		"markdown": {
+			"| org.test:cats-core [compile] | library |",
+			"| org.test:cats-core [compile] (Scala 3.3.1) | library |",
+			"| org.test:cats-core [compile] (Scala 2.13.12, 2.12.18) | library |",
+		},
+		"json": {`"scalaVersions": [`, `"3.3.1"`},
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, &check.Report{Results: rows}, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range want {
+			if !strings.Contains(b.String(), w) {
+				t.Errorf("%s: no %q in\n%s", format, w, b.String())
+			}
+		}
+	}
+}

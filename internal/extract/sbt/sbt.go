@@ -58,11 +58,19 @@ type rawRepo struct {
 }
 
 type rawModule struct {
-	Name               string    `json:"name"`
-	ScalaVersion       string    `json:"scalaVersion"`
-	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
-	Dependencies       []rawDep  `json:"dependencies"`
-	Repositories       []rawRepo `json:"repositories"`
+	Name               string     `json:"name"`
+	ScalaVersion       string     `json:"scalaVersion"`
+	ScalaBinaryVersion string     `json:"scalaBinaryVersion"`
+	Dependencies       []rawDep   `json:"dependencies"`
+	Repositories       []rawRepo  `json:"repositories"`
+	CrossBuilds        []rawCross `json:"crossBuilds"`
+}
+
+// rawCross is a module evaluated at another crossScalaVersions entry.
+type rawCross struct {
+	ScalaVersion       string   `json:"scalaVersion"`
+	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
+	Dependencies       []rawDep `json:"dependencies"`
 }
 
 type rawMeta struct {
@@ -75,6 +83,7 @@ type rawMeta struct {
 
 type rawExport struct {
 	SbtVersion string      `json:"sbtVersion"`
+	Warnings   []string    `json:"warnings"`
 	Modules    []rawModule `json:"modules"`
 	Meta       rawMeta     `json:"meta"`
 }
@@ -156,6 +165,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		Tool:          "sbt",
 		ToolVersion:   raw.SbtVersion,
 		Root:          dir,
+		Warnings:      raw.Warnings,
 	}
 	// Local project coordinates are not looked up.
 	for _, m := range raw.Modules {
@@ -167,6 +177,16 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		}
 		for _, d := range m.Dependencies {
 			mod.Dependencies = append(mod.Dependencies, dep(d, model.KindLibrary))
+		}
+		for _, c := range m.CrossBuilds {
+			if c.ScalaVersion == "" || c.ScalaVersion == m.ScalaVersion {
+				continue
+			}
+			cb := model.CrossBuild{ScalaVersion: c.ScalaVersion, ScalaBinaryVersion: c.ScalaBinaryVersion, Dependencies: []model.Dependency{}}
+			for _, d := range c.Dependencies {
+				cb.Dependencies = append(cb.Dependencies, dep(d, model.KindLibrary))
+			}
+			mod.CrossBuilds = append(mod.CrossBuilds, cb)
 		}
 		p.Modules = append(p.Modules, mod)
 	}

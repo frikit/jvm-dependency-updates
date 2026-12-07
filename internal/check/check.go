@@ -50,6 +50,13 @@ type Result struct {
 	IncompleteRepositories []string `json:"incompleteRepositories,omitempty"`
 	// Relocation is set when the POM of Latest only points to new coordinates.
 	Relocation *metadata.Relocation `json:"relocation,omitempty"`
+	// ScalaVersions lists the Scala versions whose build declares the
+	// dependency, when its module has cross builds and not all of them do.
+	ScalaVersions []string `json:"scalaVersions,omitempty"`
+	// CrossArtifacts lists the other physical coordinates (group:artifact)
+	// the module's cross builds use for this dependency. Patch, Minor and
+	// Major only offer versions published for all of them.
+	CrossArtifacts []string `json:"crossArtifacts,omitempty"`
 }
 
 type Report struct {
@@ -127,8 +134,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	cache := make(map[coordinate]*lookup)
 	var jobs []*lookup
 	var sources [][]*lookup
+	// crossSources holds, per result, the lookups of each cross artifact.
+	var crossSources [][][]*lookup
 	for _, m := range p.Modules {
-		for _, d := range m.Dependencies {
+		for _, row := range rows(m) {
+			d := row.dep
 			// Filters match the physical coordinate and the reported name
 			// (org.gradle:gradle for the wrapper's gradle-tooling-api).
 			names := []string{d.Group + ":" + d.Artifact}
@@ -143,20 +153,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			if (d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep) && len(m.PluginRepositories) > 0 {
 				repos = m.PluginRepositories
 			}
-			r := Result{Module: m.Name, Dependency: d, Status: "unchecked"}
+			r := Result{Module: m.Name, Dependency: d, Status: "unchecked", ScalaVersions: row.scalaVersions}
 			var deps []*lookup
-			switch {
-			case managed(d.ManagedBy):
-				r.Status = "managed"
-			case d.Unchecked != "":
-				r.Reason = d.Unchecked
-			case version.IsDynamic(d.Version):
-				r.Reason = "dynamic version"
-			case strings.TrimSpace(d.Version) == "":
-				r.Reason = "no version declared"
-			case len(repos) == 0:
-				r.Reason = "no repositories declared"
-			default:
+			var cross [][]*lookup
+			lookups := func(d model.Dependency) []*lookup {
+				var out []*lookup
 				for _, repo := range repos {
 					artifact := d.Artifact
 					if repo.Layout == "ivy" && d.IvyModule != "" {
@@ -169,11 +170,31 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 						cache[key] = job
 						jobs = append(jobs, job)
 					}
-					deps = append(deps, job)
+					out = append(out, job)
+				}
+				return out
+			}
+			switch {
+			case managed(d.ManagedBy):
+				r.Status = "managed"
+			case d.Unchecked != "":
+				r.Reason = d.Unchecked
+			case version.IsDynamic(d.Version):
+				r.Reason = "dynamic version"
+			case strings.TrimSpace(d.Version) == "":
+				r.Reason = "no version declared"
+			case len(repos) == 0:
+				r.Reason = "no repositories declared"
+			default:
+				deps = lookups(d)
+				for _, c := range row.cross {
+					r.CrossArtifacts = append(r.CrossArtifacts, c.Group+":"+c.Artifact)
+					cross = append(cross, lookups(c))
 				}
 			}
 			report.Results = append(report.Results, r)
 			sources = append(sources, deps)
+			crossSources = append(crossSources, cross)
 		}
 	}
 	client := opts.MetadataClient
@@ -183,8 +204,17 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	fetch(ctx, client, jobs, opts.Concurrency)
 	latest := make([]*lookup, len(sources))
 	for i, deps := range sources {
-		if len(deps) > 0 {
+		switch {
+		case len(crossSources[i]) > 0:
+			latest[i] = evaluateCross(&report.Results[i], deps, crossSources[i], opts.AllowPreRelease)
+		case len(deps) > 0:
 			latest[i] = evaluate(&report.Results[i], deps, opts.AllowPreRelease)
+		}
+	}
+	// Failures count every lookup a result depended on, cross artifacts too.
+	for i := range sources {
+		for _, c := range crossSources[i] {
+			sources[i] = append(sources[i], c...)
 		}
 	}
 	report.Errors = append(report.Errors, failures(jobs, report.Results, sources)...)
