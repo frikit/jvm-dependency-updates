@@ -6,6 +6,26 @@ change behaviour.
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-08
+
+- Breaking: a model that uses a field name renamed in 0.7.0, `unchecked`
+  (now `uncheckedReason`) or a content rule's `module` (now `artifact`), is
+  refused with exit code 2 and a message naming the new field. 0.7 read the
+  old names; ignoring them instead would look up dependencies the adapter
+  meant to skip. Models written by `jvmup export` 0.7 or later are not
+  affected.
+- Release archives carry a signed build attestation; check one with
+  `gh attestation verify <archive> -R frikit/jvm-dependency-updates`
+  ([getting started](docs/getting-started.md#1-install)).
+- Fixed: when the Mill daemon did not start in time, as on a busy machine,
+  jvmup exported only `mvnDeps`, without Scala versions, and warned. It now
+  runs that Mill command once more first.
+- The [compatibility](docs/compatibility.md) page says what 1.0 will
+  promise more precisely: `--concurrency` and `--timeout` defaults may
+  change, a new status value needs a new report `schemaVersion`, fixes to
+  version ordering are bug fixes, and the release archives, checksums,
+  attestations, Homebrew formula and Scoop bucket are part of the promise.
+
 ## 0.7.1 — 2026-12-08
 
 - Fixed: a repository password containing an unencoded `/`, `?` or `#`

@@ -206,12 +206,20 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.7.1
+VERSION=0.8.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
 tar xzf "jvmup_${VERSION}_darwin_arm64.tar.gz"
 install "jvmup_${VERSION}_darwin_arm64/jvmup" ~/.local/bin/
+```
+
+From 0.8.0 every archive also carries a signed build attestation, which
+proves it was built by this repository's release workflow. With the
+[GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify "jvmup_${VERSION}_darwin_arm64.tar.gz" -R frikit/jvm-dependency-updates
 ```
 
 **On Windows** (amd64 and arm64; from 0.5.0), download
@@ -256,7 +264,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.7.2-0.20261208120000-abcdef123456`.
+`0.8.1-0.20261208120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1460,8 +1468,10 @@ add to them.
 
 * **Commands**: `jvmup [check]`, `jvmup export`, `jvmup check --model`,
   `jvmup version`, `jvmup help`.
-* **Flags** listed by `jvmup --help`, their defaults and their meaning
+* **Flags** listed by `jvmup --help` and their meaning
   ([usage](usage.md#flags)). Flags may come before or after the directory.
+  Their defaults are stable too, except the tuning values `--concurrency`
+  and `--timeout`, which may change to suit repositories.
 * **Exit codes**: `0` the check ran, `1` updates found with
   `--fail-on-updates`, `2` error, `3` an incomplete check with `--strict`
   ([usage](usage.md#exit-codes)). `2` wins over `3`, `3` over `1`.
@@ -1469,15 +1479,21 @@ add to them.
   ([usage](usage.md#json)): its fields, their types, the status values
   `outdated`, `current`, `managed`, `missing`, `unchecked` and the
   `summary` counts of each, and that it lists every result whatever
-  `--show-current` says.
+  `--show-current` says. A new status value would need a new
+  `schemaVersion`, so a script may handle these five and nothing else.
 * **The model** (`jvmup export`, `check --model`), version
   `schemaVersion: 1` ([the model](integration/model.md)). A 1.x release
-  reads every model a 1.0 release reads.
+  reads every model a 1.0 release reads, and refuses the names 0.7.0
+  renamed (`unchecked`, a content rule's `module`) as 1.0 does.
 * **Environment variables**: `JVMUP_REPO_<ID>_USERNAME`,
   `JVMUP_REPO_<ID>_PASSWORD` and `JVMUP_BIN`, and the credential sources
   and their order ([repositories and credentials](repositories-and-credentials.md)).
 * **Build detection**: a directory jvmup detects as one build tool is not
   detected as another in a later 1.x release; `--tool` names stay valid.
+* **Releases**: archives for macOS, Linux and Windows on amd64 and arm64
+  with a `checksums.txt` and a build attestation, the Homebrew formula
+  `frikit/tap/jvmup`, the Scoop bucket and `go install`
+  ([getting started](getting-started.md#1-install)).
 
 ## What may change in a minor or patch release
 
@@ -1492,6 +1508,11 @@ add to them.
   changelog lists every such change. The repositories themselves change
   all the time, so the same build gives different results from day to day
   anyway: pin a jvmup version in CI if a gate must not move.
+* **Version ordering and classification**: a fix to how versions compare,
+  or to what counts as a pre-release, is a bug fix
+  ([version rules](version-rules.md)). It can change which update is
+  offered, and the changelog lists it.
+* **The output of `jvmup version`** and `-v`: for people, like text output.
 * **Text and Markdown output**: layout, columns, colours, wording and order
   are for people and may change. Parse `--format json` instead.
 * **Warning and error messages**: wording may change. In the JSON report,
@@ -1731,7 +1752,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.7.1
+          VERSION: 0.8.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -1794,8 +1815,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.7.1/jvmup_0.7.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.7.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.7.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.8.0/jvmup_0.8.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.8.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.8.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -1909,7 +1930,7 @@ easiest way to see real examples.
 | `managedBy` | no | who owns the version. The words `parent`, `dependencyManagement`, `pluginManagement`, `bom` and `platform`, alone or followed by a space or another separator (`bom com.example:bom`, `platform(project(:versions))`), make the dependency **managed** (not looked up). Other values (e.g. `property x`, `bombastic`) are informational. |
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
-| `uncheckedReason` | no | if set, the dependency is not looked up and is reported as unchecked with this reason. Called `unchecked` before 0.7.0; that name is still read. |
+| `uncheckedReason` | no | if set, the dependency is not looked up and is reported as unchecked with this reason. Called `unchecked` before 0.7.0; from 0.8.0 that name is refused. |
 
 ## Cross builds
 
@@ -1970,7 +1991,7 @@ A dependency that no repository admits is reported as unchecked.
 | Rule field | Required | Meaning |
 |---|---|---|
 | `group` | yes | the group, or a regular expression with `match: regex` |
-| `artifact` | no | the artifact (Gradle's module name), or a regular expression with `match: regex`; absent matches all. Called `module` before 0.7.0; that name is still read. |
+| `artifact` | no | the artifact (Gradle's module name), or a regular expression with `match: regex`; absent matches all. Called `module` before 0.7.0; from 0.8.0 that name is refused. |
 | `match` | no | absent: equal; `subgroups`: the group or one below it (`com.android` matches `com.android.tools`); `regex`: Java-style regular expressions that must match the whole value |
 
 ```json
@@ -2010,11 +2031,11 @@ Fields are only added within `schemaVersion` 1; unknown fields are ignored.
 A breaking change increments `schemaVersion`.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
-`uncheckedReason` and the content rule's `module` is now `artifact`. jvmup
-still reads the old names, so models written by 0.6 load unchanged (when a
-dependency has both, the new name wins); `jvmup export` writes only the new
-ones. In the JSON report, `results[].dependency` and the repositories under
-`project` use the new names too. The JSON report has its own
+`uncheckedReason` and the content rule's `module` is now `artifact`. From
+0.8.0 jvmup refuses a model that uses an old name, with exit code 2 and a
+message naming the new one, rather than ignoring it and looking up a
+dependency the adapter meant to skip. Export the model again with 0.7 or
+later, or rename the fields. The JSON report has its own
 `schemaVersion`; see [compatibility](../compatibility.md).
 
 ================================================================
@@ -3428,6 +3449,26 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.8.0 — 2026-12-08
+
+- Breaking: a model that uses a field name renamed in 0.7.0, `unchecked`
+  (now `uncheckedReason`) or a content rule's `module` (now `artifact`), is
+  refused with exit code 2 and a message naming the new field. 0.7 read the
+  old names; ignoring them instead would look up dependencies the adapter
+  meant to skip. Models written by `jvmup export` 0.7 or later are not
+  affected.
+- Release archives carry a signed build attestation; check one with
+  `gh attestation verify <archive> -R frikit/jvm-dependency-updates`
+  ([getting started](docs/getting-started.md#1-install)).
+- Fixed: when the Mill daemon did not start in time, as on a busy machine,
+  jvmup exported only `mvnDeps`, without Scala versions, and warned. It now
+  runs that Mill command once more first.
+- The [compatibility](docs/compatibility.md) page says what 1.0 will
+  promise more precisely: `--concurrency` and `--timeout` defaults may
+  change, a new status value needs a new report `schemaVersion`, fixes to
+  version ordering are bug fixes, and the release archives, checksums,
+  attestations, Homebrew formula and Scoop bucket are part of the promise.
 
 ## 0.7.1 — 2026-12-08
 
