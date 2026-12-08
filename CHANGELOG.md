@@ -6,6 +6,8 @@ change behaviour.
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-08
+
 - Fixed: a repository password containing an unencoded `/`, `?` or `#`
   could move the host jvmup searched, and appear in `jvmup export`. Such a
   repository is now not searched; a warning shows its URL without the

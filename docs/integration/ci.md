@@ -56,7 +56,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.7.0
+          VERSION: 0.7.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -119,8 +119,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.7.0/jvmup_0.7.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.7.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.7.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.7.1/jvmup_0.7.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.7.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.7.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
