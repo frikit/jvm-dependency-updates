@@ -83,21 +83,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 	}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
-		full := append([]string{"--ticker", "false"}, args...)
-		cmd := extract.Command(ctx, dir, bin, full...)
-		var stdout bytes.Buffer
-		var stderr tail
-		cmd.Stdout = &stdout
-		if opts.Log != nil {
-			cmd.Stderr = io.MultiWriter(opts.Log, &stderr)
-		} else {
-			cmd.Stderr = &stderr
-		}
-		if err := run(cmd); err != nil {
+		stdout, stderr, err := runMill(ctx, dir, bin, opts.Log, append([]string{"--ticker", "false"}, args...)...)
+		if err != nil {
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
 		out := map[string]json.RawMessage{}
-		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		if err := json.Unmarshal(stdout, &out); err != nil {
 			return nil, fmt.Errorf("mill %s: unexpected output: %w", strings.Join(args, " "), err)
 		}
 		return out, nil
@@ -183,20 +174,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
 func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string, error) {
-	cmd := extract.Command(ctx, dir, bin, "--ticker", "false", "resolve", "__")
-	var stdout bytes.Buffer
-	var stderr tail
-	cmd.Stdout = &stdout
-	if log != nil {
-		cmd.Stderr = io.MultiWriter(log, &stderr)
-	} else {
-		cmd.Stderr = &stderr
-	}
-	if err := run(cmd); err != nil {
+	stdout, stderr, err := runMill(ctx, dir, bin, log, "--ticker", "false", "resolve", "__")
+	if err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
 	}
 	var paths []string
-	for _, line := range strings.Split(stdout.String(), "\n") {
+	for _, line := range strings.Split(string(stdout), "\n") {
 		if line = strings.TrimSpace(line); line != "" && !strings.ContainsAny(line, " \t") {
 			paths = append(paths, line)
 		}

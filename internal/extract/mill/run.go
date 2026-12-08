@@ -1,9 +1,16 @@
 package mill
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os/exec"
+	"strings"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 // waitDelay bounds how long run waits for the output pipes to close after the
@@ -19,4 +26,32 @@ func run(cmd *exec.Cmd) error {
 		return nil
 	}
 	return err
+}
+
+// launchFailed is what the Mill launcher prints when its daemon did not
+// start in time, as on a busy CI machine. Nothing of the build ran.
+const launchFailed = "server launch failed"
+
+// runMill runs Mill with args in dir and returns its stdout and stderr. A
+// run whose daemon failed to launch is run once more, so that a slow start
+// does not turn into a partial export.
+func runMill(ctx context.Context, dir, bin string, log io.Writer, args ...string) ([]byte, *tail, error) {
+	for attempt := 1; ; attempt++ {
+		cmd := extract.Command(ctx, dir, bin, args...)
+		var stdout bytes.Buffer
+		stderr := &tail{}
+		cmd.Stdout = &stdout
+		cmd.Stderr = stderr
+		if log != nil {
+			cmd.Stderr = io.MultiWriter(log, stderr)
+		}
+		err := run(cmd)
+		if err != nil && attempt == 1 && ctx.Err() == nil && strings.Contains(stderr.String(), launchFailed) {
+			if log != nil {
+				fmt.Fprintln(log, "jvmup: the Mill daemon did not start; trying again")
+			}
+			continue
+		}
+		return stdout.Bytes(), stderr, err
+	}
 }

@@ -89,7 +89,7 @@ easiest way to see real examples.
 | `managedBy` | no | who owns the version. The words `parent`, `dependencyManagement`, `pluginManagement`, `bom` and `platform`, alone or followed by a space or another separator (`bom com.example:bom`, `platform(project(:versions))`), make the dependency **managed** (not looked up). Other values (e.g. `property x`, `bombastic`) are informational. |
 | `source` | no | `{ "file": "...", "line": 12 }` of the declaration |
 | `ivyModule` | no | path below the organisation in an Ivy-layout repository (`sbt-scalafmt/scala_2.12/sbt_1.0`); defaults to `artifact` |
-| `uncheckedReason` | no | if set, the dependency is not looked up and is reported as unchecked with this reason. Called `unchecked` before 0.7.0; that name is still read. |
+| `uncheckedReason` | no | if set, the dependency is not looked up and is reported as unchecked with this reason. Called `unchecked` before 0.7.0; from 0.8.0 that name is refused. |
 
 ## Cross builds
 
@@ -150,7 +150,7 @@ A dependency that no repository admits is reported as unchecked.
 | Rule field | Required | Meaning |
 |---|---|---|
 | `group` | yes | the group, or a regular expression with `match: regex` |
-| `artifact` | no | the artifact (Gradle's module name), or a regular expression with `match: regex`; absent matches all. Called `module` before 0.7.0; that name is still read. |
+| `artifact` | no | the artifact (Gradle's module name), or a regular expression with `match: regex`; absent matches all. Called `module` before 0.7.0; from 0.8.0 that name is refused. |
 | `match` | no | absent: equal; `subgroups`: the group or one below it (`com.android` matches `com.android.tools`); `regex`: Java-style regular expressions that must match the whole value |
 
 ```json
@@ -190,9 +190,9 @@ Fields are only added within `schemaVersion` 1; unknown fields are ignored.
 A breaking change increments `schemaVersion`.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
-`uncheckedReason` and the content rule's `module` is now `artifact`. jvmup
-still reads the old names, so models written by 0.6 load unchanged (when a
-dependency has both, the new name wins); `jvmup export` writes only the new
-ones. In the JSON report, `results[].dependency` and the repositories under
-`project` use the new names too. The JSON report has its own
+`uncheckedReason` and the content rule's `module` is now `artifact`. From
+0.8.0 jvmup refuses a model that uses an old name, with exit code 2 and a
+message naming the new one, rather than ignoring it and looking up a
+dependency the adapter meant to skip. Export the model again with 0.7 or
+later, or rename the fields. The JSON report has its own
 `schemaVersion`; see [compatibility](../compatibility.md).

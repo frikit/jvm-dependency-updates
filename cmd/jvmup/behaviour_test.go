@@ -210,7 +210,7 @@ func statusModel(t *testing.T) (string, *fakeRepo) {
 			dep("org.ex", "informational", "1.0", "managedBy", "bombastic"),
 			dep("org.ex", "absent", "1.0"),
 			dep("org.ex", "dynamic", "1.+"),
-			dep("org.ex", "local", "1.0", "unchecked", "project dependency"),
+			dep("org.ex", "local", "1.0", "uncheckedReason", "project dependency"),
 			dep("org.ex", "unversioned", ""),
 		),
 		moduleOf("tools", nil, dep("org.ex", "norepo", "1.0", "kind", "plugin")),
@@ -535,20 +535,20 @@ func TestManagedByWholeWord(t *testing.T) {
 	}
 }
 
-// Models written by jvmup 0.6 are read with their old field names:
-// "unchecked" for uncheckedReason and a content rule's "module" for
-// artifact. export --model writes them back with the new names.
-func TestModelFromVersion06(t *testing.T) {
+// uncheckedReason and content rules decide what is looked up, and export
+// --model writes them back. The 0.6 names "unchecked" and a content rule's
+// "module" are refused with exit 2, not ignored.
+func TestModelFieldNames(t *testing.T) {
 	e2eHome(t, nil)
 	only := newFakeRepo(t, repoFiles(meta("org.ex", "special", "1.0", "1.1")))
 	rest := newFakeRepo(t, repoFiles(meta("org.ex", "special", "1.0", "9.0"), meta("org.ex", "plain", "1.0")))
 	path := writeJSON(t, modelOf(moduleOf("m", []obj{
-		{"id": "only", "url": only.URL + "/", "content": obj{"include": []obj{{"group": "org.ex", "module": "special"}}}},
-		{"id": "rest", "url": rest.URL + "/", "content": obj{"exclude": []obj{{"group": "org.ex", "module": "spec.*", "match": "regex"}}}},
+		{"id": "only", "url": only.URL + "/", "content": obj{"include": []obj{{"group": "org.ex", "artifact": "special"}}}},
+		{"id": "rest", "url": rest.URL + "/", "content": obj{"exclude": []obj{{"group": "org.ex", "artifact": "spec.*", "match": "regex"}}}},
 	},
 		dep("org.ex", "special", "1.0"),
 		dep("org.ex", "plain", "1.0"),
-		dep("org.ex", "local", "1.0", "unchecked", "project dependency"),
+		dep("org.ex", "local", "1.0", "uncheckedReason", "project dependency"),
 	)))
 	rep := checkJSON(t, "--model", path)
 	if r := rep.row(t, "special"); r.Latest != "1.1" || r.RepositoryID != "only" {
@@ -574,6 +574,23 @@ func TestModelFromVersion06(t *testing.T) {
 	if exported.code != 0 || strings.Contains(exported.stdout, `"unchecked"`) || strings.Contains(exported.stdout, `"module"`) ||
 		!strings.Contains(exported.stdout, `"uncheckedReason": "project dependency"`) || !strings.Contains(exported.stdout, `"artifact": "special"`) {
 		t.Errorf("export: exit %d\n%s%s", exported.code, exported.stdout, exported.stderr)
+	}
+	for old, msg := range map[string]string{
+		"unchecked": `the model field "unchecked" was renamed "uncheckedReason" in jvmup 0.7.0`,
+		"module":    `the model field "module" was renamed "artifact" in jvmup 0.7.0`,
+	} {
+		var m obj
+		if old == "unchecked" {
+			m = modelOf(moduleOf("m", nil, dep("org.ex", "local", "1.0", "unchecked", "project dependency")))
+		} else {
+			m = modelOf(moduleOf("m", []obj{{"id": "only", "url": only.URL + "/", "content": obj{"include": []obj{{"group": "org.ex", "module": "special"}}}}}, dep("org.ex", "special", "1.0")))
+		}
+		for _, args := range [][]string{{"--model"}, {"export", "--model"}} {
+			r := cli(t, append(args, writeJSON(t, m))...)
+			if r.code != 2 || !strings.Contains(r.stderr, msg) {
+				t.Errorf("%s %v: exit %d, stderr %q", old, args, r.code, r.stderr)
+			}
+		}
 	}
 }
 

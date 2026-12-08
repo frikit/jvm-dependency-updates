@@ -18,8 +18,9 @@ import (
 // the files in JVMUP_FAKE_DIR: "version" for --version, "resolve" for
 // resolve __, "show" for the showNamed of the build, "fallback" for
 // showNamed __.mvnDeps and "meta" for the meta-build. A missing file makes
-// the call fail, writing "failed: <args>" on stderr. Every call is appended
-// to the file "calls".
+// the call fail, writing "failed: <args>" on stderr; "launchfail-<name>"
+// makes it fail as a daemon that did not start. Every call is appended to
+// the file "calls".
 func scriptedMill(args []string) int {
 	dir := os.Getenv("JVMUP_FAKE_DIR")
 	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -39,6 +40,18 @@ func scriptedMill(args []string) int {
 		name = "meta"
 	case strings.HasPrefix(rest, "--ticker false showNamed "):
 		name = "show"
+	}
+	// A file "launchfail-<name>" makes that call fail as a daemon that did
+	// not start does, once, or every time when it holds "always".
+	if flag := filepath.Join(dir, "launchfail-"+name); name != "" {
+		if b, err := os.ReadFile(flag); err == nil {
+			if string(b) != "always" {
+				os.Remove(flag)
+			}
+			fmt.Fprintln(os.Stderr, "java.lang.Exception: server launch failed (timeout was 10000ms)")
+			fmt.Fprintln(os.Stderr, "Mill launcher failed. See out/mill-launcher/log for details.")
+			return 1
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(dir, name))
 	if name == "" || err != nil {
@@ -195,6 +208,23 @@ func TestExtractFallbacks(t *testing.T) {
 			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
 			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
 			modules:  1, calls: 4,
+		},
+		{
+			name:    "daemon fails to start once",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "", "resolve": "mvnDeps\n", "show": `{"mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "launchfail-show": "", "meta": `{}`},
+			modules: 1, calls: 6,
+		},
+		{
+			name:     "daemon never starts for the listing",
+			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "always", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
+			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
+			modules:  1, calls: 5,
+		},
+		{
+			name:    "daemon never starts",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "always", "launchfail-fallback": "always"},
+			err:     "mill showNamed __.mvnDeps: exit status 1\njava.lang.Exception: server launch failed",
+			calls:   5,
 		},
 		{
 			name:    "listing and fallback fail",

@@ -4,7 +4,10 @@
 // `jvmup check --model file.json`.
 package model
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // SchemaVersion is the version of the JSON contract written by exporters.
 const SchemaVersion = 1
@@ -82,27 +85,31 @@ type Dependency struct {
 	// UncheckedReason, when non-empty, tells the core not to look this
 	// dependency up and to report it as unchecked with this reason (local
 	// project, file dep, dynamic version the exporter could not resolve, ...).
-	// Models written by jvmup 0.6 and earlier call it "unchecked"; both names
-	// are read.
+	// jvmup 0.6 and earlier called it "unchecked"; that name is refused.
 	UncheckedReason string `json:"uncheckedReason,omitempty"`
 }
 
-// UnmarshalJSON reads the field names of jvmup 0.6 and earlier too:
-// "unchecked" for "uncheckedReason". The new name wins when both are set.
+// UnmarshalJSON refuses the field name of jvmup 0.6 and earlier,
+// "unchecked", which 0.7.0 renamed "uncheckedReason". Ignoring it, as
+// unknown fields are, would look the dependency up after all.
 func (d *Dependency) UnmarshalJSON(data []byte) error {
 	type plain Dependency
 	var v struct {
 		plain
-		Unchecked *string `json:"unchecked"`
+		Unchecked json.RawMessage `json:"unchecked"`
 	}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
-	if v.UncheckedReason == "" && v.Unchecked != nil {
-		v.UncheckedReason = *v.Unchecked
+	if v.Unchecked != nil {
+		return renamed("unchecked", "uncheckedReason")
 	}
 	*d = Dependency(v.plain)
 	return nil
+}
+
+func renamed(old, now string) error {
+	return fmt.Errorf("the model field %q was renamed %q in jvmup 0.7.0: export the model again, or rename the field", old, now)
 }
 
 // Source points at the declaration, when the exporter knows it.
@@ -147,19 +154,19 @@ type ContentRule struct {
 	Match string `json:"match,omitempty"`
 }
 
-// UnmarshalJSON reads the field names of jvmup 0.6 and earlier too:
-// "module" for "artifact". The new name wins when both are set.
+// UnmarshalJSON refuses the field name of jvmup 0.6 and earlier, "module",
+// which 0.7.0 renamed "artifact".
 func (r *ContentRule) UnmarshalJSON(data []byte) error {
 	type plain ContentRule
 	var v struct {
 		plain
-		Module *string `json:"module"`
+		Module json.RawMessage `json:"module"`
 	}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
-	if v.Artifact == "" && v.Module != nil {
-		v.Artifact = *v.Module
+	if v.Module != nil {
+		return renamed("module", "artifact")
 	}
 	*r = ContentRule(v.plain)
 	return nil

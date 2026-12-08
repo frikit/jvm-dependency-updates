@@ -11,8 +11,10 @@ add to them.
 
 * **Commands**: `jvmup [check]`, `jvmup export`, `jvmup check --model`,
   `jvmup version`, `jvmup help`.
-* **Flags** listed by `jvmup --help`, their defaults and their meaning
+* **Flags** listed by `jvmup --help` and their meaning
   ([usage](usage.md#flags)). Flags may come before or after the directory.
+  Their defaults are stable too, except the tuning values `--concurrency`
+  and `--timeout`, which may change to suit repositories.
 * **Exit codes**: `0` the check ran, `1` updates found with
   `--fail-on-updates`, `2` error, `3` an incomplete check with `--strict`
   ([usage](usage.md#exit-codes)). `2` wins over `3`, `3` over `1`.
@@ -20,15 +22,21 @@ add to them.
   ([usage](usage.md#json)): its fields, their types, the status values
   `outdated`, `current`, `managed`, `missing`, `unchecked` and the
   `summary` counts of each, and that it lists every result whatever
-  `--show-current` says.
+  `--show-current` says. A new status value would need a new
+  `schemaVersion`, so a script may handle these five and nothing else.
 * **The model** (`jvmup export`, `check --model`), version
   `schemaVersion: 1` ([the model](integration/model.md)). A 1.x release
-  reads every model a 1.0 release reads.
+  reads every model a 1.0 release reads, and refuses the names 0.7.0
+  renamed (`unchecked`, a content rule's `module`) as 1.0 does.
 * **Environment variables**: `JVMUP_REPO_<ID>_USERNAME`,
   `JVMUP_REPO_<ID>_PASSWORD` and `JVMUP_BIN`, and the credential sources
   and their order ([repositories and credentials](repositories-and-credentials.md)).
 * **Build detection**: a directory jvmup detects as one build tool is not
   detected as another in a later 1.x release; `--tool` names stay valid.
+* **Releases**: archives for macOS, Linux and Windows on amd64 and arm64
+  with a `checksums.txt` and a build attestation, the Homebrew formula
+  `frikit/tap/jvmup`, the Scoop bucket and `go install`
+  ([getting started](getting-started.md#1-install)).
 
 ## What may change in a minor or patch release
 
@@ -43,6 +51,11 @@ add to them.
   changelog lists every such change. The repositories themselves change
   all the time, so the same build gives different results from day to day
   anyway: pin a jvmup version in CI if a gate must not move.
+* **Version ordering and classification**: a fix to how versions compare,
+  or to what counts as a pre-release, is a bug fix
+  ([version rules](version-rules.md)). It can change which update is
+  offered, and the changelog lists it.
+* **The output of `jvmup version`** and `-v`: for people, like text output.
 * **Text and Markdown output**: layout, columns, colours, wording and order
   are for people and may change. Parse `--format json` instead.
 * **Warning and error messages**: wording may change. In the JSON report,

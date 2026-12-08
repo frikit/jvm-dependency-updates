@@ -149,7 +149,7 @@ func TestParseModel(t *testing.T) {
 	// The init script writes content filters in the model's shape.
 	const filtered = `{"schemaVersion":1,"tool":"gradle","root":"/fixture","modules":[{"name":":","dependencies":[],"repositories":[` +
 		`{"id":"google","url":"https://google.invalid/","content":{"include":[{"group":"com.android","match":"subgroups"}],` +
-		`"exclude":[{"group":"org\\.jetbrains.*","module":".*-for-ide","match":"regex"}],"snapshotsOnly":true}}]}]}`
+		`"exclude":[{"group":"org\\.jetbrains.*","artifact":".*-for-ide","match":"regex"}],"snapshotsOnly":true}}]}]}`
 	m, err = parseModel([]byte(filtered))
 	want := &model.RepositoryContent{Include: []model.ContentRule{{Group: "com.android", Match: model.MatchSubgroups}},
 		Exclude: []model.ContentRule{{Group: `org\.jetbrains.*`, Artifact: ".*-for-ide", Match: model.MatchRegex}}, SnapshotsOnly: true}

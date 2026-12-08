@@ -9,7 +9,9 @@ name: Release
 #      verify-scoop: scoop install frikit/jvmup on Windows; each checks that
 #      it prints the tagged version;
 #   windows: unzip the windows/amd64 archive on Windows and check that
-#      jvmup.exe prints the version (after build; also on workflow_dispatch).
+#      jvmup.exe prints the version (after build; also on workflow_dispatch);
+#   verify-attestation: check the build attestation of every archive with
+#      gh attestation verify (after build; also on workflow_dispatch).
 # A tag with a hyphen (v0.3.0-rc.1) is published as a pre-release and leaves
 # the Homebrew formula and the Scoop manifest alone.
 #
@@ -29,6 +31,12 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Sign the build attestation (Sigstore, through GitHub OIDC) and store it.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -81,6 +89,16 @@ jobs:
         with:
           name: jvmup-binaries
           path: dist/*
+      # Also on workflow_dispatch, so that a manual run tests it before a tag.
+      # A failure here must not hold back the release; verify-attestation
+      # fails instead.
+      - name: Attest the archives
+        continue-on-error: true
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
       - name: Publish the GitHub release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
@@ -200,3 +218,27 @@ jobs:
           $out = (jvmup version | Out-String).Trim()
           Write-Output $out
           if ($out -ne "jvmup $($env:VERSION -replace '^v','')") { throw "unexpected version: $out" }
+
+  # The check in docs/getting-started.md: every published archive carries a
+  # build attestation from this repository's release workflow.
+  verify-attestation:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The same bytes as the release assets.
+      - uses: actions/download-artifact@v8
+        with:
+          name: jvmup-binaries
+          path: dist
+      - name: gh attestation verify
+        run: |
+          set -euo pipefail
+          for f in dist/*.tar.gz dist/*.zip; do
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
