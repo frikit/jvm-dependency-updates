@@ -6,6 +6,24 @@ change behaviour.
 
 ## Unreleased
 
+- Fixed: a repository password containing an unencoded `/`, `?` or `#`
+  could move the host jvmup searched, and appear in `jvmup export`. Such a
+  repository is now not searched; a warning shows its URL without the
+  password and says to percent-encode it or use `JVMUP_REPO_<ID>_*`. An
+  `@` in a path (`https://host/path@v2`) keeps its host; after a host with
+  a port it must be written `%40`.
+- Fixed: messages and the JSON report remove everything up to a URL's last
+  `@`, and the JSON report no longer prints repository IDs with
+  credentials.
+- Changed: credentials written into Mill repository URLs are no longer used
+  or exported; set `JVMUP_REPO_<ID>_*` or coursier credentials.
+- Fixed: a `.properties` key alone on its line is read as an empty value,
+  as Java does. This can change a version read from Ant, JeKa, bld or a
+  wrapper properties file.
+- Fixed: Mill exports no longer contain empty dependency rows.
+- Fixed: Ivy settings included by a Windows `file:` URL are found.
+- CI fails when a package's unit-test coverage drops more than two points
+  (`scripts/coverage.sh`).
 ## 0.7.0 — 2026-12-07
 
 - Fixes found by new edge-case and fuzz tests:

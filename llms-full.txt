@@ -794,6 +794,15 @@ Versions are ordered like Maven's `ComparableVersion`: `1.0-RC1 < 1.0`,
 1.0-SNAPSHOT < 1.0 < 1.0-sp`. Only versions of the same physical artifact are
 compared (`cats-core_2.13` and `cats-core_3` are different artifacts).
 
+Maven's order is not transitive for some strings that mix letters into
+numbers (`0a0 < 0 < a`, yet `0a0 > a`; also `1alpha00-a1- < 1 < 1.a-RC`,
+yet `1alpha00-a1- > 1.a-RC`). `jvmup` keeps Maven's answers rather than invent
+its own. It never sorts a version list: it keeps the newest eligible
+version in one pass over the repositories in declaration order, so the
+same metadata gives the same result on every run, but among versions
+caught in such a cycle the one picked depends on the order the metadata
+lists them in.
+
 ## Columns
 
 For every outdated dependency the report shows the newest eligible version in
@@ -1216,7 +1225,26 @@ with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 there, as coursier does.
 
 URLs are removed from error messages, and IDs never contain userinfo, so
-credentials do not appear in reports.
+credentials do not appear in reports. Userinfo written into a repository
+URL in a build file is dropped from the model (and so from `jvmup export`),
+Mill's included; give those credentials through the sources above.
+
+A repository is looked up at the host the URL names, as Java's and Go's
+URL parsers read it: `https://host/path@v2` stays on `host`. A password
+with an unencoded `/`, `?` or `#` ends the host early, so
+`https://user:12/pass@host/m2` would name host `user` on port 12. jvmup
+does not search such a repository: it warns, quoting the URL without the
+password, and asks you to percent-encode it (`%2F` for `/`, `%40` for `@`)
+or to give the credentials as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
+It also refuses a URL that cannot be parsed and has an `@`, and one with
+an `@` after a host that has a port or follows userinfo, since these
+cannot be told apart from a password that moved the host; write an `@`
+that belongs to such a path as `%40`. A refused repository is not replaced
+by a default such as Maven Central; dependencies found nowhere else are
+reported as not looked up.
+
+In messages and the JSON report, where hiding too much is harmless,
+everything between `://` and the last `@` of a URL counts as userinfo.
 
 ## Mirrors
 
@@ -2068,6 +2096,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/version` | Maven `ComparableVersion` ordering, pre-releases, flavours, patch/minor/major classification, dynamic selectors |
 | `internal/check` | model → results; repository routing and content filters, coordinate filters, error grouping, cross-built Scala modules |
 | `internal/report` | text, JSON and Markdown output |
+| `internal/redact` | removes user information from URLs and from text that quotes them; parses repository URLs for lookups, refusing those whose host a password may have moved |
 | `plugins/<tool>` | optional build-tool plugins that run the binary (independent builds) |
 
 ## Exporters
@@ -3400,6 +3429,24 @@ change behaviour.
 
 ## Unreleased
 
+- Fixed: a repository password containing an unencoded `/`, `?` or `#`
+  could move the host jvmup searched, and appear in `jvmup export`. Such a
+  repository is now not searched; a warning shows its URL without the
+  password and says to percent-encode it or use `JVMUP_REPO_<ID>_*`. An
+  `@` in a path (`https://host/path@v2`) keeps its host; after a host with
+  a port it must be written `%40`.
+- Fixed: messages and the JSON report remove everything up to a URL's last
+  `@`, and the JSON report no longer prints repository IDs with
+  credentials.
+- Changed: credentials written into Mill repository URLs are no longer used
+  or exported; set `JVMUP_REPO_<ID>_*` or coursier credentials.
+- Fixed: a `.properties` key alone on its line is read as an empty value,
+  as Java does. This can change a version read from Ant, JeKa, bld or a
+  wrapper properties file.
+- Fixed: Mill exports no longer contain empty dependency rows.
+- Fixed: Ivy settings included by a Windows `file:` URL are found.
+- CI fails when a package's unit-test coverage drops more than two points
+  (`scripts/coverage.sh`).
 ## 0.7.0 — 2026-12-07
 
 - Fixes found by new edge-case and fuzz tests:
