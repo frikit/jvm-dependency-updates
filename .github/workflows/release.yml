@@ -8,7 +8,7 @@ name: Release
 #   3. verify: brew install frikit/tap/jvmup on macOS and Linux, and
 #      verify-scoop: scoop install frikit/jvmup on Windows; each checks that
 #      it prints the tagged version;
-#   windows: unzip the windows/amd64 archive on Windows and check that
+#   windows: unpack the windows/amd64 archive on Windows and check that
 #      jvmup.exe prints the version (after build; also on workflow_dispatch);
 #   verify-attestation: check the build attestation of every archive with
 #      gh attestation verify (after build; also on workflow_dispatch).
@@ -118,14 +118,16 @@ jobs:
           name: jvmup-binaries
           path: dist
       # The commands of the Windows install step in docs/integration/ci.md.
-      - name: Checksums, and unzip in Git Bash
+      - name: Checksums, and unpack in Git Bash
         shell: bash
         working-directory: dist
         run: |
           set -euo pipefail
           sha256sum -c checksums.txt
           name="jvmup_${VERSION#v}_windows_amd64"
-          unzip -q "$name.zip" -d "$RUNNER_TEMP/bash"
+          # Git Bash on the runner has no unzip; Windows' tar reads zips.
+          mkdir -p "$RUNNER_TEMP/bash"
+          /c/Windows/System32/tar.exe -xf "$name.zip" -C "$RUNNER_TEMP/bash"
           out=$("$RUNNER_TEMP/bash/$name/jvmup" version | tr -d '\r')
           echo "$out"
           test "$out" = "jvmup ${VERSION#v}"

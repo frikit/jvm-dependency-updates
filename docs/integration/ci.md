@@ -71,7 +71,9 @@ jobs:
 ```
 
 On a Windows runner (`windows-latest`; from 0.5.0), install the
-zip instead; Git Bash has `curl`, `sha256sum` and `unzip`:
+zip instead. Git Bash has `curl` and `sha256sum`; the zip is unpacked with
+Windows' own `tar.exe`, because the runner's Git Bash no longer has
+`unzip`:
 
 ```yaml
       - name: Install jvmup
@@ -84,7 +86,7 @@ zip instead; Git Bash has `curl`, `sha256sum` and `unzip`:
           curl -fsSLO "$base/$name.zip"
           curl -fsSLO "$base/checksums.txt"
           sha256sum -c checksums.txt --ignore-missing
-          unzip -q "$name.zip"
+          /c/Windows/System32/tar.exe -xf "$name.zip"
           cygpath -w "$PWD/$name" >> "$GITHUB_PATH"
 ```
 
