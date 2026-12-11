@@ -64,7 +64,11 @@ func fakeWrite() int {
 					fmt.Fprintln(os.Stderr, err)
 					return 1
 				}
-				os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0600)
+				// One line per run: a check starts Maven twice.
+				if f, err := os.OpenFile(pidFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+					fmt.Fprintln(f, child.Process.Pid)
+					f.Close()
+				}
 			}
 			return 0
 		}
@@ -107,12 +111,14 @@ func killLeaked(pidFile string) {
 	if err != nil {
 		return
 	}
-	if pid, err := strconv.Atoi(string(data)); err == nil {
-		if p, err := os.FindProcess(pid); err == nil {
-			p.Kill()
-			// Windows cannot delete a temporary directory while the child
-			// runs in it. Elsewhere Wait fails at once: it is not our child.
-			p.Wait()
+	for _, line := range strings.Fields(string(data)) {
+		if pid, err := strconv.Atoi(line); err == nil {
+			if p, err := os.FindProcess(pid); err == nil {
+				p.Kill()
+				// Windows cannot delete a temporary directory while the child
+				// runs in it. Elsewhere Wait fails at once: it is not our child.
+				p.Wait()
+			}
 		}
 	}
 }
