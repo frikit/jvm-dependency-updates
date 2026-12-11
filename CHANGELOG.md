@@ -6,6 +6,47 @@ change behaviour.
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-11
+
+jvmup now uses the same configuration as your normal build: it asks Maven,
+Gradle and sbt which settings and credentials they resolved, instead of only
+reading the files it knows (#1).
+
+- Maven: jvmup asks Maven for its effective settings
+  (`help:effective-settings`, a second short Maven start during a check, not
+  during `jvmup export`) and uses their servers and mirrors for its lookups,
+  so settings named in `~/.mavenrc`, `MAVEN_OPTS`, a wrapper or `MAVEN_ARGS`
+  are honoured. If that fails, the settings files are read as before;
+  `check --model` still reads the files.
+- Maven: `-s`/`-gs` in `MAVEN_ARGS` are passed to Maven on the command line,
+  so Maven before 3.9 (which ignores `MAVEN_ARGS`) uses the same settings
+  files as jvmup's lookups. Within one source the first `-s` wins, as in
+  Maven.
+- Maven: when Maven cannot read the build (a non-resolvable parent POM, BOM
+  or extension), the error leads with Maven's own line, says which settings
+  files Maven was given, and suggests `MAVEN_ARGS="-s <file>"` or
+  `.mvn/maven.config` (#1).
+- Maven: a server in Maven's effective settings whose password is encrypted
+  with `settings-security.xml` is skipped, and a 401 or 403 explains why.
+- Gradle and sbt: jvmup uses the repository credentials the build tool
+  resolved (init.d scripts, credentials in build code, environment lookups,
+  `credentials(PasswordCredentials)`, `SBT_CREDENTIALS`, `Credentials(file)`,
+  meta-build credentials). They win over the files jvmup reads;
+  `JVMUP_REPO_*` still wins. Rows that failed with HTTP 401 can now be
+  checked, which can change `--fail-on-updates` and `--strict` exit codes.
+  Gradle credentials of repositories that share a name (unnamed `maven`)
+  are matched by host, or ignored with a warning. Gradle HTTP header and AWS
+  credentials are not used.
+- With `--format json`, a check whose build or model cannot be read still
+  prints a report: no modules or results, the error in `errors`, exit code 2
+  as before (#1).
+- Sonatype OSSRH addresses below `/service/local/` on `oss.sonatype.org`
+  and `s01.oss.sonatype.org` (sbt's `Opts.resolver.sonatypeReleases`), which
+  answer every request with HTTP 402 since OSSRH was shut down in June 2025,
+  are not searched; its releases are on Maven Central. Each gets one warning instead of an HTTP 402 error per lookup,
+  so `--strict` no longer exits 3 for them; a module whose only repositories
+  are retired is unchecked ("every declared repository is retired").
+
 ## 0.8.0 — 2026-12-08
 
 - Breaking: a model that uses a field name renamed in 0.7.0, `unchecked`
