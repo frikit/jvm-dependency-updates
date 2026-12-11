@@ -1,0 +1,183 @@
+package gradle
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// repoCredential is one entry of the credentials files the init script
+// writes next to the exports (credentials.json for the main build,
+// credentials-<hash>.json for a nested build): the username and password
+// Gradle resolved for one of the build's Maven repositories.
+type repoCredential struct {
+	ID       string `json:"id"`
+	URL      string `json:"url"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// readCredentials reads every credentials file in dir. A file that cannot
+// be read or decoded is skipped; ok is false when that happened.
+func readCredentials(dir string) (entries []repoCredential, ok bool) {
+	files, err := filepath.Glob(filepath.Join(dir, "credentials*.json"))
+	if err != nil {
+		return nil, false
+	}
+	ok = true
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			ok = false
+			continue
+		}
+		var list []repoCredential
+		// The error is not shown: it could quote a secret.
+		if json.Unmarshal(data, &list) != nil {
+			ok = false
+			continue
+		}
+		entries = append(entries, list...)
+	}
+	return entries, ok
+}
+
+type userPass struct{ username, password string }
+
+// buildCredentials matches the credentials Gradle resolved to the
+// repositories of the merged model p. Gradle names repositories per
+// repository handler, and unnamed ones are all "maven", so two repositories
+// of the build tree can share a name. A credential is keyed by repository
+// ID only when every repository with that ID gets the same one; otherwise it
+// is keyed by host when every repository on that host gets the same one, and
+// else it is not used, with a warning.
+func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Credential, []string) {
+	byURL := map[string]userPass{}
+	conflict := map[string]bool{}
+	for _, e := range entries {
+		if e.Username == "" || e.URL == "" {
+			continue
+		}
+		k := normURL(e.URL)
+		c := userPass{e.Username, e.Password}
+		if old, ok := byURL[k]; ok && old != c {
+			conflict[k] = true
+		}
+		byURL[k] = c
+	}
+	credentialFor := func(u string) (userPass, bool) {
+		k := normURL(u)
+		c, ok := byURL[k]
+		return c, ok && !conflict[k]
+	}
+	// The model's repositories: the URLs of each ID and of each host.
+	var ids []string
+	urlsOf := map[string][]string{}
+	urlsAt := map[string][]string{}
+	add := func(r model.Repository) {
+		u := normURL(r.URL)
+		if _, ok := urlsOf[r.ID]; !ok {
+			ids = append(ids, r.ID)
+		}
+		if !slices.Contains(urlsOf[r.ID], u) {
+			urlsOf[r.ID] = append(urlsOf[r.ID], u)
+		}
+		if h := host(u); h != "" && !slices.Contains(urlsAt[h], u) {
+			urlsAt[h] = append(urlsAt[h], u)
+		}
+	}
+	for _, m := range p.Modules {
+		for _, r := range m.Repositories {
+			add(r)
+		}
+		for _, r := range m.PluginRepositories {
+			add(r)
+		}
+	}
+	// same returns the credential every URL gets, if they all get one.
+	same := func(urls []string) (userPass, bool) {
+		var first userPass
+		for i, u := range urls {
+			c, ok := credentialFor(u)
+			if !ok || i > 0 && c != first {
+				return userPass{}, false
+			}
+			first = c
+		}
+		return first, len(urls) > 0
+	}
+	var creds []model.Credential
+	var warnings []string
+	usedHost := map[string]bool{}
+	for _, id := range ids {
+		urls := urlsOf[id]
+		if c, ok := same(urls); ok && id != "" {
+			cred := model.Credential{RepositoryID: id, Username: c.username, Password: c.password, Source: "Gradle's credentials for repository " + id}
+			if hosts := distinctHosts(urls); len(hosts) == 1 {
+				cred.Host = hosts[0]
+			}
+			creds = append(creds, cred)
+			continue
+		}
+		for _, u := range urls {
+			if _, ok := credentialFor(u); !ok && !conflict[normURL(u)] {
+				continue
+			}
+			h := host(u)
+			if usedHost[h] {
+				continue
+			}
+			if c, ok := same(urlsAt[h]); ok && h != "" {
+				usedHost[h] = true
+				creds = append(creds, model.Credential{Host: h, Username: c.username, Password: c.password, Source: "Gradle's credentials for repository " + id})
+				continue
+			}
+			warnings = append(warnings, fmt.Sprintf("Gradle's credentials for repository %s are not used: other repositories named %s or on the same host get other credentials; give the repository a name of its own", id, id))
+		}
+	}
+	return creds, slices.Compact(warnings)
+}
+
+func normURL(u string) string { return strings.TrimRight(u, "/") }
+
+// host returns the host and port of a repository URL, or "".
+func host(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "file" {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
+func distinctHosts(urls []string) []string {
+	var hosts []string
+	for _, u := range urls {
+		if h := host(u); h != "" && !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}
+
+// addBuildCredentials reads the credentials files in dir and puts what
+// Gradle resolved into p.Build. Nothing here fails the export.
+func addBuildCredentials(p *model.Project, dir string) {
+	entries, ok := readCredentials(dir)
+	if !ok {
+		p.Warnings = append(p.Warnings, "Gradle's repository credentials could not be read; jvmup uses the credential files it reads itself")
+	}
+	creds, warnings := buildCredentials(p, entries)
+	p.Warnings = append(p.Warnings, warnings...)
+	if len(creds) > 0 {
+		if p.Build == nil {
+			p.Build = &model.BuildConfig{}
+		}
+		p.Build.Credentials = append(p.Build.Credentials, creds...)
+	}
+}

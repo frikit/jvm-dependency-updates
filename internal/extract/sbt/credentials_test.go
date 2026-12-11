@@ -1,0 +1,206 @@
+package sbt
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+func TestReadCredentials(t *testing.T) {
+	cred := func(host, user, pass, source string) model.Credential {
+		return model.Credential{Host: host, Username: user, Password: pass, Source: source}
+	}
+	for _, tc := range []struct {
+		name    string
+		content *string
+		want    []model.Credential
+		ok      bool
+	}{
+		{"missing file", nil, nil, true},
+		{"empty file", ptr(""), nil, true},
+		{"empty list", ptr("[]"), nil, true},
+		{"entries", ptr(`[
+			{"host":"Repo.Example.com","realm":"Artifactory Realm","username":"u","password":"p"},
+			{"host":"a.example.com","realm":"","username":"v","password":""},
+			{"host":"repo.example.com","realm":"Other","username":"u","password":"p"},
+			{"host":"","realm":"x","username":"w","password":"q"},
+			{"host":"b.example.com","realm":"x","username":"","password":"q"}
+		]`), []model.Credential{
+			cred("a.example.com", "v", "", "sbt's credentials for host a.example.com"),
+			cred("repo.example.com", "u", "p", "sbt's credentials for host repo.example.com (realm Artifactory Realm)"),
+		}, true},
+		{"several for a host, sorted", ptr(`[
+			{"host":"h","realm":"z","username":"u2","password":"p2"},
+			{"host":"h","realm":"a","username":"u1","password":"p1"}
+		]`), []model.Credential{
+			cred("h", "u1", "p1", "sbt's credentials for host h (realm a)"),
+			cred("h", "u2", "p2", "sbt's credentials for host h (realm z)"),
+		}, true},
+		{"truncated", ptr(`[{"host":"h","password":"secret-value"`), nil, false},
+		{"not a list", ptr(`{"host":"h"}`), nil, false},
+		{"wrong types", ptr(`[{"host":1}]`), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), credentialsFile)
+			if tc.content != nil {
+				if err := os.WriteFile(file, []byte(*tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, ok := readCredentials(file)
+			if !reflect.DeepEqual(got, tc.want) || ok != tc.ok {
+				t.Fatalf("got %+v %v, want %+v %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+const (
+	itUser = "sbt-reader-4a90"
+	itPass = "sbt-secret-c3d8"
+)
+
+// newAuthRepo serves com.example.private:lib 1.0 and 1.1 (metadata only) to
+// requests that authenticate as itUser.
+func newAuthRepo(t *testing.T) *httptest.Server {
+	t.Helper()
+	body := `<metadata><groupId>com.example.private</groupId><artifactId>lib</artifactId>` +
+		`<versioning><latest>1.1</latest><release>1.1</release><versions><version>1.0</version><version>1.1</version></versions></versioning></metadata>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if user, pass, ok := req.BasicAuth(); !ok || user != itUser || pass != itPass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="corp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.URL.Path != "/com/example/private/lib/maven-metadata.xml" {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// privateStatus checks com.example.private:lib with the given build
+// configuration and a home without any credential file.
+func privateStatus(t *testing.T, p *model.Project, build *model.BuildConfig) string {
+	t.Helper()
+	client := metadata.NewClient(metadata.Options{HomeDir: t.TempDir(), Tool: p.Tool, ProjectDir: p.Root, Build: build})
+	report := check.Run(t.Context(), p, check.Options{MetadataClient: client})
+	for _, r := range report.Results {
+		if r.Dependency.Group == "com.example.private" {
+			return r.Status + " " + r.Latest
+		}
+	}
+	t.Fatalf("com.example.private:lib not checked: %+v", report)
+	return ""
+}
+
+// Credentials that only sbt knows (added in build code, from a file named
+// by SBT_CREDENTIALS outside ~/.sbt, or in the meta-build) reach jvmup's
+// lookups, but never the model or the log.
+func TestIntegrationBuildCredentials(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "SBT_CREDENTIALS", "COURSIER_CREDENTIALS"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	repo := newAuthRepo(t)
+	direct := `credentials += Credentials("corp", "127.0.0.1", "` + itUser + `", "` + itPass + `")`
+	for _, version := range []string{"1.9.9", "2.1.1"} {
+		for _, tc := range []struct {
+			name  string
+			files map[string]string
+			env   bool // SBT_CREDENTIALS names a file outside ~/.sbt
+		}{
+			// A credentials file that does not exist is skipped, as sbt does.
+			{name: "build code", files: map[string]string{"build.sbt": direct + "\ncredentials += Credentials(file(\"no-such-credentials\"))\n"}},
+			{name: "SBT_CREDENTIALS", env: true},
+			{name: "meta-build", files: map[string]string{"project/credentials.sbt": direct + "\n"}},
+		} {
+			t.Run(version+" "+tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				files := map[string]string{
+					"project/build.properties": "sbt.version=" + version + "\n",
+					"build.sbt": `scalaVersion := "2.13.12"
+resolvers += ("corp" at "` + repo.URL + `/").withAllowInsecureProtocol(true)
+libraryDependencies += "com.example.private" % "lib" % "1.0"
+`,
+				}
+				for name, content := range tc.files {
+					files[name] += content
+				}
+				for name, content := range files {
+					path := filepath.Join(dir, filepath.FromSlash(name))
+					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.env {
+					file := filepath.Join(t.TempDir(), "corp credentials")
+					content := "realm=corp\nhost=127.0.0.1\nuser=" + itUser + "\npassword=" + itPass + "\n"
+					if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("SBT_CREDENTIALS", file)
+				}
+				var log bytes.Buffer
+				p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: &log})
+				if err != nil {
+					t.Fatalf("%v\n%s", err, log.String())
+				}
+				exported, err := json.Marshal(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for what, text := range map[string]string{"model": string(exported), "log": log.String(),
+					"%v": fmt.Sprintf("%v %+v %#v", p, p, p.Build)} {
+					if strings.Contains(text, itPass) {
+						t.Errorf("the password is in the %s", what)
+					}
+				}
+				if tc.name == "build code" {
+					// jvmup export asks for no credentials, and its model is the same.
+					skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if again, _ := json.Marshal(skipped); skipped.Build != nil || string(again) != string(exported) {
+						t.Errorf("SkipBuildConfig: build %v, model %s, want %s", skipped.Build, again, exported)
+					}
+				}
+				// The developer's global sbt settings may add their own.
+				if p.Build == nil || !slices.ContainsFunc(p.Build.Credentials, func(c model.Credential) bool { return c.Host == "127.0.0.1" }) {
+					t.Fatalf("sbt's credentials missing: %v", p.Build)
+				}
+				if got := privateStatus(t, p, p.Build); got != "outdated 1.1" {
+					t.Errorf("with sbt's credentials: %s", got)
+				}
+				if got := privateStatus(t, p, nil); got == "outdated 1.1" {
+					t.Errorf("found without sbt's credentials")
+				}
+			})
+		}
+	}
+}

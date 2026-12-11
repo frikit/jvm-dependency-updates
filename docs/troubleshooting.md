@@ -39,15 +39,56 @@ is one, else the tool on `PATH`. Use `--command /path/to/tool` to choose.
 Run `jvmup -v` to see the tool's own error; the build must load with the
 same JDK and environment you use for it normally.
 
+## Maven: "Non-resolvable parent POM" (or import POM, or extension)
+
+Maven could not download something it needs to read the build, such as a
+parent POM, an imported BOM or a build extension, so jvmup could not
+export the build. The error leads with Maven's own line, then says which
+settings files Maven was given, then shows the last lines of Maven's
+output (`jvmup -v` shows all of it).
+
+The usual cause is a repository, mirror or credentials that live in a
+settings file other than `~/.m2/settings.xml`, which you name when you run
+Maven yourself (`mvn -s ~/.m2/corp-settings.xml ...`). Name it for jvmup
+too, in either of these ways:
+
+```sh
+MAVEN_ARGS="-s $HOME/.m2/corp-settings.xml" jvmup
+```
+
+or a line in `.mvn/maven.config` in the build root (Maven then uses it for
+every run, not only jvmup's):
+
+```text
+-s ${user.home}/.m2/corp-settings.xml
+```
+
+jvmup passes a `-s` from `MAVEN_ARGS` to Maven itself, so it works with
+Maven before 3.9 as well, and reads the same file for its own lookups. See
+[repositories and credentials](repositories-and-credentials.md#3-maven-settingsxml-servers).
+
 ## `Error: <repo>: metadata request returned HTTP 402`
 
-The repository refuses requests. The common case is `oss.sonatype.org`,
-which Sonatype retired in 2025; some plugins and old builds still declare
-it. Everything published there is on Maven Central, so the result is not
-affected. To silence it, find where the resolver comes from (`sbt "show
+The repository refuses requests ("Payment Required"). It is usually a
+repository that was shut down.
+
+From 0.9.0 jvmup does not search the Sonatype OSSRH addresses that answer
+402: those below `/service/local/` on `oss.sonatype.org` and
+`s01.oss.sonatype.org`. Sonatype shut down OSSRH in June 2025, and
+everything published there is on Maven Central. (Its
+`/content/repositories/releases/` addresses still redirect to Maven Central
+and are searched as usual.) A build that still declares one gets a warning,
+`repository sonatype-releases not searched: ...`, instead of an error, so
+`--strict` is not affected. Some plugins add it to
+every build (for example as `Opts.resolver.sonatypeReleases` in sbt). To
+remove the warning, find where the resolver comes from (`sbt "show
 resolvers"`, `jvmup export | jq '.modules[].repositories'`) and remove it
-from the build or from the plugin settings that add it. Or ignore the line:
-it only makes `--strict` exit 3.
+from the build or the plugin that adds it; in sbt,
+`ThisBuild / resolvers ~= (_.filterNot(_.name == "sonatype-releases"))`
+does it for one build.
+
+For any other repository, ask its owner; the error only makes `--strict`
+exit 3 when other repositories answered.
 
 ## `Error: <repo>: metadata request returned HTTP 401` (or 403)
 

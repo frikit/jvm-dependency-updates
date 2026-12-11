@@ -10,9 +10,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -161,6 +163,7 @@ type config struct {
 	tool, command, modelFile, format string
 	failOnUpdates, strict, pre       bool
 	showCurrent, verbose, noColor    bool
+	export                           bool // jvmup export: nothing is looked up
 	include, exclude                 listFlag
 	concurrency                      int
 	timeout                          time.Duration
@@ -238,6 +241,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(positional) == 1 {
 		dir = positional[0]
 	}
+	c.export = sub == "export"
 	if sub == "export" {
 		var rejected []string
 		fs.Visit(func(f *flag.Flag) {
@@ -262,13 +266,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	var p *model.Project
 	var err error
+	tool := c.tool
 	if c.modelFile != "" {
 		p, err = readModel(c.modelFile)
 	} else {
-		p, err = exportBuild(ctx, dir, &c, stderr)
+		p, tool, err = exportBuild(ctx, dir, &c, stderr)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "jvmup:", err)
+		// A JSON report is printed for every check that got this far, so a
+		// caller parses each run the same way; the exit code says it failed.
+		if sub == "check" && c.format == "json" {
+			writeFailure(stdout, tool, dir, c.modelFile, err)
+		}
 		return 2
 	}
 	// Text and markdown reports print the warnings themselves; JSON keeps them
@@ -287,7 +297,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout, Tool: p.Tool, ProjectDir: p.Root})
+	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout, Tool: p.Tool, ProjectDir: p.Root, Build: p.Build})
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
@@ -330,7 +340,22 @@ func validate(c *config) error {
 	return nil
 }
 
-func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, error) {
+// writeFailure prints the JSON report of a check whose build or model could
+// not be read: no modules, no results, and the error.
+func writeFailure(stdout io.Writer, tool, dir, modelFile string, err error) {
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: tool, Modules: []model.Module{}}
+	if modelFile == "" {
+		if abs, aerr := filepath.Abs(dir); aerr == nil {
+			p.Root = abs
+		}
+	}
+	r := &check.Report{Project: p, Results: []check.Result{}, Errors: []string{redact.Text(err.Error())}}
+	report.Write(stdout, r, "json", report.Options{})
+}
+
+// exportBuild exports the build in dir and returns it with the name of the
+// build tool, which is known even when the export fails.
+func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
 	var chosen extract.Extractor
 	for _, e := range extractors {
 		if c.tool != "" && e.Name() == c.tool || c.tool == "" && e.Detect(dir) {
@@ -340,17 +365,17 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	}
 	if chosen == nil {
 		if c.tool != "" {
-			return nil, fmt.Errorf("unknown tool %q (choose from %s)", c.tool, toolNames())
+			return nil, c.tool, fmt.Errorf("unknown tool %q (choose from %s)", c.tool, toolNames())
 		}
-		return nil, fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s"+
+		return nil, "", fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s"+
 			"run jvmup in the build root or pass its directory", dir, buildFileList("  "))
 	}
 	// --tool picks between builds that are present; it never runs a build
 	// tool in a folder without its files (sbt and Mill would create some).
 	if c.tool != "" && !chosen.Detect(dir) {
-		return nil, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
+		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
 	}
-	opts := extract.Options{Command: c.command}
+	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
 	if c.verbose {
 		opts.Log = stderr
 	}
@@ -359,9 +384,9 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	}
 	p, err := chosen.Extract(ctx, dir, opts)
 	if err != nil {
-		return nil, fmt.Errorf("%s build: %w", chosen.Name(), err)
+		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
-	return p, nil
+	return p, chosen.Name(), nil
 }
 
 func readModel(path string) (*model.Project, error) {

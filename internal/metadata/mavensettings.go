@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -15,32 +16,75 @@ type mavenFiles struct {
 	global, user string
 	// userDefault is true when user is ~/.m2/settings.xml (no -s).
 	userDefault bool
+	// userFrom and globalFrom say where -s and -gs were found: fromConfig
+	// or fromArgs; "" when the option was not given.
+	userFrom, globalFrom string
+	// args are the -s and -gs options of MAVEN_ARGS that decided the files,
+	// with absolute paths; rest is MAVEN_ARGS without any -s or -gs option.
+	args []string
+	rest string
 }
+
+// Where a settings option was found.
+const (
+	fromConfig = ".mvn/maven.config"
+	fromArgs   = "MAVEN_ARGS"
+)
 
 // mavenEnv is what mavenSettingsFiles reads from the environment; tests
 // replace it.
 type mavenEnv struct {
 	getenv   func(string) string
 	lookPath func(string) (string, error)
+	goos     string
 }
 
-var defaultMavenEnv = mavenEnv{getenv: os.Getenv, lookPath: exec.LookPath}
+var defaultMavenEnv = mavenEnv{getenv: os.Getenv, lookPath: exec.LookPath, goos: runtime.GOOS}
+
+// MavenSettings says which settings files Maven uses for a build and how
+// they were named. jvmup reads the same files for its own lookups.
+type MavenSettings struct {
+	// User is the user settings file: the one -s names, else
+	// ~/.m2/settings.xml (UserFrom is then "").
+	User string
+	// Global is the file -gs names, else conf/settings.xml of the Maven
+	// that runs the build (GlobalFrom is then ""), or "" if none is found.
+	Global string
+	// UserFrom and GlobalFrom name where the option was found:
+	// ".mvn/maven.config" or "MAVEN_ARGS"; "" when it was not given.
+	UserFrom, GlobalFrom string
+	// Args are the -s and -gs options from MAVEN_ARGS, with absolute
+	// paths, to pass on Maven's command line: Maven before 3.9 ignores
+	// MAVEN_ARGS. Options from .mvn/maven.config are not repeated: every
+	// Maven since 3.3.1 reads that file itself.
+	Args []string
+	// MavenArgs is MAVEN_ARGS without its -s and -gs options, to put in
+	// Maven's environment in place of MAVEN_ARGS when Args is not empty, so
+	// that Maven 3.9 and later do not see an option twice: Maven keeps the
+	// first value of an option, and MAVEN_ARGS comes first.
+	MavenArgs string
+}
+
+// FindMavenSettings returns the settings files of the Maven build in dir,
+// as mavenSettingsFiles finds them for jvmup's lookups.
+func FindMavenSettings(dir, home string) MavenSettings {
+	f := mavenSettingsFiles(true, dir, home, defaultMavenEnv)
+	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest}
+}
 
 // mavenSettingsFiles returns the settings files Maven uses for the build in
 // dir. For a Maven build (maven is true) it reads -s / --settings and -gs /
 // --global-settings from .mvn/maven.config and MAVEN_ARGS, and finds the
 // global settings of the Maven that runs: the wrapper's distribution, else
 // mvn on PATH, else MAVEN_HOME. Other builds use ~/.m2/settings.xml only.
+//
+// As in Maven, MAVEN_ARGS (part of the command line) wins over
+// .mvn/maven.config, and within one source the first option wins.
 func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	files := mavenFiles{user: filepath.Join(home, ".m2", "settings.xml"), userDefault: true}
 	if !maven {
 		return files
 	}
-	var args []string
-	if dir != "" {
-		args = append(args, mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"))...)
-	}
-	args = append(args, strings.Fields(env.getenv("MAVEN_ARGS"))...)
 	expand := func(p string) string {
 		p = strings.ReplaceAll(p, "${maven.multiModuleProjectDirectory}", dir)
 		p = strings.ReplaceAll(p, "${session.rootDirectory}", dir)
@@ -50,35 +94,126 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		}
 		return filepath.Clean(p)
 	}
-	for i := 0; i < len(args); i++ {
-		name, value, hasValue := strings.Cut(args[i], "=")
-		if !strings.HasPrefix(name, "--") {
-			// Short options take their value as the next argument only.
-			name, value, hasValue = args[i], "", false
+	var config []argToken
+	if dir != "" {
+		for _, a := range mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config")) {
+			config = append(config, argToken{a, a})
 		}
-		if !hasValue && i+1 < len(args) {
-			value = args[i+1]
+	}
+	cfg := settingsOptions(config)
+	args := splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos)
+	cli := settingsOptions(args)
+	if cfg.user != "" {
+		files.user, files.userDefault, files.userFrom = expand(cfg.user), false, fromConfig
+	}
+	if cfg.global != "" {
+		files.global, files.globalFrom = expand(cfg.global), fromConfig
+	}
+	if cli.user != "" {
+		files.user, files.userDefault, files.userFrom = expand(cli.user), false, fromArgs
+		files.args = append(files.args, "-s", files.user)
+	}
+	if cli.global != "" {
+		files.global, files.globalFrom = expand(cli.global), fromArgs
+		files.args = append(files.args, "-gs", files.global)
+	}
+	var rest []string
+	for i, a := range args {
+		if !cli.used[i] {
+			rest = append(rest, a.raw)
 		}
-		switch name {
-		case "-s", "--settings":
-			if value != "" {
-				files.user, files.userDefault = expand(value), false
+	}
+	files.rest = strings.Join(rest, " ")
+	if files.global == "" {
+		files.global = globalSettings(dir, home, env)
+	}
+	return files
+}
+
+// argToken is one argument: its value and its text as written.
+type argToken struct{ value, raw string }
+
+// splitMavenArgs splits MAVEN_ARGS into arguments as the mvn script does:
+// at white space, and on Windows (mvn.cmd puts MAVEN_ARGS on the java
+// command line) also honouring double quotes, which group and are removed.
+func splitMavenArgs(s, goos string) []argToken {
+	if goos != "windows" {
+		var args []argToken
+		for _, f := range strings.Fields(s) {
+			args = append(args, argToken{f, f})
+		}
+		return args
+	}
+	var args []argToken
+	var value strings.Builder
+	start, quoted, in := 0, false, false
+	for i, r := range s {
+		switch {
+		case r == '"':
+			quoted = !quoted
+			if !in {
+				start, in = i, true
 			}
-		case "-gs", "--global-settings":
-			if value != "" {
-				files.global = expand(value)
+		case (r == ' ' || r == '\t') && !quoted:
+			if in {
+				args = append(args, argToken{value.String(), s[start:i]})
+				value.Reset()
+				in = false
 			}
 		default:
+			if !in {
+				start, in = i, true
+			}
+			value.WriteRune(r)
+		}
+	}
+	if in {
+		args = append(args, argToken{value.String(), s[start:]})
+	}
+	return args
+}
+
+// options are the settings options found in one source of arguments: the
+// first -s and -gs values, and which arguments are settings options or
+// their values.
+type options struct {
+	user, global string
+	used         []bool
+}
+
+func settingsOptions(args []argToken) options {
+	o := options{used: make([]bool, len(args))}
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := strings.Cut(args[i].value, "=")
+		if !strings.HasPrefix(name, "--") {
+			// Short options take their value as the next argument only.
+			name, value, hasValue = args[i].value, "", false
+		}
+		var target *string
+		switch name {
+		case "-s", "--settings":
+			target = &o.user
+		case "-gs", "--global-settings":
+			target = &o.global
+		default:
 			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				continue
+			}
+			value = args[i+1].value
+			o.used[i+1] = true
+		}
+		o.used[i] = true
+		if *target == "" {
+			*target = value
 		}
 		if !hasValue {
 			i++
 		}
 	}
-	if files.global == "" {
-		files.global = globalSettings(dir, home, env)
-	}
-	return files
+	return o
 }
 
 // mavenConfigArgs splits .mvn/maven.config into arguments: one or more per

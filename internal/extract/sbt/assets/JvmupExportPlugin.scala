@@ -43,9 +43,58 @@ object JvmupExportPlugin extends AutoPlugin {
         "meta" -> JvmupMeta.json
       ))
       IO.write(file(out), json)
+      s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
       s
     }
   )
+}
+
+// The repository credentials sbt resolved, written to a file jvmup created
+// for them; never into the model. allCredentials (sbt 1.3 and later) is what
+// the update task sends: the credentials of ThisBuild, the root project and
+// each project, SBT_CREDENTIALS included, with credentials files loaded (a
+// missing or unreadable one is skipped with sbt's warning). sbt keeps them in
+// one registry per process, so they include the meta-build's. Nothing here
+// fails the export.
+object JvmupCredentials {
+  def write(e: Extracted, s0: State, refs: Seq[ProjectRef], file: File): State = {
+    var s = s0
+    if (!file.isFile) return s
+    try {
+      // Looked up by name, so the plugin also compiles where sbt has no such key.
+      val allCredentials = TaskKey(e.structure.index.keyMap("allCredentials").asInstanceOf[AttributeKey[Task[Seq[AnyRef]]]])
+      val entries = new scala.collection.mutable.LinkedHashSet[String]
+      refs.foreach { ref =>
+        try {
+          val (s1, cs) = e.runTask(ref / allCredentials, s)
+          s = s1
+          cs.foreach(c => direct(c).foreach(entries += _))
+        } catch { case NonFatal(_) => }
+      }
+      // The file exists and only its owner can read it; it is not recreated.
+      java.nio.file.Files.write(file.toPath, entries.mkString("[", ",", "]").getBytes("UTF-8"))
+    } catch { case NonFatal(_) => }
+    s
+  }
+
+  // sbt 1 and sbt 2 have different DirectCredentials classes with the same
+  // accessors. allCredentials holds only direct credentials.
+  private def direct(c: AnyRef): Option[String] =
+    try {
+      def get(name: String): String = c.getClass.getMethod(name).invoke(c) match {
+        case null => ""
+        case v    => v.toString
+      }
+      val host = get("host")
+      val user = get("userName")
+      if (host.isEmpty || user.isEmpty) None
+      else Some(JvmupJson.obj(Seq(
+        "host" -> JvmupJson.q(host),
+        "realm" -> JvmupJson.q(get("realm")),
+        "username" -> JvmupJson.q(user),
+        "password" -> JvmupJson.q(get("passwd"))
+      )))
+    } catch { case NonFatal(_) => None }
 }
 
 // The dependencies of each project at the other entries of its

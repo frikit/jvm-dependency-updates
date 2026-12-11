@@ -1,0 +1,360 @@
+package gradle
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+func TestReadCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []repoCredential
+		ok    bool
+	}{
+		{"none", nil, nil, true},
+		{"main and nested", map[string]string{
+			"credentials.json":     `[{"id":"corp","url":"https://repo.example.com/m2","username":"u","password":"p"}]`,
+			"credentials-abc.json": `[{"id":"maven","url":"https://other.example.com/","username":"v","password":""}]`,
+		}, []repoCredential{
+			{ID: "maven", URL: "https://other.example.com/", Username: "v"},
+			{ID: "corp", URL: "https://repo.example.com/m2", Username: "u", Password: "p"},
+		}, true},
+		{"malformed file skipped", map[string]string{
+			"credentials.json":     `[{"id":"corp","url":"https://repo.example.com/m2","username":"u","password":"p"}]`,
+			"credentials-abc.json": `[{"id":"corp","password":"secret-value"`,
+		}, []repoCredential{{ID: "corp", URL: "https://repo.example.com/m2", Username: "u", Password: "p"}}, false},
+		{"not a list", map[string]string{"credentials.json": `{"id":"corp"}`}, nil, false},
+		{"empty file", map[string]string{"credentials.json": ``}, nil, false},
+		{"unrelated files ignored", map[string]string{"model.json": `{}`, "nested-abc.json": `{}`}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, ok := readCredentials(dir)
+			if !reflect.DeepEqual(got, tc.want) || ok != tc.ok {
+				t.Fatalf("got %+v %v, want %+v %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestBuildCredentials(t *testing.T) {
+	repo := func(id, url string) model.Repository { return model.Repository{ID: id, URL: url} }
+	cred := func(id, url, user, pass string) repoCredential {
+		return repoCredential{ID: id, URL: url, Username: user, Password: pass}
+	}
+	const (
+		corp  = "https://corp.example.com/releases/"
+		corp2 = "https://corp.example.com/snapshots"
+		other = "https://other.example.org/m2"
+	)
+	for _, tc := range []struct {
+		name     string
+		modules  []model.Module
+		entries  []repoCredential
+		want     []model.Credential
+		warnings int
+	}{
+		{
+			name:    "by repository ID",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp), repo("MavenRepo", other)}}},
+			entries: []repoCredential{cred("corp", "https://corp.example.com/releases", "u", "p")},
+			want: []model.Credential{{RepositoryID: "corp", Host: "corp.example.com", Username: "u", Password: "p",
+				Source: "Gradle's credentials for repository corp"}},
+		},
+		{
+			name: "same name, same credentials in every build",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", corp)}},
+				{Repositories: []model.Repository{repo("maven", other)}, PluginRepositories: []model.Repository{repo("maven", corp)}},
+			},
+			entries: []repoCredential{cred("maven", corp, "u", "p"), cred("maven", other, "u", "p")},
+			want: []model.Credential{{RepositoryID: "maven", Username: "u", Password: "p",
+				Source: "Gradle's credentials for repository maven"}},
+		},
+		{
+			// The unnamed repository of another project must not get them.
+			name: "same name, other repository without credentials",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", corp)}},
+				{Repositories: []model.Repository{repo("maven", other)}},
+			},
+			entries: []repoCredential{cred("maven", corp, "u", "p")},
+			want: []model.Credential{{Host: "corp.example.com", Username: "u", Password: "p",
+				Source: "Gradle's credentials for repository maven"}},
+		},
+		{
+			name: "same name, other repository on the same host without credentials",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", corp)}},
+				{Repositories: []model.Repository{repo("maven", corp2)}},
+			},
+			entries:  []repoCredential{cred("maven", corp, "u", "p")},
+			warnings: 1,
+		},
+		{
+			name: "same URL, different credentials",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("corp", corp)}},
+			},
+			entries:  []repoCredential{cred("corp", corp, "u", "p"), cred("corp", corp, "u", "q")},
+			warnings: 1,
+		},
+		{
+			// A buildscript repository reaches the model as the plugin
+			// repository with its URL, under that repository's name.
+			name:    "buildscript repository matched by URL",
+			modules: []model.Module{{PluginRepositories: []model.Repository{repo("plugins", corp)}}},
+			entries: []repoCredential{cred("buildscriptCorp", corp, "u", "p")},
+			want: []model.Credential{{RepositoryID: "plugins", Host: "corp.example.com", Username: "u", Password: "p",
+				Source: "Gradle's credentials for repository plugins"}},
+		},
+		{
+			name:    "repositories outside the model and empty usernames are ignored",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp)}}},
+			entries: []repoCredential{cred("x", other, "u", "p"), cred("corp", corp, "", "p")},
+		},
+		{
+			name:    "local repository",
+			modules: []model.Module{{Repositories: []model.Repository{repo("maven", "file:/home/u/repo"), repo("maven", corp)}}},
+			entries: []repoCredential{cred("maven", corp, "u", "p")},
+			want: []model.Credential{{Host: "corp.example.com", Username: "u", Password: "p",
+				Source: "Gradle's credentials for repository maven"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warnings := buildCredentials(&model.Project{Modules: tc.modules}, tc.entries)
+			if !reflect.DeepEqual(got, tc.want) || len(warnings) != tc.warnings {
+				t.Fatalf("got %#v %q, want %#v and %d warnings", got, warnings, tc.want, tc.warnings)
+			}
+			for _, w := range warnings {
+				if strings.Contains(w, "example") {
+					t.Errorf("warning names more than the repository: %s", w)
+				}
+			}
+		})
+	}
+}
+
+func TestAddBuildCredentials(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), []byte(`[{"id":"corp","url":"https://corp.example.com/","username":"u","password":"pw-1"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &model.Project{Modules: []model.Module{{Repositories: []model.Repository{{ID: "corp", URL: "https://corp.example.com/"}}}}}
+	addBuildCredentials(p, dir)
+	if p.Build == nil || len(p.Build.Credentials) != 1 || len(p.Warnings) != 0 {
+		t.Fatalf("unexpected build config %+v, warnings %q", p.Build, p.Warnings)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "credentials.json"), []byte(`[{"password":"pw-1"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p = &model.Project{Modules: p.Modules}
+	addBuildCredentials(p, dir)
+	if p.Build != nil || len(p.Warnings) != 1 || strings.Contains(p.Warnings[0], "pw-1") {
+		t.Fatalf("unexpected build config %+v, warnings %q", p.Build, p.Warnings)
+	}
+}
+
+const (
+	itUser = "gradle-reader-31c7"
+	itPass = "gradle-secret-9e02"
+)
+
+// newAuthRepo serves com.example.private:lib 1.0 and 1.1 (metadata only) to
+// requests that authenticate as itUser.
+func newAuthRepo(t *testing.T) *httptest.Server {
+	t.Helper()
+	metadata := `<metadata><groupId>com.example.private</groupId><artifactId>lib</artifactId>` +
+		`<versioning><latest>1.1</latest><release>1.1</release><versions><version>1.0</version><version>1.1</version></versions></versioning></metadata>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if user, pass, ok := req.BasicAuth(); !ok || user != itUser || pass != itPass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="corp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.URL.Path != "/com/example/private/lib/maven-metadata.xml" {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprint(w, metadata)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// privateLatest checks the exported build's com.example.private:lib with
+// the build's credentials (or none) and a home without any credential file.
+func privateLatest(t *testing.T, p *model.Project, build *model.BuildConfig) (status string, errors []string) {
+	t.Helper()
+	client := metadata.NewClient(metadata.Options{HomeDir: t.TempDir(), Tool: p.Tool, ProjectDir: p.Root, Build: build})
+	report := check.Run(t.Context(), p, check.Options{MetadataClient: client})
+	for _, r := range report.Results {
+		if r.Dependency.Group == "com.example.private" {
+			return r.Status + " " + r.Latest, report.Errors
+		}
+	}
+	t.Fatalf("com.example.private:lib not checked: %+v", report)
+	return "", nil
+}
+
+// Credentials that only Gradle knows (an init.d script in the Gradle user
+// home, an environment lookup in the build script, credentials(PasswordCredentials)
+// with a -D property) reach jvmup's lookups, but never the model or the log.
+func TestIntegrationBuildCredentials(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JVMUP_REPO_MAVEN_USERNAME", "JVMUP_REPO_MAVEN_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	repo := newAuthRepo(t)
+	for _, tc := range []struct {
+		name     string
+		build    string
+		files    map[string]string // more files of the build, or other ones
+		userHome map[string]string
+		env      map[string]string
+		none     bool // Gradle resolves no credentials
+	}{
+		{
+			name: "init.d script",
+			// An unnamed repository: its credentials are set by the init script.
+			build: `repositories { maven { url = uri('@URL@'); allowInsecureProtocol = true } }`,
+			userHome: map[string]string{"init.d/corp.gradle": `
+allprojects {
+    repositories.withType(MavenArtifactRepository).configureEach { r ->
+        if (r.url.toString().startsWith('@URL@')) r.credentials { username = '` + itUser + `'; password = '` + itPass + `' }
+    }
+}
+`},
+		},
+		{
+			name: "environment lookup in the build script",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials { username = System.getenv('JVMUP_IT_CORP_USER'); password = System.getenv('JVMUP_IT_CORP_PASS') } } }`,
+			env: map[string]string{"JVMUP_IT_CORP_USER": itUser, "JVMUP_IT_CORP_PASS": itPass},
+		},
+		{
+			// Gradle reads org.gradle.project.* system properties from
+			// GRADLE_OPTS; jvmup does not.
+			name: "credentials(PasswordCredentials) from GRADLE_OPTS",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(PasswordCredentials) } }`,
+			env: map[string]string{"GRADLE_OPTS": "-Dorg.gradle.project.corpUsername=" + itUser + " -Dorg.gradle.project.corpPassword=" + itPass},
+		},
+		{
+			// Gradle fails a build that asked such a provider for missing
+			// properties, so the export must not ask it.
+			name: "credentials(PasswordCredentials) without properties",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(PasswordCredentials) } }`,
+			none: true,
+		},
+		{
+			name: "included build",
+			files: map[string]string{
+				"build.gradle":        "plugins { id 'java' }\n",
+				"settings.gradle":     "rootProject.name = 'creds'\nincludeBuild 'lib'\n",
+				"lib/settings.gradle": "rootProject.name = 'lib'\n",
+				"lib/build.gradle": `plugins { id 'java' }
+repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials { username = System.getenv('JVMUP_IT_CORP_USER'); password = System.getenv('JVMUP_IT_CORP_PASS') } } }
+dependencies { implementation 'com.example.private:lib:1.0' }
+`,
+			},
+			env: map[string]string{"JVMUP_IT_CORP_USER": itUser, "JVMUP_IT_CORP_PASS": itPass},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			userHome := filepath.Join(t.TempDir(), "gradle home")
+			url := repo.URL + "/"
+			files := map[string]string{
+				filepath.Join(dir, "settings.gradle"): "rootProject.name = 'creds'\n",
+				filepath.Join(dir, "build.gradle"): "plugins { id 'java' }\n" + strings.ReplaceAll(tc.build, "@URL@", url) +
+					"\ndependencies { implementation 'com.example.private:lib:1.0' }\n",
+				// No daemon is left holding the temporary user home.
+				filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
+			}
+			for name, content := range tc.files {
+				files[filepath.Join(dir, filepath.FromSlash(name))] = strings.ReplaceAll(content, "@URL@", url)
+			}
+			for name, content := range tc.userHome {
+				files[filepath.Join(userHome, filepath.FromSlash(name))] = strings.ReplaceAll(content, "@URL@", url)
+			}
+			for name, content := range files {
+				if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("GRADLE_USER_HOME", userHome)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			var log bytes.Buffer
+			p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+			if err != nil {
+				t.Fatalf("%v\n%s", err, log.String())
+			}
+			exported, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for what, text := range map[string]string{"model": string(exported), "log": log.String(), "warnings": strings.Join(p.Warnings, "\n"),
+				"%v": fmt.Sprintf("%v %+v %#v", p, p, p.Build)} {
+				if strings.Contains(text, itPass) {
+					t.Errorf("the password is in the %s", what)
+				}
+			}
+			if tc.name == "init.d script" {
+				// jvmup export asks for no credentials, and its model is the same.
+				skipped, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if again, _ := json.Marshal(skipped); skipped.Build != nil || string(again) != string(exported) {
+					t.Errorf("SkipBuildConfig: build %v, model %s, want %s", skipped.Build, again, exported)
+				}
+			}
+			if tc.none {
+				if p.Build != nil || len(p.Warnings) != 0 {
+					t.Fatalf("unexpected credentials %v or warnings %q", p.Build, p.Warnings)
+				}
+				return
+			}
+			if p.Build == nil || len(p.Build.Credentials) != 1 {
+				t.Fatalf("Gradle's credentials missing: %v", p.Build)
+			}
+			if status, errs := privateLatest(t, p, p.Build); status != "outdated 1.1" {
+				t.Errorf("with Gradle's credentials: %s %q", status, errs)
+			}
+			// Nothing else in the test environment has them.
+			if status, _ := privateLatest(t, p, nil); status == "outdated 1.1" {
+				t.Errorf("found without Gradle's credentials")
+			}
+		})
+	}
+}

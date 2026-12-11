@@ -29,7 +29,44 @@ type Project struct {
 	Root          string   `json:"root,omitempty"`        // absolute project directory
 	Modules       []Module `json:"modules"`
 	Warnings      []string `json:"warnings,omitempty"`
+	// Build is what the build tool resolved for jvmup's own lookups, such
+	// as repository credentials. It is never part of a model or a report:
+	// jvmup export and check --model do not carry it.
+	Build *BuildConfig `json:"-"`
 }
+
+// BuildConfig is configuration the build tool itself resolved while it was
+// exported. It holds secrets: it is never encoded, and its String hides them.
+type BuildConfig struct {
+	// Credentials are the repository credentials the build tool would send.
+	Credentials []Credential
+	// MavenSettings is Maven's effective settings.xml (help:effective-settings,
+	// with passwords), as Maven merged it from every settings source it read.
+	MavenSettings []byte
+}
+
+func (b *BuildConfig) String() string { return "BuildConfig{...}" }
+
+func (b *BuildConfig) GoString() string { return b.String() }
+
+// Credential is a username and password the build tool sends to a
+// repository, matched by repository ID or, when RepositoryID is empty, by
+// host.
+type Credential struct {
+	RepositoryID string
+	Host         string // host or host:port, compared case-insensitively
+	Username     string
+	Password     string
+	// Source says where the build tool took them from, for messages,
+	// e.g. "Gradle's credentials for repository corp".
+	Source string
+}
+
+func (c Credential) String() string {
+	return "Credential{" + c.RepositoryID + " " + c.Host + " " + c.Source + "}"
+}
+
+func (c Credential) GoString() string { return c.String() }
 
 // Module is one sub-project / module / Gradle project.
 type Module struct {

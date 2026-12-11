@@ -83,6 +83,8 @@ type settings struct {
 	// notes explain credentials that were skipped; they are added to 401
 	// and 403 errors when no credentials were sent.
 	notes []string
+	// build holds the credentials the build tool resolved.
+	build []model.Credential
 }
 
 func readSettings(opts Options) (settings, error) {
@@ -97,6 +99,9 @@ func readSettings(opts Options) (settings, error) {
 	}
 	// Unusable coursier or Gradle credentials never fail a lookup by
 	// themselves: they are skipped, and a 401 or 403 says why.
+	if opts.Build != nil {
+		s.build = opts.Build.Credentials
+	}
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.LookupEnv)
 	if opts.Tool == "gradle" {
 		var notes []string
@@ -104,34 +109,18 @@ func readSettings(opts Options) (settings, error) {
 		s.notes = append(s.notes, notes...)
 	}
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, defaultMavenEnv)
-	user, err := readMavenSettings(files.user, home, !files.userDefault)
-	if err != nil {
+	// Maven's effective settings, when the export asked Maven for them,
+	// replace the files: they hold whatever Maven was given, also through
+	// ~/.mavenrc, a wrapper or Maven 4's project settings.
+	var effective []byte
+	if opts.Build != nil {
+		effective = opts.Build.MavenSettings
+	}
+	if eff, ok := readEffectiveSettings(effective, home, files); ok {
+		s.Servers, s.Mirrors = eff.Servers, eff.Mirrors
+		s.skipEncrypted()
+	} else if err := s.readMavenFiles(files, home); err != nil {
 		return s, err
-	}
-	if !files.userDefault {
-		for i := range user.Servers {
-			user.Servers[i].file = files.user
-		}
-	}
-	s.Servers, s.Mirrors = user.Servers, user.Mirrors
-	if files.global != "" {
-		global, err := readMavenSettings(files.global, home, false)
-		if err != nil {
-			return s, err
-		}
-		// As in Maven, the user settings win; global entries with the same
-		// ID are dropped.
-		for _, v := range global.Servers {
-			if !slices.ContainsFunc(s.Servers, func(u server) bool { return u.ID == v.ID }) {
-				v.file = files.global
-				s.Servers = append(s.Servers, v)
-			}
-		}
-		for _, m := range global.Mirrors {
-			if !slices.ContainsFunc(s.Mirrors, func(u mirror) bool { return u.ID == m.ID }) {
-				s.Mirrors = append(s.Mirrors, m)
-			}
-		}
 	}
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
@@ -156,6 +145,118 @@ func readSettings(opts Options) (settings, error) {
 		}
 	}
 	return s, nil
+}
+
+// readMavenFiles reads the user and global settings files.
+func (s *settings) readMavenFiles(files mavenFiles, home string) error {
+	user, err := readMavenSettings(files.user, home, !files.userDefault)
+	if err != nil {
+		return err
+	}
+	if !files.userDefault {
+		for i := range user.Servers {
+			user.Servers[i].file = files.user
+		}
+	}
+	s.Servers, s.Mirrors = user.Servers, user.Mirrors
+	if files.global != "" {
+		global, err := readMavenSettings(files.global, home, false)
+		if err != nil {
+			return err
+		}
+		// As in Maven, the user settings win; global entries with the same
+		// ID are dropped.
+		for _, v := range global.Servers {
+			if !slices.ContainsFunc(s.Servers, func(u server) bool { return u.ID == v.ID }) {
+				v.file = files.global
+				s.Servers = append(s.Servers, v)
+			}
+		}
+		for _, m := range global.Mirrors {
+			if !slices.ContainsFunc(s.Mirrors, func(u mirror) bool { return u.ID == m.ID }) {
+				s.Mirrors = append(s.Mirrors, m)
+			}
+		}
+	}
+	return nil
+}
+
+// effectiveSource names Maven's effective settings in messages.
+const effectiveSource = "Maven's effective settings"
+
+// readEffectiveSettings reads the servers and mirrors of Maven's effective
+// settings (help:effective-settings). ok is false when there are none to
+// read or they are not a settings document: the caller reads the files.
+// A server is attributed to the user or global settings file when that file
+// has the same entry, so that messages can name it.
+func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settings, ok bool) {
+	if len(data) == 0 {
+		return s, false
+	}
+	var doc struct {
+		XMLName xml.Name
+		Servers []server `xml:"servers>server"`
+		Mirrors []mirror `xml:"mirrors>mirror"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil || doc.XMLName.Local != "settings" {
+		return s, false
+	}
+	s.Servers, s.Mirrors = doc.Servers, doc.Mirrors
+	// Maven has expanded what it could; an expression left in place was
+	// not defined, and interpolate reports it as before.
+	for i := range s.Servers {
+		v := &s.Servers[i]
+		v.unresolved = interpolate(home, &v.ID, &v.Username, &v.Password)
+	}
+	for i := range s.Mirrors {
+		m := &s.Mirrors[i]
+		m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
+	}
+	var known []server
+	for _, f := range []string{files.user, files.global} {
+		if f == "" {
+			continue
+		}
+		if fs, err := readMavenSettings(f, home, false); err == nil {
+			for _, v := range fs.Servers {
+				v.file = f
+				known = append(known, v)
+			}
+		}
+	}
+	for i := range s.Servers {
+		v := &s.Servers[i]
+		v.file = effectiveSource
+		if k := slices.IndexFunc(known, func(k server) bool {
+			return k.ID == v.ID && k.Username == v.Username && k.Password == v.Password
+		}); k >= 0 {
+			v.file += ", from " + known[k].file
+		}
+	}
+	return s, true
+}
+
+// encryptedPassword matches a password encrypted with Maven's
+// settings-security.xml: {base64}, also inside other text, or Maven 4's
+// {[name=...,cipher=...]base64}. An unexpanded ${...} is not one.
+var encryptedPassword = regexp.MustCompile(`(?:^|[^\\$])\{[^{}\s]+\}`)
+
+// skipEncrypted drops servers of Maven's effective settings whose password
+// is encrypted: Maven shows it still encrypted, and jvmup cannot decrypt it.
+// A note says so in 401 and 403 errors. (Servers read from the files are
+// sent as written, as before.)
+func (s *settings) skipEncrypted() {
+	s.Servers = slices.DeleteFunc(s.Servers, func(v server) bool {
+		if v.unresolved != "" || !encryptedPassword.MatchString(v.Password) {
+			return false
+		}
+		where := ""
+		if v.file != "" {
+			where = " (" + v.file + ")"
+		}
+		s.notes = append(s.notes, "settings.xml server "+v.ID+where+" skipped: its password is encrypted with settings-security.xml, which jvmup cannot decrypt")
+		return true
+	})
 }
 
 // readMavenSettings reads one settings.xml and expands ${env.X} and
@@ -295,7 +396,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 			break
 		}
 	}
-	if s.gradle != nil && declared && gradleIdentity(id) {
+	if bc, ok := s.buildCredential(id, u, declared); ok {
+		c = bc
+	} else if s.gradle != nil && declared && gradleIdentity(id) {
 		user, hasUser := s.gradle[id+"Username"]
 		pass, hasPass := s.gradle[id+"Password"]
 		// Empty placeholders never replace credentials from another source.
@@ -315,6 +418,34 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 		c.passOnRedirect = false
 	}
 	return c, note
+}
+
+// buildCredential returns the credentials the build tool resolved for the
+// repository: by its ID when it was declared (not a mirror) and, if the entry
+// names a host, is on that host; else by host.
+// Entries without a username are ignored.
+func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server, bool) {
+	var byHost *model.Credential
+	for i, bc := range s.build {
+		if bc.Username == "" {
+			continue
+		}
+		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())
+		if bc.RepositoryID != "" {
+			// An ID-keyed entry that names a host is only sent there.
+			if declared && id != "" && bc.RepositoryID == id && (bc.Host == "" || sameHost) {
+				return server{Username: bc.Username, Password: bc.Password, source: bc.Source}, true
+			}
+			continue
+		}
+		if byHost == nil && sameHost {
+			byHost = &s.build[i]
+		}
+	}
+	if byHost != nil {
+		return server{Username: byHost.Username, Password: byHost.Password, source: byHost.Source}, true
+	}
+	return server{}, false
 }
 
 // coursierFor returns the first coursier credential for u with this realm

@@ -29,6 +29,14 @@ unchecked ("excluded from every declared repository by content filters").
 A coordinate is never sent to a repository the build does not use. If no
 declared repository has an artifact, it is reported as **missing**.
 
+Retired repositories are not searched at all: the Sonatype OSSRH addresses
+below `/service/local/` on `oss.sonatype.org` and `s01.oss.sonatype.org`,
+which answer every request with HTTP 402 since OSSRH was shut down in June
+2025 (its releases are on Maven Central). Each one a build declares gets one warning instead of
+an error per lookup; a module whose only repositories are retired is
+unchecked ("every declared repository is retired"). See
+[troubleshooting](troubleshooting.md#error-repo-metadata-request-returned-http-402).
+
 Run `jvmup export` to see exactly which repositories each module uses.
 
 ## Credentials
@@ -53,6 +61,11 @@ the scheme's default: `https://repo.example.com/maven2` is
 repositories on the same host share the ID and so its credentials.
 `jvmup export` shows the IDs; reports name a repository by its ID, or by its
 host when a model gives none.
+
+When jvmup runs Gradle or sbt itself (not with `--model`), the credentials
+the build tool resolved win over sources 1 to 4, and `JVMUP_REPO_*` still
+wins over them: see [credentials Gradle and sbt
+resolved](#credentials-gradle-and-sbt-resolved).
 
 ### 1. sbt credentials files
 
@@ -144,7 +157,43 @@ files, as Maven reads them:
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 
-A 401 or 403 names the file when it is not `~/.m2/settings.xml`.
+**Maven's effective settings.** When jvmup exports a Maven build itself, it
+also asks Maven for its effective settings (`help:effective-settings` with
+passwords, written to a private file in jvmup's temporary folder, mode
+0600, deleted afterwards, never logged) and uses their servers and mirrors
+in place of the files above. They hold what Maven was really given, however
+it was given: `-s` in `MAVEN_ARGS` or `.mvn/maven.config`, a wrapper, or a
+`~/.mavenrc` that sets `MAVEN_ARGS`. This is a second, short Maven start
+(`-N -o`; on a small build it adds about 0.7 s), after the effective POM has
+been read. If it fails, jvmup reads the
+files as above (`-v` says so once). `jvmup check --model FILE` has no build
+to ask and always reads the files.
+
+**The same files for Maven and jvmup.** jvmup runs Maven with the settings
+files it reads itself. `-s` and `-gs` found in `MAVEN_ARGS` are passed to
+Maven on the command line (Maven before 3.9 ignores `MAVEN_ARGS`) and taken
+out of the `MAVEN_ARGS` that Maven sees, so Maven 3.9 and later, which keep
+the first value of an option, never get two. Options in
+`.mvn/maven.config` are left to Maven, which reads that file itself. jvmup
+never names a file you did not name: without `-s`, Maven reads
+`~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
+quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`
+script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
+
+A password encrypted with `settings-security.xml` (`{...}`) cannot be used:
+Maven's effective settings show it still encrypted, and jvmup does not
+decrypt it. A server of Maven's effective settings whose password looks
+encrypted (`{...}` anywhere in it, not `${...}`) is skipped, and a 401 or
+403 says so; give that repository's credentials as
+`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`. From the settings files such a
+password is sent as written.
+
+A 401 or 403 names the file when it is not `~/.m2/settings.xml`
+(`settings.xml server corp (/home/me/.m2/corp-settings.xml)`), and says
+when the server came from Maven's effective settings
+(`settings.xml server corp (Maven's effective settings, from
+/home/me/.m2/corp-settings.xml)`; the file is named when jvmup finds the
+same entry in it).
 
 ```xml
 <server>
@@ -195,8 +244,11 @@ same places Gradle does, a later one winning:
    `ORG_GRADLE_PROJECT_mySecurePassword`.
 
 `-P` and `-Dorg.gradle.project.*` exist only on Gradle's command line, so
-jvmup cannot see them; use the environment variables instead. A
-subproject's or included build's own `gradle.properties` is not read.
+jvmup cannot read them itself; use the environment variables instead. A
+subproject's or included build's own `gradle.properties` is not read. When
+jvmup runs Gradle, Gradle resolves these properties itself, from every place
+it reads them (`-Dorg.gradle.project.*` in `GRADLE_OPTS` included); see
+[credentials Gradle and sbt resolved](#credentials-gradle-and-sbt-resolved).
 
 Gradle properties are used only when the model comes from a Gradle build
 (`jvmup` on a Gradle project, or `--model` with `"tool": "gradle"`; the
@@ -220,13 +272,65 @@ they are what Gradle itself sends; `JVMUP_REPO_*` overrides both.
 
 **Credentials set in the build script** (`credentials { username =
 providers.gradleProperty("artifactoryUser").get() }`, or from
-`System.getenv`) cannot be found: their property names are only in the
-script. The repository answers 401, and the error names the variables to
-set:
+`System.getenv`) are found only when jvmup runs Gradle (see [credentials
+Gradle and sbt resolved](#credentials-gradle-and-sbt-resolved)). With
+`--model` their property names are only in the script, the repository
+answers 401, and the error names the variables to set:
 
 ```
 Error: corp: metadata request returned HTTP 401 (no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD, or the Gradle properties corpUsername and corpPassword)
 ```
+
+### Credentials Gradle and sbt resolved
+
+When jvmup exports a Gradle or sbt build by running the build tool, the
+build tool also reports the repository credentials it resolved, so jvmup
+uses the credentials the build itself would send, however the build wires
+them. They win over the files jvmup reads itself (sources 1 to 4);
+`JVMUP_REPO_*` still wins over them.
+
+The credentials go to a file in jvmup's own temporary directory that only
+the user can read, and the directory is removed after the export. They
+never appear in `jvmup export`, the model, reports, warnings or the
+`--verbose` log; `jvmup export` does not ask for them at all. `jvmup check --model FILE` has no build tool run behind it,
+so it reads the credential files above, as before.
+
+**Gradle** reports the username and password of each Maven repository it
+exports: project repositories, `dependencyResolutionManagement`,
+`pluginManagement` and `buildscript` repositories, in the main build and in
+included builds. That covers credentials set in build scripts and in init
+scripts in `~/.gradle/init.d`, from environment variables or providers, and
+`credentials(PasswordCredentials::class)` with its properties from any
+`gradle.properties`, `-Dorg.gradle.project.*` in `GRADLE_OPTS` or
+`ORG_GRADLE_PROJECT_*`. Init scripts and `-P` that you pass on your own
+Gradle command line are not seen, since jvmup runs Gradle without them.
+jvmup reads what the repositories are configured with and resolves
+nothing:
+
+* `credentials(PasswordCredentials::class)` is read only when both
+  `<name>Username` and `<name>Password` exist, because Gradle fails a build
+  that asked for them otherwise; other lazily computed credentials are not
+  read. A credential that fails to compute is skipped.
+* HTTP header credentials (`HttpHeaderCredentials`) and AWS credentials are
+  not reported; use `JVMUP_REPO_<ID>_*` for such repositories.
+* Credentials are matched by repository name. Gradle names unnamed
+  repositories `maven`, `maven2` and so on in each project, so when
+  repositories with the same name get different credentials (or some get
+  none), each credential is matched by the repository's host instead, if
+  every repository on that host gets the same one. Otherwise it is not used,
+  and the export warns, naming the repository: give it a name of its own.
+  A `buildscript` repository's credentials apply to the plugin repository
+  with the same URL.
+
+**sbt** reports `allCredentials` (sbt 1.3 and later), which is what sbt's
+own `update` sends: the `credentials` of `ThisBuild`, the root project and
+each project, including entries added in build code, `Credentials(file)`
+files (a missing or unreadable file is skipped, with sbt's own warning),
+`SBT_CREDENTIALS`, global settings in `~/.sbt/<version>/` and the
+meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
+files. The realm is shown in messages only: jvmup sends the credentials
+with the first request to the host. When a host has several, the one without a
+realm, else the first realm in alphabetical order, is used.
 
 ### 5. Environment variables
 
@@ -280,7 +384,8 @@ everything between `://` and the last `@` of a URL counts as userinfo.
 ## Mirrors
 
 `<mirrors>` in the settings files above (`~/.m2/settings.xml`; for Maven
-builds also `-s` and the global settings) apply to every **Maven-layout** lookup,
+builds also `-s` and the global settings, or Maven's effective settings when
+jvmup exported the build) apply to every **Maven-layout** lookup,
 whichever build tool declared the repository (Ivy-layout repositories are
 never mirrored). `mirrorOf` supports an exact ID, `*`, `external:*` (anything
 that is not `file:` or localhost) and `!id` exclusions, with comma-separated

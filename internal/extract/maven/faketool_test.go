@@ -2,10 +2,12 @@ package maven
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,6 +29,8 @@ func TestMain(m *testing.M) {
 		os.Exit(7)
 	case "write":
 		os.Exit(fakeWrite())
+	case "maven":
+		os.Exit(fakeMaven())
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	case "mvn-with-settings":
@@ -129,4 +133,53 @@ func within(t *testing.T, d time.Duration, f func()) {
 		<-done
 		t.Fatalf("did not return within %s", d)
 	}
+}
+
+// fakeMaven stands in for Maven. It appends its arguments and MAVEN_ARGS to
+// JVMUP_FAKE_RECORD as one JSON line, with the mode of the -Doutput file
+// before it writes it. effective-pom prints JVMUP_FAKE_FAIL and fails when
+// that is set, else writes JVMUP_FAKE_CONTENT; effective-settings writes
+// JVMUP_FAKE_SETTINGS, or fails printing it when JVMUP_FAKE_SETTINGS_FAIL is
+// set.
+func fakeMaven() int {
+	var output string
+	for _, arg := range os.Args[1:] {
+		if out, ok := strings.CutPrefix(arg, "-Doutput="); ok {
+			output = out
+		}
+	}
+	mode := "absent"
+	if st, err := os.Stat(output); err == nil {
+		mode = st.Mode().Perm().String()
+	}
+	mavenArgs, set := os.LookupEnv("MAVEN_ARGS")
+	if !set {
+		mavenArgs = "<unset>"
+	}
+	line, _ := json.Marshal(map[string]any{"args": os.Args[1:], "mavenArgs": mavenArgs, "mode": mode})
+	if record := os.Getenv("JVMUP_FAKE_RECORD"); record != "" {
+		f, err := os.OpenFile(record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		f.Write(append(line, '\n'))
+		f.Close()
+	}
+	content := os.Getenv("JVMUP_FAKE_CONTENT")
+	if slices.Contains(os.Args, settingsGoal) {
+		content = os.Getenv("JVMUP_FAKE_SETTINGS")
+		if os.Getenv("JVMUP_FAKE_SETTINGS_FAIL") != "" {
+			fmt.Println(content)
+			return 1
+		}
+	} else if fail := os.Getenv("JVMUP_FAKE_FAIL"); fail != "" {
+		fmt.Print(fail)
+		return 1
+	}
+	if err := os.WriteFile(output, []byte(content), 0644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }

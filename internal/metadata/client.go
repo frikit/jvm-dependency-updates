@@ -31,6 +31,10 @@ type Options struct {
 	Tool string
 	// ProjectDir is the build root, whose gradle.properties Gradle reads.
 	ProjectDir string
+	// Build is what the build tool resolved (model.Project.Build), or nil.
+	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
+	// still wins over them.
+	Build *model.BuildConfig
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,

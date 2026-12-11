@@ -119,6 +119,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, err
 	}
 	out := filepath.Join(tmp, "model.json")
+	// Created here, so the credentials the plugin writes are only ever in a
+	// file that only the user can read. The plugin writes none without it.
+	creds := filepath.Join(tmp, credentialsFile)
+	if opts.SkipBuildConfig || os.WriteFile(creds, nil, 0o600) != nil {
+		creds = ""
+	}
 
 	bin := opts.Command
 	if bin == "" {
@@ -156,6 +162,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, fmt.Errorf("sbt export: bad JSON: %w", err)
 	}
 	p := toModel(dir, &raw)
+	// Not asked for, or the file could not be created: none.
+	if creds != "" {
+		if c, ok := readCredentials(creds); !ok {
+			p.Warnings = append(p.Warnings, "sbt's repository credentials could not be read; jvmup uses the credential files it reads itself")
+		} else if len(c) > 0 {
+			p.Build = &model.BuildConfig{Credentials: c}
+		}
+	}
 	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
 	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories))
 	return p, nil

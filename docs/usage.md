@@ -209,6 +209,13 @@ jvmup --format json | jq -r '.results[] | select(.status=="outdated")
 
 `2` wins over `3`, and `3` over `1`. `--format`, `--include` and `--exclude`
 are checked before the build is exported, so a typo fails at once with `2`.
+
+With `--format json`, a check whose build or model cannot be read (no build
+found, the build tool fails, an invalid model) still prints a report, from
+0.9.0: `project` with the build tool (when known), the root and no modules,
+no `results`, and the error in `errors`. It exits `2` as before, so a script
+can parse every run the same way and still tell that it failed. Bad flags
+and `jvmup export` print nothing on stdout.
 Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 ## Exporting and checking models

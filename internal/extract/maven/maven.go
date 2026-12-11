@@ -7,15 +7,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
-const effectiveGoal = "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
+const (
+	effectiveGoal = "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
+	settingsGoal  = "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-settings"
+)
 
 type Extractor struct{}
 
@@ -39,20 +43,23 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	defer os.RemoveAll(tmp)
 
+	home, _ := os.UserHomeDir()
+	settings := metadata.FindMavenSettings(root, home)
 	command := mavenCommand(root, opts.Command, runtime.GOOS)
 	output := filepath.Join(tmp, "effective.xml")
-	cmd := extract.Command(ctx, root, command, "-q", "-B", effectiveGoal, "-Doutput="+output, "-Dverbose")
+	cmd := mavenCmd(ctx, root, command, settings, effectiveGoal, "-Doutput="+output, "-Dverbose")
 	var tail logTail
-	cmd.Stdout = &tail
+	var key keyLine
+	cmd.Stdout = io.MultiWriter(&tail, &key)
 	if opts.Log != nil {
-		cmd.Stdout = io.MultiWriter(&tail, opts.Log)
+		cmd.Stdout = io.MultiWriter(&tail, &key, opts.Log)
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := run(cmd); err != nil {
 		if ctx.Err() != nil {
-			err = ctx.Err()
+			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail, tailLines))
 		}
-		return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, err, strings.TrimSpace(string(tail)))
+		return nil, buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings)
 	}
 
 	xmlFile, err := os.Open(output)
@@ -83,7 +90,29 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := json.NewDecoder(file).Decode(&project); err != nil {
 		return nil, err
 	}
+	// Build is never part of the model: set it after the round trip.
+	if opts.SkipBuildConfig {
+		// jvmup export: nothing is looked up.
+	} else if data := effectiveSettings(ctx, root, command, settings, tmp, opts.Log); data != nil {
+		project.Build = &model.BuildConfig{MavenSettings: data}
+	}
 	return &project, nil
+}
+
+// mavenCmd runs Maven in root with -q -B, the settings options that came
+// from MAVEN_ARGS (Maven before 3.9 ignores MAVEN_ARGS) and args. Those
+// options are then taken out of MAVEN_ARGS in Maven's environment, so that
+// Maven 3.9 and later, which put MAVEN_ARGS before the command line and keep
+// the first value of an option, see each once. -s and -gs in
+// .mvn/maven.config are left to Maven, which reads that file itself; the
+// default settings files are never named.
+func mavenCmd(ctx context.Context, root, command string, settings metadata.MavenSettings, args ...string) *exec.Cmd {
+	all := append([]string{"-q", "-B"}, settings.Args...)
+	cmd := extract.Command(ctx, root, command, append(all, args...)...)
+	if len(settings.Args) > 0 {
+		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+settings.MavenArgs)
+	}
+	return cmd
 }
 
 // mavenCommand returns the command that runs Maven in root: the override, the

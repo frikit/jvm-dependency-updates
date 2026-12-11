@@ -81,7 +81,8 @@ That is 24 rows. Nine smaller or niche tools are in [Others](#others).
 * **Declared in:** `pom.xml`, XML.
   `<dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId><version>33.0.0-jre</version></dependency>`
 * **Repositories:** Maven layout; Central is implicit; `settings.xml`
-  mirrors and credentials.
+  mirrors and credentials, which `jvmup` takes from Maven's effective
+  settings (`help:effective-settings`) when it exports the build.
 * **Reading:** static parsing must follow parents, properties, profiles and
   imported BOMs; the reliable path is `mvn help:effective-pom`, which is
   what `jvmup` runs.

@@ -1,0 +1,335 @@
+package maven
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+)
+
+type fakeRun struct {
+	Args      []string `json:"args"`
+	MavenArgs string   `json:"mavenArgs"`
+	Mode      string   `json:"mode"`
+}
+
+// fakeMavenBuild writes a one-module build in a new folder and makes the
+// test binary its Maven, recording every run. It isolates the home folder.
+func fakeMavenBuild(t *testing.T, files map[string]string) (root, command string, runs func() []fakeRun) {
+	t.Helper()
+	root = t.TempDir()
+	pom := `<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version></project>`
+	writeFile(t, filepath.Join(root, "pom.xml"), pom, 0600)
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, content, 0600)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	record := filepath.Join(t.TempDir(), "runs.jsonl")
+	t.Setenv("JVMUP_FAKE_RECORD", record)
+	t.Setenv("JVMUP_FAKE_SETTINGS", "")
+	t.Setenv("JVMUP_FAKE_SETTINGS_FAIL", "")
+	t.Setenv("JVMUP_FAKE_FAIL", "")
+	command = fakeTool(t, "maven", "", pom)
+	return root, command, func() []fakeRun {
+		f, err := os.Open(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		var runs []fakeRun
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			var r fakeRun
+			if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			runs = append(runs, r)
+		}
+		return runs
+	}
+}
+
+// withoutOutput replaces the -Doutput= value, a temporary file.
+func withoutOutput(args []string) []string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		if strings.HasPrefix(a, "-Doutput=") {
+			out[i] = "-Doutput=<tmp>"
+		}
+	}
+	return out
+}
+
+// The flags jvmup gives Maven: -s and -gs from MAVEN_ARGS on the command
+// line and out of MAVEN_ARGS, nothing for .mvn/maven.config or the
+// defaults; then the effective-settings run, with the same settings.
+func TestMavenFlags(t *testing.T) {
+	fast := filepath.Join(t.TempDir(), "corp-settings.xml")
+	writeFile(t, fast, "<settings/>", 0600)
+	pomGoal := []string{effectiveGoal, "-Doutput=<tmp>", "-Dverbose"}
+	settingsRun := []string{"-N", "-o", settingsGoal, "-DshowPasswords=true", "-Doutput=<tmp>"}
+	for _, tc := range []struct {
+		name      string
+		files     map[string]string
+		mavenArgs *string
+		flags     []string // between -q -B and the goal
+		env       string   // MAVEN_ARGS that Maven sees
+	}{
+		{name: "defaults", flags: nil, env: "<unset>"},
+		{name: "maven.config is left to Maven", files: map[string]string{".mvn/maven.config": "-s ci.xml\n"}, env: "<unset>"},
+		{name: "MAVEN_ARGS without settings is left alone", mavenArgs: ptr("-ntp -Pci"), env: "-ntp -Pci"},
+		{name: "-s from MAVEN_ARGS", mavenArgs: ptr("-ntp -s " + fast + " -Pci"), flags: []string{"-s", fast}, env: "-ntp -Pci"},
+		{name: "-gs from MAVEN_ARGS", mavenArgs: ptr("--global-settings=" + fast), flags: []string{"-gs", fast}, env: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, command, runs := fakeMavenBuild(t, tc.files)
+			if tc.mavenArgs != nil {
+				t.Setenv("MAVEN_ARGS", *tc.mavenArgs)
+			} else {
+				t.Setenv("MAVEN_ARGS", "")
+				os.Unsetenv("MAVEN_ARGS")
+			}
+			t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+			if _, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command}); err != nil {
+				t.Fatal(err)
+			}
+			got := runs()
+			want := [][]string{
+				append(append([]string{"-q", "-B"}, tc.flags...), pomGoal...),
+				append(append([]string{"-q", "-B"}, tc.flags...), settingsRun...),
+			}
+			if len(got) != 2 {
+				t.Fatalf("runs %+v", got)
+			}
+			for i, r := range got {
+				if !slices.Equal(withoutOutput(r.Args), want[i]) || r.MavenArgs != tc.env {
+					t.Errorf("run %d: args %q MAVEN_ARGS %q, want %q %q", i, withoutOutput(r.Args), r.MavenArgs, want[i], tc.env)
+				}
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// Maven's effective settings go into Build, never into the model or the
+// log; the file is 0600 before Maven writes it.
+func TestEffectiveSettingsInBuild(t *testing.T) {
+	const settings = `<?xml version="1.0"?><settings><servers><server><id>corp</id><password>s3cret-pass</password></server></servers></settings>`
+	root, command, runs := fakeMavenBuild(t, nil)
+	t.Setenv("JVMUP_FAKE_SETTINGS", settings)
+	var log bytes.Buffer
+	p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Build == nil || string(p.Build.MavenSettings) != settings {
+		t.Fatalf("Build = %v", p.Build)
+	}
+	model, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(model), "s3cret") || strings.Contains(log.String(), "s3cret") {
+		t.Errorf("secret in the model or the log:\n%s\n%s", model, log.String())
+	}
+	if r := runs(); runtime.GOOS != "windows" && (len(r) != 2 || r[1].Mode != "-rw-------") {
+		t.Errorf("settings file mode before Maven wrote it: %+v", r)
+	}
+}
+
+// When Maven cannot give its effective settings, the export is the same and
+// jvmup reads the settings files; -v says so once, without Maven's output.
+func TestEffectiveSettingsFallBack(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		fail          bool
+		note          string
+	}{
+		{"Maven fails", "[ERROR] password s3cret-pass", true, "exit status 1"},
+		{"not a settings document", "<project/>", false, "not a settings document"},
+		{"empty", "", false, "not a settings document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, command, _ := fakeMavenBuild(t, nil)
+			t.Setenv("JVMUP_FAKE_SETTINGS", tc.content)
+			if tc.fail {
+				t.Setenv("JVMUP_FAKE_SETTINGS_FAIL", "1")
+			}
+			var log bytes.Buffer
+			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, Log: &log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Build != nil || len(p.Modules) != 1 {
+				t.Errorf("project %+v", p)
+			}
+			want := "jvmup: Maven's effective settings are not available (" + tc.note + "); reading the settings files instead\n"
+			if log.String() != want {
+				t.Errorf("log %q, want %q", log.String(), want)
+			}
+		})
+	}
+}
+
+// Real -q output of Maven 3.10 when it cannot read a build.
+const (
+	parentOutput = `[ERROR] [ERROR] Some problems were encountered while processing the POMs:
+[FATAL] Non-resolvable parent POM for com.example:child:1.0: The following artifacts could not be resolved: com.example:corp-parent:pom:1.0 (absent): Could not transfer artifact com.example:corp-parent:pom:1.0 from/to corp (https://deploy:s3cret-pass@repo.example/m2/): status code: 401 @ line 2, column 9
+ @
+[ERROR] The build could not read 1 project -> [Help 1]
+[ERROR]
+[ERROR]   The project com.example:child:1.0 (/build/pom.xml) has 1 error
+[ERROR]     Non-resolvable parent POM for com.example:child:1.0: The following artifacts could not be resolved: com.example:corp-parent:pom:1.0 (absent) -> [Help 2]
+[ERROR]
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR]
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/ProjectBuildingException
+[ERROR] [Help 2] http://cwiki.apache.org/confluence/display/MAVEN/UnresolvableModelException
+`
+	bomOutput = `[ERROR] [ERROR] Some problems were encountered while processing the POMs:
+[ERROR] Non-resolvable import POM: The following artifacts could not be resolved: com.example:bom:pom:1.0 (absent): prefixes: Path com/example/bom/1.0/bom-1.0.pom NOT allowed from central @ line 2, column 49
+ @
+[ERROR] The build could not read 1 project -> [Help 1]
+`
+	extensionOutput = "[ERROR] Error executing Maven.\r\n" +
+		"[ERROR] Extension com.example:ext:1.0 or one of its dependencies could not be resolved: Plugin com.example:ext:1.0 or one of its dependencies could not be resolved:\r\n" +
+		"\tprefixes: Path com/example/ext/1.0/ext-1.0.jar NOT allowed from central\r\n"
+	pomOutput = `[ERROR] [ERROR] Some problems were encountered while processing the POMs:
+[FATAL] Non-parseable POM /build/pom.xml: end tag name </project> must match start tag name <dependency> @ line 9, column 11
+`
+)
+
+func TestKeyLine(t *testing.T) {
+	for _, tc := range []struct{ output, want string }{
+		{parentOutput, "Non-resolvable parent POM for com.example:child:1.0: The following artifacts could not be resolved: com.example:corp-parent:pom:1.0 (absent): Could not transfer artifact com.example:corp-parent:pom:1.0 from/to corp (https://repo.example/m2/): status code: 401 @ line 2, column 9"},
+		{bomOutput, "Non-resolvable import POM: The following artifacts could not be resolved: com.example:bom:pom:1.0 (absent): prefixes: Path com/example/bom/1.0/bom-1.0.pom NOT allowed from central @ line 2, column 49"},
+		{extensionOutput, "Extension com.example:ext:1.0 or one of its dependencies could not be resolved: Plugin com.example:ext:1.0 or one of its dependencies could not be resolved:"},
+		{"wrapper-output\n", ""},
+		{"[ERROR] [Help 1] http://x\n[ERROR] last line without newline", "last line without newline"},
+	} {
+		// Written in small pieces, as a pipe delivers it.
+		var k keyLine
+		for chunk := range slices.Chunk([]byte(tc.output), 7) {
+			k.Write(chunk)
+		}
+		if got := k.line(); got != tc.want {
+			t.Errorf("key line %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestBuildError(t *testing.T) {
+	home := t.TempDir()
+	def := filepath.Join(home, ".m2", "settings.xml")
+	fast := filepath.Join(home, ".m2", "corp-settings.xml")
+	writeFile(t, filepath.Join(home, "exists.xml"), "<settings/>", 0600)
+	exists := filepath.Join(home, "exists.xml")
+	hint := `run jvmup with MAVEN_ARGS="-s <file>", or add the line "-s <file>" to .mvn/maven.config.`
+	for _, tc := range []struct {
+		name     string
+		output   string
+		settings metadata.MavenSettings
+		want     []string
+		not      []string
+	}{
+		{"default settings missing", parentOutput, metadata.MavenSettings{User: def},
+			[]string{"Maven effective-pom in /build failed: Non-resolvable parent POM for com.example:child:1.0",
+				"Maven settings: no -s option in MAVEN_ARGS or .mvn/maven.config, and " + def + " does not exist, so Maven read no user settings.\n", hint,
+				"Command mvn: exit status 1. Last lines of Maven's output:\n[ERROR] [ERROR] Some problems",
+				"https://repo.example/m2/"},
+			[]string{"s3cret", "re-run Maven with the -e switch", "[Help 2] http"}},
+		{"default settings exist", bomOutput, metadata.MavenSettings{User: exists},
+			[]string{"failed: Non-resolvable import POM", "Maven settings: no -s option in MAVEN_ARGS or .mvn/maven.config, so Maven read " + exists + ".\n", hint}, nil},
+		{"-s from MAVEN_ARGS", extensionOutput, metadata.MavenSettings{User: fast, UserFrom: "MAVEN_ARGS", Args: []string{"-s", fast}},
+			[]string{"failed: Extension com.example:ext:1.0", "Maven settings: jvmup passed -s " + fast + " from MAVEN_ARGS, which does not exist.\n",
+				"Check that " + fast + " declares the repository or a mirror of it, and its credentials."}, []string{hint}},
+		{"-s and -gs from maven.config", parentOutput, metadata.MavenSettings{User: exists, UserFrom: ".mvn/maven.config", Global: fast, GlobalFrom: ".mvn/maven.config"},
+			[]string{"Maven settings: Maven read -s " + exists + " from .mvn/maven.config; -gs " + fast + " from .mvn/maven.config, which does not exist.\n"}, []string{hint}},
+		{"not about downloads", pomOutput, metadata.MavenSettings{User: def},
+			[]string{"failed: Non-parseable POM /build/pom.xml"}, []string{"Maven settings:", hint}},
+		{"no key line", "wrapper-output\n", metadata.MavenSettings{User: def},
+			[]string{"Maven effective-pom in /build (mvn): exit status 1\nwrapper-output"}, []string{"Maven settings:"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var k keyLine
+			k.Write([]byte(tc.output))
+			cause := errors.New("exit status 1")
+			err := buildError("/build", "mvn", cause, k.line(), lastLines(logTail(tc.output), tailLines), tc.settings)
+			if !errors.Is(err, cause) {
+				t.Errorf("does not wrap the cause: %v", err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error does not contain %q:\n%s", w, err)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(err.Error(), n) {
+					t.Errorf("error contains %q:\n%s", n, err)
+				}
+			}
+		})
+	}
+}
+
+// The error of a real export: key line first, the log tail after it, no
+// secret; the output still streams to the log as it is.
+func TestExportFailureLeadsWithKeyLine(t *testing.T) {
+	root, command, _ := fakeMavenBuild(t, nil)
+	t.Setenv("JVMUP_FAKE_FAIL", parentOutput)
+	var log bytes.Buffer
+	_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, Log: &log})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "Maven effective-pom in "+root+" failed: Non-resolvable parent POM") || strings.Contains(msg, "s3cret") ||
+		!strings.Contains(msg, filepath.Join(os.Getenv("HOME"), ".m2", "settings.xml")+" does not exist") {
+		t.Errorf("error:\n%s", msg)
+	}
+	if log.String() != parentOutput {
+		t.Errorf("log %q", log.String())
+	}
+}
+
+func TestLastLines(t *testing.T) {
+	var out strings.Builder
+	for i := range 30 {
+		out.WriteString("line " + string(rune('a'+i%26)) + "\n")
+	}
+	got := lastLines(logTail(out.String()+"[ERROR] \n[ERROR] Re-run Maven using the -X switch\n"), 3)
+	if got != "line b\nline c\nline d" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// jvmup export looks nothing up: no effective-settings run, no Build.
+func TestSkipBuildConfig(t *testing.T) {
+	root, command, runs := fakeMavenBuild(t, nil)
+	t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+	p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runs(); len(got) != 1 || p.Build != nil {
+		t.Errorf("runs %+v, build %v", got, p.Build)
+	}
+}

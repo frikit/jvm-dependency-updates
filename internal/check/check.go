@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -170,6 +171,9 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		return report
 	}
 	cache := make(map[coordinate]*lookup)
+	// retiredSeen collects the retired repositories left out, for one
+	// warning each.
+	retiredSeen := map[string]string{}
 	var jobs []*lookup
 	var sources [][]*lookup
 	// crossSources holds, per result, the lookups of each cross artifact.
@@ -195,6 +199,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			if (d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep) && len(m.PluginRepositories) > 0 {
 				repos = m.PluginRepositories
 			}
+			declaredRepos := len(repos)
+			repos = liveRepositories(repos, retiredSeen)
 			r := Result{Module: m.Name, Dependency: d, Status: "unchecked", ScalaVersions: row.scalaVersions}
 			// The model's kind defaults to library; results always carry one.
 			if r.Dependency.Kind == "" {
@@ -256,8 +262,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				r.Reason = "dynamic version"
 			case strings.TrimSpace(d.Version) == "":
 				r.Reason = "no version declared"
-			case len(repos) == 0:
+			case declaredRepos == 0:
 				r.Reason = "no repositories declared"
+			case len(repos) == 0:
+				r.Reason = "every declared repository is retired"
 			default:
 				var reason string
 				if deps, content, reason = lookups(d); reason != "" {
@@ -315,6 +323,9 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	var poms sync.WaitGroup
 	if rc, ok := client.(RelocationClient); ok {
 		poms.Go(func() { relocations(ctx, rc, report.Results, latest, opts.Concurrency) })
+	}
+	for _, name := range slices.Sorted(maps.Keys(retiredSeen)) {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("repository %s not searched: %s", name, retiredSeen[name]))
 	}
 	if mc, ok := client.(MavenRequirementClient); ok && p.Tool == "maven" && strings.TrimSpace(p.ToolVersion) != "" {
 		poms.Go(func() {

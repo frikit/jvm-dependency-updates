@@ -350,7 +350,14 @@ func TestIntegrationContent(t *testing.T) {
 	if len(root.Repositories) != len(contents) {
 		t.Errorf("repositories %s", mustJSON(t, root.Repositories))
 	}
+	// Gradle 9.9.4 and later keep includeModule as a plain module name;
+	// earlier versions as a regular expression. Both match the same.
+	plain := *contents["releases"]
+	plain.Include = []model.ContentRule{{Group: "org.example", Artifact: "plain"}}
 	for _, r := range root.Repositories {
+		if r.ID == "releases" && reflect.DeepEqual(r.Content, &plain) {
+			continue
+		}
 		if !reflect.DeepEqual(r.Content, contents[r.ID]) {
 			t.Errorf("repository %s content %s", r.ID, mustJSON(t, r.Content))
 		}

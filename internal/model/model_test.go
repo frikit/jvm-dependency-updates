@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -134,4 +135,28 @@ func FuzzModel(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Build configuration never prints or encodes its secrets.
+func TestBuildConfigSecrets(t *testing.T) {
+	b := &BuildConfig{
+		Credentials:   []Credential{{RepositoryID: "corp", Host: "repo.example", Username: "u-secret", Password: "p-secret", Source: "src"}},
+		MavenSettings: []byte("<password>p-secret</password>"),
+	}
+	p := Project{SchemaVersion: 1, Tool: "maven", Build: b}
+	for _, out := range []string{
+		fmt.Sprint(b), fmt.Sprintf("%+v", b), fmt.Sprintf("%#v", b), fmt.Sprintf("%#v", *b),
+		fmt.Sprint(b.Credentials), fmt.Sprintf("%+v %#v", b.Credentials[0], b.Credentials[0]), fmt.Sprintf("%+v", p),
+	} {
+		if strings.Contains(out, "secret") {
+			t.Errorf("printed a secret: %s", out)
+		}
+	}
+	if got := b.Credentials[0].String(); got != "Credential{corp repo.example src}" {
+		t.Errorf("String %q", got)
+	}
+	data, err := json.Marshal(p)
+	if err != nil || strings.Contains(string(data), "secret") || strings.Contains(string(data), "uild") {
+		t.Errorf("encoded %s, %v", data, err)
+	}
 }

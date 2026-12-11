@@ -16,6 +16,11 @@ type Options struct {
 	// Command overrides the build tool executable (e.g. "./gradlew"). Empty
 	// means: prefer the project wrapper, then the tool on PATH.
 	Command string
+	// SkipBuildConfig leaves out model.Project.Build: what the build tool
+	// resolved only for jvmup's own lookups (credentials, settings). jvmup
+	// export sets it, since it looks nothing up; it saves a second build
+	// tool start where one is needed.
+	SkipBuildConfig bool
 }
 
 // Extractor exports a build's declared dependencies as a model.Project.

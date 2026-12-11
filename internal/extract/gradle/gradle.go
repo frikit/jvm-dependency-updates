@@ -56,9 +56,13 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	command := gradleCommand(root, opts.Command, runtime.GOOS)
-	cmd := extract.Command(ctx, root, command, "-q", "--no-configuration-cache", "--no-configure-on-demand",
+	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
-		"-I", script, "-Djvmup.out="+output, ":help")
+		"-I", script, "-Djvmup.out=" + output}
+	if opts.SkipBuildConfig {
+		args = append(args, "-Djvmup.credentials=false")
+	}
+	cmd := extract.Command(ctx, root, command, append(args, ":help")...)
 	var tail logTail
 	cmd.Stdout = &tail
 	if opts.Log != nil {
@@ -111,6 +115,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	if wrapper != nil {
 		p.Modules = append(p.Modules, *wrapper)
+	}
+	if !opts.SkipBuildConfig {
+		// Matched against every repository of the model, the wrapper's too.
+		addBuildCredentials(p, tmp)
 	}
 	return p, nil
 }
