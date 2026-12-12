@@ -184,6 +184,9 @@ jobs:
             "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}-mill.sh"
           chmod +x "$HOME/.local/bin/mill"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - if: matrix.tool == 'mill'
+        name: The embedded Mill plugin jar matches its source
+        run: scripts/build-mill-plugin.sh --check
       - name: Build and test
         working-directory: plugins/${{ matrix.tool }}
         run: |

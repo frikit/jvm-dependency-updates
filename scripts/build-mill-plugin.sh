@@ -15,12 +15,29 @@
 #
 # The script also records the source's SHA-256 in jvmup-mill.jar.sha256; a
 # unit test fails when the source changed and the jar was not rebuilt.
+#
+#   scripts/build-mill-plugin.sh --check
+#
+# rebuilds the jar in a temporary folder and fails unless every entry has
+# the same bytes as the committed jar (timestamps aside), so CI shows the
+# committed binary is the one its source compiles to.
 # Needs mill on PATH and network access to Maven Central.
 set -eu
 
+check=false
+if [ "${1:-}" = "--check" ]; then
+	check=true
+fi
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 assets="$root/internal/extract/mill/assets"
-work=$(mktemp -d)
+# A fixed folder: Mill's macros put the source file's absolute path into
+# the class files, so a random temporary folder would make every build
+# differ (and record the build machine's temp path). macOS reports it as
+# /private/tmp; --check ignores that prefix.
+work=/tmp/jvmup-mill-plugin-build
+rm -rf "$work"
+mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/plugin/src/jvmup"
@@ -36,7 +53,39 @@ object plugin extends ScalaModule {
 }
 EOF
 (cd "$work" && mill --no-daemon --ticker false plugin.jar)
-cp "$work/out/plugin/jar.dest/out.jar" "$assets/jvmup-mill.jar"
+built="$work/out/plugin/jar.dest/out.jar"
+if $check; then
+	list() { unzip -Z1 "$1" | LC_ALL=C sort; }
+	if [ "$(list "$built")" != "$(list "$assets/jvmup-mill.jar")" ]; then
+		echo "jvmup-mill.jar: entries differ from a fresh build; run scripts/build-mill-plugin.sh" >&2
+		exit 1
+	fi
+	for entry in $(list "$built"); do
+		case "$entry" in */) continue ;; esac
+		unzip -p "$built" "$entry" > "$work/a"
+		unzip -p "$assets/jvmup-mill.jar" "$entry" > "$work/b"
+		if ! cmp -s "$work/a" "$work/b"; then
+			case "$entry" in
+			*.class)
+				# Same code but for the /private prefix of macOS?
+				mkdir -p "$work/x/a" "$work/x/b"
+				cp "$work/a" "$work/x/a/c.class"
+				cp "$work/b" "$work/x/b/c.class"
+				javap -c -p -constants "$work/x/a/c.class" | sed -e 's|/private/tmp/|/tmp/|g' -e '/^Compiled from/d' -e "s|$work/x/a/||" > "$work/a.txt"
+				javap -c -p -constants "$work/x/b/c.class" | sed -e 's|/private/tmp/|/tmp/|g' -e '/^Compiled from/d' -e "s|$work/x/b/||" > "$work/b.txt"
+				if cmp -s "$work/a.txt" "$work/b.txt"; then
+					continue
+				fi
+				;;
+			esac
+			echo "jvmup-mill.jar: $entry differs from a fresh build; run scripts/build-mill-plugin.sh" >&2
+			exit 1
+		fi
+	done
+	echo "jvmup-mill.jar matches its source"
+	exit 0
+fi
+cp "$built" "$assets/jvmup-mill.jar"
 if command -v sha256sum >/dev/null 2>&1; then
 	sum=$(sha256sum "$assets/MillRepositories.scala")
 else
