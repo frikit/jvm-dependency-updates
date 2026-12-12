@@ -54,6 +54,7 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, enviro
 	x := &extractor{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}, seen: map[string]bool{},
 		env: environment(environ), readCreds: !opts.SkipBuildConfig}
 	x.readGlobal(home)
+	x.readSystemProperties()
 	if err := x.base(root); err != nil {
 		return nil, err
 	}
@@ -66,8 +67,22 @@ type extractor struct {
 	seen    map[string]bool
 	env     map[string]string
 	global  []byte
+	// sysprops are the Java system properties jvmup can see.
+	sysprops map[string]string
 	// readCreds is false for jvmup export, which sends nothing.
 	readCreds bool
+}
+
+// readSystemProperties reads the Java system properties the environment
+// gives the JeKa JVM: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, then JEKA_OPTS,
+// which the jeka launchers pass to java as one argument. -D options on the
+// jeka command line are not known here.
+func (x *extractor) readSystemProperties() {
+	lookup := func(k string) (string, bool) { v, ok := x.env[k]; return v, ok }
+	x.sysprops, _ = extract.LauncherProperties(lookup)
+	if opts := x.env["JEKA_OPTS"]; opts != "" {
+		extract.SystemProperties(x.sysprops, []string{opts})
+	}
 }
 
 // environment exposes environment variables as JeKa does: under their own
@@ -113,20 +128,21 @@ func (x *extractor) readGlobal(home string) {
 // _ apply only to the directory that declares them. For repositories, JeKa's
 // other sources are added (see withEnvironment).
 type props struct {
-	files  [][]byte // own file first; nil when absent
-	paths  []string
-	env    map[string]string
-	global []byte
+	files    [][]byte // own file first; nil when absent
+	paths    []string
+	sysprops map[string]string
+	env      map[string]string
+	global   []byte
 }
 
 // withEnvironment returns p with the sources JeKa reads around the
-// jeka.properties files: the environment above them, global.properties
-// below. Java system properties, which come first in JeKa, are not known
-// here. They are used only for repositories and their credentials, so the
-// machine's environment does not change the versions jvmup reports.
+// jeka.properties files: Java system properties and the environment above
+// them, global.properties below. They are used only for repositories and
+// their credentials, so the machine's environment does not change the
+// versions jvmup reports.
 func (x *extractor) withEnvironment(p *props) *props {
 	q := *p
-	q.env, q.global = x.env, x.global
+	q.sysprops, q.env, q.global = x.sysprops, x.env, x.global
 	return &q
 }
 
@@ -156,12 +172,20 @@ func loadProps(dir string) (*props, error) {
 	return p, nil
 }
 
-// own returns a key declared in the directory's own file, with its line.
+// own returns a key declared in the directory's own file, with its line,
+// without trailing white space: own values are versions and paths.
 func (p *props) own(key string) (string, int, bool) {
-	if v, line, ok := extract.Property(p.files[0], key); ok {
+	v, line, ok := p.ownExact(key)
+	return strings.TrimRight(v, " \t\f"), line, ok
+}
+
+// ownExact is own with the value as Java reads it, trailing white space
+// included, which matters for credentials.
+func (p *props) ownExact(key string) (string, int, bool) {
+	if v, line, ok := extract.PropertyExact(p.files[0], key); ok {
 		return v, line, true
 	}
-	return extract.Property(p.files[0], "_"+key)
+	return extract.PropertyExact(p.files[0], "_"+key)
 }
 
 // get returns a key as JeKa resolves it, with its placeholders replaced.
@@ -171,14 +195,17 @@ func (p *props) get(key string) (string, bool) {
 
 // lookup returns the raw value of a key from the first source that has it.
 func (p *props) lookup(key string) (string, bool) {
+	if v, ok := p.sysprops[key]; ok {
+		return v, true
+	}
 	if v, ok := p.env[key]; ok {
 		return v, true
 	}
-	if v, _, ok := p.own(key); ok {
+	if v, _, ok := p.ownExact(key); ok {
 		return v, true
 	}
 	for _, data := range append(p.files[1:len(p.files):len(p.files)], p.global) {
-		if v, _, ok := extract.Property(data, key); ok {
+		if v, _, ok := extract.PropertyExact(data, key); ok {
 			return v, true
 		}
 	}
@@ -277,9 +304,11 @@ func (x *extractor) repositories(p *props) []model.Repository {
 			continue
 		case item == "jekaGithub":
 			repos = append(repos, jekaGithub)
+			x.githubCredential(p)
 			continue
 		case !hasScheme(item):
 			v, ok := p.get("jeka.repos." + item)
+			v = strings.TrimSpace(v)
 			if !ok || !hasScheme(v) {
 				x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: jeka.repos.download names unknown repository %q", p.paths[0], item))
 				continue
@@ -335,6 +364,21 @@ func (x *extractor) credential(p *props, prefix, id, host string) {
 		Source: "JeKa properties " + prefix + ".username and .password"})
 }
 
+// githubCredential adds what JeKa sends to its jekaGithub alias: the
+// GITHUB_TOKEN variable when it is not blank (user GITHUB_TOKEN), else
+// jeka.repos.jekaGithub.username and .password.
+func (x *extractor) githubCredential(p *props) {
+	if !x.readCreds {
+		return
+	}
+	if token := x.env["GITHUB_TOKEN"]; strings.TrimSpace(token) != "" {
+		extract.AddCredentials(x.project, model.Credential{RepositoryID: jekaGithub.ID, Host: "maven.pkg.github.com", Username: "GITHUB_TOKEN", Password: token,
+			Source: "the GITHUB_TOKEN environment variable"})
+		return
+	}
+	x.credential(p, "jeka.repos.jekaGithub", jekaGithub.ID, "maven.pkg.github.com")
+}
+
 func hasScheme(s string) bool {
 	return strings.HasPrefix(s, "http:") || strings.HasPrefix(s, "https:") || strings.HasPrefix(s, "file:")
 }
@@ -345,13 +389,14 @@ func (x *extractor) propertyDeps(p *props) []model.Dependency {
 	file := p.paths[0]
 	var deps []model.Dependency
 	jekaVersion, _ := p.get("jeka.version")
+	jekaVersion = strings.TrimRight(jekaVersion, " \t\f")
 	if v, line, ok := p.own("jeka.version"); ok {
-		d := model.Dependency{Group: "dev.jeka", Artifact: "jeka-core", Name: "jeka", Version: p.interpolate(v, 0), Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: line}}
+		d := model.Dependency{Group: "dev.jeka", Artifact: "jeka-core", Name: "jeka", Version: strings.TrimSpace(p.interpolate(v, 0)), Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: line}}
 		unresolved(&d)
 		deps = append(deps, d)
 	}
 	if v, line, ok := p.own("jeka.kotlin.version"); ok {
-		d := model.Dependency{Group: "org.jetbrains.kotlin", Artifact: "kotlin-stdlib", Version: p.interpolate(v, 0), Kind: model.KindScala, Source: &model.Source{File: file, Line: line}}
+		d := model.Dependency{Group: "org.jetbrains.kotlin", Artifact: "kotlin-stdlib", Version: strings.TrimSpace(p.interpolate(v, 0)), Kind: model.KindScala, Source: &model.Source{File: file, Line: line}}
 		unresolved(&d)
 		deps = append(deps, d)
 	}

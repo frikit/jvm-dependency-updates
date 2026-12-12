@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -73,6 +76,7 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, lookup
 		return nil, err
 	}
 	b.readProperties(home)
+	b.readSystemProperties()
 	sourceDirs := []string{filepath.Join("src", "bld", "java")}
 	if v, _, ok := extract.Property(b.wrapper, "bld.sourceDirectories"); ok {
 		for _, d := range strings.Split(v, ",") {
@@ -100,9 +104,12 @@ type builder struct {
 	project     *model.Project
 	seen        map[string]bool
 	// properties are the property files bld reads, highest precedence
-	// first; the environment comes after them, then the wrapper file.
+	// first; the environment comes after them.
 	properties [][]byte
-	lookupEnv  func(string) (string, bool)
+	// buildJVM and wrapperJVM are the Java system properties of the build
+	// JVM and of the bld wrapper, as far as jvmup can see them.
+	buildJVM, wrapperJVM map[string]string
+	lookupEnv            func(string) (string, bool)
 	// readCreds is false for jvmup export, which sends nothing.
 	readCreds bool
 }
@@ -110,7 +117,7 @@ type builder struct {
 // readProperties reads the files bld takes properties from, in its order:
 // the project's local.properties, ~/.bld/bld.properties (~/.rife2 when
 // that cannot be read) and the file RIFE2_PROPERTIES_FILE names. Java
-// system properties, which come first in bld, are not known here.
+// system properties, which come first, are read by readSystemProperties.
 func (b *builder) readProperties(home string) {
 	read := func(file string) bool {
 		data, err := os.ReadFile(file)
@@ -132,11 +139,33 @@ func (b *builder) readProperties(home string) {
 	}
 }
 
-// property returns a bld property: from the property files, then an
-// environment variable of the same name, then bld-wrapper.properties.
+// property returns a property as the build's properties() has it: Java
+// system properties, the property files, then an environment variable of
+// the same name. The value is exactly as Java reads it: a password may end
+// in a space.
 func (b *builder) property(key string) (string, bool) {
+	if v, ok := b.buildJVM[key]; ok {
+		return v, true
+	}
+	return b.fileOrEnv(key)
+}
+
+// extensionProperty returns a property as the bld wrapper has it when it
+// resolves extensions: bld-wrapper.properties first, then the wrapper
+// JVM's own system properties and the build's sources.
+func (b *builder) extensionProperty(key string) (string, bool) {
+	if v, _, ok := extract.PropertyExact(b.wrapper, key); ok {
+		return v, true
+	}
+	if v, ok := b.wrapperJVM[key]; ok {
+		return v, true
+	}
+	return b.fileOrEnv(key)
+}
+
+func (b *builder) fileOrEnv(key string) (string, bool) {
 	for _, data := range b.properties {
-		if v, _, ok := extract.Property(data, key); ok {
+		if v, _, ok := extract.PropertyExact(data, key); ok {
 			return v, true
 		}
 	}
@@ -145,8 +174,53 @@ func (b *builder) property(key string) (string, bool) {
 			return v, true
 		}
 	}
-	v, _, ok := extract.Property(b.wrapper, key)
-	return v, ok
+	return "", false
+}
+
+// readSystemProperties reads the Java system properties jvmup can see: the
+// environment's JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, which reach both
+// the bld wrapper and the build JVM it starts, and the -D options of
+// bld.javaOptions in bld-wrapper.properties, which the wrapper passes to
+// the build JVM after the command line's. -D options given to ./bld are
+// not known here.
+func (b *builder) readSystemProperties() {
+	b.wrapperJVM, _ = extract.LauncherProperties(b.lookupEnv)
+	b.buildJVM = maps.Clone(b.wrapperJVM)
+	if v, _, ok := extract.PropertyExact(b.wrapper, "bld.javaOptions"); ok {
+		extract.SystemProperties(b.buildJVM, splitOptions(v))
+	}
+}
+
+// splitOptions splits bld.javaOptions as bld's wrapper does: at white
+// space, with double quotes holding text together and \" a literal quote.
+func splitOptions(s string) []string {
+	var out []string
+	var cur strings.Builder
+	in, quoted := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s) && s[i+1] == '"':
+			cur.WriteByte('"')
+			in = true
+			i++
+		case c == '"':
+			quoted, in = !quoted, true
+		case !quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'):
+			if in {
+				out = append(out, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteByte(c)
+			in = true
+		}
+	}
+	if in {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 func (b *builder) sources(dir string) error {
@@ -377,7 +451,7 @@ func (b *builder) javaModule(file, src string) (*model.Module, error) {
 			for end < len(tokens) && (tokens[end].str || tokens[end].text != ";") {
 				end++
 			}
-			m.Repositories = append(m.Repositories, b.repositories(file, tokens[i+2:end])...)
+			m.Repositories = append(m.Repositories, b.repositories(j, file, tokens[i+2:end])...)
 			i = end - 1
 		case isCall(tokens, i):
 			a, end, ok := args(tokens, i+2)
@@ -484,67 +558,215 @@ func firstArg(a [][]token) []token {
 }
 
 // repositories reads the expression assigned to repositories, such as
-// List.of(MAVEN_CENTRAL, repository("https://...")).
-func (b *builder) repositories(file string, ts []token) []model.Repository {
+// List.of(MAVEN_CENTRAL, repository("https://...")), with the credentials
+// given in code: repository(location, user, password), new
+// Repository(location[, user, password]) and .withCredentials(user,
+// password) after any of them. A credential is a string literal, a
+// variable holding one, or property("key").
+func (b *builder) repositories(j *javaFile, file string, ts []token) []model.Repository {
 	var repos []model.Repository
 	ignore := map[string]bool{"List": true, "of": true, "new": true, "ArrayList": true, "Repository": true, "Arrays": true, "asList": true, "repository": true}
 	for i := 0; i < len(ts); i++ {
 		t := ts[i]
+		var r model.Repository
+		var cred *model.Credential
+		var given [][]token // user and password expressions from code
+		found, end := false, i+1
 		switch {
-		case t.text == "repository" && !t.str && i+2 < len(ts) && ts[i+1].text == "(" && ts[i+2].str:
-			if r, ok := b.repository(file, t.line, ts[i+2].text); ok {
-				repos = append(repos, r)
+		case t.text == "repository" && !t.str && i+1 < len(ts) && ts[i+1].text == "(":
+			a, e, ok := args(ts, i+2)
+			if !ok {
+				continue
 			}
-			i += 2
+			end = e
+			switch len(a) {
+			case 1:
+				v := j.eval(a[0])
+				if v.why != "" {
+					b.warn(fmt.Sprintf("%s:%d: repository(...) is computed by code (%s); it is not searched", file, t.line, redactWhy(v.why)))
+					break
+				}
+				r, cred, found = b.repository(file, t.line, v.text, false)
+			case 3:
+				r, found = b.location(file, t.line, j.eval(a[0]))
+				given = a[1:]
+			default:
+				b.warn(fmt.Sprintf("%s:%d: repository(...) with %d arguments is not a bld repository; it is not searched", file, t.line, len(a)))
+			}
+		case t.text == "new" && !t.str && i+2 < len(ts) && ts[i+1].text == "Repository" && ts[i+2].text == "(":
+			a, e, ok := args(ts, i+3)
+			if !ok {
+				continue
+			}
+			end = e
+			if len(a) != 1 && len(a) != 3 {
+				b.warn(fmt.Sprintf("%s:%d: new Repository(...) with %d arguments; it is not searched", file, t.line, len(a)))
+				break
+			}
+			r, found = b.location(file, t.line, j.eval(a[0]))
+			if len(a) == 3 {
+				given = a[1:]
+			}
 		case t.str || !isIdent(rune(t.text[0])) || ignore[t.text]:
+			continue
 		case constants[t.text] != "":
-			repos = append(repos, model.Repository{ID: t.text, URL: constants[t.text]})
+			r, found = model.Repository{ID: t.text, URL: constants[t.text]}, true
 		case t.text == "MAVEN_LOCAL":
 		default:
 			b.warn(fmt.Sprintf("%s:%d: repository %s is not a known bld repository; it is not searched", file, t.line, t.text))
+		}
+		// A chained withCredentials(user, password) replaces them.
+		for end+2 < len(ts) && ts[end].text == "." && !ts[end].str && ts[end+1].text == "withCredentials" && ts[end+2].text == "(" {
+			a, e, ok := args(ts, end+3)
+			if !ok {
+				break
+			}
+			if len(a) == 2 {
+				given = a
+			}
+			end = e
+		}
+		i = end - 1
+		if !found {
+			continue
+		}
+		repos = append(repos, r)
+		if given != nil {
+			cred = b.codeCredential(j, file, t.line, r, given)
+		}
+		if cred != nil && b.readCreds {
+			extract.AddCredentials(b.project, *cred)
 		}
 	}
 	return repos
 }
 
+// codeCredential evaluates the user and password a build class gives a
+// repository. bld sends them only when neither is null; jvmup also needs a
+// username. A value it cannot evaluate is reported by its expression or
+// key, never by its value.
+func (b *builder) codeCredential(j *javaFile, file string, line int, r model.Repository, given [][]token) *model.Credential {
+	if !b.readCreds {
+		return nil
+	}
+	var values [2]string
+	for k, expr := range given {
+		if len(expr) == 1 && !expr[0].str && expr[0].text == "null" {
+			return nil
+		}
+		if len(expr) >= 4 && !expr[0].str && expr[0].text == "property" && expr[1].text == "(" {
+			a, e, ok := args(expr, 2)
+			if ok && e == len(expr) && (len(a) == 1 || len(a) == 2) {
+				key := j.eval(a[0])
+				if key.why == "" {
+					v, ok := b.property(key.text)
+					if !ok || v == "" {
+						if len(a) == 1 {
+							b.warn(fmt.Sprintf("%s:%d: repository %s: property %s is not set; no credentials are sent", file, line, r.ID, key.text))
+							return nil
+						}
+						def := j.eval(a[1])
+						if def.why != "" {
+							b.warn(fmt.Sprintf("%s:%d: repository %s: the default of property %s is computed by code; no credentials are sent", file, line, r.ID, key.text))
+							return nil
+						}
+						v = def.text
+					}
+					values[k] = v
+					continue
+				}
+			}
+		}
+		v := j.eval(expr)
+		if v.why != "" {
+			b.warn(fmt.Sprintf("%s:%d: repository %s: credentials computed by code (%s); none are sent", file, line, r.ID, redactWhy(v.why)))
+			return nil
+		}
+		values[k] = v.text
+	}
+	host := ""
+	if u, err := url.Parse(r.URL); err == nil {
+		host = u.Host
+	}
+	rel, _ := filepath.Rel(b.root, file)
+	return &model.Credential{RepositoryID: r.ID, Host: host, Username: values[0], Password: values[1],
+		Source: fmt.Sprintf("bld build code credentials for repository %s (%s:%d)", r.ID, filepath.ToSlash(rel), line)}
+}
+
+// redactWhy keeps an evaluation message free of string literals, which may
+// hold a secret.
+func redactWhy(why string) string {
+	if strings.Contains(why, `"`) {
+		return "an expression"
+	}
+	return why
+}
+
 func (b *builder) warn(msg string) { b.project.Warnings = append(b.project.Warnings, msg) }
 
-// repository resolves a name or location as bld's Repository does: a
-// bld.repo.<name> property, a constant, or a URL.
-func (b *builder) repository(file string, line int, nameOrURL string) (model.Repository, bool) {
-	location := nameOrURL
-	key := "bld.repo." + nameOrURL
-	named := false
-	if v, ok := b.property(key); ok {
-		location, named = v, true
-	} else if c := constants[nameOrURL]; c != "" {
-		return model.Repository{ID: nameOrURL, URL: c}, true
-	} else if nameOrURL == "MAVEN_LOCAL" {
+// location resolves the location argument of new Repository(...) or
+// repository(location, user, password), which bld does not look up as a
+// name.
+func (b *builder) location(file string, line int, v value) (model.Repository, bool) {
+	if v.why != "" {
+		b.warn(fmt.Sprintf("%s:%d: repository location is computed by code (%s); it is not searched", file, line, redactWhy(v.why)))
 		return model.Repository{}, false
 	}
-	u, err := redact.Repository(location)
+	u, err := redact.Repository(v.text)
 	if redact.Refused(err) {
 		b.warn(fmt.Sprintf("%s:%d: %v", file, line, err))
 		return model.Repository{}, false
 	}
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		b.warn(fmt.Sprintf("%s:%d: repository %q is not a known bld repository or remote URL; it is not searched", file, line, buildfiles.Redact(nameOrURL)))
+		b.warn(fmt.Sprintf("%s:%d: repository %q is not a remote URL; it is not searched", file, line, buildfiles.Redact(v.text)))
 		return model.Repository{}, false
+	}
+	return model.Repository{ID: u.String(), URL: u.String()}, true
+}
+
+// repository resolves a name or location as bld's Repository does: a
+// bld.repo.<name> property, a constant, or a URL. A named repository's
+// bld.repo.<name>.username and .password come with it. ext selects the
+// property sources of the bld wrapper, which resolves extensions.
+func (b *builder) repository(file string, line int, nameOrURL string, ext bool) (model.Repository, *model.Credential, bool) {
+	property := b.property
+	if ext {
+		property = b.extensionProperty
+	}
+	location := nameOrURL
+	key := "bld.repo." + nameOrURL
+	named := false
+	if v, ok := property(key); ok {
+		location, named = strings.TrimSpace(v), true
+	} else if c := constants[nameOrURL]; c != "" {
+		return model.Repository{ID: nameOrURL, URL: c}, nil, true
+	} else if nameOrURL == "MAVEN_LOCAL" {
+		return model.Repository{}, nil, false
+	}
+	u, err := redact.Repository(location)
+	if redact.Refused(err) {
+		b.warn(fmt.Sprintf("%s:%d: %v", file, line, err))
+		return model.Repository{}, nil, false
+	}
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		b.warn(fmt.Sprintf("%s:%d: repository %q is not a known bld repository or remote URL; it is not searched", file, line, buildfiles.Redact(nameOrURL)))
+		return model.Repository{}, nil, false
 	}
 	id := nameOrURL
 	if id == location {
 		id = u.String()
 	}
+	r := model.Repository{ID: id, URL: u.String()}
 	if named && b.readCreds {
 		// bld sends credentials only when both are set.
-		user, _ := b.property(key + ".username")
-		pass, _ := b.property(key + ".password")
+		user, _ := property(key + ".username")
+		pass, _ := property(key + ".password")
 		if user != "" && pass != "" {
-			extract.AddCredentials(b.project, model.Credential{RepositoryID: id, Host: u.Host, Username: user, Password: pass,
-				Source: "bld properties " + key + ".username and .password"})
+			return r, &model.Credential{RepositoryID: id, Host: u.Host, Username: user, Password: pass,
+				Source: "bld properties " + key + ".username and .password"}, true
 		}
 	}
-	return model.Repository{ID: id, URL: u.String()}, true
+	return r, nil, true
 }
 
 // wrapperModules reports bld itself (downloaded from Maven Central as
@@ -589,30 +811,24 @@ func (b *builder) wrapperModules() {
 	v, line, _ := extract.Property(b.wrapper, "bld.repositories")
 	for _, name := range strings.Split(v, ",") {
 		if name = strings.TrimSpace(name); name != "" {
-			if r, ok := b.repository(file, line, name); ok {
+			if r, cred, ok := b.repository(file, line, name, true); ok {
 				ext.Repositories = append(ext.Repositories, r)
+				if cred != nil {
+					extract.AddCredentials(b.project, *cred)
+				}
 			}
 		}
 	}
 	b.project.Modules = append(b.project.Modules, ext)
 }
 
-// propertyKeys lists the keys of a .properties document in order, skipping
-// comments and continuation lines.
+// propertyKeys lists the keys of a .properties document once each, in the
+// order they first occur.
 func propertyKeys(data []byte) []string {
 	var keys []string
-	continued := false
-	for _, raw := range strings.Split(string(data), "\n") {
-		l := strings.TrimLeft(strings.TrimSuffix(raw, "\r"), " \t\f")
-		wasContinued := continued
-		continued = (len(l)-len(strings.TrimRight(l, `\`)))%2 == 1
-		if wasContinued || l == "" || l[0] == '#' || l[0] == '!' {
-			continue
-		}
-		if sep := strings.IndexAny(l, " \t:="); sep > 0 {
-			keys = append(keys, l[:sep])
-		} else if sep < 0 {
-			keys = append(keys, l)
+	for _, e := range javaprops.Parse(string(data)) {
+		if e.Key != "" && !slices.Contains(keys, e.Key) {
+			keys = append(keys, e.Key)
 		}
 	}
 	return keys

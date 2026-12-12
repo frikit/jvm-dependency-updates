@@ -353,16 +353,39 @@ They are used for lookups only: like all credentials, they never appear in
 `jvmup export`, the report or messages, and `--model` does not have them.
 Each goes only to its repository, on that repository's host.
 
-* **Leiningen.** `:username` and `:password` in the repository maps of
-  `project.clj` (`:repositories`, `:plugin-repositories`, their profile
-  versions, and `:mirrors`). A value is a string, `:env` (the variable
-  `LEIN_USERNAME` or `LEIN_PASSWORD`), `:env/name` (the variable `NAME`,
-  upper-cased, dashes kept), or a vector of these, the first that resolves.
-  `:gpg` and `:creds :gpg` are skipped: jvmup does not decrypt
-  `~/.lein/credentials.clj.gpg`, and it does not read `:auth` in
-  `~/.lein/profiles.clj`. When a username, or a password that is given,
-  cannot be resolved, nothing is sent and a warning names the repository and
-  the variable. `:mirrors` are applied as Leiningen applies them: a mirror
+Java `.properties` files are read as `java.util.Properties` reads them:
+`\uXXXX` escapes are decoded (a surrogate pair is one character), and a
+credential keeps its trailing spaces. Versions, URLs and paths lose theirs.
+A malformed `\u` escape, which Java rejects, is kept as written.
+
+* **Leiningen.** As Leiningen's `add-repo-auth` does, for every
+  repository that is searched (the defaults, `:repositories`,
+  `:plugin-repositories`, their profile versions, and `:mirrors`):
+  * The `:repository-auth` map of the `:auth` profile in your user profiles
+    (`profiles.clj` in Leiningen's home, or `profiles.d/auth.clj`) is
+    merged over the repository's own map, so its values win. Leiningen's
+    home is `LEIN_HOME`, else `~/.lein`, else
+    `$XDG_CONFIG_HOME/leiningen` (`~/.config/leiningen`) when only that
+    exists. `LEIN_NO_USER_PROFILES` turns the profiles off.
+  * `:username` and `:password` are then resolved. A value is a string,
+    `:env` (the variable `LEIN_USERNAME` or `LEIN_PASSWORD`), `:env/name`
+    (the variable `NAME`, upper-cased, dashes kept), `:gpg`, or a vector of
+    these, the first that resolves.
+  * `:gpg`, and `:creds :gpg` for the values the map does not give, read
+    `credentials.clj.gpg` in Leiningen's home. jvmup decrypts it once, only
+    when a repository asks for it, with `gpg --quiet --batch --decrypt`
+    (`LEIN_GPG` names another program; `GNUPGHOME` is passed on). gpg gets
+    no terminal and 10 seconds, so the key must need no passphrase or be
+    unlocked in `gpg-agent`, as Leiningen also requires.
+  * In both maps a key is the repository's URL, as written, or a
+    `#"regex"` that finds a match in it. The URL wins over a regex, and the
+    first matching regex wins. A regex Go cannot read (lookaround,
+    possessive quantifiers) is skipped with a warning.
+
+  When a username, or a password that is given, cannot be resolved,
+  nothing is sent and a warning names the repository and why: the
+  variable, or that gpg is missing, failed or timed out (never its
+  output). `:mirrors` are applied as Leiningen applies them: a mirror
   keyed by a repository ID or a `#"regex"` takes the place of every
   repository it matches, under its `:name`, with its own credentials.
 * **Ivy.** `<credentials host="…" username="…" passwd="…"/>` in
@@ -370,11 +393,18 @@ Each goes only to its repository, on that repository's host.
   expanded. They go to that host on any port, sent with the first request,
   so the realm is not used; with several entries for a host, the last wins.
   An entry with a property jvmup cannot resolve is skipped with a warning.
-* **Bazel.** User information in a rules_jvm_external repository URL,
-  `maven_install(repositories = ["https://user:pass@host/path"])` or the
-  `maven.install` tag, percent-decoded. The URL in the model has it removed.
-  The `user` and `password` arguments of `maven.repository(...)` are not
-  read. See also [~/.netrc](#1-netrc-bazel).
+* **Bazel.** In rules_jvm_external repositories
+  (`maven_install(repositories = [...])` or the `maven.install` tag):
+  * user information in the URL, `"https://user:pass@host/path"`,
+    percent-decoded. The URL in the model has it removed.
+  * `{"repo_url": "...", "credentials": {"user": "...", "password": "..."}}`
+    and `maven.repository(url, user = ..., password = ...)` (the
+    `specs.bzl` helper of rules_jvm_external before 7.0). Both values must
+    be given, as rules_jvm_external requires. Credentials in the URL win,
+    as they do for coursier.
+
+  A value jvmup cannot evaluate is skipped with a warning. See also
+  [~/.netrc](#1-netrc-bazel).
 * **Amper.** A repository's `credentials` block in `module.yaml` or a
   module template: `file` (a Java `.properties` file; a relative path is
   relative to the YAML file, `//` to the project root), `usernameKey` and
@@ -385,27 +415,56 @@ Each goes only to its repository, on that repository's host.
   listed in `jeka.repos.download`, and `jeka.repos.<name>.username` and
   `.password` for a repository named there and defined as
   `jeka.repos.<name>=<url>`. For repository settings jvmup reads JeKa's
-  sources, highest first: environment variables (each under its own name
-  and lower-cased with `_` as `.`, so `JEKA_REPOS_CORP_USERNAME` sets
-  `jeka.repos.corp.username`), the project's and parent folders'
-  `jeka.properties`, and `$JEKA_USER_HOME/global.properties` (default
-  `~/.jeka`). Java system properties, and credentials for the
-  `mavenCentral` and `jekaGithub` aliases, are not read.
-* **bld.** `bld.repo.<name>.username` and `.password` for a repository
-  named in the build (`repository("corp")` or `bld.repositories`), looked
-  up, as its URL `bld.repo.<name>` is, in the project's `local.properties`,
-  `~/.bld/bld.properties` (or `~/.rife2/bld.properties`), the file
-  `RIFE2_PROPERTIES_FILE` names, environment variables of the same name,
-  and last `lib/bld/bld-wrapper.properties`. They are sent only when both
-  are set. Credentials given in Java code (`withCredentials`) and Java system
-  properties are not read.
+  sources, highest first:
+  * Java system properties: `-D` options in `JEKA_OPTS` (which the `jeka`
+    launcher passes to Java as one argument), `JDK_JAVA_OPTIONS` and
+    `JAVA_TOOL_OPTIONS`, in that order. `-D` options on the `jeka` command
+    line are not known to jvmup.
+  * environment variables, each under its own name and lower-cased with
+    `_` as `.` (`JEKA_REPOS_CORP_USERNAME` sets `jeka.repos.corp.username`);
+  * the project's and parent folders' `jeka.properties`;
+  * `$JEKA_USER_HOME/global.properties` (default `~/.jeka`).
+
+  The `jekaGithub` alias gets the `GITHUB_TOKEN` variable when it is not
+  blank (user `GITHUB_TOKEN`), else `jeka.repos.jekaGithub.username` and
+  `.password`. The `mavenCentral` alias takes no credentials, in JeKa
+  either. Headers (`jeka.repos.<name>.headers.*`) are not read.
+* **bld.** For a repository the build names (`repository("corp")`), its URL
+  `bld.repo.<name>` and `bld.repo.<name>.username` and `.password`, from
+  the sources the build's `properties()` has, highest first:
+  * Java system properties: the `-D` options of `bld.javaOptions` in
+    `lib/bld/bld-wrapper.properties`, `JDK_JAVA_OPTIONS` and
+    `JAVA_TOOL_OPTIONS`. `-D` options on the `./bld` command line are not
+    known to jvmup.
+  * the project's `local.properties`;
+  * `~/.bld/bld.properties` (or `~/.rife2/bld.properties`);
+  * the file `RIFE2_PROPERTIES_FILE` names;
+  * environment variables of the same name.
+
+  They are sent only when both are set. The build does not read
+  `bld-wrapper.properties` itself; only the wrapper does, first, for the
+  repositories of `bld.repositories`, which it uses to fetch extensions.
+  Credentials written in a build class are read too:
+  `repository(location, user, password)`, `new Repository(location, user,
+  password)` and `.withCredentials(user, password)` after any repository.
+  A value is a string literal, a variable holding one, or `property("key")`
+  (with an optional default), looked up as above. Anything else is skipped
+  with a warning that names the repository, never the value.
 * **bleep.** The `authentications` of bleep's user `config.yaml`
   (`~/.config/bleep` or `$XDG_CONFIG_HOME/bleep` on Linux,
   `~/Library/Application Support/build.bleep` on macOS,
-  `%APPDATA%\bleep\config` on Windows): `user` and `password` go to the
-  resolver whose `uri` in `bleep.yaml` is the same URI as the entry's key
-  (scheme and host ignore case; a trailing slash matters). Header
-  authentication and `realm` are not read.
+  `%APPDATA%\bleep\config` on Windows) go to the resolver whose `uri` in
+  `bleep.yaml` is the same URI as the entry's key (scheme and host ignore
+  case; a trailing slash matters). `user` and `password` are sent when both
+  are given, as coursier does, and `headers` (a map of header names to
+  values) with every request. An `Authorization` header replaces the user
+  and password. `realm` and `optional` are not read: everything is sent
+  with the first request. Unlike coursier with bleep's default
+  `passOnRedirect: true`, jvmup sends none of it to another host the
+  repository redirects to.
+
+Header values are secrets like passwords: they never appear in output, and
+`JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header.
 
 ### 6. Environment variables
 

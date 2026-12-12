@@ -37,6 +37,22 @@ func TestCredentials(t *testing.T) {
 			want: []string{"corp repo.example.com:8443 alice:s3cret"},
 		},
 		{
+			// As java.util.Properties reads them (#10).
+			name: "unicode escapes decoded, trailing space kept",
+			files: map[string]string{
+				"module.yaml": `repositories:
+  - id: corp
+    url: https://repo.example.com/maven
+    credentials:
+      file: ./local.properties
+      usernameKey: corp.user
+      passwordKey: corp.pass
+`,
+				"local.properties": "corp.user=\\u0061lice\ncorp.pass=p\\u0040ss \n",
+			},
+			want: []string{"corp repo.example.com alice:p@ss "},
+		},
+		{
 			name: "id defaults to the url; template path relative to the template",
 			files: map[string]string{
 				"module.yaml": "apply:\n  - templates/t.module-template.yaml\n",

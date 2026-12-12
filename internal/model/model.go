@@ -7,6 +7,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 )
 
 // SchemaVersion is the version of the JSON contract written by exporters.
@@ -57,10 +58,23 @@ type Credential struct {
 	Host         string // host or host:port, compared case-insensitively
 	Username     string
 	Password     string
+	// Headers are HTTP headers sent with every request to the repository,
+	// such as a token (bleep's header authentication). Their values are
+	// secrets. An Authorization header replaces the username and password.
+	Headers map[string]string
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
 }
+
+// Equal reports whether two credentials are the same, headers included.
+func (c Credential) Equal(o Credential) bool {
+	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
+		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers)
+}
+
+// Empty reports whether nothing would be sent: no username and no header.
+func (c Credential) Empty() bool { return c.Username == "" && len(c.Headers) == 0 }
 
 func (c Credential) String() string {
 	return "Credential{" + c.RepositoryID + " " + c.Host + " " + c.Source + "}"

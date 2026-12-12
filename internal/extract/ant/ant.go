@@ -151,7 +151,8 @@ func (b *build) walk(file string, n *node) error {
 				if v == "" {
 					v = c.attr("location")
 				}
-				v, _ = b.props.expand(v)
+				// Kept exact: the value may end up in a password.
+				v, _ = b.props.expandExact(v)
 				b.props.define(name, v)
 			}
 			continue

@@ -2,8 +2,11 @@ package metadata
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -73,5 +76,65 @@ func TestBuildConfigHidesSecrets(t *testing.T) {
 	p := model.Project{Build: b}
 	if out := fmt.Sprintf("%+v", p); strings.Contains(out, "secret") {
 		t.Errorf("project printed a secret: %s", out)
+	}
+}
+
+// Headers a build gives a repository (bleep's header authentication) are
+// sent to it, never to another host it redirects to, and never shown.
+func TestBuildHeaders(t *testing.T) {
+	const token = "h-secret-9c1d"
+	var targetGot atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetGot.Store(r.Header.Get("X-Token") + r.Header.Get("Authorization"))
+		fmt.Fprint(w, fixture)
+	}))
+	defer target.Close()
+	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("X-Token") != token:
+			w.WriteHeader(http.StatusUnauthorized)
+		case strings.HasPrefix(r.URL.Path, "/redirect/"):
+			http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+		case r.Header.Get("Authorization") == "Bearer "+token:
+			fmt.Fprint(w, fixture)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer start.Close()
+	host := strings.TrimPrefix(start.URL, "http://")
+	build := func(h map[string]string) *model.BuildConfig {
+		return &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Host: host, Headers: h, Source: "bleep config.yaml authentication for corp"}}}
+	}
+	for _, tc := range []struct {
+		name, path string
+		headers    map[string]string
+		env        bool
+		err        string
+	}{
+		{"headers sent", "/", map[string]string{"X-Token": token, "Authorization": "Bearer " + token}, false, ""},
+		{"rejected names the source", "/", map[string]string{"X-Token": token}, false, "credentials from bleep config.yaml authentication for corp have no access"},
+		{"missing header", "/", map[string]string{"X-Other": token}, false, "credentials from bleep config.yaml authentication for corp were rejected"},
+		{"not forwarded on redirect", "/redirect/", map[string]string{"X-Token": token, "Authorization": "Bearer " + token}, false, ""},
+		// JVMUP_REPO_* replaces the build's Authorization header.
+		{"variables win over Authorization", "/", map[string]string{"X-Token": token, "authorization": "Bearer " + token}, true, "credentials from JVMUP_REPO_CORP_PASSWORD have no access"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			}
+			targetGot.Store("")
+			vs, err := NewClient(Options{HomeDir: t.TempDir(), Build: build(tc.headers)}).Versions(t.Context(), model.Repository{ID: "corp", URL: start.URL + tc.path}, "g", "a")
+			if tc.err == "" && (err != nil || len(vs) != 2) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Fatalf("got %v %v, want error %q", vs, err, tc.err)
+			}
+			if err != nil && strings.Contains(err.Error(), token) {
+				t.Errorf("the header value is in the error: %v", err)
+			}
+			if got := targetGot.Load().(string); got != "" {
+				t.Errorf("the redirect target got the headers (%d bytes)", len(got))
+			}
+		})
 	}
 }

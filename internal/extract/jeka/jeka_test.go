@@ -290,3 +290,18 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Property values keep trailing spaces for credentials (#10); versions
+// taken from them through ${...} do not.
+func TestInterpolatedVersionTrimmed(t *testing.T) {
+	dir := write(t, map[string]string{"jeka.properties": "v=0.11.75 \njeka.version=${v}\nkv=2.1.0\\t\njeka.kotlin.version=${kv}\n"})
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range p.Modules[0].Dependencies {
+		if strings.TrimSpace(d.Version) != d.Version || d.Version == "" {
+			t.Errorf("%s version %q", d.Artifact, d.Version)
+		}
+	}
+}

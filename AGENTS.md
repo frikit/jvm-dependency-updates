@@ -9,7 +9,8 @@ Instructions for coding agents working in this repository. Humans: see
 for JVM builds. The sbt, Mill, Maven and Gradle exporters run the build tool
 once; the other exporters (Bazel, Pants, Please, Buck2, Amper, Bleep, JeKa,
 bld, Leiningen, Clojure CLI, Ant, scala-cli, scripts) read build files and
-never run anything. All produce a JSON model (`internal/model`); the core looks versions up in
+never run the build tool (the one exception: Leiningen runs gpg to decrypt
+`credentials.clj.gpg` when a repository asks for it). All produce a JSON model (`internal/model`); the core looks versions up in
 the repositories the build declares and applies the version rules.
 Architecture: [docs/architecture.md](docs/architecture.md).
 

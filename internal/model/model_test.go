@@ -140,7 +140,8 @@ func FuzzModel(f *testing.F) {
 // Build configuration never prints or encodes its secrets.
 func TestBuildConfigSecrets(t *testing.T) {
 	b := &BuildConfig{
-		Credentials:   []Credential{{RepositoryID: "corp", Host: "repo.example", Username: "u-secret", Password: "p-secret", Source: "src"}},
+		Credentials: []Credential{{RepositoryID: "corp", Host: "repo.example", Username: "u-secret", Password: "p-secret",
+			Headers: map[string]string{"X-Token": "h-secret"}, Source: "src"}},
 		MavenSettings: []byte("<password>p-secret</password>"),
 	}
 	p := Project{SchemaVersion: 1, Tool: "maven", Build: b}
@@ -158,5 +159,21 @@ func TestBuildConfigSecrets(t *testing.T) {
 	data, err := json.Marshal(p)
 	if err != nil || strings.Contains(string(data), "secret") || strings.Contains(string(data), "uild") {
 		t.Errorf("encoded %s, %v", data, err)
+	}
+}
+
+func TestCredentialEqualEmpty(t *testing.T) {
+	a := Credential{RepositoryID: "corp", Headers: map[string]string{"X-Token": "t"}}
+	b := a
+	b.Headers = map[string]string{"X-Token": "t"}
+	if !a.Equal(b) || a.Empty() {
+		t.Error("same headers")
+	}
+	b.Headers["X-Token"] = "u"
+	if a.Equal(b) {
+		t.Error("different headers are equal")
+	}
+	if !(Credential{RepositoryID: "corp", Password: "p"}).Empty() || (Credential{Username: "u"}).Empty() {
+		t.Error("Empty")
 	}
 }

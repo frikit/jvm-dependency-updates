@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -294,6 +295,7 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 		r.warn(file, c.Line, "repositories partly evaluated: %s", v.Unknown)
 	}
 	for _, it := range v.Items {
+		spec := it
 		if it.Kind == starlark.CallKind && strings.HasSuffix(it.Call.Func, ".repository") {
 			it, _ = it.Call.Arg("url", 0)
 		} else if it.Kind == starlark.Dict {
@@ -323,6 +325,62 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 			in.repos = append(in.repos, repo)
 		}
 		r.credential(file, url, repo)
+		r.specCredential(file, spec, repo)
+	}
+}
+
+// specCredential records the user and password of a repository given as
+// maven.repository(url, user = ..., password = ...) (specs.bzl, before
+// rules_jvm_external 7.0) or {"repo_url": url, "credentials": {"user": ...,
+// "password": ...}}. rules_jvm_external passes them to coursier for the
+// URL's host; credentials in the URL itself win, as they are added first.
+func (r *reader) specCredential(file string, spec starlark.Value, repo model.Repository) {
+	if r.skipCredentials {
+		return
+	}
+	var user, password starlark.Value
+	var hasUser, hasPassword bool
+	switch {
+	case spec.Kind == starlark.CallKind:
+		user, hasUser = spec.Call.Arg("user", 1)
+		password, hasPassword = spec.Call.Arg("password", 2)
+	case spec.Kind == starlark.Dict:
+		creds, ok := spec.Get("credentials")
+		if !ok {
+			return
+		}
+		if creds.Kind != starlark.Dict {
+			r.warn(file, creds.Line, "credentials of repository %s are not a literal dict; none are sent", repo.ID)
+			return
+		}
+		user, hasUser = creds.Get("user")
+		password, hasPassword = creds.Get("password")
+	default:
+		return
+	}
+	if !hasUser && !hasPassword || user.Kind == starlark.None && password.Kind == starlark.None {
+		return
+	}
+	// rules_jvm_external needs both: it fails on one alone.
+	if !hasUser || !hasPassword || user.Kind == starlark.None || password.Kind == starlark.None {
+		r.warn(file, spec.Line, "repository %s has a user without a password or a password without a user; no credentials are sent", repo.ID)
+		return
+	}
+	u, uUnknown := buildfiles.Text(user)
+	pw, pUnknown := buildfiles.Text(password)
+	if uUnknown != "" || pUnknown != "" {
+		// Never the partly evaluated value: it may hold the secret.
+		r.warn(file, spec.Line, "credentials of repository %s could not be evaluated; none are sent", repo.ID)
+		return
+	}
+	host := ""
+	if parsed, err := url.Parse(repo.URL); err == nil {
+		host = strings.ToLower(parsed.Host)
+	}
+	c := model.Credential{RepositoryID: repo.ID, Host: host, Username: u, Password: pw,
+		Source: "the repository credentials in " + buildfiles.Rel(r.root, file)}
+	if u != "" && !slices.ContainsFunc(r.credentials, c.Equal) {
+		r.credentials = append(r.credentials, c)
 	}
 }
 

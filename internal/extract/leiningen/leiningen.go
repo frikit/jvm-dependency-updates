@@ -42,9 +42,13 @@ type parser struct {
 	declared    []repo
 	mirrors     []mirror
 	warnings    []string
+	// auth is the :auth profile's :repository-auth; gpg decrypts
+	// credentials.clj.gpg when a repository asks for it.
+	auth *authMap
+	gpg  *gpgCredentials
 }
 
-func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) (*model.Project, error) {
+func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -101,7 +105,7 @@ func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) 
 	var repos []repo
 	if !p.replace {
 		for _, r := range clojure.Defaults() {
-			repos = append(repos, repo{Repository: r})
+			repos = append(repos, repo{Repository: r, raw: r.URL})
 		}
 	}
 	repos = merge(repos, p.declared)
@@ -118,6 +122,9 @@ func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) 
 	}
 	out := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
 	if !opts.SkipBuildConfig {
+		home := leinHome()
+		p.auth = profileAuth(home, p.warn)
+		p.gpg = &gpgCredentials{ctx: ctx, file: filepath.Join(home, "credentials.clj.gpg")}
 		if creds := p.credentials(append(repos, plugins...)); len(creds) > 0 {
 			out.Build = &model.BuildConfig{Credentials: creds}
 		}
@@ -296,7 +303,7 @@ func (p *parser) repositories(v edn.Value) []repo {
 			p.warnf(desc.Line, "%v", err)
 			continue
 		}
-		out = append(out, repo{Repository: r[0], settings: settings, line: id.Line})
+		out = append(out, repo{Repository: r[0], settings: settings, raw: desc.Str, line: id.Line})
 	}
 	return out
 }

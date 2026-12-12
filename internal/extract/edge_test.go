@@ -17,9 +17,10 @@ func TestPropertyEdgeCases(t *testing.T) {
 		line              int
 		found             bool
 	}{
-		{"escapes", `key=a\tb\nc\rd\fe\:f\=g\\h\u00e9` + "\n", "a\tb\nc\rd\fe:f=g\\h\\u00e9", 1, true},
+		{"escapes", `key=a\tb\nc\rd\fe\:f\=g\\h\u00e9` + "\n", "a\tb\nc\rd\fe:f=g\\hé", 1, true},
 		{"escaped trailing backslash pair then text", "key=a\\\\\\\n  b\n", `a\b`, 1, true},
-		{"continuation at end of file keeps the backslash", "key=a\\", `a\`, 1, true},
+		// Java drops a continuing backslash at the end of the text.
+		{"continuation at end of file", "key=a\\", "a", 1, true},
 		{"continuation over blank line", "key=a\\\n\nother=b\n", "a", 1, true},
 		{"crlf continuation", "key=a\\\r\n  b\r\n", "ab", 1, true},
 		{"leading whitespace and form feed", " \t\fkey=v\n", "v", 1, true},
@@ -186,9 +187,13 @@ func TestAddCredentials(t *testing.T) {
 	a := model.Credential{RepositoryID: "corp", Host: "repo.example.com", Username: "u", Password: "p", Source: "s"}
 	b := a
 	b.Password = "other"
-	AddCredentials(p, a, model.Credential{RepositoryID: "anon", Host: "repo.example.com"}, a, b)
-	AddCredentials(p, a)
-	if want := []model.Credential{a, b}; !slices.Equal(p.Build.Credentials, want) {
+	h := a
+	h.Username, h.Password, h.Headers = "", "", map[string]string{"X-Token": "t"}
+	h2 := h
+	h2.Headers = map[string]string{"X-Token": "t"}
+	AddCredentials(p, a, model.Credential{RepositoryID: "anon", Host: "repo.example.com"}, a, b, h)
+	AddCredentials(p, a, h2)
+	if want := []model.Credential{a, b, h}; !slices.EqualFunc(p.Build.Credentials, want, model.Credential.Equal) {
 		t.Fatalf("credentials %v, want %v", p.Build.Credentials, want)
 	}
 }

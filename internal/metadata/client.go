@@ -99,10 +99,15 @@ func (c *Client) init() {
 		first := via[0].URL
 		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
 			req.Header.Del("Authorization")
+			sent, _ := req.Context().Value(sentKey{}).(server)
+			// net/http forwards other headers: a repository's own (tokens)
+			// stay with its host.
+			for name := range sent.headers {
+				req.Header.Del(name)
+			}
 			// Coursier forwards credentials to another host only for
 			// pass-on-redirect=true, and otherwise uses its own entry for
 			// the new host, if any.
-			sent, _ := req.Context().Value(sentKey{}).(server)
 			scheme := strings.ToLower(req.URL.Scheme)
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
 				req.SetBasicAuth(sent.Username, sent.Password)
@@ -205,7 +210,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 	if err != nil {
 		return nil, "", err
 	}
-	if resp.StatusCode == http.StatusUnauthorized && cred.Username == "" {
+	if resp.StatusCode == http.StatusUnauthorized && !cred.sends() {
 		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -217,7 +222,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 			}
 		}
 	}
-	if cred.Username == "" && u.User != nil {
+	if !cred.sends() && u.User != nil {
 		// net/http sent the URL's userinfo.
 		cred = server{Username: u.User.Username(), source: "the repository URL"}
 	}
@@ -236,6 +241,9 @@ func (c *Client) send(ctx context.Context, u *url.URL, cred server) (*http.Respo
 	req.Header.Set("User-Agent", "jvmup")
 	if cred.Username != "" {
 		req.SetBasicAuth(cred.Username, cred.Password)
+	}
+	for name, value := range cred.headers {
+		req.Header.Set(name, value)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

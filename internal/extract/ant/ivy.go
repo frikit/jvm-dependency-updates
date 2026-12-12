@@ -56,7 +56,7 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 		switch {
 		case c.name == "property":
 			if name := c.attr("name"); name != "" {
-				v, _ := s.props.expand(c.attr("value"))
+				v, _ := s.props.expandExact(c.attr("value"))
 				s.props.define(name, v)
 			}
 		case c.name == "properties":
@@ -153,7 +153,7 @@ func (s *ivySettings) credential(file string, n *node) {
 	}
 	values := map[string]string{}
 	for _, attr := range []string{"host", "username", "passwd"} {
-		v, unresolved := s.props.expand(n.attr(attr))
+		v, unresolved := s.props.expandExact(n.attr(attr))
 		if unresolved != "" {
 			// The partly expanded value may hold a secret: name the property only.
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy credentials not used: %s of host %q has unresolved %s",
@@ -162,7 +162,7 @@ func (s *ivySettings) credential(file string, n *node) {
 		}
 		values[attr] = v
 	}
-	host := strings.ToLower(values["host"])
+	host := strings.ToLower(strings.TrimSpace(values["host"]))
 	if host == "" || values["username"] == "" {
 		return
 	}
