@@ -207,8 +207,9 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 }
 
 // sbt reports the proxy properties of its JVM, here from a global sbtopts
-// file (SBT_ETC_FILE; .jvmopts with sbt.bat), without the password reaching
-// the model or the log. nonProxyHosts * keeps sbt's own downloads direct.
+// file (SBT_ETC_FILE; with sbt.bat, .jvmopts without a host), without the
+// password reaching the model or the log. nonProxyHosts * keeps sbt's own
+// downloads direct.
 func TestIntegrationProxyProperties(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
@@ -223,8 +224,12 @@ func TestIntegrationProxyProperties(t *testing.T) {
 				"project/build.properties": "sbt.version=" + version + "\n",
 				"build.sbt":                "scalaVersion := \"2.13.12\"\n",
 			}
+			wantHost := "global.example"
 			if runtime.GOOS == "windows" {
-				files[".jvmopts"] = strings.ReplaceAll(options, " # the proxy", "")
+				// sbt.bat: one option a line, and no proxy host, so that
+				// nothing depends on how it passes on a *.
+				files[".jvmopts"] = "-Dhttps.proxyPort=3128\n-Dhttps.proxyPassword=" + password + "\n"
+				wantHost = ""
 			} else {
 				global := filepath.Join(t.TempDir(), "sbtopts")
 				if err := os.WriteFile(global, []byte(options), 0600); err != nil {
@@ -246,7 +251,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%v\n%s", err, log.String())
 			}
-			if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != "global.example" ||
+			if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != wantHost ||
 				p.Build.ProxyProperties["https.proxyPort"] != "3128" || p.Build.ProxyProperties["https.proxyPassword"] != password {
 				t.Fatalf("proxy properties %v", p.Build)
 			}

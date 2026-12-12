@@ -546,7 +546,8 @@ uses the proxy the build tool would use:
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
-    `conf/sbtconfig.txt` on Windows), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
+    `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
+    set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
     `SBT_OPTS`;
   * Mill: `.mill-jvm-opts`, `JAVA_OPTS`;
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then

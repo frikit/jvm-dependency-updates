@@ -217,8 +217,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	env("JAVA_TOOL_OPTIONS")
 	switch tool {
 	case "sbt":
-		for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
-			path(f, f)
+		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
+		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
+		if runtime.GOOS != "windows" || getenv("SBT_OPTS") == "" && (projectDir == "" || err != nil) {
+			for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
+				path(f, f)
+			}
 		}
 		file(".jvmopts")
 		file(".sbtopts")
@@ -284,7 +288,8 @@ var lookPath = exec.LookPath
 // one machine file, the first that exists of $SBT_ETC_FILE,
 // $XDG_CONFIG_HOME/sbt/sbtopts (~/.config/sbt/sbtopts) and /etc/sbt/sbtopts,
 // and only without one its installation's conf/sbtopts. sbt.bat on Windows
-// reads conf/sbtconfig.txt. The installation is $SBT_HOME, else the
+// reads conf/sbtconfig.txt (when there is no SBT_OPTS and no .sbtopts,
+// which jvmProxyProperties checks). The installation is $SBT_HOME, else the
 // directory above the sbt on PATH.
 func globalSbtopts(home string, getenv func(string) string, goos string) []string {
 	exists := func(f string) bool {

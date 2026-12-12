@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -212,7 +213,11 @@ func TestGlobalSbtopts(t *testing.T) {
 	// project's files win over it.
 	dir := t.TempDir()
 	props := jvmProxyProperties("sbt", dir, home, getenv)
-	if p := props["https.proxyHost"]; p.value != "dist.example" || p.source != dist {
+	wantHost, wantFile := "dist.example", dist
+	if runtime.GOOS == "windows" {
+		wantHost, wantFile = "bat.example", filepath.Join(sbtHome, "conf", "sbtconfig.txt")
+	}
+	if p := props["https.proxyHost"]; p.value != wantHost || p.source != wantFile {
 		t.Errorf("global sbtopts: %v", p)
 	}
 	writeFiles(t, dir, map[string]string{".sbtopts": "-Dhttps.proxyHost=project.example\t# here\n"})
