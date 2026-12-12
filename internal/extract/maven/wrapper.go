@@ -66,3 +66,12 @@ func mavenVersion(effective []byte, wrapper *model.Dependency) string {
 	}
 	return ""
 }
+
+// wrapperVersion is the Maven version of the build's wrapper, "" if there
+// is none or it names no version.
+func wrapperVersion(root string) string {
+	if w, err := wrapperDependency(root); err == nil && w != nil && w.UncheckedReason == "" {
+		return w.Version
+	}
+	return ""
+}

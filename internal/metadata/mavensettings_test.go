@@ -2,9 +2,11 @@ package metadata
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -171,5 +173,36 @@ func TestGlobalAndUserSettings(t *testing.T) {
 	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-s missing.xml\n"})
 	if _, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err == nil {
 		t.Error("missing -s file: no error")
+	}
+}
+
+// Maven 3.9 and later read .mvn/maven.config one option per line, the
+// line as written; older versions split it at white space. MAVEN_ARGS and
+// the JVM options are split as the mvn script splits them.
+func TestReadMavenInvocation(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mvn/maven.config": "-Drevision=1.0.0 -Da=x\n# comment\n\n-Pci\r\n-Db=with space\n",
+		".mvn/jvm.config":   "-Xmx1g -Dfrom.jvm=1 -Dboth=jvm -Dbase=${MAVEN_PROJECTBASEDIR}/x",
+	})
+	env := mavenEnv{goos: "linux", getenv: func(k string) string {
+		return map[string]string{"MAVEN_ARGS": "-Dsha1=abc -P !slow", "MAVEN_OPTS": "-Dboth=opts -Dq='a b'"}[k]
+	}}
+	inv := readMavenInvocation(dir, true, env)
+	if !slices.Equal(inv.Config, []string{"-Drevision=1.0.0 -Da=x", "-Pci", "-Db=with space"}) {
+		t.Errorf("config %q", inv.Config)
+	}
+	if !slices.Equal(inv.Args, []string{"-Dsha1=abc", "-P", "!slow"}) {
+		t.Errorf("args %q", inv.Args)
+	}
+	want := map[string]string{"from.jvm": "1", "both": "opts", "base": dir + "/x", "q": "a b"}
+	if !maps.Equal(inv.JVMProperties, want) {
+		t.Errorf("JVM properties %q", inv.JVMProperties)
+	}
+	if inv := readMavenInvocation(dir, false, env); !slices.Equal(inv.Config, []string{"-Drevision=1.0.0", "-Da=x", "-Pci", "-Db=with", "space"}) {
+		t.Errorf("before 3.9: config %q", inv.Config)
+	}
+	if inv := readMavenInvocation(t.TempDir(), true, mavenEnv{getenv: func(string) string { return "" }}); inv.Config != nil || inv.Args != nil || len(inv.JVMProperties) != 0 {
+		t.Errorf("empty: %+v", inv)
 	}
 }

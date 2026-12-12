@@ -107,7 +107,7 @@ func TestPartialMavenModel(t *testing.T) {
 	if len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "maven build: Maven effective-pom") {
 		t.Errorf("errors %q", rep.Errors)
 	}
-	if len(rep.Project.Warnings) != 1 || !strings.Contains(rep.Project.Warnings[0], "Maven could not build the model") {
+	if len(rep.Project.Warnings) != 1 || !strings.Contains(rep.Project.Warnings[0], "Maven could not be started") {
 		t.Errorf("warnings %q", rep.Project.Warnings)
 	}
 	if row := rep.row(t, "junit-jupiter"); row.Status != "outdated" || row.Latest != "5.12.0" {

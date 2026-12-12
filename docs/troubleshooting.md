@@ -67,7 +67,11 @@ output (`jvmup -v` shows all of it).
 From 0.10.1 jvmup then reads `pom.xml` and its modules itself, and checks
 what they declare. See [when Maven cannot build the
 model](supported-builds.md#when-maven-cannot-build-the-model) for what that
-leaves out. The run still exits `2`, and Maven's error is in the report's
+leaves out. From 0.10.2 it also reads parents and imported BOMs that are in
+the local repository, `-D` and `-P` from `.mvn/maven.config` and
+`MAVEN_ARGS`, and activates profiles as Maven does; a parent or BOM that is
+still missing is named in the project warning. Building once with network
+access, so Maven puts them in the local repository, fills the gap. The run still exits `2`, and Maven's error is in the report's
 errors.
 
 The usual cause is a repository, mirror or credentials that live in a

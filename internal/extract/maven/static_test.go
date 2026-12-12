@@ -43,6 +43,21 @@ func rowsOf(m model.Module) []string {
 
 var central = model.Repository{ID: "central", URL: "https://repo.maven.apache.org/maven2"}
 
+// testSession is a session that reads nothing of the machine running the
+// test: no settings files, MAVEN_ARGS or MAVEN_OPTS, an empty local
+// repository, and Maven 3.10.3 on Java 21 and Linux. change adjusts it.
+func testSession(t *testing.T, root string, change ...func(*sessionEnv)) *session {
+	t.Helper()
+	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("MAVEN_OPTS", "")
+	env := sessionEnv{home: t.TempDir(), goos: "linux", goarch: "amd64",
+		runtime: &mavenRuntime{version: "3.10.3", javaVersion: "21.0.5", osName: "linux", osVersion: "6.8.0", osArch: "amd64"}}
+	for _, c := range change {
+		c(&env)
+	}
+	return newSession(root, "", env)
+}
+
 // The reproduction of the issue: a parent POM in a repository Maven cannot
 // reach. The parent and the dependency with a version are still reported.
 func TestStaticProjectWithUnreachableParent(t *testing.T) {
@@ -65,7 +80,7 @@ func TestStaticProjectWithUnreachableParent(t *testing.T) {
   </dependencies>
 </project>
 `})
-	p, err := staticProject(root)
+	p, err := staticProject(root, testSession(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +99,7 @@ func TestStaticProjectWithUnreachableParent(t *testing.T) {
 	if d := m.Dependencies[1]; d.Source == nil || d.Source.File != filepath.Join(root, "pom.xml") || d.Source.Line != 15 {
 		t.Errorf("source %+v", d.Source)
 	}
-	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "parent POMs that are not on disk (com.example:example-parent:1.0.0)") {
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "parent POMs that are neither on disk nor in the local repository (com.example:example-parent:1.0.0)") {
 		t.Errorf("warnings %q", p.Warnings)
 	}
 }
@@ -157,7 +172,7 @@ func TestStaticProjectMultiModule(t *testing.T) {
 </project>`,
 		"skipped/pom.xml": `<project><groupId>demo</groupId><artifactId>skipped</artifactId><version>1</version></project>`,
 	})
-	p, err := staticProject(root)
+	p, err := staticProject(root, testSession(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +280,7 @@ func TestStaticProjectParents(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			writePOMs(t, root, tc.files)
-			p, err := staticProject(root)
+			p, err := staticProject(root, testSession(t, root))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -275,9 +290,9 @@ func TestStaticProjectParents(t *testing.T) {
 					got = d.Version
 				}
 			}
-			named := strings.Contains(p.Warnings[0], "not on disk ("+tc.missing+")")
+			named := strings.Contains(p.Warnings[0], "nor in the local repository ("+tc.missing+")")
 			if tc.missing == "" {
-				named = strings.Contains(p.Warnings[0], "not on disk, of profiles")
+				named = strings.Contains(p.Warnings[0], "Not included: plugin versions")
 			}
 			if got != tc.version || !named {
 				t.Errorf("version %q, warnings %q", got, p.Warnings)
@@ -294,12 +309,12 @@ func TestStaticProjectFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			writePOMs(t, root, map[string]string{"pom.xml": content})
-			if _, err := staticProject(root); err == nil {
+			if _, err := staticProject(root, testSession(t, root)); err == nil {
 				t.Error("no error")
 			}
 		})
 	}
-	if _, err := staticProject(t.TempDir()); err == nil {
+	if _, err := staticProject(t.TempDir(), testSession(t, t.TempDir())); err == nil {
 		t.Error("no pom.xml: no error")
 	}
 }
@@ -312,6 +327,7 @@ func TestExtractFallsBackToPOMFiles(t *testing.T) {
 		writeFile(t, filepath.Join(root, "pom.xml"), `<project><parent><groupId>corp</groupId><artifactId>parent</artifactId><version>1</version></parent>
 <artifactId>app</artifactId><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.0</version></dependency></dependencies></project>`, 0o600)
 		t.Setenv("JVMUP_FAKE_FAIL", parentOutput)
+		t.Setenv("MAVEN_ARGS", "-q -Dx=1 --quiet")
 		_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, SkipBuildConfig: skip})
 		var partial *extract.PartialError
 		if !errors.As(err, &partial) {
@@ -324,8 +340,9 @@ func TestExtractFallsBackToPOMFiles(t *testing.T) {
 		if p.Build != nil || len(p.Modules) != 1 || !slices.Contains(rowsOf(p.Modules[0]), "g:a:1.0:library:compile") {
 			t.Errorf("project %+v", p)
 		}
-		// No effective-settings run: it would fail on the same POM.
-		if got := runs(); len(got) != 1 {
+		// No effective-settings run: it would fail on the same POM. mvn -v
+		// tells the Java and OS profiles are activated with; -q would hide it.
+		if got := runs(); len(got) != 2 || !slices.Equal(got[1].Args, []string{"-v", "-B"}) || got[1].MavenArgs != "-Dx=1" {
 			t.Errorf("runs %+v", got)
 		}
 
@@ -334,5 +351,256 @@ func TestExtractFallsBackToPOMFiles(t *testing.T) {
 		if err == nil || errors.As(err, &partial) {
 			t.Errorf("unreadable POM: %v", err)
 		}
+	}
+}
+
+// repoFile is the path of a POM in a local repository, written with
+// forward slashes for writePOMs.
+func repoFile(group, artifact, version string) string {
+	return strings.ReplaceAll(group, ".", "/") + "/" + artifact + "/" + version + "/" + artifact + "-" + version + ".pom"
+}
+
+// The issue's reproduction: the parent cannot be read, but ${revision}
+// comes from .mvn/maven.config and junit-bom from the local repository
+// manages junit-jupiter's version.
+func TestStaticProjectRevisionAndLocalBOM(t *testing.T) {
+	root := t.TempDir()
+	repo := t.TempDir()
+	writePOMs(t, root, map[string]string{
+		".mvn/maven.config": "-Drevision=1.0.0\n-Dmaven.repo.local=" + repo + "\n",
+		"pom.xml": `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.example</groupId><artifactId>unreachable-parent</artifactId><version>1</version><relativePath/></parent>
+  <artifactId>app</artifactId>
+  <version>${revision}</version>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>org.junit</groupId><artifactId>junit-bom</artifactId><version>5.11.4</version><type>pom</type><scope>import</scope></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>demo</groupId><artifactId>tools</artifactId><version>${revision}</version></dependency>
+  </dependencies>
+</project>`,
+	})
+	writePOMs(t, repo, map[string]string{repoFile("org.junit", "junit-bom", "5.11.4"): `<project><modelVersion>4.0.0</modelVersion>
+<groupId>org.junit</groupId><artifactId>junit-bom</artifactId><version>5.11.4</version><packaging>pom</packaging>
+<dependencyManagement><dependencies>
+<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version></dependency>
+</dependencies></dependencyManagement></project>`})
+	p, err := staticProject(root, testSession(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"com.example:unreachable-parent:1:bom:parent",
+		"org.junit.jupiter:junit-jupiter:5.11.4:library:test managed by dependencyManagement",
+		"demo:tools:1.0.0:library:compile managed by property revision",
+		"org.junit:junit-bom:5.11.4:bom:import",
+	}
+	if got := rowsOf(p.Modules[0]); !slices.Equal(got, want) {
+		t.Errorf("rows\n got %q\nwant %q", got, want)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "(com.example:unreachable-parent:1)") || strings.Contains(p.Warnings[0], "imported BOMs") ||
+		p.ToolVersion != "3.10.3" {
+		t.Errorf("warnings %q, tool version %q", p.Warnings, p.ToolVersion)
+	}
+}
+
+// Imported BOMs, as Maven imports them: from the build (built as a
+// project) or the local repository (with its parents and their profiles,
+// restricted properties and nested imports); the POMs' own management
+// wins, then the first BOM; a parent's imports reach its children.
+func TestStaticProjectBOMs(t *testing.T) {
+	root := t.TempDir()
+	repo := t.TempDir()
+	writePOMs(t, root, map[string]string{
+		"pom.xml": `<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+<modules><module>bom</module><module>app</module></modules>
+<dependencyManagement><dependencies>
+  <dependency><groupId>corp</groupId><artifactId>corp-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+  <dependency><groupId>corp</groupId><artifactId>absent-bom</artifactId><version>2</version><type>pom</type><scope>import</scope></dependency>
+  <dependency><groupId>corp</groupId><artifactId>unresolved-bom</artifactId><version>${nothing}</version><type>pom</type><scope>import</scope></dependency>
+  <dependency><groupId>corp</groupId><artifactId>not-a-pom</artifactId><version>1</version><scope>import</scope></dependency>
+</dependencies></dependencyManagement>
+</project>`,
+		"bom/pom.xml": `<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></parent><artifactId>bom</artifactId><packaging>pom</packaging>
+<properties><own.version>4</own.version></properties>
+<dependencyManagement><dependencies>
+  <dependency><groupId>x</groupId><artifactId>reactor-managed</artifactId><version>${own.version}</version></dependency>
+  <dependency><groupId>x</groupId><artifactId>both</artifactId><version>reactor</version></dependency>
+</dependencies></dependencyManagement></project>`,
+		"app/pom.xml": `<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></parent><artifactId>app</artifactId>
+<properties><home.version>app</home.version></properties>
+<dependencyManagement><dependencies>
+  <dependency><groupId>demo</groupId><artifactId>bom</artifactId><version>${project.version}</version><type>pom</type><scope>import</scope></dependency>
+  <dependency><groupId>x</groupId><artifactId>own</artifactId><version>own</version></dependency>
+</dependencies></dependencyManagement>
+<dependencies>
+  <dependency><groupId>x</groupId><artifactId>reactor-managed</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>both</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>own</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>from-bom-parent</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>nested</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>jdk</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>home</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>revision</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>file</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>user</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>cycle</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>unknown</artifactId></dependency>
+</dependencies></project>`,
+	})
+	writePOMs(t, repo, map[string]string{
+		repoFile("corp", "corp-parent", "1"): `<project><groupId>corp</groupId><artifactId>corp-parent</artifactId><version>1</version><packaging>pom</packaging>
+<properties><lib.version>3.1</lib.version></properties>
+<dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>from-bom-parent</artifactId><version>${lib.version}</version></dependency></dependencies></dependencyManagement>
+<profiles>
+  <profile><id>jdk</id><activation><jdk>[17,)</jdk></activation><properties><jdk.version>17+</jdk.version></properties></profile>
+  <profile><id>file</id><activation><file><missing>nothing</missing></file></activation>
+    <dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>file</artifactId><version>1</version></dependency></dependencies></dependencyManagement></profile>
+  <profile><id>user</id><activation><property><name>only.user</name></property></activation>
+    <dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>user</artifactId><version>1</version></dependency></dependencies></dependencyManagement></profile>
+</profiles></project>`,
+		repoFile("corp", "corp-bom", "1"): `<project><parent><groupId>corp</groupId><artifactId>corp-parent</artifactId><version>1</version></parent><artifactId>corp-bom</artifactId><packaging>pom</packaging>
+<dependencyManagement><dependencies>
+  <dependency><groupId>x</groupId><artifactId>both</artifactId><version>repository</version></dependency>
+  <dependency><groupId>x</groupId><artifactId>own</artifactId><version>bom</version></dependency>
+  <dependency><groupId>x</groupId><artifactId>jdk</artifactId><version>${jdk.version}</version></dependency>
+  <dependency><groupId>x</groupId><artifactId>home</artifactId><version>${home.version}</version></dependency>
+  <dependency><groupId>x</groupId><artifactId>revision</artifactId><version>${revision}</version></dependency>
+  <dependency><groupId>corp</groupId><artifactId>nested-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+</dependencies></dependencyManagement></project>`,
+		repoFile("corp", "nested-bom", "1"): `<project><groupId>corp</groupId><artifactId>nested-bom</artifactId><version>1</version><packaging>pom</packaging>
+<dependencyManagement><dependencies>
+  <dependency><groupId>x</groupId><artifactId>nested</artifactId><version>7</version></dependency>
+  <dependency><groupId>x</groupId><artifactId>from-bom-parent</artifactId><version>0.1</version></dependency>
+  <dependency><groupId>corp</groupId><artifactId>corp-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+  <dependency><groupId>corp</groupId><artifactId>cycle-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+</dependencies></dependencyManagement></project>`,
+		repoFile("corp", "cycle-bom", "1"): `<project><groupId>corp</groupId><artifactId>cycle-bom</artifactId><version>1</version>
+<dependencyManagement><dependencies>
+  <dependency><groupId>x</groupId><artifactId>cycle</artifactId><version>c</version></dependency>
+  <dependency><groupId>corp</groupId><artifactId>nested-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+</dependencies></dependencyManagement></project>`,
+	})
+	s := testSession(t, root, func(e *sessionEnv) { e.environ = []string{"home.version=env"} })
+	s.localRepo = repo
+	s.user["only.user"], s.user["revision"], s.user["home.version"] = "1", "9.9", "user"
+	p, err := staticProject(root, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := p.Modules[2]
+	want := []string{
+		"x:reactor-managed:4:library:compile managed by dependencyManagement",
+		"x:both:reactor:library:compile managed by dependencyManagement",
+		"x:own:own:library:compile managed by dependencyManagement",
+		"x:from-bom-parent:3.1:library:compile managed by dependencyManagement",
+		"x:nested:7:library:compile managed by dependencyManagement",
+		"x:jdk:17+:library:compile managed by dependencyManagement",
+		// A repository POM takes no user property but the CI-friendly ones,
+		// and no environment.
+		"x:home:${home.version}:library:compile managed by dependencyManagement (unresolved Maven property)",
+		"x:revision:9.9:library:compile managed by dependencyManagement",
+		// Nor file activation, nor the user properties for activation.
+		"x:file::library:compile (" + noVersion + ")",
+		"x:user::library:compile (" + noVersion + ")",
+		"x:cycle:c:library:compile managed by dependencyManagement",
+		"x:unknown::library:compile (" + noVersion + ")",
+		// The POM's own managed entry is a row; the BOM from the build is a
+		// module of it, so it is not.
+		"x:own:own:library:compile",
+	}
+	if got := rowsOf(app); !slices.Equal(got, want) {
+		t.Errorf("app rows\n got %q\nwant %q", got, want)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "imported BOMs that are neither in the build nor in the local repository (corp:absent-bom:2)") ||
+		strings.Contains(p.Warnings[0], "parent POMs") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+}
+
+// Properties come from the POMs, the user properties (which win), the
+// system properties (which lose) and the environment; profiles are
+// activated as Maven activates them, per POM, with the project's
+// directory also for its parents' file activation; settings profiles add
+// properties and repositories.
+func TestStaticProjectSession(t *testing.T) {
+	root := t.TempDir()
+	writePOMs(t, root, map[string]string{
+		".mvn/maven.config": "-Pexplicit\n-Duser.wins=user\n",
+		"pom.xml": `<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+<modules><module>child</module></modules>
+<repositories><repository><id>same</id><url>https://pom.example/</url></repository></repositories>
+<properties><user.wins>model</user.wins><model.wins>model</model.wins><src.version>no-src</src.version></properties>
+<profiles>
+  <profile><id>def</id><activation><activeByDefault>true</activeByDefault></activation>
+    <dependencies><dependency><groupId>p</groupId><artifactId>default</artifactId><version>1</version></dependency></dependencies></profile>
+  <profile><id>explicit</id><modules><module>extra</module></modules>
+    <repositories><repository><id>same</id><url>https://profile.example/</url></repository></repositories>
+    <dependencies><dependency><groupId>p</groupId><artifactId>explicit</artifactId><version>1</version></dependency></dependencies></profile>
+  <profile><id>src</id><activation><file><exists>${basedir}/src/main/java</exists></file></activation>
+    <properties><src.version>has-src</src.version></properties></profile>
+</profiles></project>`,
+		"child/pom.xml": `<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></parent><artifactId>child</artifactId>
+<dependencies><dependency><groupId>p</groupId><artifactId>versions</artifactId><version>${user.wins}-${model.wins}-${src.version}-${env.JVMUP_E}-${JVMUP_E}-${settings.prop}</version></dependency></dependencies>
+<profiles>
+  <profile><id>def</id><activation><activeByDefault>true</activeByDefault></activation>
+    <dependencies><dependency><groupId>p</groupId><artifactId>child-default</artifactId><version>1</version></dependency></dependencies></profile>
+</profiles></project>`,
+		"child/src/main/java/A.java": "",
+		"extra/pom.xml":              `<project><groupId>demo</groupId><artifactId>extra</artifactId><version>1</version></project>`,
+		"settings.xml": `<settings><profiles><profile><id>sp</id><properties><settings.prop>sp</settings.prop></properties>
+<repositories><repository><id>sp</id><url>https://settings.example/</url></repository></repositories></profile></profiles>
+<activeProfiles><activeProfile>sp</activeProfile></activeProfiles></settings>`,
+	})
+	s := testSession(t, root, func(e *sessionEnv) {
+		e.environ = []string{"JVMUP_E=e"}
+		e.settingsFiles = []string{filepath.Join(root, "settings.xml")}
+	})
+	s.system["model.wins"] = "system"
+	p, err := staticProject(root, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, m := range p.Modules {
+		names = append(names, m.Name)
+	}
+	if !slices.Equal(names, []string{"root", "child", "extra"}) {
+		t.Fatalf("modules %q", names)
+	}
+	if got := rowsOf(p.Modules[0]); !slices.Equal(got, []string{"p:explicit:1:library:compile"}) {
+		t.Errorf("root rows %q", got)
+	}
+	// The child's default profile is on: the parent's active profiles do
+	// not count. The parent's file profile sees the child's directory.
+	want := []string{"p:versions:user-model-has-src-e-e-sp:library:compile", "p:child-default:1:library:compile"}
+	if got := rowsOf(p.Modules[1]); !slices.Equal(got, want) {
+		t.Errorf("child rows %q", got)
+	}
+	repos := []model.Repository{{ID: "sp", URL: "https://settings.example/"}, {ID: "same", URL: "https://profile.example/"}, central}
+	if got := p.Modules[1].Repositories; !slices.Equal(got, repos) {
+		t.Errorf("child repositories %+v", got)
+	}
+}
+
+// When Maven cannot start, the warning says so; the Java version for
+// profile activation then comes from JAVA_HOME, and a profile that needs
+// an unknown fact is reported as not evaluated.
+func TestStaticProjectMavenNotStarted(t *testing.T) {
+	root := t.TempDir()
+	writePOMs(t, root, map[string]string{"pom.xml": `<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+<profiles><profile><id>j21</id><activation><jdk>21</jdk></activation>
+<dependencies><dependency><groupId>p</groupId><artifactId>j21</artifactId><version>1</version></dependency></dependencies></profile>
+<profile><id>osv</id><activation><os><version>1</version></os></activation></profile></profiles></project>`})
+	p, err := staticProject(root, testSession(t, root, func(e *sessionEnv) { e.runtime = nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 3 || !strings.HasPrefix(p.Warnings[0], "Maven could not be started, so jvmup read the POM files itself") ||
+		p.Warnings[1] != "profile j21 in pom.xml not evaluated: its <jdk> activation needs the Java version Maven runs on, which jvmup could not learn; it is taken as inactive" ||
+		!strings.HasPrefix(p.Warnings[2], "profile osv in pom.xml not evaluated: its <os> activation needs os.version") || p.ToolVersion != "" {
+		t.Errorf("warnings %q, tool version %q", p.Warnings, p.ToolVersion)
 	}
 }
