@@ -139,13 +139,15 @@ The build works but jvmup reports `metadata request timed out` or
 `settings.xml` `<proxies>`; for Gradle and sbt the proxy properties of
 the JVM jvmup ran them in, wherever they were set; for other tools
 `-Dhttps.proxyHost`, the legacy `-DproxyHost` or `-DsocksProxyHost` in
-`JAVA_TOOL_OPTIONS` and the tool's options files (see
-[proxies](repositories-and-credentials.md#proxies) for every source). The
-error names the proxy used and where it was set, `(through proxy
-proxy.example.com:3128 from settings.xml proxy corp)` or `(through proxy
-127.0.0.1:3128 from -Dhttps.proxyHost (Gradle's JVM))`, or why a proxy was
-skipped. If your proxy is set somewhere jvmup does not read, such as
-coursier's own settings, set `HTTPS_PROXY` for the run:
+`JAVA_TOOL_OPTIONS` and the tool's options files; for Mill and scala-cli
+also the `settings.xml` proxy and the scala-cli `httpProxy` setting that
+coursier applies (see [proxies](repositories-and-credentials.md#proxies)
+for every source). The error names the proxy used and where it was set,
+`(through proxy proxy.example.com:3128 from settings.xml proxy corp)` or
+`(through proxy 127.0.0.1:3128 from -Dhttps.proxyHost (Gradle's JVM))`,
+or why a proxy was skipped. If your proxy is set somewhere jvmup does not
+read, such as Pants' `[coursier].jvm_options`, set `HTTPS_PROXY` for the
+run:
 
 ```sh
 HTTPS_PROXY=http://proxy.example.com:3128 jvmup
@@ -154,6 +156,14 @@ HTTPS_PROXY=http://proxy.example.com:3128 jvmup
 HTTP 407 means the proxy wants credentials: give them in `settings.xml`
 (`<username>`, `<password>`), as Gradle's `systemProp.https.proxyUser` and
 `proxyPassword`, or in the URL (`http://user:password@proxy.example.com:3128`).
+For Mill and scala-cli, a `settings.xml` proxy gets its credentials only
+with `<protocol>http</protocol>`, as coursier sends them; without it Mill
+fails with HTTP 407 too.
+
+`... is out of range, so the JVM fails every request through that proxy`
+means a proxy port property is below 0 or above 65535; the build tool
+fails the same way. A port that is not a number is replaced by the
+default, as in the JDK.
 
 ## A `settings.xml` mirror is not used
 

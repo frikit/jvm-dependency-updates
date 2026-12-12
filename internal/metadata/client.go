@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -91,10 +92,16 @@ func (c *Client) init() {
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
 	}
-	// The proxy is chosen per request, once the settings are read.
+	// The proxies are chosen per request, once the settings are read: the
+	// route goes in the request's context, for the Proxy function (an HTTP
+	// proxy) and DialContext (a SOCKS proxy).
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = func(req *http.Request) (*url.URL, error) { return c.settings.proxy(req) }
-	c.http.Transport = t
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return c.settings.dial(ctx, dialer, network, addr)
+	}
+	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
@@ -121,6 +128,26 @@ func (c *Client) init() {
 		return nil
 	}
 	c.settings, c.initErr = readSettings(c.opts)
+}
+
+// routing puts each request's route (settings.route) in its context.
+type routing struct {
+	c *Client
+	t *http.Transport
+}
+
+func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !r.c.settings.proxyEnv {
+		rt, err := r.c.settings.route(req.URL)
+		if err != nil {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, err
+		}
+		req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
+	}
+	return r.t.RoundTrip(req)
 }
 
 // Warnings are problems with the configuration jvmup read for its lookups,

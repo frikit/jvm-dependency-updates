@@ -136,6 +136,9 @@ type settings struct {
 	// httpForHTTPS lets an http proxy serve https repositories, as Maven
 	// does.
 	httpForHTTPS bool
+	// socksForProxy sends the connection to an HTTP proxy through the
+	// socket's SOCKS proxy, as Gradle's HTTP client does.
+	socksForProxy bool
 	// mirrorMode is how the build tool applies settings.xml mirrors;
 	// tool names it in messages.
 	mirrorMode mirrorMode
@@ -209,7 +212,20 @@ func readSettings(opts Options) (settings, error) {
 		if opts.Build != nil && opts.Build.ProxyProperties != nil {
 			props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
 		}
-		s.proxies = jvmProxies(props, opts.Tool)
+		tool := opts.Tool
+		switch {
+		case !coursierProxyTools[tool]:
+		case runsCoursierProxySetup(tool, opts.ToolVersion):
+			if !s.proxyEnv {
+				cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(tool, opts.ProjectDir, home, os.Getenv))
+				s.proxyNotes = append(s.proxyNotes, coursierProxySetup(props, home, opts.ProjectDir, os.LookupEnv, cli)...)
+			}
+		default:
+			// Without the setup there is no Authenticator either.
+			tool = ""
+		}
+		s.proxies = jvmProxies(props, tool)
+		s.socksForProxy = opts.Tool == "gradle"
 	}
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
