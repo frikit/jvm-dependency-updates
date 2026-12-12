@@ -8,7 +8,7 @@ implicit defaults that the exporter adds:
 | Tool | Libraries | Plugins |
 |---|---|---|
 | sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
-| Mill | `repositories` (Central by default) | the meta-build's repositories |
+| Mill | `repositories` (Central by default; not `repositoriesTask`) | the meta-build's repositories |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
 
@@ -63,11 +63,12 @@ repositories on the same host share the ID and so its credentials.
 `jvmup export` shows the IDs; reports name a repository by its ID, or by its
 host when a model gives none.
 
-When jvmup runs Gradle or sbt itself, or reads a Leiningen, Ivy, Bazel,
+When jvmup runs Gradle, sbt or Mill itself, or reads a Leiningen, Ivy, Bazel,
 Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
 build tool resolved or the build files give win over sources 1 to 5, and
 `JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
-resolved](#credentials-gradle-and-sbt-resolved) and [credentials in build
+resolved](#credentials-gradle-and-sbt-resolved), [credentials in Mill
+repository URLs](#credentials-in-mill-repository-urls) and [credentials in build
 files](#credentials-in-build-files).
 
 ### 1. ~/.netrc (Bazel)
@@ -345,6 +346,27 @@ files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
 realm, else the first realm in alphabetical order, is used.
 
+### Credentials in Mill repository URLs
+
+Mill reports its `repositories` with the user information written into
+them, such as `def repositories = Seq("https://user:pass@host/path")`.
+Coursier sends those credentials to that repository, so jvmup does too.
+Like coursier, it takes them as written, without percent-decoding, and
+splits them at the first `:`. They are matched by the repository's ID
+(its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
+wins over them. The URL in the model has them removed, and `jvmup export`
+does not read them. When repositories on one host carry different
+credentials, none are used, and the export warns: set
+`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` for that host.
+
+Repositories added in code by overriding `repositoriesTask`, for example a
+coursier `MavenRepository` with an `Authentication`, are not seen: Mill
+shows that task to nobody, and jvmup runs nothing inside the build. Their
+dependencies show as missing, and the export warns, naming the build
+files that override `repositoriesTask`. List such repositories in
+`repositories` instead, with the credentials in the URL or in
+`JVMUP_REPO_<ID>_*`.
+
 ### Credentials in build files
 
 For the build tools jvmup reads without running them, it uses the
@@ -437,7 +459,9 @@ there, as coursier does.
 URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. Userinfo written into a repository
 URL in a build file is dropped from the model (and so from `jvmup export`),
-Mill's included; give those credentials through the sources above.
+Mill's included. Bazel's and Mill's are still sent to that repository (see
+[Mill](#credentials-in-mill-repository-urls) and [Bazel](#credentials-in-build-files));
+for other tools give those credentials through the sources above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
 URL parsers read it: `https://host/path@v2` stays on `host`. A password

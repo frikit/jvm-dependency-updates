@@ -116,11 +116,13 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Credentials, mirrors and proxies (`settings.xml` servers, mirrors and
   proxies, `JVMUP_REPO_*`, `~/.sbt` and coursier credentials and mirrors,
   Gradle properties, JVM proxy options, the credentials Maven, Gradle and
-  sbt resolve themselves, and those in Leiningen, Ivy, Bazel, Amper, JeKa,
-  bld and bleep configuration) are tested against local HTTP repositories
+  sbt resolve themselves, those in Mill repository URLs, and those in
+  Leiningen, Ivy, Bazel, Amper, JeKa, bld and bleep configuration) are tested against local HTTP repositories
   and proxies, through exports of real sbt 1.9 and 2.1, Maven, Gradle and
   Mill builds. Not used: credentials from `-I` init scripts or `-P` on your
   own Gradle command line, Gradle HTTP header and AWS credentials,
+  repositories and credentials Mill builds add by overriding
+  `repositoriesTask`,
   credentials of sbt before 1.3, passwords encrypted with Maven's
   `settings-security.xml` or Leiningen's `credentials.clj.gpg`, scala-cli
   `config.json` credentials and mirrors, proxies set only in

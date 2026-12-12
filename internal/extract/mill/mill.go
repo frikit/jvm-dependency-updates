@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -135,6 +137,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		Warnings:      warnings,
 	}
 	p.Modules, p.Warnings = toModules(values, buildFile, p.Warnings)
+	if !opts.SkipBuildConfig {
+		creds, w := repositoryCredentials(values)
+		extract.AddCredentials(p, creds...)
+		p.Warnings = append(p.Warnings, w...)
+	}
+	if files := repositoriesTaskOverrides(dir); len(files) > 0 {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%s overrides repositoriesTask; jvmup reads only Mill's repositories task, so repositories added in code are not searched and their dependencies may show as missing; list them in repositories, or check with jvmup export", strings.Join(files, ", ")))
+	}
 
 	// Build plugins live in the meta-build (level 1).
 	meta := model.Module{Name: "mill-build", Repositories: []model.Repository{model.MavenCentral}}
@@ -329,6 +339,128 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 	}
 	return out, warnings
 }
+
+// repositoryCredentials returns the credentials written into the URLs of
+// the build's repositories (https://user:password@host/path). Coursier
+// sends them to that repository as written, without percent-decoding, so
+// they are kept that way. Mill repositories are named by host, so a host
+// whose URLs carry different credentials gets none, with a warning.
+func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credential, []string) {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		if k == "repositories" || strings.HasSuffix(k, ".repositories") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var creds []model.Credential
+	conflict := map[string]bool{}
+	for _, k := range keys {
+		var rs []string
+		if json.Unmarshal(values[k], &rs) != nil {
+			continue
+		}
+		module := rootModule
+		if i := strings.LastIndex(k, "."); i >= 0 {
+			module = k[:i]
+		}
+		for _, r := range rs {
+			user, password, u, ok := urlCredentials(r)
+			if !ok {
+				continue
+			}
+			c := model.Credential{RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host), Username: user, Password: password,
+				Source: "the repository URL in the repositories of Mill module " + module}
+			i := slices.IndexFunc(creds, func(o model.Credential) bool { return o.RepositoryID == c.RepositoryID })
+			switch {
+			case i < 0:
+				creds = append(creds, c)
+			case creds[i].Username != c.Username || creds[i].Password != c.Password:
+				conflict[c.RepositoryID] = true
+			}
+		}
+	}
+	var warnings []string
+	creds = slices.DeleteFunc(creds, func(c model.Credential) bool {
+		if conflict[c.RepositoryID] {
+			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" carry different credentials in their URLs, so none are used; set "+envPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
+			return true
+		}
+		return false
+	})
+	return creds, warnings
+}
+
+// urlCredentials returns the user and password of an http(s) repository
+// URL as coursier reads them: the raw user information before the only @
+// of the authority, split at the first colon. A URL jvmup does not search
+// (see redact.Repository) gives none.
+func urlCredentials(raw string) (user, password string, u *url.URL, ok bool) {
+	raw = strings.TrimSpace(raw)
+	u, err := redact.Repository(raw)
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return "", "", nil, false
+	}
+	_, rest, found := strings.Cut(raw, "://")
+	if !found {
+		return "", "", nil, false
+	}
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	if strings.Count(authority, "@") != 1 {
+		return "", "", nil, false
+	}
+	userinfo, _, _ := strings.Cut(authority, "@")
+	user, password, _ = strings.Cut(userinfo, ":")
+	if user == "" {
+		return "", "", nil, false
+	}
+	return user, password, u, true
+}
+
+// envPrefix is JVMUP_REPO_<ID>_ for repository id, as jvmup reads it.
+func envPrefix(id string) string {
+	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, strings.ToUpper(id)) + "_"
+}
+
+// repositoriesTaskOverrides lists the build files that define
+// repositoriesTask: the repositories added there are coursier objects that
+// no named task shows, so the export cannot see them. The build files are
+// build.mill, package.mill files and the meta-build's sources; out/,
+// hidden folders and other build output are skipped.
+func repositoriesTaskOverrides(dir string) []string {
+	var files []string
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != dir && (strings.HasPrefix(name, ".") || name == "out" || name == "node_modules" || name == "target") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel := relPath(dir, path)
+		if !strings.HasSuffix(name, ".mill") && !(strings.HasPrefix(rel, "mill-build/") && strings.HasSuffix(name, ".scala")) {
+			return nil
+		}
+		if b, err := os.ReadFile(path); err == nil && overridesRepositoriesTask.Match(b) {
+			files = append(files, rel)
+		}
+		return nil
+	})
+	return files
+}
+
+var overridesRepositoriesTask = regexp.MustCompile(`\bdef\s+repositoriesTask\b`)
 
 // depStrings accepts the string form of a dependency list that Mill 1.x
 // prints, and keeps the older object form as a fallback so that no other
