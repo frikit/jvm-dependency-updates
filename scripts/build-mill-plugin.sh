@@ -76,6 +76,8 @@ if $check; then
 				if cmp -s "$work/a.txt" "$work/b.txt"; then
 					continue
 				fi
+				echo "javap of a fresh build (<) and of the committed jar (>):" >&2
+				diff "$work/a.txt" "$work/b.txt" | head -40 >&2 || true
 				;;
 			esac
 			echo "jvmup-mill.jar: $entry differs from a fresh build; run scripts/build-mill-plugin.sh" >&2

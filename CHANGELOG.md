@@ -6,6 +6,87 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.2 — 2026-12-12
+
+Fixes for the issues left open in 0.10.1: Mill repositories set up in
+build code, a fuller Maven fallback, the last proxy cases and more
+build-file credentials.
+
+### Fixed
+
+- Mill: repositories added by overriding `repositoriesTask` are searched,
+  with the coursier `Authentication` (user and password, or headers) Mill
+  sends to them. jvmup reads them through a small plugin loaded for one run
+  with `--import`, without changing the build's files. The plugin jar is
+  built from source in the repository, and CI checks that it matches. (#4)
+- `jvmup check --model` on a partial model saved by `jvmup export` (Maven
+  could not build the model) reports the build error in `errors` and exits
+  2, like a direct check. (#11)
+- Maven: a plain password with braces that is not real ciphertext is sent
+  as written (trimmed), as Maven does; real ciphertext that cannot be
+  decrypted is still never sent. (#12)
+- Maven fallback, when Maven cannot build the model (#13):
+  - `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS` are read, so
+    CI-friendly `${revision}`, `${sha1}` and `${changelist}` resolve;
+  - parents and imported BOMs are read from the build or the local
+    repository (`-Dmaven.repo.local`, `<localRepository>`); nothing is
+    downloaded;
+  - profiles are activated as Maven 3.10.3 does (`activeByDefault`, JDK,
+    OS, property, file, `-P` with `!id`/`-id`), with `settings.xml` profile
+    properties and repositories.
+- bleep: `realm` and `optional` in `authentications` hold the credentials
+  back until the repository answers with a 4xx (with `realm`, a Basic
+  challenge for exactly that realm), as coursier does. `github://`,
+  `artifactregistry://` and `gitlab://` resolvers are searched at the HTTPS
+  address bleep uses; their token comes from `gh`, `gcloud` or `glab`,
+  which jvmup does not run, so a warning names the `JVMUP_REPO_<ID>_*`
+  variables to set. (#14)
+- JeKa: `jeka.repos.download.headers.*` and `jeka.repos.<name>.headers.*`
+  are sent, and `-Dname=value` options in `jeka.cmd._append*` properties
+  are used, as JeKa appends them to its command line. (#14)
+- `.properties` files are decoded as their tool reads them: ISO-8859-1 for
+  Gradle, JeKa, sbt, coursier `mirror.properties`, Ant, Ivy and the
+  wrappers; UTF-8 for bld, Amper and coursier `credentials.properties`.
+  (#14)
+- Proxies, as the JVM and each tool use them (#7):
+  - `-DsocksProxyVersion=4` uses SOCKS4;
+  - `socksProxyHost` together with `http(s).proxyHost` routes as in the
+    JVM: hosts the HTTP proxy skips go through SOCKS unless
+    `socksNonProxyHosts` names them;
+  - invalid proxy ports fall back as in the JDK, and `Integer.decode` forms
+    such as `0x50` are read;
+  - `http.nonProxyHosts` and `socksNonProxyHosts` match as in the JDK:
+    `*` only at the start or end, and CIDR entries are literal names;
+  - Mill 1.1 and later and scala-cli apply coursier's own proxy setup: the
+    proxy in the one `settings.xml` coursier reads, else scala-cli's
+    `httpProxy` setting, with credentials sent only as coursier sends them.
+
+### Changed
+
+- Mill modules use the repository list Mill resolves with, in Mill's order,
+  following coursier's default repositories (`COURSIER_REPOSITORIES`, a
+  scala-cli `config.json`) instead of always assuming Maven Central; local
+  Ivy repositories such as `ivy2Local` are left out. Each Mill export starts
+  Mill once more, without its daemon, which adds a few seconds. If the
+  plugin cannot run, the `repositories` tasks are used, with a warning. (#4)
+- Exported models have an optional `errors` field; 0.10.1 and earlier
+  ignore it. (#11)
+- Maven: when Maven cannot be started, the fallback warning says so, and
+  `toolVersion` is the wrapper's version or absent. (#13)
+- JeKa: a password without a username is sent (Basic `:password`), and a
+  blank username and password send nothing, as in JeKa. (#14)
+- A JVM proxy port out of range (such as `-Dhttps.proxyPort=70000`) now
+  fails each lookup with a message naming the option, as the JVM fails;
+  before, that proxy was dropped. (#7)
+- Non-ASCII UTF-8 bytes in Gradle, JeKa, sbt, Ant/Ivy and coursier mirror
+  `.properties` files are now read as ISO-8859-1, as those tools read them:
+  a UTF-8 `é` becomes `Ã©`. (#14)
+- A SOCKS5 proxy is offered your user name with an empty password, as the
+  JVM does; `java.net.socks.username` and `java.net.socks.password` are not
+  used, because no JVM reads them. A SOCKS proxy gets the resolved address,
+  as the JVM sends it. scala-cli builds read proxy `-D` options from
+  `.scala-jvmopts`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`. (#7)
+
 ## 0.10.1 — 2026-12-12
 
 Fixes for the open issues: encrypted Maven passwords, wrappers in parent
