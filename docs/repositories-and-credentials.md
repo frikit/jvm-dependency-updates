@@ -415,13 +415,15 @@ credential gives the same characters:
 | Ant `<property file>`, Ivy `<properties file>` | ISO-8859-1 |
 | `.mvn/wrapper/maven-wrapper.properties` | ISO-8859-1 |
 | coursier `credentials.properties` | the platform charset: UTF-8 on Java 18 and later |
-| bld `local.properties`, `bld.properties`, `bld-wrapper.properties`, `RIFE2_PROPERTIES_FILE` | UTF-8 |
+| bld `local.properties`, `bld.properties`, `bld-wrapper.properties`, `RIFE2_PROPERTIES_FILE` | the platform charset: UTF-8 on Java 18 and later |
 | Amper credentials files | UTF-8 |
 
 In ISO-8859-1 every byte is one character: the UTF-8 bytes of `é` are read
 as `Ã©`, as the tool reads them. In UTF-8 a byte that is not valid UTF-8
-becomes U+FFFD, as in Java. Write non-ASCII characters as `\uXXXX` to be
-safe everywhere.
+becomes U+FFFD, as in Java. A `\uXXXX` escape gives the same character
+under either. How the character then goes over the wire is the tool's
+own: Gradle sends `?` for each non-ASCII character of a password, where
+jvmup sends UTF-8, so use ASCII credentials with Gradle.
 
 * **Leiningen.** As Leiningen's `add-repo-auth` does, for every
   repository that is searched (the defaults, `:repositories`,
@@ -484,11 +486,16 @@ safe everywhere.
   settings jvmup reads JeKa's sources, highest first:
   * Java system properties: `-D` options in `JEKA_OPTS` (which the `jeka`
     launcher passes to Java as one argument), `JDK_JAVA_OPTIONS` and
-    `JAVA_TOOL_OPTIONS`, in that order. jvmup cannot see `-D` options on
-    the `jeka` command line. Put them in `JEKA_OPTS` instead, which both
-    read, or write the properties into `jeka.properties`,
+    `JAVA_TOOL_OPTIONS`, in that order, and over them the `-Dname=value`
+    options of the `jeka.cmd._append*` properties, which JeKa appends to
+    its command line. jvmup cannot see `-D` options typed on the `jeka`
+    command line. Put them in `JEKA_OPTS` or `jeka.cmd._append` instead,
+    which both read, or write the properties into `jeka.properties`,
     `global.properties` or the environment (`JEKA_REPOS_CORP_PASSWORD`).
-    Avoid `JAVA_TOOL_OPTIONS` for secrets: every JVM prints it.
+    Avoid `JAVA_TOOL_OPTIONS` for secrets: every JVM prints it. (JeKa sets
+    command-line `-D` options after it reads the repositories of
+    `jeka.classpath`, so there they apply only to the project's
+    dependencies; jvmup uses them for both.)
   * environment variables, each under its own name and lower-cased with
     `_` as `.` (`JEKA_REPOS_CORP_USERNAME` sets `jeka.repos.corp.username`);
   * the project's and parent folders' `jeka.properties`;
@@ -502,13 +509,15 @@ safe everywhere.
   Headers are sent as JeKa 0.11.79 sends them: `jeka.repos.download.headers.<Name>`
   to every URL listed in `jeka.repos.download`, and
   `jeka.repos.<name>.headers.<Name>` to that named repository (and to
-  `jekaGithub`), from the same sources. A header from an environment
+  `jekaGithub`; JeKa does this since 0.11.77), from the same sources. A header from an environment
   variable has JeKa's lower-cased name with `_` as `.`
   (`JEKA_REPOS_CORP_HEADERS_TOKEN` sends `token`). Basic authentication
   replaces an `Authorization` header: JeKa overwrites the header of a URL
   repository, and sends a named repository both, Basic first. A header
   whose value uses an undefined property, or that is not a valid HTTP
-  header, is skipped with a warning naming its key.
+  header, is skipped with a warning naming its key. JeKa's HTTP client
+  sends each non-ASCII character of a header value as `?`; jvmup sends
+  UTF-8.
 
   `jeka.repos.<name>.realm` changes nothing: JeKa 0.11.73 and later send
   the credentials with the first request, whatever the realm, and so does

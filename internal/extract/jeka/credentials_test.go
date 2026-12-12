@@ -157,6 +157,16 @@ corp.pass=s3cret-b
 				`jeka.repos.corp.headers.Bad Name is not a valid HTTP header; it is not sent to repository corp`},
 		},
 		{
+			// JeKa appends jeka.cmd._append* to its command line, where -D
+			// sets a system property over all others (#14).
+			name: "-D options in jeka.cmd._append",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\njeka.repos.corp.username=u\n" +
+				"jeka.repos.corp.password=s3cret-file\njeka.cmd._append=-Djeka.repos.corp.password=s3cret-app other\n" +
+				"jeka.cmd._append.2=\"-Djeka.repos.corp.headers.X-T=s3cret t\" -Dno.value\n"},
+			environ: []string{"JEKA_OPTS=-Djeka.repos.corp.password=s3cret-opts"},
+			want:    []string{"corp corp.example.com u:s3cret-app X-T=s3cret t"},
+		},
+		{
 			// JeKa 0.11.73 and later send credentials at once, whatever the realm.
 			name:  "realm is not waited for",
 			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\njeka.repos.corp.username=u\njeka.repos.corp.password=s3cret-p\njeka.repos.corp.realm=Corp\n"},

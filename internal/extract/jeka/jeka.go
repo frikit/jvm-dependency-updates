@@ -59,6 +59,9 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, enviro
 		env: environment(environ), readCreds: !opts.SkipBuildConfig}
 	x.readGlobal(home)
 	x.readSystemProperties()
+	if err := x.readAppended(root); err != nil {
+		return nil, err
+	}
 	if err := x.base(root); err != nil {
 		return nil, err
 	}
@@ -79,14 +82,31 @@ type extractor struct {
 
 // readSystemProperties reads the Java system properties the environment
 // gives the JeKa JVM: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, then JEKA_OPTS,
-// which the jeka launchers pass to java as one argument. -D options on the
-// jeka command line are not known here.
+// which the jeka launchers pass to java as one argument.
 func (x *extractor) readSystemProperties() {
 	lookup := func(k string) (string, bool) { v, ok := x.env[k]; return v, ok }
 	x.sysprops, _ = extract.LauncherProperties(lookup)
 	if opts := x.env["JEKA_OPTS"]; opts != "" {
 		extract.SystemProperties(x.sysprops, []string{opts})
 	}
+}
+
+// readAppended adds the -D options of the jeka.cmd._append* properties,
+// which JeKa appends to its command line (CmdLineArgs), in key order; it
+// sets them as system properties, over the others, before it reads the
+// repositories of the project's dependencies. -D options typed on the
+// command line itself are not known here.
+func (x *extractor) readAppended(root string) error {
+	p, err := loadProps(root)
+	if err != nil {
+		return err
+	}
+	p = x.withEnvironment(p)
+	for _, key := range p.keys("jeka.cmd._append") {
+		value, _ := p.get(key)
+		extract.SystemProperties(x.sysprops, extract.JVMOptions(value))
+	}
+	return nil
 }
 
 // environment exposes environment variables as JeKa does: under their own

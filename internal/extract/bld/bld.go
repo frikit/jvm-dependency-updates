@@ -130,9 +130,8 @@ func (b *builder) readProperties(home string) {
 			}
 			return false
 		}
-		// bld reads its property files with a UTF-8 Reader (bld 3), or the
-		// platform's charset (bld 2, Java 17 and later: UTF-8 on JDK 18 and
-		// later).
+		// bld reads its property files with a FileReader: the platform
+		// charset, UTF-8 on Java 18 and later (and always after bld 3.0.1).
 		b.properties = append(b.properties, []byte(javaprops.UTF8(data)))
 		return true
 	}
