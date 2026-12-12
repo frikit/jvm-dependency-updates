@@ -132,12 +132,20 @@ corp.pass=s3cret-b
 			want: []string{"https://a.example.com/maven a.example.com : Authorization=Bearer s3cret-t X-Team=a b"},
 		},
 		{
-			// JeKa puts Basic over a configured Authorization header.
-			name: "Basic authentication replaces an Authorization header",
+			// JeKa puts Basic over the Authorization header of a URL, and
+			// sends a named repository both, Basic first (observed with
+			// 0.11.79).
+			name: "Basic authentication and an Authorization header",
 			files: map[string]string{"jeka.properties": "jeka.repos.download=https://a.example.com/maven, corp\njeka.repos.corp=https://corp.example.com/maven\n" +
 				"jeka.repos.download.username=u\njeka.repos.download.password=s3cret-p\njeka.repos.download.headers.authorization=Bearer s3cret-t\njeka.repos.download.headers.X-Token=s3cret-x\n" +
 				"jeka.repos.corp.username=v\njeka.repos.corp.password=s3cret-q\njeka.repos.corp.headers.Authorization=Bearer s3cret-c\n"},
-			want: []string{"https://a.example.com/maven a.example.com u:s3cret-p X-Token=s3cret-x", "corp corp.example.com v:s3cret-q"},
+			want: []string{"https://a.example.com/maven a.example.com u:s3cret-p X-Token=s3cret-x", "corp corp.example.com v:s3cret-q then Authorization=Bearer s3cret-c"},
+		},
+		{
+			name:    "named repository: password only, header from the environment",
+			files:   map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\njeka.repos.corp.password=s3cret-q\n"},
+			environ: []string{"JEKA_REPOS_CORP_HEADERS_AUTHORIZATION=Bearer s3cret-e"},
+			want:    []string{"corp corp.example.com : Authorization=Basic OnMzY3JldC1x then Authorization=Bearer s3cret-e"},
 		},
 		{
 			name: "headers of named repositories from every source",
@@ -209,6 +217,9 @@ corp.pass=s3cret-b
 					line := c.RepositoryID + " " + c.Host + " " + c.Username + ":" + c.Password
 					for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
 						line += " " + k + "=" + c.Headers[k]
+					}
+					if c.ExtraAuthorization != "" {
+						line += " then Authorization=" + c.ExtraAuthorization
 					}
 					if c.Realm != "" || c.Optional {
 						line += " held"

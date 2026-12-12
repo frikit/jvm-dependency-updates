@@ -78,6 +78,8 @@ type Client struct {
 	mu       sync.Mutex
 	lookups  map[key]*lookup
 	poms     map[pomKey]*pomCall
+	// wire is how the build tool encodes credentials.
+	wire wire
 }
 
 func NewClient(opts Options) *Client { return &Client{opts: opts} }
@@ -89,6 +91,7 @@ func (c *Client) init() {
 	}
 	c.slots = make(chan struct{}, n)
 	c.lookups = make(map[key]*lookup)
+	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -121,9 +124,9 @@ func (c *Client) init() {
 			// the new host, if any.
 			scheme := strings.ToLower(req.URL.Scheme)
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
-				req.SetBasicAuth(sent.Username, sent.Password)
+				req.Header.Set("Authorization", c.wire.basicAuth(sent.Username, sent.Password))
 			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok {
-				req.SetBasicAuth(cc.Username, cc.Password)
+				req.Header.Set("Authorization", c.wire.basicAuth(cc.Username, cc.Password))
 			}
 		}
 		return nil
@@ -281,11 +284,18 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 			}
 		}
 	}
+	// What the tool cannot send either; net/http sends the URL's userinfo
+	// as it is.
+	replaced := c.wire.replaced(cred, u)
 	if !cred.sends() && u.User != nil {
 		// net/http sent the URL's userinfo.
 		cred = server{Username: u.User.Username(), source: "the repository URL"}
 	}
 	hint = c.settings.authHint(resp.StatusCode, repo.ID, u, cred, note)
+	if hint != "" && note == "" && len(replaced) > 0 {
+		// The build fails the same way.
+		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))
+	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u)
 	}
@@ -298,11 +308,8 @@ func (c *Client) send(ctx context.Context, u *url.URL, cred server) (*http.Respo
 		return nil, errors.New("invalid request")
 	}
 	req.Header.Set("User-Agent", "jvmup")
-	if cred.Username != "" {
-		req.SetBasicAuth(cred.Username, cred.Password)
-	}
-	for name, value := range cred.headers {
-		req.Header.Set(name, value)
+	if err := c.wire.authorize(req, cred); err != nil {
+		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

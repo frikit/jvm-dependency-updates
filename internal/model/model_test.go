@@ -141,7 +141,7 @@ func FuzzModel(f *testing.F) {
 func TestBuildConfigSecrets(t *testing.T) {
 	b := &BuildConfig{
 		Credentials: []Credential{{RepositoryID: "corp", Host: "repo.example", Username: "u-secret", Password: "p-secret",
-			Headers: map[string]string{"X-Token": "h-secret"}, Source: "src"}},
+			Headers: map[string]string{"X-Token": "h-secret"}, ExtraAuthorization: "Bearer a-secret", Source: "src"}},
 		MavenSettings:   []byte("<password>p-secret</password>"),
 		ProxyProperties: JVMProperties{"https.proxyHost": "proxy.example", "https.proxyPassword": "x-secret"},
 	}
@@ -177,6 +177,11 @@ func TestCredentialEqualEmpty(t *testing.T) {
 	b.Headers["X-Token"] = "u"
 	if a.Equal(b) {
 		t.Error("different headers are equal")
+	}
+	b.Headers["X-Token"] = "t"
+	b.ExtraAuthorization = "Bearer x"
+	if a.Equal(b) {
+		t.Error("different second Authorization headers are equal")
 	}
 	if !(Credential{RepositoryID: "corp", Password: "p"}).Empty() || (Credential{Username: "u"}).Empty() {
 		t.Error("Empty")

@@ -437,6 +437,17 @@ func (x *extractor) add(p *props, prefix, id, host, user, pass, source string) {
 	}
 	if !blank(user) || !blank(pass) {
 		c.Source = source
+		if prefix != "jeka.repos.download" {
+			// JeKa's HttpClient adds the header after Basic (observed with
+			// 0.11.79), whatever the case of its name.
+			for _, name := range slices.Sorted(maps.Keys(c.Headers)) {
+				if strings.EqualFold(name, "Authorization") {
+					c.ExtraAuthorization = c.Headers[name]
+					delete(c.Headers, name)
+					break
+				}
+			}
+		}
 		maps.DeleteFunc(c.Headers, func(name, _ string) bool { return name == "Authorization" })
 		if user != "" {
 			c.Username, c.Password = user, pass

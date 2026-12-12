@@ -88,6 +88,10 @@ type Credential struct {
 	// such as a token (bleep's header authentication). Their values are
 	// secrets. An Authorization header replaces the username and password.
 	Headers map[string]string
+	// ExtraAuthorization is a second Authorization header, sent after Basic
+	// authentication (or an Authorization in Headers) instead of being
+	// replaced by it: JeKa sends a named repository both. A secret.
+	ExtraAuthorization string
 	// Realm and Optional hold the username, password and headers back from
 	// the first request, as coursier does with an Authentication (bleep's
 	// realm and optional). Optional ones are sent once the repository
@@ -104,7 +108,7 @@ type Credential struct {
 func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
-		c.Realm == o.Realm && c.Optional == o.Optional
+		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional
 }
 
 // Empty reports whether nothing would be sent: no username and no header.
