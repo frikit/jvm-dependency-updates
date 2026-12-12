@@ -355,15 +355,17 @@ Like coursier, it takes them as written, without percent-decoding, and
 splits them at the first `:`. They are matched by the repository's ID
 (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
 wins over them. The URL in the model has them removed, and `jvmup export`
-does not read them. When repositories on one host carry different
-credentials, none are used, and the export warns: set
+does not read them. jvmup sends them to every repository with that ID,
+so they are used only when every repository on that host carries the same
+ones in its URL. Otherwise none are used, and the export warns: set
 `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` for that host.
 
 Repositories added in code by overriding `repositoriesTask`, for example a
 coursier `MavenRepository` with an `Authentication`, are not seen: Mill
 shows that task to nobody, and jvmup runs nothing inside the build. Their
 dependencies show as missing, and the export warns, naming the build
-files that override `repositoriesTask`. List such repositories in
+files (`*.mill`, and `.scala` files under `mill-build/`) that define
+`repositoriesTask`, even in a comment. List such repositories in
 `repositories` instead, with the credentials in the URL or in
 `JVMUP_REPO_<ID>_*`.
 

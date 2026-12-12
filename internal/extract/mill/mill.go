@@ -343,8 +343,10 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 // repositoryCredentials returns the credentials written into the URLs of
 // the build's repositories (https://user:password@host/path). Coursier
 // sends them to that repository as written, without percent-decoding, so
-// they are kept that way. Mill repositories are named by host, so a host
-// whose URLs carry different credentials gets none, with a warning.
+// they are kept that way. Mill repositories are named by host, and jvmup
+// sends a repository ID's credentials to every repository with that ID, so
+// they are used only when every repository on the host carries the same
+// ones; otherwise none are, with a warning.
 func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credential, []string) {
 	keys := make([]string, 0, len(values))
 	for k := range values {
@@ -354,7 +356,7 @@ func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credentia
 	}
 	sort.Strings(keys)
 	var creds []model.Credential
-	conflict := map[string]bool{}
+	conflict, bare := map[string]bool{}, map[string]bool{}
 	for _, k := range keys {
 		var rs []string
 		if json.Unmarshal(values[k], &rs) != nil {
@@ -367,6 +369,9 @@ func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credentia
 		for _, r := range rs {
 			user, password, u, ok := urlCredentials(r)
 			if !ok {
+				if u, err := redact.Repository(r); err == nil && u.Host != "" {
+					bare[extract.HostID(u)] = true
+				}
 				continue
 			}
 			c := model.Credential{RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host), Username: user, Password: password,
@@ -382,8 +387,8 @@ func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credentia
 	}
 	var warnings []string
 	creds = slices.DeleteFunc(creds, func(c model.Credential) bool {
-		if conflict[c.RepositoryID] {
-			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" carry different credentials in their URLs, so none are used; set "+envPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
+		if conflict[c.RepositoryID] || bare[c.RepositoryID] {
+			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" do not all carry the same credentials in their URLs, so none are used; set "+envPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
 			return true
 		}
 		return false
@@ -432,9 +437,11 @@ func envPrefix(id string) string {
 
 // repositoriesTaskOverrides lists the build files that define
 // repositoriesTask: the repositories added there are coursier objects that
-// no named task shows, so the export cannot see them. The build files are
-// build.mill, package.mill files and the meta-build's sources; out/,
-// hidden folders and other build output are skipped.
+// no named task shows, so the export cannot see them. The files searched
+// are every *.mill file and the .scala files under mill-build/; out/,
+// hidden folders, node_modules and target are skipped. The match is
+// textual, so a definition in a comment counts too: a needless warning is
+// better than a silent gap.
 func repositoriesTaskOverrides(dir string) []string {
 	var files []string
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {

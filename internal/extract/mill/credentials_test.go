@@ -55,14 +55,22 @@ func TestRepositoryCredentials(t *testing.T) {
 		},
 		{
 			name:   "the same credentials on one host once",
-			values: `{"a.repositories":["https://u:p@repo.example/a/"],"b.repositories":["https://u:p@repo.example/b/","https://repo.example/c/"]}`,
+			values: `{"a.repositories":["https://u:p@repo.example/a/"],"b.repositories":["https://u:p@repo.example/b/","http://u:p@repo.example/c/"]}`,
 			want:   []model.Credential{cred("repo.example", "repo.example", "u", "p", "a")},
 		},
 		{
 			name:     "different credentials on one host: none",
 			values:   `{"a.repositories":["https://u:p1@repo.example/a/"],"b.repositories":["https://u:p2@repo.example/b/"],"c.repositories":["https://v:q@other.example/"]}`,
 			want:     []model.Credential{cred("other.example", "other.example", "v", "q", "c")},
-			warnings: []string{"the Mill repositories on repo.example carry different credentials in their URLs, so none are used; set JVMUP_REPO_REPO_EXAMPLE_USERNAME and _PASSWORD"},
+			warnings: []string{"the Mill repositories on repo.example do not all carry the same credentials in their URLs, so none are used; set JVMUP_REPO_REPO_EXAMPLE_USERNAME and _PASSWORD"},
+		},
+		{
+			// Coursier sends them only to the repository whose URL has them:
+			// not to another one on the host, nor over plain HTTP.
+			name:     "a repository on the host without credentials: none",
+			values:   `{"a.repositories":["https://u:p1@repo.example/a/"],"b.repositories":["http://repo.example/b/"],"c.repositories":["https://v:q@other.example/","https://other.example:8443/"]}`,
+			want:     []model.Credential{cred("other.example", "other.example", "v", "q", "c")},
+			warnings: []string{"the Mill repositories on repo.example do not all carry the same credentials in their URLs, so none are used; set JVMUP_REPO_REPO_EXAMPLE_USERNAME and _PASSWORD"},
 		},
 		{
 			name: "none: refused, no user, not http, unparsed",
