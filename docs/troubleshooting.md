@@ -47,6 +47,12 @@ export the build. The error leads with Maven's own line, then says which
 settings files Maven was given, then shows the last lines of Maven's
 output (`jvmup -v` shows all of it).
 
+From 0.10.1 jvmup then reads `pom.xml` and its modules itself, and checks
+what they declare. See [when Maven cannot build the
+model](supported-builds.md#when-maven-cannot-build-the-model) for what that
+leaves out. The run still exits `2`, and Maven's error is in the report's
+errors.
+
 The usual cause is a repository, mirror or credentials that live in a
 settings file other than `~/.m2/settings.xml`, which you name when you run
 Maven yourself (`mvn -s ~/.m2/corp-settings.xml ...`). Name it for jvmup

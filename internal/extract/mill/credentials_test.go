@@ -1,0 +1,260 @@
+package mill
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// Credentials written into a repository URL are the ones coursier sends:
+// as written, not percent-decoded, keyed by the host ID the model uses.
+func TestRepositoryCredentials(t *testing.T) {
+	cred := func(id, host, user, pass, module string) model.Credential {
+		return model.Credential{RepositoryID: id, Host: host, Username: user, Password: pass,
+			Source: "the repository URL in the repositories of Mill module " + module}
+	}
+	for _, tc := range []struct {
+		name     string
+		values   string
+		want     []model.Credential
+		warnings []string
+	}{
+		{
+			name:   "root and module",
+			values: `{"repositories":["https://reader:s3cret@Repo.Example.com/m2/"],"core.repositories":["http://u:p@127.0.0.1:8081/r/","https://central.example/m2/"]}`,
+			// The ID is the model's; the host is compared without case.
+			want: []model.Credential{
+				cred("127.0.0.1:8081", "127.0.0.1:8081", "u", "p", "core"),
+				cred("Repo.Example.com", "repo.example.com", "reader", "s3cret", rootModule),
+			},
+		},
+		{
+			name:   "kept percent-encoded, as coursier sends it",
+			values: `{"repositories":["https://reader:se%40cret@repo.example.com:8443/m2/"]}`,
+			want:   []model.Credential{cred("repo.example.com:8443", "repo.example.com:8443", "reader", "se%40cret", rootModule)},
+		},
+		{
+			name:   "split at the first colon; a user without a password",
+			values: `{"a.repositories":["https://reader:se:cret@a.example/m2/"],"b.repositories":["https://token@b.example/m2/"]}`,
+			want: []model.Credential{
+				cred("a.example", "a.example", "reader", "se:cret", "a"),
+				cred("b.example", "b.example", "token", "", "b"),
+			},
+		},
+		{
+			name:   "the same credentials on one host once",
+			values: `{"a.repositories":["https://u:p@repo.example/a/"],"b.repositories":["https://u:p@repo.example/b/","http://u:p@repo.example/c/"]}`,
+			want:   []model.Credential{cred("repo.example", "repo.example", "u", "p", "a")},
+		},
+		{
+			name:     "different credentials on one host: none",
+			values:   `{"a.repositories":["https://u:p1@repo.example/a/"],"b.repositories":["https://u:p2@repo.example/b/"],"c.repositories":["https://v:q@other.example/"]}`,
+			want:     []model.Credential{cred("other.example", "other.example", "v", "q", "c")},
+			warnings: []string{"the Mill repositories on repo.example do not all carry the same credentials in their URLs, so none are used; set JVMUP_REPO_REPO_EXAMPLE_USERNAME and _PASSWORD"},
+		},
+		{
+			// Coursier sends them only to the repository whose URL has them:
+			// not to another one on the host, nor over plain HTTP.
+			name:     "a repository on the host without credentials: none",
+			values:   `{"a.repositories":["https://u:p1@repo.example/a/"],"b.repositories":["http://repo.example/b/"],"c.repositories":["https://v:q@other.example/","https://other.example:8443/"]}`,
+			want:     []model.Credential{cred("other.example", "other.example", "v", "q", "c")},
+			warnings: []string{"the Mill repositories on repo.example do not all carry the same credentials in their URLs, so none are used; set JVMUP_REPO_REPO_EXAMPLE_USERNAME and _PASSWORD"},
+		},
+		{
+			name: "none: refused, no user, not http, unparsed",
+			values: `{"repositories":["https://reader:12/s3cret@repo.example/m2/","https://:s3cret@repo.example/m2/",
+			"ivy:https://u:s3cret@ivy.example/[organisation]/[module]","file:///home/me/.m2/repository","ivy2Local",
+			"https://u:s3c@ret@repo.example/m2/"],"other.repositories":"not a list"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var values map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(tc.values), &values); err != nil {
+				t.Fatal(err)
+			}
+			got, warnings := repositoryCredentials(values)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("credentials\n got %#v\nwant %#v", fmt.Sprint(got), fmt.Sprint(tc.want))
+				for i := range got {
+					t.Logf("%d: %s/%s", i, got[i].Username, got[i].Password)
+				}
+			}
+			if !reflect.DeepEqual(warnings, tc.warnings) {
+				t.Errorf("warnings %q, want %q", warnings, tc.warnings)
+			}
+			for _, w := range warnings {
+				if strings.Contains(w, "p1") || strings.Contains(w, "p2") {
+					t.Errorf("warning quotes a password: %s", w)
+				}
+			}
+		})
+	}
+}
+
+// A build whose credentials are in its repository URLs: the check gets them,
+// jvmup export does not, and neither the model nor %v shows them.
+func TestExtractRepositoryCredentials(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"resolve": "core.mvnDeps\ncore.repositories\n",
+		"show":    `{"core.mvnDeps":["g:a:1"],"core.repositories":["https://reader:pw-7f3e@repo.example/m2/"]}`,
+		"meta":    `{}`,
+	})
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.Credential{{RepositoryID: "repo.example", Host: "repo.example", Username: "reader", Password: "pw-7f3e",
+		Source: "the repository URL in the repositories of Mill module core"}}
+	if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, want) {
+		t.Errorf("build %v", p.Build)
+	}
+	exported, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := string(exported) + fmt.Sprintf("%v %+v %#v", p, p, p.Build); strings.Contains(text, "pw-7f3e") {
+		t.Errorf("the password is in the output: %s", text)
+	}
+	skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := json.Marshal(skipped); skipped.Build != nil || string(again) != string(exported) {
+		t.Errorf("SkipBuildConfig: build %v, model %s, want %s", skipped.Build, again, exported)
+	}
+}
+
+func TestRepositoriesTaskOverrides(t *testing.T) {
+	dir := t.TempDir()
+	override := "  override def repositoriesTask = Task.Anon { super.repositoriesTask() }\n"
+	writeFiles(t, dir, map[string]string{
+		"build.mill":                       "package build\n" + override,
+		"core/package.mill":                "package build.core\n// repositoriesTask is not overridden here\n",
+		"lib/package.mill":                 "package build.lib\n" + override,
+		"mill-build/src/Common.scala":      override,
+		"src/Main.scala":                   override,
+		"out/mill-build/generated.mill":    override,
+		".git/x.mill":                      override,
+		"node_modules/pkg/package.mill":    override,
+		"mill-build/build.mill":            "package build\n",
+		"docs/notes.md":                    override,
+		"core/src/RepositoriesTask.scala":  override,
+		"core/target/generated/stub.mill":  override,
+		"mill-build/src/nested/Repos.java": override,
+	})
+	got := repositoriesTaskOverrides(dir)
+	want := []string{"build.mill", "lib/package.mill", "mill-build/src/Common.scala"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := repositoriesTaskOverrides(filepath.Join(dir, "no-such-dir")); got != nil {
+		t.Errorf("missing dir: %q", got)
+	}
+}
+
+// The overriding files are named in a warning of the export.
+func TestExtractWarnsAboutRepositoriesTask(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n",
+		"build.mill": "package build\nobject app extends JavaModule {\n  def repositoriesTask = Task.Anon { super.repositoriesTask() }\n}\n"})
+	bin, _ := scripted(t, map[string]string{"resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`, "meta": `{}`})
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 1 || !strings.HasPrefix(p.Warnings[0], "build.mill overrides repositoriesTask; jvmup reads only Mill's repositories task") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+}
+
+const (
+	itUser = "mill-reader-5b21"
+	itPass = "mill-secret-9e4a"
+)
+
+// A real Mill build with credentials in a repository URL: Mill's resolution
+// and jvmup's lookups both authenticate, and the password is in neither the
+// model nor the log.
+func TestIntegrationRepositoryCredentials(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, k := range []string{"COURSIER_CREDENTIALS", "JVMUP_REPO_127_0_0_1_USERNAME", "JVMUP_REPO_127_0_0_1_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	body := `<metadata><groupId>com.example.private</groupId><artifactId>lib</artifactId>` +
+		`<versioning><latest>1.1</latest><release>1.1</release><versions><version>1.0</version><version>1.1</version></versions></versioning></metadata>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if user, pass, ok := req.BasicAuth(); !ok || user != itUser || pass != itPass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="corp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if req.URL.Path != "/com/example/private/lib/maven-metadata.xml" {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(server.Close)
+	authURL := strings.Replace(server.URL, "://", "://"+itUser+":"+itPass+"@", 1) + "/"
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-version": "1.4.1\n",
+		"build.mill": `package build
+import mill.*, javalib.*
+
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"com.example.private:lib:1.0")
+  def repositories = Seq("` + authURL + `")
+}
+`,
+	})
+	var log bytes.Buffer
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: &log})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	exported, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, text := range map[string]string{"model": string(exported), "log": log.String(),
+		"%v": fmt.Sprintf("%v %+v %#v", p, p, p.Build)} {
+		if strings.Contains(text, itPass) {
+			t.Errorf("the password is in the %s", what)
+		}
+	}
+	status := func(build *model.BuildConfig) string {
+		client := metadata.NewClient(metadata.Options{HomeDir: t.TempDir(), Tool: p.Tool, ProjectDir: p.Root, Build: build})
+		report := check.Run(t.Context(), p, check.Options{MetadataClient: client})
+		for _, r := range report.Results {
+			if r.Dependency.Group == "com.example.private" {
+				return r.Status + " " + r.Latest
+			}
+		}
+		t.Fatalf("com.example.private:lib not checked: %+v", report)
+		return ""
+	}
+	if got := status(p.Build); got != "outdated 1.1" {
+		t.Errorf("with the URL's credentials: %s", got)
+	}
+	if got := status(nil); got == "outdated 1.1" {
+		t.Errorf("found without the URL's credentials")
+	}
+}

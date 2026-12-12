@@ -47,6 +47,37 @@ sbt (`project/build.properties`), Mill, the Maven wrapper and the Gradle
 wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
 `repo.gradle.org`).
 
+### When Maven cannot build the model
+
+When Maven fails to read the build, for example because a parent POM is in
+a repository it cannot reach, jvmup reads the POM files itself. It reads
+`pom.xml` and its `<modules>`, and each POM's parent when `relativePath`
+(default `../pom.xml`) leads to a POM file with the same coordinates. From
+these it reports the parent, dependencies, dependency management, BOM
+imports, plugins, plugin management, plugin dependencies, annotation
+processor paths and build extensions, with the repositories and plugin
+repositories they declare and Maven Central. `${...}` is expanded with the
+properties of the POM and its parents on disk, and with `project.groupId`,
+`project.artifactId`, `project.version`, `project.parent.*` and
+`project.basedir`. A declaration without a version takes it from the
+dependency or plugin management of these POMs.
+
+Only profiles with `<activeByDefault>true</activeByDefault>` are read
+(their modules, declarations, properties and repositories); other
+activations are not evaluated. Left out: parent POMs that are not on disk,
+imported BOMs (jvmup never downloads them), properties from settings, the
+command line or the environment, and the plugin versions Maven's defaults
+give. A version is never guessed: a declaration whose version is still
+unknown, or still holds `${...}`, is unchecked. Declarations with a literal
+version are checked as usual.
+
+The report says the model is partial: a project warning names the parent
+POMs that were not read, and Maven's error stays in `errors`. The run exits
+`2`, as when the build cannot be read at all, so a script never takes a
+partial check for a full one. `jvmup export` prints the partial model and
+exits `2` too. Maven's effective settings are not available then, so jvmup
+reads the settings files itself.
+
 ## scalafmt
 
 For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
