@@ -13,7 +13,6 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
-	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // session is what Maven takes from outside the POM files when it builds a
@@ -134,18 +133,25 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 	return parseRuntime(out)
 }
 
-// defaultSessionEnv is the environment of this process, with the settings
-// files Maven reads for root and what mvn -v says.
-func defaultSessionEnv(ctx context.Context, root, command string, started bool) sessionEnv {
+// defaultSessionEnv is the environment of this process, with what mvn -v
+// says and the settings files Maven reads for root. wrapperVersion is the
+// Maven version of the build's wrapper, "" if none.
+func defaultSessionEnv(ctx context.Context, root, command, wrapperVersion string, started bool) sessionEnv {
 	home, _ := os.UserHomeDir()
-	files := metadata.FindMavenSettings(root, home)
 	env := sessionEnv{
 		home: home, environ: os.Environ(), goos: runtime.GOOS, goarch: runtime.GOARCH,
-		javaHome: os.Getenv("JAVA_HOME"), settingsFiles: []string{files.Global, files.User},
+		javaHome: os.Getenv("JAVA_HOME"),
 	}
 	if started {
 		env.runtime = askRuntime(ctx, root, command)
 	}
+	// The Maven that runs decides how .mvn/maven.config is read.
+	mavenVersion := wrapperVersion
+	if env.runtime != nil && env.runtime.version != "" {
+		mavenVersion = env.runtime.version
+	}
+	files := metadata.FindMavenSettings(root, home, mavenVersion)
+	env.settingsFiles = []string{files.Global, files.User}
 	return env
 }
 
@@ -198,11 +204,7 @@ func newSession(root, wrapperVersion string, env sessionEnv) *session {
 	}
 	// Maven 3.9 and later read maven.config one option per line and take
 	// MAVEN_ARGS; earlier ones split it at white space and ignore MAVEN_ARGS.
-	perLine := s.mavenVersion == "" || version.Compare(s.mavenVersion, "3.9.0") >= 0
-	inv := metadata.ReadMavenInvocation(root, perLine)
-	if !perLine {
-		inv.Args = nil
-	}
+	inv := metadata.ReadMavenInvocation(root, s.mavenVersion)
 	for k, v := range inv.JVMProperties {
 		s.system[k] = v
 	}

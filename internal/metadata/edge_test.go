@@ -184,16 +184,93 @@ func TestReadMavenSettingsEdgeCases(t *testing.T) {
 	}
 }
 
+// .mvn/maven.config is split as the Maven version reads it (checked with
+// Maven 3.8.8 and 3.10.3): at white space before 3.9, one argument per line
+// from 3.9, comment lines skipped from 3.9.3; then double quotes are
+// handled as Maven's CleanArgument does. An unknown version reads as 3.9.3+.
 func TestMavenConfigArgs(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "maven.config")
-	if err := os.WriteFile(file, []byte("# comment\r\n-s  ci/settings.xml\r\n\n\t-Pfast -X\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name, version, content string
+		want                   []string
+	}{
+		{"before 3.9: white space", "3.8.8", "-s  ci/settings.xml\r\n\n\t-Pfast -X\x0b-B\f-e\r-o\n", []string{"-s", "ci/settings.xml", "-Pfast", "-X", "-B", "-e", "-o"}},
+		{"before 3.9: no comments", "3.8.8", "# -s nope.xml\n-B\n", []string{"#", "-s", "nope.xml", "-B"}},
+		{"before 3.9: double quotes joined, trailing quote kept", "3.8.8", "-s \"my ci.xml\" -B\n", []string{"-s", "my ci.xml\" -B"}},
+		{"before 3.9: one quoted word", "3.8.8", "-D\"a=b\" -B\n", []string{"-D\"a=b\"", "-B"}},
+		{"3.9: one argument per line, as written", "3.9.0", "-s ci.xml\n -B\n-Da=1 -Db=2 \n", []string{"-s ci.xml", " -B", "-Da=1 -Db=2 "}},
+		{"3.9.2: comments are arguments", "3.9.2", "# c\n-B\n", []string{"# c", "-B"}},
+		{"3.9.3: comments skipped", "3.9.3", "# c\n #x\n-B\n", []string{" #x", "-B"}},
+		{"3.10: line ends", "3.10.3", "-s\r\nci.xml\r-B\n\n-e", []string{"-s", "ci.xml", "-B", "-e"}},
+		{"3.10: a quoted line is unquoted", "3.10.3", "-s\n\"my ci.xml\"\n'single'\n", []string{"-s", "my ci.xml", "'single'"}},
+		{"3.10: quotes inside a line stay", "3.10.3", "-s \"my ci.xml\"\n", []string{"-s \"my ci.xml\""}},
+		{"unknown version reads as current", "", "# c\n-s ci.xml\n", []string{"-s ci.xml"}},
+		{"Maven 4", "4.0.0-rc-4", "-s ci.xml\n", []string{"-s ci.xml"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "maven.config")
+			if err := os.WriteFile(file, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := mavenConfigArgs(file, tc.version); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
-	if got := mavenConfigArgs(file); !reflect.DeepEqual(got, []string{"-s", "ci/settings.xml", "-Pfast", "-X"}) {
-		t.Errorf("got %q", got)
-	}
-	if got := mavenConfigArgs(filepath.Join(t.TempDir(), "none")); got != nil {
+	if got := mavenConfigArgs(filepath.Join(t.TempDir(), "none"), ""); got != nil {
 		t.Errorf("missing file: %q", got)
+	}
+}
+
+// cleanArgs is Maven's CleanArgument.cleanArgs (unchanged from 3.3 to 3.10).
+func TestCleanArgs(t *testing.T) {
+	for _, tc := range []struct{ in, want []string }{
+		{nil, nil},
+		{[]string{"-B", "x"}, []string{"-B", "x"}},
+		{[]string{`"-Dfoo=bar"`}, []string{"-Dfoo=bar"}},
+		{[]string{`"-Dfoo=bar`, "two", `three"`, "-B"}, []string{`-Dfoo=bar two three" -B`}},
+		{[]string{`"-Da=1`, `"-Db=2"`}, []string{"-Da=1", "-Db=2"}},
+		{[]string{`"`}, []string{""}},
+		{[]string{`-s"x"`}, []string{`-s"x"`}},
+	} {
+		if got := cleanArgs(tc.in); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("cleanArgs(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Maven's GnuParser takes an option's value from the next argument, after
+// = ("-s=x", "--settings=x"), or, for a one-letter option, from the rest
+// of the argument ("-sx", and " x" from the per-line argument "-s x").
+func TestMavenOption(t *testing.T) {
+	for _, tc := range []struct {
+		arg           string
+		names         []string
+		value         string
+		inline, found bool
+	}{
+		{"-s", []string{"s", "settings"}, "", false, true},
+		{"--settings", []string{"s", "settings"}, "", false, true},
+		{"-settings", []string{"s", "settings"}, "", false, true},
+		{"--s", []string{"s", "settings"}, "", false, true},
+		{"-s=ci.xml", []string{"s", "settings"}, "ci.xml", true, true},
+		{"--settings=a=b.xml", []string{"s", "settings"}, "a=b.xml", true, true},
+		{"-sci.xml", []string{"s", "settings"}, "ci.xml", true, true},
+		{"-s ci.xml", []string{"s", "settings"}, " ci.xml", true, true},
+		{"--settings ci.xml", []string{"s", "settings"}, "", false, false},
+		{"-gs", []string{"gs", "global-settings"}, "", false, true},
+		{"-gs=g.xml", []string{"gs", "global-settings"}, "g.xml", true, true},
+		{"-gs g.xml", []string{"gs", "global-settings"}, "", false, false},
+		{"-gsg.xml", []string{"gs", "global-settings"}, "", false, false},
+		{"-Dsettings.security=a.xml -Dx=1", []string{"D", "define"}, "settings.security=a.xml -Dx=1", true, true},
+		{"-", []string{"s"}, "", false, false},
+		{"--", []string{"s"}, "", false, false},
+		{"s", []string{"s"}, "", false, false},
+		{"-B", []string{"s"}, "", false, false},
+	} {
+		value, inline, found := mavenOption(tc.arg, tc.names...)
+		if value != tc.value || inline != tc.inline || found != tc.found {
+			t.Errorf("mavenOption(%q) = %q %v %v, want %q %v %v", tc.arg, value, inline, found, tc.value, tc.inline, tc.found)
+		}
 	}
 }
 

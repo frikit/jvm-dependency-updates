@@ -31,7 +31,8 @@ type Options struct {
 	// properties a credentials source.
 	Tool string
 	// ToolVersion is the build tool's version, if known; whether sbt uses
-	// settings.xml mirrors depends on it.
+	// settings.xml mirrors and how Maven splits .mvn/maven.config depend
+	// on it.
 	ToolVersion string
 	// ProjectDir is the build root, whose gradle.properties Gradle reads.
 	ProjectDir string

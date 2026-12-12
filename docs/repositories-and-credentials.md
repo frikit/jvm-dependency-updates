@@ -163,7 +163,8 @@ files, as Maven reads them:
   `--global-settings` from `.mvn/maven.config` and `MAVEN_ARGS`. A file
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
   path is resolved from the build root; `${maven.multiModuleProjectDirectory}`
-  and `${user.home}` are expanded.
+  and `${user.home}` are expanded. `.mvn/maven.config` is read as the Maven
+  that runs reads it (see [below](#how-mvnmavenconfig-is-read)).
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. That is the wrapper's distribution in
   `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`) when the build has `mvnw`,
@@ -193,6 +194,32 @@ never names a file you did not name: without `-s`, Maven reads
 `~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
 quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`
 script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
+
+#### How `.mvn/maven.config` is read
+
+jvmup splits `.mvn/maven.config` as the Maven that runs the build splits it
+(checked with Maven 3.8.8 and 3.10.3). The version is the model's
+`toolVersion`: the wrapper's Maven, else the Maven that ran. When it is not
+known, jvmup reads the file as Maven 3.9 and later
+do: every current Maven does, and a file with one option or value per line
+reads the same under both rules.
+
+* **Maven 3.9 and later** take each line as one argument, exactly as
+  written; Maven 3.9.3 and later skip lines that start with `#`. The line
+  `-s ci.xml` gives `-s` the value ` ci.xml`, with a leading space, so Maven
+  and jvmup both stop with "settings file does not exist". Put the option
+  and its value on separate lines, or write `-sci.xml` or `--settings=ci.xml`.
+  The line `-gs g.xml` is not an option at all; Maven stops on it.
+* **Maven before 3.9** splits the whole file at white space. A comment line
+  is split too, and Maven stops on it.
+
+Either way, Maven then joins an argument that starts with `"` with the ones
+after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and
+jvmup does the same. `-sci.xml`, `-s=ci.xml`, `--settings=ci.xml` and
+`-gs=g.xml` all name the file, in `.mvn/maven.config` and in `MAVEN_ARGS`.
+The `-Dsettings.security=...` line follows the same rules: with Maven 3.9
+and later, the rest of the line is the value. Maven before 3.9 ignores
+`MAVEN_ARGS`, so jvmup does not read `-Dsettings.security` there for it.
 
 **Encrypted passwords.** A server or proxy password encrypted with
 `settings-security.xml` (the `{...}` that `mvn --encrypt-password` prints,

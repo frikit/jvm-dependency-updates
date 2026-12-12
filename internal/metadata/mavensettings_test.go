@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -27,13 +28,14 @@ func TestMavenSettingsFiles(t *testing.T) {
 	noMvn := func(string) (string, error) { return "", errors.New("not found") }
 	type want struct{ global, user string }
 	cases := []struct {
-		name  string
-		maven bool
-		files map[string]string // under the build directory
-		home  map[string]string // under the home directory
-		env   map[string]string
-		mvn   string // mvn on PATH, under the home directory
-		want  want   // paths: "build:" or "home:" prefixed, slash-separated
+		name    string
+		maven   bool
+		version string            // of the Maven that runs the build
+		files   map[string]string // under the build directory
+		home    map[string]string // under the home directory
+		env     map[string]string
+		mvn     string // mvn on PATH, under the home directory
+		want    want   // paths: "build:" or "home:" prefixed, slash-separated
 	}{
 		{name: "not a Maven build ignores maven.config", maven: false,
 			files: map[string]string{".mvn/maven.config": "-s other.xml\n"},
@@ -43,18 +45,35 @@ func TestMavenSettingsFiles(t *testing.T) {
 		{name: "-s on its own line", maven: true,
 			files: map[string]string{".mvn/maven.config": "-B\n-s\n.mvn/settings.xml\n"},
 			want:  want{user: "build:.mvn/settings.xml"}},
-		{name: "-s and value on one line, -gs", maven: true,
+		{name: "before 3.9: -s and value on one line, -gs", maven: true, version: "3.8.8",
 			files: map[string]string{".mvn/maven.config": "-s .mvn/settings.xml -gs conf/global.xml\n"},
 			want:  want{user: "build:.mvn/settings.xml", global: "build:conf/global.xml"}},
+		// Maven 3.10.3 reads the line as -s with the value
+		// " .mvn/settings.xml -gs conf/global.xml", which does not exist.
+		{name: "3.9+: -s and value on one line is one argument", maven: true, version: "3.10.3",
+			files: map[string]string{".mvn/maven.config": "-s .mvn/settings.xml -gs conf/global.xml\n"},
+			want:  want{user: "build: .mvn/settings.xml -gs conf/global.xml"}},
+		{name: "unknown version: one argument per line", maven: true,
+			files: map[string]string{".mvn/maven.config": "-s ci.xml\n"},
+			want:  want{user: "build: ci.xml"}},
+		{name: "3.9+: -gs and value on one line is not an option", maven: true, version: "3.9.9",
+			files: map[string]string{".mvn/maven.config": "-gs g.xml\n"},
+			want:  want{user: "home:.m2/settings.xml"}},
+		{name: "attached and = values", maven: true, version: "3.10.3",
+			files: map[string]string{".mvn/maven.config": "-sci.xml\n-gs=g.xml\n"},
+			want:  want{user: "build:ci.xml", global: "build:g.xml"}},
+		{name: "before 3.9: wrapper version", maven: true, version: "3.8.8",
+			files: map[string]string{".mvn/maven.config": "-s ci.xml\n"},
+			want:  want{user: "build:ci.xml"}},
 		{name: "long options with =", maven: true,
-			files: map[string]string{".mvn/maven.config": "--settings=${maven.multiModuleProjectDirectory}/ci.xml --global-settings=g.xml\n"},
+			files: map[string]string{".mvn/maven.config": "--settings=${maven.multiModuleProjectDirectory}/ci.xml\n--global-settings=g.xml\n"},
 			want:  want{user: "build:ci.xml", global: "build:g.xml"}},
 		{name: "MAVEN_ARGS after maven.config wins", maven: true,
 			files: map[string]string{".mvn/maven.config": "-s a.xml\n"},
 			env:   map[string]string{"MAVEN_ARGS": "-B --settings b.xml"},
 			want:  want{user: "build:b.xml"}},
 		{name: "user.home in the path", maven: true,
-			files: map[string]string{".mvn/maven.config": "-s ${user.home}/work.xml\n"},
+			files: map[string]string{".mvn/maven.config": "-s\n${user.home}/work.xml\n"},
 			want:  want{user: "home:work.xml"}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
@@ -105,6 +124,7 @@ func TestMavenSettingsFiles(t *testing.T) {
 			env := mavenEnv{
 				getenv:   func(k string) string { return resolve(tc.env[k]) },
 				lookPath: noMvn,
+				version:  tc.version,
 			}
 			if tc.mvn != "" {
 				env.lookPath = func(string) (string, error) { return resolve("home:" + tc.mvn), nil }
@@ -120,13 +140,37 @@ func TestMavenSettingsFiles(t *testing.T) {
 	}
 }
 
+// The Maven version in the model (Options.ToolVersion) decides how jvmup
+// reads .mvn/maven.config, as that Maven reads it (#17): with Maven 3.10.3
+// the line "-s ci.xml" names the file " ci.xml", which does not exist, and
+// the build and jvmup fail alike; Maven 3.8.8 reads ci.xml.
+func TestMavenConfigFollowsToolVersion(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mvn/maven.config": "-s ci.xml\n",
+		"ci.xml":            `<settings><servers><server><id>corp</id><username>ci</username><password>p1</password></server></servers></settings>`,
+	})
+	for _, v := range []string{"3.8.8", "3.8.1"} {
+		s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: v, ProjectDir: dir})
+		if err != nil || len(s.Servers) != 1 || s.Servers[0].Username != "ci" {
+			t.Errorf("%s: got %+v, %v", v, s.Servers, err)
+		}
+	}
+	for _, v := range []string{"", "3.9.0", "3.10.3", "4.0.0"} {
+		_, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: v, ProjectDir: dir})
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, " ci.xml")) {
+			t.Errorf("%q: got %v", v, err)
+		}
+	}
+}
+
 // The user settings win over the global settings, entry by entry, and a
 // server from a file named with -s says so in its source.
 func TestGlobalAndUserSettings(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
 	global := filepath.Join(dir, "global.xml")
 	writeFiles(t, dir, map[string]string{
-		".mvn/maven.config": "-s ci.xml -gs global.xml\n",
+		".mvn/maven.config": "-s\nci.xml\n-gs\nglobal.xml\n",
 		"ci.xml": `<settings><servers><server><id>corp</id><username>ci</username><password>p1</password></server></servers>
 <mirrors><mirror><id>m</id><mirrorOf>central</mirrorOf><url>https://user.example/</url></mirror></mirrors></settings>`,
 		"global.xml": `<settings><servers>
@@ -188,7 +232,7 @@ func TestReadMavenInvocation(t *testing.T) {
 	env := mavenEnv{goos: "linux", getenv: func(k string) string {
 		return map[string]string{"MAVEN_ARGS": "-Dsha1=abc -P !slow", "MAVEN_OPTS": "-Dboth=opts -Dq='a b'"}[k]
 	}}
-	inv := readMavenInvocation(dir, true, env)
+	inv := readMavenInvocation(dir, env)
 	if !slices.Equal(inv.Config, []string{"-Drevision=1.0.0 -Da=x", "-Pci", "-Db=with space"}) {
 		t.Errorf("config %q", inv.Config)
 	}
@@ -199,10 +243,12 @@ func TestReadMavenInvocation(t *testing.T) {
 	if !maps.Equal(inv.JVMProperties, want) {
 		t.Errorf("JVM properties %q", inv.JVMProperties)
 	}
-	if inv := readMavenInvocation(dir, false, env); !slices.Equal(inv.Config, []string{"-Drevision=1.0.0", "-Da=x", "-Pci", "-Db=with", "space"}) {
-		t.Errorf("before 3.9: config %q", inv.Config)
+	// Maven 3.8.8 splits the whole file, comments too, and ignores MAVEN_ARGS.
+	env.version = "3.8.8"
+	if inv := readMavenInvocation(dir, env); !slices.Equal(inv.Config, []string{"-Drevision=1.0.0", "-Da=x", "#", "comment", "-Pci", "-Db=with", "space"}) || inv.Args != nil {
+		t.Errorf("before 3.9: config %q, args %q", inv.Config, inv.Args)
 	}
-	if inv := readMavenInvocation(t.TempDir(), true, mavenEnv{getenv: func(string) string { return "" }}); inv.Config != nil || inv.Args != nil || len(inv.JVMProperties) != 0 {
+	if inv := readMavenInvocation(t.TempDir(), mavenEnv{getenv: func(string) string { return "" }}); inv.Config != nil || inv.Args != nil || len(inv.JVMProperties) != 0 {
 		t.Errorf("empty: %+v", inv)
 	}
 }

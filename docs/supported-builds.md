@@ -81,7 +81,8 @@ jvmup reads the POM files itself. It never downloads anything for this.
   `revision`, `sha1` and `changelist` from outside its own properties.
   Maven 3.9 and later read `.mvn/maven.config` one option per line; for an
   older Maven (from the wrapper or `mvn -v`) it is split at white space and
-  `MAVEN_ARGS` is ignored, as that Maven does.
+  `MAVEN_ARGS` is ignored, as that Maven does. The settings files are found
+  with the same rules ([details](repositories-and-credentials.md#how-mvnmavenconfig-is-read)).
 * **Profiles.** From 0.10.2 they are activated as Maven 3.10.3 activates
   them, for each POM: `-P` from `.mvn/maven.config` and `MAVEN_ARGS`
   (`!id` or `-id` deactivates), `<activeByDefault>` (off when another
