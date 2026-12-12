@@ -172,7 +172,7 @@ func buildError(root, command string, err error, key, tail string, settings meta
 	if unresolvable.MatchString(key) {
 		fmt.Fprintf(&b, "Maven settings: %s.\n", describeSettings(settings))
 		if settings.UserFrom == "" {
-			b.WriteString(`If this build's repositories, mirrors or credentials are in another settings file, name it: run jvmup with MAVEN_ARGS="-s <file>", or add the line "-s <file>" to .mvn/maven.config.` + "\n")
+			b.WriteString(`If this build's repositories, mirrors or credentials are in another settings file, name it: run jvmup with MAVEN_ARGS="-s <file>", or add the lines "-s" and "<file>" to .mvn/maven.config.` + "\n")
 		} else {
 			fmt.Fprintf(&b, "Check that %s declares the repository or a mirror of it, and its credentials.\n", settings.User)
 		}
