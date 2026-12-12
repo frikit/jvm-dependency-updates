@@ -1,6 +1,9 @@
 package metadata
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,16 +19,31 @@ import (
 )
 
 // proxyDef is a proxy the build tool would use for repositories of one
-// scheme.
+// scheme, or (scheme "socket") the SOCKS proxy the JVM's sockets use.
 type proxyDef struct {
-	scheme   string   // the repository scheme it serves: "http" or "https"
-	proxy    *url.URL // http://[user:password@]host:port
-	nonProxy []string // host patterns that go direct, as http.nonProxyHosts
-	// alsoNonProxy, when set, must name the host too for it to go direct:
-	// the JDK's socket opens a SOCKS connection by socksNonProxyHosts even
-	// where the URL's proxy selection said direct.
-	alsoNonProxy []string
-	source       string // where it was configured, for messages
+	scheme string   // the repository scheme it serves: "http", "https" or "socket"
+	proxy  *url.URL // http://[user:password@]host:port, socks4://host:port or socks5://host:port
+	// nonProxy are host patterns that go direct, as http.nonProxyHosts.
+	nonProxy []string
+	// jdk is true for the JVM's properties, whose patterns the JDK matches
+	// in its own way (jdkNonProxyHost); false for Maven's.
+	jdk bool
+	// err, when set, is why the JVM cannot use the proxy (a port out of
+	// range): its proxy selector throws, so every request it would carry
+	// fails, and jvmup's fail too.
+	err    string
+	source string // where it was configured, for messages
+}
+
+// socks reports whether d is a SOCKS proxy.
+func (d *proxyDef) socks() bool { return strings.HasPrefix(d.proxy.Scheme, "socks") }
+
+// bypasses reports whether host goes direct rather than through d.
+func (d *proxyDef) bypasses(host string) bool {
+	if d.jdk {
+		return jdkNonProxyHost(d.nonProxy, host)
+	}
+	return nonProxyHost(d.nonProxy, host)
 }
 
 // proxyEnvVars are the variables Go's http.ProxyFromEnvironment reads. When
@@ -48,7 +66,7 @@ func proxyFromEnvironment(lookup func(string) (string, bool)) bool {
 // http one; the JVM's https.proxyHost has no such fallback.
 func proxyFor(defs []proxyDef, u *url.URL, httpForHTTPS bool) *proxyDef {
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
+	host := u.Hostname()
 	schemes := []string{scheme}
 	if httpForHTTPS && scheme == "https" {
 		schemes = append(schemes, "http")
@@ -56,8 +74,7 @@ func proxyFor(defs []proxyDef, u *url.URL, httpForHTTPS bool) *proxyDef {
 	for _, s := range schemes {
 		for i := range defs {
 			d := &defs[i]
-			direct := nonProxyHost(d.nonProxy, host) && (d.alsoNonProxy == nil || nonProxyHost(d.alsoNonProxy, host))
-			if d.scheme == s && !direct {
+			if d.scheme == s && !d.bypasses(host) {
 				return d
 			}
 		}
@@ -65,14 +82,49 @@ func proxyFor(defs []proxyDef, u *url.URL, httpForHTTPS bool) *proxyDef {
 	return nil
 }
 
-// nonProxyHost reports whether host matches one of the patterns of
-// http.nonProxyHosts or Maven's nonProxyHosts: the whole host name, case
-// ignored, where * stands for any text (*.example.com, 10.*).
+// nonProxyHost reports whether host matches one of the patterns of Maven's
+// nonProxyHosts: the whole host name, case ignored, where * stands for any
+// text (*.example.com, 10.*).
 func nonProxyHost(patterns []string, host string) bool {
 	host = strings.ToLower(strings.Trim(host, "[]"))
 	for _, p := range patterns {
 		p = strings.ToLower(strings.Trim(strings.TrimSpace(p), "[]"))
 		if p != "" && glob(p, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// jdkNonProxyHost reports whether host matches http.nonProxyHosts or
+// socksNonProxyHosts as the JDK's DefaultProxySelector matches them (JDK 11
+// to 25): case ignored, nothing trimmed, and * a wildcard only at the start
+// or the end of a pattern (*.example.com, 10.*, *corp*); elsewhere it is a
+// plain character. An IPv6 host is matched with its brackets, [::1]. There
+// is no CIDR form: 169.254/16, which macOS puts there, names no host.
+func jdkNonProxyHost(patterns []string, host string) bool {
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	for _, p := range patterns {
+		p = strings.ToLower(p)
+		var ok bool
+		switch {
+		case p == "":
+			continue
+		case p == "*":
+			ok = true
+		case len(p) > 1 && p[0] == '*' && p[len(p)-1] == '*':
+			ok = strings.Contains(host, p[1:len(p)-1])
+		case p[0] == '*':
+			ok = strings.HasSuffix(host, p[1:])
+		case p[len(p)-1] == '*':
+			ok = strings.HasPrefix(host, p[:len(p)-1])
+		default:
+			ok = p == host
+		}
+		if ok {
 			return true
 		}
 	}
@@ -105,12 +157,6 @@ func splitNonProxyHosts(s string) []string { return strings.Split(s, "|") }
 
 // proxyURL builds http://user:password@host:port. port "" is the default.
 func proxyURL(host, port, defaultPort, user, password string) (*url.URL, bool) {
-	return schemeProxyURL("http", host, port, defaultPort, user, password)
-}
-
-// schemeProxyURL builds scheme://user:password@host:port, for "http" and
-// "socks5" proxies.
-func schemeProxyURL(scheme, host, port, defaultPort, user, password string) (*url.URL, bool) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil, false
@@ -121,11 +167,47 @@ func schemeProxyURL(scheme, host, port, defaultPort, user, password string) (*ur
 	if n, err := strconv.Atoi(port); err != nil || n <= 0 || n > 65535 {
 		return nil, false
 	}
-	u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(host, "[]"), port)}
+	u := &url.URL{Scheme: "http", Host: net.JoinHostPort(strings.Trim(host, "[]"), port)}
 	if user != "" {
 		u.User = url.UserPassword(user, password)
 	}
 	return u, true
+}
+
+// jvmInteger reads an integer system property as the JDK's NetProperties
+// does, with Integer.decode: an optional sign, then decimal, 0x or # for
+// hexadecimal, or a leading 0 for octal, with no white space, in the int
+// range. ok is false for anything else, which the JDK replaces by its
+// default.
+func jvmInteger(s string) (n int64, ok bool) {
+	neg := false
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		neg, s = s[0] == '-', s[1:]
+	}
+	base := 10
+	switch {
+	case strings.HasPrefix(s, "0x"), strings.HasPrefix(s, "0X"):
+		base, s = 16, s[2:]
+	case strings.HasPrefix(s, "#"):
+		base, s = 16, s[1:]
+	case strings.HasPrefix(s, "0") && len(s) > 1:
+		base, s = 8, s[1:]
+	}
+	if s == "" || s[0] == '-' || s[0] == '+' {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, base, 32)
+	if err != nil {
+		return 0, false
+	}
+	n = int64(v)
+	if neg {
+		n = -n
+	}
+	if n > 1<<31-1 || n < -1<<31 {
+		return 0, false
+	}
+	return n, true
 }
 
 // jvmProperty is a -D system property and where it was set.
@@ -181,7 +263,8 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 // jvmProxyProperties returns the JVM system properties the build tool's JVM
 // starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool,
 // and the options files and variables of sbt (with its global sbtopts),
-// Mill and Gradle (with org.gradle.jvmargs and systemProp.* properties).
+// Mill, scala-cli and Gradle (with org.gradle.jvmargs and systemProp.*
+// properties).
 // Maven is not here: it uses settings.xml proxies. When jvmup runs Gradle
 // or sbt, the properties of its JVM replace these (buildProxyProperties).
 func jvmProxyProperties(tool, projectDir, home string, getenv func(string) string) map[string]jvmProperty {
@@ -230,6 +313,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("SBT_OPTS")
 	case "mill":
 		file(".mill-jvm-opts")
+		env("JAVA_OPTS")
+	case "scala-cli":
+		// The options scala-cli applies to its own JVM, as for mirrors
+		// (coursierEnv).
+		file(".scala-jvmopts")
+		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
 	case "gradle":
 		env("JAVA_OPTS")
@@ -356,68 +445,89 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 }
 
 // jvmProxies turns JVM proxy properties into proxies, as the JDK's default
-// ProxySelector, which Gradle and coursier use, picks them: for an https
-// repository https.proxyHost, else the legacy proxyHost, else
-// socksProxyHost; for an http one the same with http.proxyHost. The port is
-// the matching proxyPort (for an HTTP proxy, the other prefix's when it is
-// missing), else 443, 80 or 1080. Hosts in http.nonProxyHosts go direct.
-// A SOCKS proxy is skipped, under Gradle (whose HTTP client leaves SOCKS to
-// the socket), for hosts in socksNonProxyHosts, and elsewhere (a
-// URLConnection, as in coursier) only for hosts in both lists; checked with
-// Gradle 9.9 and sbt 1.9 through a logging proxy. With auth (Gradle),
-// http(s).proxyUser and http(s).proxyPassword are sent to an
-// http(s).proxyHost proxy too; the JVM itself does not read them, and
-// coursier in sbt does not either.
+// ProxySelector, which Gradle and coursier use, picks them (checked with
+// JDK 17 and 21, Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
+//
+//   - For an https repository https.proxyHost, else the legacy proxyHost,
+//     else socksProxyHost; for an http one the same with http.proxyHost.
+//     Hosts in http.nonProxyHosts go direct.
+//   - The port is the first of the matching proxyPort and, for an HTTP
+//     proxy, the other prefix's that is a non-zero integer (an invalid one
+//     counts as missing), else 443, 80 or 1080. A port out of range makes
+//     the JVM fail the request, and jvmup too.
+//   - A SOCKS proxy speaks SOCKS5, or SOCKS4 with socksProxyVersion=4.
+//     Gradle's HTTP client leaves SOCKS to the socket, so under Gradle no
+//     repository uses it this way; coursier's URLConnection does.
+//
+// The last def, scheme "socket", is socksProxyHost as every socket of the
+// JVM uses it, for hosts not in socksNonProxyHosts: those the selector
+// sends direct, and under Gradle the connection to an HTTP proxy too.
+//
+// Proxy credentials: Gradle sends http(s).proxyUser and
+// http(s).proxyPassword to an http(s).proxyHost proxy; Mill and scala-cli
+// send what coursier's proxy Authenticator gives (coursierProxyAuth). The
+// JVM itself, sbt and the other tools send none, to any proxy, and no tool
+// sends java.net.socks.username: the JDK offers a SOCKS5 proxy the user
+// name with no password.
 func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 	var defs []proxyDef
 	value := func(name string) string { return strings.TrimSpace(props[name].value) }
+	version := "socks5"
+	if v, ok := jvmInteger(props["socksProxyVersion"].value); ok && v == 4 {
+		version = "socks4"
+	}
+	build := func(scheme, from string, ports []string, defaultPort int64) proxyDef {
+		port, err := jvmProxyPort(props, ports, defaultPort)
+		u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(value(from), "[]"), strconv.FormatInt(port, 10))}
+		return proxyDef{proxy: u, jdk: true, err: err, source: "-D" + from + " (" + props[from].source + ")"}
+	}
 	for _, scheme := range []string{"https", "http"} {
-		def := map[string]string{"https": "443", "http": "80"}[scheme]
-		var u *url.URL
-		var ok bool
-		var from string
-		nonProxy := jdkNonProxyHosts(props, "http.nonProxyHosts")
+		defaultPort := map[string]int64{"https": 443, "http": 80}[scheme]
+		var d proxyDef
 		switch {
 		case value(scheme+".proxyHost") != "":
-			from = scheme + ".proxyHost"
-			port := value(scheme + ".proxyPort")
-			if port == "" {
-				port = value("proxyPort")
+			from := scheme + ".proxyHost"
+			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
+			if user := props[scheme+".proxyUser"].value; tool == "gradle" && user != "" {
+				d.proxy.User = url.UserPassword(user, props[scheme+".proxyPassword"].value)
 			}
-			user, password := "", ""
-			if tool == "gradle" {
-				user, password = props[scheme+".proxyUser"].value, props[scheme+".proxyPassword"].value
+			if coursierProxyTools[tool] {
+				d.proxy.User = coursierProxyAuth(props, props[from].value, d.proxy.Port())
 			}
-			u, ok = proxyURL(value(from), port, def, user, password)
 		case value("proxyHost") != "":
-			from = "proxyHost"
-			port := value("proxyPort")
-			if port == "" {
-				port = value(scheme + ".proxyPort")
+			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
+			if coursierProxyTools[tool] {
+				d.proxy.User = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port())
 			}
-			u, ok = proxyURL(value(from), port, def, "", "")
-		case value("socksProxyHost") != "":
-			from = "socksProxyHost"
-			u, ok = schemeProxyURL("socks5", value(from), value("socksProxyPort"), "1080", "", "")
-		}
-		if !ok {
+		case value("socksProxyHost") != "" && tool != "gradle":
+			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
+		default:
 			continue
 		}
-		d := proxyDef{scheme: scheme, proxy: u, nonProxy: nonProxy, source: "-D" + from + " (" + props[from].source + ")"}
-		if from == "socksProxyHost" {
-			socks := jdkNonProxyHosts(props, "socksNonProxyHosts")
-			if tool == "gradle" {
-				d.nonProxy = socks
-			} else {
-				d.alsoNonProxy = socks
-				if d.alsoNonProxy == nil {
-					d.alsoNonProxy = []string{}
-				}
-			}
-		}
+		d.scheme, d.nonProxy = scheme, jdkNonProxyHosts(props, "http.nonProxyHosts")
+		defs = append(defs, d)
+	}
+	if value("socksProxyHost") != "" {
+		d := build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
+		d.scheme, d.nonProxy = "socket", jdkNonProxyHosts(props, "socksNonProxyHosts")
 		defs = append(defs, d)
 	}
 	return defs
+}
+
+// jvmProxyPort is the proxy port the JDK picks: the first of names that is
+// a non-zero integer, else defaultPort. err is set for a port out of range.
+func jvmProxyPort(props map[string]jvmProperty, names []string, defaultPort int64) (port int64, err string) {
+	for _, name := range names {
+		p := props[name]
+		if n, ok := jvmInteger(p.value); ok && n != 0 {
+			if n < 0 || n > 65535 {
+				return n, fmt.Sprintf("-D%s=%s (%s) is out of range, so the JVM fails every request through that proxy", name, p.value, p.source)
+			}
+			return n, ""
+		}
+	}
+	return defaultPort, ""
 }
 
 // buildProxyProperties are the proxy properties the exporter read inside
@@ -434,16 +544,78 @@ func buildProxyProperties(tool string, values model.JVMProperties) map[string]jv
 	return props
 }
 
+// route is how a request reaches its repository: through the HTTP proxy
+// http, if set; through the SOCKS proxy socks, if set, which then carries
+// the connection to the HTTP proxy or to the repository; else directly.
+type route struct{ http, socks *proxyDef }
+
+// routeKey holds a request's route in its context, for the transport's
+// Proxy and DialContext functions.
+type routeKey struct{}
+
+// route picks the proxies for u as the build tool's JVM would. Without an
+// HTTP proxy, or under Gradle (whose HTTP client opens plain sockets) also
+// with one, the connection goes through the socket's SOCKS proxy unless
+// socksNonProxyHosts names its host. coursier's URLConnection connects to
+// an HTTP proxy without SOCKS (checked with sbt 1.13 and a plain JVM).
+func (s *settings) route(u *url.URL) (route, error) {
+	var r route
+	d := proxyFor(s.proxies, u, s.httpForHTTPS)
+	if d != nil && d.err != "" {
+		return r, errors.New(d.err)
+	}
+	host := u.Hostname()
+	switch {
+	case d != nil && d.socks():
+		return route{socks: d}, nil
+	case d != nil:
+		r.http = d
+		if !s.socksForProxy {
+			return r, nil
+		}
+		host = d.proxy.Hostname()
+	}
+	for i := range s.proxies {
+		sd := &s.proxies[i]
+		if sd.scheme != "socket" || sd.bypasses(host) {
+			continue
+		}
+		if sd.err != "" {
+			return r, errors.New(sd.err)
+		}
+		r.socks = sd
+		break
+	}
+	return r, nil
+}
+
 // proxy is the http.Transport Proxy function: the environment's proxy when
-// HTTPS_PROXY or HTTP_PROXY is set, else the build tool's, if any.
+// HTTPS_PROXY or HTTP_PROXY is set, else the build tool's HTTP proxy, if
+// any. SOCKS proxies are left to dial.
 func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 	if s.proxyEnv {
 		return http.ProxyFromEnvironment(req)
 	}
-	if d := proxyFor(s.proxies, req.URL, s.httpForHTTPS); d != nil {
-		return d.proxy, nil
+	r, ok := req.Context().Value(routeKey{}).(route)
+	if !ok {
+		var err error
+		if r, err = s.route(req.URL); err != nil {
+			return nil, err
+		}
+	}
+	if r.http != nil {
+		return r.http.proxy, nil
 	}
 	return nil, nil
+}
+
+// dial is the http.Transport DialContext function: through the SOCKS proxy
+// of the request's route, if it has one, else directly.
+func (s *settings) dial(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error) {
+	if r, ok := ctx.Value(routeKey{}).(route); ok && r.socks != nil && !s.proxyEnv {
+		return dialSOCKS(ctx, d, r.socks.proxy, addr)
+	}
+	return d.DialContext(ctx, network, addr)
 }
 
 // mavenProxies are the active settings.xml proxies, in order. Maven uses
@@ -487,11 +659,29 @@ func (s *settings) proxyHint(u *url.URL) string {
 		}
 		return ""
 	}
-	if d := proxyFor(s.proxies, u, s.httpForHTTPS); d != nil {
-		return " (through proxy " + d.proxy.Host + " from " + d.source + ")"
+	// A route that cannot be used fails with its own message.
+	r, err := s.route(u)
+	switch {
+	case err != nil:
+		return ""
+	case r.http != nil && r.socks != nil:
+		return " (through proxy " + r.http.proxy.Host + " from " + r.http.source + ", reached through " + proxyName(r.socks) + ")"
+	case r.http != nil:
+		return " (through proxy " + r.http.proxy.Host + " from " + r.http.source + ")"
+	case r.socks != nil:
+		return " (through " + proxyName(r.socks) + ")"
 	}
 	if len(s.proxyNotes) > 0 {
 		return " (no proxy: " + strings.Join(s.proxyNotes, "; ") + ")"
 	}
 	return ""
+}
+
+// proxyName names a SOCKS proxy and where it was set.
+func proxyName(d *proxyDef) string {
+	kind := "SOCKS proxy "
+	if d.proxy.Scheme == "socks4" {
+		kind = "SOCKS4 proxy "
+	}
+	return kind + d.proxy.Host + " from " + d.source
 }

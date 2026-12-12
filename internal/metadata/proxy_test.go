@@ -247,18 +247,19 @@ func TestJVMProxies(t *testing.T) {
 	if d := defs[1]; d.scheme != "http" || d.proxy.String() != "http://h.example.com:3128" {
 		t.Errorf("http: %s", d.proxy)
 	}
-	if !nonProxyHost(defs[0].nonProxy, "localhost") || nonProxyHost(defs[0].nonProxy, "repo.example.com") {
+	if !defs[0].bypasses("localhost") || defs[0].bypasses("repo.example.com") {
 		t.Errorf("JDK default nonProxyHosts: %v", defs[0].nonProxy)
 	}
 	// Since JDK 11 the defaults are added to a non-empty http.nonProxyHosts.
+	// A port that is not a number is the default port, as in the JDK.
 	props["http.nonProxyHosts"] = jvmProperty{"*.corp", "x"}
 	props["http.proxyPort"] = jvmProperty{"not a port", "x"}
 	defs = jvmProxies(props, "gradle")
-	if len(defs) != 1 || !nonProxyHost(defs[0].nonProxy, "localhost") || !nonProxyHost(defs[0].nonProxy, "a.corp") || nonProxyHost(defs[0].nonProxy, "b.example") {
-		t.Errorf("explicit nonProxyHosts, bad port dropped: %v", defs)
+	if len(defs) != 2 || !defs[0].bypasses("localhost") || !defs[0].bypasses("a.corp") || defs[0].bypasses("b.example") || defs[1].proxy.Host != "h.example.com:80" {
+		t.Errorf("explicit nonProxyHosts, bad port: %v", defs)
 	}
 	props["http.nonProxyHosts"] = jvmProperty{"", "x"}
-	if defs = jvmProxies(props, "gradle"); nonProxyHost(defs[0].nonProxy, "localhost") {
+	if defs = jvmProxies(props, "gradle"); defs[0].bypasses("localhost") {
 		t.Errorf("empty nonProxyHosts: %v", defs[0].nonProxy)
 	}
 	if defs := jvmProxies(map[string]jvmProperty{"https.proxyHost": {"", "x"}}, "gradle"); len(defs) != 0 {
@@ -266,52 +267,163 @@ func TestJVMProxies(t *testing.T) {
 	}
 }
 
+// routeOf describes how a request to u goes with the JVM properties props
+// under tool: "" for direct, the proxy URL, "<http> via <socks>" for an HTTP
+// proxy reached through SOCKS, or "error: ..." when the JVM fails it.
+func routeOf(props map[string]string, tool string, u *url.URL) string {
+	p := map[string]jvmProperty{}
+	for k, v := range props {
+		p[k] = jvmProperty{v, "X"}
+	}
+	s := settings{proxies: jvmProxies(p, tool), socksForProxy: tool == "gradle"}
+	r, err := s.route(u)
+	switch {
+	case err != nil:
+		return "error: " + err.Error()
+	case r.http != nil && r.socks != nil:
+		return r.http.proxy.String() + " via " + r.socks.proxy.String()
+	case r.http != nil:
+		return r.http.proxy.String()
+	case r.socks != nil:
+		return r.socks.proxy.String()
+	}
+	return ""
+}
+
 // The fallbacks of the JDK's DefaultProxySelector (checked with its JDK 11,
-// 17 and 21 sources): https.proxyHost, else proxyHost, else socksProxyHost.
+// 17 and 21 sources and with a logging proxy): https.proxyHost, else
+// proxyHost, else socksProxyHost; sockets go through socksProxyHost unless
+// socksNonProxyHosts names the host.
 func TestJVMProxyFallbacks(t *testing.T) {
 	central, _ := url.Parse("https://repo.maven.apache.org/maven2/x")
 	plain, _ := url.Parse("http://repo.example.com/x")
 	local, _ := url.Parse("https://localhost:8443/x")
 	for _, tc := range []struct {
-		name       string
-		props      map[string]string
-		tool       string
-		u          *url.URL
-		want, from string // proxy URL and source; "" for direct
+		name  string
+		props map[string]string
+		tool  string
+		u     *url.URL
+		want  string
 	}{
-		{"https.proxyPort missing: proxyPort", map[string]string{"https.proxyHost": "a", "proxyPort": "81"}, "sbt", central, "http://a:81", "-Dhttps.proxyHost (X)"},
-		{"legacy proxyHost serves https", map[string]string{"proxyHost": "legacy", "proxyPort": "3128"}, "sbt", central, "http://legacy:3128", "-DproxyHost (X)"},
-		{"legacy proxyHost serves http", map[string]string{"proxyHost": "legacy"}, "sbt", plain, "http://legacy:80", "-DproxyHost (X)"},
-		{"legacy proxyHost on https, port from https.proxyPort", map[string]string{"proxyHost": "legacy", "https.proxyPort": "8443"}, "gradle", central, "http://legacy:8443", "-DproxyHost (X)"},
-		{"legacy proxy has no auth", map[string]string{"proxyHost": "legacy", "https.proxyUser": "u", "https.proxyPassword": "p"}, "gradle", central, "http://legacy:443", "-DproxyHost (X)"},
-		{"scheme property wins over legacy", map[string]string{"proxyHost": "legacy", "https.proxyHost": "a"}, "sbt", central, "http://a:443", "-Dhttps.proxyHost (X)"},
-		{"legacy wins over SOCKS", map[string]string{"proxyHost": "legacy", "socksProxyHost": "s"}, "sbt", central, "http://legacy:443", "-DproxyHost (X)"},
-		{"SOCKS", map[string]string{"socksProxyHost": "s", "socksProxyPort": "1081"}, "sbt", central, "socks5://s:1081", "-DsocksProxyHost (X)"},
-		{"SOCKS default port", map[string]string{"socksProxyHost": "s"}, "gradle", plain, "socks5://s:1080", "-DsocksProxyHost (X)"},
-		{"SOCKS keeps localhost direct", map[string]string{"socksProxyHost": "s"}, "sbt", local, "", ""},
+		{"https.proxyPort missing: proxyPort", map[string]string{"https.proxyHost": "a", "proxyPort": "81"}, "sbt", central, "http://a:81"},
+		{"legacy proxyHost serves https", map[string]string{"proxyHost": "legacy", "proxyPort": "3128"}, "sbt", central, "http://legacy:3128"},
+		{"legacy proxyHost serves http", map[string]string{"proxyHost": "legacy"}, "sbt", plain, "http://legacy:80"},
+		{"legacy proxyHost on https, port from https.proxyPort", map[string]string{"proxyHost": "legacy", "https.proxyPort": "8443"}, "gradle", central, "http://legacy:8443"},
+		{"legacy proxy has no auth", map[string]string{"proxyHost": "legacy", "https.proxyUser": "u", "https.proxyPassword": "p"}, "gradle", central, "http://legacy:443"},
+		{"scheme property wins over legacy", map[string]string{"proxyHost": "legacy", "https.proxyHost": "a"}, "sbt", central, "http://a:443"},
+		{"legacy wins over SOCKS", map[string]string{"proxyHost": "legacy", "socksProxyHost": "s"}, "sbt", central, "http://legacy:443"},
+		{"SOCKS", map[string]string{"socksProxyHost": "s", "socksProxyPort": "1081"}, "sbt", central, "socks5://s:1081"},
+		{"SOCKS default port", map[string]string{"socksProxyHost": "s"}, "gradle", plain, "socks5://s:1080"},
+		{"SOCKS keeps localhost direct", map[string]string{"socksProxyHost": "s"}, "sbt", local, ""},
+		{"SOCKS4", map[string]string{"socksProxyHost": "s", "socksProxyVersion": "4"}, "sbt", central, "socks4://s:1080"},
+		{"SOCKS4 in hexadecimal", map[string]string{"socksProxyHost": "s", "socksProxyVersion": "0x4"}, "gradle", central, "socks4://s:1080"},
+		{"another socksProxyVersion is SOCKS5", map[string]string{"socksProxyHost": "s", "socksProxyVersion": "four"}, "sbt", central, "socks5://s:1080"},
 		// coursier's URLConnection goes direct only for hosts in both lists.
-		{"sbt: http.nonProxyHosts alone keeps SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "sbt", central, "socks5://s:1080", "-DsocksProxyHost (X)"},
-		{"sbt: socksNonProxyHosts alone keeps SOCKS", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "sbt", central, "socks5://s:1080", "-DsocksProxyHost (X)"},
-		{"sbt: both lists go direct", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org", "socksNonProxyHosts": "repo.*"}, "sbt", central, "", ""},
-		{"sbt: empty socksNonProxyHosts never goes direct", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": ""}, "sbt", local, "socks5://s:1080", "-DsocksProxyHost (X)"},
-		{"Gradle: socksNonProxyHosts for SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "gradle", central, "socks5://s:1080", "-DsocksProxyHost (X)"},
-		{"Gradle: socksNonProxyHosts", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "gradle", central, "", ""},
-		{"bad SOCKS port", map[string]string{"socksProxyHost": "s", "socksProxyPort": "x"}, "sbt", central, "", ""},
-		{"blank host", map[string]string{"proxyHost": " "}, "sbt", central, "", ""},
+		{"sbt: http.nonProxyHosts alone keeps SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "sbt", central, "socks5://s:1080"},
+		{"sbt: socksNonProxyHosts alone keeps SOCKS", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "sbt", central, "socks5://s:1080"},
+		{"sbt: both lists go direct", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org", "socksNonProxyHosts": "repo.*"}, "sbt", central, ""},
+		{"sbt: empty socksNonProxyHosts never goes direct", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": ""}, "sbt", local, "socks5://s:1080"},
+		{"Gradle: socksNonProxyHosts for SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "gradle", central, "socks5://s:1080"},
+		{"Gradle: socksNonProxyHosts", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "gradle", central, ""},
+		{"bad SOCKS port is 1080, never proxyPort", map[string]string{"socksProxyHost": "s", "socksProxyPort": "x", "proxyPort": "9000"}, "sbt", central, "socks5://s:1080"},
+		{"blank host", map[string]string{"proxyHost": " "}, "sbt", central, ""},
+		// An HTTP proxy and a SOCKS proxy together: hosts the HTTP proxy
+		// skips go through SOCKS; Gradle also reaches the HTTP proxy
+		// through it, coursier does not (checked with Gradle 9.9.4, sbt
+		// 1.13.2 and a logging proxy).
+		{"sbt: HTTP proxy direct", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "socksProxyHost": "s", "socksNonProxyHosts": ""}, "sbt", central, "http://p:3128"},
+		{"Gradle: HTTP proxy through SOCKS", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "socksProxyHost": "s"}, "gradle", central, "http://p:3128 via socks5://s:1080"},
+		{"Gradle: HTTP proxy in socksNonProxyHosts", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "socksProxyHost": "s", "socksNonProxyHosts": "p"}, "gradle", central, "http://p:3128"},
+		{"sbt: bypassed host through SOCKS", map[string]string{"https.proxyHost": "p", "http.nonProxyHosts": "*.apache.org", "socksProxyHost": "s"}, "sbt", central, "socks5://s:1080"},
+		{"Gradle: bypassed host through SOCKS4", map[string]string{"https.proxyHost": "p", "http.nonProxyHosts": "*.apache.org", "socksProxyHost": "s", "socksProxyVersion": "4"}, "gradle", central, "socks4://s:1080"},
+		{"bypassed host in both lists goes direct", map[string]string{"https.proxyHost": "p", "http.nonProxyHosts": "*.apache.org", "socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "sbt", central, ""},
+		{"http repository with only https.proxyHost goes through SOCKS", map[string]string{"https.proxyHost": "p", "socksProxyHost": "s"}, "sbt", plain, "socks5://s:1080"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			props := map[string]jvmProperty{}
-			for k, v := range tc.props {
-				props[k] = jvmProperty{v, "X"}
-			}
-			got, from := "", ""
-			if d := proxyFor(jvmProxies(props, tc.tool), tc.u, false); d != nil {
-				got, from = d.proxy.String(), d.source
-			}
-			if got != tc.want || from != tc.from {
-				t.Errorf("proxy %q from %q, want %q from %q", got, from, tc.want, tc.from)
+			if got := routeOf(tc.props, tc.tool, tc.u); got != tc.want {
+				t.Errorf("route %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Ports as the JDK reads them (Integer.decode, falling back to the other
+// prefix and then the default; checked with JDK 21's ProxySelector).
+func TestJVMProxyPorts(t *testing.T) {
+	central, _ := url.Parse("https://repo.maven.apache.org/maven2/x")
+	for _, tc := range []struct {
+		props map[string]string
+		want  string
+	}{
+		{map[string]string{"https.proxyPort": "abc"}, "http://p:443"},
+		{map[string]string{"https.proxyPort": "abc", "proxyPort": "9000"}, "http://p:9000"},
+		{map[string]string{"https.proxyPort": "0", "proxyPort": "9000"}, "http://p:9000"},
+		{map[string]string{"https.proxyPort": "0x50"}, "http://p:80"},
+		{map[string]string{"https.proxyPort": "010"}, "http://p:8"},
+		{map[string]string{"https.proxyPort": "#51"}, "http://p:81"},
+		{map[string]string{"https.proxyPort": "+81"}, "http://p:81"},
+		{map[string]string{"https.proxyPort": " 3128"}, "http://p:443"},
+		{map[string]string{"https.proxyPort": "99999999999"}, "http://p:443"},
+		{map[string]string{"https.proxyPort": "99999", "proxyPort": "9000"}, "error: -Dhttps.proxyPort=99999 (X) is out of range, so the JVM fails every request through that proxy"},
+		{map[string]string{"https.proxyPort": "-1"}, "error: -Dhttps.proxyPort=-1 (X) is out of range, so the JVM fails every request through that proxy"},
+		// A proxy the URL does not use cannot fail it.
+		{map[string]string{"https.proxyPort": "-1", "http.nonProxyHosts": "*.apache.org"}, ""},
+	} {
+		tc.props["https.proxyHost"] = "p"
+		if got := routeOf(tc.props, "sbt", central); got != tc.want {
+			t.Errorf("%v: route %q, want %q", tc.props, got, tc.want)
+		}
+	}
+	props := map[string]string{"socksProxyHost": "s", "socksProxyPort": "70000"}
+	if got := routeOf(props, "gradle", central); !strings.HasPrefix(got, "error: -DsocksProxyPort=70000") {
+		t.Errorf("SOCKS port out of range: %q", got)
+	}
+	props["socksNonProxyHosts"] = "*.apache.org"
+	if got := routeOf(props, "gradle", central); got != "" {
+		t.Errorf("SOCKS port out of range, host direct: %q", got)
+	}
+}
+
+func TestJVMInteger(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int64
+		ok   bool
+	}{
+		{"80", 80, true}, {"0x50", 80, true}, {"0X50", 80, true}, {"#50", 80, true}, {"010", 8, true}, {"0", 0, true},
+		{"+81", 81, true}, {"-1", -1, true}, {"-0x10", -16, true}, {"2147483647", 2147483647, true}, {"-2147483648", -2147483648, true},
+		{"", 0, false}, {"abc", 0, false}, {" 80", 0, false}, {"80 ", 0, false}, {"0x", 0, false}, {"-+1", 0, false}, {"0x-1", 0, false},
+		{"08", 0, false}, {"1_0", 0, false}, {"2147483648", 0, false}, {"0x80000000", 0, false}, {"1e3", 0, false},
+	} {
+		if n, ok := jvmInteger(tc.in); n != tc.want || ok != tc.ok {
+			t.Errorf("jvmInteger(%q) = %d, %v, want %d, %v", tc.in, n, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// The JDK's nonProxyHosts patterns, checked with JDK 21's ProxySelector:
+// * is a wildcard only at the start or the end, nothing is trimmed, and a
+// CIDR range, as macOS sets, is a literal that names no host.
+func TestJDKNonProxyHost(t *testing.T) {
+	patterns := splitNonProxyHosts("*.local|169.254/16|a*b.example| spaced.example|10.*|*corp*|" + defaultNonProxyHosts)
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"169.254.1.1", false}, {"169.254/16", true}, {"x.local", true}, {"X.LOCAL", true}, {"aXb.example", false}, {"a*b.example", true},
+		{"spaced.example", false}, {"10.1.2.3", true}, {"my.corp.example", true}, {"LOCALHOST", true}, {"::1", true}, {"[::1]", true},
+		{"::2", false}, {"127.0.0.1", true}, {"0.0.0.0", true}, {"repo.example.com", false},
+	} {
+		if got := jdkNonProxyHost(patterns, tc.host); got != tc.want {
+			t.Errorf("jdkNonProxyHost(%q) = %v", tc.host, got)
+		}
+	}
+	if !jdkNonProxyHost([]string{"*"}, "any") || !jdkNonProxyHost([]string{"**"}, "any") || jdkNonProxyHost([]string{""}, "") {
+		t.Error("* and empty patterns")
+	}
+	// An IPv6 pattern needs its brackets, as the JDK sees the host.
+	if jdkNonProxyHost([]string{"::1"}, "::1") {
+		t.Error("::1 without brackets matched")
 	}
 }
 
@@ -335,7 +447,10 @@ func TestBuildProxyProperties(t *testing.T) {
 			"https.proxyHost": "jvm.example", "https.proxyPort": "2222", "https.proxyUser": "u", "https.proxyPassword": "pw-secret"}},
 			" (through proxy jvm.example:2222 from -Dhttps.proxyHost (Gradle's JVM))"},
 		{"sbt's JVM", "sbt", &model.BuildConfig{ProxyProperties: model.JVMProperties{"socksProxyHost": "socks.example"}},
-			" (through proxy socks.example:1080 from -DsocksProxyHost (sbt's JVM))"},
+			" (through SOCKS proxy socks.example:1080 from -DsocksProxyHost (sbt's JVM))"},
+		{"SOCKS4 and an HTTP proxy in Gradle's JVM", "gradle", &model.BuildConfig{ProxyProperties: model.JVMProperties{
+			"https.proxyHost": "jvm.example", "socksProxyHost": "socks.example", "socksProxyVersion": "4", "https.proxyPassword": "pw-secret"}},
+			" (through proxy jvm.example:443 from -Dhttps.proxyHost (Gradle's JVM), reached through SOCKS4 proxy socks.example:1080 from -DsocksProxyHost (Gradle's JVM))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := readSettings(Options{HomeDir: home, Tool: tc.tool, ProjectDir: dir, Build: tc.build})

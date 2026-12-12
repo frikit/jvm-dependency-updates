@@ -20,7 +20,7 @@ const ProxyFile = "proxy.json"
 var ProxyKeys = []string{
 	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
 	"https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
-	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts",
+	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
 }
 
 // ReadProxyProperties reads the proxy file the exporter wrote. ok is false

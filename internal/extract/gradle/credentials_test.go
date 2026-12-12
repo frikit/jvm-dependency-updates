@@ -480,7 +480,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 		filepath.Join(dir, "settings.gradle"): "rootProject.name = 'proxy'\n",
 		filepath.Join(dir, "gradle.properties"): "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=3128 " +
 			"-Dhttps.proxyPassword=" + password + " -Dhttp.nonProxyHosts=* -DsocksNonProxyHosts=*\n" +
-			"systemProp.socksProxyHost=socks.example\n",
+			"systemProp.socksProxyHost=socks.example\nsystemProp.socksProxyVersion=4\n",
 		filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
 	} {
 		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
@@ -494,7 +494,8 @@ func TestIntegrationProxyProperties(t *testing.T) {
 		t.Fatalf("%v\n%s", err, log.String())
 	}
 	if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != "jvmargs.example" || p.Build.ProxyProperties["https.proxyPort"] != "3128" ||
-		p.Build.ProxyProperties["https.proxyPassword"] != password || p.Build.ProxyProperties["socksProxyHost"] != "socks.example" {
+		p.Build.ProxyProperties["https.proxyPassword"] != password || p.Build.ProxyProperties["socksProxyHost"] != "socks.example" ||
+		p.Build.ProxyProperties["socksProxyVersion"] != "4" {
 		t.Fatalf("proxy properties %v", p.Build)
 	}
 	exported, _ := json.Marshal(p)
