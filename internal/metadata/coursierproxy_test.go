@@ -279,7 +279,7 @@ func TestProxySetupPerTool(t *testing.T) {
 			writeFiles(t, home, tc.home)
 			writeFiles(t, other, tc.other)
 			fix := func(v string) string {
-				return strings.NewReplacer("OTHER/", other+string(filepath.Separator), "OTHER", other, "HOME/", home+string(filepath.Separator)).Replace(v)
+				return strings.NewReplacer("HOME/.m2/settings.xml", filepath.Join(home, ".m2", "settings.xml"), "OTHER/", other+string(filepath.Separator), "OTHER", other, "HOME/", home+string(filepath.Separator)).Replace(v)
 			}
 			for k, v := range tc.env {
 				t.Setenv(k, fix(v))
