@@ -408,10 +408,12 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
 	var config, args []string
 	if dir != "" {
-		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"))
+		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
 	}
-	for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-		args = append(args, a.value)
+	if readsMavenArgs(env.version) {
+		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+			args = append(args, a.value)
+		}
 	}
 	for _, name := range []string{"socksProxyHost", "socksProxyPort", "socksProxyVersion", "socksNonProxyHosts"} {
 		if v, ok := defineOption(config, name); ok {
