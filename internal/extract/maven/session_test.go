@@ -143,21 +143,22 @@ func TestNewSession(t *testing.T) {
 	}
 }
 
-// Maven before 3.9 splits maven.config at white space; 3.9 and later, and
-// an unknown version, read one option per line.
+// Maven before 3.9 splits maven.config at white space and ignores
+// MAVEN_ARGS; 3.9 and later, and an unknown version, read one option per
+// line and take MAVEN_ARGS.
 func TestNewSessionMavenConfigFormat(t *testing.T) {
 	root := t.TempDir()
 	writePOMs(t, root, map[string]string{".mvn/maven.config": "-Drevision=1.0.0 -Dsha1=abc\n"})
-	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("MAVEN_ARGS", "-Dargs=1")
 	t.Setenv("MAVEN_OPTS", "")
 	for _, tc := range []struct {
 		maven, wrapper string
 		want           properties
 	}{
-		{"3.10.3", "", properties{"revision": "1.0.0 -Dsha1=abc"}},
+		{"3.10.3", "", properties{"revision": "1.0.0 -Dsha1=abc", "args": "1"}},
 		{"3.8.8", "", properties{"revision": "1.0.0", "sha1": "abc"}},
 		{"", "3.6.3", properties{"revision": "1.0.0", "sha1": "abc"}},
-		{"", "", properties{"revision": "1.0.0 -Dsha1=abc"}},
+		{"", "", properties{"revision": "1.0.0 -Dsha1=abc", "args": "1"}},
 	} {
 		env := sessionEnv{home: t.TempDir(), goos: "linux"}
 		if tc.maven != "" {

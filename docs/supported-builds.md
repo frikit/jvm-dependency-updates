@@ -80,7 +80,8 @@ jvmup reads the POM files itself. It never downloads anything for this.
   repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
   `revision`, `sha1` and `changelist` from outside its own properties.
   Maven 3.9 and later read `.mvn/maven.config` one option per line; for an
-  older Maven (from the wrapper or `mvn -v`) it is split at white space.
+  older Maven (from the wrapper or `mvn -v`) it is split at white space and
+  `MAVEN_ARGS` is ignored, as that Maven does.
 * **Profiles.** From 0.10.2 they are activated as Maven 3.10.3 activates
   them, for each POM: `-P` from `.mvn/maven.config` and `MAVEN_ARGS`
   (`!id` or `-id` deactivates), `<activeByDefault>` (off when another
@@ -92,8 +93,10 @@ jvmup reads the POM files itself. It never downloads anything for this.
   project's directory). Every condition of a profile must hold. Profiles
   in `settings.xml` (`<activeProfiles>` or their activation) add their
   properties and repositories. A parent's profiles are evaluated with the
-  module's directory; a POM from the local repository ignores `<file>`
-  activation and the user properties, as Maven does.
+  module's directory. A POM from the local repository ignores `<file>`
+  activation and the properties of `settings.xml` profiles, as Maven does;
+  `-D` still activates its profiles, since Maven also makes it a system
+  property.
 * **Java and OS.** Activation uses the Java version Maven runs on and the
   OS as Maven sees it, from `mvn -v`. When Maven cannot start, the Java
   version comes from `$JAVA_HOME/release` and the OS name and arch from

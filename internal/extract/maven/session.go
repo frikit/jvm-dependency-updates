@@ -196,9 +196,13 @@ func newSession(root, wrapperVersion string, env sessionEnv) *session {
 			s.os[k] = strings.ToLower(v)
 		}
 	}
-	// Maven 3.9 and later read maven.config one option per line.
+	// Maven 3.9 and later read maven.config one option per line and take
+	// MAVEN_ARGS; earlier ones split it at white space and ignore MAVEN_ARGS.
 	perLine := s.mavenVersion == "" || version.Compare(s.mavenVersion, "3.9.0") >= 0
 	inv := metadata.ReadMavenInvocation(root, perLine)
+	if !perLine {
+		inv.Args = nil
+	}
 	for k, v := range inv.JVMProperties {
 		s.system[k] = v
 	}

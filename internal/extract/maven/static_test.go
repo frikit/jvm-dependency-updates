@@ -446,6 +446,7 @@ func TestStaticProjectBOMs(t *testing.T) {
   <dependency><groupId>x</groupId><artifactId>revision</artifactId></dependency>
   <dependency><groupId>x</groupId><artifactId>file</artifactId></dependency>
   <dependency><groupId>x</groupId><artifactId>user</artifactId></dependency>
+  <dependency><groupId>x</groupId><artifactId>cli</artifactId></dependency>
   <dependency><groupId>x</groupId><artifactId>cycle</artifactId></dependency>
   <dependency><groupId>x</groupId><artifactId>unknown</artifactId></dependency>
 </dependencies></project>`,
@@ -460,6 +461,8 @@ func TestStaticProjectBOMs(t *testing.T) {
     <dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>file</artifactId><version>1</version></dependency></dependencies></dependencyManagement></profile>
   <profile><id>user</id><activation><property><name>only.user</name></property></activation>
     <dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>user</artifactId><version>1</version></dependency></dependencies></dependencyManagement></profile>
+  <profile><id>cli</id><activation><property><name>cli.flag</name></property></activation>
+    <dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>cli</artifactId><version>1</version></dependency></dependencies></dependencyManagement></profile>
 </profiles></project>`,
 		repoFile("corp", "corp-bom", "1"): `<project><parent><groupId>corp</groupId><artifactId>corp-parent</artifactId><version>1</version></parent><artifactId>corp-bom</artifactId><packaging>pom</packaging>
 <dependencyManagement><dependencies>
@@ -483,9 +486,15 @@ func TestStaticProjectBOMs(t *testing.T) {
   <dependency><groupId>corp</groupId><artifactId>nested-bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
 </dependencies></dependencyManagement></project>`,
 	})
-	s := testSession(t, root, func(e *sessionEnv) { e.environ = []string{"home.version=env"} })
-	s.localRepo = repo
-	s.user["only.user"], s.user["revision"], s.user["home.version"] = "1", "9.9", "user"
+	writePOMs(t, root, map[string]string{
+		".mvn/maven.config": "-Dmaven.repo.local=" + repo + "\n-Drevision=9.9\n-Dhome.version=user\n-Dcli.flag=1\n",
+		"settings.xml": `<settings><profiles><profile><id>sp</id><properties><only.user>1</only.user></properties></profile></profiles>
+<activeProfiles><activeProfile>sp</activeProfile></activeProfiles></settings>`,
+	})
+	s := testSession(t, root, func(e *sessionEnv) {
+		e.environ = []string{"home.version=env"}
+		e.settingsFiles = []string{filepath.Join(root, "settings.xml")}
+	})
 	p, err := staticProject(root, s)
 	if err != nil {
 		t.Fatal(err)
@@ -502,9 +511,12 @@ func TestStaticProjectBOMs(t *testing.T) {
 		// and no environment.
 		"x:home:${home.version}:library:compile managed by dependencyManagement (unresolved Maven property)",
 		"x:revision:9.9:library:compile managed by dependencyManagement",
-		// Nor file activation, nor the user properties for activation.
+		// Nor file activation, nor settings profile properties for
+		// activation; -D, a system property too, activates (checked with
+		// Maven 3.10.3).
 		"x:file::library:compile (" + noVersion + ")",
 		"x:user::library:compile (" + noVersion + ")",
+		"x:cli:1:library:compile managed by dependencyManagement",
 		"x:cycle:c:library:compile managed by dependencyManagement",
 		"x:unknown::library:compile (" + noVersion + ")",
 		// The POM's own managed entry is a row; the BOM from the build is a

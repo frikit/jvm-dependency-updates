@@ -222,3 +222,71 @@ func TestRetiredRepositoriesNotSearched(t *testing.T) {
 		t.Errorf("old: %+v", old)
 	}
 }
+
+// The POM fallback reads secrets Maven would run with: -D in
+// .mvn/maven.config and MAVEN_ARGS, the environment and settings profile
+// properties. None reaches a warning, an error or the report, even in a
+// repository URL that uses one as its password.
+func TestPartialMavenModelSecrets(t *testing.T) {
+	const secret = "s3cret"
+	repo := newFakeRepo(t, repoFiles(meta("org.junit.jupiter", "junit-jupiter", "5.11.4", "5.12.0")))
+	e2eHome(t, map[string]string{".m2/settings.xml": `<settings><mirrors>` + mirrorXML("all", "*", repo.URL+"/") + `</mirrors>
+<profiles><profile><id>sp</id><properties><from.settings>` + secret + `</from.settings></properties></profile></profiles>
+<activeProfiles><activeProfile>sp</activeProfile></activeProfiles></settings>`})
+	t.Setenv("MAVEN_ARGS", "-Dfrom.args="+secret)
+	t.Setenv("JVMUP_TEST_SECRET", secret)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		".mvn/maven.config": "-Dtoken=" + secret + "\n",
+		"pom.xml": `<project><modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.example</groupId><artifactId>example-parent</artifactId><version>1.0.0</version><relativePath/></parent>
+  <artifactId>app</artifactId>
+  <repositories>
+    <repository><id>cfg</id><url>https://u:${token}@repo.example/a/</url></repository>
+    <repository><id>args</id><url>https://u:${from.args}@repo.example/b/</url></repository>
+    <repository><id>env</id><url>https://u:${env.JVMUP_TEST_SECRET}@repo.example/c/</url></repository>
+    <repository><id>settings</id><url>https://u:${from.settings}@repo.example/d/</url></repository>
+  </repositories>
+  <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version></dependency></dependencies>
+  <profiles>
+    <profile><id>osv</id><activation><os><version>${token}</version></os></activation></profile>
+    <profile><id>prop</id><activation><property><name>token</name><value>${from.args}</value></property></activation></profile>
+  </profiles>
+</project>`,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--command", filepath.Join(t.TempDir(), "no-such-mvn"), dir}
+	for _, format := range []string{"json", "text", "markdown"} {
+		r := cli(t, append([]string{"--format", format}, args...)...)
+		if r.code != 2 || strings.Contains(r.stdout, secret) || strings.Contains(r.stderr, secret) ||
+			!strings.Contains(r.stdout, "junit-jupiter") {
+			t.Errorf("%s: exit %d\n%s\n%s", format, r.code, r.stdout, r.stderr)
+		}
+		if format == "json" && !strings.Contains(r.stdout, "https://repo.example/a/") {
+			t.Errorf("json: repository not reported:\n%s", r.stdout)
+		}
+	}
+	r := cli(t, append([]string{"export"}, args...)...)
+	var exported struct {
+		Errors   []string `json:"errors"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &exported); err != nil || r.code != 2 || strings.Contains(r.stderr, secret) {
+		t.Fatalf("export: exit %d (%v)\n%s", r.code, err, r.stderr)
+	}
+	if len(exported.Warnings) != 2 || !strings.Contains(exported.Warnings[1], "profile osv in pom.xml not evaluated") {
+		t.Errorf("warnings %q", exported.Warnings)
+	}
+	for _, s := range slices.Concat(exported.Errors, exported.Warnings) {
+		if strings.Contains(s, secret) {
+			t.Errorf("secret in %q", s)
+		}
+	}
+}

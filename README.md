@@ -129,6 +129,12 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
+* Maven: when Maven cannot build the model, jvmup reads the POM files
+  itself and exits `2`; parents and imported BOMs that are neither in the
+  build nor in the local repository, and plugin versions from Maven's
+  defaults, are left out, and a profile whose activation needs the Java or
+  OS facts jvmup could not learn (Maven did not start) is taken as
+  inactive ([details](docs/supported-builds.md#when-maven-cannot-build-the-model)).
 * Maven: the Maven version a plugin update needs is read from its POM's
   `<prerequisites>`; plugins that state it only in the jar's `plugin.xml`
   (quarkus-maven-plugin, openapi-generator-maven-plugin) are not labelled.
