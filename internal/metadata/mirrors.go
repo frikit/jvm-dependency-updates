@@ -1,7 +1,9 @@
 package metadata
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // coursierMirror is one mirror of coursier's mirror.properties (see
@@ -59,6 +62,132 @@ func readCoursierMirrors(goos, home string, getenv func(string) string) ([]cours
 		warnings = append(warnings, w...)
 	}
 	return mirrors, warnings
+}
+
+// coursierProperties maps the environment variables coursier reads to the
+// Java properties that stand in for them when the variable is not set.
+var coursierProperties = map[string]string{
+	"COURSIER_MIRRORS":       "coursier.mirrors",
+	"COURSIER_EXTRA_MIRRORS": "coursier.mirrors.extra",
+	"COURSIER_CONFIG_DIR":    "coursier.config-dir",
+	"SCALA_CLI_CONFIG":       "scala-cli.config",
+}
+
+// coursierEnv returns getenv, falling back to the Java properties coursier
+// reads in the build tool's JVM: -D options in .mill-jvm-opts and JAVA_OPTS
+// for Mill; in .scala-jvmopts, JAVA_OPTS and JDK_JAVA_OPTIONS, or before
+// the sub-command, for scala-cli (which applies them to its own coursier);
+// and for sbt only under lm-coursier's shaded names
+// (-Dlmcoursier.internal.shaded.coursier.mirrors), as shading renamed
+// them (checked with Mill 1.4.1, scala-cli 1.19.0 and sbt 1.9.9, 1.13.2
+// and 2.1.2). Others read no properties here.
+func coursierEnv(tool, projectDir, home string, getenv func(string) string) func(string) string {
+	props := map[string]jvmProperty{}
+	prefix := ""
+	switch tool {
+	case "mill":
+		props = jvmProxyProperties(tool, projectDir, home, getenv)
+	case "sbt":
+		props = jvmProxyProperties(tool, projectDir, home, getenv)
+		prefix = "lmcoursier.internal.shaded."
+	case "scala-cli":
+		if projectDir != "" {
+			if data, err := os.ReadFile(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
+				addJVMProperties(props, jvmArgs(string(data)), ".scala-jvmopts")
+			}
+		}
+		for _, v := range []string{"JDK_JAVA_OPTIONS", "JAVA_OPTS"} {
+			addJVMProperties(props, jvmArgs(getenv(v)), v)
+		}
+	}
+	return func(name string) string {
+		if v := getenv(name); v != "" {
+			return v
+		}
+		if p, ok := coursierProperties[name]; ok && !(prefix != "" && name == "SCALA_CLI_CONFIG") {
+			return props[prefix+p].value
+		}
+		return ""
+	}
+}
+
+// scalaCliConfigFile is the scala-cli configuration coursier reads mirrors
+// from (CoursierPaths.scalaConfigFile): SCALA_CLI_CONFIG, else
+// secrets/config.json in scala-cli's data directory.
+func scalaCliConfigFile(goos, home string, getenv func(string) string) string {
+	if f := getenv("SCALA_CLI_CONFIG"); f != "" {
+		return f
+	}
+	var dir string
+	switch goos {
+	case "darwin":
+		dir = filepath.Join(home, "Library", "Application Support", "ScalaCli")
+	case "windows":
+		local := getenv("LOCALAPPDATA")
+		if local == "" {
+			return ""
+		}
+		dir = filepath.Join(local, "ScalaCli", "data")
+	default:
+		base := getenv("XDG_DATA_HOME")
+		if base == "" {
+			base = filepath.Join(home, ".local", "share")
+		}
+		dir = filepath.Join(base, "scalacli")
+	}
+	return filepath.Join(dir, "secrets", "config.json")
+}
+
+// readScalaCliMirrors reads repositories.mirrors of scala-cli's
+// configuration ("scala-cli --power config repositories.mirrors"), which
+// coursier applies after its mirror files for every tool that resolves
+// with it. Each entry is <to>=<from>;<from>..., a maven mirror unless it
+// starts with tree:.
+func readScalaCliMirrors(file string) ([]coursierMirror, []string) {
+	if file == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, []string{"scala-cli configuration " + file + " cannot be read"}
+	}
+	var doc struct {
+		Repositories struct {
+			Mirrors []string `json:"mirrors"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, []string{"scala-cli configuration " + file + " is not valid JSON; its repositories.mirrors are not used"}
+	}
+	var out []coursierMirror
+	var warnings []string
+	for i, entry := range doc.Repositories.Mirrors {
+		name := fmt.Sprintf("repositories.mirrors entry %d", i+1)
+		m := coursierMirror{name: name, file: file}
+		rest := entry
+		if r, ok := strings.CutPrefix(rest, "tree:"); ok {
+			rest, m.tree = r, true
+		} else {
+			rest = strings.TrimPrefix(rest, "maven:")
+		}
+		to, from, ok := strings.Cut(rest, "=")
+		m.to = strings.TrimSuffix(strings.TrimSpace(to), "/")
+		for _, f := range strings.Split(from, ";") {
+			if f = strings.TrimSuffix(strings.TrimSpace(f), "/"); f != "" {
+				m.from = append(m.from, f)
+			}
+		}
+		u, err := url.Parse(m.to)
+		if !ok || len(m.from) == 0 || err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+			warnings = append(warnings, "coursier mirror "+name+" in "+file+" not used: it needs the form <to>=<from>, with an http(s) <to> without credentials")
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, warnings
 }
 
 // parseCoursierMirrors reads <name>.from (URLs separated by ;), <name>.to and
@@ -127,4 +256,170 @@ func (m coursierMirror) replace(r model.Repository) (model.Repository, bool) {
 		return model.Repository{ID: id, URL: to, Layout: r.Layout, Content: r.Content}, true
 	}
 	return r, false
+}
+
+// mirrorMode is how a build tool applies the <mirrors> of Maven's
+// settings.xml.
+type mirrorMode int
+
+const (
+	// mavenMirrors match mirrorOf against repository IDs, as Maven Resolver
+	// does (Maven, the Clojure CLI, JBang, the resolver Ant tasks).
+	mavenMirrors mirrorMode = iota
+	// noMirrors: the tool does not read settings.xml mirrors.
+	noMirrors
+	// coursierMirrors match mirrorOf against the repository's root URL or
+	// "central", as coursier 2.1.25 and later do (MavenSettingsMirror).
+	coursierMirrors
+)
+
+// noMirrorTools do not apply settings.xml mirrors (checked with Gradle
+// 9.9 and 8.14 and Mill 1.4.1, whose coursier leaves them out; the others
+// from their sources: Pants and rules_jvm_external ship coursier 2.1.24,
+// which predates them).
+var noMirrorTools = map[string]string{
+	"gradle": "Gradle", "mill": "Mill", "pants": "Pants", "bazel": "Bazel",
+	"leiningen": "Leiningen", "amper": "Amper", "jeka": "JeKa", "bld": "bld",
+	"buck2": "Buck2", "please": "Please",
+}
+
+// settingsMirrorMode returns how the build tool applies settings.xml
+// mirrors. scala-cli 1.19 (coursier 2.1.26) and bleep use coursier's;
+// sbt does from 1.13.2 (lm-coursier with coursier 2.1.27), not before,
+// and sbt 2 only when COURSIER_MAVEN_SETTINGS is set (sbt/sbt#9821). The
+// Ant and script readers keep Maven's rule: the resolver Ant tasks and
+// JBang apply them, Ivy and Grape do not.
+func settingsMirrorMode(tool, toolVersion string, getenv func(string) string) mirrorMode {
+	if _, ok := noMirrorTools[tool]; ok {
+		return noMirrors
+	}
+	switch tool {
+	case "scala-cli", "bleep":
+		return coursierMirrors
+	case "sbt":
+		switch {
+		case strings.HasPrefix(toolVersion, "1.") && version.Compare(toolVersion, "1.13.2") >= 0:
+			return coursierMirrors
+		case strings.HasPrefix(toolVersion, "2.") && strings.TrimSpace(getenv("COURSIER_MAVEN_SETTINGS")) != "":
+			return coursierMirrors
+		}
+		return noMirrors
+	}
+	return mavenMirrors
+}
+
+// toolName names a build tool in messages.
+func toolName(tool string) string {
+	if n, ok := noMirrorTools[tool]; ok {
+		return n
+	}
+	return tool
+}
+
+// coursierSettingsFile returns the settings.xml whose mirrors coursier
+// reads, as CoursierEnv.defaultMavenSettingsFile does: the file
+// COURSIER_MAVEN_SETTINGS names ("" when it disables them with false, off
+// or 0), else settings.xml in CS_MAVEN_HOME, MAVEN_HOME or ~/.m2, the
+// first that exists. coursier reads that one file only.
+func coursierSettingsFile(home string, getenv func(string) string) string {
+	if v := strings.TrimSpace(getenv("COURSIER_MAVEN_SETTINGS")); v != "" {
+		switch strings.ToLower(v) {
+		case "false", "off", "0":
+			return ""
+		case "true", "on", "1":
+		default:
+			return v
+		}
+	}
+	user := filepath.Join(home, ".m2", "settings.xml")
+	for _, dir := range []string{getenv("CS_MAVEN_HOME"), getenv("MAVEN_HOME")} {
+		if dir = strings.TrimSpace(dir); dir != "" && isFile(filepath.Join(dir, "settings.xml")) {
+			return filepath.Join(dir, "settings.xml")
+		}
+	}
+	return user
+}
+
+// coursierWellKnown are the repositories coursier gives a Maven ID.
+var coursierWellKnown = map[string]string{
+	"https://repo1.maven.org/maven2":       "central",
+	"http://repo1.maven.org/maven2":        "central",
+	"https://repo.maven.apache.org/maven2": "central",
+	"http://repo.maven.apache.org/maven2":  "central",
+}
+
+// coursierMirrorOf reports whether a settings.xml mirrorOf matches the
+// repository at root, as coursier's MavenSettingsMirror does: the
+// repository is known by its root URL (without a trailing /) and, for
+// Maven Central, by "central". As in Maven, an exact entry or a negation
+// decides, while * and external:* (not file: or localhost) and
+// external:http:* match unless a later negation says otherwise.
+func coursierMirrorOf(mirrorOf, root string) bool {
+	root = strings.TrimSuffix(root, "/")
+	ids := map[string]bool{root: true}
+	if id, ok := coursierWellKnown[root]; ok {
+		ids[id] = true
+	}
+	normalize := func(p string) string {
+		p = strings.TrimSpace(p)
+		if len(p) > 1 && p[0] == '!' {
+			return "!" + strings.TrimSuffix(p[1:], "/")
+		}
+		return strings.TrimSuffix(p, "/")
+	}
+	if all := normalize(mirrorOf); all == "*" || ids[all] {
+		return true
+	}
+	u, err := url.Parse(root)
+	scheme, host := "", ""
+	if err == nil {
+		scheme, host = strings.ToLower(u.Scheme), u.Hostname()
+	}
+	local := host == "localhost" || host == "127.0.0.1"
+	match := false
+	for _, p := range strings.Split(mirrorOf, ",") {
+		p = normalize(p)
+		switch {
+		case p == "":
+		case len(p) > 1 && p[0] == '!':
+			if ids[p[1:]] {
+				return false
+			}
+		case ids[p]:
+			return true
+		case p == "*",
+			p == "external:*" && err == nil && scheme != "" && scheme != "file" && !local,
+			p == "external:http:*" && err == nil && (scheme == "http" || scheme == "dav" || scheme == "dav+http") && !local:
+			match = true
+		}
+	}
+	return match
+}
+
+// usedByCoursier reports whether coursier keeps a settings.xml mirror:
+// it leaves out blocked mirrors and those whose mirrorOfLayouts exclude
+// the default layout.
+func (m mirror) usedByCoursier() bool {
+	if strings.EqualFold(strings.TrimSpace(m.Blocked), "true") {
+		return false
+	}
+	layouts := strings.TrimSpace(m.MirrorOfLayouts)
+	return layouts == "" || coursierLayout(layouts)
+}
+
+// coursierLayout reports whether mirrorOfLayouts admits the default
+// layout, with the mirrorOf rules.
+func coursierLayout(layouts string) bool {
+	match := false
+	for _, p := range strings.Split(layouts, ",") {
+		switch p = strings.TrimSpace(p); {
+		case p == "!default":
+			return false
+		case p == "default":
+			return true
+		case p == "*":
+			match = true
+		}
+	}
+	return match
 }

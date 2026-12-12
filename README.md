@@ -123,7 +123,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   own Gradle command line, Gradle HTTP header and AWS credentials,
   credentials of sbt before 1.3, passwords in Maven 4's encryption format
   or Leiningen's `credentials.clj.gpg`, scala-cli
-  `config.json` credentials and mirrors, proxies set only in
+  `config.json` credentials, proxies set only in
   `org.gradle.jvmargs` or global `sbtopts` files, and (with `--model`)
   anything but the files in your home and build directories; use
   `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.

@@ -29,6 +29,9 @@ type Options struct {
 	// Tool is the build tool the model came from; "gradle" makes Gradle
 	// properties a credentials source.
 	Tool string
+	// ToolVersion is the build tool's version, if known; whether sbt uses
+	// settings.xml mirrors depends on it.
+	ToolVersion string
 	// ProjectDir is the build root, whose gradle.properties Gradle reads.
 	ProjectDir string
 	// Build is what the build tool resolved (model.Project.Build), or nil.
@@ -180,6 +183,9 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 				call.err = typed
 			}
 			typed.Mirror = mirror
+			if note := c.settings.unusedMirror(configured); note != "" && !strings.Contains(typed.message, note) {
+				typed.message += " (" + note + ")"
+			}
 			call.canceled = ctx.Err() != nil
 		}
 		c.mu.Lock()

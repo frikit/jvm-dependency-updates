@@ -50,10 +50,12 @@ type mavenProxy struct {
 }
 
 type mirror struct {
-	ID         string `xml:"id"`
-	URL        string `xml:"url"`
-	MirrorOf   string `xml:"mirrorOf"`
-	unresolved string
+	ID              string `xml:"id"`
+	URL             string `xml:"url"`
+	MirrorOf        string `xml:"mirrorOf"`
+	MirrorOfLayouts string `xml:"mirrorOfLayouts"`
+	Blocked         string `xml:"blocked"`
+	unresolved      string
 }
 
 var expression = regexp.MustCompile(`\$\{([^{}]*)\}`)
@@ -120,6 +122,10 @@ type settings struct {
 	// httpForHTTPS lets an http proxy serve https repositories, as Maven
 	// does.
 	httpForHTTPS bool
+	// mirrorMode is how the build tool applies settings.xml mirrors;
+	// tool names it in messages.
+	mirrorMode mirrorMode
+	tool       string
 }
 
 func readSettings(opts Options) (settings, error) {
@@ -140,7 +146,11 @@ func readSettings(opts Options) (settings, error) {
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.LookupEnv)
 	if coursierTools[opts.Tool] {
 		var w []string
-		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, os.Getenv)
+		env := coursierEnv(opts.Tool, opts.ProjectDir, home, os.Getenv)
+		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, env)
+		s.warnings = append(s.warnings, w...)
+		cli, w := readScalaCliMirrors(scalaCliConfigFile(runtime.GOOS, home, env))
+		s.coursierMirrors = append(s.coursierMirrors, cli...)
 		s.warnings = append(s.warnings, w...)
 	}
 	if opts.Tool == "bazel" {
@@ -169,6 +179,11 @@ func readSettings(opts Options) (settings, error) {
 		return s, err
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, defaultMavenEnv), dir: opts.ProjectDir})
+	s.tool = opts.Tool
+	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
+	if s.mirrorMode == coursierMirrors {
+		s.coursierSettingsMirrors(home)
+	}
 	s.proxyEnv = proxyFromEnvironment(os.LookupEnv)
 	if opts.Tool == "maven" {
 		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
@@ -424,7 +439,7 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 		}
 	}
 	// Maven mirrors only replace Maven-layout repositories.
-	if r.Layout == "ivy" {
+	if r.Layout == "ivy" || s.mirrorMode == noMirrors && !wrapperCheck(r) {
 		return r, nil
 	}
 	use := func(m mirror) (model.Repository, error) {
@@ -432,6 +447,14 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 			return r, fmt.Errorf("settings.xml mirror %s: %s is not defined", m.ID, m.unresolved)
 		}
 		return model.Repository{ID: m.ID, URL: m.URL}, nil
+	}
+	if s.mirrorMode == coursierMirrors && !wrapperCheck(r) {
+		for _, m := range s.Mirrors {
+			if coursierMirrorOf(m.MirrorOf, r.URL) {
+				return use(m)
+			}
+		}
+		return r, nil
 	}
 	// Maven gives an exact repository ID precedence over the first wildcard.
 	for _, m := range s.Mirrors {
@@ -445,6 +468,50 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 		}
 	}
 	return r, nil
+}
+
+// wrapperCheck reports whether r is the repository jvmup checks the Gradle
+// wrapper version in. That lookup is jvmup's own, not the build tool's, so
+// Maven's mirror rule applies to it for every build, which lets a
+// settings.xml mirror stand in for repo.gradle.org behind a firewall.
+func wrapperCheck(r model.Repository) bool {
+	return r.ID == "gradle-releases" && strings.TrimSuffix(r.URL, "/") == "https://repo.gradle.org/gradle/libs-releases"
+}
+
+// coursierSettingsMirrors replaces the mirrors with those of the one
+// settings.xml coursier reads, keeping those coursier can use. A file
+// that cannot be read gives a warning, as coursier ignores it.
+func (s *settings) coursierSettingsMirrors(home string) {
+	file := coursierSettingsFile(home, os.Getenv)
+	s.Mirrors = nil
+	if file == "" {
+		return
+	}
+	cs, err := readMavenSettings(file, home, false)
+	if err != nil {
+		s.warnings = append(s.warnings, "settings.xml mirrors of "+file+" not used: the file cannot be read")
+		return
+	}
+	for _, m := range cs.Mirrors {
+		if m.usedByCoursier() {
+			s.Mirrors = append(s.Mirrors, m)
+		}
+	}
+}
+
+// unusedMirror names the settings.xml mirror that Maven's rule would apply
+// to r when the build tool does not use settings.xml mirrors, for errors:
+// people who relied on it learn why the repository itself was asked.
+func (s *settings) unusedMirror(r model.Repository) string {
+	if s.mirrorMode != noMirrors || r.Layout == "ivy" || wrapperCheck(r) {
+		return ""
+	}
+	for _, m := range s.Mirrors {
+		if m.unresolved == "" && (r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID || mirrorMatches(m.MirrorOf, r)) {
+			return "settings.xml mirror " + m.ID + " not used: " + toolName(s.tool) + " does not read settings.xml mirrors"
+		}
+	}
+	return ""
 }
 
 // credentials returns the credentials for repository id at u; a later

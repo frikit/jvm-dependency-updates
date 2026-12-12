@@ -472,16 +472,51 @@ everything between `://` and the last `@` of a URL counts as userinfo.
 
 ## Mirrors
 
-`<mirrors>` in the settings files above (`~/.m2/settings.xml`; for Maven
-builds also `-s` and the global settings, or Maven's effective settings when
-jvmup exported the build) apply to every **Maven-layout** lookup,
-whichever build tool declared the repository (Ivy-layout repositories are
-never mirrored). `mirrorOf` supports an exact ID, `*`, `external:*` (anything
-that is not `file:` or localhost) and `!id` exclusions, with comma-separated
-lists. An exact ID match wins over a wildcard. `${env.NAME}` and
-`${user.home}` are expanded in a mirror's `id`, `url` and `mirrorOf`. A
-mirror whose variable is not set fails the lookup with an error; the
-mirrored repository is not used in its place.
+`<mirrors>` in the settings files above are used only for build tools
+that use them, the way each tool matches them. Gradle and Mill do not read
+settings.xml mirrors, so for their builds jvmup asks the repositories the
+build declares, as the build does. (Before 0.10.1 jvmup applied
+settings.xml mirrors to every build.) When such a lookup fails and a
+mirror would have matched, the error says so: `(settings.xml mirror corp
+not used: Gradle does not read settings.xml mirrors)`. The Gradle wrapper
+check is jvmup's own lookup, so a mirror of `gradle-releases` still
+applies to it (see [troubleshooting](troubleshooting.md#the-gradle-wrapper-row-fails-or-is-unwanted)).
+
+| Tool | settings.xml mirrors | `mirrorOf` matches | Checked |
+|---|---|---|---|
+| Maven | yes (also `-s`, global settings, or Maven's effective settings) | repository ID | Maven 3.10.3 |
+| Clojure CLI, JBang | yes | repository ID | source (tools.deps, JBang use Maven Resolver) |
+| Ant, scripts | yes | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape do not, but jvmup cannot tell their repositories apart |
+| sbt 1.13.2 and later 1.x | yes | root URL or `central` | sbt 1.13.2 (coursier 2.1.27) |
+| sbt before 1.13.2 | no | | sbt 1.9.9 and 1.13.0 (coursier 2.1.7 and 2.1.23) |
+| sbt 2 | only with `COURSIER_MAVEN_SETTINGS` set | root URL or `central` | sbt 2.1.2 ([sbt/sbt#9821](https://github.com/sbt/sbt/issues/9821)) |
+| scala-cli | yes | root URL or `central` | scala-cli 1.19.0 (coursier 2.1.26) |
+| bleep | yes | root URL or `central` | source (coursier 2.1.26) |
+| Gradle | no | | Gradle 9.9.4 and 8.14.4 |
+| Mill | no | | Mill 1.4.1, also with `COURSIER_MAVEN_SETTINGS` |
+| Pants, Bazel | no | | source (coursier 2.1.24, before mirror support; rules_jvm_external's Maven resolver reads servers only) |
+| Leiningen, Amper, JeKa, bld, Buck2, Please | no | | source (Leiningen has its own `:mirrors`, see [credentials in build files](#credentials-in-build-files)) |
+
+Mirrors only replace **Maven-layout** repositories; Ivy-layout ones are
+never mirrored. `${env.NAME}` and `${user.home}` are expanded in a mirror's
+`id`, `url` and `mirrorOf`. A mirror whose variable is not set fails the
+lookup with an error; the mirrored repository is not used in its place.
+
+**Maven's rule** (repository ID). `mirrorOf` supports an exact ID, `*`,
+`external:*` (anything that is not `file:` or localhost) and `!id`
+exclusions, with comma-separated lists. An exact ID match wins over a
+wildcard.
+
+**coursier's rule** (sbt, scala-cli, bleep). coursier repositories have no
+ID, so `mirrorOf` names a repository by its root URL
+(`https://repo.example.com/releases`) or, for Maven Central, `central`;
+`*`, `external:*`, `external:http:*` and `!` exclusions work as in Maven.
+The first matching mirror is used. A `blocked` mirror, or one whose
+`mirrorOfLayouts` leaves out `default`, is ignored. As coursier does,
+jvmup reads one file: the one `COURSIER_MAVEN_SETTINGS` names (`false`
+turns settings.xml mirrors off), else `settings.xml` in `CS_MAVEN_HOME` or
+`MAVEN_HOME` if it exists there, else `~/.m2/settings.xml`. coursier's own
+mirrors (below) come first.
 
 ### Coursier mirrors
 
@@ -509,9 +544,51 @@ named by its host, and credentials go with the host, not with the mirrored
 repository. coursier reads the mirrors of one file in no fixed order;
 jvmup takes them by name, so keep mirrors from overlapping. A mirror that
 cannot be used (no `from`, an unknown `type`, a `to` that is not an http(s)
-URL or holds credentials) is skipped with a warning in the report. The
-`coursier.mirrors` Java property and scala-cli's `repositories.mirrors`
-setting are not read.
+URL or holds credentials) is skipped with a warning in the report.
+
+The Java properties `coursier.mirrors` and `coursier.mirrors.extra` stand
+in for `COURSIER_MIRRORS` and `COURSIER_EXTRA_MIRRORS` when those are not
+set (and `coursier.config-dir` for `COURSIER_CONFIG_DIR`), for the tools
+whose coursier reads them:
+
+* Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS` and
+  `JAVA_TOOL_OPTIONS`;
+* scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
+  `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
+  which jvmup cannot see);
+* sbt: only under lm-coursier's shaded names, such as
+  `-Dlmcoursier.internal.shaded.coursier.mirrors=…`, in `.jvmopts`,
+  `.sbtopts`, `JAVA_OPTS`, `SBT_OPTS` or `JAVA_TOOL_OPTIONS`. sbt ignores
+  `-Dcoursier.mirrors` (checked with sbt 1.9.9, 1.13.2 and 2.1.2).
+
+**scala-cli's `repositories.mirrors`.** coursier also reads the mirrors set
+with `scala-cli --power config repositories.mirrors`, after its mirror
+files, so they apply to sbt, Mill, scala-cli, bleep and Pants builds alike
+(checked with scala-cli 1.19.0, Mill 1.4.1 and sbt 1.9.9, 1.13.2 and
+2.1.2), and so does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill
+and scala-cli) the `scala-cli.config` property, else `secrets/config.json`
+in scala-cli's data folder:
+
+| OS | File |
+|---|---|
+| Linux and other Unix | `$XDG_DATA_HOME/scalacli/secrets/config.json`, default `~/.local/share/scalacli/...` |
+| macOS | `~/Library/Application Support/ScalaCli/secrets/config.json` |
+| Windows | `%LOCALAPPDATA%\ScalaCli\data\secrets\config.json` |
+
+Each entry is `<to>=<from1>;<from2>`, a `maven` mirror (an exact root, or
+`*` for every Maven repository) unless it starts with `tree:`; `maven:` may
+be written. Note the order: the mirror comes first.
+
+```sh
+scala-cli --power config repositories.mirrors \
+  'https://nexus.example.com/maven-public=https://repo1.maven.org/maven2'
+```
+
+An entry that cannot be used is skipped with a warning. scala-cli itself
+still asks the original repository for its "newer version" hints; its
+resolution, which jvmup follows, uses the mirror. `SCALA_CLI_HOME` moves
+scala-cli's own configuration, but coursier does not read it there, so
+jvmup does not either.
 
 ### sbt's repositories file
 

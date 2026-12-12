@@ -125,6 +125,23 @@ HTTP 407 means the proxy wants credentials: give them in `settings.xml`
 (`<username>`, `<password>`), as Gradle's `systemProp.https.proxyUser` and
 `proxyPassword`, or in the URL (`http://user:password@proxy.example.com:3128`).
 
+## A `settings.xml` mirror is not used
+
+Since 0.10.1 jvmup applies `settings.xml` mirrors only for build tools that
+use them, and the way they match them (see
+[mirrors](repositories-and-credentials.md#mirrors)). Gradle and Mill never
+read them, so jvmup asks the repositories the build declares; a failed
+lookup says `(settings.xml mirror corp not used: Gradle does not read
+settings.xml mirrors)`. If your build reaches those repositories only
+through a mirror, it is configured somewhere else (a Gradle init script,
+`repositories` in the build): declare the mirror the build really uses, or
+for sbt, Mill and scala-cli, a [coursier
+mirror](repositories-and-credentials.md#coursier-mirrors). For sbt,
+scala-cli and bleep, coursier matches `mirrorOf` by the repository's root
+URL or `central`, not by the resolver's name; sbt before 1.13.2 ignores
+`settings.xml` mirrors, and sbt 2 reads them only with
+`COURSIER_MAVEN_SETTINGS` set.
+
 ## A dependency is "missing from declared repositories"
 
 No repository that module declares has the artifact. Typical causes: a

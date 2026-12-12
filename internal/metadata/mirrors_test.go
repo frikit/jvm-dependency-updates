@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -124,7 +126,11 @@ func TestCoursierMirrorsInClient(t *testing.T) {
 	t.Setenv("COURSIER_MIRRORS", filepath.Join(home, "mirrors.properties"))
 	t.Setenv("COURSIER_EXTRA_MIRRORS", "")
 	central := model.Repository{ID: "central", URL: "https://repo1.maven.org/maven2/"}
-	for tool, want := range map[string]string{"sbt": "https://cs-mirror.example.com/m2", "gradle": "https://maven-mirror.example.com/"} {
+	unsetenv(t, "COURSIER_MAVEN_SETTINGS")
+	unsetenv(t, "CS_MAVEN_HOME")
+	unsetenv(t, "MAVEN_HOME")
+	// Gradle does not read settings.xml mirrors.
+	for tool, want := range map[string]string{"sbt": "https://cs-mirror.example.com/m2", "gradle": "https://repo1.maven.org/maven2/", "maven": "https://maven-mirror.example.com/"} {
 		c := NewClient(Options{HomeDir: home, Tool: tool, ProjectDir: t.TempDir()})
 		w := c.Warnings()
 		r, err := c.settings.effective(central)
@@ -134,8 +140,351 @@ func TestCoursierMirrorsInClient(t *testing.T) {
 		if tool == "sbt" && (len(w) != 1 || !strings.Contains(w[0], "mirror bad")) {
 			t.Errorf("sbt warnings %v", w)
 		}
-		if tool == "gradle" && len(w) != 0 {
-			t.Errorf("gradle warnings %v", w)
+		if tool != "sbt" && len(w) != 0 {
+			t.Errorf("%s warnings %v", tool, w)
 		}
+	}
+}
+
+func TestSettingsMirrorMode(t *testing.T) {
+	for _, tc := range []struct {
+		tool, version, env string
+		want               mirrorMode
+	}{
+		{"maven", "3.10.3", "", mavenMirrors},
+		{"clojure", "", "", mavenMirrors},
+		{"scripts", "", "", mavenMirrors},
+		{"", "", "", mavenMirrors},
+		{"gradle", "9.9.4", "", noMirrors},
+		{"mill", "1.4.1", "/s.xml", noMirrors},
+		{"pants", "", "", noMirrors},
+		{"scala-cli", "", "", coursierMirrors},
+		{"bleep", "", "", coursierMirrors},
+		{"sbt", "1.13.1", "", noMirrors},
+		{"sbt", "1.9.9", "/s.xml", noMirrors},
+		{"sbt", "1.13.2", "", coursierMirrors},
+		{"sbt", "1.14.0", "", coursierMirrors},
+		{"sbt", "2.1.2", "", noMirrors},
+		{"sbt", "2.1.2", "true", coursierMirrors},
+		{"sbt", "", "", noMirrors},
+	} {
+		got := settingsMirrorMode(tc.tool, tc.version, func(string) string { return tc.env })
+		if got != tc.want {
+			t.Errorf("%s %s %q: got %d, want %d", tc.tool, tc.version, tc.env, got, tc.want)
+		}
+	}
+}
+
+// coursierMirrorOf follows coursier's MavenSettingsMirror.
+func TestCoursierMirrorOf(t *testing.T) {
+	for _, tc := range []struct {
+		mirrorOf, root string
+		want           bool
+	}{
+		{"*", "https://repo.example.com/m2", true},
+		{"central", "https://repo1.maven.org/maven2/", true},
+		{"central", "https://repo.maven.apache.org/maven2", true},
+		{"central", "https://repo.example.com/m2", false},
+		{"https://repo.example.com/m2/", "https://repo.example.com/m2", true},
+		{"corp", "https://repo.example.com/m2", false},
+		{"*,!https://repo.example.com/m2", "https://repo.example.com/m2", false},
+		{"!central,*", "https://repo1.maven.org/maven2", false},
+		{"external:*", "https://repo.example.com/m2", true},
+		{"external:*", "http://localhost:8081/m2", false},
+		{"external:*", "file:///home/me/m2", false},
+		{"external:http:*", "http://repo.example.com/m2", true},
+		{"external:http:*", "https://repo.example.com/m2", false},
+		{"external:http:*", "http://127.0.0.1/m2", false},
+		{"other, https://repo.example.com/m2", "https://repo.example.com/m2", true},
+		{"", "https://repo.example.com/m2", false},
+	} {
+		if got := coursierMirrorOf(tc.mirrorOf, tc.root); got != tc.want {
+			t.Errorf("%q %s: got %v", tc.mirrorOf, tc.root, got)
+		}
+	}
+	for _, tc := range []struct {
+		m    mirror
+		want bool
+	}{
+		{mirror{}, true},
+		{mirror{Blocked: " true "}, false},
+		{mirror{MirrorOfLayouts: "default,legacy"}, true},
+		{mirror{MirrorOfLayouts: "*,!default"}, false},
+		{mirror{MirrorOfLayouts: "*"}, true},
+		{mirror{MirrorOfLayouts: "legacy"}, false},
+	} {
+		if got := tc.m.usedByCoursier(); got != tc.want {
+			t.Errorf("%+v: got %v", tc.m, got)
+		}
+	}
+}
+
+func TestCoursierSettingsFile(t *testing.T) {
+	home := t.TempDir()
+	csHome, mavenHome := filepath.Join(home, "cs"), filepath.Join(home, "maven")
+	user := filepath.Join(home, ".m2", "settings.xml")
+	for _, tc := range []struct {
+		name  string
+		env   map[string]string
+		files []string
+		want  string
+	}{
+		{"default", nil, nil, user},
+		{"disabled", map[string]string{"COURSIER_MAVEN_SETTINGS": " Off "}, nil, ""},
+		{"named", map[string]string{"COURSIER_MAVEN_SETTINGS": "/etc/s.xml"}, nil, "/etc/s.xml"},
+		{"true keeps the lookup", map[string]string{"COURSIER_MAVEN_SETTINGS": "true", "MAVEN_HOME": mavenHome}, []string{"maven/settings.xml"}, filepath.Join(mavenHome, "settings.xml")},
+		{"CS_MAVEN_HOME first", map[string]string{"CS_MAVEN_HOME": csHome, "MAVEN_HOME": mavenHome}, []string{"cs/settings.xml", "maven/settings.xml"}, filepath.Join(csHome, "settings.xml")},
+		{"a home without the file is skipped", map[string]string{"CS_MAVEN_HOME": csHome, "MAVEN_HOME": mavenHome}, nil, user},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := dir
+			files := map[string]string{}
+			for _, f := range tc.files {
+				files[f] = "<settings/>"
+			}
+			writeFiles(t, dir, files)
+			want := strings.ReplaceAll(tc.want, filepath.Dir(csHome), dir)
+			env := map[string]string{}
+			for k, v := range tc.env {
+				env[k] = strings.ReplaceAll(v, filepath.Dir(csHome), dir)
+			}
+			if got := coursierSettingsFile(home, func(k string) string { return env[k] }); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// For sbt 1.13.2 and scala-cli, settings.xml mirrors match by root URL or
+// "central", from the file coursier reads; for Gradle they are not used,
+// and an error says so.
+func TestSettingsMirrorsPerTool(t *testing.T) {
+	isolateMaven(t)
+	for _, k := range []string{"COURSIER_MAVEN_SETTINGS", "CS_MAVEN_HOME", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS", "COURSIER_CONFIG_DIR", "SCALA_CLI_CONFIG"} {
+		unsetenv(t, k)
+	}
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors>
+<mirror><id>by-id</id><url>https://id.example.com/m2</url><mirrorOf>corp</mirrorOf></mirror>
+<mirror><id>blocked</id><url>https://blocked.example.com/m2</url><mirrorOf>*</mirrorOf><blocked>true</blocked></mirror>
+<mirror><id>by-url</id><url>https://url.example.com/m2</url><mirrorOf>https://corp.example.com/m2</mirrorOf></mirror>
+<mirror><id>central-mirror</id><url>https://central.example.com/m2</url><mirrorOf>central</mirrorOf></mirror>
+</mirrors></settings>`})
+	corp := model.Repository{ID: "corp", URL: "https://corp.example.com/m2/"}
+	central := model.Repository{ID: "maven-central", URL: "https://repo1.maven.org/maven2/"}
+	for _, tc := range []struct {
+		tool, version string
+		corp, central string
+	}{
+		{"maven", "3.10.3", "https://id.example.com/m2", "https://blocked.example.com/m2"},
+		{"sbt", "1.13.2", "https://url.example.com/m2", "https://central.example.com/m2"},
+		{"scala-cli", "", "https://url.example.com/m2", "https://central.example.com/m2"},
+		{"sbt", "1.13.1", corp.URL, central.URL},
+		{"gradle", "9.9.4", corp.URL, central.URL},
+	} {
+		s, err := readSettings(Options{HomeDir: home, Tool: tc.tool, ToolVersion: tc.version, ProjectDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []struct {
+			repo model.Repository
+			want string
+		}{{corp, tc.corp}, {central, tc.central}} {
+			if got, err := s.effective(r.repo); err != nil || got.URL != r.want {
+				t.Errorf("%s %s %s: got %s, %v; want %s", tc.tool, tc.version, r.repo.ID, got.URL, err, r.want)
+			}
+		}
+	}
+	t.Run("COURSIER_MAVEN_SETTINGS", func(t *testing.T) {
+		writeFiles(t, home, map[string]string{"other.xml": `<settings><mirrors><mirror><id>o</id><url>https://other.example.com/m2</url><mirrorOf>*</mirrorOf></mirror></mirrors></settings>`})
+		for _, tc := range []struct{ env, version, want string }{
+			{filepath.Join(home, "other.xml"), "2.1.2", "https://other.example.com/m2"},
+			{"false", "1.13.2", corp.URL},
+			{filepath.Join(home, "missing.xml"), "1.13.2", corp.URL},
+		} {
+			t.Setenv("COURSIER_MAVEN_SETTINGS", tc.env)
+			s, err := readSettings(Options{HomeDir: home, Tool: "sbt", ToolVersion: tc.version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := s.effective(corp); got.URL != tc.want {
+				t.Errorf("%s: got %s", tc.env, got.URL)
+			}
+		}
+		t.Setenv("COURSIER_MAVEN_SETTINGS", filepath.Join(home, "unreadable"))
+		writeFiles(t, home, map[string]string{"unreadable/x": ""})
+		s, _ := readSettings(Options{HomeDir: home, Tool: "sbt", ToolVersion: "1.13.2"})
+		if len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "cannot be read") {
+			t.Errorf("warnings %q", s.warnings)
+		}
+	})
+	t.Run("a Gradle error names the unused mirror", func(t *testing.T) {
+		unsetenv(t, "COURSIER_MAVEN_SETTINGS")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+		defer srv.Close()
+		writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors><mirror><id>corp-mirror</id><url>https://mirror.example.com/m2</url><mirrorOf>*</mirrorOf></mirror></mirrors></settings>`})
+		c := NewClient(Options{HomeDir: home, Tool: "gradle"})
+		_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a")
+		if err == nil || !strings.HasSuffix(err.Error(), "(settings.xml mirror corp-mirror not used: Gradle does not read settings.xml mirrors)") {
+			t.Errorf("err %v", err)
+		}
+		c = NewClient(Options{HomeDir: home, Tool: "maven"})
+		if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a"); err == nil || strings.Contains(err.Error(), "not used") {
+			t.Errorf("maven err %v", err)
+		}
+	})
+}
+
+func TestCoursierEnvProperties(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-jvm-opts": "-Dcoursier.mirrors=/mill.properties\n",
+		".jvmopts":       "-Dcoursier.mirrors=/plain.properties\n-Dlmcoursier.internal.shaded.coursier.mirrors.extra=/shaded.properties\n",
+		".scala-jvmopts": "-Dscala-cli.config=/cfg.json\n",
+	})
+	for _, tc := range []struct {
+		tool, name string
+		env        map[string]string
+		want       string
+	}{
+		{"mill", "COURSIER_MIRRORS", nil, "/mill.properties"},
+		{"mill", "COURSIER_MIRRORS", map[string]string{"COURSIER_MIRRORS": "/env.properties"}, "/env.properties"},
+		{"mill", "COURSIER_EXTRA_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors.extra=/opts.properties"}, "/opts.properties"},
+		{"sbt", "COURSIER_MIRRORS", nil, ""},
+		{"sbt", "COURSIER_EXTRA_MIRRORS", nil, "/shaded.properties"},
+		{"sbt", "SCALA_CLI_CONFIG", map[string]string{"SBT_OPTS": "-Dscala-cli.config=/x.json"}, ""},
+		{"scala-cli", "SCALA_CLI_CONFIG", nil, "/cfg.json"},
+		{"scala-cli", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties", "JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/b.properties"}, "/a.properties"},
+		{"bleep", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties"}, ""},
+		{"mill", "OTHER", nil, ""},
+	} {
+		getenv := func(k string) string { return tc.env[k] }
+		if got := coursierEnv(tc.tool, dir, dir, getenv)(tc.name); got != tc.want {
+			t.Errorf("%s %s: got %q, want %q", tc.tool, tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestScalaCliConfigFile(t *testing.T) {
+	home := filepath.FromSlash("/home/me")
+	for _, tc := range []struct {
+		goos string
+		env  map[string]string
+		want string
+	}{
+		{"linux", nil, filepath.Join(home, ".local", "share", "scalacli", "secrets", "config.json")},
+		{"linux", map[string]string{"XDG_DATA_HOME": "/data"}, filepath.Join("/data", "scalacli", "secrets", "config.json")},
+		{"darwin", nil, filepath.Join(home, "Library", "Application Support", "ScalaCli", "secrets", "config.json")},
+		{"windows", map[string]string{"LOCALAPPDATA": `C:\Users\me\AppData\Local`}, filepath.Join(`C:\Users\me\AppData\Local`, "ScalaCli", "data", "secrets", "config.json")},
+		{"windows", nil, ""},
+		{"linux", map[string]string{"SCALA_CLI_CONFIG": "/cfg.json"}, "/cfg.json"},
+	} {
+		if got := scalaCliConfigFile(tc.goos, home, func(k string) string { return tc.env[k] }); got != tc.want {
+			t.Errorf("%s %v: got %q, want %q", tc.goos, tc.env, got, tc.want)
+		}
+	}
+}
+
+func TestReadScalaCliMirrors(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.json")
+	writeFiles(t, dir, map[string]string{
+		"config.json": `{"repositories":{"mirrors":[
+"https://nexus.example.com/maven/=https://repo1.maven.org/maven2;https://repo.example.com/m2/",
+"tree:https://tree.example.com/root=https://repo.example.org",
+"maven:https://all.example.com/m2=*",
+"no-separator",
+"https://user:pw@creds.example.com=https://x.example.com",
+"ftp://ftp.example.com=https://x.example.com"]},"other":{"key":1}}`,
+		"bad.json":   `{"repositories":`,
+		"empty.json": `{}`,
+	})
+	got, warnings := readScalaCliMirrors(cfg)
+	want := []coursierMirror{
+		{name: "repositories.mirrors entry 1", from: []string{"https://repo1.maven.org/maven2", "https://repo.example.com/m2"}, to: "https://nexus.example.com/maven", file: cfg},
+		{name: "repositories.mirrors entry 2", from: []string{"https://repo.example.org"}, to: "https://tree.example.com/root", tree: true, file: cfg},
+		{name: "repositories.mirrors entry 3", from: []string{"*"}, to: "https://all.example.com/m2", file: cfg},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if len(warnings) != 3 || !strings.Contains(warnings[0], "entry 4") || strings.Contains(strings.Join(warnings, " "), "pw") {
+		t.Errorf("warnings %q", warnings)
+	}
+	for _, f := range []string{"", filepath.Join(dir, "missing.json"), filepath.Join(dir, "empty.json")} {
+		if m, w := readScalaCliMirrors(f); m != nil || w != nil {
+			t.Errorf("%s: %v %v", f, m, w)
+		}
+	}
+	if _, w := readScalaCliMirrors(filepath.Join(dir, "bad.json")); len(w) != 1 || !strings.Contains(w[0], "not valid JSON") {
+		t.Errorf("bad: %v", w)
+	}
+	if _, w := readScalaCliMirrors(dir); len(w) != 1 || !strings.Contains(w[0], "cannot be read") {
+		t.Errorf("dir: %v", w)
+	}
+}
+
+// scala-cli's repositories.mirrors apply to every tool that resolves with
+// coursier, after coursier's mirror files and before settings.xml mirrors.
+func TestScalaCliMirrorsInClient(t *testing.T) {
+	isolateMaven(t)
+	for _, k := range []string{"COURSIER_MAVEN_SETTINGS", "CS_MAVEN_HOME", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS", "COURSIER_CONFIG_DIR", "JAVA_OPTS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS"} {
+		unsetenv(t, k)
+	}
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{
+		"cfg.json":           `{"repositories":{"mirrors":["https://cli-mirror.example.com/m2=https://repo1.maven.org/maven2"]}}`,
+		".m2/settings.xml":   `<settings><mirrors><mirror><id>m2</id><url>https://m2.example.com/</url><mirrorOf>*</mirrorOf></mirror></mirrors></settings>`,
+		"mirrors.properties": "c.from=https://repo.example.com/m2\nc.to=https://props.example.com/m2\nc.type=maven\n",
+	})
+	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(home, "cfg.json"))
+	central := model.Repository{ID: "central", URL: "https://repo1.maven.org/maven2/"}
+	other := model.Repository{ID: "corp", URL: "https://repo.example.com/m2"}
+	for _, tc := range []struct{ tool, version, central, other string }{
+		{"scala-cli", "", "https://cli-mirror.example.com/m2", "https://m2.example.com/"},
+		{"mill", "1.4.1", "https://cli-mirror.example.com/m2", other.URL},
+		{"sbt", "1.9.9", "https://cli-mirror.example.com/m2", other.URL},
+		{"gradle", "9.9.4", central.URL, other.URL},
+	} {
+		dir := t.TempDir()
+		// Mill reads coursier.mirrors from .mill-jvm-opts.
+		writeFiles(t, dir, map[string]string{".mill-jvm-opts": "-Dcoursier.mirrors=" + filepath.Join(home, "mirrors.properties")})
+		c := NewClient(Options{HomeDir: home, Tool: tc.tool, ToolVersion: tc.version, ProjectDir: dir})
+		if w := c.Warnings(); len(w) != 0 {
+			t.Errorf("%s: warnings %v", tc.tool, w)
+		}
+		wantOther := tc.other
+		if tc.tool == "mill" {
+			wantOther = "https://props.example.com/m2"
+		}
+		for _, r := range []struct {
+			repo model.Repository
+			want string
+		}{{central, tc.central}, {other, wantOther}} {
+			if got, err := c.settings.effective(r.repo); err != nil || got.URL != r.want {
+				t.Errorf("%s %s: got %s, %v; want %s", tc.tool, r.repo.ID, got.URL, err, r.want)
+			}
+		}
+	}
+}
+
+// The Gradle wrapper check is jvmup's own lookup: a settings.xml mirror
+// still stands in for repo.gradle.org in a Gradle build.
+func TestWrapperCheckMirror(t *testing.T) {
+	isolateMaven(t)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors><mirror><id>gr</id><url>https://gr.example.com/m2</url><mirrorOf>gradle-releases</mirrorOf></mirror></mirrors></settings>`})
+	s, err := readSettings(Options{HomeDir: home, Tool: "gradle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := model.Repository{ID: "gradle-releases", URL: "https://repo.gradle.org/gradle/libs-releases/", Layout: "maven"}
+	if got, _ := s.effective(wrapper); got.URL != "https://gr.example.com/m2" || s.unusedMirror(wrapper) != "" {
+		t.Errorf("wrapper: %s", got.URL)
+	}
+	other := model.Repository{ID: "gradle-releases", URL: "https://other.example.com/m2"}
+	if got, _ := s.effective(other); got.URL != other.URL || s.unusedMirror(other) == "" {
+		t.Errorf("other: %s", got.URL)
 	}
 }

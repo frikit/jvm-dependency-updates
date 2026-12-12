@@ -297,7 +297,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout, Tool: p.Tool, ProjectDir: p.Root, Build: p.Build})
+	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build})
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
