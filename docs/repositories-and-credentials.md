@@ -8,7 +8,7 @@ implicit defaults that the exporter adds:
 | Tool | Libraries | Plugins |
 |---|---|---|
 | sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
-| Mill | `repositories` (Central by default; not `repositoriesTask`) | the meta-build's repositories |
+| Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's repositories |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
 
@@ -67,8 +67,8 @@ When jvmup runs Gradle, sbt or Mill itself, or reads a Leiningen, Ivy, Bazel,
 Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
 build tool resolved or the build files give win over sources 1 to 5, and
 `JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
-resolved](#credentials-gradle-and-sbt-resolved), [credentials in Mill
-repository URLs](#credentials-in-mill-repository-urls) and [credentials in build
+resolved](#credentials-gradle-and-sbt-resolved), [credentials Mill
+resolves](#credentials-mill-resolves) and [credentials in build
 files](#credentials-in-build-files).
 
 ### 1. ~/.netrc (Bazel)
@@ -367,28 +367,55 @@ files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
 realm, else the first realm in alphabetical order, is used.
 
-### Credentials in Mill repository URLs
+### Credentials Mill resolves
 
-Mill reports its `repositories` with the user information written into
-them, such as `def repositories = Seq("https://user:pass@host/path")`.
-Coursier sends those credentials to that repository, so jvmup does too.
-Like coursier, it takes them as written, without percent-decoding, and
-splits them at the first `:`. They are matched by the repository's ID
-(its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
-wins over them. The URL in the model has them removed, and `jvmup export`
-does not read them. jvmup sends them to every repository with that ID,
-so they are used only when every repository on that host carries the same
-ones in its URL. Otherwise none are used, and the export warns: set
-`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` for that host.
+Mill shows nobody a module's `repositoriesTask`, the list it resolves
+with: `mill show` reads only named tasks. So jvmup loads a small plugin of
+its own into the build for one run (`mill --no-daemon --import
+mvn:jvmup:jvmup-mill:... jvmup.MillRepositories/write`). The plugin
+evaluates `repositoriesTask` of every module and writes the repositories,
+with the coursier `Authentication` of each, to a file that jvmup creates
+in its temporary folder, readable only by you (mode 0600), and deletes.
+Your build files are not changed.
 
-Repositories added in code by overriding `repositoriesTask`, for example a
-coursier `MavenRepository` with an `Authentication`, are not seen: Mill
-shows that task to nobody, and jvmup runs nothing inside the build. Their
-dependencies show as missing, and the export warns, naming the build
-files (`*.mill`, and `.scala` files under `mill-build/`) that define
-`repositoriesTask`, even in a comment. List such repositories in
-`repositories` instead, with the credentials in the URL or in
-`JVMUP_REPO_<ID>_*`.
+* **What it covers.** Repositories added in code by overriding
+  `repositoriesTask`, for example a coursier `MavenRepository` with an
+  `Authentication`; the user and password, or the HTTP headers, of that
+  `Authentication`; credentials written into a repository URL in
+  `repositories` (`https://user:pass@host/path`; coursier keeps them as
+  written, without percent-decoding); and coursier's default repositories
+  (`COURSIER_REPOSITORIES` or a scala-cli `config.json`).
+* **How credentials are used.** They are matched by the repository's ID
+  (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
+  wins over them. `jvmup export` does not ask for them, and they never
+  appear in the model, the report or messages. jvmup sends them to every
+  repository with that ID, so they are used only when every repository on
+  that host carries the same ones. Otherwise none are used, and the export
+  warns: set `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` for that host.
+* **How the plugin is loaded.** `--import` resolves from the meta-build's
+  repositories, so jvmup puts a temporary repository holding the plugin in
+  front of `COURSIER_REPOSITORIES` (your own value, or coursier's defaults
+  `ivy2Local|central`) for that run. The plugin takes it out of each
+  module's list again and puts back the default repositories coursier would
+  have used without it. A list where that cannot be done (a
+  `repositoriesTask` that changes the defaults themselves, or Mill 1.0.0,
+  whose coursier cannot compute them) keeps the module's `repositories`
+  task, with a warning; setting `COURSIER_REPOSITORIES` fixes the Mill 1.0.0
+  case.
+* **Side effects.** Mill runs without its daemon for that one run, so a
+  running daemon keeps its loaded build. The run writes the meta-build's
+  and the evaluated tasks' entries in `out/`; your next Mill run
+  re-evaluates those few tasks, which takes under a second.
+* **When the plugin cannot run** (no network to resolve Mill's own
+  meta-build, a Mill release that breaks it), each module's `repositories`
+  task is used instead, with a warning. Repositories added in
+  `repositoriesTask` are then not searched, and a second warning names the
+  build files (`*.mill`, and `.scala` files under `mill-build/`) that
+  define it, even in a comment. List such repositories in `repositories`,
+  with the credentials in the URL or in `JVMUP_REPO_<ID>_*`.
+
+Checked with Mill 1.4.1 against a local server that requires a password
+or a header; the plugin also runs on Mill 1.0.0, 1.0.6 and 1.3.1.
 
 ### Credentials in build files
 
@@ -542,7 +569,7 @@ URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. Userinfo written into a repository
 URL in a build file is dropped from the model (and so from `jvmup export`),
 Mill's included. Bazel's and Mill's are still sent to that repository (see
-[Mill](#credentials-in-mill-repository-urls) and [Bazel](#credentials-in-build-files));
+[Mill](#credentials-mill-resolves) and [Bazel](#credentials-in-build-files));
 for other tools give those credentials through the sources above.
 
 A repository is looked up at the host the URL names, as Java's and Go's

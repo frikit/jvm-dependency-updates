@@ -1,0 +1,205 @@
+package mill
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
+)
+
+// pluginJar is jvmup's Mill plugin, built from assets/MillRepositories.scala
+// by scripts/build-mill-plugin.sh. Mill cannot show a module's
+// repositoriesTask (an anonymous task), so the plugin evaluates it inside
+// the build and writes the result to a file.
+//
+//go:embed assets/jvmup-mill.jar
+var pluginJar []byte
+
+// pluginCoordinates is the plugin's Maven module. The group is not on any public
+// repository, so the import can only come from jvmup's own.
+const pluginCoordinates = "jvmup:jvmup-mill"
+
+// pluginVersion names the jar by its content, so that Mill never reuses a
+// resolution of another build of it.
+func pluginVersion() string {
+	sum := sha256.Sum256(pluginJar)
+	return "0.0.0-" + hex.EncodeToString(sum[:6])
+}
+
+// The environment the plugin reads (see MillRepositories.scala).
+const (
+	envOutput       = "JVMUP_MILL_OUTPUT"
+	envCredentials  = "JVMUP_MILL_CREDENTIALS"
+	envRepository   = "JVMUP_MILL_REPOSITORY"
+	envOriginal     = "JVMUP_MILL_COURSIER_REPOSITORIES"
+	envCoursierRepo = "COURSIER_REPOSITORIES"
+)
+
+// pluginOutput mirrors the JSON the plugin writes.
+type pluginOutput struct {
+	DefaultsError string         `json:"defaultsError"`
+	Modules       []pluginModule `json:"modules"`
+}
+
+type pluginModule struct {
+	Name         string       `json:"name"` // "" for the root module
+	Exact        bool         `json:"exact"`
+	Error        string       `json:"error"`
+	Repositories []pluginRepo `json:"repositories"`
+}
+
+type pluginRepo struct {
+	Type            string      `json:"type"` // maven | ivy | other
+	Root            string      `json:"root"`
+	Pattern         string      `json:"pattern"`
+	MetadataPattern string      `json:"metadataPattern"`
+	Class           string      `json:"class"`
+	Auth            *pluginAuth `json:"auth"`
+}
+
+type pluginAuth struct {
+	User     string      `json:"user"`
+	Password string      `json:"password"`
+	Headers  [][2]string `json:"headers"`
+	Realm    string      `json:"realm"`
+}
+
+// resolvedRepositories runs jvmup's plugin in the build and returns the
+// repositories each module resolves with; their credentials only when
+// withAuth is set.
+//
+// --import resolves the plugin from the meta-build's repositories, so a
+// temporary Maven repository holding it goes in front of the coursier
+// default repositories (COURSIER_REPOSITORIES), for this one run only. The
+// plugin takes it out of every module's list again. Mill runs without its
+// daemon: the import changes the build's class path, and a daemon would
+// keep that class loader (and the temporary jar open) until the user's next
+// run, which would then reload the build.
+func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, withAuth bool) (*pluginOutput, error) {
+	tmp, err := extract.TempDir("jvmup-mill-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	repo := filepath.Join(tmp, "repo")
+	if err := writePluginRepository(repo); err != nil {
+		return nil, err
+	}
+	// Created here, readable only by the user: the plugin writes
+	// credentials into it.
+	output := filepath.Join(tmp, "repositories.json")
+	if err := os.WriteFile(output, nil, 0o600); err != nil {
+		return nil, err
+	}
+	ours := fileURL(repo, runtime.GOOS)
+	original := os.Getenv(envCoursierRepo)
+	env := []string{
+		envCoursierRepo + "=" + coursierRepositories(ours, original),
+		envOriginal + "=" + original,
+		envRepository + "=" + ours,
+		envOutput + "=" + output,
+		envCredentials + "=0",
+	}
+	if withAuth {
+		env[len(env)-1] = envCredentials + "=1"
+	}
+	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
+	_, stderr, err := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
+	if err != nil {
+		return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, redact.Text(stderr.Tail(30)))
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		return nil, err
+	}
+	var out pluginOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("jvmup's Mill plugin wrote no repositories: %v", err)
+	}
+	return &out, nil
+}
+
+// writePluginRepository lays the plugin out as a Maven repository at root.
+// Its POM declares no dependencies: everything it uses is in Mill.
+func writePluginRepository(root string) error {
+	group, artifact, _ := strings.Cut(pluginCoordinates, ":")
+	version := pluginVersion()
+	dir := filepath.Join(root, filepath.FromSlash(strings.ReplaceAll(group, ".", "/")), artifact, version)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	pom := `<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>` + group + `</groupId>
+  <artifactId>` + artifact + `</artifactId>
+  <version>` + version + `</version>
+</project>
+`
+	base := filepath.Join(dir, artifact+"-"+version)
+	if err := os.WriteFile(base+".pom", []byte(pom), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(base+".jar", pluginJar, 0o600)
+}
+
+// fileURL is the file: URL of an absolute path, percent-encoded so that it
+// holds no whitespace (coursier splits COURSIER_REPOSITORIES at whitespace
+// when there is any). goos says how to read the path.
+func fileURL(path, goos string) string {
+	p := path
+	if goos == "windows" {
+		p = "/" + strings.ReplaceAll(p, `\`, "/")
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+var whitespace = regexp.MustCompile(`\s`)
+
+// coursierRepositories is COURSIER_REPOSITORIES with ours in front of the
+// user's value, or of coursier's own defaults when there is none. Coursier
+// splits the value at whitespace when it has any, and at | otherwise.
+func coursierRepositories(ours, original string) string {
+	switch {
+	case strings.TrimSpace(original) == "":
+		return ours + "|ivy2Local|central"
+	case whitespace.MatchString(original):
+		return ours + " " + original
+	}
+	return ours + "|" + original
+}
+
+// withEnv returns environ with the variables of set replacing any of the
+// same name. Names are compared without case on Windows, as it does.
+func withEnv(environ, set []string) []string {
+	name := func(kv string) string {
+		k, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			k = strings.ToUpper(k)
+		}
+		return k
+	}
+	replaced := map[string]bool{}
+	for _, kv := range set {
+		replaced[name(kv)] = true
+	}
+	var out []string
+	for _, kv := range environ {
+		if !replaced[name(kv)] {
+			out = append(out, kv)
+		}
+	}
+	return append(out, set...)
+}
