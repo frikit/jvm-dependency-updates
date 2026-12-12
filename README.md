@@ -69,7 +69,8 @@ build ──(exporter: runs the build tool once)──▶ JSON model ──(nati
 ```
 
 Exporters ask the build tool what is declared (an injected sbt AutoPlugin,
-`mill show`, Maven's effective POM, a Gradle init script) and never resolve
+`mill show` and a Mill plugin loaded with `--import`, Maven's effective POM,
+a Gradle init script) and never resolve
 dependencies. The Go core fetches `maven-metadata.xml` concurrently from the
 declared repositories and applies the version rules. See
 [architecture](docs/architecture.md).
@@ -116,16 +117,15 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 * Credentials, mirrors and proxies (`settings.xml` servers, mirrors and
   proxies, `JVMUP_REPO_*`, `~/.sbt` and coursier credentials and mirrors,
   Gradle properties, JVM proxy options, the credentials Maven, Gradle and
-  sbt resolve themselves, those in Mill repository URLs, and those in
+  sbt resolve themselves, those Mill resolves (repository URLs and coursier
+  `Authentication` in `repositoriesTask`), and those in
   Leiningen, Ivy, Bazel, Amper, JeKa, bld and bleep configuration) are tested against local HTTP repositories
   and proxies, through exports of real sbt 1.9 and 2.1, Maven, Gradle and
   Mill builds. Not used: credentials from `-I` init scripts or `-P` on your
   own Gradle command line, `-D` options on the `jeka` or `./bld` command
   line, the tokens bleep gets from `gh`, `gcloud` or `glab` for its
   `github://`, `artifactregistry://` and `gitlab://` resolvers, Gradle HTTP
-  header and AWS credentials,
-  repositories and credentials Mill builds add by overriding
-  `repositoriesTask`, credentials of sbt before 1.3, passwords in Maven 4's
+  header and AWS credentials, credentials of sbt before 1.3, passwords in Maven 4's
   encryption format, scala-cli `config.json` credentials, and (with
   `--model`) anything but the files and variables jvmup reads; use
   `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.

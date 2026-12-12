@@ -36,8 +36,14 @@ const launchFailed = "server launch failed"
 // run whose daemon failed to launch is run once more, so that a slow start
 // does not turn into a partial export.
 func runMill(ctx context.Context, dir, bin string, log io.Writer, args ...string) ([]byte, *tail, error) {
+	return runMillEnv(ctx, dir, bin, log, nil, args...)
+}
+
+// runMillEnv is runMill with the environment env (nil: jvmup's own).
+func runMillEnv(ctx context.Context, dir, bin string, log io.Writer, env []string, args ...string) ([]byte, *tail, error) {
 	for attempt := 1; ; attempt++ {
 		cmd := extract.Command(ctx, dir, bin, args...)
+		cmd.Env = env
 		var stdout bytes.Buffer
 		stderr := &tail{}
 		cmd.Stdout = &stdout

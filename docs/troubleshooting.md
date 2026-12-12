@@ -215,6 +215,23 @@ Harmless: `jvmup` redirects the meta-build output to a temp directory.
 A Gradle daemon started in a different sandbox or environment can confuse
 later runs. Run `gradle --stop` and try again.
 
+## Mill: "could not read the repositories Mill resolves with"
+
+jvmup reads each module's `repositoriesTask` through a plugin it loads
+into the build for one run (see [credentials Mill
+resolves](repositories-and-credentials.md#credentials-mill-resolves)).
+When that run fails, jvmup falls back to each module's `repositories`
+task, so repositories added in `repositoriesTask` are not searched and
+their dependencies may show as missing. Run `jvmup -v` to see Mill's
+output. To check those dependencies anyway, list the repositories in
+`repositories` and give their credentials in `JVMUP_REPO_<ID>_*`.
+
+"could not read exactly the repositories of Mill modules ..." means the
+plugin ran but could not tell coursier's default repositories apart from
+the temporary one jvmup added. Those modules use their `repositories`
+task; on Mill 1.0.0, setting `COURSIER_REPOSITORIES` (for example to
+`ivy2Local|central`) avoids it.
+
 ## Plugins: "jvmup failed (exit 2)"
 
 The binary ran but could not finish; run `jvmup -v` directly in the same

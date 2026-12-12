@@ -1,15 +1,18 @@
 // Package mill exports a Mill build using Mill's own machine-readable output
-// (`showNamed` prints JSON on stdout, logs go to stderr), so nothing is
-// injected into the build.
+// (`showNamed` prints JSON on stdout, logs go to stderr). The repositories
+// each module resolves with come from jvmup's plugin, loaded for one run
+// with --import (see plugin.go); the build's files are never changed.
 package mill
 
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -137,13 +140,53 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		Warnings:      warnings,
 	}
 	p.Modules, p.Warnings = toModules(values, buildFile, p.Warnings)
+
+	// The repositories each module resolves with, as Mill computes them
+	// (repositoriesTask), and the credentials it sends to them. The
+	// repositories task, read above, is the fallback.
+	var resolved map[string]resolvedModule
+	if len(p.Modules) > 0 {
+		out, err := resolvedRepositories(ctx, dir, bin, opts.Log, !opts.SkipBuildConfig)
+		if err != nil {
+			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
+			if files := repositoriesTaskOverrides(dir); len(files) > 0 {
+				p.Warnings = append(p.Warnings, fmt.Sprintf("%s overrides repositoriesTask; repositories added there are not searched and their dependencies may show as missing; list them in repositories", strings.Join(files, ", ")))
+			}
+		} else {
+			var w []string
+			resolved, w = resolvedModules(out)
+			p.Warnings = append(p.Warnings, w...)
+			// Modules the plugin did not list at all (failed ones have a
+			// warning of their own) are named, since nothing else would be.
+			reported := map[string]bool{}
+			for _, m := range out.Modules {
+				reported[cmp.Or(m.Name, rootModule)] = true
+			}
+			var missed []string
+			for i, m := range p.Modules {
+				r, ok := resolved[m.Name]
+				if ok && r.exact {
+					p.Modules[i].Repositories = r.repos
+				} else if !reported[m.Name] {
+					missed = append(missed, m.Name)
+				}
+			}
+			if len(missed) > 0 {
+				p.Warnings = append(p.Warnings, "jvmup's Mill plugin did not report the repositories of modules "+strings.Join(missed, ", ")+", so their repositories task is used: repositories added in repositoriesTask are not searched")
+			}
+		}
+	}
 	if !opts.SkipBuildConfig {
-		creds, w := repositoryCredentials(values)
+		skip := map[string]bool{}
+		var entries []repoCredential
+		for _, name := range slices.Sorted(maps.Keys(resolved)) {
+			skip[name] = true
+			entries = append(entries, resolved[name].creds...)
+		}
+		entries = append(entries, repositoryCredentials(values, skip)...)
+		creds, w := agreeingCredentials(entries)
 		extract.AddCredentials(p, creds...)
 		p.Warnings = append(p.Warnings, w...)
-	}
-	if files := repositoriesTaskOverrides(dir); len(files) > 0 {
-		p.Warnings = append(p.Warnings, fmt.Sprintf("%s overrides repositoriesTask; jvmup reads only Mill's repositories task, so repositories added in code are not searched and their dependencies may show as missing; list them in repositories, or check with jvmup export", strings.Join(files, ", ")))
 	}
 
 	// Build plugins live in the meta-build (level 1).
@@ -341,13 +384,10 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 }
 
 // repositoryCredentials returns the credentials written into the URLs of
-// the build's repositories (https://user:password@host/path). Coursier
-// sends them to that repository as written, without percent-decoding, so
-// they are kept that way. Mill repositories are named by host, and jvmup
-// sends a repository ID's credentials to every repository with that ID, so
-// they are used only when every repository on the host carries the same
-// ones; otherwise none are, with a warning.
-func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credential, []string) {
+// the build's repositories (https://user:password@host/path), for the
+// modules not in skip. Coursier sends them to that repository as written,
+// without percent-decoding, so they are kept that way.
+func repositoryCredentials(values map[string]json.RawMessage, skip map[string]bool) []repoCredential {
 	keys := make([]string, 0, len(values))
 	for k := range values {
 		if k == "repositories" || strings.HasSuffix(k, ".repositories") {
@@ -355,8 +395,7 @@ func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credentia
 		}
 	}
 	sort.Strings(keys)
-	var creds []model.Credential
-	conflict, bare := map[string]bool{}, map[string]bool{}
+	var out []repoCredential
 	for _, k := range keys {
 		var rs []string
 		if json.Unmarshal(values[k], &rs) != nil {
@@ -366,34 +405,67 @@ func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credentia
 		if i := strings.LastIndex(k, "."); i >= 0 {
 			module = k[:i]
 		}
+		if skip[module] {
+			continue
+		}
 		for _, r := range rs {
 			user, password, u, ok := urlCredentials(r)
 			if !ok {
 				if u, err := redact.Repository(r); err == nil && u.Host != "" {
-					bare[extract.HostID(u)] = true
+					out = append(out, repoCredential{id: extract.HostID(u)})
 				}
 				continue
 			}
-			c := model.Credential{RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host), Username: user, Password: password,
-				Source: "the repository URL in the repositories of Mill module " + module}
-			i := slices.IndexFunc(creds, func(o model.Credential) bool { return o.RepositoryID == c.RepositoryID })
-			switch {
-			case i < 0:
-				creds = append(creds, c)
-			case creds[i].Username != c.Username || creds[i].Password != c.Password:
-				conflict[c.RepositoryID] = true
-			}
+			out = append(out, repoCredential{id: extract.HostID(u), cred: &model.Credential{
+				RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host), Username: user, Password: password,
+				Source: "the repository URL in the repositories of Mill module " + module}})
+		}
+	}
+	return out
+}
+
+// repoCredential is a repository of a module and the credentials Mill
+// sends to it (nil: none).
+type repoCredential struct {
+	id   string
+	cred *model.Credential
+}
+
+// agreeingCredentials keeps the credentials of the repositories that agree.
+// Mill repositories are named by host, and jvmup sends a repository ID's
+// credentials to every repository with that ID, so they are used only when
+// every repository with the ID carries the same ones; otherwise none are,
+// with a warning.
+func agreeingCredentials(entries []repoCredential) ([]model.Credential, []string) {
+	var creds []model.Credential
+	conflict, bare := map[string]bool{}, map[string]bool{}
+	for _, e := range entries {
+		if e.cred == nil {
+			bare[e.id] = true
+			continue
+		}
+		i := slices.IndexFunc(creds, func(o model.Credential) bool { return o.RepositoryID == e.id })
+		switch {
+		case i < 0:
+			creds = append(creds, *e.cred)
+		case !sameSecrets(creds[i], *e.cred):
+			conflict[e.id] = true
 		}
 	}
 	var warnings []string
 	creds = slices.DeleteFunc(creds, func(c model.Credential) bool {
 		if conflict[c.RepositoryID] || bare[c.RepositoryID] {
-			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" do not all carry the same credentials in their URLs, so none are used; set "+extract.EnvPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
+			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" do not all carry the same credentials, so none are used; set "+extract.EnvPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
 			return true
 		}
 		return false
 	})
 	return creds, warnings
+}
+
+// sameSecrets reports whether two credentials send the same thing.
+func sameSecrets(a, b model.Credential) bool {
+	return a.Username == b.Username && a.Password == b.Password && maps.Equal(a.Headers, b.Headers)
 }
 
 // urlCredentials returns the user and password of an http(s) repository

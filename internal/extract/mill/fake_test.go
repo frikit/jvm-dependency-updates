@@ -1,17 +1,21 @@
 package mill
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // scriptedMill is the fake Mill of JVMUP_FAKE_MILL=script. It answers from
@@ -21,6 +25,9 @@ import (
 // the call fail, writing "failed: <args>" on stderr; "launchfail-<name>"
 // makes it fail as a daemon that did not start. Every call is appended to
 // the file "calls".
+//
+// The run of jvmup's plugin (see fakePlugin) writes the file "plugin" to the
+// plugin's output file, or every module with Maven Central when there is none.
 func scriptedMill(args []string) int {
 	dir := os.Getenv("JVMUP_FAKE_DIR")
 	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -40,6 +47,8 @@ func scriptedMill(args []string) int {
 		name = "meta"
 	case strings.HasPrefix(rest, "--ticker false showNamed "):
 		name = "show"
+	case strings.HasPrefix(rest, "--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:") && strings.HasSuffix(rest, " jvmup.MillRepositories/write"):
+		return fakePlugin(dir)
 	}
 	// A file "launchfail-<name>" makes that call fail as a daemon that did
 	// not start does, once, or every time when it holds "always".
@@ -62,6 +71,84 @@ func scriptedMill(args []string) int {
 	fmt.Fprintln(os.Stderr, "[info] compiling")
 	os.Stdout.Write(data)
 	return 0
+}
+
+// fakePlugin plays jvmup's plugin: it checks that the plugin's repository
+// holds the jar, records the environment it was given in "plugin-env", and
+// writes "plugin" (with "ERROR" it fails instead) to the output file.
+func fakePlugin(dir string) int {
+	var env []string
+	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials} {
+		env = append(env, k+"="+os.Getenv(k))
+	}
+	u, err := url.Parse(os.Getenv(envRepository))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	root := u.Path
+	if runtime.GOOS == "windows" {
+		root = strings.TrimPrefix(root, "/") // /C:/Users/...
+	}
+	jar := filepath.Join(filepath.FromSlash(root), "jvmup", "jvmup-mill", pluginVersion(), "jvmup-mill-"+pluginVersion()+".jar")
+	if data, err := os.ReadFile(jar); err != nil || !bytes.Equal(data, pluginJar) {
+		fmt.Fprintln(os.Stderr, "no plugin jar at", jar)
+		return 1
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin-env"), []byte(strings.Join(env, "\n")), 0o600); err != nil {
+		return 1
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "plugin"))
+	if err != nil {
+		data = defaultPluginOutput(dir)
+	}
+	if string(data) == "ERROR" {
+		fmt.Fprintln(os.Stderr, "[error] Cannot resolve external module jvmup.MillRepositories https://u:hidden-pw@repo.example/")
+		return 1
+	}
+	if err := os.WriteFile(os.Getenv(envOutput), data, 0o600); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// defaultPluginOutput is what the plugin reports for the modules of the
+// "show" or "fallback" answer: their repositories task after Maven Central,
+// with the credentials of a URL moved to its Authentication, as coursier
+// does.
+func defaultPluginOutput(dir string) []byte {
+	repos := map[string][]pluginRepo{}
+	for _, f := range []string{"show", "fallback"} {
+		var values map[string]json.RawMessage
+		if data, err := os.ReadFile(filepath.Join(dir, f)); err == nil && json.Unmarshal(data, &values) == nil {
+			for k, raw := range values {
+				name, task := "", k
+				if i := strings.LastIndex(k, "."); i >= 0 {
+					name, task = k[:i], k[i+1:]
+				}
+				if repos[name] == nil {
+					repos[name] = []pluginRepo{{Type: "maven", Root: "https://repo1.maven.org/maven2"}}
+				}
+				var rs []string
+				if task != "repositories" || json.Unmarshal(raw, &rs) != nil {
+					continue
+				}
+				for _, r := range rs {
+					pr := pluginRepo{Type: "maven", Root: redact.URL(r)}
+					if user, password, _, ok := urlCredentials(r); ok {
+						pr.Auth = &pluginAuth{User: user, Password: password}
+					}
+					repos[name] = append(repos[name], pr)
+				}
+			}
+		}
+	}
+	out := pluginOutput{}
+	for name, rs := range repos {
+		out.Modules = append(out.Modules, pluginModule{Name: name, Exact: true, Repositories: rs})
+	}
+	data, _ := json.Marshal(out)
+	return data
 }
 
 // scripted sets up the fake Mill with the given answers and returns the
@@ -182,6 +269,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 	if got := callsOf(t, calls); !reflect.DeepEqual(got, []string{
 		"--ticker false resolve __",
 		"--ticker false showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
+		"--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:" + pluginVersion() + " jvmup.MillRepositories/write",
 		"--ticker false --meta-level 1 showNamed mvnDeps",
 	}) {
 		t.Errorf("calls %q", got)
@@ -207,18 +295,18 @@ func TestExtractFallbacks(t *testing.T) {
 			name:     "listing fails",
 			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
 			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
-			modules:  1, calls: 4,
+			modules:  1, calls: 5,
 		},
 		{
 			name:    "daemon fails to start once",
 			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "", "resolve": "mvnDeps\n", "show": `{"mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "launchfail-show": "", "meta": `{}`},
-			modules: 1, calls: 6,
+			modules: 1, calls: 7,
 		},
 		{
 			name:     "daemon never starts for the listing",
 			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "always", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
 			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
-			modules:  1, calls: 5,
+			modules:  1, calls: 6,
 		},
 		{
 			name:    "daemon never starts",
@@ -250,7 +338,7 @@ func TestExtractFallbacks(t *testing.T) {
 			  {"dep":{"module":{"organization":"o","name":"plain"},"version":"1"},"cross":{"$type":"mill.scalalib.CrossVersion.Constant"}},
 			  {"dep":{"module":{"organization":"o","name":"bin"},"version":"2"},"cross":{"$type":"mill.scalalib.CrossVersion.Binary"}},
 			  {"dep":{"module":{"organization":"o","name":"full"},"version":"3"},"cross":{"$type":"mill.scalalib.CrossVersion.Full"}}]}`},
-			modules: 1, calls: 4,
+			modules: 1, calls: 5,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
