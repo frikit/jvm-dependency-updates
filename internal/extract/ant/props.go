@@ -31,16 +31,21 @@ func (p *props) addFile(path string) {
 	}
 }
 
-// lookup returns a property's value. Values from files lose their trailing
-// white space unless exact is set: Ant keeps it, but in versions, URLs and
-// paths it is a typo, while a password may end in a space.
+// lookup returns a property's value. Values lose their trailing white
+// space unless exact is set: Ant keeps it, but in versions, URLs and paths
+// it is a typo, while a password may end in a space.
 func (p *props) lookup(name string, exact bool) (string, bool) {
+	v, ok := p.lookupExact(name)
+	if ok && !exact {
+		v = strings.TrimRight(v, " \t\f")
+	}
+	return v, ok
+}
+
+func (p *props) lookupExact(name string) (string, bool) {
 	for _, s := range p.sources {
 		if s.file != nil {
 			if v, _, ok := extract.PropertyExact(s.file, name); ok {
-				if !exact {
-					v = strings.TrimRight(v, " \t\f")
-				}
 				return v, true
 			}
 		} else if s.name == name {

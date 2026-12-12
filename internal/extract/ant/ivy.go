@@ -56,7 +56,7 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 		switch {
 		case c.name == "property":
 			if name := c.attr("name"); name != "" {
-				v, _ := s.props.expand(c.attr("value"))
+				v, _ := s.props.expandExact(c.attr("value"))
 				s.props.define(name, v)
 			}
 		case c.name == "properties":

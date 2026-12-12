@@ -47,6 +47,12 @@ func TestIvyCredentials(t *testing.T) {
 			"ivysettings.xml": `<ivysettings><properties file="ivy.properties"/>
   <credentials host="${corp.host}" username="${corp.user}" passwd="${corp.pass}"/>
 </ivysettings>`}, []model.Credential{cred("repo.example.com", "alice", "p@ss ", "ivysettings.xml")}, nil},
+		{"through a defined property", map[string]string{
+			"ivy.properties": "corp.pass=p\\u0040ss \n",
+			"ivysettings.xml": `<ivysettings><properties file="ivy.properties"/>
+  <property name="pass" value="${corp.pass}"/>
+  <credentials host="repo.example.com" username="u" passwd="${pass}"/>
+</ivysettings>`}, []model.Credential{cred("repo.example.com", "u", "p@ss ", "ivysettings.xml")}, nil},
 		{"included file", map[string]string{
 			"ivysettings.xml": `<ivysettings><include file="corp.xml"/></ivysettings>`,
 			"corp.xml":        `<ivysettings><credentials host="repo.example.com" username="u" passwd="` + ivySecret + `"/></ivysettings>`,
@@ -111,5 +117,18 @@ func TestIvyCredentials(t *testing.T) {
 				t.Errorf("SkipBuildConfig: model %s, want %s", again, exported)
 			}
 		})
+	}
+}
+
+// Values keep trailing spaces for credentials (#10) and lose them elsewhere.
+func TestExpandExact(t *testing.T) {
+	p := &props{}
+	p.sources = append(p.sources, propSource{file: []byte("v=1.0 \n")})
+	p.define("d", "2.0 ")
+	if got, _ := p.expand("${v}/${d}"); got != "1.0/2.0" {
+		t.Errorf("expand = %q", got)
+	}
+	if got, _ := p.expandExact("${v}/${d}"); got != "1.0 /2.0 " {
+		t.Errorf("expandExact = %q", got)
 	}
 }
