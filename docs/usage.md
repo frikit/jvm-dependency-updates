@@ -248,7 +248,7 @@ failure.
 | Variable | Used by | Meaning |
 |---|---|---|
 | `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups; when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups (for Bazel, read as rules_jvm_external reads them); when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
 

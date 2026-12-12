@@ -392,7 +392,10 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
 // JAVA_TOOL_OPTIONS, .mvn/jvm.config, then MAVEN_OPTS, a later one winning
-// (the mvn script puts jvm.config before MAVEN_OPTS).
+// (the mvn script puts jvm.config before MAVEN_OPTS). Maven then sets the
+// -D options of .mvn/maven.config and MAVEN_ARGS as system properties,
+// which the JDK's SOCKS settings follow (checked with Maven 3.10.3); its
+// user.name stays the one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
@@ -403,6 +406,21 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 		}
 	}
 	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
+	var config, args []string
+	if dir != "" {
+		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"))
+	}
+	for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+		args = append(args, a.value)
+	}
+	for _, name := range []string{"socksProxyHost", "socksProxyPort", "socksProxyVersion", "socksNonProxyHosts"} {
+		if v, ok := defineOption(config, name); ok {
+			props[name] = jvmProperty{v, ".mvn/maven.config"}
+		}
+		if v, ok := defineOption(args, name); ok {
+			props[name] = jvmProperty{v, "MAVEN_ARGS"}
+		}
+	}
 	return props
 }
 

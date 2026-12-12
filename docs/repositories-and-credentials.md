@@ -825,9 +825,10 @@ tool would use:
   Maven ignores
   `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup. But Maven 3's
   HTTP client opens plain sockets, so `-DsocksProxyHost` in
-  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config` or `MAVEN_OPTS` carries its
-  connections, also those to a `settings.xml` proxy, unless
-  `socksNonProxyHosts` names the host (checked with Maven 3.10.3). jvmup
+  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
+  or `MAVEN_ARGS` carries its connections, also those to a `settings.xml`
+  proxy, unless `socksNonProxyHosts` names the host (checked with Maven
+  3.10.3). jvmup
   does the same, as described for Gradle below. Maven 4 uses the JDK's
   HTTP client, which does not do this, so jvmup does not either (not
   checked with Maven 4).
@@ -913,7 +914,8 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
 * A host is used as written. A host with white space around it, such as
   `systemProp.https.proxyHost=proxy.example.com ` with a trailing space,
   cannot be resolved, so the JVM fails every request through that proxy;
-  jvmup fails the lookup too, naming the property (checked with JDK 21).
+  jvmup fails the lookup too, naming the property (checked with JDK 21 and
+  Gradle 9.9.4).
   An empty value counts as not set.
 
 Proxy credentials:

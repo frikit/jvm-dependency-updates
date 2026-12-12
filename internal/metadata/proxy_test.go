@@ -678,13 +678,15 @@ func TestMavenSOCKS(t *testing.T) {
 	clearProxyEnv(t)
 	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
 	for _, tc := range []struct {
-		name, version, mavenOpts, jvmConfig, toolOpts, settings, want string
+		name, version, mavenOpts, jvmConfig, mavenConfig, mavenArgs, toolOpts, settings, want string
 	}{
 		{name: "MAVEN_OPTS", mavenOpts: "-DsocksProxyHost=s.example -DsocksProxyPort=1081", want: "socks5://s.example:1081"},
 		{name: "Maven 3.10.3", version: "3.10.3", mavenOpts: "-DsocksProxyHost=s.example", want: "socks5://s.example:1080"},
 		{name: "Maven 4 uses the JDK's HttpClient", version: "4.0.0-rc-5", mavenOpts: "-DsocksProxyHost=s.example", want: ""},
 		{name: ".mvn/jvm.config, MAVEN_OPTS wins", jvmConfig: "-DsocksProxyHost=j.example\n-DsocksProxyVersion=4", mavenOpts: "-DsocksProxyHost=s.example", want: "socks4://s.example:1080"},
 		{name: "JAVA_TOOL_OPTIONS with -Duser.name", toolOpts: "-DsocksProxyHost=t.example -Duser.name=bob", want: "socks5://bob@t.example:1080"},
+		{name: ".mvn/maven.config wins over MAVEN_OPTS", mavenConfig: "-DsocksProxyHost=c.example\n-DsocksProxyPort=1\n-Duser.name=bob", mavenOpts: "-DsocksProxyHost=s.example -DsocksProxyPort=2", want: "socks5://c.example:1"},
+		{name: "MAVEN_ARGS wins over .mvn/maven.config", mavenConfig: "-DsocksProxyHost=c.example", mavenArgs: "-D socksProxyHost=a.example --define=socksProxyVersion=4", want: "socks4://a.example:1080"},
 		{name: "socksNonProxyHosts", mavenOpts: "-DsocksProxyHost=s.example -DsocksNonProxyHosts=*.maven.org", want: ""},
 		{name: "-Dhttps.proxyHost is still ignored", mavenOpts: "-Dhttps.proxyHost=h.example", want: ""},
 		{name: "M3 the settings.xml proxy through SOCKS", mavenOpts: "-DsocksProxyHost=s.example -DsocksNonProxyHosts=", settings: "<proxy><host>127.0.0.1</host><port>3128</port></proxy>",
@@ -696,8 +698,12 @@ func TestMavenSOCKS(t *testing.T) {
 			home, dir := t.TempDir(), t.TempDir()
 			t.Setenv("MAVEN_OPTS", tc.mavenOpts)
 			t.Setenv("JAVA_TOOL_OPTIONS", tc.toolOpts)
+			t.Setenv("MAVEN_ARGS", tc.mavenArgs)
 			if tc.jvmConfig != "" {
 				writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig})
+			}
+			if tc.mavenConfig != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
 			}
 			if tc.settings != "" {
 				writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies>" + tc.settings + "</proxies></settings>"})
