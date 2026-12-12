@@ -75,6 +75,7 @@ easiest way to see real examples.
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
+| `repositoriesIncomplete` | no | says why the module may also resolve from repositories the lists above leave out, such as a Mill `repositoriesTask` jvmup could not read. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. From 0.10.3. |
 
 ## Dependency
 
@@ -194,6 +195,9 @@ A breaking change increments `schemaVersion`.
 `1`. jvmup 0.10.1 and earlier ignore it: they check a partial model and exit
 `0`, with only the project warning to say it is partial. Check a saved
 model with the jvmup that exported it, or a later one.
+
+`repositoriesIncomplete` was added in 0.10.3 the same way. jvmup 0.10.2 and
+earlier ignore it and report those dependencies as missing.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From

@@ -25,6 +25,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
 // Extractor implements extract.Extractor for Mill.
@@ -141,68 +142,37 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	p.Modules, p.Warnings = toModules(values, buildFile, p.Warnings)
 
-	// The repositories each module resolves with, as Mill computes them
-	// (repositoriesTask), and the credentials it sends to them. The
-	// repositories task, read above, is the fallback.
-	var resolved map[string]resolvedModule
-	if len(p.Modules) > 0 {
-		out, err := resolvedRepositories(ctx, dir, bin, opts.Log, !opts.SkipBuildConfig)
-		if err != nil {
-			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
-			if files := repositoriesTaskOverrides(dir); len(files) > 0 {
-				p.Warnings = append(p.Warnings, fmt.Sprintf("%s overrides repositoriesTask; repositories added there are not searched and their dependencies may show as missing; list them in repositories", strings.Join(files, ", ")))
-			}
-		} else {
-			var w []string
-			resolved, w = resolvedModules(out)
-			p.Warnings = append(p.Warnings, w...)
-			// Modules the plugin did not list at all (failed ones have a
-			// warning of their own) are named, since nothing else would be.
-			reported := map[string]bool{}
-			for _, m := range out.Modules {
-				reported[cmp.Or(m.Name, rootModule)] = true
-			}
-			var missed []string
-			for i, m := range p.Modules {
-				r, ok := resolved[m.Name]
-				if ok && r.exact {
-					p.Modules[i].Repositories = r.repos
-				} else if !reported[m.Name] {
-					missed = append(missed, m.Name)
-				}
-			}
-			if len(missed) > 0 {
-				p.Warnings = append(p.Warnings, "jvmup's Mill plugin did not report the repositories of modules "+strings.Join(missed, ", ")+", so their repositories task is used: repositories added in repositoriesTask are not searched")
-			}
-		}
-	}
-	if !opts.SkipBuildConfig {
-		skip := map[string]bool{}
-		var entries []repoCredential
-		for _, name := range slices.Sorted(maps.Keys(resolved)) {
-			skip[name] = true
-			entries = append(entries, resolved[name].creds...)
-		}
-		entries = append(entries, repositoryCredentials(values, skip)...)
-		creds, w := agreeingCredentials(entries)
-		extract.AddCredentials(p, creds...)
-		p.Warnings = append(p.Warnings, w...)
-	}
-
-	// Build plugins live in the meta-build (level 1).
-	meta := model.Module{Name: "mill-build", Repositories: []model.Repository{model.MavenCentral}}
+	// Build plugins live in the meta-build (level 1), with the repositories
+	// of its repositories task (the //| repositories: header).
+	meta := model.Module{Name: metaModule, Repositories: []model.Repository{model.MavenCentral}}
 	if millVersion != "" {
 		meta.Dependencies = append(meta.Dependencies, model.Dependency{
 			Group: "com.lihaoyi", Artifact: "mill-dist", Name: "mill", Version: millVersion,
 			Kind: model.KindBuildDep, Source: &model.Source{File: versionFile},
 		})
 	}
-	if mv, err := run("--meta-level", "1", "showNamed", depsTask); err == nil {
+	var metaRepos []string
+	plugins := false
+	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
+	if metaErr != nil {
+		// Mill 1.0.x fails to show the tasks a build header sets: read it.
+		if header, ok := headerMetaBuild(dir, buildFile, millVersion); ok {
+			metaValues, metaErr = header, nil
+		}
+	}
+	if metaErr == nil {
 		// Mill 1.x plugins are published for platform mill1 and Scala 3.
 		platform, scalaBin := "mill1", "3"
 		var deps []string
-		for _, raw := range mv {
-			deps = append(deps, depStrings(raw)...)
+		for _, k := range slices.Sorted(maps.Keys(metaValues)) {
+			switch k[strings.LastIndex(k, ".")+1:] {
+			case depsTask:
+				deps = append(deps, depStrings(metaValues[k])...)
+			case "repositories":
+				var rs []string
+				_ = json.Unmarshal(metaValues[k], &rs)
+				metaRepos = append(metaRepos, rs...)
+			}
 		}
 		for _, s := range deps {
 			d, ok := parseDep(s)
@@ -214,9 +184,100 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			md.Scope = "build"
 			md.Source = &model.Source{File: buildFile}
 			meta.Dependencies = append(meta.Dependencies, md)
+			plugins = true
 		}
+		var repos []model.Repository
+		repos, p.Warnings = taskRepositories(metaRepos, p.Warnings)
+		meta.Repositories = append(meta.Repositories, repos...)
 	} else {
-		p.Warnings = append(p.Warnings, "could not read Mill build plugins: "+firstLine(err.Error()))
+		p.Warnings = append(p.Warnings, "could not read Mill build plugins: "+firstLine(metaErr.Error()))
+	}
+
+	// The repositories each module resolves with, as Mill computes them
+	// (repositoriesTask), and the credentials it sends to them. The
+	// repositories task, read above, is the fallback; dependencies missing
+	// from it are unchecked, since the module may resolve them elsewhere.
+	var resolved map[string]resolvedModule
+	if len(p.Modules) > 0 || plugins {
+		out, err := resolvedRepositories(ctx, dir, bin, opts.Log, !opts.SkipBuildConfig, metaErr == nil, metaRepos)
+		if err != nil {
+			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
+			if files := repositoriesTaskOverrides(dir); len(files) > 0 {
+				p.Warnings = append(p.Warnings, fmt.Sprintf("%s overrides repositoriesTask; repositories added there are not searched and their dependencies are unchecked when the other repositories do not have them; list them in repositories", strings.Join(files, ", ")))
+			}
+			for i := range p.Modules {
+				p.Modules[i].RepositoriesIncomplete = reasonNotRead
+			}
+			meta.RepositoriesIncomplete = reasonNotRead
+		} else {
+			modules := out.Modules
+			if out.Meta != nil {
+				m := *out.Meta
+				m.Name = metaModule
+				modules = append(slices.Clip(modules), m)
+			}
+			var w []string
+			resolved, w = resolvedModules(&pluginOutput{DefaultsError: out.DefaultsError, Modules: modules})
+			p.Warnings = append(p.Warnings, w...)
+			// Modules the plugin did not list at all (failed ones have a
+			// warning of their own) are named, since nothing else would be.
+			reported := map[string]bool{}
+			for _, m := range modules {
+				reported[cmp.Or(m.Name, rootModule)] = true
+			}
+			var missed []string
+			for i, m := range p.Modules {
+				r, ok := resolved[m.Name]
+				switch {
+				case ok && r.exact:
+					p.Modules[i].Repositories = r.repos
+					p.Modules[i].RepositoriesIncomplete = r.incomplete()
+				case ok:
+					p.Modules[i].RepositoriesIncomplete = reasonInexact
+				case reported[m.Name]:
+					p.Modules[i].RepositoriesIncomplete = reasonFailed
+				default:
+					p.Modules[i].RepositoriesIncomplete = reasonNotReported
+					missed = append(missed, m.Name)
+				}
+			}
+			if len(missed) > 0 {
+				p.Warnings = append(p.Warnings, "jvmup's Mill plugin did not report the repositories of modules "+strings.Join(missed, ", ")+", so their repositories task is used: repositories added in repositoriesTask are not searched")
+			}
+			if metaErr == nil {
+				r, ok := resolved[metaModule]
+				files := metaBuildOverrides(dir)
+				switch {
+				case ok && r.exact && len(files) > 0:
+					p.Warnings = append(p.Warnings, fmt.Sprintf("%s overrides repositoriesTask of the Mill meta-build, so its repositories task is used: repositories added there are not searched", strings.Join(files, ", ")))
+					meta.RepositoriesIncomplete = reasonInexact
+				case ok && r.exact:
+					meta.Repositories = r.repos
+					meta.RepositoriesIncomplete = r.incomplete()
+				case ok:
+					meta.RepositoriesIncomplete = reasonInexact
+				case reported[metaModule]:
+					meta.RepositoriesIncomplete = reasonFailed
+				default:
+					meta.RepositoriesIncomplete = reasonNotReported
+				}
+			}
+		}
+	}
+	if !opts.SkipBuildConfig {
+		skip := map[string]bool{}
+		var entries []repoCredential
+		for _, name := range slices.Sorted(maps.Keys(resolved)) {
+			skip[name] = true
+			entries = append(entries, resolved[name].creds...)
+		}
+		entries = append(entries, repositoryCredentials(values, skip)...)
+		if raw, err := json.Marshal(metaRepos); err == nil && metaRepos != nil {
+			entries = append(entries, repositoryCredentials(map[string]json.RawMessage{metaModule + ".repositories": raw}, skip)...)
+		}
+		creds, w := agreeingCredentials(entries)
+		extract.AddCredentials(p, creds...)
+		p.Warnings = append(p.Warnings, w...)
 	}
 	if len(meta.Dependencies) > 0 {
 		p.Modules = append(p.Modules, meta)
@@ -295,19 +356,7 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		case "repositories":
 			var rs []string
 			if json.Unmarshal(raw, &rs) == nil {
-				for _, r := range rs {
-					// Userinfo is dropped: credentials come from JVMUP_REPO_*
-					// or coursier, never from the model.
-					u, err := redact.Repository(r)
-					switch {
-					case redact.Refused(err):
-						warnings = append(warnings, err.Error())
-					case err == nil && u.Host != "":
-						a.repos = append(a.repos, model.Repository{ID: extract.HostID(u), URL: u.String()})
-					default:
-						a.repos = append(a.repos, model.Repository{ID: repoID(r), URL: redact.URL(r)})
-					}
-				}
+				a.repos, warnings = taskRepositories(rs, warnings)
 			}
 		default:
 			if _, ok := scopeOf[task]; ok {
@@ -381,6 +430,50 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		}
 	}
 	return out, warnings
+}
+
+// taskRepositories maps the URLs of a repositories task to the model.
+// Userinfo is dropped: credentials come from JVMUP_REPO_* or coursier,
+// never from the model.
+func taskRepositories(rs []string, warnings []string) ([]model.Repository, []string) {
+	var repos []model.Repository
+	for _, r := range rs {
+		u, err := redact.Repository(r)
+		switch {
+		case redact.Refused(err):
+			warnings = append(warnings, err.Error())
+		case err == nil && u.Host != "":
+			repos = append(repos, model.Repository{ID: extract.HostID(u), URL: u.String()})
+		default:
+			repos = append(repos, model.Repository{ID: repoID(r), URL: redact.URL(r)})
+		}
+	}
+	return repos, warnings
+}
+
+// Why a module's repositories may be incomplete
+// (model.Module.RepositoriesIncomplete), when its repositories task stands
+// in for the repositories Mill resolves with.
+const (
+	reasonNotRead     = "jvmup could not read the repositories Mill resolves with (repositoriesTask)"
+	reasonFailed      = "jvmup could not evaluate the module's repositoriesTask"
+	reasonInexact     = "jvmup could not read exactly the repositories the module resolves with (repositoriesTask)"
+	reasonNotReported = "jvmup's Mill plugin did not report the module's repositories"
+)
+
+// metaModule names the meta-build's module in the model.
+const metaModule = "mill-build"
+
+// metaBuildOverrides lists the files under mill-build/ that define
+// repositoriesTask, which may change the meta-build's repositories.
+func metaBuildOverrides(dir string) []string {
+	var files []string
+	for _, f := range repositoriesTaskOverrides(dir) {
+		if strings.HasPrefix(f, "mill-build/") {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 // repositoryCredentials returns the credentials written into the URLs of
@@ -463,9 +556,11 @@ func agreeingCredentials(entries []repoCredential) ([]model.Credential, []string
 	return creds, warnings
 }
 
-// sameSecrets reports whether two credentials send the same thing.
+// sameSecrets reports whether two credentials send the same thing, at the
+// same time.
 func sameSecrets(a, b model.Credential) bool {
-	return a.Username == b.Username && a.Password == b.Password && maps.Equal(a.Headers, b.Headers)
+	return a.Username == b.Username && a.Password == b.Password && maps.Equal(a.Headers, b.Headers) &&
+		a.Realm == b.Realm && a.Optional == b.Optional
 }
 
 // urlCredentials returns the user and password of an http(s) repository
@@ -779,6 +874,87 @@ func readMillVersion(dir string) (version, file string) {
 		return "", ""
 	}
 	return "", ""
+}
+
+// headerMetaBuild reads the meta-build's mvnDeps and repositories from the
+// "//|" header of the build file, as the showNamed output would give them,
+// with $VAR and ${VAR} put in as Mill does. ok is false when the header
+// sets neither or cannot be read (Mill fails on it too), or a mill-build/
+// folder may set them as well.
+func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMessage, bool) {
+	if buildFile == "" || exists(filepath.Join(dir, "mill-build")) {
+		return nil, false
+	}
+	data, err := os.ReadFile(buildFile)
+	if err != nil {
+		return nil, false
+	}
+	var header []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		body, ok := strings.CutPrefix(line, "//|")
+		if !ok {
+			break
+		}
+		header = append(header, strings.TrimPrefix(body, " "))
+	}
+	root, err := yamlite.Parse([]byte(strings.Join(header, "\n")))
+	if err != nil || root != nil && root.Kind != yamlite.Map && !root.Null() {
+		return nil, false
+	}
+	abs, _ := filepath.Abs(dir)
+	vars := map[string]string{"PWD": abs, "PWD_URI": fileURL(abs, runtime.GOOS) + "/", "WORKSPACE": abs,
+		"MILL_VERSION": millVersion, "MILL_BIN_PLATFORM": "1"}
+	out := map[string]json.RawMessage{}
+	set := false
+	for _, key := range []string{depsTask, "repositories"} {
+		n := root.Get(key)
+		set = set || n != nil
+		var values []string
+		switch {
+		case n == nil || n.Null():
+		case n.Kind == yamlite.List:
+			for _, item := range n.Items {
+				v, ok := item.Text()
+				if ok {
+					v, ok = interpolate(v, vars)
+				}
+				if !ok {
+					return nil, false
+				}
+				values = append(values, v)
+			}
+		default:
+			return nil, false
+		}
+		raw, _ := json.Marshal(values)
+		out[key] = raw
+	}
+	return out, set
+}
+
+// envVar is a variable Mill puts into a build header value: $NAME or
+// ${NAME}, and $$ or ${$} for a $ (mill.constants.Util.interpolateEnvVars).
+var envVar = regexp.MustCompile(`\$\{(\$|[A-Z_][A-Z0-9_]*)\}|\$(\$|[A-Z_][A-Z0-9_]*)`)
+
+// interpolate puts the environment, with Mill's own variables vars over
+// it, into a header value as Mill does; ok is false when a variable is not
+// set, which fails Mill too.
+func interpolate(s string, vars map[string]string) (string, bool) {
+	ok := true
+	out := envVar.ReplaceAllStringFunc(s, func(m string) string {
+		sub := envVar.FindStringSubmatch(m)
+		name := cmp.Or(sub[1], sub[2])
+		if name == "$" {
+			return "$"
+		}
+		if v, set := vars[name]; set {
+			return v
+		}
+		v, set := os.LookupEnv(name)
+		ok = ok && set
+		return v
+	})
+	return out, ok
 }
 
 // headerValue cleans a "mill-version:" value as the launcher does: drops a

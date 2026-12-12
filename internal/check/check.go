@@ -182,6 +182,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	retiredSeen := map[string]string{}
 	var jobs []*lookup
 	var sources [][]*lookup
+	// incomplete holds, per result, its module's RepositoriesIncomplete.
+	var incomplete []string
 	// crossSources holds, per result, the lookups of each cross artifact.
 	var crossSources [][][]*lookup
 	// contents and crossContents hold the content filter of each lookup's
@@ -291,6 +293,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			}
 			report.Results = append(report.Results, r)
 			sources = append(sources, deps)
+			incomplete = append(incomplete, m.RepositoriesIncomplete)
 			crossSources = append(crossSources, cross)
 			contents = append(contents, content)
 			crossContents = append(crossContents, crossContent)
@@ -316,6 +319,12 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			latest[i] = evaluateCross(&report.Results[i], deps, cross, opts.AllowPreRelease)
 		case len(deps) > 0:
 			latest[i] = evaluate(&report.Results[i], deps, opts.AllowPreRelease)
+		}
+		// Not in the repositories the model lists, but maybe in one it
+		// could not: undecided, not missing.
+		if r := &report.Results[i]; r.Status == "missing" && incomplete[i] != "" {
+			r.Status = "unchecked"
+			r.Reason += "; " + incomplete[i]
 		}
 	}
 	// Failures count every lookup a result depended on, cross artifacts too.

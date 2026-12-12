@@ -253,15 +253,25 @@ into the build for one run (see [credentials Mill
 resolves](repositories-and-credentials.md#credentials-mill-resolves)).
 When that run fails, jvmup falls back to each module's `repositories`
 task, so repositories added in `repositoriesTask` are not searched and
-their dependencies may show as missing. Run `jvmup -v` to see Mill's
+their dependencies show as unchecked ("missing from declared
+repositories; jvmup could not read ..."). Run `jvmup -v` to see Mill's
 output. To check those dependencies anyway, list the repositories in
-`repositories` and give their credentials in `JVMUP_REPO_<ID>_*`.
+`repositories` and give their credentials in `JVMUP_REPO_<ID>_*`. On
+Mill 1.0.0 to 1.0.5, a scala-cli `config.json` with `repositories.default`
+stops the plugin from loading: Mill reads it before
+`COURSIER_REPOSITORIES`.
 
 "could not read exactly the repositories of Mill modules ..." means the
 plugin ran but could not tell coursier's default repositories apart from
-the temporary one jvmup added. Those modules use their `repositories`
-task; on Mill 1.0.0, setting `COURSIER_REPOSITORIES` (for example to
-`ivy2Local|central`) avoids it.
+the temporary one jvmup added, usually because `repositoriesTask` changes
+the defaults themselves. Those modules use their `repositories` task, and
+what it lacks is unchecked.
+
+"... is not searched (Mill module ...)" names a repository jvmup cannot
+read: an Ivy pattern whose revisions are not in
+`[organisation]/[module]/[revision]` or `[orgPath]/[module]/[revision]`
+folders, a URL scheme such as `s3://`, or a repository class of the
+build's own. Dependencies the other repositories lack are unchecked.
 
 ## Plugins: "jvmup failed (exit 2)"
 

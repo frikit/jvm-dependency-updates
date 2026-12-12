@@ -176,6 +176,6 @@ Selectors are reported as **unchecked** ("dynamic version"): ranges
 | `current` | the newest eligible version is in use |
 | `managed` | a parent, BOM, platform or dependency management owns the version |
 | `missing` | no declared repository has the artifact |
-| `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, no newer version for every Scala version, exporter reason) |
+| `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, no newer version for every Scala version, exporter reason, or not in the declared repositories of a module that also resolves from others jvmup cannot read) |
 
 `missing` and `unchecked` count as incomplete for `--strict`.

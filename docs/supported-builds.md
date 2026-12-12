@@ -130,8 +130,9 @@ For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
 build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
 `org.scalameta:scalafmt`), with the file and line as its source. sbt looks
-it up in the meta-build's resolvers, like plugins; Mill in its build
-module's repositories (Maven Central); scala-cli in the project's
+it up in the meta-build's resolvers, like plugins; Mill in the
+repositories jvmup uses for build plugins (the meta-build's `repositories`
+and coursier's defaults; Mill itself uses only the defaults); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
 `version` gives a warning; a `${?VAR}` substitution is reported as
 unchecked. Only the root file is read: `version` keys inside objects such
