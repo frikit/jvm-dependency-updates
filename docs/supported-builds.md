@@ -48,6 +48,19 @@ wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
 `repo.gradle.org`). A Gradle or Maven wrapper in a parent directory, up to
 the repository root, counts as the build's wrapper.
 
+### Which Maven versions
+
+jvmup asks Maven for the effective POM and settings with maven-help-plugin.
+Version 3.6.0 of that plugin needs Maven 3.9.0, so for Maven 3.6.3 to 3.8.x
+jvmup runs 3.5.2 instead, the last release for older Maven. Both write the
+same model. The version is the wrapper's when `mvnw` runs the build;
+otherwise jvmup runs `mvn -v` first, a short start that reads no POM. When
+the version is not known, jvmup takes Maven 3.9 or later.
+
+Maven 3.6.3 is the oldest Maven jvmup runs. With an older Maven it reads
+the POM files itself, as [below](#when-maven-cannot-build-the-model), and
+the error says to use Maven 3.6.3 or later.
+
 ### When Maven cannot build the model
 
 When Maven fails to read the build, for example because a parent POM is in

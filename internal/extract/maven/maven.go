@@ -14,12 +14,28 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
+// The maven-help-plugin that writes the effective POM and settings. 3.6.0
+// needs Maven 3.9.0; 3.5.2, the last release for older Maven, needs 3.6.3.
+// Both write the same verbose effective POM (checked with Maven 3.10.3).
 const (
-	effectiveGoal = "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
-	settingsGoal  = "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-settings"
+	helpPlugin    = "org.apache.maven.plugins:maven-help-plugin:3.6.0"
+	helpPluginOld = "org.apache.maven.plugins:maven-help-plugin:3.5.2"
+	// oldestMaven is the oldest Maven that runs helpPluginOld.
+	oldestMaven = "3.6.3"
 )
+
+// helpPluginFor returns the help plugin for the Maven version that runs the
+// build: helpPlugin for Maven 3.9.0 and later, and when the version is not
+// known, as every current Maven is; else helpPluginOld.
+func helpPluginFor(mavenVersion string) string {
+	if mavenVersion != "" && version.Compare(mavenVersion, "3.9.0") < 0 {
+		return helpPluginOld
+	}
+	return helpPlugin
+}
 
 type Extractor struct{}
 
@@ -44,12 +60,42 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	defer os.RemoveAll(tmp)
 
 	home, _ := os.UserHomeDir()
-	// Maven has not run yet: the wrapper's version, if any, decides how
-	// .mvn/maven.config is read, for the messages of a failed run.
-	settings := metadata.FindMavenSettings(root, home, wrapperVersion(root))
 	command := mavenCommand(root, opts.Command, runtime.GOOS)
+	// The Maven version picks the help plugin and decides how
+	// .mvn/maven.config is read. The wrapper's is known when mvnw runs;
+	// otherwise mvn -v (a short start that reads no POM) tells it, and
+	// what it says about Maven's JVM serves the POM reader below.
+	var rt *mavenRuntime
+	asked := false
+	known := ""
+	if opts.Command == "" {
+		known = wrapperVersion(root)
+	}
+	if known == "" {
+		rt, asked = askRuntime(ctx, root, command), true
+		if rt != nil {
+			known = rt.version
+		}
+	}
+	settings := metadata.FindMavenSettings(root, home, known)
+	// fallback reports what the POM files on disk declare, with err, when
+	// Maven cannot give the model. started is false when Maven could not
+	// start at all.
+	fallback := func(err error, started bool) error {
+		if !asked && started {
+			rt = askRuntime(ctx, root, command)
+		}
+		if p, serr := staticProject(root, newSession(root, wrapperVersion(root), defaultSessionEnv(root, known, rt))); serr == nil {
+			return &extract.PartialError{Project: p, Err: err}
+		}
+		return err
+	}
+	if known != "" && version.Compare(known, oldestMaven) < 0 {
+		return nil, fallback(fmt.Errorf("Maven %s in %s (%s) is older than %s, the oldest Maven jvmup can ask for the model; use Maven %s or later", known, root, command, oldestMaven, oldestMaven), true)
+	}
+	plugin := helpPluginFor(known)
 	output := filepath.Join(tmp, "effective.xml")
-	cmd := mavenCmd(ctx, root, command, settings, effectiveGoal, "-Doutput="+output, "-Dverbose")
+	cmd := mavenCmd(ctx, root, command, settings, plugin+":effective-pom", "-Doutput="+output, "-Dverbose")
 	var tail logTail
 	var key keyLine
 	cmd.Stdout = io.MultiWriter(&tail, &key)
@@ -61,14 +107,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail, tailLines))
 		}
-		err := buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings)
 		// Maven could not load the build (an unreachable parent POM, say)
-		// or could not start: report what the POM files on disk declare,
-		// with Maven's error.
-		if p, serr := staticProject(root, newSession(root, wrapperVersion(root), defaultSessionEnv(ctx, root, command, wrapperVersion(root), cmd.ProcessState != nil))); serr == nil {
-			return nil, &extract.PartialError{Project: p, Err: err}
-		}
-		return nil, err
+		// or could not start.
+		return nil, fallback(buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings), cmd.ProcessState != nil)
 	}
 
 	xmlFile, err := os.Open(output)
@@ -102,7 +143,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// Build is never part of the model: set it after the round trip.
 	if opts.SkipBuildConfig {
 		// jvmup export: nothing is looked up.
-	} else if data := effectiveSettings(ctx, root, command, settings, tmp, opts.Log); data != nil {
+	} else if data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log); data != nil {
 		project.Build = &model.BuildConfig{MavenSettings: data}
 	}
 	return &project, nil

@@ -92,8 +92,13 @@ var (
 	osLine      = regexp.MustCompile(`(?m)^OS name: "([^"]*)", version: "([^"]*)", arch: "([^"]*)"`)
 )
 
+// sgr matches the escape sequences that set text attributes: Maven 3.6.3
+// prints its version line in bold even with -B and no terminal.
+var sgr = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
 // parseRuntime reads the output of mvn -v.
 func parseRuntime(out []byte) *mavenRuntime {
+	out = sgr.ReplaceAll(out, nil)
 	m := versionLine.FindSubmatch(out)
 	if m == nil {
 		return nil
@@ -133,22 +138,19 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 	return parseRuntime(out)
 }
 
-// defaultSessionEnv is the environment of this process, with what mvn -v
-// says and the settings files Maven reads for root. wrapperVersion is the
-// Maven version of the build's wrapper, "" if none.
-func defaultSessionEnv(ctx context.Context, root, command, wrapperVersion string, started bool) sessionEnv {
+// defaultSessionEnv is the environment of this process, with rt (what mvn -v
+// said, nil if it did not run or failed) and the settings files Maven reads
+// for root. mavenVersion is the version of the Maven that runs, "" if not
+// known.
+func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime) sessionEnv {
 	home, _ := os.UserHomeDir()
 	env := sessionEnv{
 		home: home, environ: os.Environ(), goos: runtime.GOOS, goarch: runtime.GOARCH,
-		javaHome: os.Getenv("JAVA_HOME"),
-	}
-	if started {
-		env.runtime = askRuntime(ctx, root, command)
+		javaHome: os.Getenv("JAVA_HOME"), runtime: rt,
 	}
 	// The Maven that runs decides how .mvn/maven.config is read.
-	mavenVersion := wrapperVersion
-	if env.runtime != nil && env.runtime.version != "" {
-		mavenVersion = env.runtime.version
+	if rt != nil && rt.version != "" {
+		mavenVersion = rt.version
 	}
 	files := metadata.FindMavenSettings(root, home, mavenVersion)
 	env.settingsFiles = []string{files.Global, files.User}

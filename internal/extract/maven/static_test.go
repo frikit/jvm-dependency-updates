@@ -340,9 +340,10 @@ func TestExtractFallsBackToPOMFiles(t *testing.T) {
 		if p.Build != nil || len(p.Modules) != 1 || !slices.Contains(rowsOf(p.Modules[0]), "g:a:1.0:library:compile") {
 			t.Errorf("project %+v", p)
 		}
-		// No effective-settings run: it would fail on the same POM. mvn -v
-		// tells the Java and OS profiles are activated with; -q would hide it.
-		if got := runs(); len(got) != 2 || !slices.Equal(got[1].Args, []string{"-v", "-B"}) || got[1].MavenArgs != "-Dx=1" {
+		// No effective-settings run: it would fail on the same POM. mvn -v,
+		// run once before, tells the Maven version and the Java and OS
+		// profiles are activated with; -q would hide it.
+		if got := runs(); len(got) != 2 || !slices.Equal(got[0].Args, []string{"-v", "-B"}) || got[0].MavenArgs != "-Dx=1" {
 			t.Errorf("runs %+v", got)
 		}
 

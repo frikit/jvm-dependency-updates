@@ -174,8 +174,9 @@ func TestMavenIntegration(t *testing.T) {
 			if p.Build == nil || !isSettings(p.Build.MavenSettings) {
 				t.Errorf("no effective settings")
 			}
-			// The wrapper's version, else the version of the Maven that ran.
-			if v := p.ToolVersion; (tc.fixture == "maven-multi" && v != "3.8.8") || v == "" || v[0] < '0' || v[0] > '9' {
+			// The version of the Maven that ran: maven-multi's wrapper
+			// properties name 3.8.8, but no mvnw runs the build (#17).
+			if v := p.ToolVersion; v == "3.8.8" || v == "" || v[0] < '0' || v[0] > '9' {
 				t.Errorf("toolVersion %q", v)
 			}
 			for _, m := range p.Modules {

@@ -23,14 +23,14 @@ import (
 // never reaches the log; the file is created 0600 in jvmup's temporary
 // directory, which the caller removes. nil when it fails: jvmup then reads
 // the settings files, as before.
-func effectiveSettings(ctx context.Context, root, command string, settings metadata.MavenSettings, tmp string, log io.Writer) []byte {
+func effectiveSettings(ctx context.Context, root, command, plugin string, settings metadata.MavenSettings, tmp string, log io.Writer) []byte {
 	output := filepath.Join(tmp, "settings.xml")
 	f, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil
 	}
 	f.Close()
-	cmd := mavenCmd(ctx, root, command, settings, "-N", "-o", settingsGoal, "-DshowPasswords=true", "-Doutput="+output)
+	cmd := mavenCmd(ctx, root, command, settings, "-N", "-o", plugin+":effective-settings", "-DshowPasswords=true", "-Doutput="+output)
 	var discard logTail
 	cmd.Stdout, cmd.Stderr = &discard, &discard
 	note := func(why string) []byte {
