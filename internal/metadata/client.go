@@ -88,6 +88,10 @@ func (c *Client) init() {
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
 	}
+	// The proxy is chosen per request, once the settings are read.
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = func(req *http.Request) (*url.URL, error) { return c.settings.proxy(req) }
+	c.http.Transport = t
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
@@ -109,6 +113,13 @@ func (c *Client) init() {
 		return nil
 	}
 	c.settings, c.initErr = readSettings(c.opts)
+}
+
+// Warnings are problems with the configuration jvmup read for its lookups,
+// such as an unusable coursier mirror, for the report's warnings.
+func (c *Client) Warnings() []string {
+	c.once.Do(c.init)
+	return slices.Clone(c.settings.warnings)
 }
 
 // Versions returns nil, nil for an absent artifact and a non-nil slice for
@@ -210,7 +221,11 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 		// net/http sent the URL's userinfo.
 		cred = server{Username: u.User.Username(), source: "the repository URL"}
 	}
-	return resp, c.settings.authHint(resp.StatusCode, repo.ID, cred, note), nil
+	hint = c.settings.authHint(resp.StatusCode, repo.ID, cred, note)
+	if resp.StatusCode == http.StatusProxyAuthRequired {
+		hint = c.settings.proxyHint(u)
+	}
+	return resp, hint, nil
 }
 
 func (c *Client) send(ctx context.Context, u *url.URL, cred server) (*http.Response, error) {
@@ -284,9 +299,9 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	u = u.JoinPath(append(parts, "maven-metadata.xml")...)
 	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
-		message := "metadata request failed: " + redactURLs(err.Error())
+		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u)
 		if errors.Is(err, context.DeadlineExceeded) {
-			message = "metadata request timed out"
+			message = "metadata request timed out" + c.settings.proxyHint(u)
 		}
 		if errors.Is(err, context.Canceled) {
 			message = "metadata request canceled"
@@ -377,7 +392,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 	listing.Path = strings.TrimRight(listing.Path, "/") + "/"
 	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
-		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()), cause: err}
+		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing), cause: err}
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

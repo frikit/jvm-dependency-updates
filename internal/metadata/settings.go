@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 )
 
 type server struct {
@@ -31,6 +32,19 @@ type server struct {
 	file string
 	// passOnRedirect and httpsOnly are coursier's options of the same names.
 	passOnRedirect, httpsOnly bool
+}
+
+// mavenProxy is a settings.xml <proxy>.
+type mavenProxy struct {
+	ID            string `xml:"id"`
+	Active        string `xml:"active"`   // "false" disables it; default true
+	Protocol      string `xml:"protocol"` // default http
+	Host          string `xml:"host"`
+	Port          string `xml:"port"`
+	Username      string `xml:"username"`
+	Password      string `xml:"password"`
+	NonProxyHosts string `xml:"nonProxyHosts"`
+	unresolved    string
 }
 
 type mirror struct {
@@ -73,8 +87,9 @@ func property(name, home string) (string, bool) {
 }
 
 type settings struct {
-	Servers []server `xml:"servers>server"`
-	Mirrors []mirror `xml:"mirrors>mirror"`
+	Servers []server     `xml:"servers>server"`
+	Mirrors []mirror     `xml:"mirrors>mirror"`
+	Proxies []mavenProxy `xml:"proxies>proxy"`
 	hosts   map[string]server
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
@@ -85,6 +100,22 @@ type settings struct {
 	notes []string
 	// build holds the credentials the build tool resolved.
 	build []model.Credential
+	// coursierMirrors are coursier's mirrors, for builds that resolve with
+	// coursier; they come before settings.xml mirrors, as in coursier.
+	coursierMirrors []coursierMirror
+	// warnings are configuration problems worth a report warning.
+	warnings []string
+	// netrc holds the machine entries of ~/.netrc, for Bazel builds only.
+	netrc []model.Credential
+	// proxyEnv is true when HTTPS_PROXY or HTTP_PROXY is set: Go's
+	// environment proxy is used instead of proxies, the build tool's.
+	proxyEnv bool
+	proxies  []proxyDef
+	// proxyNotes explain proxies that were skipped, for connection errors.
+	proxyNotes []string
+	// httpForHTTPS lets an http proxy serve https repositories, as Maven
+	// does.
+	httpForHTTPS bool
 }
 
 func readSettings(opts Options) (settings, error) {
@@ -103,6 +134,17 @@ func readSettings(opts Options) (settings, error) {
 		s.build = opts.Build.Credentials
 	}
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.LookupEnv)
+	if coursierTools[opts.Tool] {
+		var w []string
+		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, os.Getenv)
+		s.warnings = append(s.warnings, w...)
+	}
+	if opts.Tool == "bazel" {
+		var err error
+		if s.netrc, err = netrc.Read(netrc.Path(home), "~/.netrc"); err != nil {
+			s.notes = append(s.notes, "~/.netrc cannot be read")
+		}
+	}
 	if opts.Tool == "gradle" {
 		var notes []string
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
@@ -117,10 +159,16 @@ func readSettings(opts Options) (settings, error) {
 		effective = opts.Build.MavenSettings
 	}
 	if eff, ok := readEffectiveSettings(effective, home, files); ok {
-		s.Servers, s.Mirrors = eff.Servers, eff.Mirrors
+		s.Servers, s.Mirrors, s.Proxies = eff.Servers, eff.Mirrors, eff.Proxies
 		s.skipEncrypted()
 	} else if err := s.readMavenFiles(files, home); err != nil {
 		return s, err
+	}
+	s.proxyEnv = proxyFromEnvironment(os.LookupEnv)
+	if opts.Tool == "maven" {
+		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
+	} else {
+		s.proxies = jvmProxies(jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv), opts.Tool == "gradle")
 	}
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
@@ -158,7 +206,7 @@ func (s *settings) readMavenFiles(files mavenFiles, home string) error {
 			user.Servers[i].file = files.user
 		}
 	}
-	s.Servers, s.Mirrors = user.Servers, user.Mirrors
+	s.Servers, s.Mirrors, s.Proxies = user.Servers, user.Mirrors, user.Proxies
 	if files.global != "" {
 		global, err := readMavenSettings(files.global, home, false)
 		if err != nil {
@@ -175,6 +223,11 @@ func (s *settings) readMavenFiles(files mavenFiles, home string) error {
 		for _, m := range global.Mirrors {
 			if !slices.ContainsFunc(s.Mirrors, func(u mirror) bool { return u.ID == m.ID }) {
 				s.Mirrors = append(s.Mirrors, m)
+			}
+		}
+		for _, m := range global.Proxies {
+			if !slices.ContainsFunc(s.Proxies, func(u mavenProxy) bool { return u.ID == m.ID }) {
+				s.Proxies = append(s.Proxies, m)
 			}
 		}
 	}
@@ -195,13 +248,14 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 	}
 	var doc struct {
 		XMLName xml.Name
-		Servers []server `xml:"servers>server"`
-		Mirrors []mirror `xml:"mirrors>mirror"`
+		Servers []server     `xml:"servers>server"`
+		Mirrors []mirror     `xml:"mirrors>mirror"`
+		Proxies []mavenProxy `xml:"proxies>proxy"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil || doc.XMLName.Local != "settings" {
 		return s, false
 	}
-	s.Servers, s.Mirrors = doc.Servers, doc.Mirrors
+	s.Servers, s.Mirrors, s.Proxies = doc.Servers, doc.Mirrors, doc.Proxies
 	// Maven has expanded what it could; an expression left in place was
 	// not defined, and interpolate reports it as before.
 	for i := range s.Servers {
@@ -212,6 +266,7 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 		m := &s.Mirrors[i]
 		m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
 	}
+	s.interpolateProxies(home)
 	var known []server
 	for _, f := range []string{files.user, files.global} {
 		if f == "" {
@@ -281,6 +336,7 @@ func readMavenSettings(file, home string, required bool) (settings, error) {
 		m := &s.Mirrors[i]
 		m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
 	}
+	s.interpolateProxies(home)
 	return s, nil
 }
 
@@ -339,6 +395,11 @@ func mirrorMatches(pattern string, repo model.Repository) bool {
 // mirror whose settings could not be expanded is an error; looking in r
 // instead would bypass the mirror.
 func (s *settings) effective(r model.Repository) (model.Repository, error) {
+	for _, m := range s.coursierMirrors {
+		if mr, ok := m.replace(r); ok {
+			return mr, nil
+		}
+	}
 	// Maven mirrors only replace Maven-layout repositories.
 	if r.Layout == "ivy" {
 		return r, nil
@@ -369,9 +430,19 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 // ID, for repositories a Gradle build declared) and JVMUP_REPO_<ID>_*. The
 // note explains a settings.xml server entry that was ignored.
 func (s *settings) credentials(id string, u *url.URL, declared bool) (server, string) {
-	c, ok := s.hosts[strings.ToLower(u.Host)]
-	if !ok {
-		c = s.hosts[strings.ToLower(u.Hostname())]
+	var c server
+	// ~/.netrc (Bazel), matched by host name as Bazel does, comes first:
+	// every other source overrides it.
+	for _, n := range s.netrc {
+		if strings.EqualFold(n.Host, u.Hostname()) {
+			c = server{Username: n.Username, Password: n.Password, source: n.Source}
+			break
+		}
+	}
+	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok {
+		c = hc
+	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok {
+		c = hc
 	}
 	// Realm-bound coursier entries wait for a challenge naming the realm.
 	if cc, ok := s.coursierFor(u, ""); ok {
@@ -497,4 +568,11 @@ func (s *settings) authHint(status int, id string, sent server, note string) str
 		return ""
 	}
 	return " (" + strings.Join(parts, "; ") + ")"
+}
+
+func (s *settings) interpolateProxies(home string) {
+	for i := range s.Proxies {
+		p := &s.Proxies[i]
+		p.unresolved = interpolate(home, &p.ID, &p.Active, &p.Protocol, &p.Host, &p.Port, &p.Username, &p.Password, &p.NonProxyHosts)
+	}
 }

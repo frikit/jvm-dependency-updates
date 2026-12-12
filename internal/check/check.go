@@ -38,6 +38,12 @@ type MavenRequirementClient interface {
 	MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error)
 }
 
+// WarningClient is a MetadataClient with configuration warnings for the
+// report.
+type WarningClient interface {
+	Warnings() []string
+}
+
 type Options struct {
 	Concurrency      int
 	AllowPreRelease  bool
@@ -323,6 +329,9 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	var poms sync.WaitGroup
 	if rc, ok := client.(RelocationClient); ok {
 		poms.Go(func() { relocations(ctx, rc, report.Results, latest, opts.Concurrency) })
+	}
+	if wc, ok := client.(WarningClient); ok {
+		p.Warnings = append(p.Warnings, wc.Warnings()...)
 	}
 	for _, name := range slices.Sorted(maps.Keys(retiredSeen)) {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("repository %s not searched: %s", name, retiredSeen[name]))
