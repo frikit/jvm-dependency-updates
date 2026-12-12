@@ -282,8 +282,6 @@ Gradle properties are used only when the model comes from a Gradle build
 build root comes from the model's `root`). They are not used:
 
 * for Maven, sbt or other builds, even when a repository has the same ID;
-* for a `settings.xml` mirror that replaces the repository (its credentials
-  come from `settings.xml`);
 * for names Gradle makes up for unnamed repositories (`maven`, `maven2`,
   `ivy`, `MavenRepo`, `Google`, `MavenLocal`), or names with characters other
   than letters and digits, which Gradle itself refuses for
