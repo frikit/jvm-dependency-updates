@@ -132,6 +132,12 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if !opts.SkipBuildConfig {
 		// Matched against every repository of the model, the wrapper's too.
 		addBuildCredentials(p, tmp)
+		if props, ok := extract.ReadProxyProperties(filepath.Join(tmp, extract.ProxyFile)); ok {
+			if p.Build == nil {
+				p.Build = &model.BuildConfig{}
+			}
+			p.Build.ProxyProperties = props
+		}
 	}
 	return p, nil
 }

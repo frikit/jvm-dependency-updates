@@ -171,7 +171,14 @@ func readSettings(opts Options) (settings, error) {
 	if opts.Tool == "maven" {
 		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
 	} else {
-		s.proxies = jvmProxies(jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv), opts.Tool == "gradle")
+		// The properties the build tool's JVM had, when its exporter read
+		// them, cover every place it takes them from; else they are read
+		// from the files and variables jvmup knows.
+		props := jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv)
+		if opts.Build != nil && opts.Build.ProxyProperties != nil {
+			props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
+		}
+		s.proxies = jvmProxies(props, opts.Tool)
 	}
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)

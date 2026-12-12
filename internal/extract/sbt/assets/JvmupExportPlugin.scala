@@ -54,6 +54,7 @@ object JvmupExportPlugin extends AutoPlugin {
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
+      JvmupProxy.write(new File(file(out).getParentFile, "proxy.json"))
       s
     }
   )
@@ -105,6 +106,25 @@ object JvmupCredentials {
         "password" -> JvmupJson.q(get("passwd"))
       )))
     } catch { case NonFatal(_) => None }
+}
+
+// The proxy system properties of sbt's JVM, which coursier uses, wherever
+// the launcher took them from (.jvmopts, .sbtopts, the global sbtopts,
+// JAVA_OPTS, SBT_OPTS), written to a file jvmup created for them: they may
+// hold a proxy password. jvmup reads the same keys (extract.ProxyKeys).
+object JvmupProxy {
+  private val keys = Seq(
+    "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
+    "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
+    "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts")
+
+  def write(file: File): Unit =
+    if (file.isFile) {
+      try {
+        val entries = keys.flatMap(k => Option(System.getProperty(k)).map(v => JvmupJson.q(k) + ":" + JvmupJson.q(v)))
+        java.nio.file.Files.write(file.toPath, entries.mkString("{", ",", "}").getBytes("UTF-8"))
+      } catch { case NonFatal(_) => }
+    }
 }
 
 // The dependencies of each project at the other entries of its

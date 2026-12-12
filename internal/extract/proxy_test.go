@@ -1,0 +1,41 @@
+package extract
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestReadProxyProperties(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		ok            bool
+		want          string
+	}{
+		{"none reported", `{}`, true, "JVMProperties[]"},
+		{"proxy with password, other keys dropped", `{"https.proxyHost":"p","https.proxyPassword":"pw-secret","java.home":"/x","socksProxyHost":"s"}`, true,
+			"JVMProperties[https.proxyHost https.proxyPassword socksProxyHost]"},
+		{"empty file: the exporter wrote nothing", "", false, "JVMProperties[]"},
+		{"broken", `{"https.proxyPassword":"pw-secret"`, false, "JVMProperties[]"},
+		{"not an object", `null`, false, "JVMProperties[]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), ProxyFile)
+			if err := os.WriteFile(file, []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			props, ok := ReadProxyProperties(file)
+			if ok != tc.ok || props.String() != tc.want || ok != (props != nil) {
+				t.Errorf("props %v, ok %v", props, ok)
+			}
+			if strings.Contains(fmt.Sprintf("%v %+v %#v", props, props, props), "pw-secret") {
+				t.Error("printed the password")
+			}
+		})
+	}
+	if _, ok := ReadProxyProperties(filepath.Join(t.TempDir(), "missing.json")); ok {
+		t.Error("missing file")
+	}
+}

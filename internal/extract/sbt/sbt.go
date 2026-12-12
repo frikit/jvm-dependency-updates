@@ -125,6 +125,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if opts.SkipBuildConfig || os.WriteFile(creds, nil, 0o600) != nil {
 		creds = ""
 	}
+	// The same for the proxy properties of sbt's JVM, which may hold a
+	// proxy password.
+	proxy := filepath.Join(tmp, extract.ProxyFile)
+	if opts.SkipBuildConfig || os.WriteFile(proxy, nil, 0o600) != nil {
+		proxy = ""
+	}
 
 	bin := opts.Command
 	if bin == "" {
@@ -169,6 +175,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		} else if len(c) > 0 {
 			p.Build = &model.BuildConfig{Credentials: c}
 		}
+	}
+	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok {
+		if p.Build == nil {
+			p.Build = &model.BuildConfig{}
+		}
+		p.Build.ProxyProperties = props
 	}
 	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
 	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories))

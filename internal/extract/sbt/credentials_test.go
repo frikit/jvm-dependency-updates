@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -202,5 +203,61 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 				}
 			})
 		}
+	}
+}
+
+// sbt reports the proxy properties of its JVM, here from a global sbtopts
+// file (SBT_ETC_FILE; .jvmopts with sbt.bat), without the password reaching
+// the model or the log. nonProxyHosts * keeps sbt's own downloads direct.
+func TestIntegrationProxyProperties(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const password = "proxy-secret-5d1a"
+	options := "-Dhttps.proxyHost=global.example\n-Dhttps.proxyPort=3128 # the proxy\n-Dhttps.proxyPassword=" + password +
+		"\n-Dhttp.nonProxyHosts=*\n-DsocksNonProxyHosts=*\n"
+	for _, version := range []string{"1.9.9", "2.1.1"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{
+				"project/build.properties": "sbt.version=" + version + "\n",
+				"build.sbt":                "scalaVersion := \"2.13.12\"\n",
+			}
+			if runtime.GOOS == "windows" {
+				files[".jvmopts"] = strings.ReplaceAll(options, " # the proxy", "")
+			} else {
+				global := filepath.Join(t.TempDir(), "sbtopts")
+				if err := os.WriteFile(global, []byte(options), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SBT_ETC_FILE", global)
+			}
+			for name, content := range files {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var log bytes.Buffer
+			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: &log})
+			if err != nil {
+				t.Fatalf("%v\n%s", err, log.String())
+			}
+			if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != "global.example" ||
+				p.Build.ProxyProperties["https.proxyPort"] != "3128" || p.Build.ProxyProperties["https.proxyPassword"] != password {
+				t.Fatalf("proxy properties %v", p.Build)
+			}
+			exported, _ := json.Marshal(p)
+			if strings.Contains(string(exported)+log.String()+fmt.Sprintf("%v %+v %#v", p, p, p.Build), password) {
+				t.Error("the proxy password was printed")
+			}
+			skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
+			if err != nil || skipped.Build != nil {
+				t.Errorf("SkipBuildConfig: %v, %v", skipped, err)
+			}
+		})
 	}
 }

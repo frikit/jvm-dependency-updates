@@ -456,6 +456,18 @@ def writePrivate(File file, String text) {
     }
 }
 
+// The proxy system properties of this JVM, which Gradle's downloads use,
+// wherever Gradle took them from (GRADLE_OPTS, org.gradle.jvmargs,
+// systemProp.*). jvmup reads the same keys (extract.ProxyKeys).
+def proxyProperties() {
+    ['https.proxyHost', 'https.proxyPort', 'http.proxyHost', 'http.proxyPort', 'http.nonProxyHosts',
+     'https.proxyUser', 'https.proxyPassword', 'http.proxyUser', 'http.proxyPassword',
+     'proxyHost', 'proxyPort', 'socksProxyHost', 'socksProxyPort', 'socksNonProxyHosts'].collectEntries {
+        def value = System.getProperty(it)
+        value == null ? [:] : [(it): value]
+    }
+}
+
 gradle.settingsEvaluated { settings ->
     gradle.projectsEvaluated {
         // Gradle has configured the included builds that the main build needs. One
@@ -536,6 +548,8 @@ gradle.settingsEvaluated { settings ->
             }
             // Read by jvmup to warn that it could not read some credentials.
             if (problems) problemsFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(problems.unique()), 'UTF-8')
+            // The JVM is the same for every build of the tree; it may hold a proxy password.
+            if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
         }
         exportFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(model), 'UTF-8')
     }

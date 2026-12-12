@@ -214,7 +214,7 @@ func TestIntegrationCredentialProblems(t *testing.T) {
 				t.Fatalf("%v\n%s", err, log.String())
 			}
 			want := fmt.Sprintf(tc.want, p.ToolVersion)
-			if p.Build != nil || !slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
+			if p.Build != nil && len(p.Build.Credentials) > 0 || !slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
 				t.Errorf("credentials %v, warnings %q, want %q", p.Build, p.Warnings, want)
 			}
 			if strings.Contains(strings.Join(p.Warnings, "\n")+log.String(), itPass) {
@@ -439,8 +439,15 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 			if len(p.Warnings) != 1 || !strings.HasPrefix(p.Warnings[0], "no Gradle wrapper") {
 				t.Fatalf("Gradle %s: unexpected warnings %q", p.ToolVersion, p.Warnings)
 			}
+			// Gradle's JVM reports its proxy properties: no proxy here (the
+			// JDK on macOS sets http.nonProxyHosts from the system settings).
+			if p.Build == nil || p.Build.ProxyProperties == nil {
+				t.Errorf("proxy properties not reported: %v", p.Build)
+			} else if host := p.Build.ProxyProperties["https.proxyHost"]; host != "" {
+				t.Errorf("unexpected proxy %s", host)
+			}
 			if tc.none {
-				if p.Build != nil {
+				if len(p.Build.Credentials) != 0 {
 					t.Fatalf("unexpected credentials %v", p.Build)
 				}
 				return
@@ -456,5 +463,42 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 				t.Errorf("found without Gradle's credentials")
 			}
 		})
+	}
+}
+
+// Gradle reports the proxy properties of the JVM the build ran in, here
+// from org.gradle.jvmargs, which jvmup 0.10 did not read, without the
+// password reaching the model or the log. nonProxyHosts * keeps Gradle's
+// own downloads direct.
+func TestIntegrationProxyProperties(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	const password = "proxy-secret-77b4"
+	dir, userHome := t.TempDir(), t.TempDir()
+	for name, content := range map[string]string{
+		filepath.Join(dir, "settings.gradle"): "rootProject.name = 'proxy'\n",
+		filepath.Join(dir, "gradle.properties"): "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=3128 " +
+			"-Dhttps.proxyPassword=" + password + " -Dhttp.nonProxyHosts=* -DsocksNonProxyHosts=*\n" +
+			"systemProp.socksProxyHost=socks.example\n",
+		filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	var log bytes.Buffer
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != "jvmargs.example" || p.Build.ProxyProperties["https.proxyPort"] != "3128" ||
+		p.Build.ProxyProperties["https.proxyPassword"] != password || p.Build.ProxyProperties["socksProxyHost"] != "socks.example" {
+		t.Fatalf("proxy properties %v", p.Build)
+	}
+	exported, _ := json.Marshal(p)
+	if strings.Contains(string(exported)+log.String()+strings.Join(p.Warnings, "\n")+fmt.Sprintf("%v %+v %#v", p, p, p.Build), password) {
+		t.Error("the proxy password was printed")
 	}
 }
