@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -479,7 +481,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 	for name, content := range map[string]string{
 		filepath.Join(dir, "settings.gradle"): "rootProject.name = 'proxy'\n",
 		filepath.Join(dir, "gradle.properties"): "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=3128 " +
-			"-Dhttps.proxyPassword=" + password + " -Dhttp.nonProxyHosts=* -DsocksNonProxyHosts=*\n" +
+			"-Dhttps.proxyPassword=" + password + " -Dhttp.nonProxyHosts=* -DsocksNonProxyHosts=* -Duser.name=socks-user\n" +
 			"systemProp.socksProxyHost=socks.example\nsystemProp.socksProxyVersion=4\n",
 		filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
 	} {
@@ -497,6 +499,12 @@ func TestIntegrationProxyProperties(t *testing.T) {
 		p.Build.ProxyProperties["https.proxyPassword"] != password || p.Build.ProxyProperties["socksProxyHost"] != "socks.example" ||
 		p.Build.ProxyProperties["socksProxyVersion"] != "4" {
 		t.Fatalf("proxy properties %v", p.Build)
+	}
+	// -Duser.name in org.gradle.jvmargs does not change the user the JDK
+	// sends a SOCKS proxy (checked through a SOCKS4 proxy), nor the one
+	// Gradle reports.
+	if u, err := user.Current(); err == nil && runtime.GOOS != "windows" && p.Build.ProxyProperties["user.name"] != u.Username {
+		t.Errorf("user.name %q, want %q", p.Build.ProxyProperties["user.name"], u.Username)
 	}
 	exported, _ := json.Marshal(p)
 	if strings.Contains(string(exported)+log.String()+strings.Join(p.Warnings, "\n")+fmt.Sprintf("%v %+v %#v", p, p, p.Build), password) {

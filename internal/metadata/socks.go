@@ -16,11 +16,13 @@ import (
 )
 
 // dialSOCKS connects to target (host:port) through the SOCKS proxy p
-// (socks4://host:port or socks5://host:port), as the JDK's SocksSocketImpl
-// does for the build tool:
+// (socks4://[user@]host:port or socks5://[user@]host:port), as the JDK's
+// SocksSocketImpl does for the build tool. The user is the JVM's user.name
+// when the build tool's JVM options set it (-Duser.name), else the login
+// name, as in the JVM:
 //
 //   - SOCKS4 resolves the host itself, needs an IPv4 address, and sends the
-//     user name (the JVM's user.name) as the user id; there is no SOCKS4a.
+//     user name as the user id; there is no SOCKS4a.
 //   - SOCKS5 offers no authentication and user/password; for the latter it
 //     sends the user name with an empty password, as the JDK does when no
 //     Authenticator answers (java.net.socks.username and
@@ -28,6 +30,9 @@ import (
 //     documentation; checked with JDK 21, Gradle 9.9 and sbt 1.13). The
 //     JDK resolves the host first and sends its address; only a host it
 //     cannot resolve goes to the proxy by name.
+//   - A proxy that answers the SOCKS5 greeting with anything but version 5
+//     gets a SOCKS4 request on the same connection, as in the JDK 17 and
+//     21 sources (checked with JDK 21 against a SOCKS4-only proxy).
 func dialSOCKS(ctx context.Context, d *net.Dialer, p *url.URL, target string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
@@ -46,10 +51,14 @@ func dialSOCKS(ctx context.Context, d *net.Dialer, p *url.URL, target string) (n
 		conn.SetDeadline(deadline)
 	}
 	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Unix(1, 0)) })
+	user := socksUserName()
+	if p.User != nil {
+		user = p.User.Username()
+	}
 	if p.Scheme == "socks4" {
-		err = socks4Connect(ctx, conn, host, uint16(port))
+		err = socks4Connect(ctx, conn, host, uint16(port), user)
 	} else {
-		err = socks5Connect(ctx, conn, host, uint16(port))
+		err = socks5Connect(ctx, conn, host, uint16(port), user)
 	}
 	if !stop() && err == nil {
 		err = ctx.Err()
@@ -87,7 +96,7 @@ func resolve(ctx context.Context, host string) (net.IP, error) {
 	return ips[0], nil
 }
 
-func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16) error {
+func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16, user string) error {
 	ip, err := resolve(ctx, host)
 	if err != nil {
 		return err
@@ -97,7 +106,7 @@ func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16)
 	}
 	req := []byte{4, 1, byte(port >> 8), byte(port)}
 	req = append(req, ip...)
-	req = append(append(req, latin1(socksUserName())...), 0)
+	req = append(append(req, latin1(user)...), 0)
 	if _, err := conn.Write(req); err != nil {
 		return err
 	}
@@ -119,7 +128,7 @@ func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16)
 	return fmt.Errorf("SOCKS4 reply %d", reply[1])
 }
 
-func socks5Connect(ctx context.Context, conn net.Conn, host string, port uint16) error {
+func socks5Connect(ctx context.Context, conn net.Conn, host string, port uint16, user string) error {
 	if _, err := conn.Write([]byte{5, 2, 0, 2}); err != nil {
 		return err
 	}
@@ -128,12 +137,16 @@ func socks5Connect(ctx context.Context, conn net.Conn, host string, port uint16)
 		return err
 	}
 	if b[0] != 5 {
-		return errors.New("not a SOCKS5 proxy")
+		// The JDK tries SOCKS4 on the same connection before giving up.
+		if err := socks4Connect(ctx, conn, host, port, user); err != nil {
+			return fmt.Errorf("not a SOCKS5 proxy, and SOCKS4 failed: %w", err)
+		}
+		return nil
 	}
 	switch b[1] {
 	case 0:
 	case 2:
-		name := latin1(socksUserName())
+		name := latin1(user)
 		if len(name) > 255 {
 			return errors.New("user name too long for SOCKS5")
 		}
@@ -224,8 +237,8 @@ func latin1(s string) []byte {
 	return b
 }
 
-// socksUserName is the JVM's user.name, the login name (on Windows without
-// the domain). Tests replace it.
+// socksUserName is the JVM's default user.name, the login name (on Windows
+// without the domain). Tests replace it.
 var socksUserName = func() string {
 	if u, err := user.Current(); err == nil && u.Username != "" {
 		name := u.Username

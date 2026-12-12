@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -34,6 +35,9 @@ type proxyDef struct {
 	// fails, and jvmup's fail too.
 	err    string
 	source string // where it was configured, for messages
+	// noAuth, when set, says why the proxy's credentials are not sent,
+	// for HTTP 407 errors.
+	noAuth string
 }
 
 // socks reports whether d is a SOCKS proxy.
@@ -262,12 +266,17 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 }
 
 // jvmProxyProperties returns the JVM system properties the build tool's JVM
-// starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool,
-// and the options files and variables of sbt (with its global sbtopts),
-// Mill, scala-cli and Gradle (with org.gradle.jvmargs and systemProp.*
-// properties).
-// Maven is not here: it uses settings.xml proxies. When jvmup runs Gradle
-// or sbt, the properties of its JVM replace these (buildProxyProperties).
+// starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool
+// that runs on a JVM, and the options files and variables of sbt (with its
+// global sbtopts), Mill, scala-cli, Gradle (with org.gradle.jvmargs and
+// systemProp.* properties) and rules_jvm_external's coursier
+// (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
+// launcher with an empty environment, and bleep is a native image that does
+// not read JAVA_TOOL_OPTIONS (its documentation): neither has any here; Pants
+// 2.34's [coursier].jvm_options come from the extractor.
+// Maven is not here: it uses settings.xml proxies (and mavenJVMProperties
+// for SOCKS). When jvmup runs Gradle or sbt, the properties of its JVM
+// replace these (buildProxyProperties).
 func jvmProxyProperties(tool, projectDir, home string, getenv func(string) string) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	env := func(name string) {
@@ -298,8 +307,15 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			path(filepath.Join(projectDir, name), name)
 		}
 	}
-	env("JAVA_TOOL_OPTIONS")
+	if tool != "pants" && tool != "bleep" {
+		env("JAVA_TOOL_OPTIONS")
+	}
 	switch tool {
+	case "bazel":
+		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
+		// after the java launcher's JDK_JAVA_OPTIONS.
+		env("JDK_JAVA_OPTIONS")
+		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
 	case "sbt":
 		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
 		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
@@ -322,6 +338,17 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
 	case "gradle":
+		// Gradle's daemon takes -Duser.name from org.gradle.jvmargs as a
+		// system property it sets, not a JVM option, so the JDK's SOCKS user
+		// stays the login name (checked with Gradle 9.9.4 and a SOCKS4
+		// proxy); only JAVA_TOOL_OPTIONS reaches every JVM it starts.
+		name, hasName := props["user.name"]
+		defer func() {
+			delete(props, "user.name")
+			if hasName {
+				props["user.name"] = name
+			}
+		}()
 		env("JAVA_OPTS")
 		env("GRADLE_OPTS")
 		userHome := getenv("GRADLE_USER_HOME")
@@ -361,6 +388,82 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		}
 	}
 	return props
+}
+
+// mavenJVMProperties are the JVM properties Maven's JVM starts with:
+// JAVA_TOOL_OPTIONS, .mvn/jvm.config, then MAVEN_OPTS, a later one winning
+// (the mvn script puts jvm.config before MAVEN_OPTS).
+func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
+	props := map[string]jvmProperty{}
+	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
+	if dir != "" {
+		if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
+			text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
+			addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")
+		}
+	}
+	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
+	return props
+}
+
+// bazelProxyProperties adds the JVM options rules_jvm_external (6.x and
+// 7.x, private/proxy.bzl) makes of http_proxy, https_proxy and no_proxy for
+// coursier, after COURSIER_OPTS. The lower-case variable wins, even when
+// empty. It parses the URLs its own way: the user is the text before the
+// first ":" of what comes before the last "@", the password the rest (or
+// the user again, without ":"), the host what follows the last "@" up to a
+// ":" (a path stays when there is no port), and no_proxy's commas become |
+// with a leading "." turned into "*.". http_proxy serves http only.
+func bazelProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (string, bool)) {
+	get := func(name string) (string, string) {
+		if v, ok := lookupEnv(name); ok {
+			return v, name
+		}
+		upper := strings.ToUpper(name)
+		v, _ := lookupEnv(upper)
+		return v, upper
+	}
+	for _, scheme := range []string{"http", "https"} {
+		v, name := get(scheme + "_proxy")
+		if v == "" {
+			continue
+		}
+		source := name + ", through rules_jvm_external"
+		set := func(key, value string) {
+			if value != "" {
+				props[scheme+"."+key] = jvmProperty{value, source}
+			}
+		}
+		set("proxyProtocol", scheme)
+		rest := v
+		if _, after, ok := strings.Cut(v, "://"); ok {
+			rest = after
+		}
+		if i := strings.LastIndex(rest, "@"); i >= 0 {
+			user, password, ok := strings.Cut(rest[:i], ":")
+			if !ok {
+				password = user
+			}
+			set("proxyUser", user)
+			set("proxyPassword", password)
+		}
+		netloc := rest[strings.LastIndex(rest, "@")+1:]
+		host, _, _ := strings.Cut(netloc, ":")
+		set("proxyHost", host)
+		netloc, _, _ = strings.Cut(rest, "/")
+		netloc = netloc[strings.LastIndex(netloc, "@")+1:]
+		if _, after, ok := strings.Cut(netloc, ":"); ok {
+			port, _, _ := strings.Cut(after, ":")
+			set("proxyPort", port)
+		}
+	}
+	if v, name := get("no_proxy"); v != "" {
+		if strings.HasPrefix(v, ".") {
+			v = "*" + v
+		}
+		v = strings.ReplaceAll(strings.ReplaceAll(v, ",", "|"), "|.", "|*.")
+		props["http.nonProxyHosts"] = jvmProperty{v, name + ", through rules_jvm_external"}
+	}
 }
 
 // sbtComment is a comment after an option in an sbt options file.
@@ -467,27 +570,28 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 //
 // Proxy credentials: Gradle sends http(s).proxyUser and
 // http(s).proxyPassword to an http(s).proxyHost proxy; Mill and scala-cli
-// send what coursier's proxy Authenticator gives (coursierProxyAuth). The
+// send what coursier's proxy Authenticator gives (coursierProxyAuth), so do
+// Pants and rules_jvm_external through coursier's launcher, as far as the
+// JDK lets Basic authentication through (basicDisabled). The
 // JVM itself, sbt and the other tools send none, to any proxy, and no tool
 // sends java.net.socks.username: the JDK offers a SOCKS5 proxy the user
 // name with no password.
+//
+// The JDK takes a host as written: only an unset or empty property is
+// missing, and a host with white space around it cannot be resolved, so
+// every request through that proxy fails (checked with JDK 21).
 func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 	var defs []proxyDef
-	value := func(name string) string { return strings.TrimSpace(props[name].value) }
-	version := "socks5"
-	if v, ok := jvmInteger(props["socksProxyVersion"].value); ok && v == 4 {
-		version = "socks4"
-	}
+	set := func(name string) bool { return props[name].value != "" }
 	build := func(scheme, from string, ports []string, defaultPort int64) proxyDef {
-		port, err := jvmProxyPort(props, ports, defaultPort)
-		u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(value(from), "[]"), strconv.FormatInt(port, 10))}
-		return proxyDef{proxy: u, jdk: true, err: err, source: "-D" + from + " (" + props[from].source + ")"}
+		return jvmProxy(props, scheme, from, ports, defaultPort)
 	}
+	version := socksVersion(props)
 	for _, scheme := range []string{"https", "http"} {
 		defaultPort := map[string]int64{"https": 443, "http": 80}[scheme]
 		var d proxyDef
 		switch {
-		case value(scheme+".proxyHost") != "":
+		case set(scheme + ".proxyHost"):
 			from := scheme + ".proxyHost"
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
 			if user := props[scheme+".proxyUser"].value; tool == "gradle" && user != "" {
@@ -496,26 +600,104 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			if coursierProxyTools[tool] {
 				d.proxy.User = coursierProxyAuth(props, props[from].value, d.proxy.Port())
 			}
-		case value("proxyHost") != "":
+		case set("proxyHost"):
 			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port())
 			}
-		case value("socksProxyHost") != "" && tool != "gradle":
+		case set("socksProxyHost") && tool != "gradle":
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
 		default:
 			continue
 		}
+		if d.proxy.User != nil && jdkAuthSchemeTools[tool] {
+			if name, off := basicDisabled(props, scheme); off {
+				d.proxy.User = nil
+				d.noAuth = "its credentials are not sent, as -D" + name + " (" + props[name].source + ") disables Basic authentication"
+			}
+		}
 		d.scheme, d.nonProxy = scheme, jdkNonProxyHosts(props, "http.nonProxyHosts")
 		defs = append(defs, d)
 	}
-	if value("socksProxyHost") != "" {
-		d := build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
-		d.scheme, d.nonProxy = "socket", jdkNonProxyHosts(props, "socksNonProxyHosts")
+	if d, ok := jvmSocketProxy(props); ok {
 		defs = append(defs, d)
 	}
 	return defs
 }
+
+// jvmSocketProxy is the SOCKS proxy every socket of the JVM uses, from
+// socksProxyHost, for hosts not in socksNonProxyHosts.
+func jvmSocketProxy(props map[string]jvmProperty) (proxyDef, bool) {
+	if props["socksProxyHost"].value == "" {
+		return proxyDef{}, false
+	}
+	d := jvmProxy(props, socksVersion(props), "socksProxyHost", []string{"socksProxyPort"}, 1080)
+	d.scheme, d.nonProxy = "socket", jdkNonProxyHosts(props, "socksNonProxyHosts")
+	return d, true
+}
+
+// socksVersion is the SOCKS version the JDK speaks first: SOCKS5, or SOCKS4
+// with socksProxyVersion=4.
+func socksVersion(props map[string]jvmProperty) string {
+	if v, ok := jvmInteger(props["socksProxyVersion"].value); ok && v == 4 {
+		return "socks4"
+	}
+	return "socks5"
+}
+
+// jvmProxy is the proxy the JVM property from names, as scheme (http,
+// socks4 or socks5), at the first of ports that is set, else defaultPort.
+// A SOCKS proxy carries the JVM's -Duser.name, when set, as its user.
+func jvmProxy(props map[string]jvmProperty, scheme, from string, ports []string, defaultPort int64) proxyDef {
+	port, err := jvmProxyPort(props, ports, defaultPort)
+	p := props[from]
+	if err == "" && strings.ContainsFunc(p.value, unicode.IsSpace) {
+		err = fmt.Sprintf("-D%s (%s) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it", from, p.source)
+	}
+	u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(p.value, "[]"), strconv.FormatInt(port, 10))}
+	if name, ok := props["user.name"]; ok && scheme != "http" {
+		u.User = url.User(name.value)
+	}
+	return proxyDef{proxy: u, jdk: true, err: err, source: "-D" + from + " (" + p.source + ")"}
+}
+
+// jdkAuthSchemeTools are the coursier tools on a JVM, whose
+// HttpURLConnection reads jdk.http.auth.*.disabledSchemes when it is first
+// used: Mill (checked with 1.4.1) and rules_jvm_external's coursier.jar
+// (checked with 2.1.24). The native scala-cli 1.19.0 sends Basic
+// credentials whatever the property says (checked through a logging
+// proxy); Pants' native coursier launcher is taken to do the same (not
+// checked).
+var jdkAuthSchemeTools = map[string]bool{"mill": true, "bazel": true}
+
+// basicDisabled reports whether the JDK's HttpURLConnection refuses Basic
+// authentication to an HTTP proxy for a repository of scheme: for https
+// (a CONNECT tunnel) when jdk.http.auth.tunneling.disabledSchemes names
+// Basic, Basic by default (net.properties), and for http when
+// jdk.http.auth.proxying.disabledSchemes does, by default nothing. The list
+// is read as the JDK 17 and 21 read it: split at commas with the white
+// space around them, case ignored. name is the property.
+func basicDisabled(props map[string]jvmProperty, scheme string) (name string, off bool) {
+	name, value := "jdk.http.auth.proxying.disabledSchemes", ""
+	if scheme == "https" {
+		name, value = "jdk.http.auth.tunneling.disabledSchemes", "Basic"
+	}
+	if p, ok := props[name]; ok {
+		value = p.value
+	}
+	if value == "" {
+		return name, false
+	}
+	for _, s := range schemeSeparator.Split(value, -1) {
+		if strings.ToLower(s) == "basic" {
+			return name, true
+		}
+	}
+	return name, false
+}
+
+// schemeSeparator is the JDK's \s*,\s*.
+var schemeSeparator = regexp.MustCompile(`[ \t\n\x0B\f\r]*,[ \t\n\x0B\f\r]*`)
 
 // jvmProxyPort is the proxy port the JDK picks: the first of names that is
 // a non-zero integer, else defaultPort. err is set for a port out of range.
@@ -533,11 +715,16 @@ func jvmProxyPort(props map[string]jvmProperty, names []string, defaultPort int6
 }
 
 // buildProxyProperties are the proxy properties the exporter read inside
-// the build tool's JVM, with that JVM as their source.
+// the build tool's JVM, with that JVM as their source; for Pants, those of
+// its [coursier].jvm_options.
 func buildProxyProperties(tool string, values model.JVMProperties) map[string]jvmProperty {
 	source := tool + "'s JVM"
-	if tool == "gradle" {
+	switch tool {
+	case "gradle":
 		source = "Gradle's JVM"
+	case "pants":
+		// Pants passes them to coursier's launcher as -J-D options.
+		source = "[coursier].jvm_options in pants.toml"
 	}
 	props := map[string]jvmProperty{}
 	for k, v := range values {
@@ -666,10 +853,15 @@ func (s *settings) proxyHint(u *url.URL) string {
 	switch {
 	case err != nil:
 		return ""
-	case r.http != nil && r.socks != nil:
-		return " (through proxy " + r.http.proxy.Host + " from " + r.http.source + ", reached through " + proxyName(r.socks) + ")"
 	case r.http != nil:
-		return " (through proxy " + r.http.proxy.Host + " from " + r.http.source + ")"
+		hint := " (through proxy " + r.http.proxy.Host + " from " + r.http.source
+		if r.socks != nil {
+			hint += ", reached through " + proxyName(r.socks)
+		}
+		if r.http.noAuth != "" {
+			hint += "; " + r.http.noAuth
+		}
+		return hint + ")"
 	case r.socks != nil:
 		return " (through " + proxyName(r.socks) + ")"
 	}

@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,6 +149,17 @@ func TestClientUsesSOCKS(t *testing.T) {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "socksProxyVersion": "4"}
 			},
 			socks: []string{"SOCKS4 10.9.8.7:80 id=tester"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
+		{name: "SOCKS4 sends -Duser.name as the user id", tool: "sbt",
+			props: func(_, socks string) model.JVMProperties {
+				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "socksProxyVersion": "4", "user.name": "bob"}
+			},
+			socks: []string{"SOCKS4 10.9.8.7:80 id=bob"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
+		{name: "SOCKS5 authentication with -Duser.name", tool: "gradle",
+			props: func(_, socks string) model.JVMProperties {
+				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "user.name": "bob"}
+			},
+			wantUser: "bob",
+			socks:    []string{"SOCKS5 auth user=bob password-length=0", "SOCKS5 10.9.8.7:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
 		{name: "SOCKS5 authentication: the user name, never java.net.socks.password", tool: "sbt",
 			props: func(_, socks string) model.JVMProperties {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "java.net.socks.username": "alice", "java.net.socks.password": "pw-secret"}
@@ -250,7 +263,7 @@ func TestSOCKS5Replies(t *testing.T) {
 		err   string
 	}{
 		{"no acceptable method", []byte{5, 0xff}, "accepts no method"},
-		{"not SOCKS5", []byte{4, 0}, "not a SOCKS5 proxy"},
+		{"not SOCKS5, closed", []byte{4, 0}, "not a SOCKS5 proxy, and SOCKS4 failed: EOF"},
 		{"connect refused", []byte{5, 0, 5, 5, 0, 1}, "connection refused"},
 		{"bound to a name", []byte{5, 0, 5, 0, 0, 3, 4, 'h', 'o', 's', 't', 0, 80}, ""},
 		{"bound to IPv6", append([]byte{5, 0, 5, 0, 0, 4}, make([]byte, 18)...), ""},
@@ -262,7 +275,7 @@ func TestSOCKS5Replies(t *testing.T) {
 			}()
 			// Replies are read from a separate pipe direction.
 			c := &scripted{Conn: client, r: strings.NewReader(string(tc.reply))}
-			err := socks5Connect(context.Background(), c, "10.1.2.3", 443)
+			err := socks5Connect(context.Background(), c, "10.1.2.3", 443, "tester")
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("error %v, want %q", err, tc.err)
 			}
@@ -271,6 +284,47 @@ func TestSOCKS5Replies(t *testing.T) {
 		})
 	}
 }
+
+// A proxy that answers the SOCKS5 greeting with another version gets a
+// SOCKS4 request on the same connection, as the JDK sends it (JDK 17 and 21
+// SocksSocketImpl; checked with JDK 21 against a SOCKS4-only proxy, which
+// saw the SOCKS4 request after its 2-byte answer).
+func TestSOCKS5FallsBackToSOCKS4(t *testing.T) {
+	greeting := []byte{5, 2, 0, 2}
+	request := []byte{4, 1, 0, 80, 10, 1, 2, 3, 'b', 'o', 'b', 0}
+	for _, tc := range []struct {
+		name  string
+		reply []byte
+		sent  []byte
+		err   string
+	}{
+		{"SOCKS4 proxy accepts", []byte{0, 90, 0, 90, 0, 0, 0, 0, 0, 0}, append(slices.Clone(greeting), request...), ""},
+		{"SOCKS4 proxy rejects", []byte{0, 91, 0, 91, 0, 0, 0, 0, 0, 0}, append(slices.Clone(greeting), request...), "not a SOCKS5 proxy, and SOCKS4 failed: SOCKS4 request rejected"},
+		{"no answer to the greeting: no fallback", []byte{0}, greeting, "unexpected EOF"},
+		{"SOCKS5 answer: no fallback", []byte{5, 0xff}, greeting, "accepts no method"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &recorder{r: bytes.NewReader(tc.reply)}
+			err := socks5Connect(context.Background(), c, "10.1.2.3", 80, "bob")
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			if !bytes.Equal(c.w.Bytes(), tc.sent) {
+				t.Errorf("sent %v, want %v", c.w.Bytes(), tc.sent)
+			}
+		})
+	}
+}
+
+// recorder is a connection that reads from r and records what is written.
+type recorder struct {
+	net.Conn
+	r io.Reader
+	w bytes.Buffer
+}
+
+func (c *recorder) Read(b []byte) (int, error)  { return c.r.Read(b) }
+func (c *recorder) Write(b []byte) (int, error) { return c.w.Write(b) }
 
 // scripted is a connection whose reads come from r.
 type scripted struct {
@@ -309,14 +363,14 @@ func TestSOCKS4Replies(t *testing.T) {
 	} {
 		client, server := net.Pipe()
 		go io.Copy(io.Discard, server)
-		err := socks4Connect(context.Background(), &scripted{Conn: client, r: strings.NewReader(string(tc.reply))}, "10.1.2.3", 80)
+		err := socks4Connect(context.Background(), &scripted{Conn: client, r: strings.NewReader(string(tc.reply))}, "10.1.2.3", 80, "tester")
 		if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 			t.Errorf("reply %v: error %v, want %q", tc.reply, err, tc.err)
 		}
 		client.Close()
 		server.Close()
 	}
-	if err := socks4Connect(context.Background(), nil, "::1", 80); err == nil || !strings.Contains(err.Error(), "IPv4") {
+	if err := socks4Connect(context.Background(), nil, "::1", 80, "tester"); err == nil || !strings.Contains(err.Error(), "IPv4") {
 		t.Errorf("IPv6 literal: %v", err)
 	}
 	for code, want := range map[byte]string{1: "general failure", 2: "not allowed", 3: "network unreachable", 4: "host unreachable", 6: "TTL expired", 9: "reply 9"} {

@@ -136,18 +136,19 @@ property names (`providers.gradleProperty("artifactoryUser")`) need the
 The build works but jvmup reports `metadata request timed out` or
 `connection refused` for every repository. jvmup uses `HTTPS_PROXY` /
 `HTTP_PROXY` when set, else the proxy the build tool uses: Maven's
-`settings.xml` `<proxies>`; for Gradle and sbt the proxy properties of
-the JVM jvmup ran them in, wherever they were set; for other tools
-`-Dhttps.proxyHost`, the legacy `-DproxyHost` or `-DsocksProxyHost` in
-`JAVA_TOOL_OPTIONS` and the tool's options files; for Mill and scala-cli
-also the `settings.xml` proxy and the scala-cli `httpProxy` setting that
-coursier applies (see [proxies](repositories-and-credentials.md#proxies)
-for every source). The error names the proxy used and where it was set,
+`settings.xml` `<proxies>` (and `-DsocksProxyHost` in `MAVEN_OPTS`); for
+Gradle and sbt the proxy properties of the JVM jvmup ran them in, wherever
+they were set; for other tools `-Dhttps.proxyHost`, the legacy
+`-DproxyHost` or `-DsocksProxyHost` in `JAVA_TOOL_OPTIONS` and the tool's
+options files; for Mill, scala-cli, Pants and Bazel also the
+`settings.xml` proxy and the scala-cli `httpProxy` setting that coursier
+applies, and for Bazel `https_proxy` as rules_jvm_external reads it (see
+[proxies](repositories-and-credentials.md#proxies) for every source). The
+error names the proxy used and where it was set,
 `(through proxy proxy.example.com:3128 from settings.xml proxy corp)` or
 `(through proxy 127.0.0.1:3128 from -Dhttps.proxyHost (Gradle's JVM))`,
 or why a proxy was skipped. If your proxy is set somewhere jvmup does not
-read, such as Pants' `[coursier].jvm_options`, set `HTTPS_PROXY` for the
-run:
+read, set `HTTPS_PROXY` for the run:
 
 ```sh
 HTTPS_PROXY=http://proxy.example.com:3128 jvmup
@@ -158,7 +159,20 @@ HTTP 407 means the proxy wants credentials: give them in `settings.xml`
 `proxyPassword`, or in the URL (`http://user:password@proxy.example.com:3128`).
 For Mill and scala-cli, a `settings.xml` proxy gets its credentials only
 with `<protocol>http</protocol>`, as coursier sends them; without it Mill
-fails with HTTP 407 too.
+fails with HTTP 407 too. For Bazel, `https_proxy`'s credentials are never
+sent, as in rules_jvm_external. When the error adds `its credentials are
+not sent, as -Djdk.http.auth.tunneling.disabledSchemes ... disables Basic
+authentication`, remove `Basic` from that option: Mill fails the same way.
+
+`... has white space in its host name` means a proxy host property has a
+space or a line break around it, often at the end of a `gradle.properties`
+line. The JVM does not trim it and fails every request through the proxy;
+remove the space.
+
+`cannot read repository settings: Mill stops when it starts: ...` names a
+`settings.xml` or scala-cli configuration that coursier's proxy setup
+cannot read. Mill, scala-cli, Pants and Bazel stop on it before they
+resolve anything; fix the file.
 
 `... is out of range, so the JVM fails every request through that proxy`
 means a proxy port property is below 0 or above 65535; the build tool

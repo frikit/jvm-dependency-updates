@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -202,30 +203,8 @@ func readSettings(opts Options) (settings, error) {
 		s.coursierSettingsMirrors(home)
 	}
 	s.proxyEnv = proxyFromEnvironment(os.LookupEnv)
-	if opts.Tool == "maven" {
-		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
-	} else {
-		// The properties the build tool's JVM had, when its exporter read
-		// them, cover every place it takes them from; else they are read
-		// from the files and variables jvmup knows.
-		props := jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv)
-		if opts.Build != nil && opts.Build.ProxyProperties != nil {
-			props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
-		}
-		tool := opts.Tool
-		switch {
-		case !coursierProxyTools[tool]:
-		case runsCoursierProxySetup(tool, opts.ToolVersion):
-			if !s.proxyEnv {
-				cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(tool, opts.ProjectDir, home, os.Getenv))
-				s.proxyNotes = append(s.proxyNotes, coursierProxySetup(props, home, opts.ProjectDir, os.LookupEnv, cli)...)
-			}
-		default:
-			// Without the setup there is no Authenticator either.
-			tool = ""
-		}
-		s.proxies = jvmProxies(props, tool)
-		s.socksForProxy = opts.Tool == "gradle"
+	if err := s.readProxies(opts, home); err != nil {
+		return s, err
 	}
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
@@ -708,4 +687,77 @@ func (s *settings) interpolateProxies(home string) {
 		p := &s.Proxies[i]
 		p.unresolved = interpolate(home, &p.ID, &p.Active, &p.Protocol, &p.Host, &p.Port, &p.Username, &p.Password, &p.NonProxyHosts)
 	}
+}
+
+// readProxies sets the proxies the build tool would use (see proxy.go).
+// It fails where the build tool fails when it starts: on a file coursier's
+// proxy setup cannot read.
+func (s *settings) readProxies(opts Options, home string) error {
+	if opts.Tool == "maven" {
+		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
+		// Maven 3's HTTP client (Apache HttpClient) opens plain sockets,
+		// which go through -DsocksProxyHost, also to an HTTP proxy (checked
+		// with Maven 3.10.3). Maven 4 defaults to the JDK's HttpClient,
+		// whose sockets do not (not checked with Maven 4).
+		major, _, _ := strings.Cut(strings.TrimSpace(opts.ToolVersion), ".")
+		if n, err := strconv.Atoi(major); err != nil || n < 4 {
+			if d, ok := jvmSocketProxy(mavenJVMProperties(opts.ProjectDir, defaultMavenEnv)); ok {
+				s.proxies = append(s.proxies, d)
+			}
+		}
+		s.socksForProxy = true
+		return nil
+	}
+	// The properties the build tool's JVM had, when its exporter read
+	// them, cover every place it takes them from; else they are read from
+	// the files and variables jvmup knows.
+	props := jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv)
+	if opts.Build != nil && opts.Build.ProxyProperties != nil {
+		props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
+	}
+	tool := opts.Tool
+	lookupEnv, getenv := os.LookupEnv, os.Getenv
+	switch tool {
+	case "pants":
+		// Pants runs coursier with an empty environment.
+		lookupEnv = func(string) (string, bool) { return "", false }
+		getenv = func(string) string { return "" }
+	case "bazel":
+		// rules_jvm_external turns the proxy variables into JVM options
+		// itself, so they are not used as they are.
+		bazelProxyProperties(props, os.LookupEnv)
+		s.proxyEnv = false
+	}
+	switch {
+	case !coursierProxyTools[tool]:
+	case runsCoursierProxySetup(tool, opts.ToolVersion):
+		cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(tool, opts.ProjectDir, home, getenv))
+		notes, err := coursierProxySetup(props, home, opts.ProjectDir, lookupEnv, cli)
+		if err != nil {
+			return fmt.Errorf("%s stops when it starts: %w", setupToolName(tool), err)
+		}
+		s.proxyNotes = append(s.proxyNotes, notes...)
+	default:
+		// Without the setup there is no Authenticator either.
+		tool = ""
+	}
+	if !s.proxyEnv {
+		s.proxies = jvmProxies(props, tool)
+	}
+	s.socksForProxy = opts.Tool == "gradle"
+	return nil
+}
+
+// setupToolName is how messages name a build tool that runs coursier's
+// proxy setup.
+func setupToolName(tool string) string {
+	switch tool {
+	case "mill":
+		return "Mill"
+	case "pants":
+		return "Pants' coursier"
+	case "bazel":
+		return "rules_jvm_external's coursier"
+	}
+	return tool
 }

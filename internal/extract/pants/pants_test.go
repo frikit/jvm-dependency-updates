@@ -2,8 +2,11 @@ package pants
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -303,5 +306,47 @@ func TestDetectDirectory(t *testing.T) {
 	}
 	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err == nil {
 		t.Error("pants.toml directory: no error")
+	}
+}
+
+// [coursier].jvm_options (Pants 2.34) reach coursier's launcher as -J-D
+// options, which it sets before its proxy setup; they go to the build
+// config, never into the model.
+func TestJVMOptions(t *testing.T) {
+	const build = "jvm_artifact(name = \"a\", group = \"g\", artifact = \"a\", version = \"1\")\n"
+	for _, tc := range []struct{ name, toml, want string }{
+		{"list", "[coursier]\njvm_options = [\"-Dhttps.proxyHost=p.example\", \"-J-Dhttps.proxyPassword=pw-secret\", \"-J-Xmx1g\", \"-Dflag\", \"-D=x\"]\n",
+			"flag= https.proxyHost=p.example https.proxyPassword=pw-secret"},
+		{"add and remove", "[coursier]\njvm_options.add = [\"-Dhttps.proxyHost=p.example\", \"-Dhttps.proxyPort=1\"]\njvm_options.remove = [\"-Dhttps.proxyPort=1\"]\n",
+			"https.proxyHost=p.example"},
+		{"string edit", "[coursier]\njvm_options = \"+['-Dhttps.proxyHost=p.example']\"\n", "https.proxyHost=p.example"},
+		{"none", "[coursier]\nrepos = []\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, map[string]string{"pants.toml": tc.toml, "BUILD": build})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if p.Build != nil {
+				for k, v := range p.Build.ProxyProperties {
+					got = append(got, k+"="+v)
+				}
+			}
+			slices.Sort(got)
+			if strings.Join(got, " ") != tc.want {
+				t.Errorf("properties %q, want %q", got, tc.want)
+			}
+			data, _ := json.Marshal(p)
+			if strings.Contains(string(data), "pw-secret") || strings.Contains(fmt.Sprintf("%v %+v %#v", p, p, p.Build), "pw-secret") {
+				t.Error("password in the model")
+			}
+			skipped, err := Extractor{}.Extract(context.Background(), dir, extract.Options{SkipBuildConfig: true})
+			if err != nil || skipped.Build != nil {
+				t.Errorf("SkipBuildConfig: %v, %v", skipped.Build, err)
+			}
+		})
 	}
 }

@@ -94,6 +94,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if len(p.Modules) == 0 {
 		return nil, fmt.Errorf("no jvm_artifact or scala_artifact targets found in the BUILD files under %s", root)
 	}
+	if len(cfg.jvmProperties) > 0 && !opts.SkipBuildConfig {
+		p.Build = &model.BuildConfig{ProxyProperties: cfg.jvmProperties}
+	}
 	return p, nil
 }
 
@@ -102,6 +105,9 @@ type config struct {
 	defaultResolve string
 	scala          map[string]string // resolve -> Scala version
 	warnings       []string
+	// jvmProperties are the -D options of [coursier].jvm_options: they may
+	// set a proxy, and hold its password.
+	jvmProperties model.JVMProperties
 }
 
 func readConfig(file string) (*config, error) {
@@ -130,6 +136,7 @@ func readConfig(file string) (*config, error) {
 			}
 		}
 	}
+	cfg.jvmProperties = jvmOptions(m)
 	repos := slices.Clone(defaultRepos)
 	if v, ok := m["coursier.repos"]; ok {
 		if v.isList {
@@ -159,6 +166,36 @@ func readConfig(file string) (*config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// jvmOptions reads the system properties of [coursier].jvm_options (Pants
+// 2.34): Pants puts -J before each option that lacks it and passes them to
+// coursier's launcher, which sets the -J-Dname=value ones as system
+// properties before its proxy setup and ignores the rest. A string value
+// is a Pants list edit; .add and .remove lists apply after it.
+func jvmOptions(m map[string]tomlValue) model.JVMProperties {
+	var opts []string
+	if v, ok := m["coursier.jvm_options"]; ok {
+		if v.isList {
+			opts = v.list
+		} else {
+			opts, _ = editList(nil, v.str)
+		}
+	}
+	if v, ok := m["coursier.jvm_options.add"]; ok && v.isList {
+		opts = append(opts, v.list...)
+	}
+	if v, ok := m["coursier.jvm_options.remove"]; ok && v.isList {
+		opts = slices.DeleteFunc(opts, func(o string) bool { return slices.Contains(v.list, o) })
+	}
+	props := model.JVMProperties{}
+	for _, o := range opts {
+		kv, ok := strings.CutPrefix(strings.TrimPrefix(o, "-J"), "-D")
+		if k, v, _ := strings.Cut(kv, "="); ok && k != "" {
+			props[k] = v
+		}
+	}
+	return props
 }
 
 // pythonValue evaluates a Python literal, as Pants accepts in string-valued
