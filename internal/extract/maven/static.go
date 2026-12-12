@@ -24,7 +24,7 @@ import (
 
 // noVersion is why a declaration without a version the POMs on disk give
 // is unchecked: the version may come from a parent POM jvmup cannot read.
-const noVersion = "no version in the POM files on disk (Maven could not build the model)"
+const noVersion = "no version in the POM files on disk; it may come from an imported BOM or a parent POM that was not read (Maven could not build the model)"
 
 // mavenCentral is the repository Maven's super POM adds to every project,
 // as the effective POM names it.
@@ -37,8 +37,11 @@ type staticPOM struct {
 	data   []byte
 	raw    pom // with the profiles active by default merged in
 	parent *staticPOM
-	props  properties // fully expanded, the parents' first
-	gav    coordinate
+	// rawProps are the properties as written, the parents' overlaid by
+	// this POM's; props adds project.* and expands them in this POM's
+	// context, as Maven interpolates after inheritance.
+	rawProps, props properties
+	gav             coordinate
 	// missing names the nearest parent that is not on disk, in this POM's
 	// chain; empty when every parent was read.
 	missing string
@@ -109,12 +112,12 @@ func staticProject(root string) (*model.Project, error) {
 			missing = append(missing, p.missing)
 		}
 	}
-	notOnDisk := "none"
+	notOnDisk := ""
 	if len(missing) > 0 {
-		notOnDisk = strings.Join(missing, ", ")
+		notOnDisk = " (" + strings.Join(missing, ", ") + ")"
 	}
 	project.Warnings = append([]string{"Maven could not build the model, so jvmup read the POM files itself (see errors). " +
-		"Not included: declarations of parent POMs that are not on disk (" + notOnDisk + "), of profiles not active by default, " +
+		"Not included: declarations of parent POMs that are not on disk" + notOnDisk + ", of profiles not active by default, " +
 		"properties set outside the POM files, and plugin versions from Maven's defaults; " +
 		"a declaration left without a version is unchecked"}, project.Warnings...)
 
@@ -215,13 +218,14 @@ func (r *staticReader) read(path string) (*staticPOM, error) {
 		}
 	}
 
-	props := properties{}
+	p.rawProps = properties{}
 	if p.parent != nil {
-		maps.Copy(props, p.parent.props)
+		maps.Copy(p.rawProps, p.parent.rawProps)
 	}
 	for _, prop := range slices.Concat(raw.Properties.Entries, profileProps) {
-		props[prop.XMLName.Local] = strings.TrimSpace(prop.Value)
+		p.rawProps[prop.XMLName.Local] = strings.TrimSpace(prop.Value)
 	}
+	props := maps.Clone(p.rawProps)
 	group, version := first(raw.Group, raw.Parent.Group), first(raw.Version, raw.Parent.Version)
 	dir := filepath.Dir(path)
 	for k, v := range map[string]string{
@@ -232,10 +236,11 @@ func (r *staticReader) read(path string) (*staticPOM, error) {
 	} {
 		props[k] = strings.TrimSpace(v)
 	}
-	for k := range props {
-		props[k] = props.expandAll(props[k])
+	p.props = properties{}
+	for k, v := range props {
+		p.props[k] = props.expandAll(v)
 	}
-	p.props = props
+	props = p.props
 	p.gav = coordinate{props.expand(group), props.expand(raw.Artifact), props.expand(version)}
 
 	if p.parent != nil {

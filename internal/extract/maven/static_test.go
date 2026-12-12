@@ -237,6 +237,16 @@ func TestStaticProjectParents(t *testing.T) {
 			version: "2.5", missing: "g:top:9",
 		},
 		{
+			// Maven interpolates after inheritance: the child's version and
+			// properties win in the parent's properties.
+			name: "inherited properties expand in the child",
+			files: map[string]string{
+				"pom.xml":        `<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version><relativePath>parent</relativePath></parent><artifactId>a</artifactId><version>5</version><properties><b>2</b></properties><dependencies><dependency><groupId>x</groupId><artifactId>y</artifactId><version>${v}</version></dependency></dependencies></project>`,
+				"parent/pom.xml": `<project><groupId>g</groupId><artifactId>p</artifactId><version>1</version><properties><v>${b}-jre-${project.version}</v><b>1</b></properties></project>`,
+			},
+			version: "2-jre-5", missing: "",
+		},
+		{
 			name: "coordinates do not match",
 			files: map[string]string{
 				"pom.xml":        `<project><parent><groupId>g</groupId><artifactId>p</artifactId><version>2</version><relativePath>parent</relativePath></parent><artifactId>a</artifactId><dependencies><dependency><groupId>x</groupId><artifactId>y</artifactId><version>${v}</version></dependency></dependencies></project>`,
@@ -265,7 +275,11 @@ func TestStaticProjectParents(t *testing.T) {
 					got = d.Version
 				}
 			}
-			if got != tc.version || !strings.Contains(p.Warnings[0], "("+tc.missing+")") {
+			named := strings.Contains(p.Warnings[0], "not on disk ("+tc.missing+")")
+			if tc.missing == "" {
+				named = strings.Contains(p.Warnings[0], "not on disk, of profiles")
+			}
+			if got != tc.version || !named {
 				t.Errorf("version %q, warnings %q", got, p.Warnings)
 			}
 		})
