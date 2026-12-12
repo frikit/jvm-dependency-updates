@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -17,11 +18,15 @@ import (
 // coursierProxyTools call coursier's proxy setup (coursier.Resolve.proxySetup,
 // which runs coursier.proxy.SetupProxy) when they start: Mill since 1.1.0,
 // in its launcher and its daemon (Mill 1.0.6 does not; 1.3.1, 1.4.0 and
-// 1.4.1 do, checked in their jars), and scala-cli (1.19.0). sbt carries the
-// class in lm-coursier but never calls it (sbt 1.9.9 to 1.13.2 and 2.1.2,
-// checked in their jars and with a logging proxy). jvmup does not apply it
-// for bleep or Pants.
-var coursierProxyTools = map[string]bool{"mill": true, "scala-cli": true}
+// 1.4.1 do, checked in their jars), scala-cli (1.19.0), and the coursier
+// command-line launcher (since 2.1.0-RC1, in its main) that Pants runs (the
+// native cs 2.1.6 or 2.1.24) and rules_jvm_external 6.x and 7.x run (the
+// coursier.jar of 2.1.8 or 2.1.24, its default resolver; checked in their
+// sources and the 2.1.24 jar). sbt carries the class in lm-coursier but
+// never calls it (sbt 1.9.9 to 1.13.2 and 2.1.2, checked in their jars and
+// with a logging proxy), and bleep uses coursier as a library without it
+// (1.0.0-M16, coursier 2.1.26: no call in its sources).
+var coursierProxyTools = map[string]bool{"mill": true, "scala-cli": true, "pants": true, "bazel": true}
 
 // runsCoursierProxySetup reports whether the tool at this version runs
 // coursier's proxy setup; an unknown Mill version is taken as a current one.
@@ -49,9 +54,17 @@ func runsCoursierProxySetup(tool, toolVersion string) bool {
 //     Authenticator), the proxy of scala-cli's configuration
 //     (httpProxy.address, .user, .password) is applied the same way, with an
 //     empty http.nonProxyHosts.
+//   - With proxy credentials it removes Basic from
+//     jdk.http.auth.tunneling.disabledSchemes, unless that is set, so the
+//     JDK sends them on CONNECT tunnels too (coursier 2.1.27, which Mill
+//     1.4.1 uses: setupTunnelingProp; checked with Mill 1.4.1).
 //
-// notes say why a file or setting was not used; they never hold a value.
-func coursierProxySetup(props map[string]jvmProperty, home, projectDir string, lookupEnv func(string) (string, bool), cliConfig string) (notes []string) {
+// err is set when the setup throws, which stops Mill and scala-cli when
+// they start (checked with both): a settings.xml that is not XML, a
+// scala-cli configuration that is not JSON or has an unusable httpProxy.
+// It names the file, never a value. notes say why a setting jvmup cannot
+// use was skipped.
+func coursierProxySetup(props map[string]jvmProperty, home, projectDir string, lookupEnv func(string) (string, bool), cliConfig string) (notes []string, err error) {
 	dir, ok := "", false
 	for _, k := range []string{"CS_MAVEN_HOME", "MAVEN_HOME"} {
 		if dir, ok = lookupEnv(k); ok {
@@ -72,12 +85,16 @@ func coursierProxySetup(props map[string]jvmProperty, home, projectDir string, l
 		dir = filepath.Join(projectDir, dir)
 	}
 	file := filepath.Join(dir, "settings.xml")
-	if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
-		// A file the tool cannot parse stops it; jvmup uses none of it.
+	if info, statErr := os.Stat(file); statErr == nil && info.Mode().IsRegular() {
+		// The parser's message is not shown: it could quote a password.
 		proxies, err := readSetupProxyFile(file)
-		if err != nil {
+		switch {
+		case errors.Is(err, errEncoding):
+			// Java reads it; jvmup cannot.
 			proxies = nil
-			notes = append(notes, file+" is not valid XML, so coursier's proxy setup fails on it")
+			notes = append(notes, file+" is in an encoding jvmup does not read, so its proxies are not used")
+		case err != nil:
+			return nil, fmt.Errorf("%s, which coursier's proxy setup reads, is not valid XML or cannot be read", file)
 		}
 		for _, m := range proxies {
 			if active, ok := m["active"]; ok && !strings.EqualFold(active, "true") {
@@ -93,17 +110,31 @@ func coursierProxySetup(props map[string]jvmProperty, home, projectDir string, l
 			setCoursierProxy(props, m, source)
 		}
 	}
-	if coursierAuthenticator(props) || cliConfig == "" {
-		return notes
+	if !coursierAuthenticator(props) && cliConfig != "" {
+		m, skip, err := readScalaCliProxy(cliConfig, projectDir, lookupEnv)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("scala-cli configuration %s, which coursier's proxy setup reads: %w", cliConfig, err)
+		case skip != "":
+			notes = append(notes, "scala-cli configuration "+cliConfig+": "+skip)
+		case m != nil:
+			setCoursierProxy(props, m, "coursier, from httpProxy.address in "+cliConfig)
+		}
 	}
-	m, err := readScalaCliProxy(cliConfig, projectDir, lookupEnv)
-	if err != nil {
-		return append(notes, "scala-cli configuration "+cliConfig+": "+err.Error())
+	if coursierAuthenticator(props) {
+		allowBasicTunnelling(props, "coursier's proxy setup")
 	}
-	if m != nil {
-		setCoursierProxy(props, m, "coursier, from httpProxy.address in "+cliConfig)
+	return notes, nil
+}
+
+// allowBasicTunnelling is SetupProxy.setupTunnelingProp: unless
+// jdk.http.auth.tunneling.disabledSchemes is set, it becomes the JDK's
+// default (Basic) without Basic.
+func allowBasicTunnelling(props map[string]jvmProperty, source string) {
+	const name = "jdk.http.auth.tunneling.disabledSchemes"
+	if _, ok := props[name]; !ok {
+		props[name] = jvmProperty{"", source}
 	}
-	return notes
 }
 
 // setCoursierProxy is SetupProxy.setProxyProperties: m holds the proxy's
@@ -118,6 +149,9 @@ func setCoursierProxy(props map[string]jvmProperty, m map[string]string, source 
 	if !ok {
 		protocol = "https"
 	}
+	if _, ok := m["username"]; ok {
+		allowBasicTunnelling(props, source)
+	}
 	set("proxyProtocol", protocol)
 	set("proxyHost", m["host"])
 	for key, prop := range map[string]string{"port": "proxyPort", "username": "proxyUser", "password": "proxyPassword"} {
@@ -130,17 +164,23 @@ func setCoursierProxy(props map[string]jvmProperty, m map[string]string, source 
 	}
 }
 
+// errEncoding is a settings.xml encoding Java reads and jvmup does not.
+var errEncoding = errors.New("unsupported encoding")
+
 // readSetupProxyFile reads the proxies of a settings.xml as SetupProxy's SAX
 // handler does: the text of each child of settings/proxies/proxy, by its
 // name as written (with any prefix), untrimmed, with entities and CDATA
 // decoded.
 func readSetupProxyFile(file string) ([]map[string]string, error) {
-	f, err := os.Open(file)
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	d := xml.NewDecoder(f)
+	if bytes.HasPrefix(data, []byte("\xfe\xff")) || bytes.HasPrefix(data, []byte("\xff\xfe")) {
+		return nil, errEncoding // UTF-16
+	}
+	// Java's parser skips a UTF-8 byte order mark.
+	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
 	d.Strict = true
 	// Java's parser also reads settings files in ISO-8859-1.
 	d.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
@@ -155,7 +195,7 @@ func readSetupProxyFile(file string) ([]map[string]string, error) {
 			}
 			return strings.NewReader(b.String()), err
 		}
-		return nil, fmt.Errorf("unsupported encoding %q", label)
+		return nil, errEncoding
 	}
 	settingsD, proxiesD, proxyD := -1, -1, -1
 	var key, value string
@@ -167,9 +207,15 @@ func readSetupProxyFile(file string) ([]map[string]string, error) {
 		}
 		return n.Local
 	}
+	// RawToken does not check that elements nest, as Java's parser does.
+	var open []string
+	root := false
 	for {
 		tok, err := d.RawToken()
 		if errors.Is(err, io.EOF) {
+			if !root || len(open) > 0 {
+				return proxies, errors.New("unexpected end of the file")
+			}
 			return proxies, nil
 		}
 		if err != nil {
@@ -178,6 +224,10 @@ func readSetupProxyFile(file string) ([]map[string]string, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			q := qname(t.Name)
+			if root && len(open) == 0 {
+				return proxies, errors.New("more than one root element")
+			}
+			open, root = append(open, q), true
 			switch {
 			case settingsD < 0:
 				if q == "settings" {
@@ -207,11 +257,18 @@ func readSetupProxyFile(file string) ([]map[string]string, error) {
 				settingsD++
 			}
 		case xml.CharData:
+			if len(open) == 0 && strings.TrimLeft(string(t), " \t\r\n") != "" {
+				return proxies, errors.New("text outside the root element")
+			}
 			if proxyD == 1 {
 				value += string(t)
 			}
 		case xml.EndElement:
 			q := qname(t.Name)
+			if len(open) == 0 || open[len(open)-1] != q {
+				return proxies, errors.New("mismatched end tag")
+			}
+			open = open[:len(open)-1]
 			if proxyD == 1 {
 				cur[key] = value
 				key, value = "", ""
@@ -281,14 +338,18 @@ func coursierProxyAuth(props map[string]jvmProperty, host, port string) *url.Use
 // scala-cli's configuration, as coursier's proxySetup takes them: the
 // protocol, host and port of the address (port 443 for https, else 80 by
 // default), and the user and password as scala-cli secrets (value:, env:
-// or file:; jvmup does not run command:). nil when there is no address.
-func readScalaCliProxy(file, projectDir string, lookupEnv func(string) (string, bool)) (map[string]string, error) {
+// or file:). m is nil when there is no address. err is set where coursier
+// throws (a file that is not JSON, a secret without a known prefix, and
+// with an address, an address without a scheme and host or a secret that
+// cannot be read); skip says why jvmup does not use a proxy coursier would
+// (it does not run command: secrets).
+func readScalaCliProxy(file, projectDir string, lookupEnv func(string) (string, bool)) (m map[string]string, skip string, err error) {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, errors.New("cannot be read")
+		return nil, "", errors.New("it cannot be read")
 	}
 	var doc struct {
 		HTTPProxy struct {
@@ -298,15 +359,23 @@ func readScalaCliProxy(file, projectDir string, lookupEnv func(string) (string, 
 		} `json:"httpProxy"`
 	}
 	if json.Unmarshal(data, &doc) != nil {
-		return nil, errors.New("is not valid JSON; its httpProxy is not used")
+		return nil, "", errors.New("it is not valid JSON")
 	}
 	p := doc.HTTPProxy
-	if p.Address == nil || *p.Address == "" {
-		return nil, nil
+	secrets := map[string]*string{"username": p.User, "password": p.Password}
+	for _, key := range []string{"username", "password"} {
+		if v := secrets[key]; v != nil && !scalaCliSecretPrefix(*v) {
+			return nil, "", errors.New("httpProxy." + strings.TrimSuffix(key, "name") + " is not a scala-cli secret (value:, env:, file: or command:)")
+		}
 	}
+	if p.Address == nil || *p.Address == "" {
+		return nil, "", nil
+	}
+	// java.net.URI: without a host, or without a scheme and a port,
+	// SetupProxy throws; without a scheme the protocol is https.
 	u, err := url.Parse(*p.Address)
-	if err != nil || u.Hostname() == "" {
-		return nil, errors.New("httpProxy.address is not a URL")
+	if err != nil || u.Hostname() == "" || u.Scheme == "" && u.Port() == "" {
+		return nil, "", errors.New("httpProxy.address is not a URL with a host, and a scheme or a port")
 	}
 	port := u.Port()
 	if port == "" {
@@ -315,18 +384,37 @@ func readScalaCliProxy(file, projectDir string, lookupEnv func(string) (string, 
 			port = "443"
 		}
 	}
-	m := map[string]string{"protocol": u.Scheme, "host": u.Hostname(), "port": port, "nonProxyHosts": ""}
-	for key, v := range map[string]*string{"username": p.User, "password": p.Password} {
+	m = map[string]string{"host": u.Hostname(), "port": port, "nonProxyHosts": ""}
+	if u.Scheme != "" {
+		m["protocol"] = u.Scheme
+	}
+	for _, key := range []string{"username", "password"} {
+		v := secrets[key]
 		if v == nil {
 			continue
 		}
+		name := "httpProxy." + strings.TrimSuffix(key, "name")
+		if strings.HasPrefix(*v, "command:") {
+			return nil, name + " comes from a command, which jvmup does not run, so its proxy is not used", nil
+		}
 		secret, err := scalaCliSecret(*v, projectDir, lookupEnv)
 		if err != nil {
-			return nil, errors.New("httpProxy." + strings.TrimSuffix(key, "name") + " " + err.Error())
+			return nil, "", errors.New(name + " " + err.Error())
 		}
 		m[key] = secret
 	}
-	return m, nil
+	return m, "", nil
+}
+
+// scalaCliSecretPrefix reports whether v is a scala-cli secret
+// (PasswordOption.parse).
+func scalaCliSecretPrefix(v string) bool {
+	for _, p := range []string{"value:", "env:", "file:", "command:"} {
+		if strings.HasPrefix(v, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // scalaCliSecret reads a scala-cli secret (PasswordOption).

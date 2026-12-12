@@ -116,7 +116,8 @@ object JvmupProxy {
   private val keys = Seq(
     "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
     "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
-    "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion")
+    "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
+    "user.name")
 
   def write(file: File): Unit =
     if (file.isFile) {

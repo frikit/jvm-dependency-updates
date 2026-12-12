@@ -216,7 +216,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 	}
 	const password = "proxy-secret-5d1a"
 	options := "-Dhttps.proxyHost=global.example\n-Dhttps.proxyPort=3128 # the proxy\n-Dhttps.proxyPassword=" + password +
-		"\n-Dhttp.nonProxyHosts=*\n-DsocksNonProxyHosts=*\n-DsocksProxyVersion=4\n"
+		"\n-Dhttp.nonProxyHosts=*\n-DsocksNonProxyHosts=*\n-DsocksProxyVersion=4\n-Duser.name=socks-user\n"
 	for _, version := range []string{"1.9.9", "2.1.1"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
@@ -228,7 +228,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 			if runtime.GOOS == "windows" {
 				// sbt.bat: one option a line, and no proxy host, so that
 				// nothing depends on how it passes on a *.
-				files[".jvmopts"] = "-Dhttps.proxyPort=3128\n-Dhttps.proxyPassword=" + password + "\n-DsocksProxyVersion=4\n"
+				files[".jvmopts"] = "-Dhttps.proxyPort=3128\n-Dhttps.proxyPassword=" + password + "\n-DsocksProxyVersion=4\n-Duser.name=socks-user\n"
 				wantHost = ""
 			} else {
 				global := filepath.Join(t.TempDir(), "sbtopts")
@@ -253,7 +253,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 			}
 			if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != wantHost ||
 				p.Build.ProxyProperties["https.proxyPort"] != "3128" || p.Build.ProxyProperties["https.proxyPassword"] != password ||
-				p.Build.ProxyProperties["socksProxyVersion"] != "4" {
+				p.Build.ProxyProperties["socksProxyVersion"] != "4" || p.Build.ProxyProperties["user.name"] != "socks-user" {
 				t.Fatalf("proxy properties %v", p.Build)
 			}
 			exported, _ := json.Marshal(p)

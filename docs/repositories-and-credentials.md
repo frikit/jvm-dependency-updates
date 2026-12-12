@@ -878,8 +878,11 @@ build's and the meta-build's resolvers are not searched.
 ## Proxies
 
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
-jvmup uses it, with `NO_PROXY`, for every lookup, as before. Otherwise it
-uses the proxy the build tool would use:
+jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
+Bazel builds: rules_jvm_external reads these variables its own way, and
+jvmup does the same (see [coursier's proxy
+setup](#coursiers-proxy-setup)). Otherwise jvmup uses the proxy the build
+tool would use:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -891,7 +894,15 @@ uses the proxy the build tool would use:
   passwords](#4-maven-settingsxml-servers)). A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
   Maven ignores
-  `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup.
+  `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup. But Maven 3's
+  HTTP client opens plain sockets, so `-DsocksProxyHost` in
+  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
+  or `MAVEN_ARGS` carries its connections, also those to a `settings.xml`
+  proxy, unless `socksNonProxyHosts` names the host (checked with Maven
+  3.10.3). jvmup
+  does the same, as described for Gradle below. Maven 4 uses the JDK's
+  HTTP client, which does not do this, so jvmup does not either (not
+  checked with Maven 4).
 * **Gradle and sbt, when jvmup runs them**: the proxy system properties of
   the JVM the build ran in, which the exporter reads inside it. That covers
   every place the tool takes JVM options from: `GRADLE_OPTS`, `JAVA_OPTS`,
@@ -913,12 +924,19 @@ uses the proxy the build tool would use:
   * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
-    `gradle.properties` (the user home wins).
+    `gradle.properties` (the user home wins);
+  * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
+    passes to coursier, then the proxy variables (see [coursier's proxy
+    setup](#coursiers-proxy-setup));
+  * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34) in
+    `pants.toml`. Pants runs coursier with an empty environment, so not
+    even `JAVA_TOOL_OPTIONS` reaches it;
+  * bleep: none. Its native launcher does not read `JAVA_TOOL_OPTIONS`.
 
   Later sources override earlier ones.
-* **Mill and scala-cli** also run coursier's own proxy setup when they
-  start, and so does jvmup (see [coursier's proxy
-  setup](#coursiers-proxy-setup)). sbt does not run it.
+* **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
+  and so does jvmup (see [coursier's proxy
+  setup](#coursiers-proxy-setup)). sbt and bleep do not run it.
 
 ### How the JVM properties are used
 
@@ -954,17 +972,41 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
     HTTP proxy directly, and a repository with only a SOCKS proxy goes
     direct only when it is in both lists.
 * `socksProxyVersion=4` makes it a SOCKS4 proxy, which needs an IPv4
-  address; jvmup sends your user name as the user id, as the JDK does. As
-  in the JDK, jvmup resolves the host itself and sends a SOCKS proxy its
-  address (the first IPv4 one); a SOCKS5 proxy gets the host name only
-  when it cannot be resolved.
+  address. As in the JDK, jvmup resolves the host itself and sends a SOCKS
+  proxy its address (the first IPv4 one); a SOCKS5 proxy gets the host
+  name only when it cannot be resolved.
+* A proxy that answers the SOCKS5 greeting with another version gets a
+  SOCKS4 request on the same connection, from the JDK and from jvmup.
+* The SOCKS user id (SOCKS4) and user name (SOCKS5) is your login name,
+  or `-Duser.name` when the JVM starts with it. For Gradle only
+  `JAVA_TOOL_OPTIONS` counts: its daemon sets `-Duser.name` from
+  `org.gradle.jvmargs` after the JVM started, and the JDK keeps the login
+  name (checked with Gradle 9.9.4).
+* A host is used as written. A host with white space around it, such as
+  `systemProp.https.proxyHost=proxy.example.com ` with a trailing space,
+  cannot be resolved, so the JVM fails every request through that proxy;
+  jvmup fails the lookup too, naming the property (checked with JDK 21 and
+  Gradle 9.9.4).
+  An empty value counts as not set.
 
 Proxy credentials:
 
 * Gradle sends `http(s).proxyUser` and `http(s).proxyPassword` to an
   `http(s).proxyHost` proxy, and so does jvmup. A legacy `proxyHost` proxy
   gets none.
-* Mill and scala-cli send what coursier's proxy setup gives (next section).
+* Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
+  (next section).
+* The JDK sends Basic proxy credentials on an https tunnel only when
+  `jdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, and to
+  an http repository when `jdk.http.auth.proxying.disabledSchemes` does
+  not. The first names `Basic` by default, but coursier's proxy setup
+  removes it when it has credentials and the property is not set. So a
+  `-Djdk.http.auth.tunneling.disabledSchemes=Basic` you set keeps Mill and
+  Bazel from sending the credentials, and jvmup too; a 407 then says so
+  (checked with Mill 1.4.1 and coursier 2.1.24). scala-cli ignores the
+  property and always sends them (checked with scala-cli 1.19.0); jvmup
+  takes Pants' native coursier to do the same (not checked). Gradle's HTTP
+  client ignores it too (checked with Gradle 9.9.4).
 * sbt and the other tools send no proxy credentials, and neither does
   jvmup.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
@@ -974,11 +1016,13 @@ Proxy credentials:
 
 ### coursier's proxy setup
 
-Mill 1.1 and later (its launcher and its daemon) and scala-cli run
-coursier's proxy setup (`coursier.proxy.SetupProxy`) when they start
-(checked with Mill 1.4.1 and scala-cli 1.19.0; Mill 1.0 does not run it,
-and sbt carries it but does not run it). jvmup does the same for their
-builds:
+Mill 1.1 and later (its launcher and its daemon), scala-cli and coursier's
+own launcher run coursier's proxy setup (`coursier.proxy.SetupProxy`) when
+they start (checked with Mill 1.4.1, scala-cli 1.19.0 and coursier 2.1.24;
+Mill 1.0 does not run it, and sbt carries it but does not run it). Pants
+and Bazel's rules_jvm_external resolve with coursier's launcher, so they
+run it too. bleep uses coursier as a library and does not. jvmup does the
+same for these builds:
 
 * It reads one `settings.xml`: in `$CS_MAVEN_HOME`, else `$MAVEN_HOME`
   (not its `conf` folder), else the `cs.maven.home` or `maven.home` Java
@@ -998,6 +1042,13 @@ builds:
   `-Dhttp.proxyPassword`: they are sent to the proxy at `http.proxyHost`
   and `http.proxyPort` (80 by default), whichever property chose it;
   `-Dhttps.proxyUser` alone is never sent.
+* A `settings.xml` it cannot read, or that is not XML, stops Mill,
+  scala-cli and coursier when they start. jvmup fails every lookup the same
+  way, naming the file, as it does for a Maven settings file it cannot
+  read: `Mill stops when it starts: /home/me/.m2/settings.xml, which
+  coursier's proxy setup reads, is not valid XML or cannot be read`. A
+  file in an encoding jvmup does not read (UTF-16, `windows-1252`) is
+  skipped with a note instead.
 * When no proxy user is set, the proxy of scala-cli's configuration is used
   instead, also with no `nonProxyHosts`:
 
@@ -1010,11 +1061,40 @@ builds:
   The user and password may be `value:`, `env:` or `file:` secrets; jvmup
   does not run `command:` ones, and then uses no scala-cli proxy. The
   configuration file is the one of [scala-cli's
-  `repositories.mirrors`](#coursier-mirrors).
+  `repositories.mirrors`](#coursier-mirrors). A file that is not JSON, a
+  user or password without one of these prefixes, or, with an address, an
+  address without a host, a variable that is not set or a file that
+  cannot be read stops Mill and scala-cli when they start, and jvmup fails
+  its lookups the same way.
 
-Pants runs coursier's command-line launcher, which runs the same setup,
-but jvmup does not apply it for Pants builds, nor for bleep builds (not
-checked); use `HTTPS_PROXY` there.
+**Pants** runs coursier's native launcher (2.1.24 by default) with an empty
+environment. So `CS_MAVEN_HOME`, `MAVEN_HOME` and `SCALA_CLI_CONFIG` are
+not used: the settings file is `~/.m2/settings.xml`, unless
+`[coursier].jvm_options` (Pants 2.34) sets `-Dcs.maven.home` or
+`-Dmaven.home`, and the scala-cli configuration is the default one.
+
+**Bazel**: rules_jvm_external (6.x and 7.x) runs coursier's `coursier.jar`
+(2.1.8 or 2.1.24) with `java -jar`, adding `COURSIER_OPTS` and JVM options
+it makes of the proxy variables (checked with its `private/proxy.bzl` and
+the 2.1.24 jar through a logging proxy):
+
+* `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
+  and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for
+  http repositories only. The lower-case variable wins even when empty.
+* The URL is split its own way: the user and password before the last `@`
+  (a user without `:` is also the password), the host after it up to a
+  `:`, and a path stays in the host when there is no port.
+* `no_proxy` becomes `http.nonProxyHosts`, with `,` turned into `|` and a
+  leading `.` into `*.`.
+* coursier sends `https_proxy`'s user and password to no proxy, as
+  rules_jvm_external marks it with protocol `https`; it sends
+  `http_proxy`'s to the same host and port, also for https repositories.
+* A `settings.xml` proxy replaces all of these, as coursier's setup runs
+  after them.
+
+The `maven` and `gradle` resolvers of rules_jvm_external do not run
+coursier; jvmup treats every Bazel build as using the default `coursier`
+resolver.
 
 Not used: `java.net.useSystemProxies` outside macOS.
 

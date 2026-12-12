@@ -156,6 +156,38 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := jvmProxyProperties("sbt", "", "", getenv)["https.proxyHost"]; p.value != "sbtopts.example" {
 		t.Errorf("no project dir: %v", p)
 	}
+	// Pants runs coursier's native launcher with an empty environment;
+	// bleep's native image does not read JAVA_TOOL_OPTIONS.
+	for _, tool := range []string{"pants", "bleep"} {
+		if p, ok := jvmProxyProperties(tool, dir, home, getenv)["https.proxyHost"]; ok {
+			t.Errorf("%s: %v", tool, p)
+		}
+	}
+	// rules_jvm_external: JDK_JAVA_OPTIONS, then COURSIER_OPTS split at
+	// single spaces.
+	env["JDK_JAVA_OPTIONS"] = "-Dhttps.proxyHost=jdk.example -Dhttps.proxyPort=1"
+	env["COURSIER_OPTS"] = "-Dhttps.proxyHost=opts.example  -Xmx1g"
+	if p := get("bazel", "https.proxyHost"); p.value != "opts.example" || p.source != "COURSIER_OPTS" || get("bazel", "https.proxyPort").value != "1" {
+		t.Errorf("bazel COURSIER_OPTS: %v", p)
+	}
+	delete(env, "JDK_JAVA_OPTIONS")
+	delete(env, "COURSIER_OPTS")
+	// -Duser.name: Gradle takes it from JAVA_TOOL_OPTIONS only (its daemon
+	// sets org.gradle.jvmargs' after the JVM started; checked with Gradle
+	// 9.9.4 and a SOCKS4 proxy); the others from all their sources.
+	env["JAVA_TOOL_OPTIONS"] = "-Duser.name=tool"
+	env["GRADLE_OPTS"] = "-Duser.name=opts"
+	writeFiles(t, dir, map[string]string{".mill-jvm-opts": "-Duser.name=mill\n"})
+	if p := get("gradle", "user.name"); p.value != "tool" || p.source != "JAVA_TOOL_OPTIONS" {
+		t.Errorf("gradle user.name: %v", p)
+	}
+	delete(env, "JAVA_TOOL_OPTIONS")
+	if p, ok := jvmProxyProperties("gradle", dir, home, getenv)["user.name"]; ok {
+		t.Errorf("gradle user.name from GRADLE_OPTS: %v", p)
+	}
+	if p := get("mill", "user.name"); p.value != "mill" {
+		t.Errorf("mill user.name: %v", p)
+	}
 }
 
 // org.gradle.jvmargs starts the build JVM, whose -D options Gradle's
@@ -342,7 +374,24 @@ func TestJVMProxyFallbacks(t *testing.T) {
 		{"Gradle: socksNonProxyHosts for SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "gradle", central, "socks5://s:1080"},
 		{"Gradle: socksNonProxyHosts", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "gradle", central, ""},
 		{"bad SOCKS port is 1080, never proxyPort", map[string]string{"socksProxyHost": "s", "socksProxyPort": "x", "proxyPort": "9000"}, "sbt", central, "socks5://s:1080"},
-		{"blank host", map[string]string{"proxyHost": " "}, "sbt", central, ""},
+		// The JVM keeps white space around a host, so it cannot resolve it
+		// and the request fails (checked with JDK 21: UnknownHostException).
+		{"blank host fails", map[string]string{"proxyHost": " "}, "sbt", central, "error: -DproxyHost (X) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it"},
+		{"spaced host fails", map[string]string{"https.proxyHost": " a"}, "gradle", central, "error: -Dhttps.proxyHost (X) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it"},
+		{"trailing new line fails", map[string]string{"https.proxyHost": "a\n"}, "mill", central, "error: -Dhttps.proxyHost (X) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it"},
+		{"spaced SOCKS host fails", map[string]string{"socksProxyHost": "s "}, "gradle", central, "error: -DsocksProxyHost (X) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it"},
+		{"empty host is not set", map[string]string{"https.proxyHost": "", "proxyHost": "legacy"}, "sbt", central, "http://legacy:443"},
+		// -Duser.name is the SOCKS user (checked with JDK 21: SOCKS4 user
+		// id and SOCKS5 user name); an HTTP proxy does not get it.
+		// Basic proxy authentication: Gradle's Apache HttpClient ignores
+		// the JDK's disabledSchemes (checked with Gradle 9.9.4 through a
+		// logging proxy); coursier's URLConnection follows them.
+		{"Gradle ignores tunneling.disabledSchemes", map[string]string{"https.proxyHost": "p", "https.proxyUser": "u", "https.proxyPassword": "pw", "jdk.http.auth.tunneling.disabledSchemes": "Basic"}, "gradle", central, "http://u:pw@p:443"},
+		{"Mill: plain proxying sends Basic by default", map[string]string{"http.proxyHost": "p", "http.proxyUser": "u", "http.proxyPassword": "pw"}, "mill", plain, "http://u:pw@p:80"},
+		{"Mill: proxying.disabledSchemes=Basic", map[string]string{"http.proxyHost": "p", "http.proxyUser": "u", "http.proxyPassword": "pw", "jdk.http.auth.proxying.disabledSchemes": "Basic"}, "mill", plain, "http://p:80"},
+		{"-Duser.name is the SOCKS user", map[string]string{"socksProxyHost": "s", "user.name": "bob"}, "sbt", central, "socks5://bob@s:1080"},
+		{"-Duser.name on a SOCKS4 socket proxy", map[string]string{"https.proxyHost": "p", "socksProxyHost": "s", "socksProxyVersion": "4", "user.name": "bob"}, "gradle", central, "http://p:443 via socks4://bob@s:1080"},
+		{"empty -Duser.name", map[string]string{"socksProxyHost": "s", "user.name": ""}, "sbt", central, "socks5://@s:1080"},
 		// An HTTP proxy and a SOCKS proxy together: hosts the HTTP proxy
 		// skips go through SOCKS; Gradle also reaches the HTTP proxy
 		// through it, coursier does not (checked with Gradle 9.9.4, sbt
@@ -618,4 +667,66 @@ func TestClientUsesBuildProxy(t *testing.T) {
 			t.Errorf("error %v", err)
 		}
 	})
+}
+
+// Maven's HTTP client (transport-apache in Maven 3.10.3) opens plain
+// sockets, so -DsocksProxyHost in MAVEN_OPTS or .mvn/jvm.config carries
+// its connections, also those to a settings.xml proxy unless
+// socksNonProxyHosts (by default localhost and 127.*) names it (checked
+// with Maven 3.10.3 through a logging proxy).
+func TestMavenSOCKS(t *testing.T) {
+	clearProxyEnv(t)
+	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
+	for _, tc := range []struct {
+		name, version, mavenOpts, jvmConfig, mavenConfig, mavenArgs, toolOpts, settings, want string
+	}{
+		{name: "MAVEN_OPTS", mavenOpts: "-DsocksProxyHost=s.example -DsocksProxyPort=1081", want: "socks5://s.example:1081"},
+		{name: "Maven 3.10.3", version: "3.10.3", mavenOpts: "-DsocksProxyHost=s.example", want: "socks5://s.example:1080"},
+		{name: "Maven 4 uses the JDK's HttpClient", version: "4.0.0-rc-5", mavenOpts: "-DsocksProxyHost=s.example", want: ""},
+		{name: ".mvn/jvm.config, MAVEN_OPTS wins", jvmConfig: "-DsocksProxyHost=j.example\n-DsocksProxyVersion=4", mavenOpts: "-DsocksProxyHost=s.example", want: "socks4://s.example:1080"},
+		{name: "JAVA_TOOL_OPTIONS with -Duser.name", toolOpts: "-DsocksProxyHost=t.example -Duser.name=bob", want: "socks5://bob@t.example:1080"},
+		{name: ".mvn/maven.config wins over MAVEN_OPTS", mavenConfig: "-DsocksProxyHost=c.example\n-DsocksProxyPort=1\n-Duser.name=bob", mavenOpts: "-DsocksProxyHost=s.example -DsocksProxyPort=2", want: "socks5://c.example:1"},
+		{name: "MAVEN_ARGS wins over .mvn/maven.config", mavenConfig: "-DsocksProxyHost=c.example", mavenArgs: "-D socksProxyHost=a.example --define=socksProxyVersion=4", want: "socks4://a.example:1080"},
+		{name: "socksNonProxyHosts", mavenOpts: "-DsocksProxyHost=s.example -DsocksNonProxyHosts=*.maven.org", want: ""},
+		{name: "-Dhttps.proxyHost is still ignored", mavenOpts: "-Dhttps.proxyHost=h.example", want: ""},
+		{name: "M3 the settings.xml proxy through SOCKS", mavenOpts: "-DsocksProxyHost=s.example -DsocksNonProxyHosts=", settings: "<proxy><host>127.0.0.1</host><port>3128</port></proxy>",
+			want: "http://127.0.0.1:3128 via socks5://s.example:1080"},
+		{name: "M4 127.0.0.1 stays direct by default", mavenOpts: "-DsocksProxyHost=s.example", settings: "<proxy><host>127.0.0.1</host><port>3128</port></proxy>", want: "http://127.0.0.1:3128"},
+		{name: "a spaced host fails", mavenOpts: "'-DsocksProxyHost=s.example '", want: "error: -DsocksProxyHost (MAVEN_OPTS) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("MAVEN_OPTS", tc.mavenOpts)
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.toolOpts)
+			t.Setenv("MAVEN_ARGS", tc.mavenArgs)
+			if tc.jvmConfig != "" {
+				writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig})
+			}
+			if tc.mavenConfig != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
+			}
+			if tc.settings != "" {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies>" + tc.settings + "</proxies></settings>"})
+			}
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: tc.version, ProjectDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			r, err := s.route(central)
+			switch {
+			case err != nil:
+				got = "error: " + err.Error()
+			case r.http != nil && r.socks != nil:
+				got = r.http.proxy.String() + " via " + r.socks.proxy.String()
+			case r.http != nil:
+				got = r.http.proxy.String()
+			case r.socks != nil:
+				got = r.socks.proxy.String()
+			}
+			if got != tc.want {
+				t.Errorf("route %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
