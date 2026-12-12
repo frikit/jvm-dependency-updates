@@ -399,9 +399,12 @@ Your build files are not changed.
   `//| repositories:` header, read with `mill --meta-level 1`) followed by
   coursier's defaults, as the plugin reads them. Mill 1.0.x cannot show
   header values at `--meta-level 1`, so there jvmup reads the `//|` header
-  of `build.mill` itself, with `$MILL_BIN_PLATFORM` and `$PWD_URI` put in
-  as Mill does. A `mill-build/` folder that overrides `repositoriesTask`
-  keeps the header's repositories and Maven Central, with a warning.
+  of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill does
+  (environment variables, and Mill's `PWD_URI`, `MILL_BIN_PLATFORM` and
+  the like). A `mill-build/build.mill` that overrides `repositoriesTask`
+  keeps its `repositories` and Maven Central, with a warning. Mill itself
+  (`mill-dist`) and scalafmt are looked up in the same repositories,
+  though Mill resolves them from coursier's defaults only.
 * **Repository types.** Maven repositories over HTTP(S) and `file:` are
   searched. An Ivy repository is searched when the folder coursier lists
   for a module's revisions (its metadata pattern up to `[revision]`) is
@@ -418,7 +421,8 @@ Your build files are not changed.
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
   challenge for exactly that realm. Mill 1.0.0 and 1.4.1 send them the
-  same way (checked against a local server).
+  same way (checked against a local server), except that the coursier of
+  Mill 1.0.x also sends them after a 408 or 429.
 * **How credentials are used.** They are matched by the repository's ID
   (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
   wins over them. `jvmup export` does not ask for them, and they never

@@ -156,7 +156,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
 	if metaErr != nil {
 		// Mill 1.0.x fails to show the tasks a build header sets: read it.
-		if header, ok := headerMetaBuild(dir, buildFile); ok {
+		if header, ok := headerMetaBuild(dir, buildFile, millVersion); ok {
 			metaValues, metaErr = header, nil
 		}
 	}
@@ -878,10 +878,10 @@ func readMillVersion(dir string) (version, file string) {
 
 // headerMetaBuild reads the meta-build's mvnDeps and repositories from the
 // "//|" header of the build file, as the showNamed output would give them,
-// with the values Mill puts in for $MILL_BIN_PLATFORM and $PWD_URI. ok is
-// false when the header sets neither or cannot be read, or a mill-build/
+// with $VAR and ${VAR} put in as Mill does. ok is false when the header
+// sets neither or cannot be read (Mill fails on it too), or a mill-build/
 // folder may set them as well.
-func headerMetaBuild(dir, buildFile string) (map[string]json.RawMessage, bool) {
+func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMessage, bool) {
 	if buildFile == "" || exists(filepath.Join(dir, "mill-build")) {
 		return nil, false
 	}
@@ -902,10 +902,8 @@ func headerMetaBuild(dir, buildFile string) (map[string]json.RawMessage, bool) {
 		return nil, false
 	}
 	abs, _ := filepath.Abs(dir)
-	vars := strings.NewReplacer(
-		"${MILL_BIN_PLATFORM}", "1", "$MILL_BIN_PLATFORM", "1",
-		"${PWD_URI}", fileURL(abs, runtime.GOOS)+"/", "$PWD_URI", fileURL(abs, runtime.GOOS)+"/",
-		"${WORKSPACE}", abs, "$WORKSPACE", abs, "${PWD}", abs, "$PWD", abs)
+	vars := map[string]string{"PWD": abs, "PWD_URI": fileURL(abs, runtime.GOOS) + "/", "WORKSPACE": abs,
+		"MILL_VERSION": millVersion, "MILL_BIN_PLATFORM": "1"}
 	out := map[string]json.RawMessage{}
 	set := false
 	for _, key := range []string{depsTask, "repositories"} {
@@ -917,10 +915,13 @@ func headerMetaBuild(dir, buildFile string) (map[string]json.RawMessage, bool) {
 		case n.Kind == yamlite.List:
 			for _, item := range n.Items {
 				v, ok := item.Text()
+				if ok {
+					v, ok = interpolate(v, vars)
+				}
 				if !ok {
 					return nil, false
 				}
-				values = append(values, vars.Replace(v))
+				values = append(values, v)
 			}
 		default:
 			return nil, false
@@ -929,6 +930,31 @@ func headerMetaBuild(dir, buildFile string) (map[string]json.RawMessage, bool) {
 		out[key] = raw
 	}
 	return out, set
+}
+
+// envVar is a variable Mill puts into a build header value: $NAME or
+// ${NAME}, and $$ or ${$} for a $ (mill.constants.Util.interpolateEnvVars).
+var envVar = regexp.MustCompile(`\$\{(\$|[A-Z_][A-Z0-9_]*)\}|\$(\$|[A-Z_][A-Z0-9_]*)`)
+
+// interpolate puts the environment, with Mill's own variables vars over
+// it, into a header value as Mill does; ok is false when a variable is not
+// set, which fails Mill too.
+func interpolate(s string, vars map[string]string) (string, bool) {
+	ok := true
+	out := envVar.ReplaceAllStringFunc(s, func(m string) string {
+		sub := envVar.FindStringSubmatch(m)
+		name := cmp.Or(sub[1], sub[2])
+		if name == "$" {
+			return "$"
+		}
+		if v, set := vars[name]; set {
+			return v
+		}
+		v, set := os.LookupEnv(name)
+		ok = ok && set
+		return v
+	})
+	return out, ok
 }
 
 // headerValue cleans a "mill-version:" value as the launcher does: drops a

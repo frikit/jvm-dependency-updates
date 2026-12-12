@@ -506,6 +506,10 @@ object app extends JavaModule
 }
 
 func TestHeaderMetaBuild(t *testing.T) {
+	t.Setenv("JVMUP_T_USER", "u")
+	t.Setenv("JVMUP_T_PW", "p")
+	t.Setenv("MILL_VERSION", "from-env")
+	os.Unsetenv("JVMUP_T_UNSET")
 	for _, tc := range []struct {
 		name, header string
 		files        map[string]string
@@ -520,12 +524,17 @@ func TestHeaderMetaBuild(t *testing.T) {
 		{"not a list", "//| mvnDeps: a::b::1\n", nil, ""},
 		{"not YAML", "//| mvnDeps: [\n", nil, ""},
 		{"mill-build folder", "//| mvnDeps: [\"a::b::1\"]\n", map[string]string{"mill-build/build.mill": "package build\n"}, ""},
+		// Variables as Mill puts them in: the environment, its own over it,
+		// $$ for $; one that is not set fails Mill, and the header is not used.
+		{"variables", "//| repositories: [\"https://${JVMUP_T_USER}:$JVMUP_T_PW@r.example/$MILL_VERSION/$$x\"]\n", nil,
+			`{"mvnDeps":null,"repositories":["https://u:p@r.example/1.0.0/$x"]}`},
+		{"unset variable", "//| repositories: [\"https://${JVMUP_T_UNSET}@r.example/\"]\n", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"build.mill": tc.header})
 			writeFiles(t, dir, tc.files)
-			got, ok := headerMetaBuild(dir, filepath.Join(dir, "build.mill"))
+			got, ok := headerMetaBuild(dir, filepath.Join(dir, "build.mill"), "1.0.0")
 			text := ""
 			if ok {
 				b, _ := json.Marshal(got)
@@ -536,7 +545,7 @@ func TestHeaderMetaBuild(t *testing.T) {
 			}
 		})
 	}
-	if _, ok := headerMetaBuild(t.TempDir(), ""); ok {
+	if _, ok := headerMetaBuild(t.TempDir(), "", "1.0.0"); ok {
 		t.Error("no build file")
 	}
 }
