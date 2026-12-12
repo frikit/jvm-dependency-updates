@@ -75,8 +75,9 @@ version are checked as usual.
 The report says the model is partial: a project warning names the parent
 POMs that were not read, and Maven's error stays in `errors`. The run exits
 `2`, as when the build cannot be read at all, so a script never takes a
-partial check for a full one. `jvmup export` prints the partial model and
-exits `2` too. Maven's effective settings are not available then, so jvmup
+partial check for a full one. `jvmup export` prints the partial model, with
+Maven's error in its `errors` field, and exits `2` too; `jvmup check --model`
+on that model reports the error and exits `2` as well. Maven's effective settings are not available then, so jvmup
 reads the settings files itself.
 
 ## scalafmt

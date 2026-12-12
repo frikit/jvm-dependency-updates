@@ -31,6 +31,11 @@ type Project struct {
 	Root          string   `json:"root,omitempty"`        // absolute project directory
 	Modules       []Module `json:"modules"`
 	Warnings      []string `json:"warnings,omitempty"`
+	// Errors say the model is partial: the exporter could not read the
+	// whole build (Maven failed, and the POM files were read instead). A
+	// check reports them with its own errors and exits 2, so a model saved
+	// by jvmup export and checked later is never taken for a full one.
+	Errors []string `json:"errors,omitempty"`
 	// Build is what the build tool resolved for jvmup's own lookups, such
 	// as repository credentials. It is never part of a model or a report:
 	// jvmup export and check --model do not carry it.

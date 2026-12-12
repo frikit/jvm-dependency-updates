@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -127,6 +128,62 @@ func TestPartialMavenModel(t *testing.T) {
 	r = cli(t, append([]string{"export"}, args...)...)
 	if r.code != 2 || !strings.Contains(r.stdout, `"artifact": "junit-jupiter"`) || !strings.Contains(r.stderr, "Maven effective-pom") {
 		t.Errorf("export: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+
+	// The exported model says it is partial: checking it later fails as the
+	// direct check does, with the same error, in every format.
+	var exported struct {
+		Errors []string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &exported); err != nil || len(exported.Errors) != 1 || exported.Errors[0] != rep.Errors[0] {
+		t.Fatalf("exported errors %q (%v), want %q", exported.Errors, err, rep.Errors)
+	}
+	saved := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(saved, []byte(r.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = cli(t, "check", "--model", saved, "--format", "json")
+	var later jsonReport
+	if err := json.Unmarshal([]byte(r.stdout), &later); err != nil {
+		t.Fatalf("%v\n%s", err, r.stdout)
+	}
+	if r.code != 2 || !slices.Equal(later.Errors, rep.Errors) || !strings.Contains(r.stderr, "jvmup: maven build: Maven effective-pom") ||
+		later.Summary["errors"] != 1 || len(later.Results) != len(rep.Results) {
+		t.Errorf("check --model json: exit %d, errors %q, summary %v\n%s", r.code, later.Errors, later.Summary, r.stderr)
+	}
+	// The error is reported once, at the top level, not again in project.
+	if n := strings.Count(r.stdout, "Maven effective-pom"); n != 1 {
+		t.Errorf("error in the report %d times:\n%s", n, r.stdout)
+	}
+	for _, format := range []string{"text", "markdown"} {
+		r := cli(t, "check", "--model", saved, "--format", format, "--strict", "--fail-on-updates")
+		if r.code != 2 || !strings.Contains(r.stdout, "maven build: Maven effective-pom") || !strings.Contains(r.stdout, "junit-jupiter") ||
+			strings.Contains(r.stderr, "Maven effective-pom") {
+			t.Errorf("check --model %s: exit %d\n%s%s", format, r.code, r.stdout, r.stderr)
+		}
+	}
+	// Exporting the model again keeps it partial.
+	if r := cli(t, "export", "--model", saved); r.code != 2 || !strings.Contains(r.stdout, `"errors": [`) {
+		t.Errorf("export --model: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// A model an adapter marks as partial, with errors, fails the check with
+// those errors, redacted.
+func TestModelErrors(t *testing.T) {
+	e2eHome(t, nil)
+	repo := newFakeRepo(t, repoFiles(meta("org.ex", "lib", "1.0")))
+	m := modelOf(moduleOf("app", []obj{repoOf("r", repo.URL+"/")}, dep("org.ex", "lib", "1.0")))
+	m["errors"] = []string{"my exporter: https://user:s3cret@repo.example/ could not be read"}
+	path := writeJSON(t, m)
+	r := cli(t, "--model", path, "--format", "json")
+	var rep jsonReport
+	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+		t.Fatalf("%v\n%s", err, r.stdout)
+	}
+	if r.code != 2 || len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "my exporter: ") || strings.Contains(r.stdout+r.stderr, "s3cret") ||
+		len(rep.Results) != 1 || rep.Results[0].Status != "current" {
+		t.Errorf("exit %d, errors %q\n%s%s", r.code, rep.Errors, r.stdout, r.stderr)
 	}
 }
 

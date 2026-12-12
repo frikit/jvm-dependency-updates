@@ -218,7 +218,9 @@ can parse every run the same way and still tell that it failed. Bad flags
 and `jvmup export` print nothing on stdout. When Maven cannot build the
 model, jvmup reads the POM files itself and reports what they declare,
 with Maven's error in `errors`, and still exits `2` (see [supported
-builds](supported-builds.md#when-maven-cannot-build-the-model)).
+builds](supported-builds.md#when-maven-cannot-build-the-model)). `jvmup
+export` keeps the error in the model's `errors`, so `jvmup check --model`
+on that model reports it and exits `2` too.
 Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 ## Exporting and checking models
@@ -234,6 +236,12 @@ found, and to debug a wrong result. `jvmup export --model old.json` prints a
 model again with the current field names, for example one written by
 jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model format is documented in
 [the model](integration/model.md).
+
+A partial model, one whose export exited `2` because jvmup could read only
+part of the build, carries the error in its `errors` field. `jvmup check
+--model` reports it in `errors` and exits `2`, in every format, so a
+script that exports in one step and checks in another still sees the
+failure.
 
 ## Environment variables
 

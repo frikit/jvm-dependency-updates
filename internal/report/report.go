@@ -208,6 +208,8 @@ func publicProject(p *model.Project) *model.Project {
 		return nil
 	}
 	out := *p
+	// A partial model's errors are the report's errors, listed once.
+	out.Errors = nil
 	out.Modules = slices.Clone(p.Modules)
 	for i, m := range out.Modules {
 		out.Modules[i].Repositories = publicRepos(m.Repositories)
