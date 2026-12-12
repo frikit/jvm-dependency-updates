@@ -130,6 +130,83 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	return files
 }
 
+// mavenSecurityFile returns the settings-security.xml that holds Maven's
+// master password: the settings.security system property, else
+// ~/.m2/settings-security.xml. For a Maven build the property is read from
+// -D options in .mvn/jvm.config, MAVEN_OPTS, .mvn/maven.config and
+// MAVEN_ARGS, a later source winning and, within one, the last option
+// (checked with Maven 3.10.3). As in plexus-sec-dispatcher, a leading ~ is
+// the home directory. Other builds use the default file.
+func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
+	file := filepath.Join(home, ".m2", "settings-security.xml")
+	if !maven {
+		return file
+	}
+	jvm := map[string]jvmProperty{}
+	if dir != "" {
+		if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
+			// The mvn script joins the lines and expands
+			// ${MAVEN_PROJECTBASEDIR}.
+			text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
+			addJVMProperties(jvm, jvmArgs(text), "")
+		}
+	}
+	addJVMProperties(jvm, jvmArgs(env.getenv("MAVEN_OPTS")), "")
+	p, ok := jvm["settings.security"]
+	property := p.value
+	var cli []string
+	if dir != "" {
+		cli = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"))
+	}
+	for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+		cli = append(cli, a.value)
+	}
+	if v, set := defineOption(cli, "settings.security"); set {
+		property, ok = v, true
+	}
+	if !ok {
+		return file
+	}
+	if rest, found := strings.CutPrefix(property, "~"); found {
+		return home + rest
+	}
+	return property
+}
+
+// defineOption returns the value the last of Maven's -D / --define options
+// in args gives the property name.
+func defineOption(args []string, name string) (string, bool) {
+	var value string
+	var found bool
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var def string
+		switch {
+		case a == "-D" || a == "--define":
+			if i+1 >= len(args) {
+				continue
+			}
+			i++
+			def = args[i]
+		case strings.HasPrefix(a, "--define="):
+			def = a[len("--define="):]
+		case strings.HasPrefix(a, "-D"):
+			def = a[2:]
+		default:
+			continue
+		}
+		k, v, hasValue := strings.Cut(def, "=")
+		if k != name {
+			continue
+		}
+		if !hasValue {
+			v = "true"
+		}
+		value, found = v, true
+	}
+	return value, found
+}
+
 // argToken is one argument: its value and its text as written.
 type argToken struct{ value, raw string }
 

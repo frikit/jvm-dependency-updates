@@ -193,13 +193,27 @@ never names a file you did not name: without `-s`, Maven reads
 quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`
 script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
 
-A password encrypted with `settings-security.xml` (`{...}`) cannot be used:
-Maven's effective settings show it still encrypted, and jvmup does not
-decrypt it. A server of Maven's effective settings whose password looks
-encrypted (`{...}` anywhere in it, not `${...}`) is skipped, and a 401 or
-403 says so; give that repository's credentials as
-`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`. From the settings files such a
-password is sent as written.
+**Encrypted passwords.** A server or proxy password encrypted with
+`settings-security.xml` (the `{...}` that `mvn --encrypt-password` prints,
+also with a comment around it) is decrypted as Maven 3 decrypts it, from
+the settings files and from Maven's effective settings, which show it
+still encrypted. The master password is read from:
+
+* for Maven builds, the `settings.security` property set with `-D` in
+  `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config` or `MAVEN_ARGS` (a
+  later one wins; a leading `~` is your home directory);
+* otherwise `~/.m2/settings-security.xml`.
+
+A `<relocation>` in that file is followed, as in Maven: a relative path is
+relative to the build root, and a `file:` URL is read. Other URLs are not.
+
+If the password cannot be decrypted (no `settings-security.xml`, a master
+password that does not decrypt it, or Maven 4's
+`{[name=master,cipher=...]...}` format), jvmup does not send it: the
+server is skipped, and a 401 or 403 says why, naming the server and the
+file, never the password. A proxy is skipped the same way. Maven itself
+would send the encrypted text. Give such a repository's credentials as
+`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
 
 A 401 or 403 names the file when it is not `~/.m2/settings.xml`
 (`settings.xml server corp (/home/me/.m2/corp-settings.xml)`), and says
@@ -520,8 +534,10 @@ uses the proxy the build tool would use:
   `protocol`); an http repository uses the first `http` proxy. A proxy whose
   `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
   skipped for the next. Its `username` and `password` are sent to the
-  proxy. A proxy with an undefined `${env.X}`, or with a password encrypted
-  with `settings-security.xml`, is skipped. Maven ignores
+  proxy, decrypted if it is encrypted (see [encrypted
+  passwords](#4-maven-settingsxml-servers)). A proxy with an undefined
+  `${env.X}`, or with a password that cannot be decrypted, is skipped.
+  Maven ignores
   `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup.
 * **Every other tool**: the JVM's `https.proxyHost` and `https.proxyPort`
   (443 by default) for https repositories and `http.proxyHost` and

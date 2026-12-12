@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -184,6 +185,7 @@ func TestMavenProxies(t *testing.T) {
 		{ID: "badport", Host: "b.example", Port: "x"},
 		{ID: "full", Active: "TRUE", Protocol: "HTTPS", Host: "c.example", Port: "3128", Username: "u", Password: "p", NonProxyHosts: "*.corp|localhost"},
 	}}
+	s.decryptPasswords(&mavenMaster{file: filepath.Join(t.TempDir(), "settings-security.xml")})
 	defs := s.mavenProxies()
 	if len(defs) != 2 {
 		t.Fatalf("defs %v", defs)

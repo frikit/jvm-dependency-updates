@@ -45,6 +45,8 @@ type mavenProxy struct {
 	Password      string `xml:"password"`
 	NonProxyHosts string `xml:"nonProxyHosts"`
 	unresolved    string
+	// undecryptable says why an encrypted password cannot be decrypted.
+	undecryptable string
 }
 
 type mirror struct {
@@ -163,10 +165,10 @@ func readSettings(opts Options) (settings, error) {
 	}
 	if eff, ok := readEffectiveSettings(effective, home, files); ok {
 		s.Servers, s.Mirrors, s.Proxies = eff.Servers, eff.Mirrors, eff.Proxies
-		s.skipEncrypted()
 	} else if err := s.readMavenFiles(files, home); err != nil {
 		return s, err
 	}
+	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, defaultMavenEnv), dir: opts.ProjectDir})
 	s.proxyEnv = proxyFromEnvironment(os.LookupEnv)
 	if opts.Tool == "maven" {
 		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
@@ -294,27 +296,45 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 	return s, true
 }
 
-// encryptedPassword matches a password encrypted with Maven's
-// settings-security.xml: {base64}, also inside other text, or Maven 4's
-// {[name=...,cipher=...]base64}. An unexpanded ${...} is not one.
-var encryptedPassword = regexp.MustCompile(`(?:^|[^\\$])\{[^{}\s]+\}`)
-
-// skipEncrypted drops servers of Maven's effective settings whose password
-// is encrypted: Maven shows it still encrypted, and jvmup cannot decrypt it.
-// A note says so in 401 and 403 errors. (Servers read from the files are
-// sent as written, as before.)
-func (s *settings) skipEncrypted() {
-	s.Servers = slices.DeleteFunc(s.Servers, func(v server) bool {
-		if v.unresolved != "" || !encryptedPassword.MatchString(v.Password) {
-			return false
+// decryptPasswords decrypts the server and proxy passwords encrypted with
+// settings-security.xml, as Maven does before it uses them. Maven sends
+// the encrypted text when it cannot decrypt it; jvmup never does: such a
+// server is dropped, with a note for 401 and 403 errors, and such a proxy
+// is marked for mavenProxies to skip. Notes name the server and the file,
+// never a password.
+func (s *settings) decryptPasswords(master *mavenMaster) {
+	kept := s.Servers[:0]
+	for _, v := range s.Servers {
+		if v.unresolved == "" {
+			plain, encrypted, problem := master.decrypt(v.Password)
+			if encrypted && problem != "" {
+				where := ""
+				if v.file != "" {
+					where = " (" + v.file + ")"
+				}
+				s.notes = append(s.notes, "settings.xml server "+v.ID+where+" skipped: its password is encrypted and cannot be decrypted: "+problem)
+				continue
+			}
+			v.Password = plain
 		}
-		where := ""
-		if v.file != "" {
-			where = " (" + v.file + ")"
+		kept = append(kept, v)
+	}
+	s.Servers = kept
+	for i := range s.Proxies {
+		p := &s.Proxies[i]
+		if p.unresolved != "" {
+			continue
 		}
-		s.notes = append(s.notes, "settings.xml server "+v.ID+where+" skipped: its password is encrypted with settings-security.xml, which jvmup cannot decrypt")
-		return true
-	})
+		plain, encrypted, problem := master.decrypt(p.Password)
+		if !encrypted {
+			continue
+		}
+		if problem == "" {
+			p.Password = plain
+		} else {
+			p.undecryptable = "its password is encrypted and cannot be decrypted: " + problem
+		}
+	}
 }
 
 // readMavenSettings reads one settings.xml and expands ${env.X} and

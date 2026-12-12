@@ -181,3 +181,17 @@ func FuzzMavenSettings(f *testing.F) {
 		}
 	})
 }
+
+// FuzzDecryptPBE checks that decrypting a settings.xml password never
+// panics, whatever the text.
+func FuzzDecryptPBE(f *testing.F) {
+	for _, s := range []string{testSecretEncrypted, "{AAAA}", "{gICAgICAgICA}", "x{a\\}b}", ""} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if part, ok := encryptedPart(s); ok {
+			decryptPBE(part, testMaster)
+		}
+		decryptPBE(s, testMaster)
+	})
+}

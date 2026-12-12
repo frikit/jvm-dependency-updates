@@ -274,7 +274,7 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 // the first whose protocol is the repository's and whose nonProxyHosts do
 // not name its host, and for an https repository otherwise the first such
 // http proxy (checked with Maven 3.10). A proxy with an undefined ${...}, or
-// a password encrypted with settings-security.xml, is skipped with a note.
+// a password that cannot be decrypted, is skipped with a note.
 func (s *settings) mavenProxies() []proxyDef {
 	var defs []proxyDef
 	for _, p := range s.Proxies {
@@ -285,8 +285,8 @@ func (s *settings) mavenProxies() []proxyDef {
 			s.proxyNotes = append(s.proxyNotes, "settings.xml proxy "+p.ID+" ignored: "+p.unresolved+" is not defined")
 			continue
 		}
-		if encryptedPassword.MatchString(p.Password) {
-			s.proxyNotes = append(s.proxyNotes, "settings.xml proxy "+p.ID+" ignored: its password is encrypted with settings-security.xml, which jvmup cannot decrypt")
+		if p.undecryptable != "" {
+			s.proxyNotes = append(s.proxyNotes, "settings.xml proxy "+p.ID+" ignored: "+p.undecryptable)
 			continue
 		}
 		protocol := strings.ToLower(strings.TrimSpace(p.Protocol))
