@@ -45,7 +45,8 @@ See [architecture](architecture.md#exporters) for how each is exported, and
 the README for tested versions. The build tool's own version is checked too:
 sbt (`project/build.properties`), Mill, the Maven wrapper and the Gradle
 wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
-`repo.gradle.org`).
+`repo.gradle.org`). A Gradle or Maven wrapper in a parent directory, up to
+the repository root, counts as the build's wrapper.
 
 ## scalafmt
 

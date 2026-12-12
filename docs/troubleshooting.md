@@ -11,6 +11,19 @@ looked for. Run `jvmup` in the build root, or pass the directory:
 `jvmup path/to/build`. See [usage](usage.md#detection). Folders holding only
 non-JVM build systems (npm, Cargo and so on) are not supported.
 
+When the subdirectories hold builds, the message lists them, for example a
+repository that keeps several Gradle builds next to one shared `gradlew`:
+
+```text
+builds in subdirectories:
+  app (gradle)
+  services/api (maven)
+```
+
+Run `jvmup` once for each of them. The search goes three levels down, skips
+hidden folders, `build`, `target`, `out` and `node_modules`, and does not look
+inside a build it found. scala-cli and script folders are not listed.
+
 ## The Gradle wrapper row fails or is unwanted
 
 Since 0.2.1 the version in `gradle/wrapper/gradle-wrapper.properties` is
@@ -36,6 +49,10 @@ from `go install` in `~/go/bin`).
 
 `jvmup` runs the project wrapper (`./gradlew`, `./mvnw`, `./mill`) when there
 is one, else the tool on `PATH`. Use `--command /path/to/tool` to choose.
+A Gradle or Maven build in a subdirectory uses the `gradlew` or `mvnw` of a
+parent directory, up to the repository root, as `./gradlew -p app` or
+`../mvnw` would. When jvmup runs the `gradle` on `PATH` because no wrapper
+was found, the report warns and names that Gradle and its version.
 Run `jvmup -v` to see the tool's own error; the build must load with the
 same JDK and environment you use for it normally.
 

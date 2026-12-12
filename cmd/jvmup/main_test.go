@@ -184,6 +184,59 @@ func TestNoSupportedBuild(t *testing.T) {
 	}
 }
 
+// Without a build in the directory, the error lists the builds in its
+// subdirectories, a bounded number of levels down.
+func TestNoSupportedBuildListsSubdirectories(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{
+		"gradlew", "app/settings.gradle.kts", "app/lib/pom.xml", "services/api/pom.xml", "x/y/z/build.sbt",
+		"x/y/z/w/pom.xml", ".hidden/pom.xml", "node_modules/m/pom.xml", "target/pom.xml", "build/pom.xml",
+		"docs/notes.md", "scripts/run.java",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		content := ""
+		if strings.HasSuffix(f, ".java") {
+			content = "//DEPS org.slf4j:slf4j-api:2.0.0\n"
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{dir}, &out, &errOut); code != 2 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	want := "builds in subdirectories:\n" +
+		"  " + filepath.Join(dir, "app") + " (gradle)\n" +
+		"  " + filepath.Join(dir, "services", "api") + " (maven)\n" +
+		"  " + filepath.Join(dir, "x", "y", "z") + " (sbt)\n" +
+		"run jvmup in the build root or pass its directory"
+	if !strings.Contains(errOut.String(), want) {
+		t.Fatalf("stderr %q, want it to contain %q", errOut.String(), want)
+	}
+
+	many := t.TempDir()
+	for i := range belowShown + 2 {
+		path := filepath.Join(many, fmt.Sprintf("b%02d", i), "pom.xml")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := subdirectoryBuilds(many)
+	if !strings.HasSuffix(got, filepath.Join(many, "b09")+" (maven)\n  and 2 more\n") || strings.Contains(got, "b10") {
+		t.Errorf("many builds: %q", got)
+	}
+	if got := subdirectoryBuilds(t.TempDir()); got != "" {
+		t.Errorf("empty directory: %q", got)
+	}
+}
+
 func TestToolWithoutItsBuild(t *testing.T) {
 	for _, tool := range []string{"sbt", "mill", "gradle", "maven", "clojure"} {
 		var out, errOut bytes.Buffer

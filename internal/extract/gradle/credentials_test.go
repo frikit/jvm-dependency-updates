@@ -340,7 +340,8 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 				}
 			}
 			if tc.none {
-				if p.Build != nil || len(p.Warnings) != 0 {
+				// The test runs the gradle on PATH, which is warned about.
+				if p.Build != nil || len(p.Warnings) != 1 || !strings.HasPrefix(p.Warnings[0], "no Gradle wrapper") {
 					t.Fatalf("unexpected credentials %v or warnings %q", p.Build, p.Warnings)
 				}
 				return

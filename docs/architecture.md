@@ -93,7 +93,14 @@ plugin), `cats-core_sjs1_2.13` (Scala.js). The core never guesses suffixes.
 
 The build tool executable is the project wrapper when there is one
 (`./gradlew`, `./mvnw`, `./mill`; `gradlew.bat`, `mvnw.cmd`, `mill.bat` on
-Windows), else the tool on `PATH`; `--command` overrides both. On Windows a
+Windows), else the tool on `PATH`; `--command` overrides both. For Gradle
+and Maven the wrapper may sit in a parent directory: jvmup uses the nearest
+one between the build directory and the repository root (the first parent
+with `.git`), runs it by absolute path in the build directory, and reads
+the wrapper version from the properties next to it. Outside a repository
+only the build directory counts, since a wrapper higher up need not belong
+to the build. A Gradle build that runs the `gradle` on `PATH` gets a
+warning naming it and its version. On Windows a
 `.bat` or `.cmd` launcher runs through `cmd.exe /d /s /c` with every
 argument quoted (`extract.Command`), because `cmd.exe` would otherwise
 break a quoted launcher path with spaces and split arguments at `=`.
