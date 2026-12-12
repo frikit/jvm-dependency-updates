@@ -46,9 +46,16 @@ func TestReadProjectSetsMavenVersion(t *testing.T) {
 	if err != nil || p.ToolVersion != "3.10.2" {
 		t.Fatalf("%+v, %v", p, err)
 	}
+	// Wrapper properties without the script: jvmup ran mvn, whose version
+	// decides how .mvn/maven.config is read (#17).
 	writeTree(t, root, map[string]string{filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.9.6-bin.zip\n"})
 	p, err = readProject(root, strings.NewReader(effective))
-	if err != nil || p.ToolVersion != "3.9.6" {
+	if err != nil || p.ToolVersion != "3.10.2" || wrapperVersion(root) != "" {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	writeTree(t, root, map[string]string{"mvnw": "", "mvnw.cmd": ""})
+	p, err = readProject(root, strings.NewReader(effective))
+	if err != nil || p.ToolVersion != "3.9.6" || wrapperVersion(root) != "3.9.6" {
 		t.Fatalf("%+v, %v", p, err)
 	}
 }

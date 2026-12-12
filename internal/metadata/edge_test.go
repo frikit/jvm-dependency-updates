@@ -266,6 +266,12 @@ func TestMavenOption(t *testing.T) {
 		{"--", []string{"s"}, "", false, false},
 		{"s", []string{"s"}, "", false, false},
 		{"-B", []string{"s"}, "", false, false},
+		// Whole option names come first: these are not -s or -D.
+		{"-show-version", []string{"s", "settings"}, "", false, false},
+		{"-strict-checksums", []string{"s", "settings"}, "", false, false},
+		{"-debug", []string{"D", "define"}, "", false, false},
+		{"-debug=x", []string{"D", "define"}, "", false, false},
+		{"-Dx=1", []string{"s", "settings"}, "", false, false},
 	} {
 		value, inline, found := mavenOption(tc.arg, tc.names...)
 		if value != tc.value || inline != tc.inline || found != tc.found {

@@ -369,13 +369,32 @@ func cleanArgs(args []string) []string {
 	return cleaned
 }
 
+// mavenOptionNames are the short and long names of Maven's command-line
+// options (CLIManager of Maven 3.8.8 and 3.10.3).
+var mavenOptionNames = map[string]bool{}
+
+func init() {
+	for _, n := range strings.Fields(`h help f file D define o offline v version q quiet X debug e errors
+		N non-recursive U update-snapshots UM update-metadata UA update-artifacts P activate-profiles
+		B batch-mode nsu no-snapshot-updates C strict-checksums c lax-checksums s settings
+		gs global-settings t toolchains gt global-toolchains ff fail-fast fae fail-at-end fn fail-never
+		rf resume-from pl projects am also-make amd also-make-dependents l log-file V show-version
+		emp encrypt-master-password ep encrypt-password T threads b builder ntp no-transfer-progress
+		itr ignore-transitive-repositories artifacts-update-policy metadata-update-policy
+		npr no-plugin-registry cpu check-plugin-updates up update-plugins npu no-plugin-updates
+		llr legacy-local-repository raw-streams color`) {
+		mavenOptionNames[n] = true
+	}
+}
+
 // mavenOption reads arg as Maven's command-line parser (commons-cli's
-// GnuParser) does for the option of these names, short and long, without
-// hyphens. One or two hyphens may come before either name. found is false
-// when arg is not that option. Otherwise the value is after = ("-s=x",
-// "--settings=x") or, for a one-letter name, the rest of arg ("-sx"; the
-// .mvn/maven.config line "-s x" of Maven 3.9 and later gives " x"); inline
-// is false when the value is the next argument.
+// GnuParser) does, for the option of these names, short and long, without
+// hyphens. found is false when arg is not that option. One or two hyphens
+// may come before any name. An arg that names an option as a whole is that
+// option, and its value is the next argument (inline false); otherwise the
+// value follows = ("-s=x", "--settings=x"), or, after a hyphen and a
+// one-letter option, is the rest of arg ("-sx"; the .mvn/maven.config line
+// "-s x" of Maven 3.9 and later gives " x").
 func mavenOption(arg string, names ...string) (value string, inline, found bool) {
 	if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
 		return "", false, false
@@ -384,16 +403,18 @@ func mavenOption(arg string, names ...string) (value string, inline, found bool)
 	if !ok {
 		opt = arg[1:]
 	}
-	if slices.Contains(names, opt) {
-		return "", false, true
+	name, value, inline := "", "", false
+	if mavenOptionNames[opt] {
+		name = opt
+	} else if n, v, ok := strings.Cut(opt, "="); ok && mavenOptionNames[n] {
+		name, value, inline = n, v, true
+	} else if !strings.HasPrefix(arg, "--") && mavenOptionNames[arg[1:2]] {
+		name, value, inline = arg[1:2], arg[2:], true
 	}
-	if name, v, ok := strings.Cut(opt, "="); ok && slices.Contains(names, name) {
-		return v, true, true
+	if name == "" || !slices.Contains(names, name) {
+		return "", false, false
 	}
-	if !strings.HasPrefix(arg, "--") && slices.Contains(names, arg[1:2]) {
-		return arg[2:], true, true
-	}
-	return "", false, false
+	return value, inline, true
 }
 
 // globalSettings returns conf/settings.xml of the Maven installation the
