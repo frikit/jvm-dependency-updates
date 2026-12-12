@@ -119,7 +119,8 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   Gradle properties, JVM proxy options including SOCKS4 and SOCKS5,
   coursier's own proxy setup in Mill and scala-cli, the credentials Maven,
   Gradle and sbt resolve themselves, those Mill resolves (repository URLs
-  and coursier `Authentication` in `repositoriesTask`), and those in
+  and coursier `Authentication`, realm and optional included, in
+  `repositoriesTask` and the meta-build), and those in
   Leiningen, Ivy, Bazel, Amper, JeKa, bld and bleep configuration) are tested against local HTTP repositories
   and proxies, through exports of real sbt 1.9 and 2.1, Maven, Gradle and
   Mill builds. Not used: credentials from `-I` init scripts or `-P` on your

@@ -102,19 +102,26 @@ func TestUncheckedAndMissing(t *testing.T) {
 		d              model.Dependency
 		status, reason string
 		errors         int
+		incomplete     string // the module's RepositoriesIncomplete
 	}{
-		{"no repos", nil, library("a", "1"), "unchecked", "no repositories declared", 0},
-		{"dynamic", repos("fail"), library("a", "1.+"), "unchecked", "dynamic version", 0},
-		{"exporter", repos("fail"), model.Dependency{UncheckedReason: "local project"}, "unchecked", "local project", 0},
-		{"all missing", repos("gone", "absent"), library("a", "1"), "missing", "missing from declared repositories", 0},
-		{"all failed", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1},
-		{"failed and missing", repos("fail", "gone"), library("a", "1"), "unchecked", "repository lookup failed", 1},
-		{"empty index", repos("empty"), library("a", "1"), "unchecked", "metadata contains no versions", 0},
-		{"partial", repos("ok", "fail"), library("a", "1"), "outdated", "", 1},
+		{"no repos", nil, library("a", "1"), "unchecked", "no repositories declared", 0, ""},
+		{"dynamic", repos("fail"), library("a", "1.+"), "unchecked", "dynamic version", 0, ""},
+		{"exporter", repos("fail"), model.Dependency{UncheckedReason: "local project"}, "unchecked", "local project", 0, ""},
+		{"all missing", repos("gone", "absent"), library("a", "1"), "missing", "missing from declared repositories", 0, ""},
+		{"all failed", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1, ""},
+		{"failed and missing", repos("fail", "gone"), library("a", "1"), "unchecked", "repository lookup failed", 1, ""},
+		{"empty index", repos("empty"), library("a", "1"), "unchecked", "metadata contains no versions", 0, ""},
+		{"partial", repos("ok", "fail"), library("a", "1"), "outdated", "", 1, ""},
+		// A module that resolves from repositories the model cannot list
+		// leaves a dependency none of the listed ones has undecided.
+		{"missing from incomplete", repos("gone"), library("a", "1"), "unchecked", "missing from declared repositories; repositoriesTask not read", 0, "repositoriesTask not read"},
+		{"found in incomplete", repos("ok", "gone"), library("a", "1"), "outdated", "", 0, "repositoriesTask not read"},
+		{"failed in incomplete", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1, "repositoriesTask not read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := project(tc.d)
 			p.Modules[0].Repositories = tc.rs
+			p.Modules[0].RepositoriesIncomplete = tc.incomplete
 			r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
 				switch r.ID {
 				case "ok":

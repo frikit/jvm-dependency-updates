@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
@@ -189,6 +190,13 @@ func TestExtractWarnsAboutRepositoriesTask(t *testing.T) {
 	if !reflect.DeepEqual(p.Modules[0].Repositories, []model.Repository{model.MavenCentral}) {
 		t.Errorf("repositories %v", p.Modules[0].Repositories)
 	}
+	// A dependency Maven Central lacks may be in a repository of
+	// repositoriesTask: unchecked, not missing (the meta-build too).
+	for _, m := range p.Modules {
+		if m.RepositoriesIncomplete != reasonNotRead {
+			t.Errorf("%s: repositories incomplete %q", m.Name, m.RepositoriesIncomplete)
+		}
+	}
 	// The plugin succeeds: no warning about the override.
 	bin, _ = scripted(t, map[string]string{"resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`, "meta": `{}`})
 	if p, err = (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: bin, SkipBuildConfig: true}); err != nil || len(p.Warnings) != 0 {
@@ -275,8 +283,9 @@ object app extends JavaModule {
 }
 
 // A real Mill build that adds repositories in repositoriesTask, one with a
-// user and password, one with a header: the model lists them, jvmup's
-// lookups send what Mill sends, and no secret is in the model or the log.
+// user and password, one with a header, one with a realm: the model lists
+// them, jvmup's lookups send what Mill sends (the realm's credentials only
+// after the challenge), and no secret is in the model or the log.
 // jvmup's temporary repository is in a path with a space, and the user's
 // COURSIER_REPOSITORIES (separated by whitespace) is kept.
 func TestIntegrationRepositoriesTaskCredentials(t *testing.T) {
@@ -308,6 +317,15 @@ func TestIntegrationRepositoriesTaskCredentials(t *testing.T) {
 	}
 	basic := serve(func(req *http.Request) bool { u, p, ok := req.BasicAuth(); return ok && u == itUser && p == itPass })
 	header := serve(func(req *http.Request) bool { return req.Header.Get("Private-Token") == token })
+	var mu sync.Mutex
+	var realmAuth []bool // per request to the realm's server: were credentials sent?
+	realm := serve(func(req *http.Request) bool {
+		u, p, ok := req.BasicAuth()
+		mu.Lock()
+		realmAuth = append(realmAuth, ok)
+		mu.Unlock()
+		return ok && u == itUser && p == itPass
+	})
 	if runtime.GOOS != "windows" {
 		tmp := filepath.Join(t.TempDir(), "tmp with space")
 		if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -337,6 +355,13 @@ object tok extends JavaModule {
       authentication = Some(Authentication(Some(""), None, Seq("Private-Token" -> "` + token + `"), false, None, false, false)))
   }
 }
+
+object corp extends JavaModule {
+  def mvnDeps = Seq(mvn"com.example.private:lib:1.0")
+  def repositoriesTask = Task.Anon {
+    super.repositoriesTask() :+ MavenRepository("` + realm.URL + `", authentication = Some(Authentication("` + itUser + `", "` + itPass + `").withRealm("corp")))
+  }
+}
 `,
 	})
 	var log bytes.Buffer
@@ -363,7 +388,7 @@ object tok extends JavaModule {
 			urls[m.Name] += r.ID + "=" + r.URL + " "
 		}
 	}
-	for module, server := range map[string]*httptest.Server{"app": basic, "tok": header} {
+	for module, server := range map[string]*httptest.Server{"app": basic, "tok": header, "corp": realm} {
 		u, _ := url.Parse(server.URL)
 		if want := "central=" + model.MavenCentral.URL + " " + u.Host + "=" + server.URL + " "; urls[module] != want {
 			t.Errorf("%s: repositories %q, want %q", module, urls[module], want)
@@ -380,10 +405,15 @@ object tok extends JavaModule {
 		}
 		return out
 	}
-	if got := status(p.Build); !reflect.DeepEqual(got, map[string]string{"app": "outdated 1.1", "tok": "outdated 1.1"}) {
+	if got := status(p.Build); !reflect.DeepEqual(got, map[string]string{"app": "outdated 1.1", "tok": "outdated 1.1", "corp": "outdated 1.1"}) {
 		t.Errorf("with Mill's credentials: %v", got)
 	}
-	if got := status(nil); got["app"] == "outdated 1.1" || got["tok"] == "outdated 1.1" {
+	mu.Lock()
+	if len(realmAuth) < 2 || realmAuth[0] || !realmAuth[1] {
+		t.Errorf("requests to the realm's repository carried credentials %v, want first none, then the challenge answered", realmAuth)
+	}
+	mu.Unlock()
+	if got := status(nil); got["app"] == "outdated 1.1" || got["tok"] == "outdated 1.1" || got["corp"] == "outdated 1.1" {
 		t.Errorf("found without Mill's credentials: %v", got)
 	}
 

@@ -305,3 +305,17 @@ func TestCrossOnlyInSeveralCrossBuilds(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// A cross artifact missing from a module whose repositories are incomplete
+// leaves the row unchecked, not missing.
+func TestCrossMissingFromIncompleteRepositories(t *testing.T) {
+	m := catsModule("core", "3")
+	m.RepositoriesIncomplete = "repositoriesTask not read"
+	report := Run(t.Context(), &model.Project{Modules: []model.Module{m}},
+		Options{MetadataClient: versions(map[string][]string{"cats-core_2.13": {"2.9.0", "2.10.0"}})})
+	r := report.Results[0]
+	if r.Status != "unchecked" || r.Reason != "org.typelevel:cats-core_3 is missing from declared repositories; repositoriesTask not read" ||
+		report.Missing() != 0 || report.Unchecked() != 1 {
+		t.Fatalf("%+v", r)
+	}
+}

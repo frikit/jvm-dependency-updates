@@ -45,12 +45,16 @@ const (
 	envRepository   = "JVMUP_MILL_REPOSITORY"
 	envOriginal     = "JVMUP_MILL_COURSIER_REPOSITORIES"
 	envCoursierRepo = "COURSIER_REPOSITORIES"
+	envMeta         = "JVMUP_MILL_META"
+	envMetaRepos    = "JVMUP_MILL_META_REPOSITORIES"
 )
 
 // pluginOutput mirrors the JSON the plugin writes.
 type pluginOutput struct {
 	DefaultsError string         `json:"defaultsError"`
 	Modules       []pluginModule `json:"modules"`
+	// Meta is the meta-build, when jvmup asked for it.
+	Meta *pluginModule `json:"meta"`
 }
 
 type pluginModule struct {
@@ -61,12 +65,15 @@ type pluginModule struct {
 }
 
 type pluginRepo struct {
-	Type            string      `json:"type"` // maven | ivy | other
-	Root            string      `json:"root"`
-	Pattern         string      `json:"pattern"`
-	MetadataPattern string      `json:"metadataPattern"`
-	Class           string      `json:"class"`
-	Auth            *pluginAuth `json:"auth"`
+	Type    string `json:"type"` // maven | ivy | other
+	Root    string `json:"root"`
+	Pattern string `json:"pattern"`
+	// Listing is the folder coursier lists for an Ivy module's revisions,
+	// with markers for the organisation and module (see markOrg); "" when
+	// it lists none.
+	Listing string      `json:"listing"`
+	Class   string      `json:"class"`
+	Auth    *pluginAuth `json:"auth"`
 }
 
 type pluginAuth struct {
@@ -74,11 +81,13 @@ type pluginAuth struct {
 	Password string      `json:"password"`
 	Headers  [][2]string `json:"headers"`
 	Realm    string      `json:"realm"`
+	Optional bool        `json:"optional"`
 }
 
 // resolvedRepositories runs jvmup's plugin in the build and returns the
 // repositories each module resolves with; their credentials only when
-// withAuth is set.
+// withAuth is set. With meta, it also returns those of the meta-build,
+// whose repositories task (read with --meta-level 1) is metaRepos.
 //
 // --import resolves the plugin from the meta-build's repositories, so a
 // temporary Maven repository holding it goes in front of the coursier
@@ -87,7 +96,7 @@ type pluginAuth struct {
 // daemon: the import changes the build's class path, and a daemon would
 // keep that class loader (and the temporary jar open) until the user's next
 // run, which would then reload the build.
-func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, withAuth bool) (*pluginOutput, error) {
+func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, withAuth, meta bool, metaRepos []string) (*pluginOutput, error) {
 	tmp, err := extract.TempDir("jvmup-mill-")
 	if err != nil {
 		return nil, err
@@ -110,10 +119,10 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, w
 		envOriginal + "=" + original,
 		envRepository + "=" + ours,
 		envOutput + "=" + output,
-		envCredentials + "=0",
-	}
-	if withAuth {
-		env[len(env)-1] = envCredentials + "=1"
+		envCredentials + "=" + flag(withAuth),
+		envMeta + "=" + flag(meta),
+		// One per line: a repository string holds no line break.
+		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
 	}
 	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, err := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
@@ -129,6 +138,13 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, w
 		return nil, fmt.Errorf("jvmup's Mill plugin wrote no repositories: %v", err)
 	}
 	return &out, nil
+}
+
+func flag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
 // writePluginRepository lays the plugin out as a Maven repository at root.

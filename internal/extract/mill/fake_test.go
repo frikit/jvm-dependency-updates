@@ -27,7 +27,8 @@ import (
 // the file "calls".
 //
 // The run of jvmup's plugin (see fakePlugin) writes the file "plugin" to the
-// plugin's output file, or every module with Maven Central when there is none.
+// plugin's output file, or every module with Maven Central when there is none
+// (and the meta-build, when asked for, with its repositories task first).
 func scriptedMill(args []string) int {
 	dir := os.Getenv("JVMUP_FAKE_DIR")
 	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -43,7 +44,7 @@ func scriptedMill(args []string) int {
 		name = "resolve"
 	case rest == "--ticker false showNamed __.mvnDeps":
 		name = "fallback"
-	case rest == "--ticker false --meta-level 1 showNamed mvnDeps":
+	case rest == "--ticker false --meta-level 1 showNamed {mvnDeps,repositories}":
 		name = "meta"
 	case strings.HasPrefix(rest, "--ticker false showNamed "):
 		name = "show"
@@ -78,7 +79,7 @@ func scriptedMill(args []string) int {
 // writes "plugin" (with "ERROR" it fails instead) to the output file.
 func fakePlugin(dir string) int {
 	var env []string
-	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials} {
+	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials, envMeta, envMetaRepos} {
 		env = append(env, k+"="+os.Getenv(k))
 	}
 	u, err := url.Parse(os.Getenv(envRepository))
@@ -146,6 +147,18 @@ func defaultPluginOutput(dir string) []byte {
 	out := pluginOutput{}
 	for name, rs := range repos {
 		out.Modules = append(out.Modules, pluginModule{Name: name, Exact: true, Repositories: rs})
+	}
+	// The meta-build: its repositories task, then Maven Central.
+	if os.Getenv(envMeta) == "1" {
+		out.Meta = &pluginModule{Name: "mill-build", Exact: true}
+		for _, r := range strings.Fields(os.Getenv(envMetaRepos)) {
+			pr := pluginRepo{Type: "maven", Root: redact.URL(r)}
+			if user, password, _, ok := urlCredentials(r); ok {
+				pr.Auth = &pluginAuth{User: user, Password: password}
+			}
+			out.Meta.Repositories = append(out.Meta.Repositories, pr)
+		}
+		out.Meta.Repositories = append(out.Meta.Repositories, pluginRepo{Type: "maven", Root: "https://repo1.maven.org/maven2"})
 	}
 	data, _ := json.Marshal(out)
 	return data
@@ -231,7 +244,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 	bin, calls := scripted(t, map[string]string{
 		"resolve": resolved,
 		"show":    shown,
-		"meta":    `{"mill-build.mvnDeps":["com.goyeau::mill-scalafix::0.5.0","bad"]}`,
+		"meta":    `{"mvnDeps":["com.goyeau::mill-scalafix::0.5.0","bad"],"repositories":["https://u:meta-pw@plugins.example/m2/"]}`,
 	})
 	var log strings.Builder
 	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
@@ -269,10 +282,24 @@ func TestExtractWithFakeMill(t *testing.T) {
 	if got := callsOf(t, calls); !reflect.DeepEqual(got, []string{
 		"--ticker false resolve __",
 		"--ticker false showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
+		"--ticker false --meta-level 1 showNamed {mvnDeps,repositories}",
 		"--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:" + pluginVersion() + " jvmup.MillRepositories/write",
-		"--ticker false --meta-level 1 showNamed mvnDeps",
 	}) {
 		t.Errorf("calls %q", got)
+	}
+	// The meta-build resolves plugins from its repositories task and Mill's
+	// defaults, as the plugin read them, with the credentials of the URL.
+	meta := p.Modules[len(p.Modules)-1]
+	if meta.Name != "mill-build" || !reflect.DeepEqual(meta.Repositories, []model.Repository{{ID: "plugins.example", URL: "https://plugins.example/m2/"}, model.MavenCentral}) ||
+		meta.RepositoriesIncomplete != "" {
+		t.Errorf("meta-build %+v", meta)
+	}
+	env := readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
+	if !strings.Contains(env, envMeta+"=1\n") || !strings.Contains(env, envMetaRepos+"=https://u:meta-pw@plugins.example/m2/\n") {
+		t.Errorf("plugin environment %s", env)
+	}
+	if p.Build == nil || len(p.Build.Credentials) != 2 || p.Build.Credentials[1].RepositoryID != "plugins.example" || p.Build.Credentials[1].Password != "meta-pw" {
+		t.Errorf("credentials %v", p.Build)
 	}
 	// -v streams the tool's stderr.
 	if !strings.Contains(log.String(), "[info] compiling") {
@@ -329,7 +356,7 @@ func TestExtractFallbacks(t *testing.T) {
 		{
 			name:     "no dependency task, meta-build fails",
 			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "compile\ncore.compile\n"},
-			warnings: []string{"could not read Mill build plugins: mill --meta-level 1 showNamed mvnDeps: exit status 1"},
+			warnings: []string{"could not read Mill build plugins: mill --meta-level 1 showNamed {mvnDeps,repositories}: exit status 1"},
 			calls:    3,
 		},
 		{

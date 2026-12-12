@@ -8,7 +8,7 @@ implicit defaults that the exporter adds:
 | Tool | Libraries | Plugins |
 |---|---|---|
 | sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
-| Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's repositories |
+| Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
 
@@ -392,7 +392,33 @@ Your build files are not changed.
   `Authentication`; credentials written into a repository URL in
   `repositories` (`https://user:pass@host/path`; coursier keeps them as
   written, without percent-decoding); and coursier's default repositories
-  (`COURSIER_REPOSITORIES` or a scala-cli `config.json`).
+  (`COURSIER_REPOSITORIES`, the `coursier.repositories` Java property or a
+  scala-cli `config.json`).
+* **The meta-build.** Build plugins (`//| mvnDeps:`) are looked up where
+  Mill resolves them: the meta-build's `repositories` (the
+  `//| repositories:` header, read with `mill --meta-level 1`) followed by
+  coursier's defaults, as the plugin reads them. Mill 1.0.x cannot show
+  header values at `--meta-level 1`, so there jvmup reads the `//|` header
+  of `build.mill` itself, with `$MILL_BIN_PLATFORM` and `$PWD_URI` put in
+  as Mill does. A `mill-build/` folder that overrides `repositoriesTask`
+  keeps the header's repositories and Maven Central, with a warning.
+* **Repository types.** Maven repositories over HTTP(S) and `file:` are
+  searched. An Ivy repository is searched when the folder coursier lists
+  for a module's revisions (its metadata pattern up to `[revision]`) is
+  `<root>/[organisation]/[module]/`, whatever the pattern says after
+  `[revision]`, or `<root>/[orgPath]/[module]/`, which jvmup reads as a
+  Maven folder layout. Other Ivy patterns, URL schemes jvmup cannot fetch
+  (`s3://`, `gs://`) and other repository classes are skipped with a
+  warning that names them and the modules that use them. A dependency
+  that the searched repositories lack is then **unchecked**, with the
+  reason, not missing: it may be in the skipped one. Local Ivy
+  repositories (`ivy2Local`) are left out, as for sbt.
+* **Realm and optional.** A coursier `Authentication` with a `realmOpt`
+  or `optional = true` is held back, as coursier does: the first request
+  goes without it, and it is sent when the repository answers with a 4xx
+  other than 408 and 429; with a realm, only when that answer is a Basic
+  challenge for exactly that realm. Mill 1.0.0 and 1.4.1 send them the
+  same way (checked against a local server).
 * **How credentials are used.** They are matched by the repository's ID
   (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
   wins over them. `jvmup export` does not ask for them, and they never
@@ -405,11 +431,15 @@ Your build files are not changed.
   front of `COURSIER_REPOSITORIES` (your own value, or coursier's defaults
   `ivy2Local|central`) for that run. The plugin takes it out of each
   module's list again and puts back the default repositories coursier would
-  have used without it. A list where that cannot be done (a
-  `repositoriesTask` that changes the defaults themselves, or Mill 1.0.0,
-  whose coursier cannot compute them) keeps the module's `repositories`
-  task, with a warning; setting `COURSIER_REPOSITORIES` fixes the Mill 1.0.0
-  case.
+  have used without it: through coursier's `CoursierEnv` on Mill 1.0.6 and
+  later, and through coursier's `Resolve`, as Mill 1.0.0 to 1.0.5 read
+  them (with mirrors and a scala-cli `config.json` applied), on those. A
+  list where that cannot be done (a `repositoriesTask` that changes the
+  defaults themselves) keeps the module's `repositories` task, with a
+  warning; dependencies missing from it are unchecked, not missing.
+  On Mill 1.0.0 to 1.0.5, the `repositories.default` of a scala-cli
+  `config.json` wins over `COURSIER_REPOSITORIES`, so the plugin cannot be
+  loaded there: the fallback below applies.
 * **Side effects.** Mill runs without its daemon for that one run, so a
   running daemon keeps its loaded build. The run writes the meta-build's
   and the evaluated tasks' entries in `out/`, and the plugin's own
@@ -421,11 +451,15 @@ Your build files are not changed.
   task is used instead, with a warning. Repositories added in
   `repositoriesTask` are then not searched, and a second warning names the
   build files (`*.mill`, and `.scala` files under `mill-build/`) that
-  define it, even in a comment. List such repositories in `repositories`,
-  with the credentials in the URL or in `JVMUP_REPO_<ID>_*`.
+  define it, even in a comment. A dependency the searched repositories
+  lack is unchecked ("missing from declared repositories; jvmup could not
+  read the repositories Mill resolves with"), not missing. List such
+  repositories in `repositories`, with the credentials in the URL or in
+  `JVMUP_REPO_<ID>_*`.
 
-Checked with Mill 1.4.1 against a local server that requires a password
-or a header; the plugin also runs on Mill 1.0.0, 1.0.6 and 1.3.1.
+Checked with Mill 1.4.1 and 1.0.0 against local servers that require a
+password, a header, a realm challenge or any 401, and a local Ivy server;
+the plugin also runs on Mill 1.0.5, 1.0.6 and 1.3.1.
 
 ### Credentials in build files
 

@@ -133,6 +133,12 @@ type Module struct {
 	// PluginRepositories used for dependencies of kind plugin / build. If
 	// empty, Repositories is used.
 	PluginRepositories []Repository `json:"pluginRepositories,omitempty"`
+	// RepositoriesIncomplete, when non-empty, says why the module may also
+	// resolve from repositories the lists above leave out (a Mill
+	// repositoriesTask jvmup could not read). A dependency none of the
+	// listed repositories has is then unchecked with this reason, not
+	// missing: it may well be in one of the others.
+	RepositoriesIncomplete string `json:"repositoriesIncomplete,omitempty"`
 }
 
 // CrossBuild is the module evaluated at another crossScalaVersions entry.

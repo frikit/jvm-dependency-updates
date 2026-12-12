@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -101,36 +102,55 @@ func TestWritePluginRepository(t *testing.T) {
 }
 
 func TestModelRepository(t *testing.T) {
-	ivy := func(root string) pluginRepo { return pluginRepo{Type: "ivy", Pattern: root + ivyDefaultPattern} }
+	// ivy is an Ivy repository as the plugin reports it: its pattern and
+	// the folder coursier lists for revisions.
+	ivy := func(pattern, listing string) pluginRepo {
+		return pluginRepo{Type: "ivy", Pattern: pattern, Listing: listing}
+	}
+	const sbtStyle = "[organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)[revision]/[type]s/[artifact](-[classifier]).[ext]"
 	for _, tc := range []struct {
-		name string
-		repo pluginRepo
-		want model.Repository
-		warn string
-		ok   bool
+		name  string
+		repo  pluginRepo
+		want  model.Repository
+		label string
+		warn  string
+		ok    bool
 	}{
-		{"central", pluginRepo{Type: "maven", Root: "https://repo1.maven.org/maven2"}, model.MavenCentral, "", true},
-		{"by host", pluginRepo{Type: "maven", Root: "https://Repo.Example.com:8443/m2"}, model.Repository{ID: "Repo.Example.com:8443", URL: "https://Repo.Example.com:8443/m2"}, "", true},
-		{"userinfo dropped", pluginRepo{Type: "maven", Root: "https://u:pw@repo.example/m2"}, model.Repository{ID: "repo.example", URL: "https://repo.example/m2"}, "", true},
-		{"local maven", pluginRepo{Type: "maven", Root: "file:///home/me/.m2/repository"}, model.Repository{ID: "file:///home/me/.m2/repository", URL: "file:///home/me/.m2/repository"}, "", true},
-		{"refused", pluginRepo{Type: "maven", Root: "https://u:p/w@repo.example/m2"}, model.Repository{}, "repository https://repo.example/m2 is not searched: a password", false},
-		{"remote ivy", ivy("https://ivy.example/"), model.Repository{ID: "ivy.example", URL: "https://ivy.example/", Layout: "ivy"}, "", true},
-		{"ivy2Local", ivy("file:/home/me/.ivy2/local/"), model.Repository{}, "", false},
-		{"ivy layout", pluginRepo{Type: "ivy", Pattern: "https://ivy.example/[organisation]/[module]/[revision]/[artifact].[ext]"}, model.Repository{},
-			"the Mill Ivy repository https://ivy.example/[organisation]/[module]/[revision]/[artifact].[ext] has a layout jvmup does not read; it is not searched", false},
-		{"ivy metadata pattern", pluginRepo{Type: "ivy", Pattern: "https://ivy.example/" + ivyDefaultPattern, MetadataPattern: "https://ivy.example/[module]/ivy.xml"}, model.Repository{},
-			"the Mill Ivy repository https://ivy.example/" + ivyDefaultPattern + " has a layout jvmup does not read; it is not searched", false},
-		{"ivy refused", ivy("https://u:p/w@ivy.example/"), model.Repository{}, "repository https://ivy.example/ is not searched", false},
-		{"ivy other scheme", ivy("s3://bucket/"), model.Repository{}, "the Mill Ivy repository s3://bucket/ is not searched", false},
-		{"other", pluginRepo{Type: "other", Class: "coursier.LocalRepositories$Dangerous"}, model.Repository{},
-			"a Mill module resolves from a repository of type coursier.LocalRepositories$Dangerous, which jvmup does not search", false},
+		{"central", pluginRepo{Type: "maven", Root: "https://repo1.maven.org/maven2"}, model.MavenCentral, "", "", true},
+		{"by host", pluginRepo{Type: "maven", Root: "https://Repo.Example.com:8443/m2"}, model.Repository{ID: "Repo.Example.com:8443", URL: "https://Repo.Example.com:8443/m2"}, "", "", true},
+		{"userinfo dropped", pluginRepo{Type: "maven", Root: "https://u:pw@repo.example/m2"}, model.Repository{ID: "repo.example", URL: "https://repo.example/m2"}, "", "", true},
+		{"local maven", pluginRepo{Type: "maven", Root: "file:///home/me/.m2/repository"}, model.Repository{ID: "file:///home/me/.m2/repository", URL: "file:///home/me/.m2/repository"}, "", "", true},
+		{"local maven on Windows", pluginRepo{Type: "maven", Root: "file:/C:/Users/me/.m2/repository"}, model.Repository{ID: "file:/C:/Users/me/.m2/repository", URL: "file:/C:/Users/me/.m2/repository"}, "", "", true},
+		{"refused", pluginRepo{Type: "maven", Root: "https://u:p/w@repo.example/m2"}, model.Repository{}, "https://repo.example/m2", "repository https://repo.example/m2 is not searched: a password", false},
+		{"s3", pluginRepo{Type: "maven", Root: "s3://u:pw@bucket/m2"}, model.Repository{}, "s3://bucket/m2",
+			"the Mill repository s3://bucket/m2 uses a URL scheme jvmup cannot fetch; it is not searched", false},
+		{"sbt-style ivy", ivy("https://ivy.example/"+sbtStyle, "https://ivy.example/\x01o/\x01m/"), model.Repository{ID: "ivy.example", URL: "https://ivy.example/", Layout: "ivy"}, "", "", true},
+		{"ivy with another file layout", ivy("https://ivy.example/r/[organisation]/[module]/[revision]/[artifact]-[revision].[ext]", "https://ivy.example/r/\x01o/\x01m/"),
+			model.Repository{ID: "ivy.example", URL: "https://ivy.example/r/", Layout: "ivy"}, "", "", true},
+		{"ivy orgPath", ivy("https://ivy.example/r/[orgPath]/[module]/[revision]/[artifact]-[revision].[ext]", "https://ivy.example/r/\x01p/\x01m/"),
+			model.Repository{ID: "ivy.example", URL: "https://ivy.example/r/"}, "", "", true},
+		{"ivy2Local", ivy("file:/home/me/.ivy2/local/"+sbtStyle, "file:/home/me/.ivy2/local/\x01o/\x01m/"), model.Repository{}, "", "", false},
+		{"local ivy, other layout", ivy("file:///C:/ivy/[module]/[revision]/x.[ext]", ""), model.Repository{}, "", "", false},
+		{"ivy, no listing", ivy("https://ivy.example/[organisation]/[module]/v[revision]/[artifact].[ext]", ""), model.Repository{},
+			"https://ivy.example/[organisation]/[module]/v[revision]/[artifact].[ext]",
+			"the Mill Ivy repository https://ivy.example/[organisation]/[module]/v[revision]/[artifact].[ext] has no folder of revisions coursier can list", false},
+		{"ivy, module first", ivy("https://ivy.example/[module]/[organisation]/[revision]/[artifact].[ext]", "https://ivy.example/\x01m/\x01o/"), model.Repository{},
+			"https://ivy.example/[module]/[organisation]/[revision]/[artifact].[ext]",
+			"the Mill Ivy repository https://ivy.example/[module]/[organisation]/[revision]/[artifact].[ext] has a layout jvmup does not read", false},
+		{"ivy, organisation in the root", ivy("https://ivy.example/[organisation]/x/[organisation]/[module]/[revision]/a.jar", "https://ivy.example/\x01o/x/\x01o/\x01m/"), model.Repository{},
+			"https://ivy.example/[organisation]/x/[organisation]/[module]/[revision]/a.jar", "the Mill Ivy repository https://ivy.example/[organisation]/x/", false},
+		{"ivy refused", ivy("https://u:p/w@ivy.example/"+sbtStyle, "https://u:p/w@ivy.example/\x01o/\x01m/"), model.Repository{}, "https://ivy.example/" + sbtStyle, "repository https://ivy.example/ is not searched", false},
+		{"ivy other scheme", ivy("s3://bucket/"+sbtStyle, "s3://bucket/\x01o/\x01m/"), model.Repository{}, "s3://bucket/" + sbtStyle,
+			"the Mill Ivy repository s3://bucket/" + sbtStyle + " uses a URL scheme jvmup cannot fetch", false},
+		{"other", pluginRepo{Type: "other", Class: "coursier.LocalRepositories$Dangerous"}, model.Repository{}, "a repository of type coursier.LocalRepositories$Dangerous",
+			"Mill resolves from a repository of type coursier.LocalRepositories$Dangerous, which jvmup does not search", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, w, ok := modelRepository(tc.repo)
-			if got != tc.want || ok != tc.ok || !strings.HasPrefix(w, tc.warn) || (tc.warn == "") != (w == "") {
-				t.Errorf("got %+v %q %v, want %+v %q %v", got, w, ok, tc.want, tc.warn, tc.ok)
+			got, label, w, ok := modelRepository(tc.repo)
+			if got != tc.want || ok != tc.ok || label != tc.label || !strings.HasPrefix(w, tc.warn) || (tc.warn == "") != (w == "") {
+				t.Errorf("got %+v %q %q %v, want %+v %q %q %v", got, label, w, ok, tc.want, tc.label, tc.warn, tc.ok)
 			}
-			if strings.Contains(w, "pw") || strings.Contains(w, "p/w") {
+			if strings.Contains(w+label, "pw") || strings.Contains(w+label, "p/w") {
 				t.Errorf("warning quotes a password: %s", w)
 			}
 		})
@@ -140,7 +160,7 @@ func TestModelRepository(t *testing.T) {
 func TestResolvedModules(t *testing.T) {
 	out := &pluginOutput{Modules: []pluginModule{
 		{Name: "", Exact: true, Repositories: []pluginRepo{
-			{Type: "ivy", Pattern: "file:/home/me/.ivy2/local/" + ivyDefaultPattern},
+			{Type: "ivy", Pattern: "file:/home/me/.ivy2/local/[organisation]/[module]/[revision]/[type]s/[artifact].[ext]", Listing: "file:/home/me/.ivy2/local/\x01o/\x01m/"},
 			{Type: "maven", Root: "https://repo1.maven.org/maven2"},
 			{Type: "maven", Root: "http://127.0.0.1:8081", Auth: &pluginAuth{User: "u", Password: "pw-1"}},
 			{Type: "maven", Root: "https://repo1.maven.org/maven2/"},
@@ -305,7 +325,7 @@ func TestResolvedRepositoriesErrors(t *testing.T) {
 		{"not json", "jvmup's Mill plugin wrote no repositories: ", ""},
 	} {
 		bin, _ := scripted(t, map[string]string{"plugin": tc.plugin})
-		_, err := resolvedRepositories(context.Background(), dir, bin, nil, true)
+		_, err := resolvedRepositories(context.Background(), dir, bin, nil, true, false, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), tc.prefix) || !strings.Contains(err.Error(), tc.contains) || strings.Contains(err.Error(), "hidden-pw") {
 			t.Errorf("%s: error %v", tc.plugin, err)
 		}
@@ -344,9 +364,179 @@ func TestExtractModuleMissingFromPlugin(t *testing.T) {
 	if !reflect.DeepEqual(p.Warnings, want) {
 		t.Errorf("warnings %q", p.Warnings)
 	}
+	incomplete := map[string]string{rootModule: "", "app": "", "lib": reasonNotReported, "bad": reasonFailed}
 	for _, m := range p.Modules {
 		if m.Name == rootModule && m.Repositories[0].ID != "root.example" || m.Name == "lib" && m.Repositories[0] != model.MavenCentral {
 			t.Errorf("%s: %v", m.Name, m.Repositories)
 		}
+		if want, ok := incomplete[m.Name]; ok && m.RepositoriesIncomplete != want {
+			t.Errorf("%s: repositories incomplete %q, want %q", m.Name, m.RepositoriesIncomplete, want)
+		}
+	}
+}
+
+// Repositories jvmup does not search, inexact lists and the meta-build:
+// what is searched, the reason left for rows the others lack, the
+// warnings, and credentials held back as coursier holds them.
+func TestExtractIncompleteRepositories(t *testing.T) {
+	const other = `{"type":"other","class":"example.S3Repository"}`
+	app := `{"name":"app","exact":true,"repositories":[{"type":"maven","root":"https://repo1.maven.org/maven2"},` + other + `,
+	  {"type":"maven","root":"https://realm.example/m2","auth":{"user":"u","password":"realm-pw","headers":[],"realm":"Corp","optional":false}},
+	  {"type":"maven","root":"https://opt.example/m2","auth":{"user":"u","password":"opt-pw","headers":[],"realm":"","optional":true}}]}`
+	lib := `{"name":"lib","exact":false,"repositories":[` + other + `]}`
+	for _, tc := range []struct {
+		name, meta string
+		files      map[string]string
+		metaRepos  []model.Repository
+		incomplete string
+		warning    string
+	}{
+		{"meta exact", `{"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://plugins.example/m2"},{"type":"maven","root":"https://repo1.maven.org/maven2"}]}`, nil,
+			[]model.Repository{{ID: "plugins.example", URL: "https://plugins.example/m2"}, model.MavenCentral}, "", ""},
+		{"meta skips a repository", `{"name":"mill-build","exact":true,"repositories":[` + other + `,{"type":"maven","root":"https://repo1.maven.org/maven2"}]}`, nil,
+			[]model.Repository{model.MavenCentral}, "the module also resolves from a repository of type example.S3Repository, which jvmup does not search", ""},
+		{"meta inexact", `{"name":"mill-build","exact":false,"repositories":[{"type":"maven","root":"https://plugins.example/m2"}]}`, nil,
+			[]model.Repository{model.MavenCentral, {ID: "header.example", URL: "https://header.example/m2"}}, reasonInexact,
+			"could not read exactly the repositories of Mill modules lib, mill-build ("},
+		{"meta failed", `{"name":"mill-build","error":"boom"}`, nil,
+			[]model.Repository{model.MavenCentral, {ID: "header.example", URL: "https://header.example/m2"}}, reasonFailed,
+			"could not evaluate repositoriesTask of Mill module mill-build, so its repositories task is used: boom"},
+		{"meta-build overrides repositoriesTask", `{"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://plugins.example/m2"}]}`,
+			map[string]string{"mill-build/build.mill": "package build\nobject `package` extends MillBuildRootModule {\n  def repositoriesTask = Task.Anon { Nil }\n}\n"},
+			[]model.Repository{model.MavenCentral, {ID: "header.example", URL: "https://header.example/m2"}}, reasonInexact,
+			"mill-build/build.mill overrides repositoriesTask of the Mill meta-build, so its repositories task is used"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+			writeFiles(t, dir, tc.files)
+			bin, _ := scripted(t, map[string]string{
+				"resolve": "app.mvnDeps\nlib.mvnDeps\n",
+				"show":    `{"app.mvnDeps":["g:a:1"],"lib.mvnDeps":["g:l:1"]}`,
+				"meta":    `{"mvnDeps":["com.example::plug::1.0"],"repositories":["https://header.example/m2"]}`,
+				"plugin":  `{"modules":[` + app + `,` + lib + `],"meta":` + tc.meta + `}`,
+			})
+			var log strings.Builder
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			byName := map[string]model.Module{}
+			for _, m := range p.Modules {
+				byName[m.Name] = m
+			}
+			if m := byName["app"]; !reflect.DeepEqual(m.Repositories, []model.Repository{model.MavenCentral, {ID: "realm.example", URL: "https://realm.example/m2"}, {ID: "opt.example", URL: "https://opt.example/m2"}}) ||
+				m.RepositoriesIncomplete != "the module also resolves from a repository of type example.S3Repository, which jvmup does not search" {
+				t.Errorf("app %+v", m)
+			}
+			if m := byName["lib"]; !reflect.DeepEqual(m.Repositories, []model.Repository{model.MavenCentral}) || m.RepositoriesIncomplete != reasonInexact {
+				t.Errorf("lib %+v", m)
+			}
+			if m := byName["mill-build"]; !reflect.DeepEqual(m.Repositories, tc.metaRepos) || m.RepositoriesIncomplete != tc.incomplete {
+				t.Errorf("mill-build %+v", m)
+			}
+			warnings := strings.Join(p.Warnings, "\n")
+			skipped := "Mill resolves from a repository of type example.S3Repository, which jvmup does not search (Mill modules app, lib"
+			if !strings.Contains(warnings, skipped) || !strings.Contains(warnings, tc.warning) {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+			wantCreds := []model.Credential{
+				{RepositoryID: "realm.example", Host: "realm.example", Username: "u", Password: "realm-pw", Realm: "Corp",
+					Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
+				{RepositoryID: "opt.example", Host: "opt.example", Username: "u", Password: "opt-pw", Optional: true,
+					Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
+			}
+			if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, wantCreds) {
+				t.Errorf("credentials %v", p.Build)
+			}
+			exported, _ := json.Marshal(p)
+			text := string(exported) + log.String() + fmt.Sprintf("%v %+v %#v", p, p, p.Build) + warnings
+			for _, secret := range []string{"realm-pw", "opt-pw"} {
+				if strings.Contains(text, secret) {
+					t.Errorf("%s is in the output", secret)
+				}
+			}
+		})
+	}
+}
+
+// Mill 1.0.x cannot show the meta-build's tasks that the build header sets
+// (--meta-level 1 showNamed fails reading out/mill-build/mvnDeps.json), so
+// the header is read instead, as Mill reads it.
+func TestBuildHeaderFallback(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.0.0\n", "build.mill": `//| mill-version: 1.0.0
+//| repositories:
+//| - https://u:hdr-pw@plugins.example/m2/
+//| - $PWD_URI/local-repo
+//| mvnDeps: ["com.example::plug_mill$MILL_BIN_PLATFORM:1.0", "com.example::other::2.0"] # a comment
+package build
+object app extends JavaModule
+`})
+	bin, _ := scripted(t, map[string]string{"resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 0 {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	meta := p.Modules[len(p.Modules)-1]
+	want := []string{
+		"mill-build: com.lihaoyi:mill-dist:1.0.0: build",
+		"mill-build: com.example:plug_mill1_3:1.0:build plugin",
+		"mill-build: com.example:other_mill1_3:2.0:build plugin",
+	}
+	if got := summarize(&model.Project{Modules: []model.Module{meta}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("meta-build %q", got)
+	}
+	env := readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
+	abs, _ := filepath.Abs(dir)
+	pwdURI := fileURL(abs, runtime.GOOS) + "/"
+	if !strings.Contains(env, envMeta+"=1\n") || !strings.Contains(env, envMetaRepos+"=https://u:hdr-pw@plugins.example/m2/\n"+pwdURI+"/local-repo\n") {
+		t.Errorf("plugin environment %s", env)
+	}
+	if meta.Repositories[0].ID != "plugins.example" || p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Password != "hdr-pw" {
+		t.Errorf("meta-build repositories %v, build %v", meta.Repositories, p.Build)
+	}
+	exported, _ := json.Marshal(p)
+	if strings.Contains(string(exported)+strings.Join(p.Warnings, "\n"), "hdr-pw") {
+		t.Error("the header's password is in the model")
+	}
+}
+
+func TestHeaderMetaBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		files        map[string]string
+		want         string // JSON of the values, "" for none
+	}{
+		{"none", "package build\n", nil, ""},
+		{"mill-version only", "//| mill-version: 1.0.0\npackage build\n", nil, ""},
+		{"flow lists", "//| mvnDeps: [\"a::b::1\"]\n//| repositories: [\"https://r.example/\"]\npackage build\n", nil,
+			`{"mvnDeps":["a::b::1"],"repositories":["https://r.example/"]}`},
+		{"CRLF and block list", "//| repositories:\r\n//|   - https://r.example/\r\npackage build\r\n", nil, `{"mvnDeps":null,"repositories":["https://r.example/"]}`},
+		{"header ends at the first other line", "//| mill-version: 1.0.0\n\n//| mvnDeps: [\"a::b::1\"]\n", nil, ""},
+		{"not a list", "//| mvnDeps: a::b::1\n", nil, ""},
+		{"not YAML", "//| mvnDeps: [\n", nil, ""},
+		{"mill-build folder", "//| mvnDeps: [\"a::b::1\"]\n", map[string]string{"mill-build/build.mill": "package build\n"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"build.mill": tc.header})
+			writeFiles(t, dir, tc.files)
+			got, ok := headerMetaBuild(dir, filepath.Join(dir, "build.mill"))
+			text := ""
+			if ok {
+				b, _ := json.Marshal(got)
+				text = string(b)
+			}
+			if text != tc.want {
+				t.Errorf("got %s, want %s", text, tc.want)
+			}
+		})
+	}
+	if _, ok := headerMetaBuild(t.TempDir(), ""); ok {
+		t.Error("no build file")
 	}
 }
