@@ -149,7 +149,9 @@ Every project in `bleep.yaml`, with `extends` templates and `cross`
 variants merged (one module per `project@cross`). `org::name:v`,
 `org:::name:v` and map dependencies (`for3Use213`, `for213Use3`) get the
 Scala and platform suffixes bleep would use. `$version` is checked as
-`build.bleep:bleep-core_3`. Repositories come from `resolvers`.
+`build.bleep:bleep-core_3`. Repositories come from `resolvers`;
+`github://`, `artifactregistry://` and `gitlab://` resolvers are searched
+at the HTTPS address bleep uses for them.
 
 ## JeKa
 

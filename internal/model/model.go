@@ -83,6 +83,13 @@ type Credential struct {
 	// such as a token (bleep's header authentication). Their values are
 	// secrets. An Authorization header replaces the username and password.
 	Headers map[string]string
+	// Realm and Optional hold the username, password and headers back from
+	// the first request, as coursier does with an Authentication (bleep's
+	// realm and optional). Optional ones are sent once the repository
+	// answers with a 4xx other than 408 and 429; with a Realm, only once
+	// that answer is a Basic challenge for exactly this realm.
+	Realm    string
+	Optional bool
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
@@ -91,7 +98,8 @@ type Credential struct {
 // Equal reports whether two credentials are the same, headers included.
 func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
-		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers)
+		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
+		c.Realm == o.Realm && c.Optional == o.Optional
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

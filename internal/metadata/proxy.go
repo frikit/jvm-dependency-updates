@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -255,7 +256,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			if err != nil {
 				continue
 			}
-			values := parseProperties(string(data))
+			values := parseProperties(javaprops.Latin1(data))
 			if v, ok := values["org.gradle.jvmargs"]; ok {
 				jvmargs = jvmProperty{v, "org.gradle.jvmargs in " + f.source}
 			}

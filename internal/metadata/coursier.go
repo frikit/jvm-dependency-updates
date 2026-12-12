@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 )
 
 // coursierCredential is one entry of coursier's credentials, as sbt (1.3+),
@@ -173,7 +175,8 @@ func readCoursierFile(path, source string) ([]coursierCredential, []string, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	creds, notes := parseCoursierProperties(string(data), source)
+	// coursier decodes it with the platform charset, UTF-8 since JDK 18.
+	creds, notes := parseCoursierProperties(javaprops.UTF8(data), source)
 	return creds, notes, nil
 }
 

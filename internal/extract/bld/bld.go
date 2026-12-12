@@ -75,6 +75,9 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, lookup
 	if b.wrapper, err = os.ReadFile(b.wrapperFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if b.wrapper != nil {
+		b.wrapper = []byte(javaprops.UTF8(b.wrapper))
+	}
 	b.readProperties(home)
 	b.readSystemProperties()
 	sourceDirs := []string{filepath.Join("src", "bld", "java")}
@@ -127,7 +130,10 @@ func (b *builder) readProperties(home string) {
 			}
 			return false
 		}
-		b.properties = append(b.properties, data)
+		// bld reads its property files with a UTF-8 Reader (bld 3), or the
+		// platform's charset (bld 2, Java 17 and later: UTF-8 on JDK 18 and
+		// later).
+		b.properties = append(b.properties, []byte(javaprops.UTF8(data)))
 		return true
 	}
 	read(filepath.Join(b.root, "local.properties"))

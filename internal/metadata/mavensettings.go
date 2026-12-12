@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 )
 
 // mavenFiles are the settings files Maven reads for a build: the global
@@ -354,7 +356,7 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 	if err != nil {
 		return ""
 	}
-	props := parseProperties(string(data))
+	props := parseProperties(javaprops.Latin1(data))
 	dist := props["distributionUrl"]
 	if dist == "" {
 		return ""

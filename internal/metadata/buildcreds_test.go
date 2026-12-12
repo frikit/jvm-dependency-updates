@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -134,6 +136,94 @@ func TestBuildHeaders(t *testing.T) {
 			}
 			if got := targetGot.Load().(string); got != "" {
 				t.Errorf("the redirect target got the headers (%d bytes)", len(got))
+			}
+		})
+	}
+}
+
+// Credentials with a realm or marked optional (bleep's authentications) are
+// held back from the first request, as coursier 2.1.26's CacheUrl does:
+// optional ones are sent after any 4xx but 408 and 429, realm-bound ones
+// only after a Basic challenge for exactly their realm. Headers wait too.
+func TestBuildCredentialsHeldBack(t *testing.T) {
+	const token = "held-secret-51f"
+	for _, tc := range []struct {
+		name     string
+		realm    string
+		optional bool
+		status   int    // the answer to a request without credentials
+		asked    string // the realm of that answer's Basic challenge, if any
+		env      bool
+		sbt      bool // an sbt credentials file for the host
+		sent     []bool
+		err      string
+	}{
+		{name: "optional after a 401", optional: true, status: 401, asked: "Corp", sent: []bool{false, true}},
+		{name: "optional after a hiding 404", optional: true, status: 404, sent: []bool{false, true}},
+		{name: "optional after a 403", optional: true, status: 403, sent: []bool{false, true}},
+		{name: "optional not after a 429", optional: true, status: 429, sent: []bool{false}, err: "HTTP 429"},
+		{name: "optional not after a 408", optional: true, status: 408, sent: []bool{false}, err: "HTTP 408"},
+		{name: "realm matches", realm: "Corp", status: 401, asked: "Corp", sent: []bool{false, true}},
+		{name: "optional realm matches on a 403", realm: "Corp", optional: true, status: 403, asked: "Corp", sent: []bool{false, true}},
+		{name: "realm differs", realm: "Corp", status: 401, asked: "Other", sent: []bool{false},
+			err: `credentials from bleep corp not sent: they are for realm "Corp" and the repository asked for realm "Other"`},
+		{name: "realm is case-sensitive", realm: "Corp", status: 401, asked: "corp", sent: []bool{false}, err: "not sent"},
+		{name: "no realm in the challenge", realm: "Corp", status: 401, sent: []bool{false},
+			err: `they are for realm "Corp" and the repository named no realm`},
+		{name: "variables are sent at once", realm: "Corp", status: 401, asked: "Other", env: true, sent: []bool{true}},
+		// The held entry keeps the host's other credentials away.
+		{name: "held entry owns the repository", realm: "Corp", status: 401, asked: "Corp", sbt: true, sent: []bool{false, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []bool
+			var other int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, pass, ok := r.BasicAuth()
+				mu.Lock()
+				defer mu.Unlock()
+				if ok && user == "sbt-user" {
+					other++
+				}
+				good := ok && user == "u" && pass == token && r.Header.Get("X-Token") == token || ok && user == "env"
+				if strings.HasSuffix(r.URL.Path, "maven-metadata.xml") {
+					sent = append(sent, good)
+				}
+				switch {
+				case good:
+					fmt.Fprint(w, fixture)
+				default:
+					if tc.asked != "" {
+						w.Header().Set("WWW-Authenticate", `Basic realm="`+tc.asked+`"`)
+					}
+					w.WriteHeader(tc.status)
+				}
+			}))
+			defer srv.Close()
+			home := t.TempDir()
+			if tc.sbt {
+				writeFile(t, filepath.Join(home, ".sbt", ".credentials"), "realm=Corp\nhost=127.0.0.1\nuser=sbt-user\npassword=x\n")
+			}
+			if tc.env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", "env")
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			}
+			build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "u", Password: token,
+				Headers: map[string]string{"X-Token": token}, Realm: tc.realm, Optional: tc.optional, Source: "bleep corp"}}}
+			vs, err := NewClient(Options{HomeDir: home, Build: build}).Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a")
+			if tc.err == "" && (err != nil || len(vs) != 2) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Fatalf("got %v %v, want error %q", vs, err, tc.err)
+			}
+			if err != nil && strings.Contains(err.Error(), token) {
+				t.Errorf("the secret is in the error: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if fmt.Sprint(sent) != fmt.Sprint(tc.sent) {
+				t.Errorf("credentials sent per metadata request: %v, want %v", sent, tc.sent)
+			}
+			if other != 0 {
+				t.Errorf("the sbt credentials were sent %d times", other)
 			}
 		})
 	}

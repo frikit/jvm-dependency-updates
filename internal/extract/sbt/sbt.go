@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -359,7 +360,7 @@ func readSbtVersion(dir string) string {
 	if err != nil {
 		return ""
 	}
-	v, _, _ := extract.Property(data, "sbt.version")
+	v, _, _ := extract.Property([]byte(javaprops.Latin1(data)), "sbt.version")
 	return strings.TrimSpace(v)
 }
 

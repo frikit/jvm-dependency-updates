@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
@@ -469,6 +470,8 @@ func (r *reader) credential(file, id, host string, repo *yamlite.Node) {
 		r.warnings = append(r.warnings, fmt.Sprintf("%s: credentials file %s cannot be read; none are sent", where, props))
 		return
 	}
+	// Amper reads it with Kotlin's bufferedReader(): UTF-8.
+	data = []byte(javaprops.UTF8(data))
 	user, _, hasUser := extract.PropertyExact(data, userKey)
 	pass, _, hasPass := extract.PropertyExact(data, passKey)
 	for _, missing := range []struct {

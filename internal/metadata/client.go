@@ -209,14 +209,39 @@ type sentKey struct{}
 // get requests u from repository repo with its credentials. declared is
 // false when a settings.xml mirror stands in for the declared repository.
 // A 401 that names a Basic realm is retried once with a coursier entry for
-// that realm, as coursier does. hint explains a 401 or 403.
+// that realm, as coursier does. Build credentials with a realm or marked
+// optional are held back from the first request and sent on a retry when
+// the repository asks for them, as coursier's CacheUrl does. hint explains a
+// 401 or 403.
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
 	cred, note := c.settings.credentials(repo.ID, u, declared)
-	resp, err = c.send(ctx, u, cred)
+	held := cred.held()
+	if held {
+		resp, err = c.send(ctx, u, server{})
+	} else {
+		resp, err = c.send(ctx, u, cred)
+	}
 	if err != nil {
 		return nil, "", err
 	}
-	if resp.StatusCode == http.StatusUnauthorized && !cred.sends() {
+	switch {
+	case held:
+		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
+		if !asksForCredentials(resp.StatusCode) {
+			cred = server{}
+			break
+		}
+		if cred.realm != "" && cred.realm != realm {
+			note = heldNote(cred, realm)
+			cred = server{}
+			break
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp, err = c.send(ctx, u, cred); err != nil {
+			return nil, "", err
+		}
+	case resp.StatusCode == http.StatusUnauthorized && !cred.sends():
 		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -261,6 +286,23 @@ func (c *Client) send(ctx context.Context, u *url.URL, cred server) (*http.Respo
 		return nil, err
 	}
 	return resp, nil
+}
+
+// asksForCredentials reports whether coursier answers a status by sending
+// held-back credentials: any 4xx but 408 (timeout) and 429 (rate limit),
+// so also the 403 or 404 of a repository that hides what it holds.
+func asksForCredentials(status int) bool {
+	return status/100 == 4 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+}
+
+// heldNote explains realm-bound credentials that were not sent; realms are
+// not secrets.
+func heldNote(cred server, realm string) string {
+	asked := "named no realm"
+	if realm != "" {
+		asked = fmt.Sprintf("asked for realm %q", realm)
+	}
+	return fmt.Sprintf("credentials from %s not sent: they are for realm %q and the repository %s", cred.source, cred.realm, asked)
 }
 
 // basicRealm returns the realm of a Basic challenge.

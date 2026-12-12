@@ -9,6 +9,7 @@ import (
 	"regexp"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -36,7 +37,8 @@ func wrapperModule(root string) (*model.Module, error) {
 		Group: "org.gradle", Artifact: "gradle-tooling-api", Name: "gradle", Kind: model.KindBuildDep,
 		Source: &model.Source{File: file, Line: 1}, UncheckedReason: "Gradle wrapper has no distributionUrl",
 	}
-	if value, line, found := extract.Property(data, "distributionUrl"); found {
+	// The wrapper loads it from an InputStream: ISO-8859-1.
+	if value, line, found := extract.Property([]byte(javaprops.Latin1(data)), "distributionUrl"); found {
 		d.Source.Line = line
 		d.UncheckedReason = "cannot identify Gradle version in wrapper distributionUrl"
 		if u, err := url.Parse(value); err == nil {

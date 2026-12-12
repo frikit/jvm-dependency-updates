@@ -3,7 +3,19 @@ package extract
 import (
 	"net"
 	"net/url"
+	"strings"
 )
+
+// EnvPrefix is JVMUP_REPO_<ID>_ for repository id, as jvmup reads it, for
+// messages that tell how to give credentials.
+func EnvPrefix(id string) string {
+	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, strings.ToUpper(id)) + "_"
+}
 
 // HostID is the repository ID for a URL the build gives no usable name: its
 // host, with the port when it is not the scheme's default
@@ -14,4 +26,24 @@ func HostID(u *url.URL) string {
 		return host
 	}
 	return net.JoinHostPort(host, port)
+}
+
+// ValidHeader reports whether net/http can send the header that a build
+// gives a repository: a token name and a value without control characters
+// other than tab.
+func ValidHeader(name, value string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range []byte(name) {
+		if c <= ' ' || c >= 0x7f || strings.IndexByte(`"(),/:;<=>?@[\]{}`, c) >= 0 {
+			return false
+		}
+	}
+	for _, c := range []byte(value) {
+		if c < ' ' && c != '\t' || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }

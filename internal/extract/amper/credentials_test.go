@@ -53,6 +53,22 @@ func TestCredentials(t *testing.T) {
 			want: []string{"corp repo.example.com alice:p@ss "},
 		},
 		{
+			// Amper reads the file with Kotlin's bufferedReader(): UTF-8 (#14).
+			name: "credentials file is UTF-8",
+			files: map[string]string{
+				"module.yaml": `repositories:
+  - id: corp
+    url: https://repo.example.com/maven
+    credentials:
+      file: ./local.properties
+      usernameKey: corp.user
+      passwordKey: corp.pass
+`,
+				"local.properties": "corp.user=\xc3\xa9mile\ncorp.pass=s3cret-\xe9\n",
+			},
+			want: []string{"corp repo.example.com \u00e9mile:s3cret-\uFFFD"},
+		},
+		{
 			name: "id defaults to the url; template path relative to the template",
 			files: map[string]string{
 				"module.yaml": "apply:\n  - templates/t.module-template.yaml\n",

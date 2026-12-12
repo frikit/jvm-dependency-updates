@@ -388,7 +388,7 @@ func repositoryCredentials(values map[string]json.RawMessage) ([]model.Credentia
 	var warnings []string
 	creds = slices.DeleteFunc(creds, func(c model.Credential) bool {
 		if conflict[c.RepositoryID] || bare[c.RepositoryID] {
-			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" do not all carry the same credentials in their URLs, so none are used; set "+envPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
+			warnings = append(warnings, "the Mill repositories on "+c.RepositoryID+" do not all carry the same credentials in their URLs, so none are used; set "+extract.EnvPrefix(c.RepositoryID)+"USERNAME and _PASSWORD")
 			return true
 		}
 		return false
@@ -423,16 +423,6 @@ func urlCredentials(raw string) (user, password string, u *url.URL, ok bool) {
 		return "", "", nil, false
 	}
 	return user, password, u, true
-}
-
-// envPrefix is JVMUP_REPO_<ID>_ for repository id, as jvmup reads it.
-func envPrefix(id string) string {
-	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '_'
-	}, strings.ToUpper(id)) + "_"
 }
 
 // repositoriesTaskOverrides lists the build files that define

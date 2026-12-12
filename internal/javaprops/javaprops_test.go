@@ -46,3 +46,34 @@ func TestMapLastWins(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Decoding as Java reads a file: Properties.load(InputStream) as ISO-8859-1,
+// a UTF-8 Reader with U+FFFD for each maximal invalid part. The expected
+// strings are what JDK 21 decodes from the same bytes (#14).
+func TestDecode(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		data             string
+		latin1, utf8Want string
+	}{
+		{"ascii", "p=x", "p=x", "p=x"},
+		{"utf-8 e acute", "p=\xc3\xa9", "p=Ã©", "p=é"},
+		{"latin-1 e acute", "p=\xe9x", "p=éx", "p=\uFFFDx"},
+		{"truncated three-byte sequence", "\xe2\x82x", "â\u0082x", "\uFFFDx"},
+		{"two lone bytes", "\xe9\xe9", "éé", "\uFFFD\uFFFD"},
+		{"overlong is not a prefix", "\xe0\x80x", "à\u0080x", "\uFFFD\uFFFDx"},
+		{"encoded surrogate is one sequence", "\xed\xa0\x80", "í\u00a0\u0080", "\uFFFD"},
+		{"truncated four-byte at the end", "a\xf0\x9f\x98", "að\u009f\u0098", "a\uFFFD"},
+		{"above U+10FFFF", "\xf4\x90\x80\x80", "ô\u0090\u0080\u0080", "\uFFFD\uFFFD\uFFFD\uFFFD"},
+		{"continuation alone", "\x80a", "\u0080a", "\uFFFDa"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Latin1([]byte(tc.data)); got != tc.latin1 {
+				t.Errorf("Latin1 = %+q, want %+q", got, tc.latin1)
+			}
+			if got := UTF8([]byte(tc.data)); got != tc.utf8Want {
+				t.Errorf("UTF8 = %+q, want %+q", got, tc.utf8Want)
+			}
+		})
+	}
+}

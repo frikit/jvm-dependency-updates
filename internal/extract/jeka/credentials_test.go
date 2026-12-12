@@ -3,9 +3,11 @@ package jeka
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,8 +116,58 @@ corp.pass=s3cret-b
 			warnings: []string{"jeka.repos.download.password uses an undefined property; no credentials are sent to repository https://corp.example.com/maven"},
 		},
 		{
-			name:  "no username, no credentials",
+			// JkRepoCredentials.toAuthorizationHeader: only both blank send nothing (#14).
+			name:  "password without username",
 			files: map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.password=s3cret-h\n"},
+			want:  []string{"https://corp.example.com/maven corp.example.com : Authorization=Basic OnMzY3JldC1o"},
+		},
+		{
+			name:  "blank username and password send nothing",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.username=\\  \njeka.repos.download.password=\n"},
+		},
+		{
+			name: "headers of URL items (#14)",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=https://a.example.com/maven, mavenCentral\n" +
+				"jeka.repos.download.headers.Authorization=Bearer s3cret-t\njeka.repos.download.headers.X-Team=a b\njeka.repos.mavenCentral.headers.X-No=s3cret-n\n"},
+			want: []string{"https://a.example.com/maven a.example.com : Authorization=Bearer s3cret-t X-Team=a b"},
+		},
+		{
+			// JeKa puts Basic over a configured Authorization header.
+			name: "Basic authentication replaces an Authorization header",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=https://a.example.com/maven, corp\njeka.repos.corp=https://corp.example.com/maven\n" +
+				"jeka.repos.download.username=u\njeka.repos.download.password=s3cret-p\njeka.repos.download.headers.authorization=Bearer s3cret-t\njeka.repos.download.headers.X-Token=s3cret-x\n" +
+				"jeka.repos.corp.username=v\njeka.repos.corp.password=s3cret-q\njeka.repos.corp.headers.Authorization=Bearer s3cret-c\n"},
+			want: []string{"https://a.example.com/maven a.example.com u:s3cret-p X-Token=s3cret-x", "corp corp.example.com v:s3cret-q"},
+		},
+		{
+			name: "headers of named repositories from every source",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp, jekaGithub\njeka.repos.corp=https://corp.example.com/maven\n" +
+				"_jeka.repos.corp.headers.X-Own=s3cret-own\njeka.repos.corp.headers.X-Sys=file\njeka.repos.jekaGithub.headers.X-Gh=s3cret-gh\n"},
+			global:  "jeka.repos.corp.headers.X-Global=s3cret-global\n",
+			environ: []string{"JEKA_OPTS=-Djeka.repos.corp.headers.X-Sys=s3cret-sys", "JEKA_REPOS_CORP_HEADERS_TOKEN=s3cret-env"},
+			want: []string{"corp corp.example.com : Token=s3cret-env X-Global=s3cret-global X-Own=s3cret-own X-Sys=s3cret-sys",
+				"jekaGithub maven.pkg.github.com : X-Gh=s3cret-gh"},
+		},
+		{
+			name: "headers that cannot be sent",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\n" +
+				"jeka.repos.corp.headers.X-Missing=${missing.secret}\njeka.repos.corp.headers.Bad\\ Name=s3cret-b\njeka.repos.corp.headers.X-Ok=s3cret-ok\n"},
+			want: []string{"corp corp.example.com : X-Ok=s3cret-ok"},
+			warnings: []string{"jeka.repos.corp.headers.X-Missing uses an undefined property; it is not sent to repository corp",
+				`jeka.repos.corp.headers.Bad Name is not a valid HTTP header; it is not sent to repository corp`},
+		},
+		{
+			// JeKa 0.11.73 and later send credentials at once, whatever the realm.
+			name:  "realm is not waited for",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\njeka.repos.corp.username=u\njeka.repos.corp.password=s3cret-p\njeka.repos.corp.realm=Corp\n"},
+			want:  []string{"corp corp.example.com u:s3cret-p"},
+		},
+		{
+			// JeKa loads .properties files from an InputStream: ISO-8859-1 (#14).
+			name: "properties files are ISO-8859-1",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\n" +
+				"jeka.repos.corp.username=\xe9t\xe9\njeka.repos.corp.password=s3cret-\xc3\xa9\n"},
+			want: []string{"corp corp.example.com \u00e9t\u00e9:s3cret-\u00c3\u00a9"},
 		},
 		{
 			name:  "URL user info is not used",
@@ -144,7 +196,14 @@ corp.pass=s3cret-b
 			var got []string
 			if p.Build != nil {
 				for _, c := range p.Build.Credentials {
-					got = append(got, c.RepositoryID+" "+c.Host+" "+c.Username+":"+c.Password)
+					line := c.RepositoryID + " " + c.Host + " " + c.Username + ":" + c.Password
+					for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
+						line += " " + k + "=" + c.Headers[k]
+					}
+					if c.Realm != "" || c.Optional {
+						line += " held"
+					}
+					got = append(got, line)
 				}
 			}
 			if !reflect.DeepEqual(got, tc.want) {

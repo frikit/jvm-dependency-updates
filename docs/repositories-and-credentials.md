@@ -403,6 +403,26 @@ Java `.properties` files are read as `java.util.Properties` reads them:
 credential keeps its trailing spaces. Versions, URLs and paths lose theirs.
 A malformed `\u` escape, which Java rejects, is kept as written.
 
+Each file is also decoded as its tool decodes it, so a non-ASCII byte in a
+credential gives the same characters:
+
+| File | Tool reads it as |
+|---|---|
+| `gradle.properties`, `gradle-wrapper.properties` | ISO-8859-1 (Gradle loads them from an `InputStream`) |
+| `jeka.properties`, JeKa's `global.properties` | ISO-8859-1 |
+| sbt credentials files, `project/build.properties` | ISO-8859-1 |
+| coursier `mirror.properties` | ISO-8859-1 |
+| Ant `<property file>`, Ivy `<properties file>` | ISO-8859-1 |
+| `.mvn/wrapper/maven-wrapper.properties` | ISO-8859-1 |
+| coursier `credentials.properties` | the platform charset: UTF-8 on Java 18 and later |
+| bld `local.properties`, `bld.properties`, `bld-wrapper.properties`, `RIFE2_PROPERTIES_FILE` | UTF-8 |
+| Amper credentials files | UTF-8 |
+
+In ISO-8859-1 every byte is one character: the UTF-8 bytes of `é` are read
+as `Ã©`, as the tool reads them. In UTF-8 a byte that is not valid UTF-8
+becomes U+FFFD, as in Java. Write non-ASCII characters as `\uXXXX` to be
+safe everywhere.
+
 * **Leiningen.** As Leiningen's `add-repo-auth` does, for every
   repository that is searched (the defaults, `:repositories`,
   `:plugin-repositories`, their profile versions, and `:mirrors`):
@@ -459,12 +479,16 @@ A malformed `\u` escape, which Java rejects, is kept as written.
 * **JeKa.** `jeka.repos.download.username` and `.password` for every URL
   listed in `jeka.repos.download`, and `jeka.repos.<name>.username` and
   `.password` for a repository named there and defined as
-  `jeka.repos.<name>=<url>`. For repository settings jvmup reads JeKa's
-  sources, highest first:
+  `jeka.repos.<name>=<url>`. A username or a password alone is sent too,
+  as JeKa sends Basic authentication unless both are blank. For repository
+  settings jvmup reads JeKa's sources, highest first:
   * Java system properties: `-D` options in `JEKA_OPTS` (which the `jeka`
     launcher passes to Java as one argument), `JDK_JAVA_OPTIONS` and
-    `JAVA_TOOL_OPTIONS`, in that order. `-D` options on the `jeka` command
-    line are not known to jvmup.
+    `JAVA_TOOL_OPTIONS`, in that order. jvmup cannot see `-D` options on
+    the `jeka` command line. Put them in `JEKA_OPTS` instead, which both
+    read, or write the properties into `jeka.properties`,
+    `global.properties` or the environment (`JEKA_REPOS_CORP_PASSWORD`).
+    Avoid `JAVA_TOOL_OPTIONS` for secrets: every JVM prints it.
   * environment variables, each under its own name and lower-cased with
     `_` as `.` (`JEKA_REPOS_CORP_USERNAME` sets `jeka.repos.corp.username`);
   * the project's and parent folders' `jeka.properties`;
@@ -473,14 +497,33 @@ A malformed `\u` escape, which Java rejects, is kept as written.
   The `jekaGithub` alias gets the `GITHUB_TOKEN` variable when it is not
   blank (user `GITHUB_TOKEN`), else `jeka.repos.jekaGithub.username` and
   `.password`. The `mavenCentral` alias takes no credentials, in JeKa
-  either. Headers (`jeka.repos.<name>.headers.*`) are not read.
+  either.
+
+  Headers are sent as JeKa 0.11.79 sends them: `jeka.repos.download.headers.<Name>`
+  to every URL listed in `jeka.repos.download`, and
+  `jeka.repos.<name>.headers.<Name>` to that named repository (and to
+  `jekaGithub`), from the same sources. A header from an environment
+  variable has JeKa's lower-cased name with `_` as `.`
+  (`JEKA_REPOS_CORP_HEADERS_TOKEN` sends `token`). Basic authentication
+  replaces an `Authorization` header: JeKa overwrites the header of a URL
+  repository, and sends a named repository both, Basic first. A header
+  whose value uses an undefined property, or that is not a valid HTTP
+  header, is skipped with a warning naming its key.
+
+  `jeka.repos.<name>.realm` changes nothing: JeKa 0.11.73 and later send
+  the credentials with the first request, whatever the realm, and so does
+  jvmup. JeKa 0.11.72 and earlier (the Ivy engine) sent a named
+  repository's credentials only after a challenge for that realm; jvmup
+  does not follow that.
 * **bld.** For a repository the build names (`repository("corp")`), its URL
   `bld.repo.<name>` and `bld.repo.<name>.username` and `.password`, from
   the sources the build's `properties()` has, highest first:
   * Java system properties: the `-D` options of `bld.javaOptions` in
     `lib/bld/bld-wrapper.properties`, `JDK_JAVA_OPTIONS` and
-    `JAVA_TOOL_OPTIONS`. `-D` options on the `./bld` command line are not
-    known to jvmup.
+    `JAVA_TOOL_OPTIONS`. jvmup cannot see the `./bld` command line, whose
+    `-D` options the wrapper passes to the build's JVM. Put them in
+    `bld.javaOptions` (both read it), or write the properties into
+    `local.properties` or `~/.bld/bld.properties`.
   * the project's `local.properties`;
   * `~/.bld/bld.properties` (or `~/.rife2/bld.properties`);
   * the file `RIFE2_PROPERTIES_FILE` names;
@@ -503,10 +546,34 @@ A malformed `\u` escape, which Java rejects, is kept as written.
   case; a trailing slash matters). `user` and `password` are sent when both
   are given, as coursier does, and `headers` (a map of header names to
   values) with every request. An `Authorization` header replaces the user
-  and password. `realm` and `optional` are not read: everything is sent
-  with the first request. Unlike coursier with bleep's default
+  and password. Unlike coursier with bleep's default
   `passOnRedirect: true`, jvmup sends none of it to another host the
   repository redirects to.
+
+  `realm` and `optional: true` hold the entry back, user, password and
+  headers, as coursier 2.1.26 (bleep 1.0.0-RC1) does. The first request
+  goes without them. An optional entry is sent again with them when the
+  repository answers with any 4xx but 408 and 429, also a 403 or 404 of a
+  repository that hides what it holds. An entry with a `realm` is sent
+  only when that answer is a Basic challenge for exactly that realm (case
+  counts); otherwise the error says which realm the repository asked for.
+  An `optional` that is not `true` or `false`, or a `realm` that is not a
+  string, makes bleep reject `config.yaml`; jvmup skips that entry with a
+  warning.
+
+  Resolvers with bleep's private schemes are searched where bleep
+  searches them: `github://owner/repo` at
+  `https://maven.pkg.github.com/owner/repo`, `artifactregistry://host/path`
+  and `gitlab://host/path` at `https://host/path`. bleep sends them a
+  token that it gets by running `gh auth token`, `gcloud auth
+  print-access-token [account]` or `glab config get token --host <host>`
+  (the `account` of a matching `authentications` entry only goes to
+  gcloud). jvmup runs none of these tools, so it has no token: a warning
+  says to set `JVMUP_REPO_<ID>_USERNAME` to `token`, `oauth2accesstoken`
+  or `Private-Token` (as bleep does) and `JVMUP_REPO_<ID>_PASSWORD` to the
+  token, for example `JVMUP_REPO_<ID>_PASSWORD=$(gh auth token)`. The
+  warning goes once the password is set. The ID is the resolver's `name`,
+  else its URI as written.
 
 Header values are secrets like passwords: they never appear in output, and
 `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header.
