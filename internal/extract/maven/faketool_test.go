@@ -143,10 +143,11 @@ func within(t *testing.T, d time.Duration, f func()) {
 
 // fakeMaven stands in for Maven. It appends its arguments and MAVEN_ARGS to
 // JVMUP_FAKE_RECORD as one JSON line, with the mode of the -Doutput file
-// before it writes it. effective-pom prints JVMUP_FAKE_FAIL and fails when
-// that is set, else writes JVMUP_FAKE_CONTENT; effective-settings writes
-// JVMUP_FAKE_SETTINGS, or fails printing it when JVMUP_FAKE_SETTINGS_FAIL is
-// set.
+// before it writes it. -v prints JVMUP_FAKE_VERSION as Maven 3.6.3 does, in
+// bold, or fails when that is "fail". effective-pom prints JVMUP_FAKE_FAIL
+// and fails when that is set, else writes JVMUP_FAKE_CONTENT;
+// effective-settings writes JVMUP_FAKE_SETTINGS, or fails printing it when
+// JVMUP_FAKE_SETTINGS_FAIL is set.
 func fakeMaven() int {
 	var output string
 	for _, arg := range os.Args[1:] {
@@ -172,8 +173,16 @@ func fakeMaven() int {
 		f.Write(append(line, '\n'))
 		f.Close()
 	}
+	if slices.Contains(os.Args, "-v") {
+		v := os.Getenv("JVMUP_FAKE_VERSION")
+		if v == "fail" {
+			return 1
+		}
+		fmt.Printf("\x1b[1mApache Maven %s (cecedd343002696d0abb50b32b541b8a6ba2883f)\x1b[m\nMaven home: /opt/maven\n", v)
+		return 0
+	}
 	content := os.Getenv("JVMUP_FAKE_CONTENT")
-	if slices.Contains(os.Args, settingsGoal) {
+	if slices.ContainsFunc(os.Args, func(a string) bool { return strings.HasSuffix(a, ":effective-settings") }) {
 		content = os.Getenv("JVMUP_FAKE_SETTINGS")
 		if os.Getenv("JVMUP_FAKE_SETTINGS_FAIL") != "" {
 			fmt.Println(content)

@@ -52,6 +52,10 @@ func TestParseRuntime(t *testing.T) {
 	if rt := parseRuntime([]byte("Apache Maven 3.9.9\n")); rt == nil || rt.version != "3.9.9" || rt.javaVersion != "" {
 		t.Errorf("quiet: %+v", rt)
 	}
+	// Maven 3.6.3 prints the version line in bold, also with -B to a pipe.
+	if rt := parseRuntime([]byte("\x1b[1mApache Maven 3.6.3 (cecedd343002696d0abb50b32b541b8a6ba2883f)\x1b[m\nMaven home: /opt/maven\n")); rt == nil || rt.version != "3.6.3" || rt.home != "/opt/maven" {
+		t.Errorf("bold: %+v", rt)
+	}
 	if rt := parseRuntime([]byte("Error: JAVA_HOME is not defined correctly.")); rt != nil {
 		t.Errorf("no Maven: %+v", rt)
 	}

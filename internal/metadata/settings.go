@@ -25,6 +25,13 @@ type server struct {
 	ID       string `xml:"id"`
 	Username string `xml:"username"`
 	Password string `xml:"password"`
+	// HTTPHeaders are the <configuration><httpHeaders> of a settings.xml
+	// server, which Maven sends with each request to the repository with
+	// this ID; expand turns them into headers.
+	HTTPHeaders []struct {
+		Name  string `xml:"name"`
+		Value string `xml:"value"`
+	} `xml:"configuration>httpHeaders>property"`
 	// unresolved is the first ${...} expression that could not be expanded.
 	unresolved string
 	// source names where the credentials came from, for error messages.
@@ -44,6 +51,37 @@ type server struct {
 	realm    string
 	optional bool
 }
+
+// String and GoString leave the secrets out of %v.
+func (c server) String() string   { return "server{" + c.ID + " " + c.source + "}" }
+func (c server) GoString() string { return c.String() }
+
+// expand expands ${env.X} and ${user.home} in a settings.xml server as
+// Maven does, recording the first expression it could not expand, and sets
+// its headers from <httpHeaders>. Maven trims names and values (its XML
+// reader trims text) and keeps the last of two equal names; it sends an
+// encrypted {...} value as written, decrypting only the password.
+func (c *server) expand(home string) {
+	fields := []*string{&c.ID, &c.Username, &c.Password}
+	for i := range c.HTTPHeaders {
+		fields = append(fields, &c.HTTPHeaders[i].Name, &c.HTTPHeaders[i].Value)
+	}
+	c.unresolved = interpolate(home, fields...)
+	c.headers = nil
+	for _, h := range c.HTTPHeaders {
+		name := strings.TrimFunc(h.Name, javaSpace)
+		if name == "" {
+			continue
+		}
+		if c.headers == nil {
+			c.headers = map[string]string{}
+		}
+		c.headers[name] = strings.TrimFunc(h.Value, javaSpace)
+	}
+}
+
+// javaSpace is what Java's String.trim removes.
+func javaSpace(r rune) bool { return r <= ' ' }
 
 // sends reports whether a request carries these credentials.
 func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
@@ -299,8 +337,7 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 	// Maven has expanded what it could; an expression left in place was
 	// not defined, and interpolate reports it as before.
 	for i := range s.Servers {
-		v := &s.Servers[i]
-		v.unresolved = interpolate(home, &v.ID, &v.Username, &v.Password)
+		s.Servers[i].expand(home)
 	}
 	for i := range s.Mirrors {
 		m := &s.Mirrors[i]
@@ -385,8 +422,7 @@ func readMavenSettings(file, home string, required bool) (settings, error) {
 		return s, fmt.Errorf("invalid Maven settings %s", file)
 	}
 	for i := range s.Servers {
-		v := &s.Servers[i]
-		v.unresolved = interpolate(home, &v.ID, &v.Username, &v.Password)
+		s.Servers[i].expand(home)
 	}
 	for i := range s.Mirrors {
 		m := &s.Mirrors[i]

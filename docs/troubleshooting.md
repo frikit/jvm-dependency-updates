@@ -56,6 +56,10 @@ was found, the report warns and names that Gradle and its version.
 Run `jvmup -v` to see the tool's own error; the build must load with the
 same JDK and environment you use for it normally.
 
+Maven 3.6.3 is the oldest Maven jvmup runs; with an older one (also
+through `mvnw`) it reads the POM files itself and exits `2` (see [which
+Maven versions](supported-builds.md#which-maven-versions)).
+
 ## Maven: "Non-resolvable parent POM" (or import POM, or extension)
 
 Maven could not download something it needs to read the build, such as a
@@ -127,6 +131,11 @@ credentials were sent and were refused, or, when none were found, the
 [repositories and credentials](repositories-and-credentials.md) for every
 source (sbt, coursier, `settings.xml`, Gradle properties); check the
 repository ID with `jvmup export | jq '.modules[].repositories'`.
+
+A repository that takes a token in a header, such as a GitLab package
+registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
+of the `settings.xml` server with the repository's ID, as Maven does (see
+[HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
 Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the

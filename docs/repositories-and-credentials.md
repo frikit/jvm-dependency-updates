@@ -282,6 +282,36 @@ for it) and a 401 or 403 from that repository names the variable. Other
 expressions, such as `${settings.localRepository}`, are not expanded and
 also make the entry ignored.
 
+**HTTP headers.** From 0.10.3 jvmup also sends the headers in a server's
+`<configuration><httpHeaders>`, as Maven does, to the repository with that
+ID (or the mirror with that ID). This is how a GitLab package registry
+takes a token:
+
+```xml
+<server>
+  <id>gitlab</id>
+  <configuration>
+    <httpHeaders>
+      <property>
+        <name>Private-Token</name>
+        <value>${env.GITLAB_TOKEN}</value>
+      </property>
+    </httpHeaders>
+  </configuration>
+</server>
+```
+
+As in Maven 3.8.8 and 3.10.3 (observed on the wire): names and values are
+trimmed, `${env.NAME}` is expanded, the last of two headers with the same
+name wins, and an `Authorization` header replaces the username and
+password. A server for a mirrored repository's ID sends nothing to the
+mirror; the mirror's own ID counts. Maven does not decrypt an encrypted
+`{...}` header value, and jvmup sends it as written too. A header with an
+undefined variable makes jvmup ignore the whole server entry, as for a
+username (Maven would send the text `${env.NAME}`). Headers are read from
+Maven's effective settings and from the files, and like the username and
+password they apply to every build.
+
 ### 5. Gradle properties
 
 A Gradle repository that takes its credentials from Gradle properties,
@@ -711,7 +741,7 @@ too, and one that works works.
 | Tool | Basic authentication | Header values | How it was checked |
 |---|---|---|---|
 | Gradle (8.5, 9.9.4) | US-ASCII: every non-ASCII character is `?` | ISO-8859-1; U+0080–U+009F and characters above U+00FF are `?` (Apache HttpCore) | observed on the wire; source (`HttpClientConfigurer`) |
-| Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?` | as Gradle | observed on the wire; source (maven-resolver `credentialEncoding`) |
+| Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?` | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
 | Maven before 3.9 (Wagon) | UTF-8 | as Gradle | observed on the wire with 3.8.8 |
 | JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 (plain `http://`) each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire (HTTP/1.1); source (JDK 21 HPACK) for HTTP/2 |
 | sbt, Mill, scala-cli, bleep, Pants (coursier) | UTF-8 | UTF-8 | observed on the wire (sbt 1.11.7, scala-cli 1.19.0); source (coursier 2.1.27) |
@@ -720,9 +750,9 @@ too, and one that works works.
 | bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
 | Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
 
-jvmup does not read header credentials from Gradle (`HttpHeaderCredentials`)
-or from Maven's `<httpHeaders>`; the header column matters for the tools whose
-headers it reads (JeKa, bleep, Mill).
+jvmup does not read header credentials from Gradle (`HttpHeaderCredentials`);
+the header column matters for the tools whose headers it reads (Maven's
+`<httpHeaders>`, JeKa, bleep, Mill).
 
 So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
 UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. Over `https://`, jvmup
@@ -755,7 +785,9 @@ A 401 or 403 says what happened, never the secret:
 ### Redirects
 
 Credentials are only sent over the connection to that repository. On a
-redirect to another host, port or scheme they are dropped. A coursier entry
+redirect to another host, port or scheme they are dropped, headers from
+`<httpHeaders>` included, as Maven 3.10.3 drops those (Maven 3.8, through
+Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
 there, as coursier does.

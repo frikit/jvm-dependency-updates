@@ -44,6 +44,7 @@ func fakeMavenBuild(t *testing.T, files map[string]string) (root, command string
 	t.Setenv("JVMUP_FAKE_SETTINGS", "")
 	t.Setenv("JVMUP_FAKE_SETTINGS_FAIL", "")
 	t.Setenv("JVMUP_FAKE_FAIL", "")
+	t.Setenv("JVMUP_FAKE_VERSION", "3.10.3")
 	command = fakeTool(t, "maven", "", pom)
 	return root, command, func() []fakeRun {
 		f, err := os.Open(record)
@@ -75,14 +76,15 @@ func withoutOutput(args []string) []string {
 	return out
 }
 
-// The flags jvmup gives Maven: -s and -gs from MAVEN_ARGS on the command
-// line and out of MAVEN_ARGS, nothing for .mvn/maven.config or the
-// defaults; then the effective-settings run, with the same settings.
+// The flags jvmup gives Maven: mvn -v for the version, which picks the help
+// plugin; -s and -gs from MAVEN_ARGS on the command line and out of
+// MAVEN_ARGS, nothing for .mvn/maven.config or the defaults; then the
+// effective-settings run, with the same settings.
 func TestMavenFlags(t *testing.T) {
 	fast := filepath.Join(t.TempDir(), "corp-settings.xml")
 	writeFile(t, fast, "<settings/>", 0600)
-	pomGoal := []string{effectiveGoal, "-Doutput=<tmp>", "-Dverbose"}
-	settingsRun := []string{"-N", "-o", settingsGoal, "-DshowPasswords=true", "-Doutput=<tmp>"}
+	pomGoal := []string{helpPlugin + ":effective-pom", "-Doutput=<tmp>", "-Dverbose"}
+	settingsRun := []string{"-N", "-o", helpPlugin + ":effective-settings", "-DshowPasswords=true", "-Doutput=<tmp>"}
 	for _, tc := range []struct {
 		name      string
 		files     map[string]string
@@ -110,12 +112,22 @@ func TestMavenFlags(t *testing.T) {
 			}
 			got := runs()
 			want := [][]string{
+				{"-v", "-B"},
 				append(append([]string{"-q", "-B"}, tc.flags...), pomGoal...),
 				append(append([]string{"-q", "-B"}, tc.flags...), settingsRun...),
 			}
-			if len(got) != 2 {
+			if len(got) != 3 {
 				t.Fatalf("runs %+v", got)
 			}
+			// mvn -v keeps MAVEN_ARGS but -q.
+			wantV := "<unset>"
+			if tc.mavenArgs != nil {
+				wantV = *tc.mavenArgs
+			}
+			if got[0].MavenArgs != wantV {
+				t.Errorf("mvn -v: MAVEN_ARGS %q, want %q", got[0].MavenArgs, wantV)
+			}
+			got[0].MavenArgs = tc.env
 			for i, r := range got {
 				if !slices.Equal(withoutOutput(r.Args), want[i]) || r.MavenArgs != tc.env {
 					t.Errorf("run %d: args %q MAVEN_ARGS %q, want %q %q", i, withoutOutput(r.Args), r.MavenArgs, want[i], tc.env)
@@ -148,7 +160,7 @@ func TestEffectiveSettingsInBuild(t *testing.T) {
 	if strings.Contains(string(model), "s3cret") || strings.Contains(log.String(), "s3cret") {
 		t.Errorf("secret in the model or the log:\n%s\n%s", model, log.String())
 	}
-	if r := runs(); runtime.GOOS != "windows" && (len(r) != 2 || r[1].Mode != "-rw-------") {
+	if r := runs(); runtime.GOOS != "windows" && (len(r) != 3 || r[2].Mode != "-rw-------") {
 		t.Errorf("settings file mode before Maven wrote it: %+v", r)
 	}
 }
@@ -329,7 +341,125 @@ func TestSkipBuildConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runs(); len(got) != 1 || p.Build != nil {
+	if got := runs(); len(got) != 2 || p.Build != nil {
 		t.Errorf("runs %+v, build %v", got, p.Build)
+	}
+}
+
+// The help plugin follows the Maven version (#19): 3.6.0 needs Maven 3.9.0,
+// 3.5.2 runs on 3.6.3 and later. An unknown version gets 3.6.0.
+func TestHelpPluginFor(t *testing.T) {
+	for v, want := range map[string]string{
+		"": helpPlugin, "3.10.3": helpPlugin, "3.9.0": helpPlugin, "4.0.0-rc-5": helpPlugin,
+		"3.8.8": helpPluginOld, "3.6.3": helpPluginOld, "3.9.0-alpha-1": helpPluginOld,
+	} {
+		if got := helpPluginFor(v); got != want {
+			t.Errorf("%q: got %s, want %s", v, got, want)
+		}
+	}
+}
+
+// Which Maven runs decides the help plugin and how .mvn/maven.config is
+// read: the wrapper's version when mvnw runs, else what mvn -v says.
+func TestHelpPluginForTheRunningMaven(t *testing.T) {
+	goals := func(plugin string) [][]string {
+		return [][]string{{plugin + ":effective-pom", "-Doutput=<tmp>", "-Dverbose"}, {"-N", "-o", plugin + ":effective-settings", "-DshowPasswords=true", "-Doutput=<tmp>"}}
+	}
+	for _, tc := range []struct {
+		name, version string
+		want          [][]string
+	}{
+		{"Maven 3.10", "3.10.3", append([][]string{{"-v"}}, goals(helpPlugin)...)},
+		{"Maven 3.8", "3.8.8", append([][]string{{"-v"}}, goals(helpPluginOld)...)},
+		{"Maven 3.6.3", "3.6.3", append([][]string{{"-v"}}, goals(helpPluginOld)...)},
+		{"mvn -v fails", "fail", append([][]string{{"-v"}}, goals(helpPlugin)...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, command, runs := fakeMavenBuild(t, nil)
+			t.Setenv("JVMUP_FAKE_VERSION", tc.version)
+			t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+			if _, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command}); err != nil {
+				t.Fatal(err)
+			}
+			var got [][]string
+			for _, r := range runs() {
+				got = append(got, slices.DeleteFunc(withoutOutput(r.Args), func(a string) bool { return a == "-q" || a == "-B" }))
+			}
+			if !slices.EqualFunc(got, tc.want, slices.Equal) {
+				t.Errorf("runs %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Maven before 3.6.3 runs no help plugin that jvmup can use: jvmup reads
+// the POM files and says why, without starting Maven for the model.
+func TestMavenTooOld(t *testing.T) {
+	root, command, runs := fakeMavenBuild(t, nil)
+	t.Setenv("JVMUP_FAKE_VERSION", "3.5.4")
+	_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+	var partial *extract.PartialError
+	if !errors.As(err, &partial) || len(partial.Project.Modules) != 1 {
+		t.Fatalf("error %v", err)
+	}
+	if want := "Maven 3.5.4 in " + root + " (" + command + ") is older than 3.6.3"; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("error %q, want %q", err, want)
+	}
+	if got := runs(); len(got) != 1 || !slices.Equal(got[0].Args, []string{"-v", "-B"}) {
+		t.Errorf("runs %+v", got)
+	}
+	if partial.Project.ToolVersion != "3.5.4" {
+		t.Errorf("toolVersion %q", partial.Project.ToolVersion)
+	}
+}
+
+// A failure message names the settings file as the Maven that runs reads
+// .mvn/maven.config: Maven 3.8 splits the line "-s ci.xml" at white space,
+// Maven 3.9 gives -s the value " ci.xml".
+func TestSettingsFollowTheRunningMaven(t *testing.T) {
+	for _, tc := range []struct{ version, want string }{
+		{"3.8.8", "Maven read -s ci.xml from"},
+		{"3.10.3", "Maven read -s  ci.xml from"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			root, command, _ := fakeMavenBuild(t, map[string]string{".mvn/maven.config": "-s ci.xml\n"})
+			t.Setenv("JVMUP_FAKE_VERSION", tc.version)
+			t.Setenv("JVMUP_FAKE_FAIL", parentOutput)
+			_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if got := strings.ReplaceAll(err.Error(), root+string(filepath.Separator), ""); !strings.Contains(got, tc.want) {
+				t.Errorf("error %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// When mvnw runs, its distribution's version picks the help plugin: no
+// mvn -v run.
+func TestHelpPluginForTheWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mvnw.cmd cannot be the test binary")
+	}
+	root, command, runs := fakeMavenBuild(t, map[string]string{
+		".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.8.8-bin.zip\n",
+	})
+	data, err := os.ReadFile(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "mvnw"), string(data), 0o700)
+	t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+	p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runs()
+	if len(got) != 2 || !slices.Contains(got[0].Args, helpPluginOld+":effective-pom") || !slices.Contains(got[1].Args, helpPluginOld+":effective-settings") {
+		t.Errorf("runs %+v", got)
+	}
+	if p.ToolVersion != "3.8.8" {
+		t.Errorf("toolVersion %q", p.ToolVersion)
 	}
 }
