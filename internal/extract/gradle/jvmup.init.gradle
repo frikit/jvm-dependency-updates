@@ -25,6 +25,12 @@ def credentialsFile = { File dir ->
     new File(out.parentFile, nested ? 'credentials-' + dir.canonicalPath.md5() + '.json' : 'credentials.json')
 }
 
+// Credentials Gradle has that could not be read, without their values.
+def problemsFile = { File dir ->
+    def out = new File(System.getProperty('jvmup.out'))
+    new File(out.parentFile, nested ? 'problems-' + dir.canonicalPath.md5() + '.json' : 'problems.json')
+}
+
 def pluginRequests = [:].withDefault { [] }
 // The `kotlin-dsl` accessor requests the plugin version that this Gradle
 // release expects. Gradle owns that version, so it is not reported.
@@ -394,32 +400,43 @@ def libraryDependencies(project) {
 // it is read only when both exist, because Gradle fails the build once such a
 // provider was asked for missing properties. Any other provider is not read.
 // HTTP header and AWS credentials are not reported.
-def passwordCredentials(repo, providers) {
+// These are Gradle internals (checked with Gradle 8.5 to 9.9): a value held
+// by a provider of another kind, or a failure, is added to `problems` with
+// the class name only, never a message, which could quote a secret.
+def passwordCredentials(repo, providers, problems) {
     try {
         def property = repo.configuredCredentials
-        if (!(property.provider.class.name.endsWith('$FixedValueProvider'))) {
+        def kind = property.provider.class.name
+        if (kind.endsWith('$NoValueProvider')) return null
+        if (!kind.endsWith('$FixedValueProvider')) {
+            if (!kind.endsWith('.MappingProvider')) {
+                problems << [repository: repo.name, provider: kind]
+                return null
+            }
             if (!['Username', 'Password'].every { providers.gradleProperty(repo.name + it).isPresent() }) return null
         }
         def credentials = property.getOrNull()
         if (credentials instanceof org.gradle.api.credentials.PasswordCredentials && credentials.username) {
             return [username: credentials.username, password: credentials.password ?: '']
         }
-    } catch (Throwable ignored) {
+    } catch (Throwable e) {
+        problems << [repository: repo.name, error: e.class.name]
     }
     null
 }
 
 // The credentials of the Maven repositories in the handlers, by repository
 // name and URL, for jvmup to match to the model's repositories.
-def repositoryCredentials(handlers, providers) {
+def repositoryCredentials(handlers, providers, problems) {
     def entries = []
     handlers.each { handler ->
         try {
             handler.withType(MavenArtifactRepository).each { repo ->
-                def credentials = passwordCredentials(repo, providers)
+                def credentials = passwordCredentials(repo, providers, problems)
                 if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            problems << [error: e.class.name]
         }
     }
     entries.unique()
@@ -507,12 +524,18 @@ gradle.settingsEvaluated { settings ->
                      includedBuilds: gradle.includedBuilds.collect { [name: it.name, dir: it.projectDir.absolutePath] },
                      forcedBuilds: forced*.name]
         // -Djvmup.credentials=false: jvmup does not need them (jvmup export).
-        if (System.getProperty('jvmup.credentials') != 'false') try {
-            def handlers = [pluginRepos, management.repositories, settings.buildscript.repositories] +
-                gradle.rootProject.allprojects.collectMany { [it.repositories, it.buildscript.repositories] }
-            def credentials = repositoryCredentials(handlers, settings.providers)
-            if (credentials) writePrivate(credentialsFile(gradle.rootProject.projectDir), JsonOutput.toJson(credentials))
-        } catch (Throwable ignored) {
+        if (System.getProperty('jvmup.credentials') != 'false') {
+            def problems = []
+            try {
+                def handlers = [pluginRepos, management.repositories, settings.buildscript.repositories] +
+                    gradle.rootProject.allprojects.collectMany { [it.repositories, it.buildscript.repositories] }
+                def credentials = repositoryCredentials(handlers, settings.providers, problems)
+                if (credentials) writePrivate(credentialsFile(gradle.rootProject.projectDir), JsonOutput.toJson(credentials))
+            } catch (Throwable e) {
+                problems << [error: e.class.name]
+            }
+            // Read by jvmup to warn that it could not read some credentials.
+            if (problems) problemsFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(problems.unique()), 'UTF-8')
         }
         exportFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(model), 'UTF-8')
     }
