@@ -175,7 +175,7 @@ func staticProject(root string, s *session) (*model.Project, error) {
 	if wrapper != nil {
 		project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, *wrapper)
 	}
-	project.ToolVersion = first(mavenVersion(nil, wrapper), s.mavenVersion)
+	project.ToolVersion = first(mavenVersion(nil, runningWrapper(root, wrapper)), s.mavenVersion)
 	extensions, err := coreExtensions(root)
 	if err != nil {
 		project.Warnings = append(project.Warnings, err.Error())

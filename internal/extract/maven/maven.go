@@ -44,7 +44,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	defer os.RemoveAll(tmp)
 
 	home, _ := os.UserHomeDir()
-	settings := metadata.FindMavenSettings(root, home)
+	// Maven has not run yet: the wrapper's version, if any, decides how
+	// .mvn/maven.config is read, for the messages of a failed run.
+	settings := metadata.FindMavenSettings(root, home, wrapperVersion(root))
 	command := mavenCommand(root, opts.Command, runtime.GOOS)
 	output := filepath.Join(tmp, "effective.xml")
 	cmd := mavenCmd(ctx, root, command, settings, effectiveGoal, "-Doutput="+output, "-Dverbose")
@@ -63,7 +65,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// Maven could not load the build (an unreachable parent POM, say)
 		// or could not start: report what the POM files on disk declare,
 		// with Maven's error.
-		if p, serr := staticProject(root, newSession(root, wrapperVersion(root), defaultSessionEnv(ctx, root, command, cmd.ProcessState != nil))); serr == nil {
+		if p, serr := staticProject(root, newSession(root, wrapperVersion(root), defaultSessionEnv(ctx, root, command, wrapperVersion(root), cmd.ProcessState != nil))); serr == nil {
 			return nil, &extract.PartialError{Project: p, Err: err}
 		}
 		return nil, err

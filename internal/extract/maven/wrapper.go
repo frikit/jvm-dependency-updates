@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -56,9 +57,10 @@ func wrapperDependency(root string) (*model.Dependency, error) {
 // in Maven 3, "org.apache.maven:maven-api-impl:<version>:super-pom-4.0.0" in Maven 4.
 var superPOM = regexp.MustCompile(`<!--\s*org\.apache\.maven:[A-Za-z0-9._-]+:([0-9][A-Za-z0-9._+-]*):super-pom\b`)
 
-// mavenVersion is the Maven version the build uses: the wrapper's
-// distribution, which the build declares, else the version of the Maven that
-// wrote the effective POM. "" when neither is known.
+// mavenVersion is the Maven version the build uses: the distribution of
+// wrapper (the properties of the wrapper that runs the build, or nil),
+// else the version of the Maven that wrote the effective POM. "" when
+// neither is known.
 func mavenVersion(effective []byte, wrapper *model.Dependency) string {
 	if wrapper != nil && wrapper.UncheckedReason == "" && wrapper.Version != "" {
 		return wrapper.Version
@@ -69,11 +71,25 @@ func mavenVersion(effective []byte, wrapper *model.Dependency) string {
 	return ""
 }
 
-// wrapperVersion is the Maven version of the build's wrapper, "" if there
-// is none or it names no version.
+// wrapperVersion is the Maven version of the wrapper that runs the build in
+// root, "" if there is none or it names no version.
 func wrapperVersion(root string) string {
-	if w, err := wrapperDependency(root); err == nil && w != nil && w.UncheckedReason == "" {
-		return w.Version
+	if w, err := wrapperDependency(root); err == nil {
+		return mavenVersion(nil, runningWrapper(root, w))
 	}
 	return ""
+}
+
+// runningWrapper returns w, the build's wrapper properties, when a wrapper
+// script runs the build, else nil: without mvnw jvmup runs mvn, and the
+// Maven version (which decides how .mvn/maven.config is read) is mvn's.
+func runningWrapper(root string, w *model.Dependency) *model.Dependency {
+	name := "mvnw"
+	if runtime.GOOS == "windows" {
+		name = "mvnw.cmd"
+	}
+	if extract.WrapperDir(root, name) == "" {
+		return nil
+	}
+	return w
 }

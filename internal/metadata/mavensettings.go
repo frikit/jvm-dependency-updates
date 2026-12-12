@@ -1,15 +1,16 @@
 package metadata
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // mavenFiles are the settings files Maven reads for a build: the global
@@ -39,6 +40,9 @@ type mavenEnv struct {
 	getenv   func(string) string
 	lookPath func(string) (string, error)
 	goos     string
+	// version is the version of the Maven that runs the build, "" if not
+	// known: it decides how .mvn/maven.config is split.
+	version string
 }
 
 var defaultMavenEnv = mavenEnv{getenv: os.Getenv, lookPath: exec.LookPath, goos: runtime.GOOS}
@@ -68,9 +72,12 @@ type MavenSettings struct {
 }
 
 // FindMavenSettings returns the settings files of the Maven build in dir,
-// as mavenSettingsFiles finds them for jvmup's lookups.
-func FindMavenSettings(dir, home string) MavenSettings {
-	f := mavenSettingsFiles(true, dir, home, defaultMavenEnv)
+// as mavenSettingsFiles finds them for jvmup's lookups. mavenVersion is the
+// version of the Maven that runs the build, "" if not known.
+func FindMavenSettings(dir, home, mavenVersion string) MavenSettings {
+	env := defaultMavenEnv
+	env.version = mavenVersion
+	f := mavenSettingsFiles(true, dir, home, env)
 	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest}
 }
 
@@ -98,7 +105,7 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	}
 	var config []argToken
 	if dir != "" {
-		for _, a := range mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config")) {
+		for _, a := range mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version) {
 			config = append(config, argToken{a, a})
 		}
 	}
@@ -136,8 +143,8 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 // master password: the settings.security system property, else
 // ~/.m2/settings-security.xml. For a Maven build the property is read from
 // -D options in .mvn/jvm.config, MAVEN_OPTS, .mvn/maven.config and
-// MAVEN_ARGS, a later source winning and, within one, the last option
-// (checked with Maven 3.10.3). As in plexus-sec-dispatcher, a leading ~ is
+// MAVEN_ARGS (from Maven 3.9), a later source winning and, within one, the
+// last option (checked with Maven 3.10.3). As in plexus-sec-dispatcher, a leading ~ is
 // the home directory. Other builds use the default file.
 func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	file := filepath.Join(home, ".m2", "settings-security.xml")
@@ -158,10 +165,12 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	property := p.value
 	var cli []string
 	if dir != "" {
-		cli = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"))
+		cli = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
 	}
-	for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-		cli = append(cli, a.value)
+	if readsMavenArgs(env.version) {
+		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+			cli = append(cli, a.value)
+		}
 	}
 	if v, set := defineOption(cli, "settings.security"); set {
 		property, ok = v, true
@@ -181,21 +190,16 @@ func defineOption(args []string, name string) (string, bool) {
 	var value string
 	var found bool
 	for i := 0; i < len(args); i++ {
-		a := args[i]
-		var def string
-		switch {
-		case a == "-D" || a == "--define":
+		def, inline, ok := mavenOption(args[i], "D", "define")
+		if !ok {
+			continue
+		}
+		if !inline {
 			if i+1 >= len(args) {
 				continue
 			}
 			i++
 			def = args[i]
-		case strings.HasPrefix(a, "--define="):
-			def = a[len("--define="):]
-		case strings.HasPrefix(a, "-D"):
-			def = a[2:]
-		default:
-			continue
 		}
 		k, v, hasValue := strings.Cut(def, "=")
 		if k != name {
@@ -263,18 +267,13 @@ type options struct {
 func settingsOptions(args []argToken) options {
 	o := options{used: make([]bool, len(args))}
 	for i := 0; i < len(args); i++ {
-		name, value, hasValue := strings.Cut(args[i].value, "=")
-		if !strings.HasPrefix(name, "--") {
-			// Short options take their value as the next argument only.
-			name, value, hasValue = args[i].value, "", false
-		}
 		var target *string
-		switch name {
-		case "-s", "--settings":
+		value, hasValue, ok := mavenOption(args[i].value, "s", "settings")
+		if ok {
 			target = &o.user
-		case "-gs", "--global-settings":
+		} else if value, hasValue, ok = mavenOption(args[i].value, "gs", "global-settings"); ok {
 			target = &o.global
-		default:
+		} else {
 			continue
 		}
 		if !hasValue {
@@ -295,24 +294,127 @@ func settingsOptions(args []argToken) options {
 	return o
 }
 
-// mavenConfigArgs splits .mvn/maven.config into arguments: one or more per
-// line, separated by white space, as Maven 3 reads it.
-func mavenConfigArgs(file string) []string {
-	f, err := os.Open(file)
+// readsLines reports whether the Maven version reads .mvn/maven.config one
+// argument per line, as Maven 3.9 and later do; earlier versions split the
+// file at white space. An unknown version is taken as a current one: Maven
+// 3.9 came out in January 2023, and a file whose lines each hold one
+// argument, which both read alike, is the only form that suits both.
+func readsLines(mavenVersion string) bool {
+	return mavenVersion == "" || version.Compare(mavenVersion, "3.9.0") >= 0
+}
+
+// readsMavenArgs reports whether the mvn script of the Maven version adds
+// MAVEN_ARGS to the command line, as Maven 3.9 and later do.
+func readsMavenArgs(mavenVersion string) bool { return readsLines(mavenVersion) }
+
+// mavenConfigArgs returns the arguments of .mvn/maven.config as the Maven of
+// that version reads them (checked with Maven 3.8.8 and 3.10.3). Maven 3.9
+// and later take each line that is not empty as one argument, as written,
+// and from 3.9.3 skip lines that start with #: the line "-s ci.xml" gives
+// -s the value " ci.xml". Earlier versions split the whole file at white
+// space, comments too. The arguments then go through Maven's CleanArgument.
+func mavenConfigArgs(file, mavenVersion string) []string {
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	text := string(data)
+	if !readsLines(mavenVersion) {
+		// String.split("\\s+"): Java's \s is ASCII white space only.
+		return cleanArgs(strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\n\x0b\f\r", r) }))
+	}
+	comments := mavenVersion == "" || version.Compare(mavenVersion, "3.9.3") >= 0
 	var args []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+	// Files.lines ends a line at \n, \r or \r\n.
+	for _, line := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n") {
+		if line != "" && !(comments && strings.HasPrefix(line, "#")) {
+			args = append(args, line)
+		}
+	}
+	return cleanArgs(args)
+}
+
+// cleanArgs is Maven's CleanArgument.cleanArgs, which every Maven 3 applies
+// to its arguments: an argument that starts with a double quote starts a
+// new one, to which the arguments that follow are added after a space; the
+// quote that opens it is removed, and the closing one only when it ends the
+// same argument.
+func cleanArgs(args []string) []string {
+	var cleaned []string
+	var current string
+	building := false
+	for _, arg := range args {
+		if strings.HasPrefix(arg, `"`) {
+			if building {
+				cleaned = append(cleaned, current)
+			}
+			current, building = arg[1:], true
+			if strings.HasSuffix(arg, `"`) {
+				// Maven fails on a lone quote; keep it empty.
+				current = strings.TrimSuffix(current, `"`)
+				cleaned = append(cleaned, current)
+				building = false
+			}
 			continue
 		}
-		args = append(args, strings.Fields(line)...)
+		if building {
+			current += " " + arg
+		} else {
+			cleaned = append(cleaned, arg)
+		}
 	}
-	return args
+	if building {
+		cleaned = append(cleaned, current)
+	}
+	return cleaned
+}
+
+// mavenOptionNames are the short and long names of Maven's command-line
+// options (CLIManager of Maven 3.8.8 and 3.10.3).
+var mavenOptionNames = map[string]bool{}
+
+func init() {
+	for _, n := range strings.Fields(`h help f file D define o offline v version q quiet X debug e errors
+		N non-recursive U update-snapshots UM update-metadata UA update-artifacts P activate-profiles
+		B batch-mode nsu no-snapshot-updates C strict-checksums c lax-checksums s settings
+		gs global-settings t toolchains gt global-toolchains ff fail-fast fae fail-at-end fn fail-never
+		rf resume-from pl projects am also-make amd also-make-dependents l log-file V show-version
+		emp encrypt-master-password ep encrypt-password T threads b builder ntp no-transfer-progress
+		itr ignore-transitive-repositories artifacts-update-policy metadata-update-policy
+		npr no-plugin-registry cpu check-plugin-updates up update-plugins npu no-plugin-updates
+		llr legacy-local-repository raw-streams color`) {
+		mavenOptionNames[n] = true
+	}
+}
+
+// mavenOption reads arg as Maven's command-line parser (commons-cli's
+// GnuParser) does, for the option of these names, short and long, without
+// hyphens. found is false when arg is not that option. One or two hyphens
+// may come before any name. An arg that names an option as a whole is that
+// option, and its value is the next argument (inline false); otherwise the
+// value follows = ("-s=x", "--settings=x"), or, after a hyphen and a
+// one-letter option, is the rest of arg ("-sx"; the .mvn/maven.config line
+// "-s x" of Maven 3.9 and later gives " x").
+func mavenOption(arg string, names ...string) (value string, inline, found bool) {
+	if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+		return "", false, false
+	}
+	opt, ok := strings.CutPrefix(arg, "--")
+	if !ok {
+		opt = arg[1:]
+	}
+	name, value, inline := "", "", false
+	if mavenOptionNames[opt] {
+		name = opt
+	} else if n, v, ok := strings.Cut(opt, "="); ok && mavenOptionNames[n] {
+		name, value, inline = n, v, true
+	} else if !strings.HasPrefix(arg, "--") && mavenOptionNames[arg[1:2]] {
+		name, value, inline = arg[1:2], arg[2:], true
+	}
+	if name == "" || !slices.Contains(names, name) {
+		return "", false, false
+	}
+	return value, inline, true
 }
 
 // globalSettings returns conf/settings.xml of the Maven installation the
@@ -397,30 +499,23 @@ type MavenInvocation struct {
 	JVMProperties map[string]string
 }
 
-// ReadMavenInvocation reads the options Maven takes for the build in dir.
-// Maven 3.9 and later read .mvn/maven.config one option per line, the line
-// as written (checked with Maven 3.10.3: "-Da=1 -Db=2" sets a to
-// "1 -Db=2"); older versions split it at white space (perLine false).
-func ReadMavenInvocation(dir string, perLine bool) MavenInvocation {
-	return readMavenInvocation(dir, perLine, defaultMavenEnv)
+// ReadMavenInvocation reads the options the Maven of version mavenVersion
+// ("" if not known) takes for the build in dir. .mvn/maven.config is split
+// as mavenConfigArgs splits it (checked with Maven 3.10.3: the line
+// "-Da=1 -Db=2" sets a to "1 -Db=2"); Maven before 3.9 ignores MAVEN_ARGS.
+func ReadMavenInvocation(dir, mavenVersion string) MavenInvocation {
+	env := defaultMavenEnv
+	env.version = mavenVersion
+	return readMavenInvocation(dir, env)
 }
 
-func readMavenInvocation(dir string, perLine bool, env mavenEnv) MavenInvocation {
+func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 	var inv MavenInvocation
-	file := filepath.Join(dir, ".mvn", "maven.config")
-	if perLine {
-		if data, err := os.ReadFile(file); err == nil {
-			for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-				if line != "" && !strings.HasPrefix(line, "#") {
-					inv.Config = append(inv.Config, line)
-				}
-			}
+	inv.Config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
+	if readsMavenArgs(env.version) {
+		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+			inv.Args = append(inv.Args, a.value)
 		}
-	} else {
-		inv.Config = mavenConfigArgs(file)
-	}
-	for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-		inv.Args = append(inv.Args, a.value)
 	}
 	jvm := map[string]jvmProperty{}
 	if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {

@@ -48,6 +48,7 @@ func TestMavenSettingsProvenance(t *testing.T) {
 		config     string
 		mavenArgs  string
 		goos       string
+		version    string
 		user       string // relative to the build, "" for the default
 		userFrom   string
 		globalFrom string
@@ -55,7 +56,10 @@ func TestMavenSettingsProvenance(t *testing.T) {
 		rest       string
 	}{
 		{name: "nothing named"},
-		{name: "maven.config only", config: "-s ci.xml\n", user: "ci.xml", userFrom: ".mvn/maven.config"},
+		{name: "maven.config only", config: "-s\nci.xml\n", user: "ci.xml", userFrom: ".mvn/maven.config"},
+		{name: "maven.config before 3.9", config: "-s ci.xml\n", version: "3.8.8", user: "ci.xml", userFrom: ".mvn/maven.config"},
+		{name: "attached values in MAVEN_ARGS", mavenArgs: "-sfast.xml -B -gs=g.xml", user: "fast.xml", userFrom: "MAVEN_ARGS",
+			globalFrom: "MAVEN_ARGS", args: []string{"-s", "fast.xml", "-gs", "g.xml"}, rest: "-B"},
 		{name: "MAVEN_ARGS only", mavenArgs: "-B -s fast.xml -ntp", user: "fast.xml", userFrom: "MAVEN_ARGS",
 			args: []string{"-s", "fast.xml"}, rest: "-B -ntp"},
 		{name: "MAVEN_ARGS wins over maven.config", config: "-s ci.xml\n", mavenArgs: "--settings=fast.xml",
@@ -77,7 +81,7 @@ func TestMavenSettingsProvenance(t *testing.T) {
 					return tc.mavenArgs
 				}
 				return ""
-			}, lookPath: noMvn, goos: tc.goos}
+			}, lookPath: noMvn, goos: tc.goos, version: tc.version}
 			got := mavenSettingsFiles(true, dir, home, env)
 			abs := func(p string) string { return filepath.Join(dir, filepath.FromSlash(p)) }
 			wantUser := filepath.Join(home, ".m2", "settings.xml")

@@ -163,7 +163,8 @@ files, as Maven reads them:
   `--global-settings` from `.mvn/maven.config` and `MAVEN_ARGS`. A file
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
   path is resolved from the build root; `${maven.multiModuleProjectDirectory}`
-  and `${user.home}` are expanded.
+  and `${user.home}` are expanded. `.mvn/maven.config` is read as the Maven
+  that runs reads it (see [below](#how-mvnmavenconfig-is-read)).
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. That is the wrapper's distribution in
   `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`) when the build has `mvnw`,
@@ -193,6 +194,32 @@ never names a file you did not name: without `-s`, Maven reads
 `~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
 quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`
 script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
+
+#### How `.mvn/maven.config` is read
+
+jvmup splits `.mvn/maven.config` as the Maven that runs the build splits it
+(checked with Maven 3.8.8 and 3.10.3). The version is the model's
+`toolVersion`: the wrapper's Maven, else the Maven that ran. When it is not
+known, jvmup reads the file as Maven 3.9 and later
+do: every current Maven does, and a file with one option or value per line
+reads the same under both rules.
+
+* **Maven 3.9 and later** take each line as one argument, exactly as
+  written; Maven 3.9.3 and later skip lines that start with `#`. The line
+  `-s ci.xml` gives `-s` the value ` ci.xml`, with a leading space, so Maven
+  and jvmup both stop with "settings file does not exist". Put the option
+  and its value on separate lines, or write `-sci.xml` or `--settings=ci.xml`.
+  The line `-gs g.xml` is not an option at all; Maven stops on it.
+* **Maven before 3.9** splits the whole file at white space. A comment line
+  is split too, and Maven stops on it.
+
+Either way, Maven then joins an argument that starts with `"` with the ones
+after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and
+jvmup does the same. `-sci.xml`, `-s=ci.xml`, `--settings=ci.xml` and
+`-gs=g.xml` all name the file, in `.mvn/maven.config` and in `MAVEN_ARGS`.
+The `-Dsettings.security=...` line follows the same rules: with Maven 3.9
+and later, the rest of the line is the value. Maven before 3.9 ignores
+`MAVEN_ARGS`, so jvmup does not read `-Dsettings.security` there for it.
 
 **Encrypted passwords.** A server or proxy password encrypted with
 `settings-security.xml` (the `{...}` that `mvn --encrypt-password` prints,
@@ -459,8 +486,8 @@ In ISO-8859-1 every byte is one character: the UTF-8 bytes of `é` are read
 as `Ã©`, as the tool reads them. In UTF-8 a byte that is not valid UTF-8
 becomes U+FFFD, as in Java. A `\uXXXX` escape gives the same character
 under either. How the character then goes over the wire is the tool's
-own: Gradle sends `?` for each non-ASCII character of a password, where
-jvmup sends UTF-8, so use ASCII credentials with Gradle.
+own, and jvmup sends it the same way: see
+[Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire).
 
 * **Leiningen.** As Leiningen's `add-repo-auth` does, for every
   repository that is searched (the defaults, `:repositories`,
@@ -552,9 +579,11 @@ jvmup sends UTF-8, so use ASCII credentials with Gradle.
   replaces an `Authorization` header: JeKa overwrites the header of a URL
   repository, and sends a named repository both, Basic first. A header
   whose value uses an undefined property, or that is not a valid HTTP
-  header, is skipped with a warning naming its key. JeKa's HTTP client
-  sends each non-ASCII character of a header value as `?`; jvmup sends
-  UTF-8.
+  header, is skipped with a warning naming its key. jvmup sends a named
+  repository's `Authorization` header after Basic authentication, as a
+  second `Authorization` line, as JeKa does. Header values are sent as JeKa's
+  HTTP client sends them (see
+  [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
 
   `jeka.repos.<name>.realm` changes nothing: JeKa 0.11.73 and later send
   the credentials with the first request, whatever the realm, and so does
@@ -632,12 +661,54 @@ the repository ID upper-cased with every character other than `A–Z` and
 `JVMUP_REPO_COMPANY_RELEASES_USERNAME`, `mySecure` →
 `JVMUP_REPO_MYSECURE_USERNAME`). Each one overrides only its own field.
 
+### Non-ASCII characters on the wire
+
+Build tools do not all send a non-ASCII character of a username, password
+or header value the same way. Some send `?` in its place, so the
+repository rejects a password that is right in the file. jvmup encodes
+credentials as the build tool does, from every source (also
+`JVMUP_REPO_<ID>_*`), so a password that fails in the build fails in jvmup
+too, and one that works works.
+
+| Tool | Basic authentication | Header values | How it was checked |
+|---|---|---|---|
+| Gradle (8.5, 9.9.4) | US-ASCII: every non-ASCII character is `?` | ISO-8859-1; U+0080–U+009F and characters above U+00FF are `?` (Apache HttpCore) | observed on the wire; source (`HttpClientConfigurer`) |
+| Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?` | as Gradle | observed on the wire; source (maven-resolver `credentialEncoding`) |
+| Maven before 3.9 (Wagon) | UTF-8 | as Gradle | observed on the wire with 3.8.8 |
+| JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 (plain `http://`) each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire (HTTP/1.1); source (JDK 21 HPACK) for HTTP/2 |
+| sbt, Mill, scala-cli, bleep, Pants (coursier) | UTF-8 | UTF-8 | observed on the wire (sbt 1.11.7, scala-cli 1.19.0); source (coursier 2.1.27) |
+| Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1 | as Gradle | source |
+| Groovy Grape 5.0, Ant with Ivy 2.5 (the JDK's Basic authentication) | ISO-8859-1 | — | source (JDK 21) |
+| bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
+| Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
+
+jvmup does not read header credentials from Gradle (`HttpHeaderCredentials`)
+or from Maven's `<httpHeaders>`; the header column matters for the tools whose
+headers it reads (JeKa, bleep, Mill).
+
+So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
+UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. Over `https://`, jvmup
+takes JeKa's client to use HTTP/2, as it does when the repository offers
+it; a repository that speaks only HTTP/1.1 gets `?` from JeKa where jvmup
+sends the byte. When a repository rejects credentials that the tool sends
+with `?`, the message says so:
+`(credentials from settings.xml server corp were rejected; Maven sends some
+characters of the password as '?', and so did jvmup)`. It never shows the
+password or the character.
+
+Not followed: sbt with `useCoursier := false` (Ivy) sends ISO-8859-1 where
+jvmup sends UTF-8 as for coursier; the JDK sends UTF-8 instead of
+ISO-8859-1 when the repository's challenge asks for `charset="UTF-8"`; and
+Maven 3.9.x (before resolver 2.0.27) with `aether.connector.http.preemptiveAuth`
+sends US-ASCII. Use ASCII credentials to stay clear of all of these.
+
 ### When a repository refuses
 
 A 401 or 403 says what happened, never the secret:
 
 * credentials were sent: `(credentials from settings.xml server corp were
-  rejected)` (403: `have no access`), naming the source;
+  rejected)` (403: `have no access`), naming the source, and whether the
+  tool sends some of their characters as `?`;
 * none were found: the `JVMUP_REPO_*` names to set, and any source that
   was skipped (`settings.xml server corp ignored: ${env.REPO_TOKEN} is not
   defined`, `COURSIER_CREDENTIALS ignored: entry 2 is not "host

@@ -218,7 +218,7 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 	if wrapper != nil {
 		project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, *wrapper)
 	}
-	project.ToolVersion = mavenVersion(data, wrapper)
+	project.ToolVersion = mavenVersion(data, runningWrapper(root, wrapper))
 	extensions, err := coreExtensions(root)
 	if err != nil {
 		return nil, err

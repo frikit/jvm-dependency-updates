@@ -83,11 +83,13 @@ too, in either of these ways:
 MAVEN_ARGS="-s $HOME/.m2/corp-settings.xml" jvmup
 ```
 
-or a line in `.mvn/maven.config` in the build root (Maven then uses it for
-every run, not only jvmup's):
+or two lines in `.mvn/maven.config` in the build root (Maven then uses
+them for every run, not only jvmup's). Maven 3.9 and later read one
+argument per line, so `-s` and the path go on separate lines:
 
 ```text
--s ${user.home}/.m2/corp-settings.xml
+-s
+${user.home}/.m2/corp-settings.xml
 ```
 
 jvmup passes a `-s` from `MAVEN_ARGS` to Maven itself, so it works with

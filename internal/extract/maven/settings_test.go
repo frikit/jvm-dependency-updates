@@ -242,7 +242,7 @@ func TestBuildError(t *testing.T) {
 	fast := filepath.Join(home, ".m2", "corp-settings.xml")
 	writeFile(t, filepath.Join(home, "exists.xml"), "<settings/>", 0600)
 	exists := filepath.Join(home, "exists.xml")
-	hint := `run jvmup with MAVEN_ARGS="-s <file>", or add the line "-s <file>" to .mvn/maven.config.`
+	hint := `run jvmup with MAVEN_ARGS="-s <file>", or add the lines "-s" and "<file>" to .mvn/maven.config.`
 	for _, tc := range []struct {
 		name     string
 		output   string

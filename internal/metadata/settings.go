@@ -36,6 +36,8 @@ type server struct {
 	// headers are sent with each request to the repository's host; an
 	// Authorization header replaces Basic authentication. Values are secrets.
 	headers map[string]string
+	// extraAuthorization is model.Credential's ExtraAuthorization.
+	extraAuthorization string
 	// realm and optional hold build credentials back until the repository
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
@@ -182,7 +184,9 @@ func readSettings(opts Options) (settings, error) {
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
 		s.notes = append(s.notes, notes...)
 	}
-	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, defaultMavenEnv)
+	mavenEnv := defaultMavenEnv
+	mavenEnv.version = opts.ToolVersion
+	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
 	// Maven's effective settings, when the export asked Maven for them,
 	// replace the files: they hold whatever Maven was given, also through
 	// ~/.mavenrc, a wrapper or Maven 4's project settings.
@@ -195,7 +199,7 @@ func readSettings(opts Options) (settings, error) {
 	} else if err := s.readMavenFiles(files, home); err != nil {
 		return s, err
 	}
-	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, defaultMavenEnv), dir: opts.ProjectDir})
+	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
 	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
 	if s.mirrorMode == coursierMirrors {
@@ -602,6 +606,7 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 		c.realm, c.optional = "", false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
+		c.extraAuthorization = ""
 	}
 	if user, ok := os.LookupEnv(prefix + "USERNAME"); ok {
 		c.Username = user
@@ -645,8 +650,8 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 }
 
 func fromBuild(bc model.Credential) server {
-	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, source: bc.Source,
-		realm: bc.Realm, optional: bc.Optional}
+	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
+		source: bc.Source, realm: bc.Realm, optional: bc.Optional}
 }
 
 // coursierFor returns the first coursier credential for u with this realm

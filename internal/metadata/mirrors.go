@@ -310,9 +310,14 @@ func settingsMirrorMode(tool, toolVersion string, getenv func(string) string) mi
 	return mavenMirrors
 }
 
+var toolNames = map[string]string{"maven": "Maven", "clojure": "the Clojure CLI", "ant": "Ant", "scripts": "the script runner"}
+
 // toolName names a build tool in messages.
 func toolName(tool string) string {
 	if n, ok := noMirrorTools[tool]; ok {
+		return n
+	}
+	if n, ok := toolNames[tool]; ok {
 		return n
 	}
 	return tool

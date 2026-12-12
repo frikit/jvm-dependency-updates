@@ -105,6 +105,7 @@ func TestMavenSecurityFile(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
 		maven                      bool
+		version                    string
 		jvmConfig, mavenConfig     string
 		mavenOpts, mavenArgs, want string
 	}{
@@ -116,7 +117,15 @@ func TestMavenSecurityFile(t *testing.T) {
 		{name: "MAVEN_ARGS over maven.config", maven: true, mavenConfig: "-Dsettings.security=/config.xml", mavenArgs: "-Dsettings.security=/args.xml", want: "/args.xml"},
 		{name: "last in MAVEN_ARGS", maven: true, mavenArgs: "-Dsettings.security=/a.xml -D settings.security=/b.xml", want: "/b.xml"},
 		{name: "--define", maven: true, mavenArgs: "--define=settings.security=/c.xml -Dother=1", want: "/c.xml"},
-		{name: "--define value", maven: true, mavenConfig: "--define settings.security=/d.xml", want: "/d.xml"},
+		{name: "--define value", maven: true, mavenConfig: "--define\nsettings.security=/d.xml", want: "/d.xml"},
+		{name: "before 3.9: --define value on one line", maven: true, version: "3.8.8", mavenConfig: "--define settings.security=/d.xml", want: "/d.xml"},
+		// Maven 3.10.3 reads the line "--define settings.security=/d.xml"
+		// as one unknown option.
+		{name: "3.9+: --define value on one line", maven: true, mavenConfig: "--define settings.security=/d.xml", want: def},
+		{name: "3.9+: the rest of the line is the value", maven: true, mavenConfig: "-Dsettings.security=/a.xml -Dx=1\n", want: "/a.xml -Dx=1"},
+		{name: "before 3.9: split at white space", maven: true, version: "3.8.8", mavenConfig: "-Dsettings.security=/a.xml -Dx=1\n", want: "/a.xml"},
+		{name: "before 3.9: MAVEN_ARGS is ignored", maven: true, version: "3.8.8", mavenConfig: "-Dsettings.security=/config.xml", mavenArgs: "-Dsettings.security=/args.xml", want: "/config.xml"},
+		{name: "--define=", maven: true, mavenConfig: "-define=settings.security=/e.xml", want: "/e.xml"},
 		{name: "tilde", maven: true, mavenArgs: "-Dsettings.security=~/sec.xml", want: home + "/sec.xml"},
 		{name: "relative is kept", maven: true, mavenArgs: "-Dsettings.security=sec.xml", want: "sec.xml"},
 		{name: "empty", maven: true, mavenArgs: "-Dsettings.security=", want: ""},
@@ -126,7 +135,7 @@ func TestMavenSecurityFile(t *testing.T) {
 			writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig, ".mvn/maven.config": tc.mavenConfig})
 			env := mavenEnv{getenv: func(k string) string {
 				return map[string]string{"MAVEN_OPTS": tc.mavenOpts, "MAVEN_ARGS": tc.mavenArgs}[k]
-			}, goos: "linux"}
+			}, goos: "linux", version: tc.version}
 			if got := mavenSecurityFile(tc.maven, dir, home, env); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
