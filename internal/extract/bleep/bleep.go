@@ -65,6 +65,7 @@ func (e Extractor) extract(dir string, opts extract.Options, goos, home string, 
 	extract.AddScalafmt(b.project, root, buildModuleName, []model.Repository{model.MavenCentral})
 	if !opts.SkipBuildConfig {
 		b.addCredentials(configDir(goos, home, lookupEnv))
+		b.privateTokens(lookupEnv)
 	}
 	return b.project, nil
 }
@@ -146,7 +147,8 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 				return lineErr(item, "resolver type %q is not maven, ivy or maven-folder", kind)
 			}
 		}
-		u, err := redact.Repository(uri)
+		scheme, location := privateScheme(uri)
+		u, err := redact.Repository(location)
 		if redact.Refused(err) {
 			b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s:%d: %v", b.file, item.Line, err))
 			continue
@@ -155,11 +157,16 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 			return lineErr(item, "resolver needs a URI")
 		}
 		id := name
-		if id == "" {
+		switch {
+		case id != "":
+		case scheme != "":
+			// The URI as written: the HTTPS address is bleep's, not the user's.
+			id = redact.URL(strings.TrimSpace(uri))
+		default:
 			id = u.String()
 		}
 		b.repos = append(b.repos, model.Repository{ID: id, URL: u.String(), Layout: layout})
-		b.resolvers = append(b.resolvers, resolver{id: id, uri: uri, host: u.Host})
+		b.resolvers = append(b.resolvers, resolver{id: id, uri: uri, host: u.Host, scheme: scheme, line: item.Line})
 	}
 	for _, r := range b.repos {
 		if strings.TrimSuffix(r.URL, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
@@ -577,6 +584,34 @@ func (b *build) addBleepVersion(doc *yamlite.Node) {
 // credentials up by this URI, before jvmup removes any user info.
 type resolver struct {
 	id, uri, host string
+	// scheme is a private repository scheme (github, gitlab,
+	// artifactregistry); line is where the resolver is written.
+	scheme string
+	line   int
+}
+
+// privateSchemes are bleep's PrivateRepoScheme values: the command that
+// prints the token bleep sends, and the user name it sends it with.
+var privateSchemes = map[string]struct{ command, user string }{
+	"artifactregistry": {"gcloud auth print-access-token", "oauth2accesstoken"},
+	"github":           {"gh auth token", "token"},
+	"gitlab":           {"glab config get token --host <host>", "Private-Token"},
+}
+
+// privateScheme returns the private scheme of a resolver URI and the HTTPS
+// URL bleep resolves it to (PrivateRepoScheme.toHttpsUri): github://owner/repo
+// is https://maven.pkg.github.com/owner/repo, the others keep their host and
+// path. Other URIs come back unchanged, with no scheme.
+func privateScheme(uri string) (string, string) {
+	// java.net.URI keeps the scheme's case, and bleep looks it up as is.
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(uri), "://")
+	if _, private := privateSchemes[scheme]; !ok || !private {
+		return "", uri
+	}
+	if scheme == "github" {
+		return scheme, "https://maven.pkg.github.com/" + rest
+	}
+	return scheme, "https://" + rest
 }
 
 // configDir is the directory of bleep's user config.yaml, as bleep finds it.
@@ -605,8 +640,9 @@ func configDir(goos, home string, lookupEnv func(string) (string, bool)) string 
 // addCredentials reads the authentications of bleep's config.yaml and adds
 // the user, password and headers of each whose URI is a resolver's. As in
 // coursier, Basic authentication needs both a user and a password, and an
-// Authorization header replaces it. Realms are not read: the credentials
-// are sent with the first request. A file jvmup cannot read is reported
+// Authorization header replaces it. A realm or optional: true holds them
+// back until the repository asks, as coursier does. Resolvers with a private
+// scheme take no authentications. A file jvmup cannot read is reported
 // without the parser's message, which could quote a secret.
 func (b *build) addCredentials(dir string) {
 	if dir == "" || len(b.resolvers) == 0 {
@@ -635,6 +671,9 @@ func (b *build) addCredentials(dir string) {
 		return
 	}
 	for _, r := range b.resolvers {
+		if r.scheme != "" {
+			continue
+		}
 		for _, e := range auths.Entries {
 			if !sameURI(e.Key, r.uri) {
 				continue
@@ -648,11 +687,56 @@ func (b *build) addCredentials(dir string) {
 			}
 			c := model.Credential{RepositoryID: r.id, Host: r.host, Username: user, Password: pass,
 				Source: "bleep config.yaml authentication for " + redact.URL(e.Key)}
+			var ok bool
+			if c.Realm, c.Optional, ok = b.holdBack(where, e.Value); !ok {
+				break
+			}
 			c.Headers = b.headers(where, e.Value.Get("headers"))
 			extract.AddCredentials(b.project, c)
 			break
 		}
 	}
+}
+
+// privateTokens warns about resolvers whose token bleep gets by running a
+// command line tool (gcloud, gh or glab): jvmup runs no such tool, and says
+// how to give the token instead, unless it is given.
+func (b *build) privateTokens(lookupEnv func(string) (string, bool)) {
+	for _, r := range b.resolvers {
+		if s, ok := privateSchemes[r.scheme]; ok {
+			prefix := extract.EnvPrefix(r.id)
+			if _, set := lookupEnv(prefix + "PASSWORD"); set {
+				continue
+			}
+			b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s:%d: bleep sends resolver %s the token that `%s` prints, and jvmup does not run it; set %sUSERNAME=%s and %sPASSWORD to that token",
+				b.file, r.line, r.id, s.command, prefix, s.user, prefix))
+		}
+	}
+}
+
+// holdBack reads an authentication's realm and optional, which make
+// coursier hold it back until the repository asks for credentials. A value
+// bleep cannot read makes bleep reject its config.yaml; jvmup skips the
+// entry with a warning.
+func (b *build) holdBack(where string, n *yamlite.Node) (realm string, optional bool, ok bool) {
+	if r := n.Get("realm"); !r.Null() {
+		if realm, ok = r.Text(); !ok {
+			b.project.Warnings = append(b.project.Warnings, where+": realm is not a string; the authentication is not used")
+			return "", false, false
+		}
+	}
+	if o := n.Get("optional"); !o.Null() {
+		// YAML 1.2, which bleep reads, spells booleans in three cases.
+		switch v, _ := o.Text(); v {
+		case "true", "True", "TRUE":
+			optional = true
+		case "false", "False", "FALSE":
+		default:
+			b.project.Warnings = append(b.project.Warnings, where+": optional is not true or false; the authentication is not used")
+			return "", false, false
+		}
+	}
+	return realm, optional, true
 }
 
 // headers reads an authentication's headers map. A header that cannot be
@@ -668,7 +752,7 @@ func (b *build) headers(where string, n *yamlite.Node) map[string]string {
 	out := map[string]string{}
 	for _, h := range n.Entries {
 		value, ok := h.Value.Text()
-		if !ok || !validHeader(h.Key, value) {
+		if !ok || !extract.ValidHeader(h.Key, value) {
 			b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s: header %q is not a valid HTTP header; it is not sent", where, h.Key))
 			continue
 		}
@@ -679,25 +763,6 @@ func (b *build) headers(where string, n *yamlite.Node) map[string]string {
 		return nil
 	}
 	return out
-}
-
-// validHeader reports whether net/http can send the header: a token name
-// and a value without control characters other than tab.
-func validHeader(name, value string) bool {
-	if name == "" {
-		return false
-	}
-	for _, c := range []byte(name) {
-		if c <= ' ' || c >= 0x7f || strings.IndexByte(`"(),/:;<=>?@[\]{}`, c) >= 0 {
-			return false
-		}
-	}
-	for _, c := range []byte(value) {
-		if c < ' ' && c != '\t' || c == 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 // sameURI compares URIs as java.net.URI.equals does, which is how bleep

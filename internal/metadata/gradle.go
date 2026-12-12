@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 )
 
 // gradleProperty is a Gradle project property and where it was read.
@@ -38,7 +40,8 @@ func readGradleProperties(projectDir, home string, getenv func(string) string, e
 			}
 			continue
 		}
-		for k, v := range parseProperties(string(data)) {
+		// Gradle loads it from an InputStream: ISO-8859-1.
+		for k, v := range parseProperties(javaprops.Latin1(data)) {
 			props[k] = gradleProperty{v, f.source}
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -27,7 +28,9 @@ func (p *props) define(name, value string) {
 
 func (p *props) addFile(path string) {
 	if data, err := os.ReadFile(path); err == nil {
-		p.sources = append(p.sources, propSource{file: data})
+		// Ant's <property file> and Ivy's <properties file> load it from an
+		// InputStream: ISO-8859-1.
+		p.sources = append(p.sources, propSource{file: []byte(javaprops.Latin1(data))})
 	}
 }
 

@@ -28,3 +28,37 @@ func TestHostID(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvPrefix(t *testing.T) {
+	for id, want := range map[string]string{
+		"corp":               "JVMUP_REPO_CORP_",
+		"company-releases":   "JVMUP_REPO_COMPANY_RELEASES_",
+		"github://acme/libs": "JVMUP_REPO_GITHUB___ACME_LIBS_",
+		"mySecure9":          "JVMUP_REPO_MYSECURE9_",
+	} {
+		if got := EnvPrefix(id); got != want {
+			t.Errorf("EnvPrefix(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestValidHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        bool
+	}{
+		{"X-Token", "a b\tc", true},
+		{"x.token", "v", true},
+		{"", "v", false},
+		{"Bad Name", "v", false},
+		{"Bad:Name", "v", false},
+		{"X-é", "v", false},
+		{"X-Token", "line\nbreak", false},
+		{"X-Token", "del\x7f", false},
+		{"X-Token", "café", true},
+	} {
+		if got := ValidHeader(tc.name, tc.value); got != tc.want {
+			t.Errorf("ValidHeader(%q, %q) = %v", tc.name, tc.value, got)
+		}
+	}
+}

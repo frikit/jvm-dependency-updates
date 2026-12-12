@@ -49,6 +49,14 @@ func TestCredentials(t *testing.T) {
 			corpURL: "https://corp.example.com/maven",
 		},
 		{
+			// bld reads its property files as UTF-8: a lone Latin-1 byte is
+			// U+FFFD (#14).
+			name:    "property files are UTF-8",
+			files:   map[string]string{"local.properties": "bld.repo.corp=https://corp.example.com/maven\nbld.repo.corp.username=\xc3\xa9mile\nbld.repo.corp.password=s3cret-\xe9\n"},
+			want:    []string{"corp corp.example.com \u00e9mile:s3cret-\uFFFD"},
+			corpURL: "https://corp.example.com/maven",
+		},
+		{
 			name:    "local.properties wins over the user's bld.properties",
 			files:   map[string]string{"local.properties": "bld.repo.corp.password=s3cret-local\n"},
 			bld:     "bld.repo.corp=https://corp.example.com/maven\nbld.repo.corp.username=bob\nbld.repo.corp.password=s3cret-home\n",

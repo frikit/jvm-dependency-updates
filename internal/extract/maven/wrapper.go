@@ -9,6 +9,7 @@ import (
 	"regexp"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -34,7 +35,8 @@ func wrapperDependency(root string) (*model.Dependency, error) {
 		Group: "org.apache.maven", Artifact: "apache-maven", Kind: model.KindBuildDep,
 		Source: &model.Source{File: file, Line: 1}, UncheckedReason: "Maven wrapper has no distributionUrl",
 	}
-	value, line, found := extract.Property(data, "distributionUrl")
+	// The wrapper loads it from an InputStream: ISO-8859-1.
+	value, line, found := extract.Property([]byte(javaprops.Latin1(data)), "distributionUrl")
 	if !found {
 		return d, nil
 	}

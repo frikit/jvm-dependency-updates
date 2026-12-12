@@ -150,3 +150,65 @@ func hex4(s string) (rune, bool) {
 	}
 	return r, true
 }
+
+// Latin1 decodes a file as Properties.load(InputStream) does: as ISO-8859-1,
+// each byte the character of the same code point. Gradle, JeKa, sbt, Ant,
+// Ivy and the wrappers read their .properties files this way, so a UTF-8
+// "é" in them is the two characters "Ã©".
+func Latin1(data []byte) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, c := range data {
+		b.WriteRune(rune(c))
+	}
+	return b.String()
+}
+
+// UTF8 decodes a file as a Java Reader for UTF-8 does (bld, Amper, coursier
+// on JDK 18 and later): each maximal part of an invalid sequence becomes
+// one U+FFFD, as the JDK's decoder replaces them.
+func UTF8(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	var b strings.Builder
+	for len(data) > 0 {
+		r, n := utf8.DecodeRune(data)
+		if r == utf8.RuneError && n == 1 {
+			n = invalidPrefix(data)
+		}
+		b.WriteRune(r)
+		data = data[n:]
+	}
+	return b.String()
+}
+
+// invalidPrefix is the length of the maximal subpart of the invalid
+// sequence data starts with: a lead byte and the continuation bytes that
+// could still have completed it. Unlike the Unicode standard, the JDK takes
+// an encoded surrogate (ED A0..BF ..) as one invalid sequence.
+func invalidPrefix(data []byte) int {
+	need, lo, hi := 0, byte(0x80), byte(0xBF)
+	switch c := data[0]; {
+	case c >= 0xC2 && c <= 0xDF:
+		need = 1
+	case c == 0xE0:
+		need, lo = 2, 0xA0
+	case c >= 0xE1 && c <= 0xEF:
+		need = 2
+	case c == 0xF0:
+		need, lo = 3, 0x90
+	case c == 0xF4:
+		need, hi = 3, 0x8F
+	case c >= 0xF1 && c <= 0xF3:
+		need = 3
+	}
+	n := 1
+	for ; n <= need && n < len(data); n++ {
+		if data[n] < lo || data[n] > hi {
+			break
+		}
+		lo, hi = 0x80, 0xBF
+	}
+	return n
+}

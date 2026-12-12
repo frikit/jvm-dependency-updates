@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -57,7 +58,8 @@ func readCoursierMirrors(goos, home string, getenv func(string) string) ([]cours
 			warnings = append(warnings, "coursier mirror file "+f+" cannot be read")
 			continue
 		}
-		m, w := parseCoursierMirrors(string(data), f)
+		// coursier loads it from an InputStream: ISO-8859-1.
+		m, w := parseCoursierMirrors(javaprops.Latin1(data), f)
 		mirrors = append(mirrors, m...)
 		warnings = append(warnings, w...)
 	}

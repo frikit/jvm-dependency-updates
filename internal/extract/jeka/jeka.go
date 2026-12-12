@@ -4,8 +4,11 @@ package jeka
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -55,6 +59,9 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, enviro
 		env: environment(environ), readCreds: !opts.SkipBuildConfig}
 	x.readGlobal(home)
 	x.readSystemProperties()
+	if err := x.readAppended(root); err != nil {
+		return nil, err
+	}
 	if err := x.base(root); err != nil {
 		return nil, err
 	}
@@ -75,14 +82,31 @@ type extractor struct {
 
 // readSystemProperties reads the Java system properties the environment
 // gives the JeKa JVM: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, then JEKA_OPTS,
-// which the jeka launchers pass to java as one argument. -D options on the
-// jeka command line are not known here.
+// which the jeka launchers pass to java as one argument.
 func (x *extractor) readSystemProperties() {
 	lookup := func(k string) (string, bool) { v, ok := x.env[k]; return v, ok }
 	x.sysprops, _ = extract.LauncherProperties(lookup)
 	if opts := x.env["JEKA_OPTS"]; opts != "" {
 		extract.SystemProperties(x.sysprops, []string{opts})
 	}
+}
+
+// readAppended adds the -D options of the jeka.cmd._append* properties,
+// which JeKa appends to its command line (CmdLineArgs), in key order; it
+// sets them as system properties, over the others, before it reads the
+// repositories of the project's dependencies. -D options typed on the
+// command line itself are not known here.
+func (x *extractor) readAppended(root string) error {
+	p, err := loadProps(root)
+	if err != nil {
+		return err
+	}
+	p = x.withEnvironment(p)
+	for _, key := range p.keys("jeka.cmd._append") {
+		value, _ := p.get(key)
+		extract.SystemProperties(x.sysprops, extract.JVMOptions(value))
+	}
+	return nil
 }
 
 // environment exposes environment variables as JeKa does: under their own
@@ -116,7 +140,7 @@ func (x *extractor) readGlobal(home string) {
 		dir = filepath.Join(home, ".jeka")
 	}
 	file := filepath.Join(dir, "global.properties")
-	data, err := os.ReadFile(file)
+	data, err := readLatin1(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s cannot be read; its properties are not used", file))
 	}
@@ -146,11 +170,21 @@ func (x *extractor) withEnvironment(p *props) *props {
 	return &q
 }
 
+// readLatin1 reads a .properties file as JeKa does, from an InputStream:
+// ISO-8859-1, returned as UTF-8.
+func readLatin1(file string) ([]byte, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(javaprops.Latin1(data)), nil
+}
+
 func loadProps(dir string) (*props, error) {
 	p := &props{}
 	for d := dir; ; d = filepath.Dir(d) {
 		file := filepath.Join(d, propertiesFile)
-		data, err := os.ReadFile(file)
+		data, err := readLatin1(file)
 		if errors.Is(err, os.ErrNotExist) {
 			if d == dir && filepath.Dir(d) != d {
 				p.files, p.paths = append(p.files, nil), append(p.paths, file)
@@ -210,6 +244,34 @@ func (p *props) lookup(key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// keys lists the property names that start with prefix in every source, as
+// JkProperties.getAllStartingWith finds them, sorted.
+func (p *props) keys(prefix string) []string {
+	seen := map[string]bool{}
+	add := func(key string) {
+		if strings.HasPrefix(key, prefix) {
+			seen[key] = true
+		}
+	}
+	for k := range p.sysprops {
+		add(k)
+	}
+	for k := range p.env {
+		add(k)
+	}
+	for i, data := range append(p.files, p.global) {
+		for _, e := range javaprops.Parse(string(data)) {
+			// A key starting with _ is its own directory's only.
+			if k, own := strings.CutPrefix(e.Key, "_"); own && i == 0 {
+				add(k)
+			} else if !own {
+				add(e.Key)
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 var placeholder = regexp.MustCompile(`\$\{([^}]+)\}`)
@@ -342,38 +404,89 @@ func (x *extractor) repositories(p *props) []model.Repository {
 	return repos
 }
 
-// credential adds the <prefix>.username and <prefix>.password JeKa sends to
-// repository id. A username alone is sent with an empty password. A value with a placeholder no property defines is not sent; the
-// warning names the key, never the value.
+// credential adds what JeKa sends to repository id: Basic authentication
+// from <prefix>.username and <prefix>.password, and the headers
+// <prefix>.headers.<name>. A value with a placeholder no property defines is
+// not sent; the warning names the key, never the value.
 func (x *extractor) credential(p *props, prefix, id, host string) {
 	if !x.readCreds {
 		return
 	}
 	user, _ := p.get(prefix + ".username")
-	if user == "" {
-		return
-	}
 	pass, _ := p.get(prefix + ".password")
 	for _, kv := range [][2]string{{"username", user}, {"password", pass}} {
 		if placeholder.MatchString(kv[1]) {
 			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %s.%s uses an undefined property; no credentials are sent to repository %s", p.paths[0], prefix, kv[0], id))
-			return
+			user, pass = "", ""
+			break
 		}
 	}
-	extract.AddCredentials(x.project, model.Credential{RepositoryID: id, Host: host, Username: user, Password: pass,
-		Source: "JeKa properties " + prefix + ".username and .password"})
+	x.add(p, prefix, id, host, user, pass, "JeKa properties "+prefix+".username and .password")
 }
+
+// add adds the credentials and headers JeKa sends to repository id. As in
+// JkRepoCredentials, Basic authentication is sent unless the username and
+// the password are both blank, and it replaces an Authorization header:
+// JeKa overwrites the header of a URL in jeka.repos.download, and sends a
+// named repository both, Basic first.
+func (x *extractor) add(p *props, prefix, id, host, user, pass, source string) {
+	c := model.Credential{RepositoryID: id, Host: host, Source: source}
+	c.Headers = x.headers(p, prefix, id)
+	if len(c.Headers) > 0 {
+		c.Source = "JeKa properties " + prefix + ".headers.*"
+	}
+	if !blank(user) || !blank(pass) {
+		c.Source = source
+		maps.DeleteFunc(c.Headers, func(name, _ string) bool { return name == "Authorization" })
+		if user != "" {
+			c.Username, c.Password = user, pass
+		} else {
+			if c.Headers == nil {
+				c.Headers = map[string]string{}
+			}
+			c.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+pass))
+		}
+	}
+	if len(c.Headers) == 0 {
+		c.Headers = nil
+	}
+	extract.AddCredentials(x.project, c)
+}
+
+// headers reads <prefix>.headers.<name> from every source JeKa reads.
+func (x *extractor) headers(p *props, prefix, id string) map[string]string {
+	var out map[string]string
+	for _, key := range p.keys(prefix + ".headers.") {
+		name := strings.TrimPrefix(key, prefix+".headers.")
+		value, _ := p.get(key)
+		switch {
+		case placeholder.MatchString(value):
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %s uses an undefined property; it is not sent to repository %s", p.paths[0], key, id))
+		case !extract.ValidHeader(name, value):
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %s is not a valid HTTP header; it is not sent to repository %s", p.paths[0], key, id))
+		default:
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[http.CanonicalHeaderKey(name)] = value
+		}
+	}
+	return out
+}
+
+// blank is JkUtilsString.isBlank: empty once String.trim removes every
+// character up to the space.
+func blank(s string) bool { return strings.TrimFunc(s, func(r rune) bool { return r <= ' ' }) == "" }
 
 // githubCredential adds what JeKa sends to its jekaGithub alias: the
 // GITHUB_TOKEN variable when it is not blank (user GITHUB_TOKEN), else
-// jeka.repos.jekaGithub.username and .password.
+// jeka.repos.jekaGithub.username and .password, and its headers.
 func (x *extractor) githubCredential(p *props) {
 	if !x.readCreds {
 		return
 	}
-	if token := x.env["GITHUB_TOKEN"]; strings.TrimSpace(token) != "" {
-		extract.AddCredentials(x.project, model.Credential{RepositoryID: jekaGithub.ID, Host: "maven.pkg.github.com", Username: "GITHUB_TOKEN", Password: token,
-			Source: "the GITHUB_TOKEN environment variable"})
+	if token := x.env["GITHUB_TOKEN"]; !blank(token) {
+		x.add(p, "jeka.repos.jekaGithub", jekaGithub.ID, "maven.pkg.github.com", "GITHUB_TOKEN", token, "the GITHUB_TOKEN environment variable")
 		return
 	}
 	x.credential(p, "jeka.repos.jekaGithub", jekaGithub.ID, "maven.pkg.github.com")

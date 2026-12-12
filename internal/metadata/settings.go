@@ -36,10 +36,17 @@ type server struct {
 	// headers are sent with each request to the repository's host; an
 	// Authorization header replaces Basic authentication. Values are secrets.
 	headers map[string]string
+	// realm and optional hold build credentials back until the repository
+	// asks for them (model.Credential's Realm and Optional).
+	realm    string
+	optional bool
 }
 
 // sends reports whether a request carries these credentials.
 func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
+
+// held reports whether the credentials wait for the repository to ask.
+func (c server) held() bool { return c.sends() && (c.realm != "" || c.optional) }
 
 // mavenProxy is a settings.xml <proxy>.
 type mavenProxy struct {
@@ -397,7 +404,8 @@ func readProperties(path string) (string, server, error) {
 	if err != nil {
 		return "", server{}, err
 	}
-	props := javaprops.Map(string(data))
+	// sbt loads it from an InputStream (IO.load): ISO-8859-1.
+	props := javaprops.Map(javaprops.Latin1(data))
 	get := func(keys ...string) string {
 		for _, k := range keys {
 			if v, ok := props[k]; ok {
@@ -572,7 +580,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
 	if hasUser || hasPass {
-		// The variables win over a build's Authorization header.
+		// The variables win over a build's Authorization header, and are
+		// sent with the first request.
+		c.realm, c.optional = "", false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 	}
@@ -603,7 +613,7 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
 			if declared && id != "" && bc.RepositoryID == id && (bc.Host == "" || sameHost) {
-				return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, source: bc.Source}, true
+				return fromBuild(bc), true
 			}
 			continue
 		}
@@ -612,9 +622,14 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 		}
 	}
 	if byHost != nil {
-		return server{Username: byHost.Username, Password: byHost.Password, headers: byHost.Headers, source: byHost.Source}, true
+		return fromBuild(*byHost), true
 	}
 	return server{}, false
+}
+
+func fromBuild(bc model.Credential) server {
+	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, source: bc.Source,
+		realm: bc.Realm, optional: bc.Optional}
 }
 
 // coursierFor returns the first coursier credential for u with this realm

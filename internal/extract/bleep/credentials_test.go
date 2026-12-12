@@ -57,8 +57,23 @@ authentications:
 			want: []string{
 				"https://repo.example.com/libs-release repo.example.com alice:s3cret-a",
 				"corp corp.example.com:8443 bob:s3cret-b X-Token=s3cret-header",
-				"https://ivy.example.com/ivy ivy.example.com carol:s3cret-c",
+				"https://ivy.example.com/ivy ivy.example.com carol:s3cret-c realm=Ivy",
 			},
+		},
+		{
+			// coursier holds these back until the repository asks (#14).
+			name: "realm and optional",
+			config: "authentications:\n  https://repo.example.com/libs-release:\n    user: alice\n    password: s3cret-a\n    optional: true\n" +
+				"  https://ivy.example.com/ivy:\n    headers: {X-Token: s3cret-x}\n    realm: \"Corp Realm\"\n    optional: False\n",
+			want: []string{"https://repo.example.com/libs-release repo.example.com alice:s3cret-a optional",
+				"https://ivy.example.com/ivy ivy.example.com : X-Token=s3cret-x realm=Corp Realm"},
+		},
+		{
+			name: "unreadable realm or optional",
+			config: "authentications:\n  https://repo.example.com/libs-release:\n    user: alice\n    password: s3cret-a\n    optional: yes\n" +
+				"  https://ivy.example.com/ivy:\n    user: u\n    password: s3cret-p\n    realm: [s3cret-r]\n",
+			warnings: []string{"authentication for https://repo.example.com/libs-release: optional is not true or false; the authentication is not used",
+				"authentication for https://ivy.example.com/ivy: realm is not a string; the authentication is not used"},
 		},
 		{
 			name: "a trailing slash or another path does not match",
@@ -133,6 +148,12 @@ authentications:
 					line := c.RepositoryID + " " + c.Host + " " + c.Username + ":" + c.Password
 					for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
 						line += " " + k + "=" + c.Headers[k]
+					}
+					if c.Realm != "" {
+						line += " realm=" + c.Realm
+					}
+					if c.Optional {
+						line += " optional"
 					}
 					got = append(got, line)
 				}
@@ -281,5 +302,76 @@ func TestSameURI(t *testing.T) {
 		if got := sameURI(tc.a, tc.b); got != tc.want {
 			t.Errorf("sameURI(%q, %q) = %v", tc.a, tc.b, got)
 		}
+	}
+}
+
+// Resolvers with bleep's private schemes are searched at the HTTPS address
+// bleep gives them (PrivateRepoScheme.toHttpsUri). Their token comes from
+// gcloud, gh or glab, which jvmup does not run: a warning says how to give
+// it (#14).
+func TestPrivateSchemes(t *testing.T) {
+	const build = `resolvers:
+  - github://acme/libs
+  - name: gar
+    type: maven
+    uri: artifactregistry://europe-maven.pkg.dev/proj/repo
+  - gitlab://gitlab.example.com/api/v4/projects/42/packages/maven
+  - GitHub://acme/other
+projects:
+  app:
+    dependencies: com.example:lib:1.0
+`
+	dir := write(t, map[string]string{"bleep.yaml": build})
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".config", "bleep")
+	if err := os.MkdirAll(cfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Entries keyed by a private URI carry an account, never a password.
+	config := "authentications:\n  artifactregistry://europe-maven.pkg.dev/proj:\n    account: me@example.com\n  github://acme/libs:\n    user: s3cret-u\n    password: s3cret-p\n"
+	if err := os.WriteFile(filepath.Join(cfg, "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := func(name string) (string, bool) {
+		if name == "JVMUP_REPO_GITLAB___GITLAB_EXAMPLE_COM_API_V4_PROJECTS_42_PACKAGES_MAVEN_PASSWORD" {
+			return "s3cret-t", true
+		}
+		return "", false
+	}
+	p, err := Extractor{}.extract(dir, extract.Options{}, "linux", home, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repos []string
+	for _, r := range p.Modules[0].Repositories {
+		repos = append(repos, r.ID+" "+r.URL)
+	}
+	want := []string{
+		"github://acme/libs https://maven.pkg.github.com/acme/libs",
+		"gar https://europe-maven.pkg.dev/proj/repo",
+		"gitlab://gitlab.example.com/api/v4/projects/42/packages/maven https://gitlab.example.com/api/v4/projects/42/packages/maven",
+	}
+	if len(repos) < 3 || !reflect.DeepEqual(repos[:3], want) {
+		t.Errorf("repositories %q, want %q first", repos, want)
+	}
+	if p.Build != nil {
+		t.Errorf("credentials %v for private resolvers", p.Build.Credentials)
+	}
+	warnings := strings.Join(p.Warnings, "\n")
+	for _, w := range []string{
+		"bleep sends resolver github://acme/libs the token that `gh auth token` prints, and jvmup does not run it; set JVMUP_REPO_GITHUB___ACME_LIBS_USERNAME=token and JVMUP_REPO_GITHUB___ACME_LIBS_PASSWORD to that token",
+		"bleep sends resolver gar the token that `gcloud auth print-access-token` prints, and jvmup does not run it; set JVMUP_REPO_GAR_USERNAME=oauth2accesstoken and JVMUP_REPO_GAR_PASSWORD to that token",
+	} {
+		if !strings.Contains(warnings, w) {
+			t.Errorf("warnings %q lack %q", p.Warnings, w)
+		}
+	}
+	if strings.Contains(warnings, "gitlab://") || strings.Contains(warnings, "s3cret") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	// java.net.URI keeps the scheme's case: GitHub:// is no private scheme
+	// to bleep.
+	if strings.Contains(warnings, "GitHub://") {
+		t.Errorf("GitHub:// taken as private: %q", p.Warnings)
 	}
 }
