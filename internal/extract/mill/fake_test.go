@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // scriptedMill is the fake Mill of JVMUP_FAKE_MILL=script. It answers from
@@ -26,7 +27,7 @@ import (
 // the file "calls".
 //
 // The run of jvmup's plugin (see fakePlugin) writes the file "plugin" to the
-// plugin's output file, or {"modules":[]} when there is none.
+// plugin's output file, or every module with Maven Central when there is none.
 func scriptedMill(args []string) int {
 	dir := os.Getenv("JVMUP_FAKE_DIR")
 	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -99,7 +100,7 @@ func fakePlugin(dir string) int {
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "plugin"))
 	if err != nil {
-		data = []byte(`{"modules":[]}`)
+		data = defaultPluginOutput(dir)
 	}
 	if string(data) == "ERROR" {
 		fmt.Fprintln(os.Stderr, "[error] Cannot resolve external module jvmup.MillRepositories https://u:hidden-pw@repo.example/")
@@ -109,6 +110,45 @@ func fakePlugin(dir string) int {
 		return 1
 	}
 	return 0
+}
+
+// defaultPluginOutput is what the plugin reports for the modules of the
+// "show" or "fallback" answer: their repositories task after Maven Central,
+// with the credentials of a URL moved to its Authentication, as coursier
+// does.
+func defaultPluginOutput(dir string) []byte {
+	repos := map[string][]pluginRepo{}
+	for _, f := range []string{"show", "fallback"} {
+		var values map[string]json.RawMessage
+		if data, err := os.ReadFile(filepath.Join(dir, f)); err == nil && json.Unmarshal(data, &values) == nil {
+			for k, raw := range values {
+				name, task := "", k
+				if i := strings.LastIndex(k, "."); i >= 0 {
+					name, task = k[:i], k[i+1:]
+				}
+				if repos[name] == nil {
+					repos[name] = []pluginRepo{{Type: "maven", Root: "https://repo1.maven.org/maven2"}}
+				}
+				var rs []string
+				if task != "repositories" || json.Unmarshal(raw, &rs) != nil {
+					continue
+				}
+				for _, r := range rs {
+					pr := pluginRepo{Type: "maven", Root: redact.URL(r)}
+					if user, password, _, ok := urlCredentials(r); ok {
+						pr.Auth = &pluginAuth{User: user, Password: password}
+					}
+					repos[name] = append(repos[name], pr)
+				}
+			}
+		}
+	}
+	out := pluginOutput{}
+	for name, rs := range repos {
+		out.Modules = append(out.Modules, pluginModule{Name: name, Exact: true, Repositories: rs})
+	}
+	data, _ := json.Marshal(out)
+	return data
 }
 
 // scripted sets up the fake Mill with the given answers and returns the

@@ -105,8 +105,9 @@ func TestRepositoryCredentials(t *testing.T) {
 	}
 }
 
-// A build whose credentials are in its repository URLs: the check gets them,
-// jvmup export does not, and neither the model nor %v shows them.
+// A build whose credentials are in its repository URLs, and jvmup's plugin
+// cannot run: the check gets them from the repositories task, jvmup export
+// does not, and neither the model nor %v shows them.
 func TestExtractRepositoryCredentials(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
@@ -114,6 +115,7 @@ func TestExtractRepositoryCredentials(t *testing.T) {
 		"resolve": "core.mvnDeps\ncore.repositories\n",
 		"show":    `{"core.mvnDeps":["g:a:1"],"core.repositories":["https://reader:pw-7f3e@repo.example/m2/"]}`,
 		"meta":    `{}`,
+		"plugin":  "ERROR",
 	})
 	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin})
 	if err != nil {

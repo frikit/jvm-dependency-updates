@@ -404,8 +404,10 @@ Your build files are not changed.
   case.
 * **Side effects.** Mill runs without its daemon for that one run, so a
   running daemon keeps its loaded build. The run writes the meta-build's
-  and the evaluated tasks' entries in `out/`; your next Mill run
-  re-evaluates those few tasks, which takes under a second.
+  and the evaluated tasks' entries in `out/`, and the plugin's own
+  `out/jvmup.MillRepositories/` (no credentials are stored there); your
+  next Mill run re-evaluates those few tasks, which took under a second in
+  our tests. Each export starts Mill once more, which takes a few seconds.
 * **When the plugin cannot run** (no network to resolve Mill's own
   meta-build, a Mill release that breaks it), each module's `repositories`
   task is used instead, with a warning. Repositories added in

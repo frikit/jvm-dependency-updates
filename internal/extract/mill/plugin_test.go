@@ -320,3 +320,33 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(data) + "\n"
 }
+
+// A module the plugin does not report keeps its repositories task, with a
+// warning; one whose repositoriesTask failed has its own warning only.
+func TestExtractModuleMissingFromPlugin(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"resolve": "app.mvnDeps\nlib.mvnDeps\nbad.mvnDeps\nmvnDeps\n",
+		"show":    `{"app.mvnDeps":["g:a:1"],"lib.mvnDeps":["g:l:1"],"bad.mvnDeps":["g:b:1"],"mvnDeps":["g:r:1"]}`,
+		"meta":    `{}`,
+		"plugin": `{"modules":[{"name":"","exact":true,"repositories":[{"type":"maven","root":"https://root.example/m2"}]},
+		  {"name":"app","exact":true,"repositories":[{"type":"maven","root":"https://app.example/m2"}]},{"name":"bad","error":"boom"}]}`,
+	})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"could not evaluate repositoriesTask of Mill module bad, so its repositories task is used: boom",
+		"jvmup's Mill plugin did not report the repositories of modules lib, so their repositories task is used: repositories added in repositoriesTask are not searched",
+	}
+	if !reflect.DeepEqual(p.Warnings, want) {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	for _, m := range p.Modules {
+		if m.Name == rootModule && m.Repositories[0].ID != "root.example" || m.Name == "lib" && m.Repositories[0] != model.MavenCentral {
+			t.Errorf("%s: %v", m.Name, m.Repositories)
+		}
+	}
+}

@@ -8,8 +8,10 @@
 # with. The jar is compiled from MillRepositories.scala next to it, against
 # Mill 1.0.6 with that Mill's Scala version: Mill keeps plugins binary
 # compatible within 1.x, so it runs on every later Mill 1.x (it was checked
-# on 1.0.0, 1.0.6, 1.3.1 and 1.4.1). Mill 1.0.6 is the oldest with the
-# coursier the plugin needs; on 1.0.0 that part fails and jvmup falls back.
+# on 1.0.0, 1.0.6, 1.3.1 and 1.4.1). The coursier of Mill 1.0.0 has no
+# CoursierEnv, which the plugin uses to put back the default repositories;
+# there that part fails and jvmup falls back unless COURSIER_REPOSITORIES
+# is set.
 #
 # The script also records the source's SHA-256 in jvmup-mill.jar.sha256; a
 # unit test fails when the source changed and the jar was not rebuilt.

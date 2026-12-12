@@ -7,6 +7,7 @@ package mill
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -155,10 +156,23 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			var w []string
 			resolved, w = resolvedModules(out)
 			p.Warnings = append(p.Warnings, w...)
+			// Modules the plugin did not list at all (failed ones have a
+			// warning of their own) are named, since nothing else would be.
+			reported := map[string]bool{}
+			for _, m := range out.Modules {
+				reported[cmp.Or(m.Name, rootModule)] = true
+			}
+			var missed []string
 			for i, m := range p.Modules {
-				if r, ok := resolved[m.Name]; ok && r.exact {
+				r, ok := resolved[m.Name]
+				if ok && r.exact {
 					p.Modules[i].Repositories = r.repos
+				} else if !reported[m.Name] {
+					missed = append(missed, m.Name)
 				}
+			}
+			if len(missed) > 0 {
+				p.Warnings = append(p.Warnings, "jvmup's Mill plugin did not report the repositories of modules "+strings.Join(missed, ", ")+", so their repositories task is used: repositories added in repositoriesTask are not searched")
 			}
 		}
 	}
