@@ -3,9 +3,11 @@ package bleep
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,7 +56,7 @@ authentications:
 `,
 			want: []string{
 				"https://repo.example.com/libs-release repo.example.com alice:s3cret-a",
-				"corp corp.example.com:8443 bob:s3cret-b",
+				"corp corp.example.com:8443 bob:s3cret-b X-Token=s3cret-header",
 				"https://ivy.example.com/ivy ivy.example.com carol:s3cret-c",
 			},
 		},
@@ -73,13 +75,26 @@ authentications:
 `,
 		},
 		{
-			name:   "user without password",
-			config: "authentications:\n  https://repo.example.com/libs-release:\n    user: dave\n",
-			want:   []string{"https://repo.example.com/libs-release repo.example.com dave:"},
+			// coursier builds Basic authentication from both or none.
+			name:     "user without password",
+			config:   "authentications:\n  https://repo.example.com/libs-release:\n    user: dave\n",
+			warnings: []string{"config.yaml: line 2: authentication for https://repo.example.com/libs-release has a user or a password alone; bleep sends no Basic authentication"},
 		},
 		{
-			name:   "header-only authentication sends nothing",
-			config: "authentications:\n  https://repo.example.com/libs-release:\n    headers:\n      Authorization: Bearer s3cret-t\n",
+			name: "header authentication (#9)",
+			config: "authentications:\n  https://repo.example.com/libs-release:\n    headers:\n      Authorization: Bearer s3cret-t\n      X-Team: \"a b\"\n" +
+				"  https://ivy.example.com/ivy:\n    user: u\n    password: s3cret-p\n    headers: {X-Token: s3cret-x}\n",
+			want: []string{"https://repo.example.com/libs-release repo.example.com : Authorization=Bearer s3cret-t X-Team=a b",
+				"https://ivy.example.com/ivy ivy.example.com u:s3cret-p X-Token=s3cret-x"},
+		},
+		{
+			name: "headers that cannot be sent",
+			config: "authentications:\n  https://repo.example.com/libs-release:\n    headers:\n      \"Bad Name\": s3cret-1\n      X-Nested: {a: s3cret-2}\n      X-Ok: \"s3cret-3\"\n" +
+				"  https://ivy.example.com/ivy:\n    headers: [s3cret-4]\n",
+			want: []string{"https://repo.example.com/libs-release repo.example.com : X-Ok=s3cret-3"},
+			warnings: []string{`authentication for https://repo.example.com/libs-release: header "Bad Name" is not a valid HTTP header`,
+				`authentication for https://repo.example.com/libs-release: header "X-Nested" is not a valid HTTP header`,
+				"authentication for https://ivy.example.com/ivy: headers is not a map"},
 		},
 		{
 			name:   "no authentications",
@@ -115,7 +130,11 @@ authentications:
 			var got []string
 			if p.Build != nil {
 				for _, c := range p.Build.Credentials {
-					got = append(got, c.RepositoryID+" "+c.Host+" "+c.Username+":"+c.Password)
+					line := c.RepositoryID + " " + c.Host + " " + c.Username + ":" + c.Password
+					for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
+						line += " " + k + "=" + c.Headers[k]
+					}
+					got = append(got, line)
 				}
 			}
 			if !reflect.DeepEqual(got, tc.want) {

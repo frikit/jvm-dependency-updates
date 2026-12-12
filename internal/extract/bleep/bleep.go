@@ -602,9 +602,11 @@ func configDir(goos, home string, lookupEnv func(string) (string, bool)) string 
 }
 
 // addCredentials reads the authentications of bleep's config.yaml and adds
-// the user and password of each whose URI is a resolver's. Headers and
-// realms are not read. A file jvmup cannot read is reported without the
-// parser's message, which could quote a secret.
+// the user, password and headers of each whose URI is a resolver's. As in
+// coursier, Basic authentication needs both a user and a password, and an
+// Authorization header replaces it. Realms are not read: the credentials
+// are sent with the first request. A file jvmup cannot read is reported
+// without the parser's message, which could quote a secret.
 func (b *build) addCredentials(dir string) {
 	if dir == "" || len(b.resolvers) == 0 {
 		return
@@ -636,13 +638,64 @@ func (b *build) addCredentials(dir string) {
 			if !sameURI(e.Key, r.uri) {
 				continue
 			}
-			user, _ := e.Value.Get("user").Text()
-			pass, _ := e.Value.Get("password").Text()
-			extract.AddCredentials(b.project, model.Credential{RepositoryID: r.id, Host: r.host, Username: user, Password: pass,
-				Source: "bleep config.yaml authentication for " + redact.URL(e.Key)})
+			where := fmt.Sprintf("%s: line %d: authentication for %s", file, e.Line, redact.URL(e.Key))
+			user, hasUser := e.Value.Get("user").Text()
+			pass, hasPass := e.Value.Get("password").Text()
+			if hasUser != hasPass {
+				b.project.Warnings = append(b.project.Warnings, where+" has a user or a password alone; bleep sends no Basic authentication")
+				user, pass = "", ""
+			}
+			c := model.Credential{RepositoryID: r.id, Host: r.host, Username: user, Password: pass,
+				Source: "bleep config.yaml authentication for " + redact.URL(e.Key)}
+			c.Headers = b.headers(where, e.Value.Get("headers"))
+			extract.AddCredentials(b.project, c)
 			break
 		}
 	}
+}
+
+// headers reads an authentication's headers map. A header that cannot be
+// sent is skipped with a warning naming it, never its value.
+func (b *build) headers(where string, n *yamlite.Node) map[string]string {
+	if n.Null() {
+		return nil
+	}
+	if n.Kind != yamlite.Map {
+		b.project.Warnings = append(b.project.Warnings, where+": headers is not a map; no headers are sent")
+		return nil
+	}
+	out := map[string]string{}
+	for _, h := range n.Entries {
+		value, ok := h.Value.Text()
+		if !ok || !validHeader(h.Key, value) {
+			b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s: header %q is not a valid HTTP header; it is not sent", where, h.Key))
+			continue
+		}
+		out[h.Key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// validHeader reports whether net/http can send the header: a token name
+// and a value without control characters other than tab.
+func validHeader(name, value string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range []byte(name) {
+		if c <= ' ' || c >= 0x7f || strings.IndexByte(`"(),/:;<=>?@[\]{}`, c) >= 0 {
+			return false
+		}
+	}
+	for _, c := range []byte(value) {
+		if c < ' ' && c != '\t' || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // sameURI compares URIs as java.net.URI.equals does, which is how bleep

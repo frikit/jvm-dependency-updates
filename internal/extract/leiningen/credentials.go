@@ -17,6 +17,7 @@ import (
 type repo struct {
 	model.Repository
 	settings edn.Value // the {:url ...} map; Nil for ["id" "url"]
+	raw      string    // the URL as written, which credentials are matched against
 	line     int
 	mirror   bool
 }
@@ -95,7 +96,7 @@ func (p *parser) readMirrors(v edn.Value) {
 		if r, err := clojure.AddRepository(nil, id, raw.Str); err != nil {
 			p.warnf(raw.Line, "mirror %s: %v; the repositories it mirrors are not searched", k, err)
 		} else {
-			m.repo, m.usable = repo{Repository: r[0], settings: spec, line: k.Line, mirror: true}, true
+			m.repo, m.usable = repo{Repository: r[0], settings: spec, raw: raw.Str, line: k.Line, mirror: true}, true
 		}
 		p.mirrors = append(p.mirrors, m)
 	}
@@ -123,13 +124,15 @@ func (p *parser) mirror(repos []repo) []repo {
 }
 
 // credentials resolves the :username and :password of each repository
-// that is searched, as Leiningen's resolve-credentials does, except that
-// :gpg (~/.lein/credentials.clj.gpg) is not decrypted.
+// that is searched, as Leiningen's add-repo-auth does: the :auth profile's
+// :repository-auth entry for the URL is merged over the repository's map,
+// then :env, :env/name and :gpg values are resolved, and :creds :gpg fills
+// in from ~/.lein/credentials.clj.gpg what the map does not give.
 func (p *parser) credentials(repos []repo) []model.Credential {
 	var out []model.Credential
 	seen := map[string]bool{}
 	for _, r := range repos {
-		if r.settings.Kind != edn.Map || seen[r.ID+" "+r.URL] {
+		if seen[r.ID+" "+r.URL] {
 			continue
 		}
 		seen[r.ID+" "+r.URL] = true
@@ -140,25 +143,53 @@ func (p *parser) credentials(repos []repo) []model.Credential {
 	return out
 }
 
+func (p *parser) warn(msg string) { p.warnings = append(p.warnings, msg) }
+
 func (p *parser) credential(r repo) (model.Credential, bool) {
 	what := "repository " + r.ID
 	if r.mirror {
 		what = "mirror " + r.ID
 	}
-	creds, _ := r.settings.Get("creds")
-	gpg := creds.Kind == edn.Keyword && creds.Str == "gpg"
+	// The settings as Leiningen merges them: the :auth profile wins.
+	settings := map[string]edn.Value{}
+	for _, key := range []string{"username", "password", "creds"} {
+		if v, ok := r.settings.Get(key); ok {
+			settings[key] = v
+		}
+	}
 	var hows []string
+	if auth, ok := p.auth.match(r.raw); ok {
+		for _, key := range []string{"username", "password", "creds"} {
+			if v, ok := auth.Get(key); ok {
+				settings[key] = v
+			}
+		}
+		hows = append(hows, ":auth profile in "+p.auth.file)
+	}
+	if len(settings) == 0 {
+		return model.Credential{}, false
+	}
+	var gpgCreds edn.Value
+	var gpgWhy string
+	if creds := settings["creds"]; creds.Kind == edn.Keyword && creds.Str == "gpg" {
+		gpgCreds, gpgWhy = p.gpgMatch(r.raw)
+	}
 	values := map[string]string{}
 	for _, key := range []string{"username", "password"} {
-		v, given := r.settings.Get(key)
+		v, given := settings[key]
 		if v.Kind == edn.Nil {
 			given = false
 		}
-		value, how, ok, why := lookup(key, v)
-		if !ok && gpg {
-			// :creds :gpg fills in what the map does not resolve.
-			why = append(why, ":creds :gpg (~/.lein/credentials.clj.gpg is not read)")
-			given = true
+		var value, how string
+		var ok bool
+		var why []string
+		if given {
+			value, how, ok, why = p.lookup(key, v, r.raw)
+		} else if g, found := gpgCreds.Get(key); found && g.Kind == edn.String {
+			// :creds :gpg fills in what the map does not give.
+			value, how, ok = g.Str, ":creds :gpg", true
+		} else if gpgWhy != "" {
+			why, given = []string{":creds :gpg (" + gpgWhy + ")"}, true
 		}
 		switch {
 		case ok:
@@ -178,17 +209,35 @@ func (p *parser) credential(r repo) (model.Credential, bool) {
 	}
 	u, _ := url.Parse(r.URL) // AddRepository has parsed it
 	source := "project.clj " + what
+	if r.settings.Kind != edn.Map {
+		source = "Leiningen " + what
+	}
 	if len(hows) > 0 {
-		source += " (" + strings.Join(hows, ", ") + ")"
+		source += " (" + strings.Join(slices.Compact(hows), ", ") + ")"
 	}
 	return model.Credential{RepositoryID: r.ID, Host: strings.ToLower(u.Host), Username: values["username"], Password: values["password"], Source: source}, true
 }
 
+// gpgMatch returns the credentials.clj.gpg entry for url, or why there is
+// none.
+func (p *parser) gpgMatch(url string) (edn.Value, string) {
+	auth, err := p.gpg.get(p.warn)
+	if err != nil {
+		return edn.Value{}, err.Error()
+	}
+	v, ok := auth.match(url)
+	if !ok {
+		return edn.Value{}, "no entry in " + auth.file + " matches the repository URL"
+	}
+	return v, ""
+}
+
 // lookup resolves one :username or :password value: a string; :env, the
-// variable LEIN_<KEY>; :env/name, the variable NAME; or a vector of these,
-// the first that resolves. how names the keyword used, never the value; why
-// says what did not resolve.
-func lookup(key string, v edn.Value) (value, how string, ok bool, why []string) {
+// variable LEIN_<KEY>; :env/name, the variable NAME; :gpg, the entry for
+// the URL in credentials.clj.gpg; or a vector of these, the first that
+// resolves. how names the keyword used, never the value; why says what did
+// not resolve.
+func (p *parser) lookup(key string, v edn.Value, url string) (value, how string, ok bool, why []string) {
 	switch {
 	case v.Kind == edn.Nil:
 		return "", "", false, nil
@@ -204,10 +253,17 @@ func lookup(key string, v edn.Value) (value, how string, ok bool, why []string) 
 		}
 		return "", "", false, []string{"environment variable " + name + " is not set"}
 	case v.Kind == edn.Keyword && v.Str == "gpg":
-		return "", "", false, []string{":gpg (~/.lein/credentials.clj.gpg is not read)"}
+		entry, whyNot := p.gpgMatch(url)
+		if whyNot != "" {
+			return "", "", false, []string{":gpg (" + whyNot + ")"}
+		}
+		if g, found := entry.Get(key); found && g.Kind == edn.String {
+			return g.Str, ":gpg", true, nil
+		}
+		return "", "", false, []string{":gpg (the entry has no :" + key + ")"}
 	case v.Kind == edn.Vector:
 		for _, item := range v.Items {
-			value, how, ok, more := lookup(key, item)
+			value, how, ok, more := p.lookup(key, item, url)
 			if ok {
 				return value, how, true, nil
 			}

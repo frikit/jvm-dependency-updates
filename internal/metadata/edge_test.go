@@ -196,3 +196,29 @@ func TestMavenConfigArgs(t *testing.T) {
 		t.Errorf("missing file: %q", got)
 	}
 }
+
+// sbt reads its credentials files with java.util.Properties, trims the
+// values and takes the first of several key names (Credentials.loadCredentials).
+func TestSbtCredentialsFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, host, user, pass string
+	}{
+		{"plain", "realm=r\nhost=repo.example.com\nuser=alice\npassword=s3cret\n", "repo.example.com", "alice", "s3cret"},
+		{"escapes decoded, values trimmed", "host = repo.example.com \nuser=\\u0061lice\npassword=p\\u0040ss \t\n", "repo.example.com", "alice", "p@ss"},
+		{"other key names", "hostname=h\nuser.name=u\npwd=p\n", "h", "u", "p"},
+		{"first key name wins", "passwd=4\npass=3\npwd=2\npassword=1\nusername=b\nuser=a\nhostname=y\nhost=x\n", "x", "a", "1"},
+		{"continuation", "host=repo.\\\n  example.com\n", "repo.example.com", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".credentials")
+			writeFile(t, path, tc.text)
+			host, c, err := readProperties(path)
+			if err != nil || host != tc.host || c.Username != tc.user || c.Password != tc.pass {
+				t.Errorf("got %q %q %q %v", host, c.Username, c.Password, err)
+			}
+		})
+	}
+	if _, _, err := readProperties(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("no error for a missing file")
+	}
+}

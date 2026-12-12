@@ -26,17 +26,17 @@ type Options struct {
 
 // AddCredentials appends credentials the build declares to p.Build, in
 // order and without repeating an identical entry: the same repository is
-// often declared by several modules. Entries without a username are
-// dropped, since jvmup never sends them.
+// often declared by several modules. Entries without a username or a
+// header are dropped, since jvmup never sends them.
 func AddCredentials(p *model.Project, creds ...model.Credential) {
 	for _, c := range creds {
-		if c.Username == "" {
+		if c.Empty() {
 			continue
 		}
 		if p.Build == nil {
 			p.Build = &model.BuildConfig{}
 		}
-		if !slices.Contains(p.Build.Credentials, c) {
+		if !slices.ContainsFunc(p.Build.Credentials, c.Equal) {
 			p.Build.Credentials = append(p.Build.Credentials, c)
 		}
 	}

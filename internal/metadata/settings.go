@@ -1,10 +1,10 @@
 package metadata
 
 import (
-	"bufio"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 )
@@ -32,7 +33,13 @@ type server struct {
 	file string
 	// passOnRedirect and httpsOnly are coursier's options of the same names.
 	passOnRedirect, httpsOnly bool
+	// headers are sent with each request to the repository's host; an
+	// Authorization header replaces Basic authentication. Values are secrets.
+	headers map[string]string
 }
+
+// sends reports whether a request carries these credentials.
+func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
 
 // mavenProxy is a settings.xml <proxy>.
 type mavenProxy struct {
@@ -343,36 +350,26 @@ func readMavenSettings(file, home string, required bool) (settings, error) {
 	return s, nil
 }
 
+// readProperties reads an sbt credentials file as sbt's
+// Credentials.loadCredentials does: a java.util.Properties file whose values
+// sbt trims, with the first of several key names that is set.
 func readProperties(path string) (string, server, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", server{}, err
 	}
-	defer f.Close()
-	var host string
-	var c server
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		i := strings.IndexAny(line, "=: \t")
-		if i < 0 {
-			continue
+	props := javaprops.Map(string(data))
+	get := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := props[k]; ok {
+				// Java's String.trim: every character up to the space.
+				return strings.TrimFunc(v, func(r rune) bool { return r <= ' ' })
+			}
 		}
-		key := line[:i]
-		val := strings.TrimSpace(line[i:])
-		if strings.HasPrefix(val, "=") || strings.HasPrefix(val, ":") {
-			val = strings.TrimSpace(val[1:])
-		}
-		switch key {
-		case "host":
-			host = val
-		case "user":
-			c.Username = val
-		case "password":
-			c.Password = val
-		}
+		return ""
 	}
-	return host, c, sc.Err()
+	c := server{Username: get("user", "user.name", "username"), Password: get("password", "pwd", "pass", "passwd")}
+	return get("host", "hostname"), c, nil
 }
 
 func mirrorMatches(pattern string, repo model.Repository) bool {
@@ -481,6 +478,13 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 		}
 	}
 	prefix := envPrefix(id)
+	_, hasUser := os.LookupEnv(prefix + "USERNAME")
+	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if (hasUser || hasPass) && c.headers["Authorization"] != "" {
+		// The variables win over a build's Authorization header.
+		c.headers = maps.Clone(c.headers)
+		delete(c.headers, "Authorization")
+	}
 	if user, ok := os.LookupEnv(prefix + "USERNAME"); ok {
 		c.Username = user
 		c.source = prefix + "USERNAME"
@@ -497,18 +501,18 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 // buildCredential returns the credentials the build tool resolved for the
 // repository: by its ID when it was declared (not a mirror) and, if the entry
 // names a host, is on that host; else by host.
-// Entries without a username are ignored.
+// Entries without a username or a header are ignored.
 func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server, bool) {
 	var byHost *model.Credential
 	for i, bc := range s.build {
-		if bc.Username == "" {
+		if bc.Empty() {
 			continue
 		}
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
 			if declared && id != "" && bc.RepositoryID == id && (bc.Host == "" || sameHost) {
-				return server{Username: bc.Username, Password: bc.Password, source: bc.Source}, true
+				return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, source: bc.Source}, true
 			}
 			continue
 		}
@@ -517,7 +521,7 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 		}
 	}
 	if byHost != nil {
-		return server{Username: byHost.Username, Password: byHost.Password, source: byHost.Source}, true
+		return server{Username: byHost.Username, Password: byHost.Password, headers: byHost.Headers, source: byHost.Source}, true
 	}
 	return server{}, false
 }
@@ -553,7 +557,7 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 	if note != "" {
 		return " (" + note + ")"
 	}
-	if sent.Username != "" {
+	if sent.sends() {
 		if status == http.StatusForbidden {
 			return " (credentials from " + sent.source + " have no access)"
 		}

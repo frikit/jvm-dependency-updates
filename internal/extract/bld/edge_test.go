@@ -123,7 +123,8 @@ func TestRepositoriesExpression(t *testing.T) {
 	if len(got) != 1 || len(p.Modules[0].Repositories) != 2 || p.Modules[0].Repositories[1].URL != "https://r.example.com/m2" {
 		t.Fatalf("modules %+v", p.Modules)
 	}
-	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "repository OTHER is not a known bld repository") {
+	if len(p.Warnings) != 2 || !strings.Contains(p.Warnings[0], `repository "x" is not a remote URL`) ||
+		!strings.Contains(p.Warnings[1], "repository OTHER is not a known bld repository") {
 		t.Errorf("warnings %q", p.Warnings)
 	}
 }

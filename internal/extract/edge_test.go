@@ -187,9 +187,13 @@ func TestAddCredentials(t *testing.T) {
 	a := model.Credential{RepositoryID: "corp", Host: "repo.example.com", Username: "u", Password: "p", Source: "s"}
 	b := a
 	b.Password = "other"
-	AddCredentials(p, a, model.Credential{RepositoryID: "anon", Host: "repo.example.com"}, a, b)
-	AddCredentials(p, a)
-	if want := []model.Credential{a, b}; !slices.Equal(p.Build.Credentials, want) {
+	h := a
+	h.Username, h.Password, h.Headers = "", "", map[string]string{"X-Token": "t"}
+	h2 := h
+	h2.Headers = map[string]string{"X-Token": "t"}
+	AddCredentials(p, a, model.Credential{RepositoryID: "anon", Host: "repo.example.com"}, a, b, h)
+	AddCredentials(p, a, h2)
+	if want := []model.Credential{a, b, h}; !slices.EqualFunc(p.Build.Credentials, want, model.Credential.Equal) {
 		t.Fatalf("credentials %v, want %v", p.Build.Credentials, want)
 	}
 }

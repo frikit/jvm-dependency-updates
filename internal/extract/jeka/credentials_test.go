@@ -40,6 +40,28 @@ jeka.repos.download.password=s3cret-a
 			want: []string{"corp corp.example.com bob:p@ss "},
 		},
 		{
+			name:  "system properties win: JAVA_TOOL_OPTIONS < JDK_JAVA_OPTIONS < JEKA_OPTS",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://file.example.com/maven\njeka.repos.corp.username=file\njeka.repos.corp.password=s3cret-file\n"},
+			environ: []string{`JAVA_TOOL_OPTIONS=-Djeka.repos.corp=https://tool.example.com/maven "-Djeka.repos.corp.password=s3cret tool"`,
+				"JDK_JAVA_OPTIONS=-Djeka.repos.corp.username=jdk -Djeka.repos.corp.password=s3cret-jdk",
+				"JEKA_OPTS=-Djeka.repos.corp.password=s3cret-opts -Dignored=x", "jeka.repos.corp.username=env"},
+			// JEKA_OPTS is one argument: the password is all of it after the =.
+			want:  []string{"corp tool.example.com jdk:s3cret-opts -Dignored=x"},
+			repos: []string{"https://tool.example.com/maven"},
+		},
+		{
+			name:    "jekaGithub: GITHUB_TOKEN wins",
+			files:   map[string]string{"jeka.properties": "jeka.repos.download=jekaGithub, mavenCentral\njeka.repos.jekaGithub.username=me\njeka.repos.jekaGithub.password=s3cret-pat\njeka.repos.mavenCentral.username=ignored\n"},
+			environ: []string{"GITHUB_TOKEN=s3cret-token"},
+			want:    []string{"jekaGithub maven.pkg.github.com GITHUB_TOKEN:s3cret-token"},
+		},
+		{
+			name:    "jekaGithub: properties, a blank token does not count",
+			files:   map[string]string{"jeka.properties": "jeka.repos.download=jekaGithub\njeka.repos.jekaGithub.username=me\njeka.repos.jekaGithub.password=s3cret-pat\n"},
+			environ: []string{"GITHUB_TOKEN= "},
+			want:    []string{"jekaGithub maven.pkg.github.com me:s3cret-pat"},
+		},
+		{
 			name: "named repository has its own",
 			files: map[string]string{"jeka.properties": `jeka.repos.download=corp, https://open.example.com/maven
 jeka.repos.corp=https://corp.example.com/maven

@@ -111,9 +111,9 @@ func TestCredentials(t *testing.T) {
 		{"missing password", `:repositories [["corp" {:url "https://repo.example.com/maven" :username :env :password [:env/missing]}]]`, nil,
 			[]string{`repository corp: no credentials sent: :password not resolved: environment variable MISSING is not set`}},
 		{":gpg only", `:repositories [["corp" {:url "https://repo.example.com/maven" :username :gpg :password :gpg}]]`, nil,
-			[]string{`repository corp: no credentials sent: :username not resolved: :gpg (~/.lein/credentials.clj.gpg is not read)`}},
+			[]string{`credentials.clj.gpg does not exist)`}},
 		{":creds :gpg", `:repositories [["corp" {:url "https://repo.example.com/maven" :creds :gpg}]]`, nil,
-			[]string{`repository corp: no credentials sent: :username not resolved: :creds :gpg (~/.lein/credentials.clj.gpg is not read)`}},
+			[]string{`credentials.clj.gpg does not exist)`}},
 		{"computed or empty", `:repositories [["corp" {:url "https://repo.example.com/maven" :username ~(str "` + secret + `")}]
                 ["other" {:url "https://other.example.com/" :username []}]]`, nil,
 			[]string{`repository corp: no credentials sent: :username not resolved: not a string, :env or :gpg`, `repository other: no credentials sent: :username not resolved: the vector is empty`}},
