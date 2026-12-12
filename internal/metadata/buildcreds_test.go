@@ -117,7 +117,7 @@ func TestBuildHeaders(t *testing.T) {
 		{"missing header", "/", map[string]string{"X-Other": token}, false, "credentials from bleep config.yaml authentication for corp were rejected"},
 		{"not forwarded on redirect", "/redirect/", map[string]string{"X-Token": token, "Authorization": "Bearer " + token}, false, ""},
 		// JVMUP_REPO_* replaces the build's Authorization header.
-		{"variables win over Authorization", "/", map[string]string{"X-Token": token, "Authorization": "Bearer " + token}, true, "credentials from JVMUP_REPO_CORP_PASSWORD have no access"},
+		{"variables win over Authorization", "/", map[string]string{"X-Token": token, "authorization": "Bearer " + token}, true, "credentials from JVMUP_REPO_CORP_PASSWORD have no access"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.env {

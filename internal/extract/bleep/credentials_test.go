@@ -83,7 +83,7 @@ authentications:
 		{
 			name: "header authentication (#9)",
 			config: "authentications:\n  https://repo.example.com/libs-release:\n    headers:\n      Authorization: Bearer s3cret-t\n      X-Team: \"a b\"\n" +
-				"  https://ivy.example.com/ivy:\n    user: u\n    password: s3cret-p\n    headers: {X-Token: s3cret-x}\n",
+				"  https://ivy.example.com/ivy:\n    user: u\n    password: s3cret-p\n    headers: {x-token: s3cret-x}\n",
 			want: []string{"https://repo.example.com/libs-release repo.example.com : Authorization=Bearer s3cret-t X-Team=a b",
 				"https://ivy.example.com/ivy ivy.example.com u:s3cret-p X-Token=s3cret-x"},
 		},

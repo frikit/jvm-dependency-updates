@@ -242,7 +242,8 @@ public class AppBuild extends Project {
             new Repository(location(), "u", "s3cret-g"),
             repository("https://h.example.com/m2", "x"),
             new Repository("a", "b"),
-            repository(REPO));
+            repository(REPO),
+            repository(String.format("https://u:s3cret-x@h.example.com/%s", x)));
         scope(compile).include(dependency("org.json:json:20250517"));
     }
 }
@@ -280,12 +281,13 @@ public class AppBuild extends Project {
 		"AppBuild.java:15: repository(...) with 2 arguments is not a bld repository",
 		"AppBuild.java:16: new Repository(...) with 2 arguments",
 		"AppBuild.java:17: repository(...) is computed by code (unresolved variable REPO)",
+		"AppBuild.java:18: repository(...) is computed by code (an expression)",
 	} {
 		if !strings.Contains(warnings, w) {
 			t.Errorf("warnings %q lack %q", p.Warnings, w)
 		}
 	}
-	if len(p.Warnings) != 6 {
+	if len(p.Warnings) != 7 {
 		t.Errorf("warnings %q", p.Warnings)
 	}
 	for _, c := range p.Build.Credentials[:1] {

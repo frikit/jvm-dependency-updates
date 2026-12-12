@@ -583,7 +583,7 @@ func (b *builder) repositories(j *javaFile, file string, ts []token) []model.Rep
 			case 1:
 				v := j.eval(a[0])
 				if v.why != "" {
-					b.warn(fmt.Sprintf("%s:%d: repository(...) is computed by code (%s); it is not searched", file, t.line, v.why))
+					b.warn(fmt.Sprintf("%s:%d: repository(...) is computed by code (%s); it is not searched", file, t.line, redactWhy(v.why)))
 					break
 				}
 				r, cred, found = b.repository(file, t.line, v.text, false)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -671,7 +672,8 @@ func (b *build) headers(where string, n *yamlite.Node) map[string]string {
 			b.project.Warnings = append(b.project.Warnings, fmt.Sprintf("%s: header %q is not a valid HTTP header; it is not sent", where, h.Key))
 			continue
 		}
-		out[h.Key] = value
+		// Header names ignore case; one spelling is kept.
+		out[http.CanonicalHeaderKey(h.Key)] = value
 	}
 	if len(out) == 0 {
 		return nil

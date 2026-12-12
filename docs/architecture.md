@@ -26,7 +26,9 @@ build dir ─▶│ detect → run the build tool once → read temp JSON │─
 2. **Export** (`internal/extract/<tool>`). For sbt, Mill, Maven and Gradle
    the extractor runs the build tool once, has it write a JSON file to a
    temp dir, and converts that into `model.Project`. The other extractors
-   read the build files directly and never run anything; their parsers for
+   read the build files directly and never run the build tool (only the
+   Leiningen reader runs gpg, to decrypt `credentials.clj.gpg` when a
+   repository's credentials come from it); their parsers for
    EDN, Starlark and a YAML subset live in `internal/edn`,
    `internal/starlark` and `internal/yamlite`. `--model FILE` skips steps 1–2.
 3. **Look up** (`internal/metadata`). For every distinct

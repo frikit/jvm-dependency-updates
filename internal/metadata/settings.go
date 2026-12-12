@@ -480,10 +480,10 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	prefix := envPrefix(id)
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
-	if (hasUser || hasPass) && c.headers["Authorization"] != "" {
+	if hasUser || hasPass {
 		// The variables win over a build's Authorization header.
 		c.headers = maps.Clone(c.headers)
-		delete(c.headers, "Authorization")
+		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 	}
 	if user, ok := os.LookupEnv(prefix + "USERNAME"); ok {
 		c.Username = user

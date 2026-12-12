@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -16,6 +17,9 @@ import (
 func TestIntegrationGPG(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("gpg's GNUPGHOME handling is not tested on Windows")
 	}
 	if _, err := exec.LookPath("gpg"); err != nil {
 		t.Skip("gpg is not installed")
