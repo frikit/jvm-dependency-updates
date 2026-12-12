@@ -674,13 +674,17 @@ too, and one that works works.
 |---|---|---|---|
 | Gradle (8.5, 9.9.4) | US-ASCII: every non-ASCII character is `?` | ISO-8859-1; U+0080–U+009F and characters above U+00FF are `?` (Apache HttpCore) | observed on the wire; source (`HttpClientConfigurer`) |
 | Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?` | as Gradle | observed on the wire; source (maven-resolver `credentialEncoding`) |
-| Maven 3.8 (3.8.8, Wagon) | UTF-8 | as Gradle | observed on the wire |
+| Maven before 3.9 (Wagon) | UTF-8 | as Gradle | observed on the wire with 3.8.8 |
 | JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 (plain `http://`) each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire (HTTP/1.1); source (JDK 21 HPACK) for HTTP/2 |
 | sbt, Mill, scala-cli, bleep, Pants (coursier) | UTF-8 | UTF-8 | observed on the wire (sbt 1.11.7, scala-cli 1.19.0); source (coursier 2.1.27) |
-| Leiningen, Clojure CLI, JBang, Kotlin scripts (maven-resolver) | ISO-8859-1 | as Gradle | source |
-| Groovy Grape, Ant with Ivy (JDK) | ISO-8859-1 | as Gradle | source |
-| bld, Amper | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
-| Bazel, Please | the bytes of the file, unchanged | — | source |
+| Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1 | as Gradle | source |
+| Groovy Grape 5.0, Ant with Ivy 2.5 (the JDK's Basic authentication) | ISO-8859-1 | — | source (JDK 21) |
+| bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
+| Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
+
+jvmup does not read header credentials from Gradle (`HttpHeaderCredentials`)
+or from Maven's `<httpHeaders>`; the header column matters for the tools whose
+headers it reads (JeKa, bleep, Mill).
 
 So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
 UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. Over `https://`, jvmup
