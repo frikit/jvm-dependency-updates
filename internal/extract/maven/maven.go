@@ -59,7 +59,13 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail, tailLines))
 		}
-		return nil, buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings)
+		err := buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings)
+		// Maven could not load the build (an unreachable parent POM, say):
+		// report what the POM files on disk declare, with Maven's error.
+		if p, serr := staticProject(root); serr == nil {
+			return nil, &extract.PartialError{Project: p, Err: err}
+		}
+		return nil, err
 	}
 
 	xmlFile, err := os.Open(output)

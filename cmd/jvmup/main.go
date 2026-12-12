@@ -272,6 +272,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	} else {
 		p, tool, err = exportBuild(ctx, dir, &c, stderr)
 	}
+	// The build tool failed, but the exporter read part of the build another
+	// way: that part is exported or checked, the error is reported with it,
+	// and the run still exits 2, so a script never takes it for a full check.
+	var partial *extract.PartialError
+	var buildErr error
+	if errors.As(err, &partial) {
+		p, buildErr, err = partial.Project, err, nil
+		// Text and markdown reports print it with the other errors.
+		if sub == "export" || c.format == "json" {
+			fmt.Fprintln(stderr, "jvmup:", buildErr)
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "jvmup:", err)
 		// A JSON report is printed for every check that got this far, so a
@@ -291,7 +303,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if sub == "export" {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(p); err != nil {
+		if err := enc.Encode(p); err != nil || buildErr != nil {
 			return 2
 		}
 		return 0
@@ -305,9 +317,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Exclude:         c.exclude,
 		MetadataClient:  client,
 	})
+	if buildErr != nil {
+		r.Errors = append([]string{redact.Text(buildErr.Error())}, r.Errors...)
+	}
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
-	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil {
-		fmt.Fprintln(stderr, "jvmup:", err)
+	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || buildErr != nil {
+		if err != nil {
+			fmt.Fprintln(stderr, "jvmup:", err)
+		}
 		return 2
 	}
 	// Text, markdown and JSON reports carry r.Errors themselves.

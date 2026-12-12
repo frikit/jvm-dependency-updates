@@ -215,7 +215,10 @@ found, the build tool fails, an invalid model) still prints a report, from
 0.9.0: `project` with the build tool (when known), the root and no modules,
 no `results`, and the error in `errors`. It exits `2` as before, so a script
 can parse every run the same way and still tell that it failed. Bad flags
-and `jvmup export` print nothing on stdout.
+and `jvmup export` print nothing on stdout. When Maven cannot build the
+model, jvmup reads the POM files itself and reports what they declare,
+with Maven's error in `errors`, and still exits `2` (see [supported
+builds](supported-builds.md#when-maven-cannot-build-the-model)).
 Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 ## Exporting and checking models

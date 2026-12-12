@@ -42,6 +42,19 @@ func AddCredentials(p *model.Project, creds ...model.Credential) {
 	}
 }
 
+// PartialError is returned by an exporter whose build tool failed but that
+// still read part of the build another way. Project holds what it read, with
+// a warning that says what is missing; Err is the build tool's failure. A
+// check reports the project and the error, and fails as for Err.
+type PartialError struct {
+	Project *model.Project
+	Err     error
+}
+
+func (e *PartialError) Error() string { return e.Err.Error() }
+
+func (e *PartialError) Unwrap() error { return e.Err }
+
 // Extractor exports a build's declared dependencies as a model.Project.
 type Extractor interface {
 	// Name is the tool name: sbt, mill, maven, gradle.

@@ -74,6 +74,62 @@ func TestJSONReportWhenBuildCannotBeRead(t *testing.T) {
 	}
 }
 
+// When Maven cannot build the model, the declarations of the POM files are
+// still checked and reported with Maven's error, a warning that the model is
+// partial, and exit code 2, in every format; jvmup export prints them too.
+func TestPartialMavenModel(t *testing.T) {
+	repo := newFakeRepo(t, repoFiles(meta("org.junit.jupiter", "junit-jupiter", "5.11.4", "5.12.0")))
+	e2eHome(t, map[string]string{".m2/settings.xml": settingsXML("", mirrorXML("all", "*", repo.URL+"/"))})
+	dir := t.TempDir()
+	pomXML := `<project><modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.example</groupId><artifactId>example-parent</artifactId><version>1.0.0</version><relativePath/></parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency>
+    <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
+  </dependencies>
+</project>`
+	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pomXML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failing := filepath.Join(t.TempDir(), "no-such-mvn")
+	args := []string{"--command", failing, dir}
+
+	r := cli(t, append([]string{"--format", "json"}, args...)...)
+	var rep jsonReport
+	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+		t.Fatalf("%v\n%s", err, r.stdout)
+	}
+	if r.code != 2 || !strings.Contains(r.stderr, "jvmup: maven build: Maven effective-pom") {
+		t.Errorf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	if len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "maven build: Maven effective-pom") {
+		t.Errorf("errors %q", rep.Errors)
+	}
+	if len(rep.Project.Warnings) != 1 || !strings.Contains(rep.Project.Warnings[0], "Maven could not build the model") {
+		t.Errorf("warnings %q", rep.Project.Warnings)
+	}
+	if row := rep.row(t, "junit-jupiter"); row.Status != "outdated" || row.Latest != "5.12.0" {
+		t.Errorf("junit-jupiter: %+v", row)
+	}
+	if row := rep.row(t, "slf4j-api"); row.Status != "unchecked" || !strings.Contains(row.Reason, "no version in the POM files on disk") {
+		t.Errorf("slf4j-api: %+v", row)
+	}
+	if row := rep.row(t, "example-parent"); row.Status != "missing" {
+		t.Errorf("example-parent: %+v", row)
+	}
+
+	// --strict and --fail-on-updates do not hide the failure.
+	if r := cli(t, append([]string{"--strict", "--fail-on-updates"}, args...)...); r.code != 2 ||
+		!strings.Contains(r.stdout, "junit-jupiter") || !strings.Contains(r.stdout, "maven build: Maven effective-pom") {
+		t.Errorf("text: exit %d\n%s", r.code, r.stdout)
+	}
+	r = cli(t, append([]string{"export"}, args...)...)
+	if r.code != 2 || !strings.Contains(r.stdout, `"artifact": "junit-jupiter"`) || !strings.Contains(r.stderr, "Maven effective-pom") {
+		t.Errorf("export: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
 // Retired repositories (Sonatype OSSRH) are not searched: one warning per
 // repository, no error, and --strict passes when the others answered.
 func TestRetiredRepositoriesNotSearched(t *testing.T) {
