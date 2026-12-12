@@ -432,7 +432,7 @@ func TestIntegrationMavenConfigSettings(t *testing.T) {
 	dir := mavenBuild(t, `<repositories><repository><id>corp</id><url>`+repo.URL+`/</url></repository></repositories>`)
 	model := exportMaven(t, dir)
 	writeHomeFiles(t, dir, map[string]string{
-		".mvn/maven.config": "-s .mvn/settings.xml\n",
+		".mvn/maven.config": "-s\n.mvn/settings.xml\n", // one argument per line, as Maven 3.9+ reads it
 		".mvn/settings.xml": settingsXML(serverXML("corp", privUser, privPass), ""),
 	})
 	home := t.TempDir()

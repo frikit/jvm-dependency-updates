@@ -6,6 +6,99 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.3 — 2026-12-12
+
+Closes the issues left open in 0.10.2: Mill's meta-build and repository
+edge cases, the last proxy differences from the JVM and the tools, how
+`.mvn/maven.config` is split, and the bytes credentials are sent with.
+
+### Fixed
+
+- Mill (#15):
+  - when jvmup cannot read the repositories a module resolves with (the
+    plugin did not run, the module's `repositoriesTask` failed, or a
+    repository is one jvmup does not search), dependencies the listed
+    repositories lack are unchecked with the reason, not missing;
+  - build plugins, `mill-dist` and scalafmt are looked up in the
+    meta-build's repositories (the `//| repositories:` header or
+    `mill-build/build.mill`) and coursier's defaults, not Maven Central
+    only;
+  - credentials of a coursier `Authentication` with a realm or `optional`
+    are held back until the repository asks for them, as coursier does;
+  - Ivy repositories laid out as `[organisation]/[module]/[revision]` or
+    `[orgPath]/[module]/[revision]` are searched; other patterns, S3, GCS
+    and other repository types get a precise warning;
+  - on Mill 1.0.0 to 1.0.5, coursier's default repositories are restored
+    exactly when `COURSIER_REPOSITORIES` is not set.
+- Proxies (#16):
+  - Pants and Bazel (rules_jvm_external) builds use coursier's proxy setup,
+    as their coursier launcher does: `settings.xml` proxies, scala-cli's
+    `httpProxy`, Pants' `[coursier].jvm_options` (Pants 2.34) and, for
+    Bazel, `COURSIER_OPTS` and `JDK_JAVA_OPTIONS`;
+  - Mill and Bazel builds do not send Basic proxy credentials when
+    `-Djdk.http.auth.tunneling.disabledSchemes` (or
+    `jdk.http.auth.proxying.disabledSchemes`) names `Basic`, as the JDK
+    does; a 407 says why;
+  - `-Duser.name` is the SOCKS4 user id and SOCKS5 user name, as in the
+    JVM, and a proxy that does not answer SOCKS5 gets a SOCKS4 request on
+    the same connection;
+  - Maven 3 builds go through `-DsocksProxyHost` from `JAVA_TOOL_OPTIONS`,
+    `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config` or `MAVEN_ARGS`,
+    as Maven's HTTP client does.
+- Maven: `.mvn/maven.config` is read for the settings files,
+  `-Dsettings.security` and SOCKS options as the Maven version in use reads
+  it: one argument per line from Maven 3.9, at white space before. `-sfile`,
+  `-s=file`, `-gs=file` and `--define=` are read as Maven reads them, and
+  `-Dsettings.security` in `MAVEN_ARGS` is ignored before Maven 3.9, as that
+  Maven ignores `MAVEN_ARGS`. Wrapper properties without an `mvnw` script
+  no longer set the Maven version. The failure hint suggests `-s` and the
+  path on separate lines. (#17)
+- Credentials are sent with the bytes each build tool sends: US-ASCII for
+  Gradle; ISO-8859-1 for Maven 3.9+, Leiningen, the Clojure CLI, script
+  runners and Ant/Ivy; UTF-8 for Maven 3.8, JeKa and coursier tools. A
+  character the tool sends as `?` is sent as `?`, and a 401 or 403 says so.
+  A JeKa named repository with credentials and an `Authorization` header
+  gets both, Basic first, as JeKa sends them. (#18)
+- Maven 3.6.3 to 3.8: jvmup runs maven-help-plugin 3.5.2 there (3.6.0
+  needs Maven 3.9), so the full model is read instead of falling back to
+  the POM files. The bold `mvn -v` output of Maven 3.6.3 is read, and
+  without a wrapper `.mvn/maven.config` follows the rules of the Maven on
+  PATH. (#19)
+- Maven: headers in a `settings.xml` server's
+  `<configuration><httpHeaders>` are sent to that repository or mirror, as
+  Maven sends them, and never to another host. (#20)
+
+### Changed
+
+- Model: a new optional module field `repositoriesIncomplete` gives the
+  reason a dependency may resolve from repositories jvmup does not list.
+  (#15)
+- Bazel builds read `http_proxy`, `https_proxy` and `no_proxy` as
+  rules_jvm_external does instead of the Go way: `https_proxy` credentials
+  are not sent, `http_proxy` serves only http repositories, and a
+  `settings.xml` proxy wins over them. (#16)
+- A proxy host with white space around it fails the lookup with a message
+  naming the property, as the JVM fails, instead of being trimmed. (#16)
+- A `settings.xml` or scala-cli configuration that stops coursier's proxy
+  setup (Mill, scala-cli, Pants, Bazel) fails lookups with an error naming
+  the file, as the tool fails to start, instead of a note. (#16)
+- Pants and bleep builds no longer read proxy options from
+  `JAVA_TOOL_OPTIONS`, which their native launchers do not see. (#16)
+- Maven 3.9 and later: a single line `-s file` in `.mvn/maven.config` gives
+  `-s` the value ` file`, which Maven rejects ("The specified user settings
+  file does not exist"); jvmup now reads it the same way, so lookups fail
+  as the build does. Put `-s` and the path on separate lines. A model
+  without `toolVersion` gets the Maven 3.9 rule. (#17)
+- JeKa: a header value with a character above U+00FF fails the lookup, as
+  it fails JeKa's request. (#18)
+- `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` values are encoded as the
+  build tool would encode them, so a non-ASCII password fails in jvmup
+  when it fails in the build. (#18)
+- Maven: without a wrapper version, jvmup runs `mvn -v` once before the
+  effective POM (about 0.13 s) to pick the plugin version. Maven before
+  3.6.3 gets the POM-file model and exit code 2, with a message to use
+  3.6.3 or later. (#19)
+
 ## 0.10.2 — 2026-12-12
 
 Fixes for the issues left open in 0.10.1: Mill repositories set up in
