@@ -63,10 +63,12 @@ repositories on the same host share the ID and so its credentials.
 `jvmup export` shows the IDs; reports name a repository by its ID, or by its
 host when a model gives none.
 
-When jvmup runs Gradle or sbt itself (not with `--model`), the credentials
-the build tool resolved win over sources 1 to 5, and `JVMUP_REPO_*` still
-wins over them: see [credentials Gradle and sbt
-resolved](#credentials-gradle-and-sbt-resolved).
+When jvmup runs Gradle or sbt itself, or reads a Leiningen, Ivy, Bazel,
+Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
+build tool resolved or the build files give win over sources 1 to 5, and
+`JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
+resolved](#credentials-gradle-and-sbt-resolved) and [credentials in build
+files](#credentials-in-build-files).
 
 ### 1. ~/.netrc (Bazel)
 
@@ -342,6 +344,68 @@ meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
 files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
 realm, else the first realm in alphabetical order, is used.
+
+### Credentials in build files
+
+For the build tools jvmup reads without running them, it uses the
+credentials their own configuration gives a repository, as the tool would.
+They are used for lookups only: like all credentials, they never appear in
+`jvmup export`, the report or messages, and `--model` does not have them.
+Each goes only to its repository, on that repository's host.
+
+* **Leiningen.** `:username` and `:password` in the repository maps of
+  `project.clj` (`:repositories`, `:plugin-repositories`, their profile
+  versions, and `:mirrors`). A value is a string, `:env` (the variable
+  `LEIN_USERNAME` or `LEIN_PASSWORD`), `:env/name` (the variable `NAME`,
+  upper-cased, dashes kept), or a vector of these, the first that resolves.
+  `:gpg` and `:creds :gpg` are skipped: jvmup does not decrypt
+  `~/.lein/credentials.clj.gpg`, and it does not read `:auth` in
+  `~/.lein/profiles.clj`. When a username, or a password that is given,
+  cannot be resolved, nothing is sent and a warning names the repository and
+  the variable. `:mirrors` are applied as Leiningen applies them: a mirror
+  keyed by a repository ID or a `#"regex"` takes the place of every
+  repository it matches, under its `:name`, with its own credentials.
+* **Ivy.** `<credentials host="…" username="…" passwd="…"/>` in
+  `ivysettings.xml` and the files it includes, with `${…}` properties
+  expanded. They go to that host on any port, sent with the first request,
+  so the realm is not used; with several entries for a host, the last wins.
+  An entry with a property jvmup cannot resolve is skipped with a warning.
+* **Bazel.** User information in a rules_jvm_external repository URL,
+  `maven_install(repositories = ["https://user:pass@host/path"])` or the
+  `maven.install` tag, percent-decoded. The URL in the model has it removed.
+  The `user` and `password` arguments of `maven.repository(...)` are not
+  read. See also [~/.netrc](#1-netrc-bazel).
+* **Amper.** A repository's `credentials` block in `module.yaml` or a
+  module template: `file` (a Java `.properties` file; a relative path is
+  relative to the YAML file, `//` to the project root), `usernameKey` and
+  `passwordKey`. A later entry with the same `id` replaces them, and
+  `resolve: false` sends nothing. A file that cannot be read or a missing
+  key gives a warning naming the file or key.
+* **JeKa.** `jeka.repos.download.username` and `.password` for every URL
+  listed in `jeka.repos.download`, and `jeka.repos.<name>.username` and
+  `.password` for a repository named there and defined as
+  `jeka.repos.<name>=<url>`. For repository settings jvmup reads JeKa's
+  sources, highest first: environment variables (each under its own name
+  and lower-cased with `_` as `.`, so `JEKA_REPOS_CORP_USERNAME` sets
+  `jeka.repos.corp.username`), the project's and parent folders'
+  `jeka.properties`, and `$JEKA_USER_HOME/global.properties` (default
+  `~/.jeka`). Java system properties, and credentials for the
+  `mavenCentral` and `jekaGithub` aliases, are not read.
+* **bld.** `bld.repo.<name>.username` and `.password` for a repository
+  named in the build (`repository("corp")` or `bld.repositories`), looked
+  up, as its URL `bld.repo.<name>` is, in the project's `local.properties`,
+  `~/.bld/bld.properties` (or `~/.rife2/bld.properties`), the file
+  `RIFE2_PROPERTIES_FILE` names, environment variables of the same name,
+  and last `lib/bld/bld-wrapper.properties`. They are sent only when both
+  are set. Credentials given in Java code (`withCredentials`) and Java system
+  properties are not read.
+* **bleep.** The `authentications` of bleep's user `config.yaml`
+  (`~/.config/bleep` or `$XDG_CONFIG_HOME/bleep` on Linux,
+  `~/Library/Application Support/build.bleep` on macOS,
+  `%APPDATA%\bleep\config` on Windows): `user` and `password` go to the
+  resolver whose `uri` in `bleep.yaml` is the same URI as the entry's key
+  (scheme and host ignore case; a trailing slash matters). Header
+  authentication and `realm` are not read.
 
 ### 6. Environment variables
 

@@ -122,16 +122,20 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   (spring-petclinic, jhipster, maven-resolver, a Quarkus app) and Mill 1.0.6
   and 1.4.1 (fansi). Mill below 1.0 is refused with exit 2, as are
   `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
-* Credentials and mirrors (`settings.xml` servers and mirrors,
-  `JVMUP_REPO_*`, `~/.sbt` and coursier credentials, Gradle properties, and
-  the credentials Maven, Gradle and sbt resolve themselves) are tested
-  against local HTTP repositories, through exports of real sbt 1.9 and 2.1,
-  Maven, Gradle and Mill builds. Not used: credentials from `-I` init
-  scripts or `-P` on your own Gradle command line, Gradle HTTP header and
-  AWS credentials, credentials of sbt before 1.3, passwords encrypted with
-  Maven's `settings-security.xml`, scala-cli `config.json` credentials, and
-  (with `--model`) anything but the credential files; use
-  `JVMUP_REPO_<ID>_*` for those.
+* Credentials, mirrors and proxies (`settings.xml` servers, mirrors and
+  proxies, `JVMUP_REPO_*`, `~/.sbt` and coursier credentials and mirrors,
+  Gradle properties, JVM proxy options, the credentials Maven, Gradle and
+  sbt resolve themselves, and those in Leiningen, Ivy, Bazel, Amper, JeKa,
+  bld and bleep configuration) are tested against local HTTP repositories
+  and proxies, through exports of real sbt 1.9 and 2.1, Maven, Gradle and
+  Mill builds. Not used: credentials from `-I` init scripts or `-P` on your
+  own Gradle command line, Gradle HTTP header and AWS credentials,
+  credentials of sbt before 1.3, passwords encrypted with Maven's
+  `settings-security.xml` or Leiningen's `credentials.clj.gpg`, scala-cli
+  `config.json` credentials and mirrors, proxies set only in
+  `org.gradle.jvmargs` or global `sbtopts` files, and (with `--model`)
+  anything but the files in your home and build directories; use
+  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
@@ -209,7 +213,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.9.0
+VERSION=0.10.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -267,7 +271,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.9.1-0.20261211120000-abcdef123456`.
+`0.10.1-0.20261212120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -590,6 +594,7 @@ jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model forma
 | Variable | Used by | Meaning |
 |---|---|---|
 | `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups; when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
 
@@ -1033,11 +1038,12 @@ overrides an earlier one:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
-| 1 | sbt credentials files in `~/.sbt/` | host | every build |
-| 2 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
-| 3 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
-| 4 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
-| 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
+| 1 | `~/.netrc` machine entries | host name | Bazel builds only |
+| 2 | sbt credentials files in `~/.sbt/` | host | every build |
+| 3 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
+| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
+| 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
+| 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
 The repository ID is the one the build gives it (sbt resolver name, Maven
 `<id>`, Gradle `name`). Repositories the build does not name, such as Mill's
@@ -1049,12 +1055,24 @@ repositories on the same host share the ID and so its credentials.
 `jvmup export` shows the IDs; reports name a repository by its ID, or by its
 host when a model gives none.
 
-When jvmup runs Gradle or sbt itself (not with `--model`), the credentials
-the build tool resolved win over sources 1 to 4, and `JVMUP_REPO_*` still
-wins over them: see [credentials Gradle and sbt
-resolved](#credentials-gradle-and-sbt-resolved).
+When jvmup runs Gradle or sbt itself, or reads a Leiningen, Ivy, Bazel,
+Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
+build tool resolved or the build files give win over sources 1 to 5, and
+`JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
+resolved](#credentials-gradle-and-sbt-resolved) and [credentials in build
+files](#credentials-in-build-files).
 
-### 1. sbt credentials files
+### 1. ~/.netrc (Bazel)
+
+For Bazel builds, the `machine` entries of `.netrc` in your home directory
+(also on Windows, `%USERPROFILE%\.netrc`), matched by host name, port
+ignored, as rules_jvm_external reads them for its downloads. `$NETRC` and
+`_netrc` are not read, as Bazel's Maven rules do not read them either. The
+`default` entry, which Bazel sends to any other host, is not used: jvmup
+sends credentials only to a host named for them. Every other source
+overrides it.
+
+### 2. sbt credentials files
 
 Every file in `~/.sbt/` whose name contains `credentials` (e.g.
 `~/.sbt/.credentials`), matched by host:
@@ -1066,7 +1084,7 @@ user=reader
 password=secret
 ```
 
-### 2. Coursier credentials
+### 3. Coursier credentials
 
 sbt 1.3 and later, Mill and scala-cli download through
 [coursier](https://get-coursier.io/docs/other-credentials), so the
@@ -1126,7 +1144,7 @@ file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
 order above, and entries in a file sorted by prefix.
 
-### 3. Maven settings.xml servers
+### 4. Maven settings.xml servers
 
 `<servers>` in Maven's settings files, matched by repository ID. Which
 files, as Maven reads them:
@@ -1206,7 +1224,7 @@ for it) and a 401 or 403 from that repository names the variable. Other
 expressions, such as `${settings.localRepository}`, are not expanded and
 also make the entry ignored.
 
-### 4. Gradle properties
+### 5. Gradle properties
 
 A Gradle repository that takes its credentials from Gradle properties,
 declared in the build like this,
@@ -1273,7 +1291,7 @@ Error: corp: metadata request returned HTTP 401 (no credentials found; set JVMUP
 When jvmup exports a Gradle or sbt build by running the build tool, the
 build tool also reports the repository credentials it resolved, so jvmup
 uses the credentials the build itself would send, however the build wires
-them. They win over the files jvmup reads itself (sources 1 to 4);
+them. They win over the files jvmup reads itself (sources 1 to 5);
 `JVMUP_REPO_*` still wins over them.
 
 The credentials go to a file in jvmup's own temporary directory that only
@@ -1319,7 +1337,69 @@ files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
 realm, else the first realm in alphabetical order, is used.
 
-### 5. Environment variables
+### Credentials in build files
+
+For the build tools jvmup reads without running them, it uses the
+credentials their own configuration gives a repository, as the tool would.
+They are used for lookups only: like all credentials, they never appear in
+`jvmup export`, the report or messages, and `--model` does not have them.
+Each goes only to its repository, on that repository's host.
+
+* **Leiningen.** `:username` and `:password` in the repository maps of
+  `project.clj` (`:repositories`, `:plugin-repositories`, their profile
+  versions, and `:mirrors`). A value is a string, `:env` (the variable
+  `LEIN_USERNAME` or `LEIN_PASSWORD`), `:env/name` (the variable `NAME`,
+  upper-cased, dashes kept), or a vector of these, the first that resolves.
+  `:gpg` and `:creds :gpg` are skipped: jvmup does not decrypt
+  `~/.lein/credentials.clj.gpg`, and it does not read `:auth` in
+  `~/.lein/profiles.clj`. When a username, or a password that is given,
+  cannot be resolved, nothing is sent and a warning names the repository and
+  the variable. `:mirrors` are applied as Leiningen applies them: a mirror
+  keyed by a repository ID or a `#"regex"` takes the place of every
+  repository it matches, under its `:name`, with its own credentials.
+* **Ivy.** `<credentials host="…" username="…" passwd="…"/>` in
+  `ivysettings.xml` and the files it includes, with `${…}` properties
+  expanded. They go to that host on any port, sent with the first request,
+  so the realm is not used; with several entries for a host, the last wins.
+  An entry with a property jvmup cannot resolve is skipped with a warning.
+* **Bazel.** User information in a rules_jvm_external repository URL,
+  `maven_install(repositories = ["https://user:pass@host/path"])` or the
+  `maven.install` tag, percent-decoded. The URL in the model has it removed.
+  The `user` and `password` arguments of `maven.repository(...)` are not
+  read. See also [~/.netrc](#1-netrc-bazel).
+* **Amper.** A repository's `credentials` block in `module.yaml` or a
+  module template: `file` (a Java `.properties` file; a relative path is
+  relative to the YAML file, `//` to the project root), `usernameKey` and
+  `passwordKey`. A later entry with the same `id` replaces them, and
+  `resolve: false` sends nothing. A file that cannot be read or a missing
+  key gives a warning naming the file or key.
+* **JeKa.** `jeka.repos.download.username` and `.password` for every URL
+  listed in `jeka.repos.download`, and `jeka.repos.<name>.username` and
+  `.password` for a repository named there and defined as
+  `jeka.repos.<name>=<url>`. For repository settings jvmup reads JeKa's
+  sources, highest first: environment variables (each under its own name
+  and lower-cased with `_` as `.`, so `JEKA_REPOS_CORP_USERNAME` sets
+  `jeka.repos.corp.username`), the project's and parent folders'
+  `jeka.properties`, and `$JEKA_USER_HOME/global.properties` (default
+  `~/.jeka`). Java system properties, and credentials for the
+  `mavenCentral` and `jekaGithub` aliases, are not read.
+* **bld.** `bld.repo.<name>.username` and `.password` for a repository
+  named in the build (`repository("corp")` or `bld.repositories`), looked
+  up, as its URL `bld.repo.<name>` is, in the project's `local.properties`,
+  `~/.bld/bld.properties` (or `~/.rife2/bld.properties`), the file
+  `RIFE2_PROPERTIES_FILE` names, environment variables of the same name,
+  and last `lib/bld/bld-wrapper.properties`. They are sent only when both
+  are set. Credentials given in Java code (`withCredentials`) and Java system
+  properties are not read.
+* **bleep.** The `authentications` of bleep's user `config.yaml`
+  (`~/.config/bleep` or `$XDG_CONFIG_HOME/bleep` on Linux,
+  `~/Library/Application Support/build.bleep` on macOS,
+  `%APPDATA%\bleep\config` on Windows): `user` and `password` go to the
+  resolver whose `uri` in `bleep.yaml` is the same URI as the entry's key
+  (scheme and host ignore case; a trailing slash matters). Header
+  authentication and `realm` are not read.
+
+### 6. Environment variables
 
 `JVMUP_REPO_<ID>_USERNAME` and `JVMUP_REPO_<ID>_PASSWORD`, where `<ID>` is
 the repository ID upper-cased with every character other than `A–Z` and
@@ -1380,6 +1460,80 @@ lists. An exact ID match wins over a wildcard. `${env.NAME}` and
 `${user.home}` are expanded in a mirror's `id`, `url` and `mirrorOf`. A
 mirror whose variable is not set fails the lookup with an error; the
 mirrored repository is not used in its place.
+
+### Coursier mirrors
+
+For builds that resolve with coursier (sbt, Mill, scala-cli, bleep and
+Pants), coursier's mirrors come first, as in coursier:
+
+* the file named by `COURSIER_MIRRORS`, or else `mirror.properties` in
+  coursier's config directory (`COURSIER_CONFIG_DIR`, or
+  `~/.config/coursier` on Linux, `~/Library/Application Support/Coursier`
+  and `~/Library/Preferences/Coursier` on macOS, `%APPDATA%\Coursier\config`
+  on Windows);
+* and the file named by `COURSIER_EXTRA_MIRRORS`.
+
+```properties
+corp.from=https://repo1.maven.org/maven2;https://repo.example.com/maven
+corp.to=https://nexus.example.com/repository/maven-public
+corp.type=maven
+```
+
+`from` lists URLs separated by `;`. A `maven` mirror replaces a Maven
+repository whose URL is one of them exactly (`*` for every Maven
+repository). A `tree` mirror, the default, also replaces repositories under
+them, keeping the rest of the path, Ivy-layout ones included. The mirror is
+named by its host, and credentials go with the host, not with the mirrored
+repository. coursier reads the mirrors of one file in no fixed order;
+jvmup takes them by name, so keep mirrors from overlapping. A mirror that
+cannot be used (no `from`, an unknown `type`, a `to` that is not an http(s)
+URL or holds credentials) is skipped with a warning in the report. The
+`coursier.mirrors` Java property and scala-cli's `repositories.mirrors`
+setting are not read.
+
+### sbt's repositories file
+
+sbt's `[repositories]` file (`~/.sbt/repositories`, or
+`-Dsbt.repository.config=…`) is part of what jvmup exports from sbt: its
+repositories come first in each project's resolvers. With
+`-Dsbt.override.build.repos=true` (in `SBT_OPTS`, `.sbtopts` or
+`.jvmopts`), sbt resolves from that file alone, and so does jvmup: the
+build's and the meta-build's resolvers are not searched.
+
+## Proxies
+
+When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
+jvmup uses it, with `NO_PROXY`, for every lookup, as before. Otherwise it
+uses the proxy the build tool would use:
+
+* **Maven**: the active `<proxies>` of the settings files Maven reads (or
+  its effective settings). As in Maven, an https repository uses the first
+  `https` proxy, else the first `http` one (`http` is the default
+  `protocol`); an http repository uses the first `http` proxy. A proxy whose
+  `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
+  skipped for the next. Its `username` and `password` are sent to the
+  proxy. A proxy with an undefined `${env.X}`, or with a password encrypted
+  with `settings-security.xml`, is skipped. Maven ignores
+  `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup.
+* **Every other tool**: the JVM's `https.proxyHost` and `https.proxyPort`
+  (443 by default) for https repositories and `http.proxyHost` and
+  `http.proxyPort` (80) for http ones, skipping `http.nonProxyHosts` (the
+  JVM's default: `localhost|127.*|[::1]|0.0.0.0|[::0]`). They are read
+  from `-D` options in `JAVA_TOOL_OPTIONS`, and in:
+  * sbt: `.jvmopts`, `.sbtopts`, `JAVA_OPTS`, `SBT_OPTS`;
+  * Mill: `.mill-jvm-opts`, `JAVA_OPTS`;
+  * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, and `systemProp.*` in the build's and
+    the Gradle user home's `gradle.properties` (the user home wins). Only
+    for Gradle, `http(s).proxyUser` and `http(s).proxyPassword` are sent to
+    the proxy, as Gradle does.
+
+  Later sources override earlier ones. Not read: `org.gradle.jvmargs`,
+  global `sbtopts` files, the legacy `proxyHost`, SOCKS proxies and
+  coursier's settings.xml proxy support.
+
+A connection error, a timeout or HTTP 407 names the proxy and where it was
+set, never its password: `(through proxy proxy.example.com:3128 from
+settings.xml proxy corp)`, or why none was used.
 
 ## Local repositories
 
@@ -1491,7 +1645,7 @@ every run, not only jvmup's):
 
 jvmup passes a `-s` from `MAVEN_ARGS` to Maven itself, so it works with
 Maven before 3.9 as well, and reads the same file for its own lookups. See
-[repositories and credentials](repositories-and-credentials.md#3-maven-settingsxml-servers).
+[repositories and credentials](repositories-and-credentials.md#4-maven-settingsxml-servers).
 
 ## `Error: <repo>: metadata request returned HTTP 402`
 
@@ -1529,6 +1683,27 @@ Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the
 `JVMUP_REPO_*` variables: jvmup only knows Gradle's `<name>Username` and
 `<name>Password` convention.
+
+## Lookups time out or fail to connect behind a company proxy
+
+The build works but jvmup reports `metadata request timed out` or
+`connection refused` for every repository. jvmup uses `HTTPS_PROXY` /
+`HTTP_PROXY` when set, else the proxy the build tool uses: Maven's
+`settings.xml` `<proxies>`, or `-Dhttps.proxyHost` in `JAVA_TOOL_OPTIONS`,
+`.jvmopts`, `SBT_OPTS`, `GRADLE_OPTS` or Gradle's `systemProp.*`
+properties (see [proxies](repositories-and-credentials.md#proxies) for
+every source). The error names the proxy used and where it was set,
+`(through proxy proxy.example.com:3128 from settings.xml proxy corp)`, or
+why a proxy was skipped. If your proxy is set somewhere jvmup does not read
+(`org.gradle.jvmargs`, a global `sbtopts`), set `HTTPS_PROXY` for the run:
+
+```sh
+HTTPS_PROXY=http://proxy.example.com:3128 jvmup
+```
+
+HTTP 407 means the proxy wants credentials: give them in `settings.xml`
+(`<username>`, `<password>`), as Gradle's `systemProp.https.proxyUser` and
+`proxyPassword`, or in the URL (`http://user:password@proxy.example.com:3128`).
 
 ## A dependency is "missing from declared repositories"
 
@@ -1908,7 +2083,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.9.0
+          VERSION: 0.10.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -1973,8 +2148,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.9.0/jvmup_0.9.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.9.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.9.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.0/jvmup_0.10.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -2058,7 +2233,7 @@ easiest way to see real examples.
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. |
-| `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#4-gradle-properties) |
+| `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | shown to the user: in the text and Markdown report as `Warning: …` lines, and on stderr (`jvmup: warning: …`) with `--format json` and `jvmup export` |
 
@@ -3608,6 +3783,40 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.0 — 2026-12-12
+
+jvmup now also uses the build tool's proxies and mirrors, and the
+credentials that the other build tools configure, so lookups work in the
+same company networks as the build.
+
+- Proxies: when `HTTPS_PROXY` and `HTTP_PROXY` are not set, lookups go
+  through the proxy the build tool would use: Maven's `settings.xml`
+  `<proxies>` (an `https` proxy, else an `http` one, as Maven picks them,
+  with `nonProxyHosts`), and for the other tools `-Dhttps.proxyHost` and
+  `-Dhttp.proxyHost` from `JAVA_TOOL_OPTIONS`, sbt's `.jvmopts`,
+  `.sbtopts`, `JAVA_OPTS` and `SBT_OPTS`, Mill's `.mill-jvm-opts`, and
+  Gradle's `GRADLE_OPTS` and `systemProp.*` properties. Connection errors,
+  timeouts and HTTP 407 name the proxy used and where it was set. Maven
+  ignores proxy options in `MAVEN_OPTS`, and so does jvmup.
+- Mirrors: sbt, Mill, scala-cli, bleep and Pants builds use coursier's
+  mirrors (`COURSIER_MIRRORS`, `mirror.properties`,
+  `COURSIER_EXTRA_MIRRORS`); an unusable mirror is a report warning.
+- sbt: with `-Dsbt.override.build.repos=true`, only the repositories file is
+  searched, as sbt does; the build's and the meta-build's resolvers no
+  longer are.
+- Leiningen: `:username` and `:password` of repositories (strings, `:env`,
+  `:env/NAME`), and `:mirrors`, which were ignored before, are applied.
+- Ivy: `<credentials>` in `ivysettings.xml`.
+- Bazel: user information in rules_jvm_external repository URLs, and
+  `~/.netrc` machine entries.
+- Amper (repository `credentials` blocks), JeKa
+  (`jeka.repos.*.username/password`, now also from the environment and
+  `global.properties`), bld (`bld.repo.<name>.username/password`, now also
+  from `local.properties`, `~/.bld/bld.properties` and the environment) and
+  bleep (`authentications` in its user `config.yaml`).
+- These credentials are used for lookups only: they never appear in
+  `jvmup export`, reports or messages.
 
 ## 0.9.0 — 2026-12-11
 

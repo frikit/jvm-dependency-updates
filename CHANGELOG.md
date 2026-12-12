@@ -6,6 +6,40 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-12
+
+jvmup now also uses the build tool's proxies and mirrors, and the
+credentials that the other build tools configure, so lookups work in the
+same company networks as the build.
+
+- Proxies: when `HTTPS_PROXY` and `HTTP_PROXY` are not set, lookups go
+  through the proxy the build tool would use: Maven's `settings.xml`
+  `<proxies>` (an `https` proxy, else an `http` one, as Maven picks them,
+  with `nonProxyHosts`), and for the other tools `-Dhttps.proxyHost` and
+  `-Dhttp.proxyHost` from `JAVA_TOOL_OPTIONS`, sbt's `.jvmopts`,
+  `.sbtopts`, `JAVA_OPTS` and `SBT_OPTS`, Mill's `.mill-jvm-opts`, and
+  Gradle's `GRADLE_OPTS` and `systemProp.*` properties. Connection errors,
+  timeouts and HTTP 407 name the proxy used and where it was set. Maven
+  ignores proxy options in `MAVEN_OPTS`, and so does jvmup.
+- Mirrors: sbt, Mill, scala-cli, bleep and Pants builds use coursier's
+  mirrors (`COURSIER_MIRRORS`, `mirror.properties`,
+  `COURSIER_EXTRA_MIRRORS`); an unusable mirror is a report warning.
+- sbt: with `-Dsbt.override.build.repos=true`, only the repositories file is
+  searched, as sbt does; the build's and the meta-build's resolvers no
+  longer are.
+- Leiningen: `:username` and `:password` of repositories (strings, `:env`,
+  `:env/NAME`), and `:mirrors`, which were ignored before, are applied.
+- Ivy: `<credentials>` in `ivysettings.xml`.
+- Bazel: user information in rules_jvm_external repository URLs, and
+  `~/.netrc` machine entries.
+- Amper (repository `credentials` blocks), JeKa
+  (`jeka.repos.*.username/password`, now also from the environment and
+  `global.properties`), bld (`bld.repo.<name>.username/password`, now also
+  from `local.properties`, `~/.bld/bld.properties` and the environment) and
+  bleep (`authentications` in its user `config.yaml`).
+- These credentials are used for lookups only: they never appear in
+  `jvmup export`, reports or messages.
+
 ## 0.9.0 — 2026-12-11
 
 jvmup now uses the same configuration as your normal build: it asks Maven,
