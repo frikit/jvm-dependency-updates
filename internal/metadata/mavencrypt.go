@@ -31,8 +31,9 @@ const lineChar = `[^\n\r\x{85}\x{2028}\x{2029}]`
 // ("reset on 2026-01-02 {...}") and \} does not end it. Maven tries
 // matches() and then find(), whose start depends on the failed match for
 // values with line breaks; a plain search is used here, so such a value
-// may count as encrypted where Maven sends it as written. It is then
-// skipped, never sent.
+// may count as encrypted where Maven sends it as written. Such a value is
+// then skipped, never sent, if its encrypted part has the shape of
+// plexus-cipher's output (see pbeParts).
 var encryptedValue = regexp.MustCompile(lineChar + `*?[^\\]?\{(` + lineChar + `*?[^\\])\}`)
 
 // encryptedPart returns the encrypted part of a settings.xml password, as
@@ -55,24 +56,9 @@ const masterPassphrase = "settings.security"
 // end, and AES-128-CBC ciphertext with PKCS#5 padding. Key and IV are the
 // two halves of SHA-256(password, salt).
 func decryptPBE(text, password string) (string, error) {
-	data, err := decodeBase64(text)
+	salt, enc, err := pbeParts(text)
 	if err != nil {
 		return "", err
-	}
-	const saltSize = 8
-	if len(data) < saltSize+1 {
-		return "", errors.New("too short")
-	}
-	salt := data[:saltSize]
-	// Java reads the pad length as a signed byte.
-	padLen := int(int8(data[saltSize]))
-	end := len(data) - padLen
-	if padLen < 0 || end < saltSize+1 {
-		return "", errors.New("bad padding length")
-	}
-	enc := data[saltSize+1 : end]
-	if len(enc) == 0 || len(enc)%aes.BlockSize != 0 {
-		return "", errors.New("bad ciphertext length")
 	}
 	sum := sha256.Sum256(append([]byte(password), salt...))
 	block, err := aes.NewCipher(sum[:16])
@@ -95,6 +81,33 @@ func decryptPBE(text, password string) (string, error) {
 		return strings.ToValidUTF8(string(plain), "�"), nil
 	}
 	return string(plain), nil
+}
+
+// pbeParts splits plexus-cipher's encrypted text into its salt and its
+// ciphertext, with the checks decryptPBE makes before it needs a password:
+// base64 (plexus's decoder) of an 8-byte salt, a pad length byte (signed,
+// as Java reads it) that leaves room for the data, and one or more whole
+// AES blocks. Text without this shape is not plexus-cipher's output: Maven
+// fails to decrypt it and sends the password as written.
+func pbeParts(text string) (salt, enc []byte, err error) {
+	data, err := decodeBase64(text)
+	if err != nil {
+		return nil, nil, err
+	}
+	const saltSize = 8
+	if len(data) < saltSize+1 {
+		return nil, nil, errors.New("too short")
+	}
+	padLen := int(int8(data[saltSize]))
+	end := len(data) - padLen
+	if padLen < 0 || end < saltSize+1 {
+		return nil, nil, errors.New("bad padding length")
+	}
+	enc = data[saltSize+1 : end]
+	if len(enc) == 0 || len(enc)%aes.BlockSize != 0 {
+		return nil, nil, errors.New("bad ciphertext length")
+	}
+	return data[:saltSize], enc, nil
 }
 
 // decodeBase64 decodes as plexus-cipher's Base64.decodeBase64: characters
@@ -220,6 +233,12 @@ func securityPath(location, dir, goos string) (string, error) {
 // false for a plain password, which is returned trimmed, as Maven's
 // settings reader trims element text; problem says why
 // an encrypted one cannot be decrypted, never with the password.
+//
+// Maven sends a password it cannot decrypt as written (checked with Maven
+// 3.10.3), with or without settings-security.xml. jvmup does too when the
+// braced part is not plexus-cipher's output, so a plain password such as
+// pa{ss}word works; a value that has that shape is real ciphertext, and is
+// never sent undecrypted.
 func (m *mavenMaster) decrypt(password string) (plain string, encrypted bool, problem string) {
 	part, ok := encryptedPart(password)
 	if !ok {
@@ -230,6 +249,9 @@ func (m *mavenMaster) decrypt(password string) (plain string, encrypted bool, pr
 	// Maven 3 has no such decryptors.
 	if start, stop := strings.IndexByte(part, '['), strings.IndexByte(part, ']'); start >= 0 && stop > start+1 && strings.TrimSpace(part[start+1:stop]) != "" {
 		return "", true, "it is in Maven 4's format (or names a decryptor), which jvmup does not decrypt"
+	}
+	if _, _, err := pbeParts(part); err != nil {
+		return strings.TrimSpace(password), false, ""
 	}
 	master, problem := m.get()
 	if problem != "" {

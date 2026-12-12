@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,7 +107,7 @@ func TestPartialMavenModel(t *testing.T) {
 	if len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "maven build: Maven effective-pom") {
 		t.Errorf("errors %q", rep.Errors)
 	}
-	if len(rep.Project.Warnings) != 1 || !strings.Contains(rep.Project.Warnings[0], "Maven could not build the model") {
+	if len(rep.Project.Warnings) != 1 || !strings.Contains(rep.Project.Warnings[0], "Maven could not be started") {
 		t.Errorf("warnings %q", rep.Project.Warnings)
 	}
 	if row := rep.row(t, "junit-jupiter"); row.Status != "outdated" || row.Latest != "5.12.0" {
@@ -127,6 +128,62 @@ func TestPartialMavenModel(t *testing.T) {
 	r = cli(t, append([]string{"export"}, args...)...)
 	if r.code != 2 || !strings.Contains(r.stdout, `"artifact": "junit-jupiter"`) || !strings.Contains(r.stderr, "Maven effective-pom") {
 		t.Errorf("export: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+
+	// The exported model says it is partial: checking it later fails as the
+	// direct check does, with the same error, in every format.
+	var exported struct {
+		Errors []string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &exported); err != nil || len(exported.Errors) != 1 || exported.Errors[0] != rep.Errors[0] {
+		t.Fatalf("exported errors %q (%v), want %q", exported.Errors, err, rep.Errors)
+	}
+	saved := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(saved, []byte(r.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = cli(t, "check", "--model", saved, "--format", "json")
+	var later jsonReport
+	if err := json.Unmarshal([]byte(r.stdout), &later); err != nil {
+		t.Fatalf("%v\n%s", err, r.stdout)
+	}
+	if r.code != 2 || !slices.Equal(later.Errors, rep.Errors) || !strings.Contains(r.stderr, "jvmup: maven build: Maven effective-pom") ||
+		later.Summary["errors"] != 1 || len(later.Results) != len(rep.Results) {
+		t.Errorf("check --model json: exit %d, errors %q, summary %v\n%s", r.code, later.Errors, later.Summary, r.stderr)
+	}
+	// The error is reported once, at the top level, not again in project.
+	if n := strings.Count(r.stdout, "Maven effective-pom"); n != 1 {
+		t.Errorf("error in the report %d times:\n%s", n, r.stdout)
+	}
+	for _, format := range []string{"text", "markdown"} {
+		r := cli(t, "check", "--model", saved, "--format", format, "--strict", "--fail-on-updates")
+		if r.code != 2 || !strings.Contains(r.stdout, "maven build: Maven effective-pom") || !strings.Contains(r.stdout, "junit-jupiter") ||
+			strings.Contains(r.stderr, "Maven effective-pom") {
+			t.Errorf("check --model %s: exit %d\n%s%s", format, r.code, r.stdout, r.stderr)
+		}
+	}
+	// Exporting the model again keeps it partial.
+	if r := cli(t, "export", "--model", saved); r.code != 2 || !strings.Contains(r.stdout, `"errors": [`) {
+		t.Errorf("export --model: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// A model an adapter marks as partial, with errors, fails the check with
+// those errors, redacted.
+func TestModelErrors(t *testing.T) {
+	e2eHome(t, nil)
+	repo := newFakeRepo(t, repoFiles(meta("org.ex", "lib", "1.0")))
+	m := modelOf(moduleOf("app", []obj{repoOf("r", repo.URL+"/")}, dep("org.ex", "lib", "1.0")))
+	m["errors"] = []string{"my exporter: https://user:s3cret@repo.example/ could not be read"}
+	path := writeJSON(t, m)
+	r := cli(t, "--model", path, "--format", "json")
+	var rep jsonReport
+	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+		t.Fatalf("%v\n%s", err, r.stdout)
+	}
+	if r.code != 2 || len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "my exporter: ") || strings.Contains(r.stdout+r.stderr, "s3cret") ||
+		len(rep.Results) != 1 || rep.Results[0].Status != "current" {
+		t.Errorf("exit %d, errors %q\n%s%s", r.code, rep.Errors, r.stdout, r.stderr)
 	}
 }
 
@@ -163,5 +220,73 @@ func TestRetiredRepositoriesNotSearched(t *testing.T) {
 	}
 	if old.Module != "old" || old.Status != "unchecked" || old.Reason != "every declared repository is retired" {
 		t.Errorf("old: %+v", old)
+	}
+}
+
+// The POM fallback reads secrets Maven would run with: -D in
+// .mvn/maven.config and MAVEN_ARGS, the environment and settings profile
+// properties. None reaches a warning, an error or the report, even in a
+// repository URL that uses one as its password.
+func TestPartialMavenModelSecrets(t *testing.T) {
+	const secret = "s3cret"
+	repo := newFakeRepo(t, repoFiles(meta("org.junit.jupiter", "junit-jupiter", "5.11.4", "5.12.0")))
+	e2eHome(t, map[string]string{".m2/settings.xml": `<settings><mirrors>` + mirrorXML("all", "*", repo.URL+"/") + `</mirrors>
+<profiles><profile><id>sp</id><properties><from.settings>` + secret + `</from.settings></properties></profile></profiles>
+<activeProfiles><activeProfile>sp</activeProfile></activeProfiles></settings>`})
+	t.Setenv("MAVEN_ARGS", "-Dfrom.args="+secret)
+	t.Setenv("JVMUP_TEST_SECRET", secret)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		".mvn/maven.config": "-Dtoken=" + secret + "\n",
+		"pom.xml": `<project><modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.example</groupId><artifactId>example-parent</artifactId><version>1.0.0</version><relativePath/></parent>
+  <artifactId>app</artifactId>
+  <repositories>
+    <repository><id>cfg</id><url>https://u:${token}@repo.example/a/</url></repository>
+    <repository><id>args</id><url>https://u:${from.args}@repo.example/b/</url></repository>
+    <repository><id>env</id><url>https://u:${env.JVMUP_TEST_SECRET}@repo.example/c/</url></repository>
+    <repository><id>settings</id><url>https://u:${from.settings}@repo.example/d/</url></repository>
+  </repositories>
+  <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version></dependency></dependencies>
+  <profiles>
+    <profile><id>osv</id><activation><os><version>${token}</version></os></activation></profile>
+    <profile><id>prop</id><activation><property><name>token</name><value>${from.args}</value></property></activation></profile>
+  </profiles>
+</project>`,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--command", filepath.Join(t.TempDir(), "no-such-mvn"), dir}
+	for _, format := range []string{"json", "text", "markdown"} {
+		r := cli(t, append([]string{"--format", format}, args...)...)
+		if r.code != 2 || strings.Contains(r.stdout, secret) || strings.Contains(r.stderr, secret) ||
+			!strings.Contains(r.stdout, "junit-jupiter") {
+			t.Errorf("%s: exit %d\n%s\n%s", format, r.code, r.stdout, r.stderr)
+		}
+		if format == "json" && !strings.Contains(r.stdout, "https://repo.example/a/") {
+			t.Errorf("json: repository not reported:\n%s", r.stdout)
+		}
+	}
+	r := cli(t, append([]string{"export"}, args...)...)
+	var exported struct {
+		Errors   []string `json:"errors"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &exported); err != nil || r.code != 2 || strings.Contains(r.stderr, secret) {
+		t.Fatalf("export: exit %d (%v)\n%s", r.code, err, r.stderr)
+	}
+	if len(exported.Warnings) != 2 || !strings.Contains(exported.Warnings[1], "profile osv in pom.xml not evaluated") {
+		t.Errorf("warnings %q", exported.Warnings)
+	}
+	for _, s := range slices.Concat(exported.Errors, exported.Warnings) {
+		if strings.Contains(s, secret) {
+			t.Errorf("secret in %q", s)
+		}
 	}
 }

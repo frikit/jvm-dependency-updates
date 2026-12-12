@@ -176,18 +176,20 @@ func TestEffectiveSettings(t *testing.T) {
 }
 
 // An encrypted password that cannot be decrypted is never sent, from
-// Maven's effective settings or the files; anything else with braces is a
-// password.
+// Maven's effective settings or the files; anything else with braces,
+// including a braced part that is not plexus-cipher's output, is a
+// password, as Maven sends it.
 func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 	isolateMaven(t)
 	home := t.TempDir()
 	effective := `<settings><servers>
-<server><id>a</id><username>u</username><password>{COQLCE6DU6GtcS5P=}</password></server>
-<server><id>b</id><username>u</username><password>Oleg reset this password on 2009-03-11 {COQLCE6DU6GtcS5P=}</password></server>
+<server><id>a</id><username>u</username><password>` + testSecretEncrypted + `</password></server>
+<server><id>b</id><username>u</username><password>Oleg reset this password on 2009-03-11 ` + testSecretEncrypted + `</password></server>
 <server><id>c</id><username>u</username><password>{[name=master,cipher=AES/GCM/NoPadding,version=4.0]vvq66pZ7rkvzSPStGTI9q4QDnsmu==}</password></server>
 <server><id>plain</id><username>u</username><password>pa{ss</password></server>
 <server><id>escaped</id><username>u</username><password>\{not-encrypted}</password></server>
 <server><id>empty</id><username>u</username><password>{}</password></server>
+<server><id>example</id><username>u</username><password>{COQLCE6DU6GtcS5P=}</password></server>
 </servers></settings>`
 	s, err := readSettings(Options{HomeDir: home, Tool: "maven", Build: &model.BuildConfig{MavenSettings: []byte(effective)}})
 	if err != nil {
@@ -198,16 +200,18 @@ func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 		ids = append(ids, v.ID)
 	}
 	notes := slices.DeleteFunc(slices.Clone(s.notes), func(n string) bool { return !strings.Contains(n, "encrypted") })
-	// plexus-cipher reads \{not-encrypted} as encrypted too.
+	// plexus-cipher reads \{not-encrypted} and the guide's example
+	// {COQLCE6DU6GtcS5P=} as encrypted too, but neither is its output:
+	// Maven cannot decrypt them and sends them as written.
 	missing := filepath.Join(home, ".m2", "settings-security.xml") + " does not exist"
-	if !slices.Equal(ids, []string{"plain", "empty"}) || len(notes) != 4 ||
+	if !slices.Equal(ids, []string{"plain", "escaped", "empty", "example"}) || len(notes) != 3 ||
 		notes[0] != "settings.xml server a (Maven's effective settings) skipped: its password is encrypted and cannot be decrypted: "+missing ||
 		notes[2] != "settings.xml server c (Maven's effective settings) skipped: its password is encrypted and cannot be decrypted: it is in Maven 4's format (or names a decryptor), which jvmup does not decrypt" {
 		t.Errorf("servers %q notes %q", ids, notes)
 	}
 
 	// The files are read the same way.
-	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>a</id><username>u</username><password>{COQLCE6DU6GtcS5P=}</password></server></servers></settings>`})
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>a</id><username>u</username><password>` + testSecretEncrypted + `</password></server></servers></settings>`})
 	s, err = readSettings(Options{HomeDir: home, Tool: "maven"})
 	if err != nil {
 		t.Fatal(err)

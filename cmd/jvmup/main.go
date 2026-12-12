@@ -273,16 +273,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		p, tool, err = exportBuild(ctx, dir, &c, stderr)
 	}
 	// The build tool failed, but the exporter read part of the build another
-	// way: that part is exported or checked, the error is reported with it,
-	// and the run still exits 2, so a script never takes it for a full check.
+	// way: that part is exported or checked, and the model keeps the error,
+	// so jvmup export prints it and a later check --model fails as this one.
 	var partial *extract.PartialError
-	var buildErr error
 	if errors.As(err, &partial) {
-		p, buildErr, err = partial.Project, err, nil
-		// Text and markdown reports print it with the other errors.
-		if sub == "export" || c.format == "json" {
-			fmt.Fprintln(stderr, "jvmup:", buildErr)
-		}
+		p = partial.Project
+		p.Errors = append(p.Errors, redact.Text(err.Error()))
+		err = nil
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "jvmup:", err)
@@ -293,9 +290,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	// Text and markdown reports print the warnings themselves; JSON keeps them
-	// in project.warnings, so people see them on stderr, as with export.
+	// A partial model is reported with its errors, and the run still exits
+	// 2, so a script never takes it for a full check. Text and markdown
+	// reports print the errors and warnings themselves; JSON keeps them in
+	// the report, so people see them on stderr, as with export.
+	for i, e := range p.Errors {
+		p.Errors[i] = redact.Text(e)
+	}
+	partialModel := len(p.Errors) > 0
 	if sub == "export" || c.format == "json" {
+		for _, e := range p.Errors {
+			fmt.Fprintln(stderr, "jvmup:", e)
+		}
 		for _, w := range p.Warnings {
 			fmt.Fprintln(stderr, "jvmup: warning:", w)
 		}
@@ -303,7 +309,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if sub == "export" {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(p); err != nil || buildErr != nil {
+		if err := enc.Encode(p); err != nil || partialModel {
 			return 2
 		}
 		return 0
@@ -317,11 +323,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Exclude:         c.exclude,
 		MetadataClient:  client,
 	})
-	if buildErr != nil {
-		r.Errors = append([]string{redact.Text(buildErr.Error())}, r.Errors...)
-	}
+	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
-	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || buildErr != nil {
+	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
 		if err != nil {
 			fmt.Fprintln(stderr, "jvmup:", err)
 		}

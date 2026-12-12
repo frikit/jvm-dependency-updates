@@ -384,3 +384,53 @@ func isFile(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.Mode().IsRegular()
 }
+
+// MavenInvocation is what Maven reads for a build besides the POM files
+// and the settings files: the options of .mvn/maven.config and MAVEN_ARGS,
+// and the JVM system properties of .mvn/jvm.config and MAVEN_OPTS.
+type MavenInvocation struct {
+	// Config are the options of .mvn/maven.config; Args those of
+	// MAVEN_ARGS, which come after them on Maven's command line.
+	Config, Args []string
+	// JVMProperties are the -D options of .mvn/jvm.config and MAVEN_OPTS,
+	// a later one winning.
+	JVMProperties map[string]string
+}
+
+// ReadMavenInvocation reads the options Maven takes for the build in dir.
+// Maven 3.9 and later read .mvn/maven.config one option per line, the line
+// as written (checked with Maven 3.10.3: "-Da=1 -Db=2" sets a to
+// "1 -Db=2"); older versions split it at white space (perLine false).
+func ReadMavenInvocation(dir string, perLine bool) MavenInvocation {
+	return readMavenInvocation(dir, perLine, defaultMavenEnv)
+}
+
+func readMavenInvocation(dir string, perLine bool, env mavenEnv) MavenInvocation {
+	var inv MavenInvocation
+	file := filepath.Join(dir, ".mvn", "maven.config")
+	if perLine {
+		if data, err := os.ReadFile(file); err == nil {
+			for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+				if line != "" && !strings.HasPrefix(line, "#") {
+					inv.Config = append(inv.Config, line)
+				}
+			}
+		}
+	} else {
+		inv.Config = mavenConfigArgs(file)
+	}
+	for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+		inv.Args = append(inv.Args, a.value)
+	}
+	jvm := map[string]jvmProperty{}
+	if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
+		text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
+		addJVMProperties(jvm, jvmArgs(text), "")
+	}
+	addJVMProperties(jvm, jvmArgs(env.getenv("MAVEN_OPTS")), "")
+	inv.JVMProperties = map[string]string{}
+	for k, v := range jvm {
+		inv.JVMProperties[k] = v.value
+	}
+	return inv
+}

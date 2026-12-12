@@ -334,8 +334,9 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 
 // decryptPasswords decrypts the server and proxy passwords encrypted with
 // settings-security.xml, as Maven does before it uses them. Maven sends
-// the encrypted text when it cannot decrypt it; jvmup never does: such a
-// server is dropped, with a note for 401 and 403 errors, and such a proxy
+// the text as written when it cannot decrypt it; jvmup does too for a
+// braced value that is not plexus-cipher's output, and never for real
+// ciphertext: such a server is dropped, with a note for 401 and 403 errors, and such a proxy
 // is marked for mavenProxies to skip. Notes name the server and the file,
 // never a password.
 func (s *settings) decryptPasswords(master *mavenMaster) {

@@ -1,0 +1,195 @@
+package maven
+
+import (
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// -D and -P as Maven's command line takes them: -Dk=v, -D k=v, --define,
+// a name alone set to true; -P lists, with !id and -id to deactivate and
+// +id and ?id to activate.
+func TestCommandLine(t *testing.T) {
+	defines, active, inactive := commandLine([]string{
+		"-Drevision=1.0.0", "-D", "sha1=abc", "--define", "flag", "--define=a=b=c", "-D=x", "-B",
+		"-Pci,!slow", "-P", " +fast , -old,?maybe,", "--activate-profiles", "x", "--activate-profiles=y", "-Dlast=1 -Dnot=2",
+	})
+	want := [][2]string{{"revision", "1.0.0"}, {"sha1", "abc"}, {"flag", "true"}, {"a", "b=c"}, {"last", "1 -Dnot=2"}}
+	if !slices.Equal(defines, want) {
+		t.Errorf("defines %q", defines)
+	}
+	if !slices.Equal(active, []string{"ci", "fast", "maybe", "x", "y"}) || !slices.Equal(inactive, []string{"slow", "old"}) {
+		t.Errorf("active %q inactive %q", active, inactive)
+	}
+	// A dangling option takes nothing.
+	if d, a, _ := commandLine([]string{"-D"}); d != nil || a != nil {
+		t.Errorf("dangling: %q %q", d, a)
+	}
+	if _, a, _ := commandLine([]string{"-P"}); a != nil {
+		t.Errorf("dangling -P: %q", a)
+	}
+}
+
+const mvnV = `Apache Maven 3.10.3 (4234abdc589185140e07bdddc1df8641e20288df)
+Maven home: /opt/maven
+Java version: 21.0.13.1, vendor: Eclipse Adoptium, runtime: /jdk/21
+Default locale: en_GB, platform encoding: UTF-8, time zone: Europe/London
+OS name: "mac os x", version: "27.2.1", arch: "aarch64", family: "mac"
+`
+
+func TestParseRuntime(t *testing.T) {
+	rt := parseRuntime([]byte(mvnV))
+	want := mavenRuntime{version: "3.10.3", home: "/opt/maven", javaVersion: "21.0.13.1", javaHome: "/jdk/21", osName: "mac os x", osVersion: "27.2.1", osArch: "aarch64"}
+	if rt == nil || *rt != want {
+		t.Errorf("got %+v", rt)
+	}
+	// Windows line ends; -q prints the version line only.
+	if rt := parseRuntime([]byte(strings.ReplaceAll(mvnV, "\n", "\r\n"))); rt == nil || rt.home != "/opt/maven" || rt.javaHome != "/jdk/21" {
+		t.Errorf("CRLF: %+v", rt)
+	}
+	if rt := parseRuntime([]byte("Apache Maven 3.9.9\n")); rt == nil || rt.version != "3.9.9" || rt.javaVersion != "" {
+		t.Errorf("quiet: %+v", rt)
+	}
+	if rt := parseRuntime([]byte("Error: JAVA_HOME is not defined correctly.")); rt != nil {
+		t.Errorf("no Maven: %+v", rt)
+	}
+}
+
+// The session reads -D and -P from .mvn/maven.config and MAVEN_ARGS (which
+// wins), the JVM's properties from jvm.config and MAVEN_OPTS, the
+// environment, and settings.xml: the local repository and the profiles.
+func TestNewSession(t *testing.T) {
+	root := t.TempDir()
+	home := t.TempDir()
+	writePOMs(t, root, map[string]string{
+		".mvn/maven.config": "-Drevision=1.0.0\n-Dfrom.config=c\n-Dpath=${user.home}/x\n-Pci,!slow\n",
+		".mvn/jvm.config":   "-Dfrom.jvm=j",
+	})
+	writePOMs(t, home, map[string]string{
+		"global.xml": `<settings><localRepository>/global/repo</localRepository>
+<profiles><profile><id>shared</id><properties><who>global</who></properties></profile><profile><id>g</id></profile></profiles>
+<activeProfiles><activeProfile>g</activeProfile></activeProfiles></settings>`,
+		"user.xml": `<settings><localRepository>${user.home}/repo</localRepository>
+<profiles><profile><id>shared</id><properties><who>user</who><where>${env.JVMUP_WHERE}</where></properties>
+<repositories><repository><id> r </id><url> https://r.example/${who} </url></repository></repositories></profile></profiles>
+<activeProfiles><activeProfile>shared</activeProfile></activeProfiles></settings>`,
+	})
+	t.Setenv("MAVEN_ARGS", "-Dfrom.config=args -Psnap")
+	optsHome := filepath.Join(home, "opts")
+	t.Setenv("MAVEN_OPTS", "-Duser.home="+optsHome+" -Dfrom.opts=o")
+	env := sessionEnv{home: home, goos: "linux", goarch: "amd64", environ: []string{"JVMUP_WHERE=here", "Path=/bin", "BROKEN"},
+		settingsFiles: []string{filepath.Join(home, "global.xml"), filepath.Join(home, "user.xml"), filepath.Join(home, "missing.xml")},
+		runtime:       parseRuntime([]byte(mvnV))}
+	s := newSession(root, "", env)
+	wantUser := properties{"revision": "1.0.0", "from.config": "args", "path": optsHome + "/x"}
+	if !maps.Equal(s.user, wantUser) {
+		t.Errorf("user %q", s.user)
+	}
+	for k, v := range map[string]string{
+		"from.jvm": "j", "from.opts": "o", "user.home": optsHome, "env.JVMUP_WHERE": "here", "env.Path": "/bin",
+		"java.version": "21.0.13.1", "java.home": "/jdk/21", "maven.version": "3.10.3", "maven.home": "/opt/maven",
+		"revision": "1.0.0", "path.separator": ":", "user.dir": root,
+	} {
+		if s.system[k] != v {
+			t.Errorf("system %s = %q, want %q", k, s.system[k], v)
+		}
+	}
+	if s.env["JVMUP_WHERE"] != "here" || len(s.unknown) != 0 || s.os["os.name"] != "mac os x" || !s.started {
+		t.Errorf("env %q unknown %v os %v", s.env, s.unknown, s.os)
+	}
+	if !maps.Equal(s.active, map[string]bool{"ci": true, "snap": true, "g": true, "shared": true}) || !maps.Equal(s.inactive, map[string]bool{"slow": true}) {
+		t.Errorf("active %v inactive %v", s.active, s.inactive)
+	}
+	// The user file wins: its localRepository, and its profile over the
+	// global one with the same id.
+	if s.localRepo != optsHome+"/repo" {
+		t.Errorf("local repository %q", s.localRepo)
+	}
+	var ids []string
+	for _, p := range s.settingsProfiles {
+		ids = append(ids, p.ID)
+	}
+	if !slices.Equal(ids, []string{"shared", "g"}) {
+		t.Fatalf("profiles %q", ids)
+	}
+	shared := s.settingsProfiles[0]
+	if len(shared.Properties.Entries) != 2 || shared.Properties.Entries[1].Value != "here" ||
+		!slices.Equal(shared.Repositories, []repository{{ID: "r", URL: "https://r.example/${who}"}}) {
+		t.Errorf("shared %+v", shared)
+	}
+
+	// -Dmaven.repo.local wins over settings.xml, and a relative path is the
+	// project's; on Windows the environment's names are upper case.
+	t.Setenv("MAVEN_ARGS", "-Dmaven.repo.local=repo")
+	env.goos = "windows"
+	s = newSession(root, "", env)
+	if s.localRepo != filepath.Join(root, "repo") || s.system["env.PATH"] != "/bin" || s.pathSep != ";" || s.system["file.separator"] != `\` {
+		t.Errorf("windows: repo %q env %q", s.localRepo, s.system["env.PATH"])
+	}
+	// MAVEN_OPTS sets it as a system property, and the default is
+	// ~/.m2/repository.
+	t.Setenv("MAVEN_ARGS", "")
+	optsRepo := filepath.Join(home, "opts-repo")
+	t.Setenv("MAVEN_OPTS", "-Dmaven.repo.local="+optsRepo)
+	env.settingsFiles = nil
+	if s := newSession(root, "", env); s.localRepo != optsRepo {
+		t.Errorf("MAVEN_OPTS repo %q", s.localRepo)
+	}
+	t.Setenv("MAVEN_OPTS", "")
+	if s := newSession(root, "", env); s.localRepo != filepath.Join(home, ".m2", "repository") {
+		t.Errorf("default repo %q", s.localRepo)
+	}
+}
+
+// Maven before 3.9 splits maven.config at white space and ignores
+// MAVEN_ARGS; 3.9 and later, and an unknown version, read one option per
+// line and take MAVEN_ARGS.
+func TestNewSessionMavenConfigFormat(t *testing.T) {
+	root := t.TempDir()
+	writePOMs(t, root, map[string]string{".mvn/maven.config": "-Drevision=1.0.0 -Dsha1=abc\n"})
+	t.Setenv("MAVEN_ARGS", "-Dargs=1")
+	t.Setenv("MAVEN_OPTS", "")
+	for _, tc := range []struct {
+		maven, wrapper string
+		want           properties
+	}{
+		{"3.10.3", "", properties{"revision": "1.0.0 -Dsha1=abc", "args": "1"}},
+		{"3.8.8", "", properties{"revision": "1.0.0", "sha1": "abc"}},
+		{"", "3.6.3", properties{"revision": "1.0.0", "sha1": "abc"}},
+		{"", "", properties{"revision": "1.0.0 -Dsha1=abc", "args": "1"}},
+	} {
+		env := sessionEnv{home: t.TempDir(), goos: "linux"}
+		if tc.maven != "" {
+			env.runtime = &mavenRuntime{version: tc.maven}
+		}
+		if s := newSession(root, tc.wrapper, env); !maps.Equal(s.user, tc.want) || s.mavenVersion != first(tc.maven, tc.wrapper) {
+			t.Errorf("%s/%s: %q", tc.maven, tc.wrapper, s.user)
+		}
+	}
+}
+
+// Without mvn -v, the Java version comes from $JAVA_HOME/release and the
+// OS from the Go runtime where Java's names are known; the rest is unknown.
+func TestFallbackRuntime(t *testing.T) {
+	javaHome := t.TempDir()
+	writePOMs(t, javaHome, map[string]string{"release": "IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"17.0.9\"\n"})
+	for _, tc := range []struct {
+		goos, goarch string
+		want         mavenRuntime
+	}{
+		{"darwin", "arm64", mavenRuntime{javaVersion: "17.0.9", javaHome: javaHome, osName: "mac os x", osArch: "aarch64"}},
+		{"darwin", "amd64", mavenRuntime{javaVersion: "17.0.9", javaHome: javaHome, osName: "mac os x", osArch: "x86_64"}},
+		{"linux", "amd64", mavenRuntime{javaVersion: "17.0.9", javaHome: javaHome, osName: "linux", osArch: "amd64"}},
+		{"windows", "amd64", mavenRuntime{javaVersion: "17.0.9", javaHome: javaHome}},
+	} {
+		if got := fallbackRuntime(sessionEnv{javaHome: javaHome, goos: tc.goos, goarch: tc.goarch}); *got != tc.want {
+			t.Errorf("%s/%s: %+v", tc.goos, tc.goarch, got)
+		}
+	}
+	s := newSession(t.TempDir(), "3.9.9", sessionEnv{home: t.TempDir(), goos: "windows"})
+	if !s.unknown["java.version"] || !s.unknown["os.name"] || !s.unknown["os.version"] || s.started || s.mavenVersion != "3.9.9" {
+		t.Errorf("unknown %v started %v version %q", s.unknown, s.started, s.mavenVersion)
+	}
+}

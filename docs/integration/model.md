@@ -58,10 +58,11 @@ easiest way to see real examples.
 |---|---|---|
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
-| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. |
+| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. When Maven cannot start, it is the wrapper's version, or absent without a wrapper. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | shown to the user: in the text and Markdown report as `Warning: …` lines, and on stderr (`jvmup: warning: …`) with `--format json` and `jvmup export` |
+| `errors` | no | says the model is **partial**: the exporter could not read the whole build. `jvmup check --model` puts each in the report's `errors` and exits `2`, as the check that exported it did. `jvmup export` writes it when Maven fails and jvmup reads the POM files instead (from 0.10.2). |
 
 ## Module
 
@@ -188,6 +189,11 @@ optional fields.
 
 Fields are only added within `schemaVersion` 1; unknown fields are ignored.
 A breaking change increments `schemaVersion`.
+
+`errors` was added in 0.10.2 as an optional field, so `schemaVersion` stays
+`1`. jvmup 0.10.1 and earlier ignore it: they check a partial model and exit
+`0`, with only the project warning to say it is partial. Check a saved
+model with the jvmup that exported it, or a later one.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From

@@ -359,7 +359,7 @@ func TestMavenProxies(t *testing.T) {
 	s := settings{Proxies: []mavenProxy{
 		{ID: "off", Active: "false", Host: "off.example"},
 		{ID: "env", Host: "${env.JVMUP_TEST_UNDEFINED_PROXY}", unresolved: "${env.JVMUP_TEST_UNDEFINED_PROXY}"},
-		{ID: "enc", Host: "enc.example", Username: "u", Password: "{COQLCE6DU6GtcS5P=}"},
+		{ID: "enc", Host: "enc.example", Username: "u", Password: testSecretEncrypted},
 		{ID: "noport", Host: "a.example"},
 		{ID: "badport", Host: "b.example", Port: "x"},
 		{ID: "full", Active: "TRUE", Protocol: "HTTPS", Host: "c.example", Port: "3128", Username: "u", Password: "p", NonProxyHosts: "*.corp|localhost"},
@@ -376,7 +376,7 @@ func TestMavenProxies(t *testing.T) {
 		t.Errorf("full: %+v", d)
 	}
 	notes := strings.Join(s.proxyNotes, "\n")
-	if !strings.Contains(notes, "proxy env ignored: ${env.JVMUP_TEST_UNDEFINED_PROXY} is not defined") || !strings.Contains(notes, "proxy enc ignored: its password is encrypted") || strings.Contains(notes, "COQ") {
+	if !strings.Contains(notes, "proxy env ignored: ${env.JVMUP_TEST_UNDEFINED_PROXY} is not defined") || !strings.Contains(notes, "proxy enc ignored: its password is encrypted") || strings.Contains(notes, "4BZF22") {
 		t.Errorf("notes %q", notes)
 	}
 }

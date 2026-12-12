@@ -51,33 +51,77 @@ the repository root, counts as the build's wrapper.
 ### When Maven cannot build the model
 
 When Maven fails to read the build, for example because a parent POM is in
-a repository it cannot reach, jvmup reads the POM files itself. It reads
-`pom.xml` and its `<modules>`, and each POM's parent when `relativePath`
-(default `../pom.xml`) leads to a POM file with the same coordinates. From
-these it reports the parent, dependencies, dependency management, BOM
-imports, plugins, plugin management, plugin dependencies, annotation
-processor paths and build extensions, with the repositories and plugin
-repositories they declare and Maven Central. `${...}` is expanded with the
-properties of the POM and its parents on disk, and with `project.groupId`,
-`project.artifactId`, `project.version`, `project.parent.*` and
-`project.basedir`. A declaration without a version takes it from the
-dependency or plugin management of these POMs.
+a repository it cannot reach, or Maven is not installed or cannot start,
+jvmup reads the POM files itself. It never downloads anything for this.
 
-Only profiles with `<activeByDefault>true</activeByDefault>` are read
-(their modules, declarations, properties and repositories); other
-activations are not evaluated. Left out: parent POMs that are not on disk,
-imported BOMs (jvmup never downloads them), properties from settings, the
-command line or the environment, and the plugin versions Maven's defaults
-give. A version is never guessed: a declaration whose version is still
-unknown, or still holds `${...}`, is unchecked. Declarations with a literal
-version are checked as usual.
+* **POMs.** It reads `pom.xml` and its `<modules>` (also those of active
+  profiles). A parent comes from `relativePath` (default `../pom.xml`) when
+  that leads to a POM with the same coordinates, else from the local
+  repository. From these POMs it reports the parent, dependencies,
+  dependency management, BOM imports, plugins, plugin management, plugin
+  dependencies, annotation processor paths and build extensions, with the
+  repositories and plugin repositories they declare and Maven Central.
+* **Imported BOMs.** From 0.10.2 a BOM import is read when the BOM is a
+  module of the build (matched by its coordinates) or is in the local
+  repository, with its own parents, properties, profiles and nested
+  imports, as Maven imports it: a POM's own dependency management wins,
+  then the first BOM that manages the dependency. The local repository is
+  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS` or
+  `MAVEN_OPTS`), else `<localRepository>` in `settings.xml`, else
+  `~/.m2/repository`.
+* **Properties.** `${...}` is expanded as Maven expands it, from 0.10.2:
+  `project.*` and `basedir`; the user properties, which win over the POM's
+  `<properties>`: `-D` from `.mvn/maven.config` and `MAVEN_ARGS` (which wins
+  over `maven.config`), so CI-friendly `${revision}`, `${sha1}` and
+  `${changelist}` work, then the properties of active `settings.xml`
+  profiles; the POMs' properties and their parents'; the system properties
+  (`-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, `user.home`,
+  `java.version`, `maven.version`); and `env.*`. A POM from the local
+  repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
+  `revision`, `sha1` and `changelist` from outside its own properties.
+  Maven 3.9 and later read `.mvn/maven.config` one option per line; for an
+  older Maven (from the wrapper or `mvn -v`) it is split at white space and
+  `MAVEN_ARGS` is ignored, as that Maven does.
+* **Profiles.** From 0.10.2 they are activated as Maven 3.10.3 activates
+  them, for each POM: `-P` from `.mvn/maven.config` and `MAVEN_ARGS`
+  (`!id` or `-id` deactivates), `<activeByDefault>` (off when another
+  profile of the same POM is active), `<jdk>` (a prefix, `!` or a range),
+  `<os>` (family, name, arch and version, `!` and `regex:`), `<property>`
+  (name, `!name`, value and `!value`, from the user and system properties;
+  `env.X` names an environment variable) and `<file>` (`<exists>` and
+  `<missing>`, with `${basedir}` or `${project.basedir}`, relative to the
+  project's directory). Every condition of a profile must hold. Profiles
+  in `settings.xml` (`<activeProfiles>` or their activation) add their
+  properties and repositories. A parent's profiles are evaluated with the
+  module's directory. A POM from the local repository ignores `<file>`
+  activation and the properties of `settings.xml` profiles, as Maven does;
+  `-D` still activates its profiles, since Maven also makes it a system
+  property.
+* **Java and OS.** Activation uses the Java version Maven runs on and the
+  OS as Maven sees it, from `mvn -v`. When Maven cannot start, the Java
+  version comes from `$JAVA_HOME/release` and the OS name and arch from
+  the platform (macOS and Linux). A profile that needs a fact jvmup does
+  not know is taken as inactive, and a project warning names it.
 
-The report says the model is partial: a project warning names the parent
-POMs that were not read, and Maven's error stays in `errors`. The run exits
-`2`, as when the build cannot be read at all, so a script never takes a
-partial check for a full one. `jvmup export` prints the partial model and
-exits `2` too. Maven's effective settings are not available then, so jvmup
-reads the settings files itself.
+A declaration without a version takes it from the dependency or plugin
+management these POMs and BOMs give. Left out: parent POMs and imported
+BOMs that are neither in the build nor in the local repository (the
+warning names them), and the plugin versions Maven's defaults give. A
+version is never guessed: a declaration whose version is still unknown,
+or still holds `${...}`, is unchecked. Declarations with a literal version
+are checked as usual.
+
+The report says the model is partial: a project warning says that Maven
+could not build the model, or could not be started, and names what was
+not read; Maven's error stays in `errors`. The run exits `2`, as when the
+build cannot be read at all, so a script never takes a partial check for
+a full one. `jvmup export` prints the partial model, with Maven's error in
+its `errors` field, and exits `2` too; `jvmup check --model` on that model
+reports the error and exits `2` as well. Maven's effective settings are not
+available then, so jvmup reads the settings files itself. When Maven cannot
+start, `toolVersion` is the Maven wrapper's version, and is left out of the
+model when there is no wrapper, so plugin updates are not labelled with
+the Maven version they need.
 
 ## scalafmt
 
