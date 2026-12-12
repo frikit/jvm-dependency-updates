@@ -208,13 +208,21 @@ still encrypted. The master password is read from:
 A `<relocation>` in that file is followed, as in Maven: a relative path is
 relative to the build root, and a `file:` URL is read. Other URLs are not.
 
-If the password cannot be decrypted (no `settings-security.xml`, a master
-password that does not decrypt it, or Maven 4's
+A password counts as encrypted only when the text between its braces is
+what `mvn --encrypt-password` prints: base64 of an 8-byte salt, a padding
+byte and whole AES blocks (at least 25 bytes). Any other password with
+braces, such as `pa{ss}word` or `{abc}`, is a plain password: Maven cannot
+decrypt it and sends it as written (trimmed), with or without
+`settings-security.xml`, and so does jvmup (from 0.10.2).
+
+If an encrypted password cannot be decrypted (no `settings-security.xml`, a
+master password that does not decrypt it, or Maven 4's
 `{[name=master,cipher=...]...}` format), jvmup does not send it: the
 server is skipped, and a 401 or 403 says why, naming the server and the
 file, never the password. A proxy is skipped the same way. Maven itself
-would send the encrypted text. Give such a repository's credentials as
-`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
+would send the encrypted text, which no repository accepts as a password.
+Give such a repository's credentials as `JVMUP_REPO_<ID>_USERNAME` and
+`_PASSWORD`.
 
 A 401 or 403 names the file when it is not `~/.m2/settings.xml`
 (`settings.xml server corp (/home/me/.m2/corp-settings.xml)`), and says

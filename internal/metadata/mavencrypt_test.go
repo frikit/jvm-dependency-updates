@@ -343,3 +343,92 @@ func TestDecryptPlainTrimmed(t *testing.T) {
 		t.Errorf("got %q %v %q", plain, encrypted, problem)
 	}
 }
+
+// A braced value counts as encrypted only when its braced part has the
+// shape of plexus-cipher's output: base64 of an 8-byte salt, a pad length
+// byte and whole AES blocks. Anything else Maven fails to decrypt and sends
+// as written (checked with Maven 3.10.3), with or without
+// settings-security.xml, and so does jvmup. A value with that shape is
+// never sent undecrypted.
+func TestBracedPlainPasswords(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString
+	shaped := "{" + b64(append(append(make([]byte, 8), 7), make([]byte, 16+7)...)) + "}"
+	for _, tc := range []struct {
+		password, sent string
+		encrypted      bool
+	}{
+		{"pa{ss}word", "pa{ss}word", false},
+		{"  pa{ss}word \n", "pa{ss}word", false},
+		{"{abc}", "{abc}", false},
+		{"x{not base64 at all!}y", "x{not base64 at all!}y", false},
+		{"{AAAA}", "{AAAA}", false},
+		{"{" + b64(make([]byte, 9)) + "}", "{" + b64(make([]byte, 9)) + "}", false}, // no ciphertext
+		{"{" + b64(append(make([]byte, 8), 0x80)) + "}", "{" + b64(append(make([]byte, 8), 0x80)) + "}", false},                               // negative pad length
+		{"{" + b64(append(make([]byte, 9), make([]byte, 15)...)) + "}", "{" + b64(append(make([]byte, 9), make([]byte, 15)...)) + "}", false}, // not whole blocks
+		{testSecretEncrypted, "", true},
+		{"reset 2026-01-02 " + testSecretEncrypted, "", true},
+		{shaped, "", true},
+		{"{[type=x]abc}", "", true},
+	} {
+		for _, security := range []string{"", "<settingsSecurity><master>" + testMasterEncrypted + "</master></settingsSecurity>"} {
+			home := settingsWithSecurity(t, "<settings/>", security)
+			m := &mavenMaster{file: filepath.Join(home, ".m2", "settings-security.xml")}
+			plain, encrypted, problem := m.decrypt(tc.password)
+			if strings.Contains(tc.password, testSecretEncrypted) && security != "" {
+				// The right master password decrypts it.
+				if plain != testSecret || !encrypted || problem != "" {
+					t.Errorf("%q: got %q %v %q", tc.password, plain, encrypted, problem)
+				}
+				continue
+			}
+			if tc.encrypted {
+				if plain != "" || !encrypted || problem == "" {
+					t.Errorf("%q (security %v): got %q %v %q, want skipped", tc.password, security != "", plain, encrypted, problem)
+				}
+				continue
+			}
+			if plain != tc.sent || encrypted || problem != "" {
+				t.Errorf("%q (security %v): got %q %v %q, want %q sent", tc.password, security != "", plain, encrypted, problem, tc.sent)
+			}
+		}
+	}
+}
+
+// The braced plain password reaches the repository and appears in no
+// message; a server whose password looks encrypted is still skipped.
+func TestBracedPlainPasswordIsSent(t *testing.T) {
+	const password = "pa{ss}word"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "u" || pass != password {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+	}))
+	defer srv.Close()
+	home := settingsWithSecurity(t, `<settings><servers>
+<server><id>corp</id><username>u</username><password>`+password+`</password></server>
+<server><id>other</id><username>u</username><password>`+testSecretEncrypted+`</password></server>
+</servers><proxies><proxy><id>p</id><host>proxy.example</host><username>pu</username><password>`+password+`</password><nonProxyHosts>127.0.0.1</nonProxyHosts></proxy></proxies></settings>`, "")
+	s, err := readSettings(Options{HomeDir: home, Tool: "maven"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Proxies) != 1 || s.Proxies[0].Password != password || s.Proxies[0].undecryptable != "" {
+		t.Errorf("proxy %+v", s.Proxies)
+	}
+	c := NewClient(Options{HomeDir: home, Tool: "maven"})
+	if got, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a"); err != nil || len(got) != 1 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	_, err = c.Versions(t.Context(), model.Repository{ID: "other", URL: srv.URL}, "g", "b")
+	if err == nil || !strings.Contains(err.Error(), "settings.xml server other skipped") || strings.Contains(err.Error(), "4BZF22") ||
+		strings.Contains(err.Error(), password) {
+		t.Errorf("err %v", err)
+	}
+	for _, n := range s.notes {
+		if strings.Contains(n, password) || strings.Contains(n, "corp") {
+			t.Errorf("note %q", n)
+		}
+	}
+}
