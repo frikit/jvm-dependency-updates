@@ -6,6 +6,89 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.1 — 2026-12-12
+
+Fixes for the open issues: encrypted Maven passwords, wrappers in parent
+directories, proxies and mirrors the build tool really uses, a partial
+report when Maven cannot read the build, and more build-file credentials.
+
+### Fixed
+
+- Maven: server and proxy passwords encrypted with `settings-security.xml`
+  are decrypted as Maven 3 does, from the settings files and from Maven's
+  effective settings. `-Dsettings.security` is read from `.mvn/jvm.config`,
+  `MAVEN_OPTS`, `.mvn/maven.config` and `MAVEN_ARGS`, and `<relocation>` is
+  followed. A password that cannot be decrypted is never sent; the 401 or
+  proxy error names the server and the file. Plain passwords and user
+  names are trimmed, as Maven trims them. (#2)
+- Maven: when Maven cannot build the model (for example an unreachable
+  parent POM), jvmup reads `pom.xml`, its modules and the parent POMs on
+  disk and checks what they declare. Versions it cannot know are unchecked,
+  never guessed; Maven's error stays in `errors`, a project warning says
+  the model is partial, and the exit code is still 2. `jvmup export`
+  prints the partial model and exits 2. (#1)
+- Gradle and Maven: a build in a subdirectory uses the `gradlew` or `mvnw`
+  of a parent directory, up to the repository root, and reports that
+  wrapper's version. (#5)
+- "No supported build found" lists the builds in subdirectories. (#5)
+- Proxies set in `org.gradle.jvmargs`, global `sbtopts` files, the legacy
+  `proxyHost`/`proxyPort` and `socksProxyHost`/`socksProxyPort` properties
+  are used. When jvmup runs Gradle or sbt, it uses the proxy properties of
+  the build's own JVM, which covers every place the tool reads them from.
+  A non-empty `http.nonProxyHosts` gets the JDK's default local hosts
+  added, as the JDK does. (#7)
+- scala-cli's `repositories.mirrors` setting is used for sbt, Mill,
+  scala-cli, bleep and Pants builds, as coursier uses it. The
+  `coursier.mirrors` and `coursier.mirrors.extra` Java properties are read
+  for Mill and scala-cli; for sbt only their lm-coursier shaded names,
+  since sbt ignores the plain ones. (#6)
+- `.properties` files are read as `java.util.Properties` reads them:
+  `\uXXXX` escapes are decoded and credentials keep trailing spaces
+  (Amper, JeKa and bld credentials, Ivy credentials from Ant property
+  files, sbt credentials files). sbt credentials files accept sbt's other
+  key names (`hostname`, `username`, `user.name`, `pwd`, `pass`,
+  `passwd`). (#10)
+- Leiningen: `:gpg` and `:creds :gpg` decrypt `credentials.clj.gpg` with
+  `gpg`, and the `:auth` profile's `:repository-auth` is used, matched by
+  URL or regex as Leiningen does. (#9)
+- bld: credentials in the build class (`repository(location, user,
+  password)`, `new Repository(...)`, `.withCredentials(...)`, with
+  literals or `property("key")`) are used. bld and JeKa: Java system
+  properties from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, bld's
+  `bld.javaOptions` and `JEKA_OPTS` win over the property files, as in the
+  tools. JeKa: the `jekaGithub` repository gets `GITHUB_TOKEN`. (#9)
+- bleep: header authentication (`headers` in `authentications`) is sent to
+  its repository, and never to a host it redirects to. (#9)
+- Bazel: the `{"repo_url": ..., "credentials": {...}}` form and
+  `maven.repository(url, user, password)` give their repository's
+  credentials. (#9)
+- Mill: credentials written into a repository URL in `repositories` are
+  used, as coursier sends them. (#4)
+
+### Changed
+
+- `settings.xml` mirrors apply only to builds whose tool uses them: Maven,
+  the Clojure CLI, JBang, Ant and scripts by repository ID; sbt 1.13.2 and
+  later, scala-cli and bleep by root URL or `central`, as coursier does
+  (sbt 2 only with `COURSIER_MAVEN_SETTINGS`). Gradle, Mill, Pants, Bazel,
+  Leiningen, Amper, JeKa, bld, Buck2 and Please builds look up the
+  repositories they declare, and a failed lookup names the unused mirror.
+  The Gradle wrapper check still honours a mirror of `gradle-releases`. (#8)
+- A Gradle build that runs the `gradle` on PATH, because no wrapper was
+  found, gets a warning naming that Gradle and its version. (#5)
+- Gradle warns, naming the repository, when the init script cannot read a
+  repository's credentials on that Gradle version. The credential tests run
+  in CI on Gradle 8.5, 8.10.1, 8.14.4, 9.0.0 and 9.9.4. (#3)
+- On macOS, the JDK copies the system proxy settings into its proxy
+  properties; when jvmup runs Gradle or sbt, lookups now use them too, as
+  the build does. (#7)
+- Mill: a build that overrides `repositoriesTask` gets a warning that
+  repositories added there are not searched. (#4)
+- bld: `bld.repo.*` in `lib/bld/bld-wrapper.properties` is used only for
+  the extension repositories, as in bld. bleep: a `user` without a
+  `password` sends no Basic authentication, as coursier does, and gives a
+  warning. (#9)
+
 ## 0.10.0 — 2026-12-12
 
 jvmup now also uses the build tool's proxies and mirrors, and the

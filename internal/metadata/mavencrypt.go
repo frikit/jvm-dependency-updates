@@ -217,12 +217,13 @@ func securityPath(location, dir, goos string) (string, error) {
 }
 
 // decrypt returns the plain text of a settings.xml password. encrypted is
-// false for a plain password, which is returned as it is; problem says why
+// false for a plain password, which is returned trimmed, as Maven's
+// settings reader trims element text; problem says why
 // an encrypted one cannot be decrypted, never with the password.
 func (m *mavenMaster) decrypt(password string) (plain string, encrypted bool, problem string) {
 	part, ok := encryptedPart(password)
 	if !ok {
-		return password, false, ""
+		return strings.TrimSpace(password), false, ""
 	}
 	// [attributes] select another decryptor (plexus-sec-dispatcher's
 	// type=...), or Maven 4's format ({[name=master,cipher=...]...}).

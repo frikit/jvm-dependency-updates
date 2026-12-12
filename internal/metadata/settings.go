@@ -344,7 +344,7 @@ func (s *settings) decryptPasswords(master *mavenMaster) {
 				s.notes = append(s.notes, "settings.xml server "+v.ID+where+" skipped: its password is encrypted and cannot be decrypted: "+problem)
 				continue
 			}
-			v.Password = plain
+			v.Username, v.Password = strings.TrimSpace(v.Username), plain
 		}
 		kept = append(kept, v)
 	}
@@ -355,10 +355,7 @@ func (s *settings) decryptPasswords(master *mavenMaster) {
 			continue
 		}
 		plain, encrypted, problem := master.decrypt(p.Password)
-		if !encrypted {
-			continue
-		}
-		if problem == "" {
+		if !encrypted || problem == "" {
 			p.Password = plain
 		} else {
 			p.undecryptable = "its password is encrypted and cannot be decrypted: " + problem

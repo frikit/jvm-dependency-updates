@@ -334,3 +334,12 @@ func TestDecryptedPasswordIsSent(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 }
+
+// Maven trims settings.xml text, so a plain password with surrounding
+// white space is sent without it.
+func TestDecryptPlainTrimmed(t *testing.T) {
+	plain, encrypted, problem := (&mavenMaster{}).decrypt("  secret \n")
+	if plain != "secret" || encrypted || problem != "" {
+		t.Errorf("got %q %v %q", plain, encrypted, problem)
+	}
+}
