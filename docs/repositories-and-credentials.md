@@ -734,13 +734,13 @@ uses the proxy the build tool would use:
   Later sources override earlier ones.
 * **Mill and scala-cli** also run coursier's own proxy setup when they
   start, and so does jvmup (see [coursier's proxy
-  setup](#coursiers-proxy-setup)). sbt and bleep do not run it.
+  setup](#coursiers-proxy-setup)). sbt does not run it.
 
 ### How the JVM properties are used
 
 jvmup uses them as the JDK's proxy selector reads them, which Gradle and
-coursier use (checked with JDK 17 and 21, Gradle 9.9 and sbt 1.9 and 1.13
-through a logging proxy):
+coursier use (read in the JDK 17 and 21 sources, and checked with JDK 21,
+Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
 
 * An https repository uses `https.proxyHost`, else the legacy `proxyHost`,
   else the SOCKS proxy `socksProxyHost`; an http repository the same with
@@ -769,9 +769,11 @@ through a logging proxy):
   * sbt, Mill and the other tools (coursier's URLConnection) connect to an
     HTTP proxy directly, and a repository with only a SOCKS proxy goes
     direct only when it is in both lists.
-* `socksProxyVersion=4` makes it a SOCKS4 proxy. As in the JDK, jvmup then
-  resolves the host itself (SOCKS4 needs an IPv4 address) and sends your
-  user name as the user id. A SOCKS5 proxy gets the host name.
+* `socksProxyVersion=4` makes it a SOCKS4 proxy, which needs an IPv4
+  address; jvmup sends your user name as the user id, as the JDK does. As
+  in the JDK, jvmup resolves the host itself and sends a SOCKS proxy its
+  address (the first IPv4 one); a SOCKS5 proxy gets the host name only
+  when it cannot be resolved.
 
 Proxy credentials:
 
@@ -788,10 +790,11 @@ Proxy credentials:
 
 ### coursier's proxy setup
 
-Mill (its launcher and its daemon) and scala-cli run coursier's proxy
-setup (`coursier.proxy.SetupProxy`) when they start (checked with Mill
-1.4.1 and scala-cli 1.19.0; sbt carries it but does not run it). jvmup
-does the same for their builds:
+Mill 1.1 and later (its launcher and its daemon) and scala-cli run
+coursier's proxy setup (`coursier.proxy.SetupProxy`) when they start
+(checked with Mill 1.4.1 and scala-cli 1.19.0; Mill 1.0 does not run it,
+and sbt carries it but does not run it). jvmup does the same for their
+builds:
 
 * It reads one `settings.xml`: in `$CS_MAVEN_HOME`, else `$MAVEN_HOME`
   (not its `conf` folder), else the `cs.maven.home` or `maven.home` Java
@@ -826,7 +829,8 @@ does the same for their builds:
   `repositories.mirrors`](#coursier-mirrors).
 
 Pants runs coursier's command-line launcher, which runs the same setup,
-but jvmup does not apply it for Pants builds; use `HTTPS_PROXY` there.
+but jvmup does not apply it for Pants builds, nor for bleep builds (not
+checked); use `HTTPS_PROXY` there.
 
 Not used: `java.net.useSystemProxies` outside macOS.
 

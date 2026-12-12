@@ -49,6 +49,7 @@ func TestCoursierProxySetup(t *testing.T) {
 		{name: "nonProxyHosts", files: map[string]string{"home/.m2/settings.xml": proxy("<proxy><host>p.example</host><nonProxyHosts>*.maven.org</nonProxyHosts></proxy>")}, want: ""},
 		{name: "values are not trimmed: a spaced port is the default", files: map[string]string{"home/.m2/settings.xml": proxy("<proxy><host>p.example</host><port> 3128</port></proxy>")}, want: "http://p.example:443"},
 		{name: "entities and CDATA", files: map[string]string{"home/.m2/settings.xml": proxy("<proxy><host>p&#46;example</host><port><![CDATA[3128]]></port></proxy>")}, want: "http://p.example:3128"},
+		{name: "ISO-8859-1", files: map[string]string{"home/.m2/settings.xml": "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<!-- \xe9 -->" + proxy(plain)}, want: "http://127.0.0.1:18080"},
 		{name: "prefixed names are not read", files: map[string]string{"home/.m2/settings.xml": `<s:settings xmlns:s="urn:x"><s:proxies><s:proxy><s:host>p.example</s:host></s:proxy></s:proxies></s:settings>`}, want: ""},
 		{name: "invalid XML: nothing used", files: map[string]string{"home/.m2/settings.xml": proxy(plain) + "<broken"}, want: "", noteOf: "is not valid XML"},
 		{name: "S3 scala-cli configuration", cli: cli, want: "http://alice:s3cret@127.0.0.1:18081"},
@@ -106,9 +107,9 @@ func TestCoursierProxySetup(t *testing.T) {
 	}
 }
 
-// readSettings applies coursier's proxy setup for Mill and scala-cli only;
-// sbt never calls it (sbt 1.13.2 with CS_MAVEN_HOME used no proxy), and the
-// environment's proxy wins.
+// readSettings applies coursier's proxy setup for Mill 1.1 and later and
+// scala-cli only; sbt never calls it (sbt 1.13.2 with CS_MAVEN_HOME used no
+// proxy), and the environment's proxy wins.
 func TestCoursierProxySetupTools(t *testing.T) {
 	clearProxyEnv(t)
 	home, dir, m2 := t.TempDir(), t.TempDir(), t.TempDir()
@@ -116,13 +117,15 @@ func TestCoursierProxySetupTools(t *testing.T) {
 	t.Setenv("CS_MAVEN_HOME", m2)
 	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(dir, "missing.json"))
 	u, _ := url.Parse("https://repo1.maven.org/maven2/x")
-	for _, tc := range []struct{ tool, want string }{
-		{"mill", " (through proxy 127.0.0.1:18080 from -Dhttps.proxyHost (coursier, from proxy corp in " + filepath.Join(m2, "settings.xml") + "))"},
-		{"scala-cli", " (through proxy 127.0.0.1:18080 from -Dhttps.proxyHost (coursier, from proxy corp in " + filepath.Join(m2, "settings.xml") + "))"},
-		{"sbt", ""},
-		{"bleep", ""},
+	for _, tc := range []struct{ tool, version, want string }{
+		{"mill", "", " (through proxy 127.0.0.1:18080 from -Dhttps.proxyHost (coursier, from proxy corp in " + filepath.Join(m2, "settings.xml") + "))"},
+		{"mill", "1.1.0", " (through proxy 127.0.0.1:18080 from -Dhttps.proxyHost (coursier, from proxy corp in " + filepath.Join(m2, "settings.xml") + "))"},
+		{"mill", "1.0.6", ""},
+		{"scala-cli", "", " (through proxy 127.0.0.1:18080 from -Dhttps.proxyHost (coursier, from proxy corp in " + filepath.Join(m2, "settings.xml") + "))"},
+		{"sbt", "1.13.2", ""},
+		{"bleep", "", ""},
 	} {
-		s, err := readSettings(Options{HomeDir: home, Tool: tc.tool, ProjectDir: dir})
+		s, err := readSettings(Options{HomeDir: home, Tool: tc.tool, ToolVersion: tc.version, ProjectDir: dir})
 		if err != nil {
 			t.Fatal(err)
 		}

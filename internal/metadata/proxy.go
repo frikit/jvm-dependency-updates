@@ -445,8 +445,9 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 }
 
 // jvmProxies turns JVM proxy properties into proxies, as the JDK's default
-// ProxySelector, which Gradle and coursier use, picks them (checked with
-// JDK 17 and 21, Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
+// ProxySelector, which Gradle and coursier use, picks them (read in the JDK
+// 17 and 21 sources; checked with JDK 21, Gradle 9.9 and sbt 1.9 and 1.13
+// through a logging proxy):
 //
 //   - For an https repository https.proxyHost, else the legacy proxyHost,
 //     else socksProxyHost; for an http one the same with http.proxyHost.
@@ -577,7 +578,7 @@ func (s *settings) route(u *url.URL) (route, error) {
 	}
 	for i := range s.proxies {
 		sd := &s.proxies[i]
-		if sd.scheme != "socket" || sd.bypasses(host) {
+		if sd.scheme != "socket" || !sd.jdk || sd.bypasses(host) {
 			continue
 		}
 		if sd.err != "" {

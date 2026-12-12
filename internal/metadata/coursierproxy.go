@@ -4,20 +4,33 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // coursierProxyTools call coursier's proxy setup (coursier.Resolve.proxySetup,
-// which runs coursier.proxy.SetupProxy) when they start: Mill, in its
-// launcher and its daemon (Mill 1.4.1, coursier 2.1.27), and scala-cli
-// (1.19.0). sbt carries the class in lm-coursier but never calls it (sbt
-// 1.9.9 to 1.13.2 and 2.1.2, checked in their jars and with a logging
-// proxy), and bleep does not call it either.
+// which runs coursier.proxy.SetupProxy) when they start: Mill since 1.1.0,
+// in its launcher and its daemon (Mill 1.0.6 does not; 1.3.1, 1.4.0 and
+// 1.4.1 do, checked in their jars), and scala-cli (1.19.0). sbt carries the
+// class in lm-coursier but never calls it (sbt 1.9.9 to 1.13.2 and 2.1.2,
+// checked in their jars and with a logging proxy). jvmup does not apply it
+// for bleep or Pants.
 var coursierProxyTools = map[string]bool{"mill": true, "scala-cli": true}
+
+// runsCoursierProxySetup reports whether the tool at this version runs
+// coursier's proxy setup; an unknown Mill version is taken as a current one.
+func runsCoursierProxySetup(tool, toolVersion string) bool {
+	if tool == "mill" && toolVersion != "" {
+		return version.Compare(toolVersion, "1.1.0") >= 0
+	}
+	return coursierProxyTools[tool]
+}
 
 // coursierProxySetup does to props, the JVM properties the tool starts
 // with, what coursier's proxy setup does to its system properties (checked
@@ -129,6 +142,21 @@ func readSetupProxyFile(file string) ([]map[string]string, error) {
 	defer f.Close()
 	d := xml.NewDecoder(f)
 	d.Strict = true
+	// Java's parser also reads settings files in ISO-8859-1.
+	d.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
+		switch strings.ToLower(label) {
+		case "utf-8", "utf8", "us-ascii", "ascii":
+			return r, nil
+		case "iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "l1":
+			data, err := io.ReadAll(r)
+			var b strings.Builder
+			for _, c := range data {
+				b.WriteRune(rune(c))
+			}
+			return strings.NewReader(b.String()), err
+		}
+		return nil, fmt.Errorf("unsupported encoding %q", label)
+	}
 	settingsD, proxiesD, proxyD := -1, -1, -1
 	var key, value string
 	var proxies []map[string]string

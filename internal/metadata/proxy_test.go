@@ -121,6 +121,22 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("mill", "https.proxyHost"); p.value != "mill.example" {
 		t.Errorf("mill: %v", p)
 	}
+	// scala-cli applies .scala-jvmopts, JDK_JAVA_OPTIONS and JAVA_OPTS to
+	// its own JVM (checked with scala-cli 1.19.0 and a logging proxy).
+	writeFiles(t, dir, map[string]string{".scala-jvmopts": "-Dhttps.proxyHost=scala.example\n-Dhttps.proxyPort=3333\n"})
+	if p := get("scala-cli", "https.proxyHost"); p.value != "scala.example" || p.source != ".scala-jvmopts" {
+		t.Errorf("scala-cli .scala-jvmopts: %v", p)
+	}
+	env["JDK_JAVA_OPTIONS"] = "-Dhttps.proxyHost=jdk.example"
+	if p := get("scala-cli", "https.proxyHost"); p.value != "jdk.example" {
+		t.Errorf("scala-cli JDK_JAVA_OPTIONS: %v", p)
+	}
+	env["JAVA_OPTS"] = "-Dhttps.proxyHost=opts.example"
+	if p := get("scala-cli", "https.proxyHost"); p.value != "opts.example" || get("scala-cli", "https.proxyPort").value != "3333" {
+		t.Errorf("scala-cli JAVA_OPTS: %v", p)
+	}
+	delete(env, "JDK_JAVA_OPTIONS")
+	delete(env, "JAVA_OPTS")
 	if p := get("gradle", "https.proxyHost"); p.value != "userhome.example" || p.source != "Gradle user home gradle.properties" {
 		t.Errorf("gradle user home wins: %v", p)
 	}
@@ -489,6 +505,12 @@ func TestMavenProxies(t *testing.T) {
 	}
 	if d := defs[1]; d.scheme != "https" || d.proxy.String() != "http://u:p@c.example:3128" || !nonProxyHost(d.nonProxy, "x.corp") {
 		t.Errorf("full: %+v", d)
+	}
+	// A Maven proxy never becomes the JVM's socket SOCKS proxy.
+	socket := settings{Proxies: []mavenProxy{{ID: "s", Protocol: "socket", Host: "s.example"}}}
+	socket.proxies = socket.mavenProxies()
+	if r, err := socket.route(&url.URL{Scheme: "https", Host: "repo.example.com"}); err != nil || r.http != nil || r.socks != nil {
+		t.Errorf("protocol socket: %+v, %v", r, err)
 	}
 	notes := strings.Join(s.proxyNotes, "\n")
 	if !strings.Contains(notes, "proxy env ignored: ${env.JVMUP_TEST_UNDEFINED_PROXY} is not defined") || !strings.Contains(notes, "proxy enc ignored: its password is encrypted") || strings.Contains(notes, "COQ") {

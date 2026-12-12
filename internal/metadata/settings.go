@@ -205,11 +205,19 @@ func readSettings(opts Options) (settings, error) {
 		if opts.Build != nil && opts.Build.ProxyProperties != nil {
 			props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
 		}
-		if coursierProxyTools[opts.Tool] && !s.proxyEnv {
-			cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(opts.Tool, opts.ProjectDir, home, os.Getenv))
-			s.proxyNotes = append(s.proxyNotes, coursierProxySetup(props, home, opts.ProjectDir, os.LookupEnv, cli)...)
+		tool := opts.Tool
+		switch {
+		case !coursierProxyTools[tool]:
+		case runsCoursierProxySetup(tool, opts.ToolVersion):
+			if !s.proxyEnv {
+				cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(tool, opts.ProjectDir, home, os.Getenv))
+				s.proxyNotes = append(s.proxyNotes, coursierProxySetup(props, home, opts.ProjectDir, os.LookupEnv, cli)...)
+			}
+		default:
+			// Without the setup there is no Authenticator either.
+			tool = ""
 		}
-		s.proxies = jvmProxies(props, opts.Tool)
+		s.proxies = jvmProxies(props, tool)
 		s.socksForProxy = opts.Tool == "gradle"
 	}
 	dir := filepath.Join(home, ".sbt")

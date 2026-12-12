@@ -26,7 +26,8 @@ import (
 //     Authenticator answers (java.net.socks.username and
 //     java.net.socks.password are not read, despite the JDK's
 //     documentation; checked with JDK 21, Gradle 9.9 and sbt 1.13). The
-//     host name goes to the proxy unresolved.
+//     JDK resolves the host first and sends its address; only a host it
+//     cannot resolve goes to the proxy by name.
 func dialSOCKS(ctx context.Context, d *net.Dialer, p *url.URL, target string) (net.Conn, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
@@ -48,7 +49,7 @@ func dialSOCKS(ctx context.Context, d *net.Dialer, p *url.URL, target string) (n
 	if p.Scheme == "socks4" {
 		err = socks4Connect(ctx, conn, host, uint16(port))
 	} else {
-		err = socks5Connect(conn, host, uint16(port))
+		err = socks5Connect(ctx, conn, host, uint16(port))
 	}
 	if !stop() && err == nil {
 		err = ctx.Err()
@@ -61,23 +62,37 @@ func dialSOCKS(ctx context.Context, d *net.Dialer, p *url.URL, target string) (n
 	return conn, nil
 }
 
-// lookupIP resolves a host name for SOCKS4; tests replace it.
+// lookupIP resolves a host name for SOCKS; tests replace it.
 var lookupIP = net.DefaultResolver.LookupIP
 
-func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16) error {
-	ip := net.ParseIP(host).To4()
-	if ip == nil && net.ParseIP(host) == nil {
-		ips, err := lookupIP(ctx, "ip", host)
-		if err != nil {
-			return err
-		}
-		for _, a := range ips {
-			if ip = a.To4(); ip != nil {
-				break
-			}
+// resolve returns the address the JDK connects host to: the first IPv4
+// address, else the first one (java.net.preferIPv6Addresses is false by
+// default).
+func resolve(ctx context.Context, host string) (net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip, nil
+	}
+	ips, err := lookupIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range ips {
+		if a.To4() != nil {
+			return a, nil
 		}
 	}
-	if ip == nil {
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no address for %s", host)
+	}
+	return ips[0], nil
+}
+
+func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16) error {
+	ip, err := resolve(ctx, host)
+	if err != nil {
+		return err
+	}
+	if ip = ip.To4(); ip == nil {
 		return fmt.Errorf("SOCKS4 needs an IPv4 address for %s", host)
 	}
 	req := []byte{4, 1, byte(port >> 8), byte(port)}
@@ -104,7 +119,7 @@ func socks4Connect(ctx context.Context, conn net.Conn, host string, port uint16)
 	return fmt.Errorf("SOCKS4 reply %d", reply[1])
 }
 
-func socks5Connect(conn net.Conn, host string, port uint16) error {
+func socks5Connect(ctx context.Context, conn net.Conn, host string, port uint16) error {
 	if _, err := conn.Write([]byte{5, 2, 0, 2}); err != nil {
 		return err
 	}
@@ -135,6 +150,9 @@ func socks5Connect(conn net.Conn, host string, port uint16) error {
 		return errors.New("SOCKS5 proxy accepts no method the JVM offers")
 	}
 	req := []byte{5, 1, 0}
+	if ip, err := resolve(ctx, host); err == nil {
+		host = ip.String()
+	}
 	if ip := net.ParseIP(host); ip == nil {
 		if len(host) > 255 {
 			return errors.New("host name too long for SOCKS5")

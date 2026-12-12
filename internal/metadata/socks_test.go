@@ -112,8 +112,9 @@ func TestClientUsesSOCKS(t *testing.T) {
 	savedUser, savedLookup := socksUserName, lookupIP
 	t.Cleanup(func() { socksUserName, lookupIP = savedUser, savedLookup })
 	socksUserName = func() string { return "tester" }
+	resolvable := true
 	lookupIP = func(_ context.Context, _, host string) ([]net.IP, error) {
-		if host == "repo.example.invalid" {
+		if host == "repo.example.invalid" && resolvable {
 			return []net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("10.9.8.7")}, nil
 		}
 		return nil, fmt.Errorf("no such host %s", host)
@@ -123,16 +124,24 @@ func TestClientUsesSOCKS(t *testing.T) {
 		name     string
 		tool     string
 		props    func(httpProxy, socks string) model.JVMProperties
-		wantUser string   // the SOCKS5 proxy asks for this user
-		socks    []string // what the SOCKS proxy saw
-		http     []string // what the HTTP proxy saw
-		err      string   // the lookup fails with this text
+		wantUser string // the SOCKS5 proxy asks for this user
+		// unresolved makes the repository's host unknown to the resolver.
+		unresolved bool
+		socks      []string // what the SOCKS proxy saw
+		http       []string // what the HTTP proxy saw
+		err        string   // the lookup fails with this text
 	}{
-		{name: "SOCKS5 sends the host name", tool: "sbt",
+		{name: "SOCKS5 sends the IPv4 address", tool: "sbt",
 			props: func(_, socks string) model.JVMProperties {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks)}
 			},
-			socks: []string{"SOCKS5 repo.example.invalid:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
+			socks: []string{"SOCKS5 10.9.8.7:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
+		{name: "SOCKS5 sends a host it cannot resolve by name", tool: "sbt",
+			props: func(_, socks string) model.JVMProperties {
+				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks)}
+			},
+			unresolved: true,
+			socks:      []string{"SOCKS5 repo.example.invalid:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
 		{name: "SOCKS4 resolves to IPv4 and sends the user id", tool: "gradle",
 			props: func(_, socks string) model.JVMProperties {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "socksProxyVersion": "4"}
@@ -143,7 +152,7 @@ func TestClientUsesSOCKS(t *testing.T) {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "java.net.socks.username": "alice", "java.net.socks.password": "pw-secret"}
 			},
 			wantUser: "tester",
-			socks:    []string{"SOCKS5 auth user=tester password-length=0", "SOCKS5 repo.example.invalid:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
+			socks:    []string{"SOCKS5 auth user=tester password-length=0", "SOCKS5 10.9.8.7:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
 		{name: "SOCKS5 authentication refused", tool: "sbt",
 			props: func(_, socks string) model.JVMProperties {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "java.net.socks.password": "pw-secret"}
@@ -166,7 +175,7 @@ func TestClientUsesSOCKS(t *testing.T) {
 			props: func(httpProxy, socks string) model.JVMProperties {
 				return model.JVMProperties{"http.proxyHost": host(httpProxy), "http.proxyPort": port(httpProxy), "http.nonProxyHosts": "*.invalid", "socksProxyHost": host(socks), "socksProxyPort": port(socks)}
 			},
-			socks: []string{"SOCKS5 repo.example.invalid:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
+			socks: []string{"SOCKS5 10.9.8.7:80"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
 		{name: "a port out of range fails, naming it", tool: "sbt",
 			props: func(httpProxy, _ string) model.JVMProperties {
 				return model.JVMProperties{"http.proxyHost": host(httpProxy), "http.proxyPort": "99999"}
@@ -174,6 +183,7 @@ func TestClientUsesSOCKS(t *testing.T) {
 			err: "-Dhttp.proxyPort=99999 (sbt's JVM) is out of range, so the JVM fails every request through that proxy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			resolvable = !tc.unresolved
 			p, seenHTTP := proxyServer(t, http.StatusOK)
 			hp := strings.TrimPrefix(p.URL, "http://")
 			s, seenSOCKS := socksServer(t, hp, tc.wantUser)
@@ -252,7 +262,7 @@ func TestSOCKS5Replies(t *testing.T) {
 			}()
 			// Replies are read from a separate pipe direction.
 			c := &scripted{Conn: client, r: strings.NewReader(string(tc.reply))}
-			err := socks5Connect(c, "repo.example", 443)
+			err := socks5Connect(context.Background(), c, "10.1.2.3", 443)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("error %v, want %q", err, tc.err)
 			}
