@@ -309,6 +309,9 @@ func TestMavenCommand(t *testing.T) {
 	writeFile(t, filepath.Join(unix, "mvnw"), "", 0700)
 	writeFile(t, filepath.Join(windows, "mvnw"), "", 0700)
 	writeFile(t, filepath.Join(windows, "mvnw.cmd"), "", 0700)
+	repo := t.TempDir()
+	module := filepath.Join(repo, "modules", "app")
+	writeTree(t, repo, map[string]string{".git": "gitdir: elsewhere\n", "mvnw": "", "mvnw.cmd": "", filepath.Join("modules", "app", "pom.xml"): "<project/>"})
 	for _, tc := range []struct {
 		root, override, goos, want string
 	}{
@@ -319,6 +322,10 @@ func TestMavenCommand(t *testing.T) {
 		{windows, "", "linux", "./mvnw"},
 		{windows, "", "windows", filepath.Join(windows, "mvnw.cmd")},
 		{windows, "custom", "windows", "custom"},
+		// A module run on its own uses the repository root's wrapper.
+		{module, "", "linux", filepath.Join(repo, "mvnw")},
+		{module, "", "windows", filepath.Join(repo, "mvnw.cmd")},
+		{module, "custom", "linux", "custom"},
 	} {
 		if got := mavenCommand(tc.root, tc.override, tc.goos); got != tc.want {
 			t.Errorf("mavenCommand(%s, %q, %s) = %q, want %q", tc.root, tc.override, tc.goos, got, tc.want)
@@ -351,6 +358,27 @@ func TestWrapperDistribution(t *testing.T) {
 				t.Fatalf("wrapper: %+v", d)
 			}
 		})
+	}
+}
+
+// A module run on its own reads the properties of the repository root's
+// wrapper, which runs it; never those of a wrapper above the repository.
+func TestWrapperDistributionInParent(t *testing.T) {
+	outer := t.TempDir()
+	repo := filepath.Join(outer, "repo")
+	module := filepath.Join(repo, "app")
+	file := filepath.Join(repo, ".mvn", "wrapper", "maven-wrapper.properties")
+	writeTree(t, outer, map[string]string{
+		"mvnw": "", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.8.1-bin.zip\n",
+		filepath.Join("repo", "app", "pom.xml"): "<project/>", filepath.Join("repo", ".git", "HEAD"): "ref: refs/heads/main\n",
+	})
+	if d, err := wrapperDependency(module); d != nil || err != nil {
+		t.Fatalf("wrapper above the repository: %+v, %v", d, err)
+	}
+	writeTree(t, repo, map[string]string{"mvnw.cmd": "", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.9.11-bin.zip\n"})
+	d, err := wrapperDependency(module)
+	if err != nil || d == nil || d.Version != "3.9.11" || d.Source.File != file {
+		t.Fatalf("wrapper: %+v, %v", d, err)
 	}
 }
 

@@ -324,7 +324,16 @@ nothing:
 * `credentials(PasswordCredentials::class)` is read only when both
   `<name>Username` and `<name>Password` exist, because Gradle fails a build
   that asked for them otherwise; other lazily computed credentials are not
-  read. A credential that fails to compute is skipped.
+  read. A credential that fails to compute is skipped, with a warning.
+* Telling `credentials { }` apart from `credentials(PasswordCredentials::class)`
+  needs Gradle internals. They are tested with Gradle 8.5, 8.7, 8.10.1,
+  8.14.4, 9.0.0, 9.3.1, 9.6.0 and 9.9.4, and CI runs these tests on 8.5,
+  8.10.1, 8.14.4, 9.0.0 and 9.9.4. On a Gradle version where they differ,
+  the export warns instead of reading nothing in silence, for example
+  `Gradle 9.10 keeps the credentials of repository corp in a way jvmup does
+  not know (...), so they were not read`. The warning names the repository
+  and a Java class name, never a value. jvmup then uses the credential files
+  it reads itself; set `JVMUP_REPO_<ID>_*` if those do not have them.
 * HTTP header credentials (`HttpHeaderCredentials`) and AWS credentials are
   not reported; use `JVMUP_REPO_<ID>_*` for such repositories.
 * Credentials are matched by repository name. Gradle names unnamed
@@ -608,21 +617,51 @@ uses the proxy the build tool would use:
   proxy. A proxy with an undefined `${env.X}`, or with a password encrypted
   with `settings-security.xml`, is skipped. Maven ignores
   `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup.
-* **Every other tool**: the JVM's `https.proxyHost` and `https.proxyPort`
-  (443 by default) for https repositories and `http.proxyHost` and
-  `http.proxyPort` (80) for http ones, skipping `http.nonProxyHosts` (the
-  JVM's default: `localhost|127.*|[::1]|0.0.0.0|[::0]`). They are read
-  from `-D` options in `JAVA_TOOL_OPTIONS`, and in:
-  * sbt: `.jvmopts`, `.sbtopts`, `JAVA_OPTS`, `SBT_OPTS`;
+* **Gradle and sbt, when jvmup runs them**: the proxy system properties of
+  the JVM the build ran in, which the exporter reads inside it. That covers
+  every place the tool takes JVM options from: `GRADLE_OPTS`, `JAVA_OPTS`,
+  `org.gradle.jvmargs` and `systemProp.*` in any `gradle.properties`;
+  `.jvmopts`, `.sbtopts`, the global `sbtopts`, `JAVA_OPTS` and `SBT_OPTS`;
+  `JAVA_TOOL_OPTIONS`; and on macOS the system proxy settings the JDK
+  copies into them. They replace the files jvmup reads itself (next item).
+  They go to a file in jvmup's temporary directory that only you can read,
+  never into the model or the log. `jvmup export` does not ask for them.
+* **Every other tool**, and Gradle and sbt with `--model`: the same
+  properties, read from `-D` options in `JAVA_TOOL_OPTIONS`, and in:
+  * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
+    `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
+    `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
+    `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
+    set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
+    `SBT_OPTS`;
   * Mill: `.mill-jvm-opts`, `JAVA_OPTS`;
-  * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, and `systemProp.*` in the build's and
-    the Gradle user home's `gradle.properties` (the user home wins). Only
-    for Gradle, `http(s).proxyUser` and `http(s).proxyPassword` are sent to
-    the proxy, as Gradle does.
+  * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
+    `systemProp.*` in the build's and the Gradle user home's
+    `gradle.properties` (the user home wins).
 
-  Later sources override earlier ones. Not read: `org.gradle.jvmargs`,
-  global `sbtopts` files, the legacy `proxyHost`, SOCKS proxies and
-  coursier's settings.xml proxy support.
+  Later sources override earlier ones.
+
+The JVM properties are used as the JDK's proxy selector, which Gradle and
+coursier use, reads them (checked against Gradle 9.9 and sbt 1.9 with a
+logging proxy):
+
+* An https repository uses `https.proxyHost`, else the legacy `proxyHost`,
+  else the SOCKS proxy `socksProxyHost`; an http repository the same with
+  `http.proxyHost`. The port is the matching `https.proxyPort`,
+  `http.proxyPort`, `proxyPort` or `socksProxyPort`, else 443, 80 or 1080.
+* Hosts in `http.nonProxyHosts` go direct. The JDK always adds its defaults
+  (`localhost|127.*|[::1]|0.0.0.0|[::0]`) unless the property is set but
+  empty.
+* A SOCKS proxy goes by `socksNonProxyHosts` in Gradle. In sbt (coursier)
+  a host goes direct only when it is in both `http.nonProxyHosts` and
+  `socksNonProxyHosts`.
+* Only for Gradle, `http(s).proxyUser` and `http(s).proxyPassword` are sent
+  to an `http(s).proxyHost` proxy, as Gradle does. Proxy credentials for the
+  legacy and SOCKS proxies are not sent.
+
+Not used: coursier's own settings.xml proxy support
+(`coursier.proxy.SetupProxy`) and `java.net.useSystemProxies` outside
+macOS.
 
 A connection error, a timeout or HTTP 407 names the proxy and where it was
 set, never its password: `(through proxy proxy.example.com:3128 from

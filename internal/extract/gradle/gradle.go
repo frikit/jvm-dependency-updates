@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -55,7 +56,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := os.WriteFile(script, initScript, 0600); err != nil {
 		return nil, err
 	}
-	command := gradleCommand(root, opts.Command, runtime.GOOS)
+	command, wrapperDir := gradleCommand(root, opts.Command, runtime.GOOS)
 	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out=" + output}
@@ -109,7 +110,19 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := addCatalogSources(p, buildRoots); err != nil {
 		return nil, fmt.Errorf("read Gradle version catalog: %w", err)
 	}
-	wrapper, err := wrapperModule(p.Root)
+	if opts.Command == "" && wrapperDir == "" {
+		p.Warnings = append(p.Warnings, pathGradleWarning(root, p.ToolVersion, runtime.GOOS))
+	}
+	// The build's wrapper declares the Gradle version, even in a parent
+	// directory and when --command ran another Gradle; without a gradlew
+	// script, the build root's gradle/wrapper is read.
+	if wrapperDir == "" {
+		wrapperDir = extract.WrapperDir(root, wrapperName(runtime.GOOS))
+	}
+	if wrapperDir == "" {
+		wrapperDir = p.Root
+	}
+	wrapper, err := wrapperModule(wrapperDir)
 	if err != nil {
 		return nil, fmt.Errorf("read Gradle wrapper properties: %w", err)
 	}
@@ -119,24 +132,54 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if !opts.SkipBuildConfig {
 		// Matched against every repository of the model, the wrapper's too.
 		addBuildCredentials(p, tmp)
+		if props, ok := extract.ReadProxyProperties(filepath.Join(tmp, extract.ProxyFile)); ok {
+			if p.Build == nil {
+				p.Build = &model.BuildConfig{}
+			}
+			p.Build.ProxyProperties = props
+		}
 	}
 	return p, nil
 }
 
-// gradleCommand returns the command that runs Gradle in root: the override,
-// the project's wrapper by absolute path (gradlew.bat on Windows) or gradle.
-func gradleCommand(root, override, goos string) string {
+// gradleCommand returns the command that runs Gradle in root and the
+// directory of the wrapper it runs: the override, the nearest wrapper
+// (gradlew.bat on Windows) by absolute path, in root or a parent directory
+// up to the repository root, or gradle from PATH. Gradle runs in root, as
+// `./gradlew -p <root>` would.
+func gradleCommand(root, override, goos string) (command, wrapperDir string) {
 	if override != "" {
-		return override
+		return override, ""
 	}
-	wrapper := "gradlew"
+	name := wrapperName(goos)
+	if dir := extract.WrapperDir(root, name); dir != "" {
+		return filepath.Join(dir, name), dir
+	}
+	return "gradle", ""
+}
+
+func wrapperName(goos string) string {
 	if goos == "windows" {
-		wrapper = "gradlew.bat"
+		return "gradlew.bat"
 	}
-	if path := filepath.Join(root, wrapper); regularFile(path) {
-		return path
+	return "gradlew"
+}
+
+// pathGradleWarning says that no wrapper was found and which Gradle ran
+// instead: its version may not be the one the project builds with.
+func pathGradleWarning(root, version, goos string) string {
+	where := root
+	if repo := extract.RepositoryRoot(root); repo != "" && repo != root {
+		where += " or a parent directory up to " + repo
 	}
-	return "gradle"
+	ran := "the gradle on PATH"
+	if path, err := exec.LookPath("gradle"); err == nil {
+		ran += " (" + path + ")"
+	}
+	if version != "" {
+		ran += ", Gradle " + version
+	}
+	return fmt.Sprintf("no Gradle wrapper (%s) in %s; jvmup ran %s, which may not be the Gradle version the project builds with", wrapperName(goos), where, ran)
 }
 
 func parseModel(data []byte) (*model.Project, error) {

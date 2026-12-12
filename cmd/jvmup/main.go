@@ -384,8 +384,8 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		if c.tool != "" {
 			return nil, c.tool, fmt.Errorf("unknown tool %q (choose from %s)", c.tool, toolNames())
 		}
-		return nil, "", fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s"+
-			"run jvmup in the build root or pass its directory", dir, buildFileList("  "))
+		return nil, "", fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s%s"+
+			"run jvmup in the build root or pass its directory", dir, buildFileList("  "), subdirectoryBuilds(dir))
 	}
 	// --tool picks between builds that are present; it never runs a build
 	// tool in a folder without its files (sbt and Mill would create some).
@@ -404,6 +404,71 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
 	return p, chosen.Name(), nil
+}
+
+// Bounds of the search for builds below a directory without one: how deep
+// it looks, how many directories it reads and how many builds it lists.
+const (
+	belowDepth = 3
+	belowDirs  = 2000
+	belowShown = 10
+)
+
+// subdirectoryBuilds lists the builds in the subdirectories of dir, for the
+// "no supported build found" error: a repository may keep its builds there,
+// sharing a wrapper at its root. It looks at most belowDepth levels down,
+// skips hidden directories, build output and node_modules, and does not look
+// inside a build. scala-cli and scripts are left out: finding them means
+// reading every file. It returns "" when there is none.
+func subdirectoryBuilds(dir string) string {
+	skip := map[string]bool{"build": true, "target": true, "out": true, "node_modules": true}
+	var found []string
+	visited := 0
+	var walk func(rel string, depth int)
+	walk = func(rel string, depth int) {
+		entries, err := os.ReadDir(filepath.Join(dir, rel))
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() || strings.HasPrefix(name, ".") || skip[name] || visited >= belowDirs {
+				continue
+			}
+			visited++
+			sub := filepath.Join(rel, name)
+			if tool := detectByFiles(filepath.Join(dir, sub)); tool != "" {
+				found = append(found, fmt.Sprintf("  %s (%s)\n", filepath.Join(dir, sub), tool))
+			} else if depth < belowDepth {
+				walk(sub, depth+1)
+			}
+		}
+	}
+	walk("", 1)
+	if len(found) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("builds in subdirectories:\n")
+	for i, f := range found {
+		if i == belowShown {
+			fmt.Fprintf(&b, "  and %d more\n", len(found)-belowShown)
+			break
+		}
+		b.WriteString(f)
+	}
+	return b.String()
+}
+
+// detectByFiles returns the tool of the build in dir, or "", skipping the
+// exporters that read every file to decide.
+func detectByFiles(dir string) string {
+	for _, e := range extractors {
+		if e.Name() != "scala-cli" && e.Name() != "scripts" && e.Detect(dir) {
+			return e.Name()
+		}
+	}
+	return ""
 }
 
 func readModel(path string) (*model.Project, error) {

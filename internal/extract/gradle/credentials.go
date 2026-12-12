@@ -165,6 +165,51 @@ func distinctHosts(urls []string) []string {
 	return hosts
 }
 
+// credentialProblem is one entry of the problems files the init script
+// writes next to the exports (problems.json, problems-<hash>.json): a
+// repository whose credentials it could not read on this Gradle version.
+// It holds class names only, never a message or a value.
+type credentialProblem struct {
+	Repository string `json:"repository"`
+	Provider   string `json:"provider"` // a credentials provider of a kind the script does not know
+	Error      string `json:"error"`    // the class of the exception the script caught
+}
+
+// problemWarnings reads the problems files in dir and turns them into
+// warnings for the Gradle version that wrote them.
+func problemWarnings(dir, gradleVersion string) []string {
+	files, _ := filepath.Glob(filepath.Join(dir, "problems*.json"))
+	what := "Gradle"
+	if gradleVersion != "" {
+		what += " " + gradleVersion
+	}
+	var warnings []string
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		var list []credentialProblem
+		if err != nil || json.Unmarshal(data, &list) != nil {
+			warnings = append(warnings, "the problems "+what+" had reading repository credentials could not be read")
+			continue
+		}
+		for _, e := range list {
+			repo := "the repositories"
+			if e.Repository != "" {
+				repo = "repository " + e.Repository
+			}
+			var w string
+			switch {
+			case e.Provider != "":
+				w = fmt.Sprintf("%s keeps the credentials of %s in a way jvmup does not know (%s), so they were not read", what, repo, e.Provider)
+			default:
+				w = fmt.Sprintf("reading the credentials of %s failed on %s (%s)", repo, what, e.Error)
+			}
+			warnings = append(warnings, w+"; jvmup uses the credential files it reads itself")
+		}
+	}
+	slices.Sort(warnings)
+	return slices.Compact(warnings)
+}
+
 // addBuildCredentials reads the credentials files in dir and puts what
 // Gradle resolved into p.Build. Nothing here fails the export.
 func addBuildCredentials(p *model.Project, dir string) {
@@ -172,6 +217,7 @@ func addBuildCredentials(p *model.Project, dir string) {
 	if !ok {
 		p.Warnings = append(p.Warnings, "Gradle's repository credentials could not be read; jvmup uses the credential files it reads itself")
 	}
+	p.Warnings = append(p.Warnings, problemWarnings(dir, p.ToolVersion)...)
 	creds, warnings := buildCredentials(p, entries)
 	p.Warnings = append(p.Warnings, warnings...)
 	if len(creds) > 0 {

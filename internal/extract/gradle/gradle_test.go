@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,23 +66,142 @@ func TestWrapperRuns(t *testing.T) {
 }
 
 func TestGradleCommand(t *testing.T) {
-	plain, both := t.TempDir(), t.TempDir()
+	plain, both, repo := t.TempDir(), t.TempDir(), t.TempDir()
 	for _, name := range []string{"gradlew", "gradlew.bat"} {
 		if err := os.WriteFile(filepath.Join(both, name), nil, 0700); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(repo, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := filepath.Join(repo, "builds", "app")
+	if err := os.MkdirAll(app, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		root, override, goos, want string
+		root, override, goos, want, wantDir string
 	}{
-		{plain, "", "linux", "gradle"},
-		{plain, "", "windows", "gradle"},
-		{both, "", "darwin", filepath.Join(both, "gradlew")},
-		{both, "", "windows", filepath.Join(both, "gradlew.bat")},
-		{both, "custom", "linux", "custom"},
+		{plain, "", "linux", "gradle", ""},
+		{plain, "", "windows", "gradle", ""},
+		{both, "", "darwin", filepath.Join(both, "gradlew"), both},
+		{both, "", "windows", filepath.Join(both, "gradlew.bat"), both},
+		{both, "custom", "linux", "custom", ""},
+		// A build in a subdirectory runs the repository's wrapper.
+		{app, "", "linux", filepath.Join(repo, "gradlew"), repo},
+		{app, "", "windows", filepath.Join(repo, "gradlew.bat"), repo},
+		{app, "custom", "linux", "custom", ""},
 	} {
-		if got := gradleCommand(tc.root, tc.override, tc.goos); got != tc.want {
-			t.Errorf("gradleCommand(%s, %q, %s) = %q, want %q", tc.root, tc.override, tc.goos, got, tc.want)
+		if got, dir := gradleCommand(tc.root, tc.override, tc.goos); got != tc.want || dir != tc.wantDir {
+			t.Errorf("gradleCommand(%s, %q, %s) = %q, %q, want %q, %q", tc.root, tc.override, tc.goos, got, dir, tc.want, tc.wantDir)
+		}
+	}
+}
+
+// A build in a subdirectory runs the wrapper of the repository root in its
+// own directory, as ./gradlew -p app does.
+func TestParentWrapperRuns(t *testing.T) {
+	repo := t.TempDir()
+	app := filepath.Join(repo, "app")
+	for name, content := range map[string]string{
+		".git/HEAD":           "ref: refs/heads/main\n",
+		"gradlew":             "#!/bin/sh\necho \"parent-wrapper-ran in $(pwd)\" >&2\nexit 7\n",
+		"gradlew.bat":         "@echo off\r\necho parent-wrapper-ran in %CD% 1>&2\r\nexit /b 7\r\n",
+		"app/settings.gradle": "",
+	} {
+		path := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := (Extractor{}).Extract(t.Context(), app, extract.Options{})
+	if err == nil || !strings.Contains(err.Error(), "parent-wrapper-ran in ") || !strings.Contains(err.Error(), string(filepath.Separator)+"app") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// The wrapper row comes from the repository root's wrapper, which ran, and
+// no warning is given.
+func TestParentWrapperModel(t *testing.T) {
+	repo := t.TempDir()
+	app := filepath.Join(repo, "app")
+	properties := filepath.Join(repo, "gradle", "wrapper", "gradle-wrapper.properties")
+	for _, dir := range []string{filepath.Join(repo, ".git"), app, filepath.Dir(properties)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(properties, []byte("distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.3-bin.zip\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	model, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "toolVersion": "9.9.3", "root": app, "modules": []map[string]any{{"name": ":"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := fakeTool(t, "write", "-Djvmup.out=", string(model))
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "gradlew"), data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "gradlew.bat"), []byte("@\""+exe+"\" %*\r\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := (Extractor{}).Extract(t.Context(), app, extract.Options{SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 0 || len(p.Modules) != 2 || p.Modules[1].Name != wrapperModuleName {
+		t.Fatalf("warnings %q, modules %+v", p.Warnings, p.Modules)
+	}
+	if d := p.Modules[1].Dependencies[0]; d.Version != "9.9.3" || d.Source.File != properties {
+		t.Errorf("wrapper row %+v, source %+v", d, d.Source)
+	}
+	// --command: the build still declares the wrapper's version; no warning.
+	p, err = (Extractor{}).Extract(t.Context(), app, extract.Options{Command: exe, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 0 || len(p.Modules) != 2 || p.Modules[1].Dependencies[0].Source.File != properties {
+		t.Errorf("with --command: warnings %q, modules %+v", p.Warnings, p.Modules)
+	}
+}
+
+// Without a wrapper the warning names the Gradle on PATH and its version.
+func TestPathGradleWarning(t *testing.T) {
+	bin, repo := t.TempDir(), t.TempDir()
+	name := "gradle"
+	if runtime.GOOS == "windows" {
+		name = "gradle.bat"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(repo, "app")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct {
+		root, version, goos, want string
+	}{
+		{app, "9.9.4", "linux", "no Gradle wrapper (gradlew) in " + app + " or a parent directory up to " + repo +
+			"; jvmup ran the gradle on PATH (" + filepath.Join(bin, name) + "), Gradle 9.9.4, which may not be the Gradle version the project builds with"},
+		{repo, "", "windows", "no Gradle wrapper (gradlew.bat) in " + repo +
+			"; jvmup ran the gradle on PATH (" + filepath.Join(bin, name) + "), which may not be the Gradle version the project builds with"},
+		{bin, "8.5", "linux", "no Gradle wrapper (gradlew) in " + bin +
+			"; jvmup ran the gradle on PATH (" + filepath.Join(bin, name) + "), Gradle 8.5, which may not be the Gradle version the project builds with"},
+	} {
+		if got := pathGradleWarning(tc.root, tc.version, tc.goos); got != tc.want {
+			t.Errorf("pathGradleWarning(%s) =\n%s\nwant\n%s", tc.root, got, tc.want)
 		}
 	}
 }

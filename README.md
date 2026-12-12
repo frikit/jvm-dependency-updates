@@ -125,10 +125,9 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   `repositoriesTask`,
   credentials of sbt before 1.3, passwords encrypted with Maven's
   `settings-security.xml`, scala-cli
-  `config.json` credentials and mirrors, proxies set only in
-  `org.gradle.jvmargs` or global `sbtopts` files, and (with `--model`)
-  anything but the files in your home and build directories; use
-  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
+  `config.json` credentials and mirrors, and (with `--model`) anything but
+  the files and variables jvmup reads; use `JVMUP_REPO_<ID>_*` or
+  `HTTPS_PROXY` for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.

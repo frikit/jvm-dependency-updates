@@ -122,21 +122,27 @@ func mavenCmd(ctx context.Context, root, command string, settings metadata.Maven
 }
 
 // mavenCommand returns the command that runs Maven in root: the override, the
-// project's wrapper (mvnw, or mvnw.cmd by absolute path on Windows) or mvn.
+// nearest wrapper, in root or a parent directory up to the repository root
+// (mvnw, or mvnw.cmd by absolute path on Windows), or mvn. A module run on
+// its own uses the wrapper of the repository root, as ../mvnw would; the
+// wrapper reads its properties next to itself, and Maven finds the root's
+// .mvn directory from the working directory.
 func mavenCommand(root, override, goos string) string {
 	if override != "" {
 		return override
 	}
+	name := "mvnw"
 	if goos == "windows" {
-		if path := filepath.Join(root, "mvnw.cmd"); exists(path) {
-			return path
-		}
-		return "mvn"
+		name = "mvnw.cmd"
 	}
-	if exists(filepath.Join(root, "mvnw")) {
+	dir := extract.WrapperDir(root, name)
+	switch {
+	case dir == "":
+		return "mvn"
+	case goos != "windows" && dir == root:
 		return "./mvnw"
 	}
-	return "mvn"
+	return filepath.Join(dir, name)
 }
 
 func exists(path string) bool {

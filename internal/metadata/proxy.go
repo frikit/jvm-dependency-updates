@@ -5,9 +5,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // proxyDef is a proxy the build tool would use for repositories of one
@@ -16,7 +21,11 @@ type proxyDef struct {
 	scheme   string   // the repository scheme it serves: "http" or "https"
 	proxy    *url.URL // http://[user:password@]host:port
 	nonProxy []string // host patterns that go direct, as http.nonProxyHosts
-	source   string   // where it was configured, for messages
+	// alsoNonProxy, when set, must name the host too for it to go direct:
+	// the JDK's socket opens a SOCKS connection by socksNonProxyHosts even
+	// where the URL's proxy selection said direct.
+	alsoNonProxy []string
+	source       string // where it was configured, for messages
 }
 
 // proxyEnvVars are the variables Go's http.ProxyFromEnvironment reads. When
@@ -46,7 +55,9 @@ func proxyFor(defs []proxyDef, u *url.URL, httpForHTTPS bool) *proxyDef {
 	}
 	for _, s := range schemes {
 		for i := range defs {
-			if d := &defs[i]; d.scheme == s && !nonProxyHost(d.nonProxy, host) {
+			d := &defs[i]
+			direct := nonProxyHost(d.nonProxy, host) && (d.alsoNonProxy == nil || nonProxyHost(d.alsoNonProxy, host))
+			if d.scheme == s && !direct {
 				return d
 			}
 		}
@@ -94,6 +105,12 @@ func splitNonProxyHosts(s string) []string { return strings.Split(s, "|") }
 
 // proxyURL builds http://user:password@host:port. port "" is the default.
 func proxyURL(host, port, defaultPort, user, password string) (*url.URL, bool) {
+	return schemeProxyURL("http", host, port, defaultPort, user, password)
+}
+
+// schemeProxyURL builds scheme://user:password@host:port, for "http" and
+// "socks5" proxies.
+func schemeProxyURL(scheme, host, port, defaultPort, user, password string) (*url.URL, bool) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil, false
@@ -104,7 +121,7 @@ func proxyURL(host, port, defaultPort, user, password string) (*url.URL, bool) {
 	if n, err := strconv.Atoi(port); err != nil || n <= 0 || n > 65535 {
 		return nil, false
 	}
-	u := &url.URL{Scheme: "http", Host: net.JoinHostPort(strings.Trim(host, "[]"), port)}
+	u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(host, "[]"), port)}
 	if user != "" {
 		u.User = url.UserPassword(user, password)
 	}
@@ -163,8 +180,10 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 
 // jvmProxyProperties returns the JVM system properties the build tool's JVM
 // starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool,
-// and the options files and variables of sbt, Mill and Gradle, with Gradle's
-// systemProp.* properties. Maven is not here: it uses settings.xml proxies.
+// and the options files and variables of sbt (with its global sbtopts),
+// Mill and Gradle (with org.gradle.jvmargs and systemProp.* properties).
+// Maven is not here: it uses settings.xml proxies. When jvmup runs Gradle
+// or sbt, the properties of its JVM replace these (buildProxyProperties).
 func jvmProxyProperties(tool, projectDir, home string, getenv func(string) string) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	env := func(name string) {
@@ -172,25 +191,39 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			addJVMProperties(props, jvmArgs(v), name)
 		}
 	}
-	file := func(name string) {
-		if projectDir == "" {
-			return
-		}
-		data, err := os.ReadFile(filepath.Join(projectDir, name))
+	// path reads an options file: one or more options a line, # comments
+	// (the sbt launcher also drops a # comment after white space).
+	path := func(file, source string) {
+		data, err := os.ReadFile(file)
 		if err != nil {
 			return
 		}
 		var args []string
 		for _, line := range strings.Split(string(data), "\n") {
+			if tool == "sbt" {
+				line = sbtComment.ReplaceAllString(line, "")
+			}
 			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
 				args = append(args, jvmArgs(line)...)
 			}
 		}
-		addJVMProperties(props, args, name)
+		addJVMProperties(props, args, source)
+	}
+	file := func(name string) {
+		if projectDir != "" {
+			path(filepath.Join(projectDir, name), name)
+		}
 	}
 	env("JAVA_TOOL_OPTIONS")
 	switch tool {
 	case "sbt":
+		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
+		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
+		if runtime.GOOS != "windows" || getenv("SBT_OPTS") == "" && (projectDir == "" || err != nil) {
+			for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
+				path(f, f)
+			}
+		}
 		file(".jvmopts")
 		file(".sbtopts")
 		env("JAVA_OPTS")
@@ -205,7 +238,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		if userHome == "" && home != "" {
 			userHome = filepath.Join(home, ".gradle")
 		}
-		// The Gradle user home's gradle.properties wins over the project's.
+		// The Gradle user home's gradle.properties wins over the project's,
+		// for org.gradle.jvmargs as a whole. Gradle sets systemProp.* in the
+		// running build, after the JVM started with org.gradle.jvmargs.
+		var jvmargs jvmProperty
+		var system []map[string]string
+		var sources []string
 		for _, f := range []struct{ dir, source string }{
 			{projectDir, "the project's gradle.properties"},
 			{userHome, "Gradle user home gradle.properties"},
@@ -217,9 +255,17 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			if err != nil {
 				continue
 			}
-			for k, v := range parseProperties(string(data)) {
+			values := parseProperties(string(data))
+			if v, ok := values["org.gradle.jvmargs"]; ok {
+				jvmargs = jvmProperty{v, "org.gradle.jvmargs in " + f.source}
+			}
+			system, sources = append(system, values), append(sources, f.source)
+		}
+		addJVMProperties(props, jvmArgs(jvmargs.value), jvmargs.source)
+		for i, values := range system {
+			for k, v := range values {
 				if name, ok := strings.CutPrefix(k, "systemProp."); ok && name != "" {
-					props[name] = jvmProperty{v, f.source}
+					props[name] = jvmProperty{v, sources[i]}
 				}
 			}
 		}
@@ -227,35 +273,165 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	return props
 }
 
-// jvmProxies turns JVM proxy properties into proxies: https.proxyHost for
-// HTTPS repositories, http.proxyHost for HTTP ones, both skipping
-// http.nonProxyHosts. With auth (Gradle), http(s).proxyUser and
-// http(s).proxyPassword are sent too; the JVM itself does not read them, and
-// coursier in sbt does not either.
-func jvmProxies(props map[string]jvmProperty, auth bool) []proxyDef {
-	var defs []proxyDef
-	nonProxy := splitNonProxyHosts(props["http.nonProxyHosts"].value)
-	if _, ok := props["http.nonProxyHosts"]; !ok {
-		// The JDK's default.
-		nonProxy = splitNonProxyHosts("localhost|127.*|[::1]|0.0.0.0|[::0]")
+// sbtComment is a comment after an option in an sbt options file.
+var sbtComment = regexp.MustCompile(`[ \t]+#.*`)
+
+// etcSbtopts are the machine-wide sbtopts files of the sbt launcher script:
+// /etc/sbt/sbtopts, which Homebrew's sbt moves to its prefix.
+var etcSbtopts = []string{"/etc/sbt/sbtopts", "/opt/homebrew/etc/sbtopts", "/usr/local/etc/sbtopts", "/home/linuxbrew/.linuxbrew/etc/sbtopts"}
+
+// lookPath finds a command on PATH; tests replace it.
+var lookPath = exec.LookPath
+
+// globalSbtopts returns the global options files the sbt launcher reads
+// before the project's .sbtopts. The launcher script (of sbt 1.13 and 2.1) reads
+// one machine file, the first that exists of $SBT_ETC_FILE,
+// $XDG_CONFIG_HOME/sbt/sbtopts (~/.config/sbt/sbtopts) and /etc/sbt/sbtopts,
+// and only without one its installation's conf/sbtopts. sbt.bat on Windows
+// reads conf/sbtconfig.txt (when there is no SBT_OPTS and no .sbtopts,
+// which jvmProxyProperties checks). The installation is $SBT_HOME, else the
+// directory above the sbt on PATH.
+func globalSbtopts(home string, getenv func(string) string, goos string) []string {
+	exists := func(f string) bool {
+		info, err := os.Stat(f)
+		return err == nil && info.Mode().IsRegular()
 	}
+	sbtHome := getenv("SBT_HOME")
+	if sbtHome == "" {
+		name := "sbt"
+		if goos == "windows" {
+			name = "sbt.bat"
+		}
+		if p, err := lookPath(name); err == nil {
+			if real, err := filepath.EvalSymlinks(p); err == nil {
+				p = real
+			}
+			sbtHome = filepath.Dir(filepath.Dir(p))
+		}
+	}
+	if goos == "windows" {
+		if f := filepath.Join(sbtHome, "conf", "sbtconfig.txt"); sbtHome != "" && exists(f) {
+			return []string{f}
+		}
+		return nil
+	}
+	config := getenv("XDG_CONFIG_HOME")
+	if config == "" && home != "" {
+		config = filepath.Join(home, ".config")
+	}
+	var machine []string
+	if f := getenv("SBT_ETC_FILE"); f != "" {
+		machine = append(machine, f)
+	}
+	if config != "" {
+		machine = append(machine, filepath.Join(config, "sbt", "sbtopts"))
+	}
+	for _, f := range append(machine, etcSbtopts...) {
+		if exists(f) {
+			return []string{f}
+		}
+	}
+	if f := filepath.Join(sbtHome, "conf", "sbtopts"); sbtHome != "" && exists(f) {
+		return []string{f}
+	}
+	return nil
+}
+
+// defaultNonProxyHosts is the JDK's http.nonProxyHosts and
+// socksNonProxyHosts when they are not set.
+const defaultNonProxyHosts = "localhost|127.*|[::1]|0.0.0.0|[::0]"
+
+// jdkNonProxyHosts returns the hosts the JDK connects to directly for the
+// property: its value with the defaults added (since JDK 11), the defaults
+// when it is not set, and none when it is set to "".
+func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
+	p, ok := props[name]
+	switch {
+	case !ok:
+		return splitNonProxyHosts(defaultNonProxyHosts)
+	case p.value == "":
+		return nil
+	}
+	return splitNonProxyHosts(p.value + "|" + defaultNonProxyHosts)
+}
+
+// jvmProxies turns JVM proxy properties into proxies, as the JDK's default
+// ProxySelector, which Gradle and coursier use, picks them: for an https
+// repository https.proxyHost, else the legacy proxyHost, else
+// socksProxyHost; for an http one the same with http.proxyHost. The port is
+// the matching proxyPort (for an HTTP proxy, the other prefix's when it is
+// missing), else 443, 80 or 1080. Hosts in http.nonProxyHosts go direct.
+// A SOCKS proxy is skipped, under Gradle (whose HTTP client leaves SOCKS to
+// the socket), for hosts in socksNonProxyHosts, and elsewhere (a
+// URLConnection, as in coursier) only for hosts in both lists; checked with
+// Gradle 9.9 and sbt 1.9 through a logging proxy. With auth (Gradle),
+// http(s).proxyUser and http(s).proxyPassword are sent to an
+// http(s).proxyHost proxy too; the JVM itself does not read them, and
+// coursier in sbt does not either.
+func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
+	var defs []proxyDef
+	value := func(name string) string { return strings.TrimSpace(props[name].value) }
 	for _, scheme := range []string{"https", "http"} {
-		host, ok := props[scheme+".proxyHost"]
-		if !ok || host.value == "" {
-			continue
-		}
 		def := map[string]string{"https": "443", "http": "80"}[scheme]
-		user, password := "", ""
-		if auth {
-			user, password = props[scheme+".proxyUser"].value, props[scheme+".proxyPassword"].value
+		var u *url.URL
+		var ok bool
+		var from string
+		nonProxy := jdkNonProxyHosts(props, "http.nonProxyHosts")
+		switch {
+		case value(scheme+".proxyHost") != "":
+			from = scheme + ".proxyHost"
+			port := value(scheme + ".proxyPort")
+			if port == "" {
+				port = value("proxyPort")
+			}
+			user, password := "", ""
+			if tool == "gradle" {
+				user, password = props[scheme+".proxyUser"].value, props[scheme+".proxyPassword"].value
+			}
+			u, ok = proxyURL(value(from), port, def, user, password)
+		case value("proxyHost") != "":
+			from = "proxyHost"
+			port := value("proxyPort")
+			if port == "" {
+				port = value(scheme + ".proxyPort")
+			}
+			u, ok = proxyURL(value(from), port, def, "", "")
+		case value("socksProxyHost") != "":
+			from = "socksProxyHost"
+			u, ok = schemeProxyURL("socks5", value(from), value("socksProxyPort"), "1080", "", "")
 		}
-		u, ok := proxyURL(host.value, props[scheme+".proxyPort"].value, def, user, password)
 		if !ok {
 			continue
 		}
-		defs = append(defs, proxyDef{scheme: scheme, proxy: u, nonProxy: nonProxy, source: "-D" + scheme + ".proxyHost (" + host.source + ")"})
+		d := proxyDef{scheme: scheme, proxy: u, nonProxy: nonProxy, source: "-D" + from + " (" + props[from].source + ")"}
+		if from == "socksProxyHost" {
+			socks := jdkNonProxyHosts(props, "socksNonProxyHosts")
+			if tool == "gradle" {
+				d.nonProxy = socks
+			} else {
+				d.alsoNonProxy = socks
+				if d.alsoNonProxy == nil {
+					d.alsoNonProxy = []string{}
+				}
+			}
+		}
+		defs = append(defs, d)
 	}
 	return defs
+}
+
+// buildProxyProperties are the proxy properties the exporter read inside
+// the build tool's JVM, with that JVM as their source.
+func buildProxyProperties(tool string, values model.JVMProperties) map[string]jvmProperty {
+	source := tool + "'s JVM"
+	if tool == "gradle" {
+		source = "Gradle's JVM"
+	}
+	props := map[string]jvmProperty{}
+	for k, v := range values {
+		props[k] = jvmProperty{v, source}
+	}
+	return props
 }
 
 // proxy is the http.Transport Proxy function: the environment's proxy when

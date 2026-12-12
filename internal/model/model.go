@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 )
 
 // SchemaVersion is the version of the JSON contract written by exporters.
@@ -44,7 +45,27 @@ type BuildConfig struct {
 	// MavenSettings is Maven's effective settings.xml (help:effective-settings,
 	// with passwords), as Maven merged it from every settings source it read.
 	MavenSettings []byte
+	// ProxyProperties are the proxy system properties (https.proxyHost,
+	// socksProxyHost and the like) of the JVM the build tool ran in, read
+	// inside it, so they cover every place the tool takes JVM options from.
+	// Nil when the exporter did not report them. May hold a proxy password.
+	ProxyProperties JVMProperties
 }
+
+// JVMProperties are JVM system properties by name. They may hold a
+// password, so String and GoString name the keys only.
+type JVMProperties map[string]string
+
+func (j JVMProperties) String() string {
+	keys := make([]string, 0, len(j))
+	for k := range j {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return "JVMProperties" + fmt.Sprint(keys)
+}
+
+func (j JVMProperties) GoString() string { return j.String() }
 
 func (b *BuildConfig) String() string { return "BuildConfig{...}" }
 

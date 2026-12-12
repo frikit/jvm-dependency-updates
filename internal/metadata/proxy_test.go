@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -140,6 +142,90 @@ func TestJVMProxyProperties(t *testing.T) {
 	}
 }
 
+// org.gradle.jvmargs starts the build JVM, whose -D options Gradle's
+// dependency resolution uses; the user home's replaces the project's as a
+// whole, and systemProp.* is set after the JVM started.
+func TestGradleJVMArgs(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	getenv := func(string) string { return "" }
+	writeFiles(t, dir, map[string]string{"gradle.properties": "org.gradle.jvmargs=-Xmx1g -Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=3128 \\\n  -Dhttp.nonProxyHosts=*.corp\n"})
+	props := jvmProxyProperties("gradle", dir, home, getenv)
+	if p := props["https.proxyHost"]; p.value != "jvmargs.example" || p.source != "org.gradle.jvmargs in the project's gradle.properties" {
+		t.Errorf("project jvmargs: %v", p)
+	}
+	if props["https.proxyPort"].value != "3128" || props["http.nonProxyHosts"].value != "*.corp" {
+		t.Errorf("continued line: %v", props)
+	}
+	writeFiles(t, home, map[string]string{".gradle/gradle.properties": "org.gradle.jvmargs=-Xmx2g -Dhttp.proxyHost=home.example\n"})
+	props = jvmProxyProperties("gradle", dir, home, getenv)
+	if _, ok := props["https.proxyHost"]; ok || props["http.proxyHost"].value != "home.example" {
+		t.Errorf("user home jvmargs replace the project's: %v", props)
+	}
+	writeFiles(t, dir, map[string]string{"gradle.properties": "systemProp.http.proxyHost=system.example\n"})
+	if p := jvmProxyProperties("gradle", dir, home, getenv)["http.proxyHost"]; p.value != "system.example" {
+		t.Errorf("systemProp wins: %v", p)
+	}
+	if _, ok := jvmProxyProperties("sbt", dir, home, getenv)["http.proxyHost"]; ok {
+		t.Error("gradle.properties read for sbt")
+	}
+}
+
+// The sbt launcher reads one machine-wide sbtopts file before .sbtopts, and
+// only without one its installation's conf/sbtopts.
+func TestGlobalSbtopts(t *testing.T) {
+	home, etc, sbtHome := t.TempDir(), t.TempDir(), t.TempDir()
+	saved, savedLook := etcSbtopts, lookPath
+	t.Cleanup(func() { etcSbtopts, lookPath = saved, savedLook })
+	etcSbtopts = []string{filepath.Join(etc, "missing"), filepath.Join(etc, "sbtopts")}
+	lookPath = func(name string) (string, error) { return filepath.Join(sbtHome, "bin", name), nil }
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	dist := filepath.Join(sbtHome, "conf", "sbtopts")
+	writeFiles(t, sbtHome, map[string]string{"conf/sbtopts": "-Dhttps.proxyHost=dist.example # the default\n", "conf/sbtconfig.txt": "-Dhttps.proxyHost=bat.example\n"})
+	check := func(goos string, want ...string) {
+		t.Helper()
+		if got := globalSbtopts(home, getenv, goos); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q, want %q", goos, got, want)
+		}
+	}
+	check("linux", dist)
+	check("windows", filepath.Join(sbtHome, "conf", "sbtconfig.txt"))
+	writeFiles(t, etc, map[string]string{"sbtopts": "-Dhttps.proxyHost=etc.example\n"})
+	check("linux", filepath.Join(etc, "sbtopts"))
+	writeFiles(t, home, map[string]string{".config/sbt/sbtopts": "-Dhttps.proxyHost=config.example\n"})
+	check("darwin", filepath.Join(home, ".config", "sbt", "sbtopts"))
+	xdg := t.TempDir()
+	env["XDG_CONFIG_HOME"] = xdg
+	check("darwin", filepath.Join(etc, "sbtopts"))
+	env["SBT_ETC_FILE"] = filepath.Join(etc, "missing")
+	check("darwin", filepath.Join(etc, "sbtopts"))
+	env["SBT_ETC_FILE"] = filepath.Join(home, ".config", "sbt", "sbtopts")
+	check("darwin", env["SBT_ETC_FILE"])
+	// SBT_HOME names the installation.
+	home = t.TempDir()
+	env = map[string]string{"SBT_HOME": t.TempDir()}
+	etcSbtopts = nil
+	check("linux")
+	env["SBT_HOME"] = sbtHome
+	check("linux", dist)
+
+	// The file is read first, a # comment after white space dropped; the
+	// project's files win over it.
+	dir := t.TempDir()
+	props := jvmProxyProperties("sbt", dir, home, getenv)
+	wantHost, wantFile := "dist.example", dist
+	if runtime.GOOS == "windows" {
+		wantHost, wantFile = "bat.example", filepath.Join(sbtHome, "conf", "sbtconfig.txt")
+	}
+	if p := props["https.proxyHost"]; p.value != wantHost || p.source != wantFile {
+		t.Errorf("global sbtopts: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{".sbtopts": "-Dhttps.proxyHost=project.example\t# here\n"})
+	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != "project.example" {
+		t.Errorf(".sbtopts wins: %v", p)
+	}
+}
+
 func TestJVMProxies(t *testing.T) {
 	props := map[string]jvmProperty{
 		"https.proxyHost":     {"p.example.com", "SBT_OPTS"},
@@ -148,10 +234,10 @@ func TestJVMProxies(t *testing.T) {
 		"http.proxyHost":      {"h.example.com", ".jvmopts"},
 		"http.proxyPort":      {"3128", ".jvmopts"},
 	}
-	if defs := jvmProxies(props, false); defs[0].proxy.User != nil {
+	if defs := jvmProxies(props, "sbt"); defs[0].proxy.User != nil {
 		t.Errorf("no auth outside Gradle: %s", defs[0].proxy)
 	}
-	defs := jvmProxies(props, true)
+	defs := jvmProxies(props, "gradle")
 	if len(defs) != 2 {
 		t.Fatalf("defs %v", defs)
 	}
@@ -164,14 +250,108 @@ func TestJVMProxies(t *testing.T) {
 	if !nonProxyHost(defs[0].nonProxy, "localhost") || nonProxyHost(defs[0].nonProxy, "repo.example.com") {
 		t.Errorf("JDK default nonProxyHosts: %v", defs[0].nonProxy)
 	}
+	// Since JDK 11 the defaults are added to a non-empty http.nonProxyHosts.
 	props["http.nonProxyHosts"] = jvmProperty{"*.corp", "x"}
 	props["http.proxyPort"] = jvmProperty{"not a port", "x"}
-	defs = jvmProxies(props, true)
-	if len(defs) != 1 || nonProxyHost(defs[0].nonProxy, "localhost") || !nonProxyHost(defs[0].nonProxy, "a.corp") {
+	defs = jvmProxies(props, "gradle")
+	if len(defs) != 1 || !nonProxyHost(defs[0].nonProxy, "localhost") || !nonProxyHost(defs[0].nonProxy, "a.corp") || nonProxyHost(defs[0].nonProxy, "b.example") {
 		t.Errorf("explicit nonProxyHosts, bad port dropped: %v", defs)
 	}
-	if defs := jvmProxies(map[string]jvmProperty{"https.proxyHost": {"", "x"}}, true); len(defs) != 0 {
+	props["http.nonProxyHosts"] = jvmProperty{"", "x"}
+	if defs = jvmProxies(props, "gradle"); nonProxyHost(defs[0].nonProxy, "localhost") {
+		t.Errorf("empty nonProxyHosts: %v", defs[0].nonProxy)
+	}
+	if defs := jvmProxies(map[string]jvmProperty{"https.proxyHost": {"", "x"}}, "gradle"); len(defs) != 0 {
 		t.Errorf("empty host: %v", defs)
+	}
+}
+
+// The fallbacks of the JDK's DefaultProxySelector (checked with its JDK 11,
+// 17 and 21 sources): https.proxyHost, else proxyHost, else socksProxyHost.
+func TestJVMProxyFallbacks(t *testing.T) {
+	central, _ := url.Parse("https://repo.maven.apache.org/maven2/x")
+	plain, _ := url.Parse("http://repo.example.com/x")
+	local, _ := url.Parse("https://localhost:8443/x")
+	for _, tc := range []struct {
+		name       string
+		props      map[string]string
+		tool       string
+		u          *url.URL
+		want, from string // proxy URL and source; "" for direct
+	}{
+		{"https.proxyPort missing: proxyPort", map[string]string{"https.proxyHost": "a", "proxyPort": "81"}, "sbt", central, "http://a:81", "-Dhttps.proxyHost (X)"},
+		{"legacy proxyHost serves https", map[string]string{"proxyHost": "legacy", "proxyPort": "3128"}, "sbt", central, "http://legacy:3128", "-DproxyHost (X)"},
+		{"legacy proxyHost serves http", map[string]string{"proxyHost": "legacy"}, "sbt", plain, "http://legacy:80", "-DproxyHost (X)"},
+		{"legacy proxyHost on https, port from https.proxyPort", map[string]string{"proxyHost": "legacy", "https.proxyPort": "8443"}, "gradle", central, "http://legacy:8443", "-DproxyHost (X)"},
+		{"legacy proxy has no auth", map[string]string{"proxyHost": "legacy", "https.proxyUser": "u", "https.proxyPassword": "p"}, "gradle", central, "http://legacy:443", "-DproxyHost (X)"},
+		{"scheme property wins over legacy", map[string]string{"proxyHost": "legacy", "https.proxyHost": "a"}, "sbt", central, "http://a:443", "-Dhttps.proxyHost (X)"},
+		{"legacy wins over SOCKS", map[string]string{"proxyHost": "legacy", "socksProxyHost": "s"}, "sbt", central, "http://legacy:443", "-DproxyHost (X)"},
+		{"SOCKS", map[string]string{"socksProxyHost": "s", "socksProxyPort": "1081"}, "sbt", central, "socks5://s:1081", "-DsocksProxyHost (X)"},
+		{"SOCKS default port", map[string]string{"socksProxyHost": "s"}, "gradle", plain, "socks5://s:1080", "-DsocksProxyHost (X)"},
+		{"SOCKS keeps localhost direct", map[string]string{"socksProxyHost": "s"}, "sbt", local, "", ""},
+		// coursier's URLConnection goes direct only for hosts in both lists.
+		{"sbt: http.nonProxyHosts alone keeps SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "sbt", central, "socks5://s:1080", "-DsocksProxyHost (X)"},
+		{"sbt: socksNonProxyHosts alone keeps SOCKS", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "sbt", central, "socks5://s:1080", "-DsocksProxyHost (X)"},
+		{"sbt: both lists go direct", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org", "socksNonProxyHosts": "repo.*"}, "sbt", central, "", ""},
+		{"sbt: empty socksNonProxyHosts never goes direct", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": ""}, "sbt", local, "socks5://s:1080", "-DsocksProxyHost (X)"},
+		{"Gradle: socksNonProxyHosts for SOCKS", map[string]string{"socksProxyHost": "s", "http.nonProxyHosts": "*.apache.org"}, "gradle", central, "socks5://s:1080", "-DsocksProxyHost (X)"},
+		{"Gradle: socksNonProxyHosts", map[string]string{"socksProxyHost": "s", "socksNonProxyHosts": "*.apache.org"}, "gradle", central, "", ""},
+		{"bad SOCKS port", map[string]string{"socksProxyHost": "s", "socksProxyPort": "x"}, "sbt", central, "", ""},
+		{"blank host", map[string]string{"proxyHost": " "}, "sbt", central, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			props := map[string]jvmProperty{}
+			for k, v := range tc.props {
+				props[k] = jvmProperty{v, "X"}
+			}
+			got, from := "", ""
+			if d := proxyFor(jvmProxies(props, tc.tool), tc.u, false); d != nil {
+				got, from = d.proxy.String(), d.source
+			}
+			if got != tc.want || from != tc.from {
+				t.Errorf("proxy %q from %q, want %q from %q", got, from, tc.want, tc.from)
+			}
+		})
+	}
+}
+
+// The properties of the build tool's JVM replace those jvmup reads from
+// files, and messages name that JVM; Maven keeps its settings.xml proxies.
+func TestBuildProxyProperties(t *testing.T) {
+	for _, k := range proxyEnvVars {
+		t.Setenv(k, "")
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"gradle.properties": "systemProp.https.proxyHost=file.example\nsystemProp.https.proxyPort=1111\n"})
+	u, _ := url.Parse("https://repo.maven.apache.org/maven2/x")
+	for _, tc := range []struct {
+		name, tool string
+		build      *model.BuildConfig
+		want       string
+	}{
+		{"files without an export", "gradle", nil, " (through proxy file.example:1111 from -Dhttps.proxyHost (the project's gradle.properties))"},
+		{"exporter reported none", "gradle", &model.BuildConfig{ProxyProperties: model.JVMProperties{}}, ""},
+		{"Gradle's JVM", "gradle", &model.BuildConfig{ProxyProperties: model.JVMProperties{
+			"https.proxyHost": "jvm.example", "https.proxyPort": "2222", "https.proxyUser": "u", "https.proxyPassword": "pw-secret"}},
+			" (through proxy jvm.example:2222 from -Dhttps.proxyHost (Gradle's JVM))"},
+		{"sbt's JVM", "sbt", &model.BuildConfig{ProxyProperties: model.JVMProperties{"socksProxyHost": "socks.example"}},
+			" (through proxy socks.example:1080 from -DsocksProxyHost (sbt's JVM))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := readSettings(Options{HomeDir: home, Tool: tc.tool, ProjectDir: dir, Build: tc.build})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.proxyHint(u); got != tc.want || strings.Contains(got, "pw-secret") {
+				t.Errorf("hint %q, want %q", got, tc.want)
+			}
+			if tc.name == "Gradle's JVM" {
+				p, _ := s.proxy(&http.Request{URL: u})
+				if p == nil || p.User.Username() != "u" {
+					t.Errorf("proxy %v", p)
+				}
+			}
+		})
 	}
 }
 

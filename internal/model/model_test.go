@@ -142,16 +142,21 @@ func TestBuildConfigSecrets(t *testing.T) {
 	b := &BuildConfig{
 		Credentials: []Credential{{RepositoryID: "corp", Host: "repo.example", Username: "u-secret", Password: "p-secret",
 			Headers: map[string]string{"X-Token": "h-secret"}, Source: "src"}},
-		MavenSettings: []byte("<password>p-secret</password>"),
+		MavenSettings:   []byte("<password>p-secret</password>"),
+		ProxyProperties: JVMProperties{"https.proxyHost": "proxy.example", "https.proxyPassword": "x-secret"},
 	}
 	p := Project{SchemaVersion: 1, Tool: "maven", Build: b}
 	for _, out := range []string{
 		fmt.Sprint(b), fmt.Sprintf("%+v", b), fmt.Sprintf("%#v", b), fmt.Sprintf("%#v", *b),
 		fmt.Sprint(b.Credentials), fmt.Sprintf("%+v %#v", b.Credentials[0], b.Credentials[0]), fmt.Sprintf("%+v", p),
+		fmt.Sprint(b.ProxyProperties), fmt.Sprintf("%v %+v %#v", b.ProxyProperties, b.ProxyProperties, b.ProxyProperties),
 	} {
 		if strings.Contains(out, "secret") {
 			t.Errorf("printed a secret: %s", out)
 		}
+	}
+	if got := fmt.Sprintf("%#v", *b); !strings.Contains(got, "JVMProperties[https.proxyHost https.proxyPassword]") {
+		t.Errorf("GoString %q", got)
 	}
 	if got := b.Credentials[0].String(); got != "Credential{corp repo.example src}" {
 		t.Errorf("String %q", got)

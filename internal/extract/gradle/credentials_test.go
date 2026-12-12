@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,6 +172,100 @@ func TestAddBuildCredentials(t *testing.T) {
 	addBuildCredentials(p, dir)
 	if p.Build != nil || len(p.Warnings) != 1 || strings.Contains(p.Warnings[0], "pw-1") {
 		t.Fatalf("unexpected build config %+v, warnings %q", p.Build, p.Warnings)
+	}
+}
+
+// On a Gradle version whose internals differ, the init script warns instead
+// of reading no credentials in silence. A changed copy of the script stands
+// in for such a version.
+func TestIntegrationCredentialProblems(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	saved := initScript
+	t.Cleanup(func() { initScript = saved })
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"renamed property", "repo.configuredCredentials", "repo.configuredCredentialsRenamed",
+			"reading the credentials of repository corp failed on Gradle %s (groovy.lang.MissingPropertyException)"},
+		{"other provider", "'$FixedValueProvider'", "'$RenamedProvider'",
+			"Gradle %s keeps the credentials of repository corp in a way jvmup does not know (org.gradle.api.internal.provider.Providers$FixedValueProvider)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !bytes.Contains(saved, []byte(tc.old)) {
+				t.Fatalf("the init script has no %s", tc.old)
+			}
+			initScript = bytes.ReplaceAll(saved, []byte(tc.old), []byte(tc.new))
+			dir := t.TempDir()
+			userHome := t.TempDir()
+			for name, content := range map[string]string{
+				filepath.Join(dir, "settings.gradle"): "rootProject.name = 'creds'\n",
+				filepath.Join(dir, "build.gradle"): "repositories { maven { name = 'corp'; url = uri('https://corp.example.invalid/m2')\n" +
+					"    credentials { username = 'u'; password = '" + itPass + "' } } }\n",
+				filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
+			} {
+				if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("GRADLE_USER_HOME", userHome)
+			var log bytes.Buffer
+			p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+			if err != nil {
+				t.Fatalf("%v\n%s", err, log.String())
+			}
+			want := fmt.Sprintf(tc.want, p.ToolVersion)
+			if p.Build != nil && len(p.Build.Credentials) > 0 || !slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
+				t.Errorf("credentials %v, warnings %q, want %q", p.Build, p.Warnings, want)
+			}
+			if strings.Contains(strings.Join(p.Warnings, "\n")+log.String(), itPass) {
+				t.Error("the password is in a warning or the log")
+			}
+		})
+	}
+}
+
+// The init script reports, by class name, credentials it could not read on
+// this Gradle version; they become warnings without any value.
+func TestProblemWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		version string
+		want    []string
+	}{
+		{"none", nil, "9.9.4", nil},
+		{"unknown provider", map[string]string{"problems.json": `[{"repository":"corp","provider":"org.gradle.api.internal.provider.OtherProvider"}]`}, "9.10",
+			[]string{"Gradle 9.10 keeps the credentials of repository corp in a way jvmup does not know (org.gradle.api.internal.provider.OtherProvider), so they were not read; jvmup uses the credential files it reads itself"}},
+		{"exceptions, in a nested build too, once each", map[string]string{
+			"problems.json":     `[{"repository":"corp","error":"groovy.lang.MissingPropertyException"},{"error":"java.lang.IllegalStateException"}]`,
+			"problems-abc.json": `[{"repository":"corp","error":"groovy.lang.MissingPropertyException"}]`,
+			"credentials.json":  `[]`,
+			"nested-abc.json":   `{}`,
+			"problems-bad.txt":  `x`,
+		}, "8.5", []string{
+			"reading the credentials of repository corp failed on Gradle 8.5 (groovy.lang.MissingPropertyException); jvmup uses the credential files it reads itself",
+			"reading the credentials of the repositories failed on Gradle 8.5 (java.lang.IllegalStateException); jvmup uses the credential files it reads itself",
+		}},
+		{"unreadable file, no version", map[string]string{"problems.json": `[{"repository":"corp","error":`}, "",
+			[]string{"the problems Gradle had reading repository credentials could not be read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := problemWarnings(dir, tc.version); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("warnings\n%q\nwant\n%q", got, tc.want)
+			}
+			// They reach the project, and the credentials file is still read.
+			p := &model.Project{ToolVersion: tc.version}
+			addBuildCredentials(p, dir)
+			if len(p.Warnings) != len(tc.want) {
+				t.Errorf("project warnings %q", p.Warnings)
+			}
+		})
 	}
 }
 
@@ -339,9 +434,21 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 					t.Errorf("SkipBuildConfig: build %v, model %s, want %s", skipped.Build, again, exported)
 				}
 			}
+			// The test runs the gradle on PATH, which is warned about; a
+			// warning about credentials means this Gradle version is not read.
+			if len(p.Warnings) != 1 || !strings.HasPrefix(p.Warnings[0], "no Gradle wrapper") {
+				t.Fatalf("Gradle %s: unexpected warnings %q", p.ToolVersion, p.Warnings)
+			}
+			// Gradle's JVM reports its proxy properties: no proxy here (the
+			// JDK on macOS sets http.nonProxyHosts from the system settings).
+			if p.Build == nil || p.Build.ProxyProperties == nil {
+				t.Errorf("proxy properties not reported: %v", p.Build)
+			} else if host := p.Build.ProxyProperties["https.proxyHost"]; host != "" {
+				t.Errorf("unexpected proxy %s", host)
+			}
 			if tc.none {
-				if p.Build != nil || len(p.Warnings) != 0 {
-					t.Fatalf("unexpected credentials %v or warnings %q", p.Build, p.Warnings)
+				if len(p.Build.Credentials) != 0 {
+					t.Fatalf("unexpected credentials %v", p.Build)
 				}
 				return
 			}
@@ -356,5 +463,42 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 				t.Errorf("found without Gradle's credentials")
 			}
 		})
+	}
+}
+
+// Gradle reports the proxy properties of the JVM the build ran in, here
+// from org.gradle.jvmargs, which jvmup 0.10 did not read, without the
+// password reaching the model or the log. nonProxyHosts * keeps Gradle's
+// own downloads direct.
+func TestIntegrationProxyProperties(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	const password = "proxy-secret-77b4"
+	dir, userHome := t.TempDir(), t.TempDir()
+	for name, content := range map[string]string{
+		filepath.Join(dir, "settings.gradle"): "rootProject.name = 'proxy'\n",
+		filepath.Join(dir, "gradle.properties"): "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=3128 " +
+			"-Dhttps.proxyPassword=" + password + " -Dhttp.nonProxyHosts=* -DsocksNonProxyHosts=*\n" +
+			"systemProp.socksProxyHost=socks.example\n",
+		filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	var log bytes.Buffer
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if p.Build == nil || p.Build.ProxyProperties["https.proxyHost"] != "jvmargs.example" || p.Build.ProxyProperties["https.proxyPort"] != "3128" ||
+		p.Build.ProxyProperties["https.proxyPassword"] != password || p.Build.ProxyProperties["socksProxyHost"] != "socks.example" {
+		t.Fatalf("proxy properties %v", p.Build)
+	}
+	exported, _ := json.Marshal(p)
+	if strings.Contains(string(exported)+log.String()+strings.Join(p.Warnings, "\n")+fmt.Sprintf("%v %+v %#v", p, p, p.Build), password) {
+		t.Error("the proxy password was printed")
 	}
 }

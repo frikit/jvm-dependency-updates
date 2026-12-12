@@ -27,7 +27,7 @@ func TestIntegrationWrapperInPathWithSpaces(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		wrapper += ".bat"
 	}
-	if got := gradleCommand(dir, "", runtime.GOOS); got != wrapper {
+	if got, _ := gradleCommand(dir, "", runtime.GOOS); got != wrapper {
 		t.Fatalf("command %q, want %q", got, wrapper)
 	}
 	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: os.Stderr})

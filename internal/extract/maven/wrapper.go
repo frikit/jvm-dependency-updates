@@ -14,8 +14,15 @@ import (
 
 var distributionName = regexp.MustCompile(`^apache-maven-([0-9][A-Za-z0-9._+-]*)-bin\.(?:zip|tar\.gz)$`)
 
+// wrapperDependency reads the properties of the wrapper that runs the build
+// in root: root's, or those next to mvnw in a parent directory up to the
+// repository root, as mavenCommand finds it.
 func wrapperDependency(root string) (*model.Dependency, error) {
-	file := filepath.Join(root, ".mvn", "wrapper", "maven-wrapper.properties")
+	dir := extract.WrapperDir(root, "mvnw", "mvnw.cmd")
+	if dir == "" {
+		dir = root
+	}
+	file := filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
