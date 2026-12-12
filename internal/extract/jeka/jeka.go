@@ -156,12 +156,20 @@ func loadProps(dir string) (*props, error) {
 	return p, nil
 }
 
-// own returns a key declared in the directory's own file, with its line.
+// own returns a key declared in the directory's own file, with its line,
+// without trailing white space: own values are versions and paths.
 func (p *props) own(key string) (string, int, bool) {
-	if v, line, ok := extract.Property(p.files[0], key); ok {
+	v, line, ok := p.ownExact(key)
+	return strings.TrimRight(v, " \t\f"), line, ok
+}
+
+// ownExact is own with the value as Java reads it, trailing white space
+// included, which matters for credentials.
+func (p *props) ownExact(key string) (string, int, bool) {
+	if v, line, ok := extract.PropertyExact(p.files[0], key); ok {
 		return v, line, true
 	}
-	return extract.Property(p.files[0], "_"+key)
+	return extract.PropertyExact(p.files[0], "_"+key)
 }
 
 // get returns a key as JeKa resolves it, with its placeholders replaced.
@@ -174,11 +182,11 @@ func (p *props) lookup(key string) (string, bool) {
 	if v, ok := p.env[key]; ok {
 		return v, true
 	}
-	if v, _, ok := p.own(key); ok {
+	if v, _, ok := p.ownExact(key); ok {
 		return v, true
 	}
 	for _, data := range append(p.files[1:len(p.files):len(p.files)], p.global) {
-		if v, _, ok := extract.Property(data, key); ok {
+		if v, _, ok := extract.PropertyExact(data, key); ok {
 			return v, true
 		}
 	}
@@ -280,6 +288,7 @@ func (x *extractor) repositories(p *props) []model.Repository {
 			continue
 		case !hasScheme(item):
 			v, ok := p.get("jeka.repos." + item)
+			v = strings.TrimSpace(v)
 			if !ok || !hasScheme(v) {
 				x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: jeka.repos.download names unknown repository %q", p.paths[0], item))
 				continue
@@ -345,6 +354,7 @@ func (x *extractor) propertyDeps(p *props) []model.Dependency {
 	file := p.paths[0]
 	var deps []model.Dependency
 	jekaVersion, _ := p.get("jeka.version")
+	jekaVersion = strings.TrimRight(jekaVersion, " \t\f")
 	if v, line, ok := p.own("jeka.version"); ok {
 		d := model.Dependency{Group: "dev.jeka", Artifact: "jeka-core", Name: "jeka", Version: p.interpolate(v, 0), Kind: model.KindBuildDep, Source: &model.Source{File: file, Line: line}}
 		unresolved(&d)

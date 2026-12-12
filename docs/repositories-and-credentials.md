@@ -353,6 +353,11 @@ They are used for lookups only: like all credentials, they never appear in
 `jvmup export`, the report or messages, and `--model` does not have them.
 Each goes only to its repository, on that repository's host.
 
+Java `.properties` files are read as `java.util.Properties` reads them:
+`\uXXXX` escapes are decoded (a surrogate pair is one character), and a
+credential keeps its trailing spaces. Versions, URLs and paths lose theirs.
+A malformed `\u` escape, which Java rejects, is kept as written.
+
 * **Leiningen.** `:username` and `:password` in the repository maps of
   `project.clj` (`:repositories`, `:plugin-repositories`, their profile
   versions, and `:mirrors`). A value is a string, `:env` (the variable

@@ -31,10 +31,16 @@ func (p *props) addFile(path string) {
 	}
 }
 
-func (p *props) lookup(name string) (string, bool) {
+// lookup returns a property's value. Values from files lose their trailing
+// white space unless exact is set: Ant keeps it, but in versions, URLs and
+// paths it is a typo, while a password may end in a space.
+func (p *props) lookup(name string, exact bool) (string, bool) {
 	for _, s := range p.sources {
 		if s.file != nil {
-			if v, _, ok := extract.Property(s.file, name); ok {
+			if v, _, ok := extract.PropertyExact(s.file, name); ok {
+				if !exact {
+					v = strings.TrimRight(v, " \t\f")
+				}
 				return v, true
 			}
 		} else if s.name == name {
@@ -47,10 +53,16 @@ func (p *props) lookup(name string) (string, bool) {
 // expand replaces ${name} references. It returns the first reference it
 // could not resolve, or "".
 func (p *props) expand(s string) (string, string) {
-	return p.expandDepth(s, 0)
+	return p.expandDepth(s, 0, false)
 }
 
-func (p *props) expandDepth(s string, depth int) (string, string) {
+// expandExact is expand with file values exactly as Ant reads them, for
+// credentials.
+func (p *props) expandExact(s string) (string, string) {
+	return p.expandDepth(s, 0, true)
+}
+
+func (p *props) expandDepth(s string, depth int, exact bool) (string, string) {
 	if !strings.Contains(s, "$") {
 		return s, ""
 	}
@@ -73,10 +85,10 @@ func (p *props) expandDepth(s string, depth int) (string, string) {
 		}
 		ref := s[i : i+end+1]
 		name := ref[2 : len(ref)-1]
-		v, ok := p.lookup(name)
+		v, ok := p.lookup(name, exact)
 		if ok && depth < 10 {
 			var inner string
-			v, inner = p.expandDepth(v, depth+1)
+			v, inner = p.expandDepth(v, depth+1, exact)
 			if inner != "" && unresolved == "" {
 				unresolved = inner
 			}

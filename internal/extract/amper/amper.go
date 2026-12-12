@@ -469,8 +469,8 @@ func (r *reader) credential(file, id, host string, repo *yamlite.Node) {
 		r.warnings = append(r.warnings, fmt.Sprintf("%s: credentials file %s cannot be read; none are sent", where, props))
 		return
 	}
-	user, _, hasUser := extract.Property(data, userKey)
-	pass, _, hasPass := extract.Property(data, passKey)
+	user, _, hasUser := extract.PropertyExact(data, userKey)
+	pass, _, hasPass := extract.PropertyExact(data, passKey)
 	for _, missing := range []struct {
 		key     string
 		present bool

@@ -17,9 +17,10 @@ func TestPropertyEdgeCases(t *testing.T) {
 		line              int
 		found             bool
 	}{
-		{"escapes", `key=a\tb\nc\rd\fe\:f\=g\\h\u00e9` + "\n", "a\tb\nc\rd\fe:f=g\\h\\u00e9", 1, true},
+		{"escapes", `key=a\tb\nc\rd\fe\:f\=g\\h\u00e9` + "\n", "a\tb\nc\rd\fe:f=g\\hé", 1, true},
 		{"escaped trailing backslash pair then text", "key=a\\\\\\\n  b\n", `a\b`, 1, true},
-		{"continuation at end of file keeps the backslash", "key=a\\", `a\`, 1, true},
+		// Java drops a continuing backslash at the end of the text.
+		{"continuation at end of file", "key=a\\", "a", 1, true},
 		{"continuation over blank line", "key=a\\\n\nother=b\n", "a", 1, true},
 		{"crlf continuation", "key=a\\\r\n  b\r\n", "ab", 1, true},
 		{"leading whitespace and form feed", " \t\fkey=v\n", "v", 1, true},

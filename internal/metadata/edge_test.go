@@ -15,8 +15,10 @@ func TestParsePropertiesEdgeCases(t *testing.T) {
 		want     map[string]string
 	}{
 		{"continuation at end of file", "a=x\\", map[string]string{"a": "x"}},
-		{"escapes", `a=\t\n\r\fA\u00\q\\`, map[string]string{"a": "\t\n\r\fAu00q\\"}},
-		{"bad unicode escape", `a=\uZZZZ`, map[string]string{"a": "uZZZZ"}},
+		// Java rejects a malformed \u escape; it is kept as it is.
+		{"escapes", `a=\t\n\r\fA\u00\q\\`, map[string]string{"a": "\t\n\r\fA\\u00q\\"}},
+		{"bad unicode escape", `a=\uZZZZ`, map[string]string{"a": `\uZZZZ`}},
+		{"trailing space kept", "a=p@ss \n", map[string]string{"a": "p@ss "}},
 		{"escaped separator in key", `a\=b\ c=d`, map[string]string{"a=b c": "d"}},
 		{"key alone", "a\n", map[string]string{"a": ""}},
 		{"old mac line endings", "a=1\rb=2\r", map[string]string{"a": "1", "b": "2"}},

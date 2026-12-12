@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -133,10 +134,11 @@ func (b *builder) readProperties(home string) {
 }
 
 // property returns a bld property: from the property files, then an
-// environment variable of the same name, then bld-wrapper.properties.
+// environment variable of the same name, then bld-wrapper.properties. The
+// value is exactly as Java reads it: a password may end in a space.
 func (b *builder) property(key string) (string, bool) {
 	for _, data := range b.properties {
-		if v, _, ok := extract.Property(data, key); ok {
+		if v, _, ok := extract.PropertyExact(data, key); ok {
 			return v, true
 		}
 	}
@@ -145,7 +147,7 @@ func (b *builder) property(key string) (string, bool) {
 			return v, true
 		}
 	}
-	v, _, ok := extract.Property(b.wrapper, key)
+	v, _, ok := extract.PropertyExact(b.wrapper, key)
 	return v, ok
 }
 
@@ -516,7 +518,7 @@ func (b *builder) repository(file string, line int, nameOrURL string) (model.Rep
 	key := "bld.repo." + nameOrURL
 	named := false
 	if v, ok := b.property(key); ok {
-		location, named = v, true
+		location, named = strings.TrimSpace(v), true
 	} else if c := constants[nameOrURL]; c != "" {
 		return model.Repository{ID: nameOrURL, URL: c}, true
 	} else if nameOrURL == "MAVEN_LOCAL" {
@@ -597,22 +599,13 @@ func (b *builder) wrapperModules() {
 	b.project.Modules = append(b.project.Modules, ext)
 }
 
-// propertyKeys lists the keys of a .properties document in order, skipping
-// comments and continuation lines.
+// propertyKeys lists the keys of a .properties document once each, in the
+// order they first occur.
 func propertyKeys(data []byte) []string {
 	var keys []string
-	continued := false
-	for _, raw := range strings.Split(string(data), "\n") {
-		l := strings.TrimLeft(strings.TrimSuffix(raw, "\r"), " \t\f")
-		wasContinued := continued
-		continued = (len(l)-len(strings.TrimRight(l, `\`)))%2 == 1
-		if wasContinued || l == "" || l[0] == '#' || l[0] == '!' {
-			continue
-		}
-		if sep := strings.IndexAny(l, " \t:="); sep > 0 {
-			keys = append(keys, l[:sep])
-		} else if sep < 0 {
-			keys = append(keys, l)
+	for _, e := range javaprops.Parse(string(data)) {
+		if e.Key != "" && !slices.Contains(keys, e.Key) {
+			keys = append(keys, e.Key)
 		}
 	}
 	return keys

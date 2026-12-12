@@ -26,3 +26,18 @@ func TestProperty(t *testing.T) {
 		})
 	}
 }
+
+// Property trims trailing white space for versions and URLs; PropertyExact
+// keeps it, as java.util.Properties does, for credentials (#10).
+func TestPropertyExact(t *testing.T) {
+	data := []byte("key=p\\u0040ss \t\n")
+	if v, _, _ := Property(data, "key"); v != "p@ss" {
+		t.Errorf("Property = %q", v)
+	}
+	if v, line, ok := PropertyExact(data, "key"); v != "p@ss \t" || line != 1 || !ok {
+		t.Errorf("PropertyExact = %q %d %v", v, line, ok)
+	}
+	if _, _, ok := PropertyExact(data, "other"); ok {
+		t.Error("found a missing key")
+	}
+}

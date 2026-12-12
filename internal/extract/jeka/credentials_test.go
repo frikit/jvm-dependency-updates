@@ -33,6 +33,13 @@ jeka.repos.download.password=s3cret-a
 			want: []string{"https://a.example.com/maven a.example.com alice:s3cret-a", "https://b.example.com:8443/maven b.example.com:8443 alice:s3cret-a"},
 		},
 		{
+			// As java.util.Properties reads them (#10); the URL is trimmed.
+			name: "unicode escapes decoded, trailing space kept in credentials only",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven  \n" +
+				"jeka.repos.corp.username=\\u0062ob\njeka.repos.corp.password=p\\u0040ss \n"},
+			want: []string{"corp corp.example.com bob:p@ss "},
+		},
+		{
 			name: "named repository has its own",
 			files: map[string]string{"jeka.properties": `jeka.repos.download=corp, https://open.example.com/maven
 jeka.repos.corp=https://corp.example.com/maven

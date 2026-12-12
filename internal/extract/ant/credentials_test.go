@@ -41,6 +41,12 @@ func TestIvyCredentials(t *testing.T) {
 			cred("repo.example.com", "reader", ivySecret, "ivysettings.xml"),
 			cred("other.example.com", "nopass", "", "ivysettings.xml"),
 		}, nil},
+		// As java.util.Properties reads them (#10).
+		{"properties file escapes and trailing space", map[string]string{
+			"ivy.properties": "corp.host=repo.example.com \ncorp.user=\\u0061lice\ncorp.pass=p\\u0040ss \n",
+			"ivysettings.xml": `<ivysettings><properties file="ivy.properties"/>
+  <credentials host="${corp.host}" username="${corp.user}" passwd="${corp.pass}"/>
+</ivysettings>`}, []model.Credential{cred("repo.example.com", "alice", "p@ss ", "ivysettings.xml")}, nil},
 		{"included file", map[string]string{
 			"ivysettings.xml": `<ivysettings><include file="corp.xml"/></ivysettings>`,
 			"corp.xml":        `<ivysettings><credentials host="repo.example.com" username="u" passwd="` + ivySecret + `"/></ivysettings>`,
