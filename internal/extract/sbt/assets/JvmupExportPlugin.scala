@@ -22,11 +22,21 @@ object JvmupExportPlugin extends AutoPlugin {
         val sbv = opt(scalaBinaryVersion).getOrElse("")
         val deps = opt(libraryDependencies).getOrElse(Nil).map(m => JvmupJson.module(m, sv, sbv))
         val repos: Seq[Resolver] =
-          try {
-            val (s1, rs) = e.runTask(ref / externalResolvers, s)
-            s = s1
-            rs
-          } catch { case _: Throwable => opt(resolvers).getOrElse(Nil) }
+          // As sbt's fullResolvers: with sbt.override.build.repos=true the
+          // repositories file (~/.sbt/repositories) replaces the build's.
+          (if (opt(overrideBuildResolvers).getOrElse(false))
+            try {
+              val (s1, rs) = e.runTask(ref / bootResolvers, s)
+              s = s1
+              rs
+            } catch { case _: Throwable => None }
+          else None).getOrElse {
+            try {
+              val (s1, rs) = e.runTask(ref / externalResolvers, s)
+              s = s1
+              rs
+            } catch { case _: Throwable => opt(resolvers).getOrElse(Nil) }
+          }
         JvmupJson.obj(Seq(
           "name" -> JvmupJson.q(ref.project),
           "scalaVersion" -> JvmupJson.q(sv),

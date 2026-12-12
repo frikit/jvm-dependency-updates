@@ -25,7 +25,13 @@ Compile / sourceGenerators += Def.task {
     ))
   }
   val ivyStyle = "[organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)"
-  val repos = externalResolvers.value.flatMap {
+  // As sbt's fullResolvers: sbt.override.build.repos=true replaces the
+  // build's resolvers with the repositories file.
+  val used = bootResolvers.value match {
+    case Some(rs) if overrideBuildResolvers.value => rs
+    case _ => externalResolvers.value
+  }
+  val repos = used.flatMap {
     case r: MavenRepository => Seq(obj(Seq("id" -> q(r.name), "url" -> q(r.root))))
     case r: URLRepository =>
       r.patterns.ivyPatterns.headOption.toSeq.flatMap { p =>

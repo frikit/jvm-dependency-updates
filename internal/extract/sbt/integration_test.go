@@ -2,9 +2,11 @@ package sbt
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,5 +152,58 @@ lazy val broken = project.settings(
 				}
 			}
 		})
+	}
+}
+
+// With sbt.override.build.repos=true, sbt resolves only from its
+// repositories file; the build's resolvers, also the meta-build's, are not
+// searched.
+func TestIntegrationOverrideBuildRepos(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	repos := filepath.Join(t.TempDir(), "repositories")
+	if err := os.WriteFile(repos, []byte("[repositories]\n  local\n  corp-central: https://repo1.maven.org/maven2/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edits := map[string]string{
+		"build.sbt":           "+\nresolvers += \"corp\" at \"https://repo.example.com/maven/\"\n",
+		"project/plugins.sbt": "+\nresolvers += \"metacorp\" at \"https://meta.example.com/maven/\"\n",
+	}
+	ids := func(p *model.Project) []string {
+		seen := map[string]bool{}
+		var out []string
+		for _, m := range p.Modules {
+			for _, r := range m.Repositories {
+				if !seen[r.ID] {
+					seen[r.ID] = true
+					out = append(out, r.ID)
+				}
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, fixture := range []string{"sbt1-basic", "sbt2-basic"} {
+		for _, override := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s override=%v", fixture, override), func(t *testing.T) {
+				opts := "-Dsbt.repository.config=" + repos
+				if override {
+					opts += " -Dsbt.override.build.repos=true"
+				}
+				t.Setenv("SBT_OPTS", opts)
+				p, err := Extractor{}.Extract(context.Background(), copyFixture(t, fixture, edits), extract.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []string{"corp", "corp-central", "metacorp"}
+				if override {
+					want = []string{"corp-central"}
+				}
+				if got := ids(p); !reflect.DeepEqual(got, want) {
+					t.Errorf("repositories %v, want %v", got, want)
+				}
+			})
+		}
 	}
 }
