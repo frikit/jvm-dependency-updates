@@ -122,12 +122,10 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   Mill builds. Not used: credentials from `-I` init scripts or `-P` on your
   own Gradle command line, Gradle HTTP header and AWS credentials,
   repositories and credentials Mill builds add by overriding
-  `repositoriesTask`,
-  credentials of sbt before 1.3, passwords encrypted with Maven's
-  `settings-security.xml`, scala-cli
-  `config.json` credentials and mirrors, and (with `--model`) anything but
-  the files and variables jvmup reads; use `JVMUP_REPO_<ID>_*` or
-  `HTTPS_PROXY` for those.
+  `repositoriesTask`, credentials of sbt before 1.3, passwords in Maven 4's
+  encryption format, scala-cli `config.json` credentials, and (with
+  `--model`) anything but the files and variables jvmup reads; use
+  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.

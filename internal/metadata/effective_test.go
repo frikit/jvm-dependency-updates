@@ -153,7 +153,7 @@ func TestEffectiveSettings(t *testing.T) {
 				t.Errorf("%s: got %q from %q note %q, want %q from %q note %q", tc.id, c.Username, c.source, note, tc.user, tc.source, tc.note)
 			}
 		}
-		want := "settings.xml server enc (Maven's effective settings) skipped: its password is encrypted with settings-security.xml, which jvmup cannot decrypt"
+		want := "settings.xml server enc (Maven's effective settings) skipped: its password is encrypted and cannot be decrypted: " + filepath.Join(home, ".m2", "settings-security.xml") + " does not exist"
 		if !slices.Contains(s.notes, want) {
 			t.Errorf("notes %q", s.notes)
 		}
@@ -175,8 +175,9 @@ func TestEffectiveSettings(t *testing.T) {
 	}
 }
 
-// An encrypted password in Maven's effective settings is never sent;
-// anything else with braces is a password.
+// An encrypted password that cannot be decrypted is never sent, from
+// Maven's effective settings or the files; anything else with braces is a
+// password.
 func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 	isolateMaven(t)
 	home := t.TempDir()
@@ -197,19 +198,22 @@ func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 		ids = append(ids, v.ID)
 	}
 	notes := slices.DeleteFunc(slices.Clone(s.notes), func(n string) bool { return !strings.Contains(n, "encrypted") })
-	if !slices.Equal(ids, []string{"plain", "escaped", "empty"}) || len(notes) != 3 ||
-		notes[0] != "settings.xml server a (Maven's effective settings) skipped: its password is encrypted with settings-security.xml, which jvmup cannot decrypt" {
+	// plexus-cipher reads \{not-encrypted} as encrypted too.
+	missing := filepath.Join(home, ".m2", "settings-security.xml") + " does not exist"
+	if !slices.Equal(ids, []string{"plain", "empty"}) || len(notes) != 4 ||
+		notes[0] != "settings.xml server a (Maven's effective settings) skipped: its password is encrypted and cannot be decrypted: "+missing ||
+		notes[2] != "settings.xml server c (Maven's effective settings) skipped: its password is encrypted and cannot be decrypted: it is in Maven 4's format (or names a decryptor), which jvmup does not decrypt" {
 		t.Errorf("servers %q notes %q", ids, notes)
 	}
 
-	// The files are read as before: an encrypted password is sent as written.
+	// The files are read the same way.
 	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>a</id><username>u</username><password>{COQLCE6DU6GtcS5P=}</password></server></servers></settings>`})
 	s, err = readSettings(Options{HomeDir: home, Tool: "maven"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Servers) != 1 || s.Servers[0].Password != "{COQLCE6DU6GtcS5P=}" {
-		t.Errorf("servers %+v", s.Servers)
+	if len(s.Servers) != 0 || len(s.notes) != 1 || s.notes[0] != "settings.xml server a skipped: its password is encrypted and cannot be decrypted: "+missing {
+		t.Errorf("servers %+v notes %q", s.Servers, s.notes)
 	}
 }
 
@@ -217,7 +221,7 @@ func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 // test's files are read.
 func isolateMaven(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"MAVEN_ARGS", "MAVEN_HOME", "M2_HOME", "MAVEN_USER_HOME"} {
+	for _, k := range []string{"MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_HOME", "M2_HOME", "MAVEN_USER_HOME"} {
 		unsetenv(t, k)
 	}
 	t.Setenv("PATH", "")
