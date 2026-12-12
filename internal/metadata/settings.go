@@ -105,8 +105,10 @@ type settings struct {
 	coursierMirrors []coursierMirror
 	// warnings are configuration problems worth a report warning.
 	warnings []string
-	// netrc holds the machine entries of ~/.netrc, for Bazel builds only.
-	netrc []model.Credential
+	// netrc holds the machine entries of ~/.netrc, for Bazel builds only;
+	// useNetrc is true for those.
+	netrc    []model.Credential
+	useNetrc bool
 	// proxyEnv is true when HTTPS_PROXY or HTTP_PROXY is set: Go's
 	// environment proxy is used instead of proxies, the build tool's.
 	proxyEnv bool
@@ -140,6 +142,7 @@ func readSettings(opts Options) (settings, error) {
 		s.warnings = append(s.warnings, w...)
 	}
 	if opts.Tool == "bazel" {
+		s.useNetrc = true
 		var err error
 		if s.netrc, err = netrc.Read(netrc.Path(home), "~/.netrc"); err != nil {
 			s.notes = append(s.notes, "~/.netrc cannot be read")
@@ -543,7 +546,7 @@ func envPrefix(id string) string {
 
 // authHint explains a 401 or 403: which credentials were sent, or why none
 // were and how to provide them. It never contains a secret.
-func (s *settings) authHint(status int, id string, sent server, note string) string {
+func (s *settings) authHint(status int, id string, u *url.URL, sent server, note string) string {
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
 		return ""
 	}
@@ -561,6 +564,9 @@ func (s *settings) authHint(status int, id string, sent server, note string) str
 		hint := "no credentials found; set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		if s.gradle != nil && gradleIdentity(id) {
 			hint += ", or the Gradle properties " + id + "Username and " + id + "Password"
+		}
+		if s.useNetrc && u != nil {
+			hint += ", or a machine " + u.Hostname() + " entry in ~/.netrc"
 		}
 		parts = append(parts, hint)
 	}

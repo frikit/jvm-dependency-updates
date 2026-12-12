@@ -65,7 +65,7 @@ every run, not only jvmup's):
 
 jvmup passes a `-s` from `MAVEN_ARGS` to Maven itself, so it works with
 Maven before 3.9 as well, and reads the same file for its own lookups. See
-[repositories and credentials](repositories-and-credentials.md#3-maven-settingsxml-servers).
+[repositories and credentials](repositories-and-credentials.md#4-maven-settingsxml-servers).
 
 ## `Error: <repo>: metadata request returned HTTP 402`
 
@@ -103,6 +103,27 @@ Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the
 `JVMUP_REPO_*` variables: jvmup only knows Gradle's `<name>Username` and
 `<name>Password` convention.
+
+## Lookups time out or fail to connect behind a company proxy
+
+The build works but jvmup reports `metadata request timed out` or
+`connection refused` for every repository. jvmup uses `HTTPS_PROXY` /
+`HTTP_PROXY` when set, else the proxy the build tool uses: Maven's
+`settings.xml` `<proxies>`, or `-Dhttps.proxyHost` in `JAVA_TOOL_OPTIONS`,
+`.jvmopts`, `SBT_OPTS`, `GRADLE_OPTS` or Gradle's `systemProp.*`
+properties (see [proxies](repositories-and-credentials.md#proxies) for
+every source). The error names the proxy used and where it was set,
+`(through proxy proxy.example.com:3128 from settings.xml proxy corp)`, or
+why a proxy was skipped. If your proxy is set somewhere jvmup does not read
+(`org.gradle.jvmargs`, a global `sbtopts`), set `HTTPS_PROXY` for the run:
+
+```sh
+HTTPS_PROXY=http://proxy.example.com:3128 jvmup
+```
+
+HTTP 407 means the proxy wants credentials: give them in `settings.xml`
+(`<username>`, `<password>`), as Gradle's `systemProp.https.proxyUser` and
+`proxyPassword`, or in the URL (`http://user:password@proxy.example.com:3128`).
 
 ## A dependency is "missing from declared repositories"
 

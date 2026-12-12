@@ -46,11 +46,12 @@ overrides an earlier one:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
-| 1 | sbt credentials files in `~/.sbt/` | host | every build |
-| 2 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
-| 3 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
-| 4 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
-| 5 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
+| 1 | `~/.netrc` machine entries | host name | Bazel builds only |
+| 2 | sbt credentials files in `~/.sbt/` | host | every build |
+| 3 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
+| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
+| 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
+| 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
 The repository ID is the one the build gives it (sbt resolver name, Maven
 `<id>`, Gradle `name`). Repositories the build does not name, such as Mill's
@@ -63,11 +64,21 @@ repositories on the same host share the ID and so its credentials.
 host when a model gives none.
 
 When jvmup runs Gradle or sbt itself (not with `--model`), the credentials
-the build tool resolved win over sources 1 to 4, and `JVMUP_REPO_*` still
+the build tool resolved win over sources 1 to 5, and `JVMUP_REPO_*` still
 wins over them: see [credentials Gradle and sbt
 resolved](#credentials-gradle-and-sbt-resolved).
 
-### 1. sbt credentials files
+### 1. ~/.netrc (Bazel)
+
+For Bazel builds, the `machine` entries of `.netrc` in your home directory
+(also on Windows, `%USERPROFILE%\.netrc`), matched by host name, port
+ignored, as rules_jvm_external reads them for its downloads. `$NETRC` and
+`_netrc` are not read, as Bazel's Maven rules do not read them either. The
+`default` entry, which Bazel sends to any other host, is not used: jvmup
+sends credentials only to a host named for them. Every other source
+overrides it.
+
+### 2. sbt credentials files
 
 Every file in `~/.sbt/` whose name contains `credentials` (e.g.
 `~/.sbt/.credentials`), matched by host:
@@ -79,7 +90,7 @@ user=reader
 password=secret
 ```
 
-### 2. Coursier credentials
+### 3. Coursier credentials
 
 sbt 1.3 and later, Mill and scala-cli download through
 [coursier](https://get-coursier.io/docs/other-credentials), so the
@@ -139,7 +150,7 @@ file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
 order above, and entries in a file sorted by prefix.
 
-### 3. Maven settings.xml servers
+### 4. Maven settings.xml servers
 
 `<servers>` in Maven's settings files, matched by repository ID. Which
 files, as Maven reads them:
@@ -219,7 +230,7 @@ for it) and a 401 or 403 from that repository names the variable. Other
 expressions, such as `${settings.localRepository}`, are not expanded and
 also make the entry ignored.
 
-### 4. Gradle properties
+### 5. Gradle properties
 
 A Gradle repository that takes its credentials from Gradle properties,
 declared in the build like this,
@@ -286,7 +297,7 @@ Error: corp: metadata request returned HTTP 401 (no credentials found; set JVMUP
 When jvmup exports a Gradle or sbt build by running the build tool, the
 build tool also reports the repository credentials it resolved, so jvmup
 uses the credentials the build itself would send, however the build wires
-them. They win over the files jvmup reads itself (sources 1 to 4);
+them. They win over the files jvmup reads itself (sources 1 to 5);
 `JVMUP_REPO_*` still wins over them.
 
 The credentials go to a file in jvmup's own temporary directory that only
@@ -332,7 +343,7 @@ files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
 realm, else the first realm in alphabetical order, is used.
 
-### 5. Environment variables
+### 6. Environment variables
 
 `JVMUP_REPO_<ID>_USERNAME` and `JVMUP_REPO_<ID>_PASSWORD`, where `<ID>` is
 the repository ID upper-cased with every character other than `A–Z` and
@@ -393,6 +404,80 @@ lists. An exact ID match wins over a wildcard. `${env.NAME}` and
 `${user.home}` are expanded in a mirror's `id`, `url` and `mirrorOf`. A
 mirror whose variable is not set fails the lookup with an error; the
 mirrored repository is not used in its place.
+
+### Coursier mirrors
+
+For builds that resolve with coursier (sbt, Mill, scala-cli, bleep and
+Pants), coursier's mirrors come first, as in coursier:
+
+* the file named by `COURSIER_MIRRORS`, or else `mirror.properties` in
+  coursier's config directory (`COURSIER_CONFIG_DIR`, or
+  `~/.config/coursier` on Linux, `~/Library/Application Support/Coursier`
+  and `~/Library/Preferences/Coursier` on macOS, `%APPDATA%\Coursier\config`
+  on Windows);
+* and the file named by `COURSIER_EXTRA_MIRRORS`.
+
+```properties
+corp.from=https://repo1.maven.org/maven2;https://repo.example.com/maven
+corp.to=https://nexus.example.com/repository/maven-public
+corp.type=maven
+```
+
+`from` lists URLs separated by `;`. A `maven` mirror replaces a Maven
+repository whose URL is one of them exactly (`*` for every Maven
+repository). A `tree` mirror, the default, also replaces repositories under
+them, keeping the rest of the path, Ivy-layout ones included. The mirror is
+named by its host, and credentials go with the host, not with the mirrored
+repository. coursier reads the mirrors of one file in no fixed order;
+jvmup takes them by name, so keep mirrors from overlapping. A mirror that
+cannot be used (no `from`, an unknown `type`, a `to` that is not an http(s)
+URL or holds credentials) is skipped with a warning in the report. The
+`coursier.mirrors` Java property and scala-cli's `repositories.mirrors`
+setting are not read.
+
+### sbt's repositories file
+
+sbt's `[repositories]` file (`~/.sbt/repositories`, or
+`-Dsbt.repository.config=…`) is part of what jvmup exports from sbt: its
+repositories come first in each project's resolvers. With
+`-Dsbt.override.build.repos=true` (in `SBT_OPTS`, `.sbtopts` or
+`.jvmopts`), sbt resolves from that file alone, and so does jvmup: the
+build's and the meta-build's resolvers are not searched.
+
+## Proxies
+
+When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
+jvmup uses it, with `NO_PROXY`, for every lookup, as before. Otherwise it
+uses the proxy the build tool would use:
+
+* **Maven**: the active `<proxies>` of the settings files Maven reads (or
+  its effective settings). As in Maven, an https repository uses the first
+  `https` proxy, else the first `http` one (`http` is the default
+  `protocol`); an http repository uses the first `http` proxy. A proxy whose
+  `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
+  skipped for the next. Its `username` and `password` are sent to the
+  proxy. A proxy with an undefined `${env.X}`, or with a password encrypted
+  with `settings-security.xml`, is skipped. Maven ignores
+  `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup.
+* **Every other tool**: the JVM's `https.proxyHost` and `https.proxyPort`
+  (443 by default) for https repositories and `http.proxyHost` and
+  `http.proxyPort` (80) for http ones, skipping `http.nonProxyHosts` (the
+  JVM's default: `localhost|127.*|[::1]|0.0.0.0|[::0]`). They are read
+  from `-D` options in `JAVA_TOOL_OPTIONS`, and in:
+  * sbt: `.jvmopts`, `.sbtopts`, `JAVA_OPTS`, `SBT_OPTS`;
+  * Mill: `.mill-jvm-opts`, `JAVA_OPTS`;
+  * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, and `systemProp.*` in the build's and
+    the Gradle user home's `gradle.properties` (the user home wins). Only
+    for Gradle, `http(s).proxyUser` and `http(s).proxyPassword` are sent to
+    the proxy, as Gradle does.
+
+  Later sources override earlier ones. Not read: `org.gradle.jvmargs`,
+  global `sbtopts` files, the legacy `proxyHost`, SOCKS proxies and
+  coursier's settings.xml proxy support.
+
+A connection error, a timeout or HTTP 407 names the proxy and where it was
+set, never its password: `(through proxy proxy.example.com:3128 from
+settings.xml proxy corp)`, or why none was used.
 
 ## Local repositories
 

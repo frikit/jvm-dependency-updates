@@ -221,7 +221,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 		// net/http sent the URL's userinfo.
 		cred = server{Username: u.User.Username(), source: "the repository URL"}
 	}
-	hint = c.settings.authHint(resp.StatusCode, repo.ID, cred, note)
+	hint = c.settings.authHint(resp.StatusCode, repo.ID, u, cred, note)
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u)
 	}

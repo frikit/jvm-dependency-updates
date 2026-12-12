@@ -51,6 +51,13 @@ func TestNetrcForBazelOnly(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the 401 hint names ~/.netrc", func(t *testing.T) {
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: t.TempDir()})
+		_, err := c.Versions(context.Background(), repo, "g", "a")
+		if err == nil || !strings.Contains(err.Error(), "or a machine "+u.Hostname()+" entry in ~/.netrc") {
+			t.Errorf("error %v", err)
+		}
+	})
 	t.Run("unreadable", func(t *testing.T) {
 		home := t.TempDir()
 		writeFiles(t, home, map[string]string{".netrc/x": ""})

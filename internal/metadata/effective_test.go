@@ -157,7 +157,7 @@ func TestEffectiveSettings(t *testing.T) {
 		if !slices.Contains(s.notes, want) {
 			t.Errorf("notes %q", s.notes)
 		}
-		if strings.Contains(s.authHint(401, "enc", server{}, ""), "{YViU") {
+		if strings.Contains(s.authHint(401, "enc", nil, server{}, ""), "{YViU") {
 			t.Error("hint shows the encrypted password")
 		}
 	})

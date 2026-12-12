@@ -353,7 +353,7 @@ func TestAuthHint(t *testing.T) {
 			" (settings.xml server corp ignored: ${env.X} is not defined)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.s.authHint(tc.status, tc.id, tc.sent, tc.note)
+			got := tc.s.authHint(tc.status, tc.id, nil, tc.sent, tc.note)
 			if got != tc.want || strings.Contains(got, "topsecret") {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
