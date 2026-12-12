@@ -55,7 +55,8 @@ func render(root string, m model.Module) []string {
 
 func extractFiles(t *testing.T, files map[string]string) (*model.Project, map[string][]string) {
 	t.Helper()
-	p, err := Extractor{}.Extract(t.Context(), write(t, files), extract.Options{})
+	// No user home or environment: the machine's must not change the result.
+	p, err := Extractor{}.extract(write(t, files), extract.Options{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

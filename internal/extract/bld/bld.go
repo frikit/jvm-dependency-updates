@@ -54,16 +54,25 @@ func isFile(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) (*model.Project, error) {
+	home, _ := os.UserHomeDir()
+	return e.extract(dir, opts, home, os.LookupEnv)
+}
+
+// extract reads the build with the given user home and environment, so that
+// tests do not depend on the machine's.
+func (e Extractor) extract(dir string, opts extract.Options, home string, lookupEnv func(string) (string, bool)) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	b := &builder{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}}
+	b := &builder{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root},
+		lookupEnv: lookupEnv, readCreds: !opts.SkipBuildConfig}
 	b.wrapperFile = filepath.Join(root, wrapperPath)
 	if b.wrapper, err = os.ReadFile(b.wrapperFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	b.readProperties(home)
 	sourceDirs := []string{filepath.Join("src", "bld", "java")}
 	if v, _, ok := extract.Property(b.wrapper, "bld.sourceDirectories"); ok {
 		for _, d := range strings.Split(v, ",") {
@@ -90,6 +99,54 @@ type builder struct {
 	wrapper     []byte
 	project     *model.Project
 	seen        map[string]bool
+	// properties are the property files bld reads, highest precedence
+	// first; the environment comes after them, then the wrapper file.
+	properties [][]byte
+	lookupEnv  func(string) (string, bool)
+	// readCreds is false for jvmup export, which sends nothing.
+	readCreds bool
+}
+
+// readProperties reads the files bld takes properties from, in its order:
+// the project's local.properties, ~/.bld/bld.properties (~/.rife2 when
+// that cannot be read) and the file RIFE2_PROPERTIES_FILE names. Java
+// system properties, which come first in bld, are not known here.
+func (b *builder) readProperties(home string) {
+	read := func(file string) bool {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				b.warn(fmt.Sprintf("%s cannot be read; its properties are not used", file))
+			}
+			return false
+		}
+		b.properties = append(b.properties, data)
+		return true
+	}
+	read(filepath.Join(b.root, "local.properties"))
+	if home != "" && !read(filepath.Join(home, ".bld", "bld.properties")) {
+		read(filepath.Join(home, ".rife2", "bld.properties"))
+	}
+	if file, _ := b.lookupEnv("RIFE2_PROPERTIES_FILE"); file != "" {
+		read(file)
+	}
+}
+
+// property returns a bld property: from the property files, then an
+// environment variable of the same name, then bld-wrapper.properties.
+func (b *builder) property(key string) (string, bool) {
+	for _, data := range b.properties {
+		if v, _, ok := extract.Property(data, key); ok {
+			return v, true
+		}
+	}
+	if b.lookupEnv != nil {
+		if v, ok := b.lookupEnv(key); ok {
+			return v, true
+		}
+	}
+	v, _, ok := extract.Property(b.wrapper, key)
+	return v, ok
 }
 
 func (b *builder) sources(dir string) error {
@@ -456,8 +513,10 @@ func (b *builder) warn(msg string) { b.project.Warnings = append(b.project.Warni
 // bld.repo.<name> property, a constant, or a URL.
 func (b *builder) repository(file string, line int, nameOrURL string) (model.Repository, bool) {
 	location := nameOrURL
-	if v, _, ok := extract.Property(b.wrapper, "bld.repo."+nameOrURL); ok {
-		location = v
+	key := "bld.repo." + nameOrURL
+	named := false
+	if v, ok := b.property(key); ok {
+		location, named = v, true
 	} else if c := constants[nameOrURL]; c != "" {
 		return model.Repository{ID: nameOrURL, URL: c}, true
 	} else if nameOrURL == "MAVEN_LOCAL" {
@@ -475,6 +534,15 @@ func (b *builder) repository(file string, line int, nameOrURL string) (model.Rep
 	id := nameOrURL
 	if id == location {
 		id = u.String()
+	}
+	if named && b.readCreds {
+		// bld sends credentials only when both are set.
+		user, _ := b.property(key + ".username")
+		pass, _ := b.property(key + ".password")
+		if user != "" && pass != "" {
+			extract.AddCredentials(b.project, model.Credential{RepositoryID: id, Host: u.Host, Username: user, Password: pass,
+				Source: "bld properties " + key + ".username and .password"})
+		}
 	}
 	return model.Repository{ID: id, URL: u.String()}, true
 }

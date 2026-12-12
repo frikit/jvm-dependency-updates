@@ -56,7 +56,8 @@ func render(m model.Module) []string {
 func extractYAML(t *testing.T, yaml string) *model.Project {
 	t.Helper()
 	dir := write(t, map[string]string{"bleep.yaml": yaml})
-	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	// No user home or environment: the machine's must not change the result.
+	p, err := Extractor{}.extract(dir, extract.Options{}, "linux", "", noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,3 +431,5 @@ func TestScalafmtVersion(t *testing.T) {
 		t.Fatalf("scalafmt %+v", d)
 	}
 }
+
+func noEnv(string) (string, bool) { return "", false }

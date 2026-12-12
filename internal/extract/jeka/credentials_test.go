@@ -1,0 +1,243 @@
+package jeka
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+func TestCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		global  string // ~/.jeka/global.properties
+		environ []string
+		// want lists "id host user:password" per credential.
+		want     []string
+		repos    []string // repository URLs, when they matter
+		warnings []string
+	}{
+		{
+			name: "URL items share jeka.repos.download credentials",
+			files: map[string]string{"jeka.properties": `jeka.repos.download=https://a.example.com/maven, https://b.example.com:8443/maven, mavenCentral
+jeka.repos.download.username=alice
+jeka.repos.download.password=s3cret-a
+`},
+			want: []string{"https://a.example.com/maven a.example.com alice:s3cret-a", "https://b.example.com:8443/maven b.example.com:8443 alice:s3cret-a"},
+		},
+		{
+			name: "named repository has its own",
+			files: map[string]string{"jeka.properties": `jeka.repos.download=corp, https://open.example.com/maven
+jeka.repos.corp=https://corp.example.com/maven
+jeka.repos.corp.username=bob
+jeka.repos.corp.password=${corp.pass}
+corp.pass=s3cret-b
+`},
+			want: []string{"corp corp.example.com bob:s3cret-b"},
+		},
+		{
+			name:    "environment variables, also in dotted form, win over the files",
+			files:   map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\njeka.repos.corp.username=file-user\n"},
+			environ: []string{"JEKA_REPOS_CORP_PASSWORD=s3cret-env", "jeka.repos.corp.username=env-user", "NOEQUALS"},
+			want:    []string{"corp corp.example.com env-user:s3cret-env"},
+		},
+		{
+			name:    "dotted form does not keep the case of a name",
+			files:   map[string]string{"jeka.properties": "jeka.repos.download=myRepo\njeka.repos.myRepo=https://corp.example.com/maven\n"},
+			environ: []string{"JEKA_REPOS_MYREPO_USERNAME=env-user"},
+		},
+		{
+			name:   "global.properties is the last source, for URLs as well",
+			files:  map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp.password=s3cret-local\n"},
+			global: "jeka.repos.corp=https://global.example.com/maven\njeka.repos.corp.username=carol\njeka.repos.corp.password=s3cret-global\n",
+			want:   []string{"corp global.example.com carol:s3cret-local"},
+			repos:  []string{"https://global.example.com/maven"},
+		},
+		{
+			name:    "JEKA_USER_HOME moves global.properties",
+			files:   map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\n", "jekahome/global.properties": "jeka.repos.download.username=dave\njeka.repos.download.password=s3cret-d\n"},
+			environ: []string{"JEKA_USER_HOME=<root>/jekahome"},
+			want:    []string{"https://corp.example.com/maven corp.example.com dave:s3cret-d"},
+		},
+		{
+			name: "parent jeka.properties is inherited",
+			files: map[string]string{
+				"jeka.properties":     "jeka.repos.corp.username=erin\njeka.repos.corp.password=s3cret-e\n",
+				"app/jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://corp.example.com/maven\n",
+			},
+			want: []string{"corp corp.example.com erin:s3cret-e"},
+		},
+		{
+			name:  "username without password",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.username=frank\n"},
+			want:  []string{"https://corp.example.com/maven corp.example.com frank:"},
+		},
+		{
+			name:     "undefined placeholder sends nothing",
+			files:    map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.username=gina\njeka.repos.download.password=${missing.secret}\n"},
+			warnings: []string{"jeka.repos.download.password uses an undefined property; no credentials are sent to repository https://corp.example.com/maven"},
+		},
+		{
+			name:  "no username, no credentials",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.password=s3cret-h\n"},
+		},
+		{
+			name:  "URL user info is not used",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=https://ivan:s3cret-i@corp.example.com/maven\n"},
+			repos: []string{"https://corp.example.com/maven"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := write(t, tc.files)
+			root := dir
+			if _, err := os.Stat(filepath.Join(dir, "app")); err == nil {
+				root = filepath.Join(dir, "app")
+			}
+			home := t.TempDir()
+			if tc.global != "" {
+				writeTo(t, filepath.Join(home, ".jeka", "global.properties"), tc.global)
+			}
+			var environ []string
+			for _, kv := range tc.environ {
+				environ = append(environ, strings.ReplaceAll(kv, "<root>", dir))
+			}
+			p, err := Extractor{}.extract(root, extract.Options{}, home, environ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if p.Build != nil {
+				for _, c := range p.Build.Credentials {
+					got = append(got, c.RepositoryID+" "+c.Host+" "+c.Username+":"+c.Password)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("credentials %q, want %q", got, tc.want)
+			}
+			if tc.repos != nil {
+				var urls []string
+				for _, r := range p.Modules[0].Repositories {
+					urls = append(urls, r.URL)
+				}
+				if !reflect.DeepEqual(urls, tc.repos) {
+					t.Errorf("repositories %q, want %q", urls, tc.repos)
+				}
+			}
+			warnings := strings.Join(p.Warnings, "\n")
+			for _, w := range tc.warnings {
+				if !strings.Contains(warnings, w) {
+					t.Errorf("warnings %q lack %q", p.Warnings, w)
+				}
+			}
+			if tc.warnings == nil && len(p.Warnings) > 0 {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+			exported, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, leak := range []string{string(exported), warnings, fmt.Sprintf("%v %+v", p, p.Build)} {
+				if strings.Contains(leak, "s3cret") {
+					t.Errorf("secret leaked: %s", leak)
+				}
+			}
+
+			skipped, err := Extractor{}.extract(root, extract.Options{SkipBuildConfig: true}, home, environ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if skipped.Build != nil || len(skipped.Warnings) > len(p.Warnings) {
+				t.Errorf("SkipBuildConfig: build %v, warnings %q", skipped.Build, skipped.Warnings)
+			}
+			if !reflect.DeepEqual(skipped.Modules, p.Modules) {
+				t.Errorf("SkipBuildConfig changed the modules")
+			}
+		})
+	}
+}
+
+func writeTo(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGlobalProperties(t *testing.T) {
+	dir := write(t, map[string]string{"jeka.properties": "jeka.repos.download=corp\n"})
+
+	t.Run("unreadable", func(t *testing.T) {
+		home := t.TempDir()
+		// A directory where the file should be cannot be read.
+		if err := os.MkdirAll(filepath.Join(home, ".jeka", "global.properties"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p, err := Extractor{}.extract(dir, extract.Options{}, home, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(p.Warnings, "\n"), "global.properties cannot be read") {
+			t.Errorf("warnings %q", p.Warnings)
+		}
+	})
+
+	t.Run("no home", func(t *testing.T) {
+		p, err := Extractor{}.extract(dir, extract.Options{}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Build != nil {
+			t.Errorf("build %v", p.Build)
+		}
+	})
+
+	t.Run("through the process environment", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "jh")
+		writeTo(t, filepath.Join(home, "global.properties"), "jeka.repos.corp=https://corp.example.com/maven\n")
+		t.Setenv("JEKA_USER_HOME", home)
+		t.Setenv("JEKA_REPOS_CORP_USERNAME", "env-user")
+		t.Setenv("JEKA_REPOS_CORP_PASSWORD", "s3cret-env")
+		p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []model.Credential{{RepositoryID: "corp", Host: "corp.example.com", Username: "env-user", Password: "s3cret-env",
+			Source: "JeKa properties jeka.repos.corp.username and .password"}}
+		if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, want) {
+			t.Errorf("build %v", p.Build)
+		}
+	})
+}
+
+// The environment and global.properties are read for repositories only: the
+// machine's variables must not change the versions jvmup reports.
+func TestEnvironmentOnlyForRepositories(t *testing.T) {
+	dir := write(t, map[string]string{
+		"jeka.properties":   "jeka.version=0.11.75\njeka.classpath=dev.jeka:springboot-plugin\n",
+		"jeka.project.deps": "[compile]\ncom.example:lib:${lib.version}\n",
+	})
+	home := t.TempDir()
+	writeTo(t, filepath.Join(home, ".jeka", "global.properties"), "lib.version=9.9\n")
+	p, err := Extractor{}.extract(dir, extract.Options{}, home, []string{"JEKA_VERSION=1.0.0", "LIB_VERSION=2.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var versions []string
+	for _, d := range p.Modules[0].Dependencies {
+		versions = append(versions, d.Artifact+":"+d.Version)
+	}
+	want := []string{"jeka-core:0.11.75", "springboot-plugin:0.11.75", "lib:${lib.version}"}
+	if !reflect.DeepEqual(versions, want) {
+		t.Errorf("versions %q, want %q", versions, want)
+	}
+}

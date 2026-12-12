@@ -4,9 +4,12 @@ package bleep
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -30,7 +33,14 @@ func (Extractor) Detect(dir string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) (*model.Project, error) {
+	home, _ := os.UserHomeDir()
+	return e.extract(dir, opts, runtime.GOOS, home, os.LookupEnv)
+}
+
+// extract reads the build with the given OS, user home and environment, so
+// that tests do not depend on the machine's.
+func (e Extractor) extract(dir string, opts extract.Options, goos, home string, lookupEnv func(string) (string, bool)) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -52,6 +62,9 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	extract.AddScalafmt(b.project, root, buildModuleName, []model.Repository{model.MavenCentral})
+	if !opts.SkipBuildConfig {
+		b.addCredentials(configDir(goos, home, lookupEnv))
+	}
 	return b.project, nil
 }
 
@@ -59,6 +72,7 @@ type build struct {
 	file      string
 	version   string // $version, what ${BLEEP_VERSION} expands to
 	repos     []model.Repository
+	resolvers []resolver
 	templates map[string]*yamlite.Node
 	exploded  map[string]*project // exploded templates
 	visiting  map[string]bool
@@ -144,6 +158,7 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 			id = u.String()
 		}
 		b.repos = append(b.repos, model.Repository{ID: id, URL: u.String(), Layout: layout})
+		b.resolvers = append(b.resolvers, resolver{id: id, uri: uri, host: u.Host})
 	}
 	for _, r := range b.repos {
 		if strings.TrimSuffix(r.URL, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
@@ -555,4 +570,94 @@ func (b *build) addBleepVersion(doc *yamlite.Node) {
 	b.project.Modules = append(b.project.Modules, model.Module{
 		Name: buildModuleName, Dependencies: []model.Dependency{d}, Repositories: []model.Repository{model.MavenCentral},
 	})
+}
+
+// resolver is a remote resolver as bleep.yaml writes it: bleep looks its
+// credentials up by this URI, before jvmup removes any user info.
+type resolver struct {
+	id, uri, host string
+}
+
+// configDir is the directory of bleep's user config.yaml, as bleep finds it.
+func configDir(goos, home string, lookupEnv func(string) (string, bool)) string {
+	switch goos {
+	case "darwin":
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(home, "Library", "Application Support", "build.bleep")
+	case "windows":
+		if appData, _ := lookupEnv("APPDATA"); appData != "" {
+			return filepath.Join(appData, "bleep", "config")
+		}
+		return ""
+	}
+	if xdg, _ := lookupEnv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "bleep")
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "bleep")
+}
+
+// addCredentials reads the authentications of bleep's config.yaml and adds
+// the user and password of each whose URI is a resolver's. Headers and
+// realms are not read. A file jvmup cannot read is reported without the
+// parser's message, which could quote a secret.
+func (b *build) addCredentials(dir string) {
+	if dir == "" || len(b.resolvers) == 0 {
+		return
+	}
+	file := filepath.Join(dir, "config.yaml")
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	skip := fmt.Sprintf("%s cannot be read; its authentications are not used", file)
+	if err != nil {
+		b.project.Warnings = append(b.project.Warnings, skip)
+		return
+	}
+	doc, err := yamlite.Parse(data)
+	if e := (*yamlite.Error)(nil); errors.As(err, &e) {
+		skip = fmt.Sprintf("%s: line %d cannot be read; its authentications are not used", file, e.Line)
+	}
+	if err != nil || (!doc.Null() && doc.Kind != yamlite.Map) {
+		b.project.Warnings = append(b.project.Warnings, skip)
+		return
+	}
+	auths := doc.Get("authentications")
+	if auths.Null() || auths.Kind != yamlite.Map {
+		return
+	}
+	for _, r := range b.resolvers {
+		for _, e := range auths.Entries {
+			if !sameURI(e.Key, r.uri) {
+				continue
+			}
+			user, _ := e.Value.Get("user").Text()
+			pass, _ := e.Value.Get("password").Text()
+			extract.AddCredentials(b.project, model.Credential{RepositoryID: r.id, Host: r.host, Username: user, Password: pass,
+				Source: "bleep config.yaml authentication for " + redact.URL(e.Key)})
+			break
+		}
+	}
+}
+
+// sameURI compares URIs as java.net.URI.equals does, which is how bleep
+// finds a resolver's authentication: scheme and host ignore case, the rest
+// must match exactly, so a trailing slash matters.
+func sameURI(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) && ua.Opaque == ub.Opaque &&
+		ua.User.String() == ub.User.String() && ua.EscapedPath() == ub.EscapedPath() &&
+		ua.RawQuery == ub.RawQuery && ua.EscapedFragment() == ub.EscapedFragment()
 }

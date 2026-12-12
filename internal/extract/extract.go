@@ -4,6 +4,7 @@ package extract
 import (
 	"context"
 	"io"
+	"slices"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -21,6 +22,24 @@ type Options struct {
 	// export sets it, since it looks nothing up; it saves a second build
 	// tool start where one is needed.
 	SkipBuildConfig bool
+}
+
+// AddCredentials appends credentials the build declares to p.Build, in
+// order and without repeating an identical entry: the same repository is
+// often declared by several modules. Entries without a username are
+// dropped, since jvmup never sends them.
+func AddCredentials(p *model.Project, creds ...model.Credential) {
+	for _, c := range creds {
+		if c.Username == "" {
+			continue
+		}
+		if p.Build == nil {
+			p.Build = &model.BuildConfig{}
+		}
+		if !slices.Contains(p.Build.Credentials, c) {
+			p.Build.Credentials = append(p.Build.Credentials, c)
+		}
+	}
 }
 
 // Extractor exports a build's declared dependencies as a model.Project.

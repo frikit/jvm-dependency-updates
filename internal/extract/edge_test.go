@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 func TestPropertyEdgeCases(t *testing.T) {
@@ -171,5 +174,21 @@ func TestCommandRelativeLauncher(t *testing.T) {
 	cmd = Command(t.Context(), "", "./missing.cmd")
 	if cmd.Path != "./missing.cmd" {
 		t.Errorf("path %q", cmd.Path)
+	}
+}
+
+func TestAddCredentials(t *testing.T) {
+	p := &model.Project{}
+	AddCredentials(p)
+	if p.Build != nil {
+		t.Fatal("no credentials must leave Build nil")
+	}
+	a := model.Credential{RepositoryID: "corp", Host: "repo.example.com", Username: "u", Password: "p", Source: "s"}
+	b := a
+	b.Password = "other"
+	AddCredentials(p, a, model.Credential{RepositoryID: "anon", Host: "repo.example.com"}, a, b)
+	AddCredentials(p, a)
+	if want := []model.Credential{a, b}; !slices.Equal(p.Build.Credentials, want) {
+		t.Fatalf("credentials %v, want %v", p.Build.Credentials, want)
 	}
 }

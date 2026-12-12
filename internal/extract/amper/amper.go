@@ -53,7 +53,7 @@ func isFile(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -68,12 +68,17 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
 	for _, d := range dirs {
-		m, warnings, err := readModule(root, d, catalog)
+		r, err := readModule(root, d, catalog, !opts.SkipBuildConfig)
 		if err != nil {
 			return nil, err
 		}
-		p.Modules = append(p.Modules, *m)
-		p.Warnings = append(p.Warnings, warnings...)
+		p.Modules = append(p.Modules, *r.module)
+		p.Warnings = append(p.Warnings, r.warnings...)
+		for _, repo := range r.repos {
+			if c, ok := r.creds[repo.ID]; ok {
+				extract.AddCredentials(p, c)
+			}
+		}
 	}
 	if len(p.Modules) == 0 {
 		return nil, fmt.Errorf("no module.yaml found in %s or the modules its project.yaml lists", root)
@@ -160,12 +165,18 @@ type reader struct {
 	bomOwners []string
 	visited   map[string]bool
 	warnings  []string
+	module    *model.Module
+	// readCreds is false for jvmup export, which sends nothing.
+	readCreds bool
+	// creds are the credentials of the repositories in repos, by ID.
+	creds map[string]model.Credential
 }
 
-func readModule(root, dir string, catalog map[string]library) (*model.Module, []string, error) {
-	r := &reader{root: root, catalog: catalog, repos: []model.Repository{mavenCentral, mavenGoogle}, visited: map[string]bool{}}
+func readModule(root, dir string, catalog map[string]library, readCreds bool) (*reader, error) {
+	r := &reader{root: root, catalog: catalog, repos: []model.Repository{mavenCentral, mavenGoogle}, visited: map[string]bool{},
+		readCreds: readCreds, creds: map[string]model.Credential{}}
 	if err := r.readFile(filepath.Join(dir, moduleFile)); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for i := range r.deps {
 		d := &r.deps[i]
@@ -180,7 +191,7 @@ func readModule(root, dir string, catalog map[string]library) (*model.Module, []
 	}
 	name, err := filepath.Rel(root, dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if name == "." {
 		name = filepath.Base(root)
@@ -188,7 +199,8 @@ func readModule(root, dir string, catalog map[string]library) (*model.Module, []
 	if r.deps == nil {
 		r.deps = []model.Dependency{}
 	}
-	return &model.Module{Name: filepath.ToSlash(name), Dependencies: r.deps, Repositories: r.repos}, r.warnings, nil
+	r.module = &model.Module{Name: filepath.ToSlash(name), Dependencies: r.deps, Repositories: r.repos}
+	return r, nil
 }
 
 // readFile reads a module file or template: first the templates it applies,
@@ -282,10 +294,14 @@ func (r *reader) settingsBOMs(file, key string, settings *yamlite.Node) {
 	}
 }
 
-// resolve turns a //root-relative or file-relative path into a file path.
+// resolve turns a //root-relative, absolute or file-relative path into a
+// file path.
 func (r *reader) resolve(from, path string) string {
 	if rest, ok := strings.CutPrefix(path, "//"); ok {
 		return filepath.Join(r.root, filepath.FromSlash(rest))
+	}
+	if p := filepath.FromSlash(path); filepath.IsAbs(p) {
+		return p
 	}
 	return filepath.Join(filepath.Dir(from), filepath.FromSlash(path))
 }
@@ -411,12 +427,61 @@ func (r *reader) repositories(file string, n *yamlite.Node) error {
 		if id == "" || id == location {
 			id = u.String()
 		}
+		// A later entry replaces the repository and its credentials.
 		r.repos = slices.DeleteFunc(r.repos, func(existing model.Repository) bool { return existing.ID == id })
+		delete(r.creds, id)
 		if resolve {
 			r.repos = append(r.repos, model.Repository{ID: id, URL: u.String()})
+			if r.readCreds && item.Kind == yamlite.Map {
+				r.credential(file, id, u.Host, item)
+			}
 		}
 	}
 	return nil
+}
+
+// credential reads a repository's credentials block, a .properties file and
+// the keys of the username and password in it, as the toolchain does. When
+// the file or a key is missing the repository gets none; the warning names
+// the file and key, never a value.
+func (r *reader) credential(file, id, host string, repo *yamlite.Node) {
+	var n *yamlite.Node
+	line := 0
+	for _, e := range repo.Entries {
+		if e.Key == "credentials" {
+			n, line = e.Value, e.Line
+		}
+	}
+	if n.Null() {
+		return
+	}
+	where := fmt.Sprintf("%s: line %d: repository %s", file, line, id)
+	path, _ := n.Get("file").Text()
+	userKey, _ := n.Get("usernameKey").Text()
+	passKey, _ := n.Get("passwordKey").Text()
+	if path == "" || userKey == "" || passKey == "" {
+		r.warnings = append(r.warnings, where+": credentials need file, usernameKey and passwordKey; none are sent")
+		return
+	}
+	props := r.resolve(file, path)
+	data, err := os.ReadFile(props)
+	if err != nil {
+		r.warnings = append(r.warnings, fmt.Sprintf("%s: credentials file %s cannot be read; none are sent", where, props))
+		return
+	}
+	user, _, hasUser := extract.Property(data, userKey)
+	pass, _, hasPass := extract.Property(data, passKey)
+	for _, missing := range []struct {
+		key     string
+		present bool
+	}{{userKey, hasUser}, {passKey, hasPass}} {
+		if !missing.present {
+			r.warnings = append(r.warnings, fmt.Sprintf("%s: credentials file %s has no %s; none are sent", where, props, missing.key))
+			return
+		}
+	}
+	r.creds[id] = model.Credential{RepositoryID: id, Host: host, Username: user, Password: pass,
+		Source: fmt.Sprintf("%s repository %s (%s keys %s and %s)", filepath.Base(file), id, props, userKey, passKey)}
 }
 
 // wrapper is a launcher script in the root that pins the toolchain version

@@ -36,7 +36,14 @@ func isFile(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) (*model.Project, error) {
+	home, _ := os.UserHomeDir()
+	return e.extract(dir, opts, home, os.Environ())
+}
+
+// extract reads the build with the given user home and environment, so that
+// tests do not depend on the machine's.
+func (e Extractor) extract(dir string, opts extract.Options, home string, environ []string) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -44,7 +51,9 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 	if !(Extractor{}).Detect(root) {
 		return nil, fmt.Errorf("no %s or %s in %s", propertiesFile, depsFile, root)
 	}
-	x := &extractor{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}, seen: map[string]bool{}}
+	x := &extractor{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}, seen: map[string]bool{},
+		env: environment(environ), readCreds: !opts.SkipBuildConfig}
+	x.readGlobal(home)
 	if err := x.base(root); err != nil {
 		return nil, err
 	}
@@ -55,14 +64,70 @@ type extractor struct {
 	root    string
 	project *model.Project
 	seen    map[string]bool
+	env     map[string]string
+	global  []byte
+	// readCreds is false for jvmup export, which sends nothing.
+	readCreds bool
+}
+
+// environment exposes environment variables as JeKa does: under their own
+// name and lower-cased with _ turned into ., so JEKA_REPOS_DOWNLOAD is also
+// jeka.repos.download. A variable's own name wins over another's dotted form.
+func environment(environ []string) map[string]string {
+	env := map[string]string{}
+	for _, kv := range environ {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			continue
+		}
+		env[strings.ReplaceAll(strings.ToLower(name), "_", ".")] = value
+	}
+	for _, kv := range environ {
+		if name, value, ok := strings.Cut(kv, "="); ok && name != "" {
+			env[name] = value
+		}
+	}
+	return env
+}
+
+// readGlobal reads $JEKA_USER_HOME/global.properties (~/.jeka by default),
+// which every JeKa build inherits below its jeka.properties files.
+func (x *extractor) readGlobal(home string) {
+	dir := x.env["JEKA_USER_HOME"]
+	if dir == "" {
+		if home == "" {
+			return
+		}
+		dir = filepath.Join(home, ".jeka")
+	}
+	file := filepath.Join(dir, "global.properties")
+	data, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s cannot be read; its properties are not used", file))
+	}
+	x.global = data
 }
 
 // props reads properties of a base directory: its own jeka.properties, then
 // the parent directories' files as long as each has one. Keys starting with
-// _ apply only to the directory that declares them.
+// _ apply only to the directory that declares them. For repositories, JeKa's
+// other sources are added (see withEnvironment).
 type props struct {
-	files [][]byte // own file first; nil when absent
-	paths []string
+	files  [][]byte // own file first; nil when absent
+	paths  []string
+	env    map[string]string
+	global []byte
+}
+
+// withEnvironment returns p with the sources JeKa reads around the
+// jeka.properties files: the environment above them, global.properties
+// below. Java system properties, which come first in JeKa, are not known
+// here. They are used only for repositories and their credentials, so the
+// machine's environment does not change the versions jvmup reports.
+func (x *extractor) withEnvironment(p *props) *props {
+	q := *p
+	q.env, q.global = x.env, x.global
+	return &q
 }
 
 func loadProps(dir string) (*props, error) {
@@ -99,14 +164,22 @@ func (p *props) own(key string) (string, int, bool) {
 	return extract.Property(p.files[0], "_"+key)
 }
 
-// get returns a key as JeKa resolves it: own file, then inherited ones.
+// get returns a key as JeKa resolves it, with its placeholders replaced.
 func (p *props) get(key string) (string, bool) {
-	if v, _, ok := p.own(key); ok {
-		return p.interpolate(v, 0), true
+	return p.getDepth(key, 0)
+}
+
+// lookup returns the raw value of a key from the first source that has it.
+func (p *props) lookup(key string) (string, bool) {
+	if v, ok := p.env[key]; ok {
+		return v, true
 	}
-	for _, data := range p.files[1:] {
+	if v, _, ok := p.own(key); ok {
+		return v, true
+	}
+	for _, data := range append(p.files[1:len(p.files):len(p.files)], p.global) {
 		if v, _, ok := extract.Property(data, key); ok {
-			return p.interpolate(v, 0), true
+			return v, true
 		}
 	}
 	return "", false
@@ -129,17 +202,7 @@ func (p *props) interpolate(s string, depth int) string {
 }
 
 func (p *props) getDepth(key string, depth int) (string, bool) {
-	raw, ok := "", false
-	if v, _, found := p.own(key); found {
-		raw, ok = v, true
-	} else {
-		for _, data := range p.files[1:] {
-			if v, _, found := extract.Property(data, key); found {
-				raw, ok = v, true
-				break
-			}
-		}
-	}
+	raw, ok := p.lookup(key)
 	if !ok {
 		return "", false
 	}
@@ -196,14 +259,16 @@ var jekaGithub = model.Repository{ID: "jekaGithub", URL: "https://maven.pkg.gith
 
 // repositories reads jeka.repos.download: URLs or aliases, Maven Central
 // when it is empty. A refused URL does not bring Maven Central back: the
-// build declared somewhere else.
+// build declared somewhere else. URLs get the jeka.repos.download.username
+// and .password credentials, named repositories their own.
 func (x *extractor) repositories(p *props) []model.Repository {
+	p = x.withEnvironment(p)
 	var repos []model.Repository
 	refused := false
 	value, _ := p.get("jeka.repos.download")
 	for _, item := range strings.Split(value, ",") {
 		item = strings.TrimSpace(item)
-		location := item
+		location, credentials := item, "jeka.repos.download"
 		switch {
 		case item == "":
 			continue
@@ -219,7 +284,7 @@ func (x *extractor) repositories(p *props) []model.Repository {
 				x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: jeka.repos.download names unknown repository %q", p.paths[0], item))
 				continue
 			}
-			location = v
+			location, credentials = v, "jeka.repos."+item
 		}
 		if strings.HasPrefix(location, "file:") {
 			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: local repository %s is not searched", p.paths[0], redact.URL(location)))
@@ -240,11 +305,34 @@ func (x *extractor) repositories(p *props) []model.Repository {
 			id = u.String()
 		}
 		repos = append(repos, model.Repository{ID: id, URL: u.String()})
+		x.credential(p, credentials, id, u.Host)
 	}
 	if len(repos) == 0 && !refused {
 		repos = []model.Repository{model.MavenCentral}
 	}
 	return repos
+}
+
+// credential adds the <prefix>.username and <prefix>.password JeKa sends to
+// repository id. A username alone is sent with an empty password. A value with a placeholder no property defines is not sent; the
+// warning names the key, never the value.
+func (x *extractor) credential(p *props, prefix, id, host string) {
+	if !x.readCreds {
+		return
+	}
+	user, _ := p.get(prefix + ".username")
+	if user == "" {
+		return
+	}
+	pass, _ := p.get(prefix + ".password")
+	for _, kv := range [][2]string{{"username", user}, {"password", pass}} {
+		if placeholder.MatchString(kv[1]) {
+			x.project.Warnings = append(x.project.Warnings, fmt.Sprintf("%s: %s.%s uses an undefined property; no credentials are sent to repository %s", p.paths[0], prefix, kv[0], id))
+			return
+		}
+	}
+	extract.AddCredentials(x.project, model.Credential{RepositoryID: id, Host: host, Username: user, Password: pass,
+		Source: "JeKa properties " + prefix + ".username and .password"})
 }
 
 func hasScheme(s string) bool {
