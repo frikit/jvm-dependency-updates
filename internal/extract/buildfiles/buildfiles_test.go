@@ -33,6 +33,26 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+func TestUserinfo(t *testing.T) {
+	for _, tc := range []struct {
+		raw, user, password, host string
+		ok                        bool
+	}{
+		{" https://us%40er:p%2Fa%25ss@Nexus.Example.com:8443/repo/ ", "us@er", "p/a%ss", "nexus.example.com:8443", true},
+		{"https://token@nexus.example.com/repo", "token", "", "nexus.example.com", true},
+		{"https://:pass@nexus.example.com/repo", "", "", "", false},
+		{"https://nexus.example.com/repo", "", "", "", false},
+		{"https://user:pa/ss@nexus.example.com/repo", "", "", "", false}, // refused
+		{"file://user@/srv/m2", "", "", "", false},
+		{"%zz", "", "", "", false},
+	} {
+		user, password, host, ok := Userinfo(tc.raw)
+		if user != tc.user || password != tc.password || host != tc.host || ok != tc.ok {
+			t.Errorf("%q: got %q %q %q %v", tc.raw, user, password, host, ok)
+		}
+	}
+}
+
 func TestRepository(t *testing.T) {
 	if r, err := Repository("https://repo1.maven.org/maven2"); r != model.MavenCentral || err != nil {
 		t.Errorf("central: %+v, %v", r, err)

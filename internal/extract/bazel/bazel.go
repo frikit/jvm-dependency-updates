@@ -57,6 +57,10 @@ type reader struct {
 	byKey    map[string]*install
 	warnings []string
 	seen     map[string]bool // MODULE.bazel segments already read
+	// skipCredentials leaves out the credentials in repository URLs
+	// (jvmup export).
+	skipCredentials bool
+	credentials     []model.Credential
 }
 
 func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
@@ -64,7 +68,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
-	r := &reader{root: root, byKey: map[string]*install{}, seen: map[string]bool{}}
+	r := &reader{root: root, byKey: map[string]*install{}, seen: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
 	if err := r.moduleFile(filepath.Join(root, "MODULE.bazel"), true); err != nil {
 		return nil, err
 	}
@@ -88,6 +92,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			"bazel_dep modules come from the Bazel Central Registry and are not checked", root)
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, Warnings: r.warnings}
+	if len(r.credentials) > 0 {
+		p.Build = &model.BuildConfig{Credentials: r.credentials}
+	}
 	for _, in := range r.installs {
 		p.Modules = append(p.Modules, in.finish())
 	}
@@ -315,6 +322,24 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 		if !slices.Contains(in.repos, repo) {
 			in.repos = append(in.repos, repo)
 		}
+		r.credential(file, url, repo)
+	}
+}
+
+// credential records the user and password of a repository URL such as
+// https://user:pass@host/path, which rules_jvm_external sends to that
+// repository. The model keeps the URL without them.
+func (r *reader) credential(file, raw string, repo model.Repository) {
+	user, password, host, ok := buildfiles.Userinfo(raw)
+	if !ok || r.skipCredentials {
+		return
+	}
+	c := model.Credential{RepositoryID: repo.ID, Host: host, Username: user, Password: password,
+		Source: "the repository URL in " + buildfiles.Rel(r.root, file)}
+	if !slices.ContainsFunc(r.credentials, func(have model.Credential) bool {
+		return have.RepositoryID == c.RepositoryID && have.Host == c.Host && have.Username == c.Username && have.Password == c.Password
+	}) {
+		r.credentials = append(r.credentials, c)
 	}
 }
 

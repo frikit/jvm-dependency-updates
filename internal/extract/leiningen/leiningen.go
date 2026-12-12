@@ -36,14 +36,15 @@ type parser struct {
 	path        string
 	defs        map[string]edn.Value // top-level (def name value)
 	module      model.Module
-	pluginRepos []model.Repository
+	pluginRepos []repo
 	hasPlugin   bool // :plugin-repositories was declared
 	replace     bool // :repositories ^:replace drops the defaults
-	declared    []model.Repository
+	declared    []repo
+	mirrors     []mirror
 	warnings    []string
 }
 
-func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*model.Project, error) {
+func (e Extractor) Extract(_ context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -97,23 +98,32 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 	if len(p.module.Dependencies) == 0 {
 		return nil, fmt.Errorf("%s: no dependencies, plugins or parent project declared", path)
 	}
-	repos := clojure.Defaults()
-	if p.replace {
-		repos = nil
+	var repos []repo
+	if !p.replace {
+		for _, r := range clojure.Defaults() {
+			repos = append(repos, repo{Repository: r})
+		}
 	}
-	for _, r := range p.declared {
-		repos, _ = clojure.AddRepository(repos, r.ID, r.URL)
-	}
-	p.module.Repositories = repos
+	repos = merge(repos, p.declared)
+	var plugins []repo
 	if p.hasPlugin {
 		// Plugins are resolved from :repositories plus :plugin-repositories.
-		plugins := append([]model.Repository(nil), repos...)
-		for _, r := range p.pluginRepos {
-			plugins, _ = clojure.AddRepository(plugins, r.ID, r.URL)
-		}
-		p.module.PluginRepositories = plugins
+		plugins = merge(append([]repo(nil), repos...), p.pluginRepos)
 	}
-	return &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{p.module}, Warnings: p.warnings}, nil
+	// Mirrors replace repositories by ID, so they apply after the merge.
+	repos, plugins = p.mirror(repos), p.mirror(plugins)
+	p.module.Repositories = models(repos)
+	if p.hasPlugin {
+		p.module.PluginRepositories = models(plugins)
+	}
+	out := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
+	if !opts.SkipBuildConfig {
+		if creds := p.credentials(append(repos, plugins...)); len(creds) > 0 {
+			out.Build = &model.BuildConfig{Credentials: creds}
+		}
+	}
+	out.Modules, out.Warnings = []model.Module{p.module}, p.warnings
+	return out, nil
 }
 
 func (p *parser) warnf(line int, format string, args ...any) {
@@ -150,7 +160,7 @@ func (p *parser) key(k, v edn.Value, profile string) error {
 	case "parent-project":
 		return p.parent(v)
 	case "mirrors":
-		p.warnf(k.Line, ":mirrors are not applied; lookups use the declared repository URLs")
+		p.readMirrors(v)
 	case "profiles":
 		if profile != "" {
 			return nil
@@ -247,8 +257,8 @@ func (p *parser) version(v edn.Value) (string, string) {
 }
 
 // repositories reads [["id" "url"] ["id" {:url "url"}] ...] (or a map of id
-// to the same values).
-func (p *parser) repositories(v edn.Value) []model.Repository {
+// to the same values). URLs come back without userinfo.
+func (p *parser) repositories(v edn.Value) []repo {
 	var pairs [][2]edn.Value
 	switch v.Kind {
 	case edn.Vector:
@@ -267,10 +277,12 @@ func (p *parser) repositories(v edn.Value) []model.Repository {
 		p.warnf(v.Line, "repositories are not literal data; not used")
 		return nil
 	}
-	var out []model.Repository
+	var out []repo
 	for _, pair := range pairs {
 		id, desc := pair[0], pair[1]
+		var settings edn.Value
 		if desc.Kind == edn.Map {
+			settings = desc
 			desc, _ = desc.Get("url")
 		}
 		if id.Kind != edn.String || desc.Kind != edn.String {
@@ -279,11 +291,12 @@ func (p *parser) repositories(v edn.Value) []model.Repository {
 			}
 			continue
 		}
-		if _, err := clojure.AddRepository(nil, id.Str, desc.Str); err != nil {
+		r, err := clojure.AddRepository(nil, id.Str, desc.Str)
+		if err != nil {
 			p.warnf(desc.Line, "%v", err)
 			continue
 		}
-		out = append(out, model.Repository{ID: id.Str, URL: desc.Str})
+		out = append(out, repo{Repository: r[0], settings: settings, line: id.Line})
 	}
 	return out
 }

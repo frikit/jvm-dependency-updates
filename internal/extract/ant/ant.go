@@ -52,7 +52,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	ivyFile := filepath.Join(root, "ivy.xml")
 	_, ivyErr := os.Stat(ivyFile)
 	if ivyErr == nil || len(b.ivyDeps) > 0 {
-		settings := &ivySettings{props: b.props, visited: map[string]bool{}}
+		settings := &ivySettings{props: b.props, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
 		settingsFile := b.ivySettings
 		if settingsFile == "" {
 			settingsFile = filepath.Join(root, "ivysettings.xml")
@@ -74,6 +74,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		deps = append(deps, b.ivyDeps...)
 		p.Warnings = append(p.Warnings, settings.warnings...)
+		if len(settings.credentials) > 0 {
+			p.Build = &model.BuildConfig{Credentials: settings.credentials}
+		}
 		p.Modules = append(p.Modules, model.Module{Name: "ivy", Dependencies: deps, Repositories: settings.repos})
 	}
 

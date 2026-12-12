@@ -156,7 +156,7 @@ func TestRepositories(t *testing.T) {
 		{"computed with credentials", `:repositories ~(conj [] ["c" "https://u:secret@x.example.com/"])`,
 			[]model.Repository{model.MavenCentral, model.Clojars}, nil, 1},
 		{"mirrors", `:mirrors {"central" {:url "https://mirror.example.com/"}}`,
-			[]model.Repository{model.MavenCentral, model.Clojars}, nil, 1},
+			[]model.Repository{{ID: "central", URL: "https://mirror.example.com/"}, model.Clojars}, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractString(t, "(defproject app \"1\" :dependencies [[a/a \"1\"]]\n "+tc.repos+")")

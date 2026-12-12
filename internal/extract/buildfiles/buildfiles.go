@@ -5,6 +5,7 @@ package buildfiles
 import (
 	"fmt"
 	"io/fs"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,6 +75,23 @@ func Repository(raw string) (model.Repository, error) {
 		return model.MavenCentral, nil
 	}
 	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}, nil
+}
+
+// Userinfo returns the user and password written into the repository URL
+// raw, percent-decoded, and its lower-cased host: rules_jvm_external takes
+// repository credentials from there. A URL Repository refuses, or one
+// without a user, gives none.
+func Userinfo(raw string) (user, password, host string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if _, err := redact.Repository(raw); err != nil {
+		return "", "", "", false
+	}
+	u, _ := url.Parse(raw) // redact.Repository has parsed it
+	if u.User == nil || u.User.Username() == "" || u.Host == "" {
+		return "", "", "", false
+	}
+	password, _ = u.User.Password()
+	return u.User.Username(), password, strings.ToLower(u.Host), true
 }
 
 // Redact removes user information from every URL in s, for messages that

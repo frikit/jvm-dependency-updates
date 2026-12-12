@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -30,6 +31,9 @@ type ivySettings struct {
 	repos    []model.Repository
 	warnings []string
 	visited  map[string]bool
+	// skipCredentials leaves <credentials> unread (jvmup export).
+	skipCredentials bool
+	credentials     []model.Credential
 }
 
 // read collects the Maven-layout repositories an ivysettings file declares.
@@ -62,6 +66,8 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 			}
 		case c.name == "include":
 			s.include(file, c)
+		case c.name == "credentials" && !inResolvers && !s.skipCredentials:
+			s.credential(file, c)
 		case c.name == "resolvers" || inResolvers && (c.name == "chain" || c.name == "dual"):
 			s.walk(file, c, true)
 		case inResolvers && c.name == "resolver":
@@ -135,6 +141,34 @@ func (s *ivySettings) ibiblio(file string, n *node) {
 		return
 	}
 	s.repos = addRepository(s.repos, r)
+}
+
+// credential reads <credentials host="h" realm="r" username="u" passwd="p"/>.
+// Ivy matches the host on any port and picks the realm from the server's
+// challenge; jvmup sends credentials up front without a realm, so it keeps
+// the last entry for each host.
+func (s *ivySettings) credential(file string, n *node) {
+	if n.attr("host") == "" || n.attr("username") == "" {
+		return
+	}
+	values := map[string]string{}
+	for _, attr := range []string{"host", "username", "passwd"} {
+		v, unresolved := s.props.expand(n.attr(attr))
+		if unresolved != "" {
+			// The partly expanded value may hold a secret: name the property only.
+			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy credentials not used: %s of host %q has unresolved %s",
+				file, n.line, attr, redact.URL(n.attr("host")), unresolved))
+			return
+		}
+		values[attr] = v
+	}
+	host := strings.ToLower(values["host"])
+	if host == "" || values["username"] == "" {
+		return
+	}
+	s.credentials = slices.DeleteFunc(s.credentials, func(c model.Credential) bool { return c.Host == host })
+	s.credentials = append(s.credentials, model.Credential{Host: host, Username: values["username"], Password: values["passwd"],
+		Source: filepath.Base(file) + " credentials for host " + host})
 }
 
 // readIvy returns the dependencies of an ivy.xml file.
