@@ -6,6 +6,14 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.4 — 2026-12-15
+
+### Fixed
+
+- Gradle: a constraint on a project of the same build in a `java-platform`
+  module (`api(project(":core"))`) is no longer checked as a repository
+  module; with a `-SNAPSHOT` version it was reported as missing (#25).
+
 ## 0.10.3 — 2026-12-12
 
 Closes the issues left open in 0.10.2: Mill's meta-build and repository
