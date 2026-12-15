@@ -56,6 +56,14 @@ was found, the report warns and names that Gradle and its version.
 Run `jvmup -v` to see the tool's own error; the build must load with the
 same JDK and environment you use for it normally.
 
+An older Gradle or sbt cannot run on a newer JDK: Gradle 7.2 on Java 21
+fails with "Unsupported class file major version 65", often naming jvmup's
+init script because that is the first file it compiles, and an older sbt
+launcher (such as sbt 1.4.9) fails with "The Security Manager is
+deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_HOME` to a JDK that
+version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
+jvmup .` on macOS), or update the tool.
+
 Maven 3.6.3 is the oldest Maven jvmup runs; with an older one (also
 through `mvnw`) it reads the POM files itself and exits `2` (see [which
 Maven versions](supported-builds.md#which-maven-versions)).
