@@ -31,7 +31,7 @@ on the flags that only change the check or the report (`--format`,
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
 | `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
-| `-v` | off | stream the build tool's output to stderr |
+| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes |
 | `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
 
 ### Patterns

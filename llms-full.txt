@@ -401,7 +401,7 @@ on the flags that only change the check or the report (`--format`,
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
 | `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
-| `-v` | off | stream the build tool's output to stderr |
+| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes |
 | `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
 
 ### Patterns
@@ -2067,7 +2067,8 @@ of every exported model and of every model `jvmup check --model` reads,
 and keeps the user and password, as written, with jvmup's other build
 credentials, which are never encoded. They go to that repository alone
 (the same ID and URL), never to another repository on its host or to a
-mirror that stands in for it. The model's warnings, errors and reasons
+mirror that stands in for it. The model's warnings, errors and reasons,
+the error of a failed export and the build tool's output that `-v` shows
 lose the userinfo of URLs they quote. So a model saved with `jvmup export`
 no longer holds these credentials: `jvmup check --model` then needs them
 from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and

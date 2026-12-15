@@ -143,3 +143,23 @@ func TestExportErrorDropsUserinfo(t *testing.T) {
 		}
 	}
 }
+
+// The build tool's output that --verbose shows loses the userinfo of the
+// URLs it quotes, line by line, however the writes split it.
+func TestRedactingWriter(t *testing.T) {
+	var out strings.Builder
+	w := &redactingWriter{w: &out}
+	for _, chunk := range []string{"> searched maven(http://u:s3", "cret@127.0.0.1/m2)\nok https://a@", "h/x", ""} {
+		if n, err := w.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if got := out.String(); got != "> searched maven(http://127.0.0.1/m2)\n" {
+		t.Errorf("before flush %q", got)
+	}
+	w.flush()
+	w.flush()
+	if got := out.String(); got != "> searched maven(http://127.0.0.1/m2)\nok https://h/x" {
+		t.Errorf("%q", got)
+	}
+}

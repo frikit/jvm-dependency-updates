@@ -942,7 +942,8 @@ of every exported model and of every model `jvmup check --model` reads,
 and keeps the user and password, as written, with jvmup's other build
 credentials, which are never encoded. They go to that repository alone
 (the same ID and URL), never to another repository on its host or to a
-mirror that stands in for it. The model's warnings, errors and reasons
+mirror that stands in for it. The model's warnings, errors and reasons,
+the error of a failed export and the build tool's output that `-v` shows
 lose the userinfo of URLs they quote. So a model saved with `jvmup export`
 no longer holds these credentials: `jvmup check --model` then needs them
 from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
