@@ -62,3 +62,28 @@ func TestRepository(t *testing.T) {
 		t.Errorf("got %+v", r)
 	}
 }
+
+func TestRawUserinfo(t *testing.T) {
+	for _, tc := range []struct{ in, user, pass, host string }{
+		{"https://u%40x:p%2Fy@repo.example.com/m2", "u%40x", "p%2Fy", "repo.example.com"},
+		{" http://user@repo.example.com:8080?q=1 ", "user", "", "repo.example.com:8080"},
+		{"https://u:a:b@repo.example.com#frag", "u", "a:b", "repo.example.com"},
+	} {
+		user, pass, u, ok := RawUserinfo(tc.in)
+		if !ok || user != tc.user || pass != tc.pass || u == nil || u.Host != tc.host {
+			t.Errorf("%q: %q %q %v %v", tc.in, user, pass, u, ok)
+		}
+	}
+	for _, in := range []string{
+		"https://repo.example.com/m2@x",      // an @ in the path is not userinfo
+		"https://u:p@ss@repo.example.com/m2", // two @ in the authority
+		"https://:p@repo.example.com/m2",     // no user
+		"ftp://u:p@repo.example.com/m2",      // not http(s)
+		"file:///tmp/repo",
+		"not a url",
+	} {
+		if user, _, _, ok := RawUserinfo(in); ok {
+			t.Errorf("%q: user %q, want none", in, user)
+		}
+	}
+}
