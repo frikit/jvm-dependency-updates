@@ -76,8 +76,8 @@ var coursierProperties = map[string]string{
 }
 
 // coursierEnv returns getenv, falling back to the Java properties coursier
-// reads in the build tool's JVM: -D options in .mill-jvm-opts and JAVA_OPTS
-// for Mill; in .scala-jvmopts, JAVA_OPTS and JDK_JAVA_OPTIONS, or before
+// reads in the build tool's JVM: -D options in mill-jvm-opts
+// (millJVMOptions), JDK_JAVA_OPTIONS and JAVA_OPTS for Mill; in .scala-jvmopts, JAVA_OPTS and JDK_JAVA_OPTIONS, or before
 // the sub-command, for scala-cli (which applies them to its own coursier);
 // and for sbt only under lm-coursier's shaded names
 // (-Dlmcoursier.internal.shaded.coursier.mirrors), as shading renamed

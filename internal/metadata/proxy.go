@@ -330,18 +330,21 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JAVA_OPTS")
 		env("SBT_OPTS")
 	case "mill":
-		// Mill's launcher (1.4.1) starts the JVM that resolves with
+		// Mill's launcher (1.0.6, 1.4.1) starts the JVM that resolves with
 		// JDK_JAVA_OPTIONS set to JDK_JAVA_OPTIONS and JAVA_OPTS joined, and
-		// .mill-jvm-opts on its command line, which wins (checked with the
-		// native launcher and a logging proxy).
+		// mill-jvm-opts (millJVMOptions) on its command line, which wins
+		// (checked with the native launcher and a logging proxy, with and
+		// without the daemon). When jvmup's plugin ran, the properties of
+		// that JVM are used instead (buildProxyProperties).
 		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
-		file(".mill-jvm-opts")
+		opts, source := millJVMOptions(projectDir, getenv)
+		addJVMProperties(props, opts, source)
 		if !millNativeLauncher(projectDir, runtime.GOOS, getenv) {
 			// The JVM launcher (a mill on PATH, a -jvm version) also passes
 			// the system properties its own JVM got from JAVA_TOOL_OPTIONS,
 			// JDK_JAVA_OPTIONS and JAVA_OPTS (which its script puts on its
-			// command line) as -D options after .mill-jvm-opts, all but
+			// command line) as -D options after mill-jvm-opts, all but
 			// those under java., jdk., user. and a few other prefixes
 			// (ClientUtil.getUserSetProperties; checked with Homebrew's
 			// Mill 1.4.1 and a logging proxy).
