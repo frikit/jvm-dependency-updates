@@ -255,16 +255,26 @@ func TestEditList(t *testing.T) {
 		{"  +['x'] ", "a,b,x", true},
 		{"-['a']", "b", true},
 		{"-['a'],+['c'],['d']", "d", true},
+		{"+['c'],-['c']", "a,b", true},
+		{"('x', 'y')", "x,y", true},
 		{"[]", "", true},
 		{"+[", "a,b", false},
-		{"x", "a,b", false},
-		{"{'a': 1}", "a,b", false},
-		{"['x'] , bogus", "x", false},
+		// Any other text is one item to add (Pants 2.34's implicit add).
+		{"x", "a,b,x", true},
+		{"-Da=b -Dc=d", "a,b,-Da=b -Dc=d", true},
+		{"{'a': 1}", "a,b,{'a': 1}", true},
+		{"['x'] , bogus", "a,b", false},
 		{"[unclosed('x']", "a,b", false},
+		{"[1]", "a,b", false},
+		{"%(env.X)s", "a,b", false},
 	} {
-		got, ok := editList(base, tc.in)
+		got := base
+		edits, ok := parseListEdits(tc.in)
+		if ok {
+			got = applyListEdits(base, edits)
+		}
 		if strings.Join(got, ",") != tc.want || ok != tc.ok {
-			t.Errorf("editList(%q) = %q, %v; want %s, %v", tc.in, got, ok, tc.want, tc.ok)
+			t.Errorf("parseListEdits(%q) = %q, %v; want %s, %v", tc.in, got, ok, tc.want, tc.ok)
 		}
 	}
 	if strings.Join(base, ",") != "a,b" {
@@ -280,6 +290,16 @@ func TestConfigWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cfg.warnings) != 1 || strings.Contains(cfg.warnings[0], "secret") || !strings.Contains(cfg.warnings[0], "was not understood") {
+		t.Errorf("warnings %q", cfg.warnings)
+	}
+	// A JVM option the warning would quote is left out of it.
+	t.Setenv("PANTS_COURSIER_JVM_OPTIONS", "+[-Dhttps.proxyPassword=pw-secret")
+	cfg, err = readConfig(filepath.Join(dir, "pants.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.warnings) != 2 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
+		!slices.Contains(cfg.warnings, "PANTS_COURSIER_JVM_OPTIONS: the value of [coursier].jvm_options was not understood and was skipped") {
 		t.Errorf("warnings %q", cfg.warnings)
 	}
 	if repoIDs(model.Module{Repositories: cfg.repos}) != "https://maven-central.storage-download.googleapis.com/maven2,central" {
@@ -346,6 +366,96 @@ func TestJVMOptions(t *testing.T) {
 			skipped, err := Extractor{}.Extract(context.Background(), dir, extract.Options{SkipBuildConfig: true})
 			if err != nil || skipped.Build != nil {
 				t.Errorf("SkipBuildConfig: %v, %v", skipped.Build, err)
+			}
+		})
+	}
+}
+
+// Pants layers pants.toml (or PANTS_CONFIG_FILES), the rc files and the
+// PANTS_* variables (Pants 2.34, src/rust/options): a later source edits
+// the lists of an earlier one; a bare string adds one item.
+func TestOptionLayers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, k := range []string{"PANTS_CONFIG_FILES", "PANTS_PANTSRC", "PANTS_PANTSRC_FILES", "PANTS_COURSIER_REPOS", "PANTS_COURSIER_JVM_OPTIONS", "PANTS_JVM_DEFAULT_RESOLVE", "PANTS_SCALA_VERSION_FOR_RESOLVE"} {
+		os.Unsetenv(k)
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	props := func(cfg *config) string {
+		var got []string
+		for k, v := range cfg.jvmProperties {
+			got = append(got, k+"="+v)
+		}
+		slices.Sort(got)
+		return strings.Join(got, " ")
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		home  string
+		env   map[string]string
+		props string
+		repos string
+	}{
+		{name: "PANTS_COURSIER_JVM_OPTIONS adds one option",
+			files: map[string]string{"pants.toml": "[coursier]\njvm_options = ['-Dhttps.proxyPort=3128']\n"},
+			env:   map[string]string{"PANTS_COURSIER_JVM_OPTIONS": "-Dhttps.proxyHost=p.example"},
+			props: "https.proxyHost=p.example https.proxyPort=3128"},
+		{name: "a list in the variable replaces",
+			files: map[string]string{"pants.toml": "[coursier]\njvm_options = ['-Dhttps.proxyPort=3128']\n"},
+			env:   map[string]string{"PANTS_COURSIER_JVM_OPTIONS": "['-Dhttps.proxyHost=p.example', '-J-Dhttps.proxyPort=1']"},
+			props: "https.proxyHost=p.example https.proxyPort=1"},
+		{name: "a bare value is one option, spaces and all",
+			files: map[string]string{"pants.toml": ""},
+			env:   map[string]string{"PANTS_COURSIER_JVM_OPTIONS": "-Dhttps.proxyHost=p.example -Dhttps.proxyPort=1"},
+			props: "https.proxyHost=p.example -Dhttps.proxyPort=1"},
+		{name: ".pants.rc and ~/.pants.rc after pants.toml",
+			files: map[string]string{"pants.toml": "[coursier]\njvm_options = ['-Dhttps.proxyHost=toml.example']\n", ".pants.rc": "[coursier]\njvm_options.add = ['-Dhttps.proxyHost=rc.example']\n"},
+			home:  "[coursier]\nrepos = ['https://home.example/m2']\njvm_options = ['-Dhttps.proxyPort=9']\n",
+			props: "https.proxyHost=rc.example https.proxyPort=9", repos: "https://home.example/m2"},
+		{name: "pantsrc = false",
+			files: map[string]string{"pants.toml": "[GLOBAL]\npantsrc = false\n", ".pants.rc": "[coursier]\njvm_options = ['-Dhttps.proxyHost=rc.example']\n"},
+			props: ""},
+		{name: "PANTS_PANTSRC_FILES",
+			files: map[string]string{"pants.toml": "", "ci.rc": "[coursier]\njvm_options = ['-Dhttps.proxyHost=ci.example']\n", ".pants.rc": "[coursier]\njvm_options = ['-Dhttps.proxyHost=rc.example']\n"},
+			env:   map[string]string{"PANTS_PANTSRC_FILES": "['ci.rc']"},
+			props: "https.proxyHost=ci.example"},
+		{name: "PANTS_CONFIG_FILES adds a file",
+			files: map[string]string{"pants.toml": "[coursier]\njvm_options = ['-Dhttps.proxyHost=toml.example']\n", "pants.ci.toml": "[coursier]\njvm_options = ['-Dhttps.proxyHost=ci.example']\n"},
+			env:   map[string]string{"PANTS_CONFIG_FILES": "pants.ci.toml"},
+			props: "https.proxyHost=ci.example"},
+		{name: "PANTS_COURSIER_REPOS",
+			files: map[string]string{"pants.toml": "[coursier]\nrepos = ['https://toml.example/m2']\n"},
+			env:   map[string]string{"PANTS_COURSIER_REPOS": "+['https://env.example/m2']"},
+			repos: "https://toml.example/m2,https://env.example/m2"},
+		{name: "a removal applies after a later add",
+			files: map[string]string{"pants.toml": "[coursier]\nrepos.remove = ['https://env.example/m2']\n"},
+			env:   map[string]string{"PANTS_COURSIER_REPOS": "https://env.example/m2"},
+			repos: "https://maven-central.storage-download.googleapis.com/maven2,central"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, tc.files)
+			os.Remove(filepath.Join(home, ".pants.rc"))
+			if tc.home != "" {
+				write(t, home, map[string]string{".pants.rc": tc.home})
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := readConfig(filepath.Join(dir, "pants.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := props(cfg); got != tc.props {
+				t.Errorf("properties %q, want %q", got, tc.props)
+			}
+			if tc.repos != "" {
+				if got := repoIDs(model.Module{Repositories: cfg.repos}); got != tc.repos {
+					t.Errorf("repos %s, want %s (warnings %q)", got, tc.repos, cfg.warnings)
+				}
 			}
 		})
 	}

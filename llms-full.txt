@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.8
+VERSION=0.10.9
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.9-0.20261215120000-abcdef123456`.
+`0.10.10-0.20261215120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -818,6 +818,18 @@ as `fileOverride` are skipped.
 files. `scala_artifact` gets the Scala suffix from
 `[scala.version_for_resolve]` in `pants.toml`. Repositories come from
 `[coursier] repos`. Artifacts with `jar=` or `url=` are unchecked.
+
+Options are read as Pants 2.34 layers them, a later source editing the
+lists of an earlier one: `pants.toml` (or the files `PANTS_CONFIG_FILES`
+names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
+(unless `[GLOBAL] pantsrc = false`; `pantsrc_files` and
+`PANTS_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
+`PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
+`PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `+['…']` or
+`['…']` edits or replaces the list; any other text is one item to add, so
+`PANTS_COURSIER_JVM_OPTIONS='-Da=1 -Db=2'` is one option. Command-line
+flags and `@file` values are not read, nor `%(…)s` interpolation (such a
+value is skipped with a warning).
 
 ## Please
 
@@ -2165,8 +2177,10 @@ in for `COURSIER_MIRRORS` and `COURSIER_EXTRA_MIRRORS` when those are not
 set (and `coursier.config-dir` for `COURSIER_CONFIG_DIR`), for the tools
 whose coursier reads them:
 
-* Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS` and
-  `JAVA_TOOL_OPTIONS`;
+* Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS`, `JDK_JAVA_OPTIONS`
+  and `JAVA_TOOL_OPTIONS`, in the order of [proxies](#proxies);
+* Pants: `-D` options in `[coursier].jvm_options`; the variables do not
+  reach its coursier (see [Pants](#coursiers-proxy-setup) below);
 * scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
@@ -2180,8 +2194,9 @@ with `scala-cli --power config repositories.mirrors`, after its mirror
 files, so they apply to sbt, Mill, scala-cli, bleep and Pants builds alike
 (checked with scala-cli 1.19.0, Mill 1.4.1 and sbt 1.9.9, 1.13.2 and
 2.1.2), and so does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill
-and scala-cli) the `scala-cli.config` property, else `secrets/config.json`
-in scala-cli's data folder:
+and scala-cli, and for Pants from `[coursier].jvm_options`) the
+`scala-cli.config` property, else `secrets/config.json` in scala-cli's
+data folder:
 
 | OS | File |
 |---|---|
@@ -2231,16 +2246,28 @@ tool would use:
   proxy, decrypted if it is encrypted (see [encrypted
   passwords](#4-maven-settingsxml-servers)). A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
-  Maven ignores
-  `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup. But Maven 3's
-  HTTP client opens plain sockets, so `-DsocksProxyHost` in
+  Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
+  and so does jvmup. A repository that no `settings.xml` proxy serves goes
+  through the JVM's `http(s).proxyHost` (as described for Gradle below,
+  `http.nonProxyHosts` included, but without `http(s).proxyUser`) when the
+  transport reads the system properties:
+  * the Wagon transport: the default before Maven 3.9, and
+    `-Dmaven.resolver.transport=wagon` later;
+  * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
+  * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
+
+  The proxy properties and the transport settings are read from
   `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
-  or `MAVEN_ARGS` carries its connections, also those to a `settings.xml`
-  proxy, unless `socksNonProxyHosts` names the host (checked with Maven
-  3.10.3). jvmup
-  does the same, as described for Gradle below. Maven 4 uses the JDK's
-  HTTP client, which does not do this, so jvmup does not either (not
-  checked with Maven 4).
+  and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
+  last two as system properties before it resolves anything (checked with
+  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
+  Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in
+  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
+  or `MAVEN_ARGS` carries their connections, also those to a `settings.xml`
+  proxy, unless `socksNonProxyHosts` names the host (checked with the same
+  versions). jvmup does the same, as described for Gradle below. Maven
+  4.0.0-rc-7 uses Apache HttpClient too: it ships no transport on the
+  JDK's HTTP client.
 * **Gradle and sbt, when jvmup runs them**: the proxy system properties of
   the JVM the build ran in, which the exporter reads inside it. That covers
   every place the tool takes JVM options from: `GRADLE_OPTS`, `JAVA_OPTS`,
@@ -2258,7 +2285,16 @@ tool would use:
     `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
     set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
     `SBT_OPTS`;
-  * Mill: `.mill-jvm-opts`, `JAVA_OPTS`;
+  * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `.mill-jvm-opts`, which
+    Mill's launcher puts on the command line of the JVM that resolves. The
+    native launcher, which the `./mill` script downloads on macOS and
+    Linux, stops there. The JVM launcher (a `mill` on `PATH`, such as
+    Homebrew's, or a `-jvm` version) passes the properties of its own JVM
+    (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`) after
+    `.mill-jvm-opts`, so they win, except `jdk.*` and `user.*` (checked with
+    Mill 1.4.1 through a logging proxy). On Linux with glibc older than
+    2.43, `./mill` falls back to the JVM launcher, which jvmup does not
+    detect;
   * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
@@ -2266,10 +2302,13 @@ tool would use:
   * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
     passes to coursier, then the proxy variables (see [coursier's proxy
     setup](#coursiers-proxy-setup));
-  * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34) in
-    `pants.toml`. Pants runs coursier with an empty environment, so not
-    even `JAVA_TOOL_OPTIONS` reaches it;
-  * bleep: none. Its native launcher does not read `JAVA_TOOL_OPTIONS`.
+  * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
+    `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
+    [Pants](supported-builds.md#pants)). Pants runs coursier with an empty
+    environment, so not even `JAVA_TOOL_OPTIONS` reaches it;
+  * bleep: none. Its native image does not read `JAVA_TOOL_OPTIONS`, and it
+    takes `-D` options only on its command line, which jvmup cannot see
+    (bleep 1.0.0-RC2: its sources and its networking documentation).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -2317,9 +2356,11 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
   SOCKS4 request on the same connection, from the JDK and from jvmup.
 * The SOCKS user id (SOCKS4) and user name (SOCKS5) is your login name,
   or `-Duser.name` when the JVM starts with it. For Gradle only
-  `JAVA_TOOL_OPTIONS` counts: its daemon sets `-Duser.name` from
-  `org.gradle.jvmargs` after the JVM started, and the JDK keeps the login
-  name (checked with Gradle 9.9.4).
+  `JAVA_TOOL_OPTIONS` counts, also when jvmup reads the properties of
+  Gradle's JVM: its daemon sets `-Duser.name` from `org.gradle.jvmargs`,
+  `GRADLE_OPTS` or `systemProp.user.name` after the JVM started, and the
+  JDK keeps the login name (checked with Gradle 9.9.4, with and without
+  the daemon).
 * A host is used as written. A host with white space around it, such as
   `systemProp.https.proxyHost=proxy.example.com ` with a trailing space,
   cannot be resolved, so the JVM fails every request through that proxy;
@@ -2329,9 +2370,17 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
 
 Proxy credentials:
 
-* Gradle sends `http(s).proxyUser` and `http(s).proxyPassword` to an
-  `http(s).proxyHost` proxy, and so does jvmup. A legacy `proxyHost` proxy
-  gets none.
+* Gradle sends `http(s).proxyUser` and `http(s).proxyPassword` to the
+  proxy at `http(s).proxyHost` and the port it reads from
+  `http(s).proxyPort`, and so does jvmup. Gradle trims these values and
+  reads the port with `Integer.parseInt`: a port that is not a decimal
+  number, or not set, counts as 80 (`http.`) or 443 (`https.`). So
+  `-Dhttps.proxyPort=0xC38` routes through port 3128, as the JDK reads it,
+  but the credentials are kept for port 443 and not sent, and the same
+  for a port that only the legacy `proxyPort` sets; a 407 then says so.
+  The credentials go to whichever proxy is at that host and port, also for
+  the other scheme or a legacy `proxyHost`, and `https.` ones win over
+  `http.` ones there (checked with Gradle 9.9.4 through a logging proxy).
 * They go with the bytes the tool sends (`Proxy-Authorization`), on a
   CONNECT tunnel too: Gradle (9.9.4) US-ASCII, every non-ASCII character
   `?`; Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the
@@ -2417,15 +2466,24 @@ same for these builds:
   its lookups the same way.
 
 **Pants** runs coursier's native launcher (2.1.24 by default) with an empty
-environment. So `CS_MAVEN_HOME`, `MAVEN_HOME` and `SCALA_CLI_CONFIG` are
-not used: the settings file is `~/.m2/settings.xml`, unless
-`[coursier].jvm_options` (Pants 2.34) sets `-Dcs.maven.home` or
-`-Dmaven.home`, and the scala-cli configuration is the default one.
+environment (read in the Pants 2.34 sources; the native launcher was not
+run). So `CS_MAVEN_HOME`, `MAVEN_HOME`, `SCALA_CLI_CONFIG`,
+`COURSIER_MIRRORS`, `COURSIER_CONFIG_DIR`, `COURSIER_CREDENTIALS` and the
+`XDG_*` folders are not used, by coursier or by jvmup: the settings file is
+`~/.m2/settings.xml`, unless `[coursier].jvm_options` sets
+`-Dcs.maven.home` or `-Dmaven.home`; the scala-cli configuration is the
+default one, unless it sets `-Dscala-cli.config`; and the mirror and
+credential files are those of coursier's default config folder, unless it
+sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
+`-Dcoursier.config-dir`.
 
-**Bazel**: rules_jvm_external (6.x and 7.x) runs coursier's `coursier.jar`
-(2.1.8 or 2.1.24) with `java -jar`, adding `COURSIER_OPTS` and JVM options
-it makes of the proxy variables (checked with its `private/proxy.bzl` and
-the 2.1.24 jar through a logging proxy):
+**Bazel**: rules_jvm_external (5.0 to 7.x, whose `private/proxy.bzl` is
+the same in all of them) runs coursier's `coursier.jar` (2.1.8 or 2.1.24
+in 6.x and 7.x; 2.1.0-RC6 or 2.1.2 in 5.x) with `java -jar`, adding
+`COURSIER_OPTS` and JVM options it makes of the proxy variables (checked
+with its `private/proxy.bzl` and the 2.1.24 jar through a logging proxy). `-Dscala-cli.config` in
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
+scala-cli configuration when `SCALA_CLI_CONFIG` is not set:
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for
@@ -2441,9 +2499,36 @@ the 2.1.24 jar through a logging proxy):
 * A `settings.xml` proxy replaces all of these, as coursier's setup runs
   after them.
 
-The `maven` and `gradle` resolvers of rules_jvm_external do not run
-coursier; jvmup treats every Bazel build as using the default `coursier`
-resolver.
+Not handled, as jvmup treats every Bazel build as rules_jvm_external 5.0
+or later with its default `coursier` resolver (read in the
+rules_jvm_external sources, not run):
+
+* Versions before 5.0 pass the proxy variables differently (no
+  `proxyProtocol`; in 4.2 to 4.5 a quoted `http.nonProxyHosts`, whose first
+  and last entries never match; before 2.9 only the host and port) and run
+  coursier 2.0, which has no proxy setup.
+* `resolver = "maven"` (6.1 and later) and `resolver = "gradle"` (6.8 and
+  later) do not run coursier and do not read the proxy variables. They
+  resolve when the lock file is pinned (`bazel run @maven//:pin`), in a JVM
+  that takes its proxy only from Java properties (`JAVA_TOOL_OPTIONS`, and
+  from 6.8 the `JDK_JAVA_OPTIONS` of the fetch), and never from
+  `settings.xml` proxies; the pinned jars are then fetched by Bazel's own
+  downloader.
+* `--repo_env` in a `.bazelrc` changes the variables rules_jvm_external
+  sees; jvmup reads only its own environment.
+
+**`$JAVA_HOME/conf/net.properties`.** The JDK takes the proxy settings
+that are not system properties (`http(s).proxyHost` and `Port`,
+`proxyHost`, `socksProxyHost` and the rest, `http.nonProxyHosts`,
+`socksNonProxyHosts` and the `jdk.http.auth.*.disabledSchemes`) from
+`conf/net.properties` of its installation, and so does jvmup for the JDK
+it knows the build tool ran on: Gradle's and sbt's, which the exporter
+reads inside their JVM, and Maven's, from `mvn -v` or else `JAVA_HOME`
+(checked with Gradle 9.9.4 and Maven 3.8.8 on a copy of JDK 21 whose
+`net.properties` names a proxy). Gradle's proxy credentials and coursier's
+proxy setup read system properties only, so a proxy that only
+`net.properties` names gets no credentials from them. For the other tools,
+and with `--model`, `net.properties` is not read.
 
 Not used: `java.net.useSystemProxies` outside macOS.
 
@@ -3131,7 +3216,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.8
+          VERSION: 0.10.9
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3196,8 +3281,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.8/jvmup_0.10.8_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.8_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.8_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.9/jvmup_0.10.9_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.9_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.9_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4854,6 +4939,35 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.9 — 2026-12-15
+
+### Fixed
+
+- Mill: proxy `-D` options in `JDK_JAVA_OPTIONS` are read, in the order
+  Mill's launcher applies them: the native `./mill` launcher lets
+  `.mill-jvm-opts` win, the JVM launcher lets the environment win (#21).
+- Maven: `-Dhttps.proxyHost` and the other JVM proxy options (from
+  `MAVEN_OPTS`, `.mvn/jvm.config`, `.mvn/maven.config` or `MAVEN_ARGS`) are
+  used for repositories without a settings.xml proxy when the transport
+  reads system properties: Wagon, or that version's `useSystemProperties`
+  setting. Maven 4 gets SOCKS too (#21).
+- Pants: options are read from `.pants.rc`, `~/.pants.rc`, `/etc/pantsrc`,
+  `PANTS_CONFIG_FILES` and `PANTS_COURSIER_*` variables, with Pants' list
+  grammar; `-Dscala-cli.config` in `[coursier].jvm_options` is followed.
+  Bazel follows `-Dscala-cli.config` in `COURSIER_OPTS`,
+  `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS` (#21).
+- Proxies set in the JDK's `conf/net.properties` are followed for Gradle,
+  sbt and Maven builds (#21).
+
+### Changed
+
+- Gradle: proxy credentials go only to the host and decimal port Gradle
+  scopes them to (a hex port or the legacy `proxyPort` gets none), with a
+  hint on the 407; the SOCKS user comes only from `JAVA_TOOL_OPTIONS` (#21).
+- Pants: coursier variables in jvmup's environment (`COURSIER_MIRRORS`,
+  `SCALA_CLI_CONFIG`, …) no longer apply, since Pants clears them for
+  coursier; `-D` options in `jvm_options` do (#21).
 
 ## 0.10.8 — 2026-12-15
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -272,7 +273,7 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 // systemProp.* properties) and rules_jvm_external's coursier
 // (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
 // launcher with an empty environment, and bleep is a native image that does
-// not read JAVA_TOOL_OPTIONS (its documentation): neither has any here; Pants
+// not read JAVA_TOOL_OPTIONS (bleep 1.0.0-RC2 sources): neither has any here; Pants
 // 2.34's [coursier].jvm_options come from the extractor.
 // Maven is not here: it uses settings.xml proxies (and mavenJVMProperties
 // for SOCKS). When jvmup runs Gradle or sbt, the properties of its JVM
@@ -329,8 +330,34 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JAVA_OPTS")
 		env("SBT_OPTS")
 	case "mill":
-		file(".mill-jvm-opts")
+		// Mill's launcher (1.4.1) starts the JVM that resolves with
+		// JDK_JAVA_OPTIONS set to JDK_JAVA_OPTIONS and JAVA_OPTS joined, and
+		// .mill-jvm-opts on its command line, which wins (checked with the
+		// native launcher and a logging proxy).
+		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
+		file(".mill-jvm-opts")
+		if !millNativeLauncher(projectDir, runtime.GOOS, getenv) {
+			// The JVM launcher (a mill on PATH, a -jvm version) also passes
+			// the system properties its own JVM got from JAVA_TOOL_OPTIONS,
+			// JDK_JAVA_OPTIONS and JAVA_OPTS (which its script puts on its
+			// command line) as -D options after .mill-jvm-opts, all but
+			// those under java., jdk., user. and a few other prefixes
+			// (ClientUtil.getUserSetProperties; checked with Homebrew's
+			// Mill 1.4.1 and a logging proxy).
+			launcher := map[string]jvmProperty{}
+			for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS"} {
+				if v := getenv(name); v != "" {
+					addJVMProperties(launcher, jvmArgs(v), name)
+				}
+			}
+			for k, p := range launcher {
+				first, _, _ := strings.Cut(k, ".")
+				if !millLocalProperty[first] {
+					props[k] = p
+				}
+			}
+		}
 	case "scala-cli":
 		// The options scala-cli applies to its own JVM, as for mirrors
 		// (coursierEnv).
@@ -393,9 +420,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
 // JAVA_TOOL_OPTIONS, .mvn/jvm.config, then MAVEN_OPTS, a later one winning
 // (the mvn script puts jvm.config before MAVEN_OPTS). Maven then sets the
-// -D options of .mvn/maven.config and MAVEN_ARGS as system properties,
-// which the JDK's SOCKS settings follow (checked with Maven 3.10.3); its
-// user.name stays the one the JVM started with.
+// -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
+// system properties before it resolves anything, so the JDK's proxy
+// settings (netPropertyKeys) and the resolver's transport settings
+// (mavenTransportKeys) follow them (checked with Maven 3.8.8, 3.9.11,
+// 3.10.3 and 4.0.0-rc-7 through a logging proxy); its user.name stays the
+// one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
@@ -415,7 +445,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 			args = append(args, a.value)
 		}
 	}
-	for _, name := range []string{"socksProxyHost", "socksProxyPort", "socksProxyVersion", "socksNonProxyHosts"} {
+	for _, name := range append(slices.Clone(netPropertyKeys), mavenTransportKeys...) {
 		if v, ok := defineOption(config, name); ok {
 			props[name] = jvmProperty{v, ".mvn/maven.config"}
 		}
@@ -460,7 +490,54 @@ func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
 	return out
 }
 
-// bazelProxyProperties adds the JVM options rules_jvm_external (6.x and
+// mavenTransportKeys are the resolver settings that decide whether Maven
+// uses the JVM's HTTP proxy properties (mavenUsesJVMProxies).
+var mavenTransportKeys = []string{"maven.resolver.transport", "aether.connector.http.useSystemProperties", "aether.transport.apache.useSystemProperties"}
+
+// mavenUsesJVMProxies reports whether the Maven of that version, with the
+// resolver settings of props, routes a repository that no settings.xml
+// proxy serves through the JVM's http(s).proxyHost, as the JDK's
+// ProxySelector picks it (http.nonProxyHosts included), without the
+// http(s).proxyUser credentials. Its Apache HttpClient does this when it
+// "uses system properties": the Wagon transport, Maven's default before
+// 3.9 and -Dmaven.resolver.transport=wagon later, always; the default
+// transport of Maven 3.9 with -Daether.connector.http.useSystemProperties=true,
+// and that of Maven 3.10 and 4 (Apache HttpClient too; Maven 4.0.0-rc-7
+// ships no JDK HttpClient transport) with
+// -Daether.transport.apache.useSystemProperties=true. Checked with Maven
+// 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies. An
+// unknown version is taken as a current one.
+func mavenUsesJVMProxies(version string, props map[string]jvmProperty) bool {
+	major, minor := mavenMajorMinor(version)
+	if major == 3 && minor < 9 {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon") {
+		return true
+	}
+	key := "aether.transport.apache.useSystemProperties"
+	if major == 3 && minor == 9 {
+		key = "aether.connector.http.useSystemProperties"
+	}
+	return strings.EqualFold(props[key].value, "true")
+}
+
+// mavenMajorMinor reads the major and minor version of a Maven version
+// such as 3.9.11 or 4.0.0-rc-7; 0, 0 when it is not known.
+func mavenMajorMinor(version string) (major, minor int) {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 2 {
+		return 0, 0
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(strings.SplitN(parts[1], "-", 2)[0])
+	if err1 != nil || err2 != nil {
+		return 0, 0
+	}
+	return major, minor
+}
+
+// bazelProxyProperties adds the JVM options rules_jvm_external (5.0 to
 // 7.x, private/proxy.bzl) makes of http_proxy, https_proxy and no_proxy for
 // coursier, after COURSIER_OPTS. The lower-case variable wins, even when
 // empty. It parses the URLs its own way: the user is the text before the
@@ -518,6 +595,77 @@ func bazelProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (
 		v = strings.ReplaceAll(strings.ReplaceAll(v, ",", "|"), "|.", "|*.")
 		props["http.nonProxyHosts"] = jvmProperty{v, name + ", through rules_jvm_external"}
 	}
+}
+
+// millLocalProperty are the first parts of the property names Mill's JVM
+// launcher does not pass on (ClientUtil.getUserSetProperties, Mill 1.4.1).
+var millLocalProperty = map[string]bool{"path": true, "line": true, "native": true, "sun": true, "os": true, "java": true, "file": true, "jdk": true, "user": true}
+
+// millNativeLauncher reports whether the build runs Mill's native launcher:
+// the bootstrap script ./mill (1.x) downloads it on macOS and Linux unless
+// the version ends in -jvm (MILL_VERSION, else .mill-version,
+// .config/mill-version, build.mill.yaml or the build file's header, as the
+// script reads them). On Linux the script falls back to the JVM launcher
+// when glibc is older than 2.43, which jvmup does not check. Without a
+// ./mill, jvmup runs the mill on PATH, taken to be a JVM launcher, as
+// Homebrew's is.
+func millNativeLauncher(projectDir, goos string, getenv func(string) string) bool {
+	if projectDir == "" || (goos != "darwin" && goos != "linux") {
+		return false
+	}
+	if info, err := os.Stat(filepath.Join(projectDir, "mill")); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	v := strings.TrimSpace(getenv("MILL_VERSION"))
+	if v == "" {
+		v = pinnedMillVersion(projectDir)
+	}
+	if strings.HasSuffix(v, "-jvm") {
+		return false
+	}
+	if major, _, _ := strings.Cut(v, "."); major == "0" {
+		return false
+	}
+	return true
+}
+
+// pinnedMillVersion is the version the bootstrap script reads from the
+// build's files: the first line of .mill-version or .config/mill-version,
+// else the mill-version: entry of build.mill.yaml or of the "//|" header
+// of build.mill, build.mill.scala or build.sc.
+func pinnedMillVersion(dir string) string {
+	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
+		if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
+			return strings.TrimSpace(first)
+		}
+	}
+	value := func(line string) string {
+		_, v, _ := strings.Cut(line, ":")
+		v, _, _ = strings.Cut(v, "#")
+		return strings.TrimSpace(strings.NewReplacer(`"`, "", "'", "").Replace(v))
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "build.mill.yaml")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "mill-version:") {
+				return value(line)
+			}
+		}
+		return ""
+	}
+	for _, f := range []string{"build.mill", "build.mill.scala", "build.sc"} {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if i := strings.Index(line, "//|"); i >= 0 && strings.Contains(line[i:], "mill-version") {
+				return value(line[i:])
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 // sbtComment is a comment after an option in an sbt options file.
@@ -623,7 +771,8 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 // sends direct, and under Gradle the connection to an HTTP proxy too.
 //
 // Proxy credentials: Gradle sends http(s).proxyUser and
-// http(s).proxyPassword to an http(s).proxyHost proxy; Mill and scala-cli
+// http(s).proxyPassword to the proxy at the host and port it scopes them
+// to (gradleProxyAuth); Mill and scala-cli
 // send what coursier's proxy Authenticator gives (coursierProxyAuth), so do
 // Pants and rules_jvm_external through coursier's launcher, as far as the
 // JDK lets Basic authentication through (basicDisabled). The
@@ -648,9 +797,6 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		case set(scheme + ".proxyHost"):
 			from := scheme + ".proxyHost"
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
-			if user := props[scheme+".proxyUser"].value; tool == "gradle" && user != "" {
-				d.proxy.User = url.UserPassword(user, props[scheme+".proxyPassword"].value)
-			}
 			if coursierProxyTools[tool] {
 				d.proxy.User = coursierProxyAuth(props, props[from].value, d.proxy.Port())
 			}
@@ -663,6 +809,9 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
 		default:
 			continue
+		}
+		if tool == "gradle" {
+			d.proxy.User, d.noAuth = gradleProxyAuth(props, scheme, d.proxy)
 		}
 		if d.proxy.User != nil && jdkAuthSchemeTools[tool] {
 			if name, off := basicDisabled(props, scheme); off {
@@ -677,6 +826,56 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		defs = append(defs, d)
 	}
 	return defs
+}
+
+// gradleProxyAuth is what Gradle (9.9.4) sends to the HTTP proxy p, which
+// serves repositories of scheme: it scopes http.proxyUser and
+// http.proxyPassword, then https.proxyUser and https.proxyPassword (which
+// win for the same scope), to the host of the same prefix and its port, all
+// trimmed, the port read with Integer.parseInt (80 or 443 when it is not
+// set or not a decimal number; JavaSystemPropertiesProxySettings). They
+// go to any proxy at that host and port, whichever property chose it,
+// while the JDK reads the port its own way (jvmInteger). So -Dhttps.proxyPort
+// written as 0xC38, #C38 or 06070 routes to port 3128 but scopes the
+// credentials to 443, and a proxy from proxyHost and proxyPort gets the
+// credentials of a prefix only at the same host and port (checked with
+// Gradle 9.9.4 through a logging proxy). noAuth says why the credentials
+// of scheme's own prefix are not sent, for HTTP 407.
+func gradleProxyAuth(props map[string]jvmProperty, scheme string, p *url.URL) (user *url.Userinfo, noAuth string) {
+	host, port := p.Hostname(), p.Port()
+	// Gradle reads system properties, not net.properties.
+	system := func(name string) string {
+		if v := props[name]; !isNetProperty(v) {
+			return v.value
+		}
+		return ""
+	}
+	for _, prefix := range []string{"http", "https"} {
+		name := strings.TrimSpace(system(prefix + ".proxyUser"))
+		h := strings.Trim(strings.TrimSpace(system(prefix+".proxyHost")), "[]")
+		if name == "" || h == "" {
+			continue
+		}
+		scope := gradleProxyPort(system(prefix+".proxyPort"), map[string]int64{"https": 443, "http": 80}[prefix])
+		if strings.EqualFold(h, host) && strconv.FormatInt(scope, 10) == port {
+			user = url.UserPassword(name, strings.TrimSpace(props[prefix+".proxyPassword"].value))
+		} else if prefix == scheme {
+			noAuth = fmt.Sprintf("Gradle sends -D%s.proxyUser (%s) only to %s:%d, as it reads -D%s.proxyPort as a decimal number", prefix, props[prefix+".proxyUser"].source, h, scope, prefix)
+		}
+	}
+	if user != nil {
+		noAuth = ""
+	}
+	return user, noAuth
+}
+
+// gradleProxyPort reads a proxy port as Gradle does: trimmed, with
+// Integer.parseInt, else defaultPort.
+func gradleProxyPort(s string, defaultPort int64) int64 {
+	if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 32); err == nil {
+		return n
+	}
+	return defaultPort
 }
 
 // jvmSocketProxy is the SOCKS proxy every socket of the JVM uses, from
@@ -768,6 +967,51 @@ func jvmProxyPort(props map[string]jvmProperty, names []string, defaultPort int6
 	return defaultPort, ""
 }
 
+// netPropertyKeys are the proxy settings the JDK reads with NetProperties
+// (DefaultProxySelector, SocksSocketImpl, HttpURLConnection): the system
+// property, else the value in $JAVA_HOME/conf/net.properties. Gradle's
+// proxy credentials and coursier's proxy setup read system properties
+// only (isNetProperty).
+var netPropertyKeys = []string{
+	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
+	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
+	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes",
+}
+
+// netPropertiesSuffix ends the source of a value from net.properties.
+const netPropertiesSuffix = "net.properties of the JDK"
+
+// addNetProperties adds the values of conf/net.properties in javaHome for
+// the netPropertyKeys that props does not set (checked with Gradle 9.9.4
+// and a copy of JDK 21 whose net.properties names a proxy).
+func addNetProperties(props map[string]jvmProperty, javaHome string) {
+	if javaHome == "" {
+		return
+	}
+	// Java 8 keeps the file in lib.
+	file := filepath.Join(javaHome, "conf", "net.properties")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		file = filepath.Join(javaHome, "lib", "net.properties")
+		if data, err = os.ReadFile(file); err != nil {
+			return
+		}
+	}
+	values := parseProperties(javaprops.Latin1(data))
+	for _, k := range netPropertyKeys {
+		if _, ok := props[k]; ok {
+			continue
+		}
+		if v, ok := values[k]; ok {
+			props[k] = jvmProperty{v, file + ", the " + netPropertiesSuffix}
+		}
+	}
+}
+
+// isNetProperty reports whether p came from net.properties rather than a
+// system property.
+func isNetProperty(p jvmProperty) bool { return strings.HasSuffix(p.source, netPropertiesSuffix) }
+
 // buildProxyProperties are the proxy properties the exporter read inside
 // the build tool's JVM, with that JVM as their source; for Pants, those of
 // its [coursier].jvm_options.
@@ -804,6 +1048,9 @@ type routeKey struct{}
 func (s *settings) route(u *url.URL) (route, error) {
 	var r route
 	d := proxyFor(s.proxies, u, s.httpForHTTPS)
+	if d == nil {
+		d = proxyFor(s.jvmProxies, u, false)
+	}
 	if d != nil && d.err != "" {
 		return r, errors.New(d.err)
 	}

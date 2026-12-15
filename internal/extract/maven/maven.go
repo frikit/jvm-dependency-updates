@@ -156,8 +156,21 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// Build is never part of the model: set it after the round trip.
 	if opts.SkipBuildConfig {
 		// jvmup export: nothing is looked up.
-	} else if data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log); data != nil {
-		project.Build = &model.BuildConfig{MavenSettings: data}
+	} else {
+		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
+		// The JDK of Maven's JVM, whose conf/net.properties holds proxy
+		// defaults: what mvn -v said, else JAVA_HOME, which the mvn script
+		// and the wrapper run.
+		javaHome := os.Getenv("JAVA_HOME")
+		if rt != nil && rt.javaHome != "" {
+			javaHome = rt.javaHome
+		}
+		if data != nil || javaHome != "" {
+			project.Build = &model.BuildConfig{MavenSettings: data}
+			if javaHome != "" {
+				project.Build.ProxyProperties = model.JVMProperties{"java.home": javaHome}
+			}
+		}
 	}
 	return &project, nil
 }

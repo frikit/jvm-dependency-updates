@@ -187,7 +187,7 @@ func unsetEnv(t *testing.T, names ...string) {
 	}
 }
 
-// rules_jvm_external's private/proxy.bzl (6.x and 7.x), parsed its own way.
+// rules_jvm_external's private/proxy.bzl (5.0 to 7.x), parsed its own way.
 func TestBazelProxyProperties(t *testing.T) {
 	for _, tc := range []struct {
 		name string

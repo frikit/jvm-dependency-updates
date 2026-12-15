@@ -190,6 +190,75 @@ func TestJVMProxyProperties(t *testing.T) {
 	}
 }
 
+// Mill's launcher gives the JVM that resolves JDK_JAVA_OPTIONS and
+// JAVA_OPTS through JDK_JAVA_OPTIONS, and .mill-jvm-opts on its command
+// line; the JVM launcher adds its own system properties after them (checked
+// with Mill 1.4.1's native launcher, Homebrew's JVM launcher and a logging
+// proxy).
+func TestMillJVMOptions(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	get := func(key string) jvmProperty { return jvmProxyProperties("mill", dir, home, getenv)[key] }
+
+	env["JDK_JAVA_OPTIONS"] = "-Dhttps.proxyHost=jdk.example -Dhttps.proxyPort=1"
+	if p := get("https.proxyHost"); p.value != "jdk.example" || p.source != "JDK_JAVA_OPTIONS" {
+		t.Fatalf("JDK_JAVA_OPTIONS: %v", p)
+	}
+	env["JAVA_TOOL_OPTIONS"] = "-Dhttps.proxyHost=tool.example"
+	if p := get("https.proxyHost"); p.value != "jdk.example" {
+		t.Errorf("JDK_JAVA_OPTIONS wins over JAVA_TOOL_OPTIONS: %v", p)
+	}
+	env["JAVA_OPTS"] = "-Dhttps.proxyHost=opts.example"
+	if p := get("https.proxyHost"); p.value != "opts.example" || get("https.proxyPort").value != "1" {
+		t.Errorf("JAVA_OPTS wins over JDK_JAVA_OPTIONS: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{".mill-jvm-opts": "-Dhttps.proxyHost=file.example\n-Djdk.http.auth.tunneling.disabledSchemes=Basic\n"})
+	env["JDK_JAVA_OPTIONS"] = "-Djdk.http.auth.tunneling.disabledSchemes="
+	// Without ./mill the launcher is a JVM: its properties win, but not jdk.*.
+	if p := get("https.proxyHost"); p.value != "opts.example" || p.source != "JAVA_OPTS" {
+		t.Errorf("JVM launcher: %v", p)
+	}
+	if p := get("jdk.http.auth.tunneling.disabledSchemes"); p.value != "Basic" {
+		t.Errorf("JVM launcher keeps jdk.* of .mill-jvm-opts: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{"mill": "#!/bin/sh\n", ".mill-version": "1.4.1\n"})
+	want := "file.example"
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		want = "opts.example"
+	}
+	if p := get("https.proxyHost"); p.value != want {
+		t.Errorf("native launcher on %s: %v, want %s", runtime.GOOS, p, want)
+	}
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1-jvm\n"})
+	if p := get("https.proxyHost"); p.value != "opts.example" {
+		t.Errorf("-jvm version: %v", p)
+	}
+	env["MILL_VERSION"] = "1.4.1"
+	if p := get("https.proxyHost"); p.value != want {
+		t.Errorf("MILL_VERSION: %v", p)
+	}
+}
+
+func TestPinnedMillVersion(t *testing.T) {
+	for _, tc := range []struct {
+		files map[string]string
+		want  string
+	}{
+		{map[string]string{".mill-version": "1.4.1-jvm\r\nx"}, "1.4.1-jvm"},
+		{map[string]string{".config/mill-version": "1.3.1\n"}, "1.3.1"},
+		{map[string]string{"build.mill.yaml": "extends: x\nmill-version: '1.4.1-jvm' # pinned\n"}, "1.4.1-jvm"},
+		{map[string]string{"build.mill": "//| mill-version: \"1.4.1-jvm\"\npackage build\n"}, "1.4.1-jvm"},
+		{map[string]string{"build.mill": "package build\n"}, ""},
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, tc.files)
+		if got := pinnedMillVersion(dir); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.files, got, tc.want)
+		}
+	}
+}
+
 // org.gradle.jvmargs starts the build JVM, whose -D options Gradle's
 // dependency resolution uses; the user home's replaces the project's as a
 // whole, and systemProp.* is set after the JVM started.
@@ -358,6 +427,20 @@ func TestJVMProxyFallbacks(t *testing.T) {
 		{"legacy proxyHost serves http", map[string]string{"proxyHost": "legacy"}, "sbt", plain, "http://legacy:80"},
 		{"legacy proxyHost on https, port from https.proxyPort", map[string]string{"proxyHost": "legacy", "https.proxyPort": "8443"}, "gradle", central, "http://legacy:8443"},
 		{"legacy proxy has no auth", map[string]string{"proxyHost": "legacy", "https.proxyUser": "u", "https.proxyPassword": "p"}, "gradle", central, "http://legacy:443"},
+		// Gradle scopes proxy credentials to the host and the port it reads
+		// with Integer.parseInt, across schemes (checked with Gradle 9.9.4
+		// through a logging proxy that asks for credentials).
+		{"Gradle: decimal port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", central, "http://u:pw@p:3128"},
+		{"Gradle: hexadecimal port scopes the credentials to 443", map[string]string{"https.proxyHost": "p", "https.proxyPort": "0xC38", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", central, "http://p:3128"},
+		{"Gradle: # port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "#C38", "https.proxyUser": "u"}, "gradle", central, "http://p:3128"},
+		{"Gradle: octal port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "06070", "https.proxyUser": "u"}, "gradle", central, "http://p:3128"},
+		{"Gradle: hexadecimal 443 matches the default", map[string]string{"https.proxyHost": "p", "https.proxyPort": "0x1BB", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", central, "http://u:pw@p:443"},
+		{"Gradle: legacy proxyPort scopes to 443", map[string]string{"https.proxyHost": "p", "proxyPort": "3128", "https.proxyUser": "u"}, "gradle", central, "http://p:3128"},
+		{"Gradle: trimmed user and port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": " u ", "https.proxyPassword": " pw "}, "gradle", central, "http://u:pw@p:3128"},
+		{"Gradle: http credentials at the same host and port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "http.proxyHost": "P", "http.proxyPort": "3128", "http.proxyUser": "hu", "http.proxyPassword": "hpw"}, "gradle", central, "http://hu:hpw@p:3128"},
+		{"Gradle: https credentials win at the same scope", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": "su", "http.proxyHost": "p", "http.proxyPort": "3128", "http.proxyUser": "hu"}, "gradle", plain, "http://su:@p:3128"},
+		{"Gradle: legacy proxy at a scoped host and port", map[string]string{"proxyHost": "p", "proxyPort": "3128", "http.proxyHost": "q", "https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": "u"}, "gradle", plain, "http://q:3128"},
+		{"Gradle: legacy proxy gets matching credentials", map[string]string{"proxyHost": "p", "proxyPort": "443", "https.proxyHost": "p", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", plain, "http://u:pw@p:443"},
 		{"scheme property wins over legacy", map[string]string{"proxyHost": "legacy", "https.proxyHost": "a"}, "sbt", central, "http://a:443"},
 		{"legacy wins over SOCKS", map[string]string{"proxyHost": "legacy", "socksProxyHost": "s"}, "sbt", central, "http://legacy:443"},
 		{"SOCKS", map[string]string{"socksProxyHost": "s", "socksProxyPort": "1081"}, "sbt", central, "socks5://s:1081"},
@@ -541,6 +624,59 @@ func TestBuildProxyProperties(t *testing.T) {
 	}
 }
 
+// Gradle's daemon starts with the user.name of JAVA_TOOL_OPTIONS only and
+// sets the one of GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name
+// later, so the exporter's value is not the JDK's SOCKS user (checked with
+// Gradle 9.9.4 and a SOCKS proxy).
+func TestGradleExportedUserName(t *testing.T) {
+	for _, k := range proxyEnvVars {
+		t.Setenv(k, "")
+	}
+	build := &model.BuildConfig{ProxyProperties: model.JVMProperties{"socksProxyHost": "socks.example", "user.name": "fromprop"}}
+	user := func() string {
+		s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "gradle", ProjectDir: t.TempDir(), Build: build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range s.proxies {
+			if d.scheme == "socket" {
+				if d.proxy.User == nil {
+					return "(login name)"
+				}
+				return d.proxy.User.Username()
+			}
+		}
+		return "(no SOCKS proxy)"
+	}
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	if got := user(); got != "(login name)" {
+		t.Errorf("without JAVA_TOOL_OPTIONS: %s", got)
+	}
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.name=tool")
+	if got := user(); got != "tool" {
+		t.Errorf("JAVA_TOOL_OPTIONS: %s", got)
+	}
+	build.ProxyProperties["user.name"] = "tool"
+	if got := user(); got != "tool" {
+		t.Errorf("same value: %s", got)
+	}
+}
+
+// A 407 says why Gradle did not send the credentials.
+func TestGradleProxyAuthHint(t *testing.T) {
+	props := map[string]jvmProperty{
+		"https.proxyHost": {"p.example", "the project's gradle.properties"},
+		"https.proxyPort": {"0xC38", "the project's gradle.properties"},
+		"https.proxyUser": {"u", "the project's gradle.properties"},
+	}
+	s := settings{proxies: jvmProxies(props, "gradle"), socksForProxy: true}
+	u, _ := url.Parse("https://repo.example.com/m2/x")
+	want := " (through proxy p.example:3128 from -Dhttps.proxyHost (the project's gradle.properties); Gradle sends -Dhttps.proxyUser (the project's gradle.properties) only to p.example:443, as it reads -Dhttps.proxyPort as a decimal number)"
+	if got := s.proxyHint(u); got != want {
+		t.Errorf("hint %q\nwant %q", got, want)
+	}
+}
+
 func TestMavenProxies(t *testing.T) {
 	s := settings{Proxies: []mavenProxy{
 		{ID: "off", Active: "false", Host: "off.example"},
@@ -688,13 +824,30 @@ func TestMavenSOCKS(t *testing.T) {
 	}{
 		{name: "MAVEN_OPTS", mavenOpts: "-DsocksProxyHost=s.example -DsocksProxyPort=1081", want: "socks5://s.example:1081"},
 		{name: "Maven 3.10.3", version: "3.10.3", mavenOpts: "-DsocksProxyHost=s.example", want: "socks5://s.example:1080"},
-		{name: "Maven 4 uses the JDK's HttpClient", version: "4.0.0-rc-5", mavenOpts: "-DsocksProxyHost=s.example", want: ""},
+		{name: "Maven 4's Apache HttpClient too", version: "4.0.0-rc-7", mavenOpts: "-DsocksProxyHost=s.example", want: "socks5://s.example:1080"},
 		{name: ".mvn/jvm.config, MAVEN_OPTS wins", jvmConfig: "-DsocksProxyHost=j.example\n-DsocksProxyVersion=4", mavenOpts: "-DsocksProxyHost=s.example", want: "socks4://s.example:1080"},
 		{name: "JAVA_TOOL_OPTIONS with -Duser.name", toolOpts: "-DsocksProxyHost=t.example -Duser.name=bob", want: "socks5://bob@t.example:1080"},
 		{name: ".mvn/maven.config wins over MAVEN_OPTS", mavenConfig: "-DsocksProxyHost=c.example\n-DsocksProxyPort=1\n-Duser.name=bob", mavenOpts: "-DsocksProxyHost=s.example -DsocksProxyPort=2", want: "socks5://c.example:1"},
 		{name: "MAVEN_ARGS wins over .mvn/maven.config", mavenConfig: "-DsocksProxyHost=c.example", mavenArgs: "-D socksProxyHost=a.example --define=socksProxyVersion=4", want: "socks4://a.example:1080"},
 		{name: "socksNonProxyHosts", mavenOpts: "-DsocksProxyHost=s.example -DsocksNonProxyHosts=*.maven.org", want: ""},
 		{name: "-Dhttps.proxyHost is still ignored", mavenOpts: "-Dhttps.proxyHost=h.example", want: ""},
+		// The JVM's HTTP proxy, when the transport uses system properties
+		// (checked with Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through
+		// logging proxies).
+		{name: "Maven 3.8 (Wagon) uses -Dhttps.proxyHost", version: "3.8.8", mavenOpts: "-Dhttps.proxyHost=h.example -Dhttps.proxyPort=3128 -Dhttps.proxyUser=u -Dhttps.proxyPassword=p", want: "http://h.example:3128"},
+		{name: "Wagon: http.nonProxyHosts", version: "3.8.8", mavenOpts: "-Dhttps.proxyHost=h.example -Dhttp.nonProxyHosts=*.maven.org", want: ""},
+		{name: "Wagon: http.proxyHost does not serve https", version: "3.8.8", mavenOpts: "-Dhttp.proxyHost=h.example", want: ""},
+		{name: "Wagon: a settings.xml proxy wins", version: "3.8.8", mavenOpts: "-Dhttps.proxyHost=h.example", settings: "<proxy><host>s.example</host><port>3128</port></proxy>", want: "http://s.example:3128"},
+		{name: "Wagon: a settings.xml proxy that skips the host", version: "3.8.8", mavenOpts: "-Dhttps.proxyHost=h.example", settings: "<proxy><host>s.example</host><nonProxyHosts>*.maven.org</nonProxyHosts></proxy>", want: "http://h.example:443"},
+		{name: "Maven 3.10 with the Wagon transport", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example -Dmaven.resolver.transport=wagon", want: "http://h.example:443"},
+		{name: "transport from .mvn/maven.config", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example", mavenConfig: "-Dmaven.resolver.transport=wagon", want: "http://h.example:443"},
+		{name: "-Dhttps.proxyHost in .mvn/maven.config", version: "3.8.8", mavenConfig: "-Dhttps.proxyHost=h.example", want: "http://h.example:443"},
+		{name: "-Dhttps.proxyHost in MAVEN_ARGS wins over MAVEN_OPTS", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=o.example", mavenArgs: "-Dmaven.resolver.transport=wagon -Dhttps.proxyHost=a.example -Dhttps.proxyPort=3128", want: "http://a.example:3128"},
+		{name: "-Dhttps.proxyHost in .mvn/maven.config, default transport", version: "3.10.3", mavenConfig: "-Dhttps.proxyHost=h.example", want: ""},
+		{name: "Maven 3.9: aether.connector.http.useSystemProperties", version: "3.9.11", mavenOpts: "-Dhttps.proxyHost=h.example", mavenArgs: "-Daether.connector.http.useSystemProperties=true", want: "http://h.example:443"},
+		{name: "Maven 3.9 ignores the apache key", version: "3.9.11", mavenOpts: "-Dhttps.proxyHost=h.example -Daether.transport.apache.useSystemProperties=true", want: ""},
+		{name: "Maven 4: aether.transport.apache.useSystemProperties", version: "4.0.0-rc-7", mavenOpts: "-Dhttps.proxyHost=h.example -Daether.transport.apache.useSystemProperties=TRUE", want: "http://h.example:443"},
+		{name: "Maven 3.10 ignores the 3.9 key", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example -Daether.connector.http.useSystemProperties=true", want: ""},
 		{name: "M3 the settings.xml proxy through SOCKS", mavenOpts: "-DsocksProxyHost=s.example -DsocksNonProxyHosts=", settings: "<proxy><host>127.0.0.1</host><port>3128</port></proxy>",
 			want: "http://127.0.0.1:3128 via socks5://s.example:1080"},
 		{name: "M4 127.0.0.1 stays direct by default", mavenOpts: "-DsocksProxyHost=s.example", settings: "<proxy><host>127.0.0.1</host><port>3128</port></proxy>", want: "http://127.0.0.1:3128"},
@@ -734,5 +887,72 @@ func TestMavenSOCKS(t *testing.T) {
 				t.Errorf("route %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// The JDK takes the proxy settings that are not system properties from
+// conf/net.properties in its java.home (checked with Gradle 9.9.4 and a
+// copy of JDK 21 whose net.properties names a proxy, and Maven 3.8.8).
+func TestNetProperties(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	javaHome := t.TempDir()
+	writeFiles(t, javaHome, map[string]string{"conf/net.properties": "java.net.useSystemProxies=false\nhttp.nonProxyHosts=localhost|127.*|[::1]\njdk.http.auth.tunneling.disabledSchemes=Basic\nhttps.proxyHost=net.example\nhttps.proxyPort=3128\nhttp.proxyUser=ignored\n"})
+	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
+	route := func(tool, version string, props model.JVMProperties) string {
+		t.Helper()
+		s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: tool, ToolVersion: version, ProjectDir: t.TempDir(), Build: &model.BuildConfig{ProxyProperties: props}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.route(central)
+		switch {
+		case err != nil:
+			return "error: " + err.Error()
+		case r.http != nil:
+			return r.http.proxy.String() + " from " + r.http.source
+		}
+		return ""
+	}
+	want := "http://net.example:3128 from -Dhttps.proxyHost (" + filepath.Join(javaHome, "conf", "net.properties") + ", the net.properties of the JDK)"
+	if got := route("gradle", "", model.JVMProperties{"java.home": javaHome}); got != want {
+		t.Errorf("gradle: %q\nwant %q", got, want)
+	}
+	if got := route("sbt", "", model.JVMProperties{"java.home": javaHome, "https.proxyHost": "sys.example"}); got != "http://sys.example:3128 from -Dhttps.proxyHost (sbt's JVM)" {
+		t.Errorf("a system property wins: %q", got)
+	}
+	// Gradle scopes credentials with system properties only.
+	if got := route("gradle", "", model.JVMProperties{"java.home": javaHome, "https.proxyUser": "u", "https.proxyPassword": "pw"}); got != want {
+		t.Errorf("gradle credentials for a net.properties proxy: %q", got)
+	}
+	java8 := t.TempDir()
+	writeFiles(t, java8, map[string]string{"lib/net.properties": "https.proxyHost=old.example\n"})
+	if got := route("sbt", "", model.JVMProperties{"java.home": java8}); !strings.HasPrefix(got, "http://old.example:443 from") {
+		t.Errorf("Java 8: %q", got)
+	}
+	if got := route("gradle", "", model.JVMProperties{"java.home": filepath.Join(javaHome, "missing")}); got != "" {
+		t.Errorf("no net.properties: %q", got)
+	}
+	// Maven's Wagon transport.
+	if got := route("maven", "3.8.8", model.JVMProperties{"java.home": javaHome}); got != want {
+		t.Errorf("maven 3.8.8: %q", got)
+	}
+	if got := route("maven", "3.10.3", model.JVMProperties{"java.home": javaHome}); got != "" {
+		t.Errorf("maven 3.10.3: %q", got)
+	}
+}
+
+// coursier's proxy setup clears jdk.http.auth.tunneling.disabledSchemes
+// unless it is a system property; net.properties' Basic does not count.
+func TestNetPropertiesTunneling(t *testing.T) {
+	props := map[string]jvmProperty{"jdk.http.auth.tunneling.disabledSchemes": {"Basic", "/jdk/conf/net.properties, the " + netPropertiesSuffix}}
+	allowBasicTunnelling(props, "coursier's proxy setup")
+	if p := props["jdk.http.auth.tunneling.disabledSchemes"]; p.value != "" {
+		t.Errorf("%v", p)
+	}
+	props = map[string]jvmProperty{"jdk.http.auth.tunneling.disabledSchemes": {"Basic", "JAVA_OPTS"}}
+	allowBasicTunnelling(props, "coursier's proxy setup")
+	if p := props["jdk.http.auth.tunneling.disabledSchemes"]; p.value != "Basic" {
+		t.Errorf("%v", p)
 	}
 }

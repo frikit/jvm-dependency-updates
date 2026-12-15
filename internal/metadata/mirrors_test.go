@@ -3,6 +3,7 @@ package metadata
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -359,6 +360,12 @@ func TestCoursierEnvProperties(t *testing.T) {
 		{"scala-cli", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties", "JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/b.properties"}, "/a.properties"},
 		{"bleep", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties"}, ""},
 		{"mill", "OTHER", nil, ""},
+		// Without ./mill, Mill's JVM launcher passes its JDK_JAVA_OPTIONS
+		// properties after .mill-jvm-opts.
+		{"mill", "COURSIER_MIRRORS", map[string]string{"JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/jdk.properties"}, "/jdk.properties"},
+		// rules_jvm_external's coursier.jar.
+		{"bazel", "SCALA_CLI_CONFIG", map[string]string{"COURSIER_OPTS": "-Dscala-cli.config=/opts.json", "JDK_JAVA_OPTIONS": "-Dscala-cli.config=/jdk.json"}, "/opts.json"},
+		{"bazel", "SCALA_CLI_CONFIG", map[string]string{"JAVA_TOOL_OPTIONS": "-Dscala-cli.config=/tool.json"}, "/tool.json"},
 	} {
 		getenv := func(k string) string { return tc.env[k] }
 		if got := coursierEnv(tc.tool, dir, dir, getenv)(tc.name); got != tc.want {
@@ -487,5 +494,75 @@ func TestWrapperCheckMirror(t *testing.T) {
 	other := model.Repository{ID: "gradle-releases", URL: "https://other.example.com/m2"}
 	if got, _ := s.effective(other); got.URL != other.URL || s.unusedMirror(other) == "" {
 		t.Errorf("other: %s", got.URL)
+	}
+}
+
+// Pants runs coursier with an empty environment: COURSIER_MIRRORS,
+// COURSIER_CREDENTIALS and SCALA_CLI_CONFIG do not reach it, while the
+// properties of [coursier].jvm_options do (Pants 2.34 sources).
+func TestPantsCoursierEnvironment(t *testing.T) {
+	clearProxyEnv(t)
+	home, dir := t.TempDir(), t.TempDir()
+	envMirrors := filepath.Join(dir, "env-mirror.properties")
+	propMirrors := filepath.Join(dir, "prop-mirror.properties")
+	writeFiles(t, dir, map[string]string{
+		"env-mirror.properties":  "a.from=https://repo1.maven.org/maven2\na.to=https://env-mirror.example.com/m2\n",
+		"prop-mirror.properties": "a.from=https://repo1.maven.org/maven2\na.to=https://prop-mirror.example.com/m2\n",
+		"cli.json":               `{"httpProxy": {"address": "http://cli-proxy.example.com:3128"}}`,
+	})
+	t.Setenv("COURSIER_MIRRORS", envMirrors)
+	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(dir, "cli.json"))
+	t.Setenv("COURSIER_CREDENTIALS", "env.example.com user:pw-secret")
+	mirrorOf := func(s settings) string {
+		var to []string
+		for _, m := range s.coursierMirrors {
+			to = append(to, m.to)
+		}
+		return strings.Join(to, ",")
+	}
+	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
+	read := func(tool string, props model.JVMProperties) settings {
+		t.Helper()
+		var build *model.BuildConfig
+		if props != nil {
+			build = &model.BuildConfig{ProxyProperties: props}
+		}
+		s, err := readSettings(Options{HomeDir: home, Tool: tool, ProjectDir: dir, Build: build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// Mill sees the environment.
+	s := read("mill", nil)
+	if got := mirrorOf(s); got != "https://env-mirror.example.com/m2" {
+		t.Errorf("mill mirrors %q", got)
+	}
+	if len(s.coursier) == 0 {
+		t.Error("mill: COURSIER_CREDENTIALS not read")
+	}
+	s = read("pants", nil)
+	if got := mirrorOf(s); got != "" {
+		t.Errorf("pants mirrors from the environment: %q", got)
+	}
+	if len(s.coursier) != 0 {
+		t.Errorf("pants: COURSIER_CREDENTIALS read: %v", len(s.coursier))
+	}
+	if r, _ := s.route(central); r.http != nil {
+		t.Errorf("pants: SCALA_CLI_CONFIG proxy used: %v", r.http.proxy)
+	}
+	s = read("pants", model.JVMProperties{"coursier.mirrors": propMirrors, "scala-cli.config": filepath.Join(dir, "cli.json")})
+	if got := mirrorOf(s); got != "https://prop-mirror.example.com/m2" {
+		t.Errorf("pants mirrors from jvm_options: %q", got)
+	}
+	if r, _ := s.route(central); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
+		t.Errorf("pants: -Dscala-cli.config proxy not used: %+v", r)
+	}
+	// rules_jvm_external: -Dscala-cli.config in COURSIER_OPTS.
+	t.Setenv("SCALA_CLI_CONFIG", "")
+	t.Setenv("COURSIER_OPTS", "-Dscala-cli.config="+filepath.Join(dir, "cli.json"))
+	s = read("bazel", nil)
+	if r, _ := s.route(central); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
+		t.Errorf("bazel: -Dscala-cli.config in COURSIER_OPTS not used: %+v", r)
 	}
 }
