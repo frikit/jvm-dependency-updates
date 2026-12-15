@@ -612,8 +612,15 @@ func mirrorMatches(pattern string, repo model.Repository) bool {
 
 // effective returns the repository that serves r: its mirror, if any. A
 // mirror whose settings could not be expanded is an error; looking in r
-// instead would bypass the mirror.
+// instead would bypass the mirror. The tool reads a mirror as it reads r
+// (model.Repository's ChallengeCharset).
 func (s *settings) effective(r model.Repository) (model.Repository, error) {
+	m, err := s.mirrored(r)
+	m.ChallengeCharset = r.ChallengeCharset
+	return m, err
+}
+
+func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 	for _, m := range s.coursierMirrors {
 		if mr, ok := m.replace(r); ok {
 			return mr, nil

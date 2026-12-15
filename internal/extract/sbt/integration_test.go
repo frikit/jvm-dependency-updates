@@ -208,19 +208,32 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 	}
 }
 
-// The export reports whether sbt resolves with Ivy, so credentials go as
-// Ivy sends them (#22).
+// The export marks the repositories of each project that resolves with Ivy,
+// so credentials go as Ivy sends them (#22). The meta-build has its own
+// useCoursier: it resolves the plugins with coursier unless it sets
+// useCoursier := false itself (#37).
 func TestIntegrationIvy(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
+	marked := func(p *model.Project) map[string]bool {
+		got := map[string]bool{}
+		for _, m := range p.Modules {
+			for _, r := range m.Repositories {
+				got[m.Name] = got[m.Name] || r.ChallengeCharset
+			}
+		}
+		return got
+	}
 	for _, tc := range []struct {
 		name  string
 		edits map[string]string
-		want  bool
+		want  map[string]bool
 	}{
-		{"coursier", nil, false},
-		{"useCoursier := false", map[string]string{"build.sbt": "+\nThisBuild / useCoursier := false\n"}, true},
+		{"coursier", nil, map[string]bool{"core": false, "root": false, metaModule: false}},
+		{"useCoursier := false", map[string]string{"build.sbt": "+\nThisBuild / useCoursier := false\n"}, map[string]bool{"core": true, "root": true, metaModule: false}},
+		{"meta-build useCoursier := false", map[string]string{"build.sbt": "+\nThisBuild / useCoursier := false\n", "project/plugins.sbt": "+\nuseCoursier := false\n"},
+			map[string]bool{"core": true, "root": true, metaModule: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := copyFixture(t, "sbt1-basic", tc.edits)
@@ -228,8 +241,8 @@ func TestIntegrationIvy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := p.Build != nil && p.Build.Ivy; got != tc.want {
-				t.Errorf("Ivy %v, want %v", got, tc.want)
+			if got := marked(p); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Ivy repositories %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -237,7 +250,9 @@ func TestIntegrationIvy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Build != nil && p.Build.Ivy {
-		t.Error("sbt 2 has no Ivy")
+	for name, ivy := range marked(p) {
+		if ivy {
+			t.Errorf("%s: sbt 2 has no Ivy", name)
+		}
 	}
 }

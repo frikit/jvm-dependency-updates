@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -80,9 +81,6 @@ const (
 // wireOptions is what the build tells about its HTTP client beyond the
 // tool and its version.
 type wireOptions struct {
-	// ivy is set for an sbt build that resolves with Ivy
-	// (useCoursier := false).
-	ivy bool
 	// maven are the resolver configuration properties of a Maven build
 	// (mavenResolverProperties).
 	maven map[string]string
@@ -118,11 +116,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// coursier and Ivy both leave userinfo out (observed with sbt
 		// 1.11.7). Ivy (useCoursier := false) waits for the challenge and
 		// answers ISO-8859-1, or UTF-8 when the challenge asks for it
-		// (observed with 1.11.7).
+		// (observed with 1.11.7): the exporter marks those repositories
+		// (forRepository).
 		w.userinfo = userinfoNone
-		if o.ivy {
-			w.basic, w.challenge = latin1Bytes, true
-		}
 	case "mill", "scala-cli", "pants", "bazel":
 		// coursier's proxy Authenticator: the JDK's Basic authentication
 		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill, scala-cli
@@ -134,8 +130,11 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.userinfo = userinfoRaw
 		}
 	case "leiningen", "clojure", "scripts":
-		// maven-resolver's Apache transport (Leiningen, tools.deps, JBang,
-		// Kotlin scripts) and Ivy through the JDK (Groovy Grape): ISO-8859-1.
+		// maven-resolver's Apache transport (Leiningen 2.13.1, tools.deps
+		// 0.33, JBang 0.145.0, Kotlin scripts): ISO-8859-1 after the 401,
+		// whatever the challenge's charset (observed); userinfo decoded.
+		// Ivy through the JDK (Groovy Grape) also follows the challenge:
+		// the exporter marks those repositories (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 	case "ant":
 		// Ivy's BasicURLHandler (the JDK's Basic authentication) and the
@@ -198,6 +197,19 @@ func (w wire) forRepo(id string) wire {
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") &&
 		(resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0) {
 		w.basic = asciiBytes
+	}
+	return w
+}
+
+// forRepository returns the encoding for repo: forRepo, and Ivy's when the
+// exporter marked the repository as read through Ivy: the JDK's Basic
+// authentication, ISO-8859-1 or UTF-8 when the challenge asks for it, and no
+// userinfo (observed with sbt 1.11.7, Groovy 6.0.1 and Ant 1.10.18 with Ivy
+// 2.6.0).
+func (w wire) forRepository(repo model.Repository) wire {
+	w = w.forRepo(repo.ID)
+	if repo.ChallengeCharset {
+		w.basic, w.challenge, w.userinfo = latin1Bytes, true, userinfoNone
 	}
 	return w
 }

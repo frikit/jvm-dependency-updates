@@ -208,7 +208,6 @@ func TestWireForProxyAndUserinfo(t *testing.T) {
 		{tool: "maven", version: "3.10.3", basic: latin1Bytes, proxy: latin1Bytes},
 		{tool: "maven", version: "3.8.8", basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
 		{tool: "sbt", userinfo: userinfoNone},
-		{tool: "sbt", o: wireOptions{ivy: true}, basic: latin1Bytes, challenge: true, userinfo: userinfoNone},
 		{tool: "mill", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "scala-cli", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "pants", proxy: latin1Bytes, proxyChallenge: true},
@@ -532,7 +531,7 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		name, tool, version, settings string
 		build                         func() *model.BuildConfig
 		project                       map[string]string // files of the project
-		env                           bool
+		env, ivy                      bool
 		want                          []string
 	}{
 		{name: "Gradle", tool: "gradle", want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
@@ -547,7 +546,8 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{name: "scala-cli", tool: "scala-cli", want: []string{raw}},
 		{name: "Bazel", tool: "bazel", want: []string{raw}},
 		{name: "sbt", tool: "sbt", want: nil},
-		{name: "sbt with Ivy", tool: "sbt", build: func() *model.BuildConfig { return &model.BuildConfig{Ivy: true} }, want: nil},
+		{name: "sbt with Ivy", tool: "sbt", ivy: true, want: nil},
+		{name: "Groovy Grape (observed with Groovy 6.0.1)", tool: "scripts", ivy: true, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
 	} {
 		for _, moved := range []bool{false, true} {
@@ -567,7 +567,7 @@ func TestUserinfoOnTheWire(t *testing.T) {
 					t.Setenv("JVMUP_REPO_CORP_PASSWORD", "v")
 				}
 				p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
-					{ID: "corp", URL: strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/"}}}}}
+					{ID: "corp", URL: strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/", ChallengeCharset: tc.ivy}}}}}
 				if tc.build != nil {
 					p.Build = tc.build()
 				}
@@ -639,8 +639,10 @@ func TestMovedUserinfoStaysWithItsRepository(t *testing.T) {
 // A tool whose Basic authentication answers a challenge through the JDK's
 // Authenticator or sbt's Ivy sends ISO-8859-1, and UTF-8 when the
 // challenge has charset="UTF-8" (#22; observed with sbt 1.11.7 and
-// useCoursier := false, and with Ivy 2.6.0 in Groovy's Grape on JDK 21).
-// Maven and coursier do not follow the challenge.
+// useCoursier := false, and with Ivy 2.6.0 in Groovy's Grape on JDK 21),
+// whatever the credentials' source. Maven, coursier and maven-resolver in
+// JBang, Leiningen and the Clojure CLI do not follow the challenge (#37;
+// observed with JBang 0.145.0, Leiningen 2.13.1 and tools.deps 0.33).
 func TestChallengeCharset(t *testing.T) {
 	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
 		t.Setenv(k, "")
@@ -654,12 +656,19 @@ func TestChallengeCharset(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, version, challenge string
 		build                          *model.BuildConfig
+		ivy, env                       bool
 		want                           [][]string
 		ok                             bool
 	}{
-		{name: "sbt with Ivy", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Ivy: true, Credentials: []model.Credential{cred}},
+		{name: "sbt with Ivy", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}}, ivy: true,
 			want: [][]string{{latin1}, {utf8}}, ok: true},
-		{name: "sbt with Ivy, no charset", tool: "sbt", challenge: `Basic realm="r"`, build: &model.BuildConfig{Ivy: true, Credentials: []model.Credential{cred}},
+		{name: "sbt with Ivy, no charset", tool: "sbt", challenge: `Basic realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{cred}}, ivy: true,
+			want: [][]string{{latin1}}},
+		{name: "Groovy Grape: JVMUP_REPO_*", tool: "scripts", challenge: utf8Challenge, ivy: true, env: true,
+			want: [][]string{{latin1}, {utf8}}, ok: true},
+		{name: "JBang, Kotlin scripts: JVMUP_REPO_*", tool: "scripts", challenge: utf8Challenge, env: true,
+			want: [][]string{{latin1}}},
+		{name: "Leiningen", tool: "leiningen", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{latin1}}},
 		{name: "sbt with coursier", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{utf8}}, ok: true},
@@ -669,17 +678,62 @@ func TestChallengeCharset(t *testing.T) {
 			want: [][]string{{latin1}}},
 		{name: "Maven", tool: "maven", version: "3.10.3", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{latin1}}},
-		{name: "another scheme's charset", tool: "sbt", challenge: `Bearer charset="UTF-8"`, build: &model.BuildConfig{Ivy: true, Credentials: []model.Credential{cred}},
+		{name: "another scheme's charset", tool: "sbt", challenge: `Bearer charset="UTF-8"`, build: &model.BuildConfig{Credentials: []model.Credential{cred}}, ivy: true,
 			want: [][]string{{latin1}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, seen := wireRepo(t, tc.challenge, utf8)
+			if tc.env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", wireUser)
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", wirePass)
+			}
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Build: tc.build})
-			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", ChallengeCharset: tc.ivy}, "g", "a")
 			if (err == nil) != tc.ok {
 				t.Errorf("error %v", err)
 			}
 			if got := seen(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// An sbt build whose projects resolve with Ivy has its plugins resolved by
+// the meta-build's coursier (observed with sbt 1.11.7): the same repository
+// is asked once as each, and a mirror is read as the repository it stands
+// in for (#37).
+func TestChallengeCharsetPerRepository(t *testing.T) {
+	latin1, utf8 := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
+	srv, seen := wireRepo(t, `Basic realm="r", charset="UTF-8"`, utf8)
+	cred := model.Credential{Host: strings.TrimPrefix(srv.URL, "http://"), Username: wireUser, Password: wirePass, Source: "src"}
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>` + srv.URL + `/m2/</url></mirror></mirrors></settings>`})
+	for _, tc := range []struct {
+		name string
+		tool string
+		want [][]string
+	}{
+		{"sbt", "sbt", [][]string{{latin1}, {utf8}, {utf8}}},
+		{"a mirror", "scripts", [][]string{{latin1}, {utf8}, {latin1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(seen())
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+			ivy := model.Repository{ID: "corp", URL: "https://elsewhere.invalid/m2/", ChallengeCharset: true}
+			if tc.tool == "sbt" {
+				ivy.URL = srv.URL + "/m2/"
+			}
+			other := ivy
+			other.ChallengeCharset = false
+			if _, err := c.Versions(t.Context(), ivy, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.Versions(t.Context(), other, "g", "a")
+			if (err == nil) != (tc.tool == "sbt") {
+				t.Errorf("error %v", err)
+			}
+			if got := seen()[before:]; !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("Authorization %q, want %q", got, tc.want)
 			}
 		})

@@ -41,7 +41,17 @@ Compile / sourceGenerators += Def.task {
       }
     case _ => Nil
   }
+  // The meta-build's own useCoursier (sbt 1.3 to 1.x), looked up by name:
+  // sbt 2 has no Ivy. The build's useCoursier does not reach it.
+  val bs = buildStructure.value
+  val metaRef = thisProjectRef.value
+  val metaUseCoursier =
+    try bs.index.keyMap.get("useCoursier").flatMap { k =>
+      (metaRef / SettingKey(k.asInstanceOf[AttributeKey[Boolean]])).get(bs.data)
+    }.fold("null")(_.toString)
+    catch { case _: Throwable => "null" }
   val json = obj(Seq(
+    "useCoursier" -> metaUseCoursier,
     "scalaVersion" -> q(sv),
     "scalaBinaryVersion" -> q(sbv),
     "sbtBinaryVersion" -> q(sbtBinaryVersion.value),

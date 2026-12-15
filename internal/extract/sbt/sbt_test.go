@@ -202,29 +202,29 @@ func TestCrossBuilds(t *testing.T) {
 	}
 }
 
-// sbt sends credentials as Ivy does when every project resolves with Ivy
-// (useCoursier := false); sbt 2 reports no useCoursier.
+// sbt sends credentials as Ivy does for each project that resolves with Ivy
+// (useCoursier := false), and the meta-build as its own useCoursier says;
+// sbt 2 reports no useCoursier (#37).
 func TestIvy(t *testing.T) {
-	f, tr := false, true
-	for _, tc := range []struct {
-		name    string
-		modules []rawModule
-		want    bool
-	}{
-		{"all Ivy", []rawModule{{UseCoursier: &f}, {UseCoursier: &f}}, true},
-		{"mixed", []rawModule{{UseCoursier: &f}, {UseCoursier: &tr}}, false},
-		{"sbt 2", []rawModule{{}}, false},
-		{"none", nil, false},
-	} {
-		if got := ivy(tc.modules); got != tc.want {
-			t.Errorf("%s: %v", tc.name, got)
-		}
-	}
 	var raw rawExport
-	if err := json.Unmarshal([]byte(`{"modules":[{"name":"a","useCoursier":false},{"name":"b","useCoursier":null}]}`), &raw); err != nil {
+	if err := json.Unmarshal([]byte(`{"sbtVersion":"1.11.7",
+		"modules":[{"name":"a","useCoursier":false,"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]},
+			{"name":"b","useCoursier":true,"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]},
+			{"name":"c","useCoursier":null,"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]}],
+		"meta":{"useCoursier":true,"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],
+			"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]}}`), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if raw.Modules[0].UseCoursier == nil || *raw.Modules[0].UseCoursier || raw.Modules[1].UseCoursier != nil {
-		t.Errorf("decoded %+v", raw.Modules)
+	got := map[string]bool{}
+	for _, m := range toModel("/build", &raw).Modules {
+		got[m.Name] = m.Repositories[0].ChallengeCharset
+	}
+	if want := map[string]bool{"a": true, "b": false, "c": false, metaModule: false}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Ivy repositories %v, want %v", got, want)
+	}
+	f := false
+	raw.Meta.UseCoursier = &f
+	if m := toModel("/build", &raw).Modules[3]; m.Name != metaModule || !m.Repositories[0].ChallengeCharset {
+		t.Errorf("a meta-build with useCoursier := false: %+v", m)
 	}
 }

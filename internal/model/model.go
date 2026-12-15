@@ -55,9 +55,6 @@ type BuildConfig struct {
 	// inside it, so they cover every place the tool takes JVM options from.
 	// Nil when the exporter did not report them. May hold a proxy password.
 	ProxyProperties JVMProperties
-	// Ivy is set for an sbt build that resolves with Ivy (useCoursier :=
-	// false in every project), which encodes credentials its own way.
-	Ivy bool
 	// MavenHome is the installation of the Maven that ran the build (its
 	// "Maven home"), whose conf/settings.xml is the global settings file
 	// unless -gs names another. Empty when not known: the settings file of
@@ -275,6 +272,14 @@ type Repository struct {
 	// Gradle's content filters (content { }, mavenContent { },
 	// exclusiveContent { }) do. Nil means every module.
 	Content *RepositoryContent `json:"content,omitempty"`
+	// ChallengeCharset says that the build tool reads this repository
+	// through Ivy and the JDK's Basic authentication (Groovy Grape, an sbt
+	// project with useCoursier := false): it sends the username and
+	// password, from any source, as ISO-8859-1, or as UTF-8 when the
+	// repository's challenge asks for charset="UTF-8". Like
+	// Project.Build, it is what the exporter learned for jvmup's own
+	// lookups and is not part of the JSON model.
+	ChallengeCharset bool `json:"-"`
 }
 
 // Ivy reports whether the repository has an Ivy layout: it lists revisions
