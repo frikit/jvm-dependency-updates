@@ -248,6 +248,11 @@ func TestReadMavenInvocation(t *testing.T) {
 	if inv := readMavenInvocation(dir, env); !slices.Equal(inv.Config, []string{"-Drevision=1.0.0", "-Da=x", "#", "comment", "-Pci", "-Db=with", "space"}) || inv.Args != nil {
 		t.Errorf("before 3.9: config %q, args %q", inv.Config, inv.Args)
 	}
+	// Maven 3.2.5 reads neither file (#23): only MAVEN_OPTS.
+	env.version = "3.2.5"
+	if inv := readMavenInvocation(dir, env); inv.Config != nil || inv.Args != nil || !maps.Equal(inv.JVMProperties, map[string]string{"both": "opts", "q": "a b"}) {
+		t.Errorf("Maven 3.2.5: %+v", inv)
+	}
 	if inv := readMavenInvocation(t.TempDir(), mavenEnv{getenv: func(string) string { return "" }}); inv.Config != nil || inv.Args != nil || len(inv.JVMProperties) != 0 {
 		t.Errorf("empty: %+v", inv)
 	}

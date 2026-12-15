@@ -6,6 +6,31 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.6 — 2026-12-15
+
+### Fixed
+
+- Maven 3.2.5 to 3.6.2 are asked for the model with maven-help-plugin 3.3.0
+  instead of jvmup reading the POM files; 3.2.5 is now the oldest Maven
+  jvmup runs. For Maven before 3.3.1, `.mvn/maven.config` and
+  `.mvn/jvm.config` are ignored, as that Maven ignores them (#23).
+- With `--command`, `toolVersion`, global settings and the POM-reader
+  fallback follow that Maven, not the project's `mvnw` (#23).
+- Settings headers match Maven more closely: a server whose encrypted
+  password cannot be decrypted still sends its `<httpHeaders>` (never the
+  ciphertext); a header value with an undefined `${env.X}` is sent as
+  written; Wagon's `<httpConfiguration>` headers for all and GET requests
+  are sent on Maven before 3.9, or with `maven.resolver.transport=wagon`
+  (#23).
+
+### Changed
+
+- Maven 3.10: server usernames and passwords are held back as Maven holds
+  them back, by origin, `<repositoryOrigins>` and
+  `maven.repository.credentialScope` (`strict`, `id`). Headers are still
+  sent, and a 401 says what to change. A model without `toolVersion` gets
+  the 3.10 rules (#23).
+
 ## 0.10.5 — 2026-12-15
 
 ### Fixed

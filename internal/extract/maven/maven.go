@@ -2,6 +2,7 @@
 package maven
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,23 +19,30 @@ import (
 )
 
 // The maven-help-plugin that writes the effective POM and settings. 3.6.0
-// needs Maven 3.9.0; 3.5.2, the last release for older Maven, needs 3.6.3.
-// Both write the same verbose effective POM (checked with Maven 3.10.3).
+// needs Maven 3.9.0; 3.5.2, the last release for Maven 3.6.3 to 3.8, needs
+// 3.6.3; 3.3.0, the last release for older Maven, needs 3.2.5. All write
+// the verbose effective POM jvmup reads (checked with Maven 3.10.3, 3.8.8,
+// 3.6.2, 3.6.0, 3.5.4 and 3.2.5).
 const (
-	helpPlugin    = "org.apache.maven.plugins:maven-help-plugin:3.6.0"
-	helpPluginOld = "org.apache.maven.plugins:maven-help-plugin:3.5.2"
-	// oldestMaven is the oldest Maven that runs helpPluginOld.
-	oldestMaven = "3.6.3"
+	helpPlugin       = "org.apache.maven.plugins:maven-help-plugin:3.6.0"
+	helpPluginOld    = "org.apache.maven.plugins:maven-help-plugin:3.5.2"
+	helpPluginOldest = "org.apache.maven.plugins:maven-help-plugin:3.3.0"
+	// oldestMaven is the oldest Maven that runs helpPluginOldest.
+	oldestMaven = "3.2.5"
 )
 
 // helpPluginFor returns the help plugin for the Maven version that runs the
 // build: helpPlugin for Maven 3.9.0 and later, and when the version is not
-// known, as every current Maven is; else helpPluginOld.
+// known, as every current Maven is; helpPluginOld for Maven 3.6.3 to 3.8;
+// else helpPluginOldest.
 func helpPluginFor(mavenVersion string) string {
-	if mavenVersion != "" && version.Compare(mavenVersion, "3.9.0") < 0 {
+	switch {
+	case mavenVersion == "" || version.Compare(mavenVersion, "3.9.0") >= 0:
+		return helpPlugin
+	case version.Compare(mavenVersion, "3.6.3") >= 0:
 		return helpPluginOld
 	}
-	return helpPlugin
+	return helpPluginOldest
 }
 
 type Extractor struct{}
@@ -61,10 +69,12 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 
 	home, _ := os.UserHomeDir()
 	command := mavenCommand(root, opts.Command, runtime.GOOS)
-	// The Maven version picks the help plugin and decides how
-	// .mvn/maven.config is read. The wrapper's is known when mvnw runs;
-	// otherwise mvn -v (a short start that reads no POM) tells it, and
-	// what it says about Maven's JVM serves the POM reader below.
+	// The Maven version picks the help plugin, decides how
+	// .mvn/maven.config is read and is the model's toolVersion. The
+	// wrapper's is known when mvnw runs; otherwise (also when --command
+	// names the command, whatever wrapper the build has) mvn -v (a short
+	// start that reads no POM) tells it, and what it says about Maven's
+	// JVM serves the POM reader below.
 	var rt *mavenRuntime
 	asked := false
 	known := ""
@@ -85,7 +95,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if !asked && started {
 			rt = askRuntime(ctx, root, command)
 		}
-		if p, serr := staticProject(root, newSession(root, wrapperVersion(root), defaultSessionEnv(root, known, rt))); serr == nil {
+		if p, serr := staticProject(root, newSession(root, known, defaultSessionEnv(root, known, rt))); serr == nil {
 			return &extract.PartialError{Project: p, Err: err}
 		}
 		return err
@@ -112,15 +122,18 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, fallback(buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings), cmd.ProcessState != nil)
 	}
 
-	xmlFile, err := os.Open(output)
+	data, err := os.ReadFile(output)
 	if err != nil {
 		return nil, err
 	}
-	defer xmlFile.Close()
-	p, err := readProject(root, xmlFile)
+	p, err := readProject(root, bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("read Maven reactor %s: %w", root, err)
 	}
+	// The Maven that ran: the wrapper's or what mvn -v said, else the one
+	// the effective POM names. A wrapper that --command does not run says
+	// nothing about it.
+	p.ToolVersion = first(known, mavenVersion(data, nil))
 
 	// The help plugin supplies XML. The Go adapter writes the shared JSON contract.
 	payload, err := json.Marshal(p)

@@ -346,12 +346,14 @@ func TestSkipBuildConfig(t *testing.T) {
 	}
 }
 
-// The help plugin follows the Maven version (#19): 3.6.0 needs Maven 3.9.0,
-// 3.5.2 runs on 3.6.3 and later. An unknown version gets 3.6.0.
+// The help plugin follows the Maven version (#19, #23): 3.6.0 needs Maven
+// 3.9.0, 3.5.2 runs on 3.6.3 and later, 3.3.0 on 3.2.5 and later. An
+// unknown version gets 3.6.0.
 func TestHelpPluginFor(t *testing.T) {
 	for v, want := range map[string]string{
 		"": helpPlugin, "3.10.3": helpPlugin, "3.9.0": helpPlugin, "4.0.0-rc-5": helpPlugin,
 		"3.8.8": helpPluginOld, "3.6.3": helpPluginOld, "3.9.0-alpha-1": helpPluginOld,
+		"3.6.2": helpPluginOldest, "3.6.3-SNAPSHOT": helpPluginOldest, "3.5.4": helpPluginOldest, "3.2.5": helpPluginOldest,
 	} {
 		if got := helpPluginFor(v); got != want {
 			t.Errorf("%q: got %s, want %s", v, got, want)
@@ -372,6 +374,8 @@ func TestHelpPluginForTheRunningMaven(t *testing.T) {
 		{"Maven 3.10", "3.10.3", append([][]string{{"-v"}}, goals(helpPlugin)...)},
 		{"Maven 3.8", "3.8.8", append([][]string{{"-v"}}, goals(helpPluginOld)...)},
 		{"Maven 3.6.3", "3.6.3", append([][]string{{"-v"}}, goals(helpPluginOld)...)},
+		{"Maven 3.6.2", "3.6.2", append([][]string{{"-v"}}, goals(helpPluginOldest)...)},
+		{"Maven 3.2.5", "3.2.5", append([][]string{{"-v"}}, goals(helpPluginOldest)...)},
 		{"mvn -v fails", "fail", append([][]string{{"-v"}}, goals(helpPlugin)...)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,23 +396,23 @@ func TestHelpPluginForTheRunningMaven(t *testing.T) {
 	}
 }
 
-// Maven before 3.6.3 runs no help plugin that jvmup can use: jvmup reads
+// Maven before 3.2.5 runs no help plugin that jvmup can use: jvmup reads
 // the POM files and says why, without starting Maven for the model.
 func TestMavenTooOld(t *testing.T) {
 	root, command, runs := fakeMavenBuild(t, nil)
-	t.Setenv("JVMUP_FAKE_VERSION", "3.5.4")
+	t.Setenv("JVMUP_FAKE_VERSION", "3.2.3")
 	_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
 	var partial *extract.PartialError
 	if !errors.As(err, &partial) || len(partial.Project.Modules) != 1 {
 		t.Fatalf("error %v", err)
 	}
-	if want := "Maven 3.5.4 in " + root + " (" + command + ") is older than 3.6.3"; !strings.HasPrefix(err.Error(), want) {
+	if want := "Maven 3.2.3 in " + root + " (" + command + ") is older than 3.2.5"; !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("error %q, want %q", err, want)
 	}
 	if got := runs(); len(got) != 1 || !slices.Equal(got[0].Args, []string{"-v", "-B"}) {
 		t.Errorf("runs %+v", got)
 	}
-	if partial.Project.ToolVersion != "3.5.4" {
+	if partial.Project.ToolVersion != "3.2.3" {
 		t.Errorf("toolVersion %q", partial.Project.ToolVersion)
 	}
 }
@@ -461,5 +465,47 @@ func TestHelpPluginForTheWrapper(t *testing.T) {
 	}
 	if p.ToolVersion != "3.8.8" {
 		t.Errorf("toolVersion %q", p.ToolVersion)
+	}
+}
+
+// --command runs the Maven it names, not the build's wrapper: mvn -v gives
+// the version for the help plugin and toolVersion, also when Maven cannot
+// build the model and jvmup reads the POM files (#23).
+func TestCommandOverridesTheWrapper(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, fail, plugin, want string
+	}{
+		{"model", "3.10.3", "", helpPlugin, "3.10.3"},
+		{"older Maven", "3.6.2", "", helpPluginOldest, "3.6.2"},
+		{"POM files", "3.10.3", parentOutput, helpPlugin, "3.10.3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, command, runs := fakeMavenBuild(t, map[string]string{
+				".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.8.8-bin.zip\n",
+				"mvnw":                                  "#!/bin/sh\nexit 3\n",
+				"mvnw.cmd":                              "@exit /b 3\r\n",
+			})
+			t.Setenv("JVMUP_FAKE_VERSION", tc.version)
+			t.Setenv("JVMUP_FAKE_FAIL", tc.fail)
+			t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+			var partial *extract.PartialError
+			switch {
+			case tc.fail == "" && err != nil:
+				t.Fatal(err)
+			case tc.fail != "":
+				if !errors.As(err, &partial) {
+					t.Fatalf("error %v", err)
+				}
+				p = partial.Project
+			}
+			got := runs()
+			if len(got) < 2 || !slices.Equal(got[0].Args, []string{"-v", "-B"}) || !slices.Contains(got[1].Args, tc.plugin+":effective-pom") {
+				t.Errorf("runs %+v", got)
+			}
+			if p.ToolVersion != tc.want {
+				t.Errorf("toolVersion %q, want %q", p.ToolVersion, tc.want)
+			}
+		})
 	}
 }

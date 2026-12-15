@@ -197,3 +197,30 @@ func TestFallbackRuntime(t *testing.T) {
 		t.Errorf("unknown %v started %v version %q", s.unknown, s.started, s.mavenVersion)
 	}
 }
+
+// The POM reader takes the global settings of the Maven mvn -v ran, which
+// --command may name instead of the build's wrapper (#23), unless -gs
+// names a file.
+func TestSessionGlobalSettingsFollowTheRunningMaven(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MAVEN_ARGS", "")
+	mavenHome := t.TempDir()
+	conf := filepath.Join(mavenHome, "conf", "settings.xml")
+	writeTree(t, mavenHome, map[string]string{filepath.Join("conf", "settings.xml"): "<settings/>"})
+	env := defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome})
+	if env.settingsFiles[0] != conf {
+		t.Errorf("global settings %q, want %q", env.settingsFiles[0], conf)
+	}
+	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: t.TempDir()})
+	if env.settingsFiles[0] != "" {
+		t.Errorf("global settings %q of a Maven home without one", env.settingsFiles[0])
+	}
+	gs := filepath.Join(root, "g.xml")
+	writeTree(t, root, map[string]string{"g.xml": "<settings/>", filepath.Join(".mvn", "maven.config"): "-gs\ng.xml\n"})
+	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome})
+	if env.settingsFiles[0] != gs {
+		t.Errorf("global settings %q, want %q", env.settingsFiles[0], gs)
+	}
+}

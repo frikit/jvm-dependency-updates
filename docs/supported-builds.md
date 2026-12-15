@@ -52,14 +52,17 @@ the repository root, counts as the build's wrapper.
 
 jvmup asks Maven for the effective POM and settings with maven-help-plugin.
 Version 3.6.0 of that plugin needs Maven 3.9.0, so for Maven 3.6.3 to 3.8.x
-jvmup runs 3.5.2 instead, the last release for older Maven. Both write the
-same model. The version is the wrapper's when `mvnw` runs the build;
-otherwise jvmup runs `mvn -v` first, a short start that reads no POM. When
-the version is not known, jvmup takes Maven 3.9 or later.
+jvmup runs 3.5.2 instead, and for Maven 3.2.5 to 3.6.2 it runs 3.3.0, the
+last release for each. All write the same model (checked with Maven 3.2.5,
+3.5.4, 3.6.0, 3.6.2, 3.8.8 and 3.10.3). The version is the wrapper's when
+`mvnw` runs the build; otherwise, also when `--command` names the Maven to
+run, jvmup runs `mvn -v` first, a short start that reads no POM. That
+version is the model's `toolVersion`. When the version is not known, jvmup
+takes Maven 3.9 or later.
 
-Maven 3.6.3 is the oldest Maven jvmup runs. With an older Maven it reads
+Maven 3.2.5 is the oldest Maven jvmup runs. With an older Maven it reads
 the POM files itself, as [below](#when-maven-cannot-build-the-model), and
-the error says to use Maven 3.6.3 or later.
+the error says to use Maven 3.2.5 or later.
 
 ### When Maven cannot build the model
 
@@ -134,8 +137,9 @@ its `errors` field, and exits `2` too; `jvmup check --model` on that model
 reports the error and exits `2` as well. Maven's effective settings are not
 available then, so jvmup reads the settings files itself. When Maven cannot
 start, `toolVersion` is the Maven wrapper's version, and is left out of the
-model when there is no wrapper, so plugin updates are not labelled with
-the Maven version they need.
+model when no wrapper runs the build (there is none, or `--command` names
+another Maven), so plugin updates are not labelled with the Maven version
+they need.
 
 ## scalafmt
 

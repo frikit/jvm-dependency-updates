@@ -199,7 +199,8 @@ script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
 
 jvmup splits `.mvn/maven.config` as the Maven that runs the build splits it
 (checked with Maven 3.8.8 and 3.10.3). The version is the model's
-`toolVersion`: the wrapper's Maven, else the Maven that ran. When it is not
+`toolVersion`: the wrapper's Maven when `mvnw` runs the build, else the Maven
+that ran (with `--command`, always the latter). When it is not
 known, jvmup reads the file as Maven 3.9 and later
 do: every current Maven does, and a file with one option or value per line
 reads the same under both rules.
@@ -212,6 +213,8 @@ reads the same under both rules.
   The line `-gs g.xml` is not an option at all; Maven stops on it.
 * **Maven before 3.9** splits the whole file at white space. A comment line
   is split too, and Maven stops on it.
+* **Maven before 3.3.1** (3.2.5) reads neither `.mvn/maven.config` nor
+  `.mvn/jvm.config`, and jvmup ignores them for it too.
 
 Either way, Maven then joins an argument that starts with `"` with the ones
 after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and
@@ -245,11 +248,13 @@ decrypt it and sends it as written (trimmed), with or without
 If an encrypted password cannot be decrypted (no `settings-security.xml`, a
 master password that does not decrypt it, or Maven 4's
 `{[name=master,cipher=...]...}` format), jvmup does not send it: the
-server is skipped, and a 401 or 403 says why, naming the server and the
-file, never the password. A proxy is skipped the same way. Maven itself
-would send the encrypted text, which no repository accepts as a password.
-Give such a repository's credentials as `JVMUP_REPO_<ID>_USERNAME` and
-`_PASSWORD`.
+username and password are skipped, and a 401 or 403 says why, naming the
+server and the file, never the password. The server's
+[HTTP headers](#http-headers) are still sent, as Maven sends them
+(observed with Maven 3.8.8 and 3.10.3; earlier jvmup versions skipped them too). A proxy is skipped the same
+way. Maven itself would send the encrypted text as the password, which no
+repository accepts. Give such a repository's credentials as
+`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
 
 A 401 or 403 names the file when it is not `~/.m2/settings.xml`
 (`settings.xml server corp (/home/me/.m2/corp-settings.xml)`), and says
@@ -282,7 +287,7 @@ for it) and a 401 or 403 from that repository names the variable. Other
 expressions, such as `${settings.localRepository}`, are not expanded and
 also make the entry ignored.
 
-**HTTP headers.** From 0.10.3 jvmup also sends the headers in a server's
+<a id="http-headers"></a>**HTTP headers.** From 0.10.3 jvmup also sends the headers in a server's
 `<configuration><httpHeaders>`, as Maven does, to the repository with that
 ID (or the mirror with that ID). This is how a GitLab package registry
 takes a token:
@@ -306,11 +311,74 @@ trimmed, `${env.NAME}` is expanded, the last of two headers with the same
 name wins, and an `Authorization` header replaces the username and
 password. A server for a mirrored repository's ID sends nothing to the
 mirror; the mirror's own ID counts. Maven does not decrypt an encrypted
-`{...}` header value, and jvmup sends it as written too. A header with an
-undefined variable makes jvmup ignore the whole server entry, as for a
-username (Maven would send the text `${env.NAME}`). Headers are read from
-Maven's effective settings and from the files, and like the username and
-password they apply to every build.
+`{...}` header value, and jvmup sends it as written too. A header value
+with an undefined variable is sent as written, with the text `${env.NAME}`,
+as Maven sends it, and a 401 or 403 names the variable (earlier jvmup
+versions ignored the whole server entry). An undefined variable in a
+header name still makes jvmup ignore the entry, as for a username: Maven
+would send that name as written, which is not a valid HTTP header name.
+Headers are read from Maven's effective settings and from the files, and
+like the username and password they apply to every build.
+
+Wagon's legacy `<configuration><httpConfiguration>` headers, those of
+`<all>` and of `<get>` requests, are sent too when Maven reaches
+repositories with Wagon: Maven before 3.9, or Maven 3.9 and later with
+`-Dmaven.resolver.transport=wagon` (in `.mvn/maven.config`, `MAVEN_ARGS`,
+`.mvn/jvm.config`, `MAVEN_OPTS` or the properties of an active
+settings profile). As in Wagon, they win over `<httpHeaders>` of the same
+name, and `<get>`'s over `<all>`'s (observed with Maven 3.5.4, 3.6.0,
+3.6.2, 3.8.8 and 3.10.3). Maven 3.9 and later with their default transport
+ignore them, and so does jvmup. Maven 3.2.5 (Wagon 2.8) sends both values
+of a header named in both places; jvmup sends the `<httpConfiguration>`
+one.
+
+```xml
+<server>
+  <id>legacy</id>
+  <configuration>
+    <httpConfiguration>
+      <all>
+        <headers>
+          <property>
+            <name>X-Team</name>
+            <value>builds</value>
+          </property>
+        </headers>
+      </all>
+    </httpConfiguration>
+  </configuration>
+</server>
+```
+
+**Credentials bound to origins (Maven 3.10).** Maven 3.10 sends a server's
+username and password only to the origins (scheme, host and port) declared
+for its ID: those of the mirrors with that ID, of the repositories and
+plugin repositories of the settings profiles that `<activeProfiles>` names
+(not those turned on with `-P` or `<activation>`), of central
+(`https://repo.maven.apache.org`, unless such a profile declares
+`central`), and the server's own `<repositoryOrigins>`:
+
+```xml
+<server>
+  <id>corp</id>
+  <username>reader</username>
+  <password>secret</password>
+  <repositoryOrigins>
+    <repositoryOrigin>https://repo.example.com</repositoryOrigin>
+  </repositoryOrigins>
+</server>
+```
+
+When origins are declared for the ID and the repository's is not one of
+them, jvmup does not send the username and password either, and a 401 or
+403 says so; the server's headers are still sent, as Maven sends them.
+With `-Dmaven.repository.credentialScope=strict` (read from the same places
+as `maven.resolver.transport` above), an ID with no declared origin gets no
+username and password; with `=id`, Maven and jvmup match by ID only, as
+before 3.10 (observed with Maven 3.10.3; the code is in 3.10.2, not in
+3.9.16). jvmup applies this to Maven 3.10, and when the Maven version is
+not known. When no origin is declared for the ID, Maven sends the
+credentials and warns; jvmup sends them without a warning.
 
 ### 5. Gradle properties
 

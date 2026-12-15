@@ -99,8 +99,10 @@ func TestSettingsHTTPHeaders(t *testing.T) {
 }
 
 // An Authorization header replaces Basic authentication, as in Maven; a
-// header with an undefined ${env.X} makes jvmup ignore the server entry,
-// as for a username; headers never go to another repository, to a
+// header value with an undefined ${env.X} is sent as written, with the
+// username and password, as Maven 3.8.8 and 3.10.3 send it (#23), while
+// one in a header name, which no HTTP client can send, makes jvmup ignore
+// the server entry, as for a username; headers never go to another repository, to a
 // mirrored repository's ID or across a redirect to another host; an
 // encrypted value is sent as written, as Maven sends it; JVMUP_REPO_*
 // replaces an Authorization header. No value appears in errors.
@@ -140,10 +142,17 @@ func TestSettingsHTTPHeaderRules(t *testing.T) {
 		{
 			name: "undefined variable",
 			settings: func(string) string {
-				return settingsWith(header("corp", "Private-Token", "${env.JVMUP_TEST_UNSET}", "<username>u</username>"), "")
+				return settingsWith(header("corp", "Private-Token", "pre-${env.JVMUP_TEST_UNSET}", "<username>u</username><password>s3cret-p</password>"), "")
 			},
-			repoID: "corp", want: map[string]string{"Private-Token": "", "Authorization": ""},
-			err: "metadata request returned HTTP 401 (settings.xml server corp ignored: ${env.JVMUP_TEST_UNSET} is not defined)",
+			repoID: "corp", want: map[string]string{"Private-Token": "pre-${env.JVMUP_TEST_UNSET}", "Authorization": "Basic dTpzM2NyZXQtcA=="},
+		},
+		{
+			name: "undefined variable, rejected",
+			settings: func(string) string {
+				return settingsWith(header("corp", "Private-Token", "${env.JVMUP_TEST_UNSET}", ""), "")
+			},
+			repoID: "corp", want: map[string]string{"Private-Token": "${env.JVMUP_TEST_UNSET}"},
+			err: "metadata request returned HTTP 401 (settings.xml server corp: ${env.JVMUP_TEST_UNSET} in a header value is not defined, so the value was sent as written, as Maven sends it)",
 		},
 		{
 			name: "undefined variable in a name",

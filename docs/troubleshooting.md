@@ -64,7 +64,7 @@ deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_H
 version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
 jvmup .` on macOS), or update the tool.
 
-Maven 3.6.3 is the oldest Maven jvmup runs; with an older one (also
+Maven 3.2.5 is the oldest Maven jvmup runs; with an older one (also
 through `mvnw`) it reads the POM files itself and exits `2` (see [which
 Maven versions](supported-builds.md#which-maven-versions)).
 
@@ -144,6 +144,13 @@ A repository that takes a token in a header, such as a GitLab package
 registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
 of the `settings.xml` server with the repository's ID, as Maven does (see
 [HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
+
+`Maven does not send its username and password to https://...` means the
+build runs Maven 3.10, which binds server credentials to the origins
+declared for the server's ID; jvmup holds them back as Maven does. Add the
+origin to the server's `<repositoryOrigins>`, or set
+`maven.repository.credentialScope=id` (see [credentials bound to
+origins](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
 Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the

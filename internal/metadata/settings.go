@@ -28,12 +28,29 @@ type server struct {
 	// HTTPHeaders are the <configuration><httpHeaders> of a settings.xml
 	// server, which Maven sends with each request to the repository with
 	// this ID; expand turns them into headers.
-	HTTPHeaders []struct {
-		Name  string `xml:"name"`
-		Value string `xml:"value"`
-	} `xml:"configuration>httpHeaders>property"`
-	// unresolved is the first ${...} expression that could not be expanded.
+	HTTPHeaders []headerProperty `xml:"configuration>httpHeaders>property"`
+	// WagonAll and WagonGet are the headers of Wagon's legacy
+	// <httpConfiguration> for all requests and for GET requests, which
+	// only the Wagon transport sends (see mavenSession).
+	WagonAll []headerProperty `xml:"configuration>httpConfiguration>all>headers>property"`
+	WagonGet []headerProperty `xml:"configuration>httpConfiguration>get>headers>property"`
+	// RepositoryOrigins are the origins Maven 3.10 binds the server's
+	// credentials to, besides those of its repositories and mirrors.
+	RepositoryOrigins []string `xml:"repositoryOrigins>repositoryOrigin"`
+	// unresolved is the first ${...} expression that could not be expanded
+	// in the ID, username, password or a header name: the entry is ignored.
 	unresolved string
+	// literal is the first ${...} expression that could not be expanded in
+	// a header value: Maven sends the value as written, and so does jvmup.
+	literal string
+	// wagonHeaders are WagonAll with WagonGet over them; wagonUnresolved
+	// and wagonLiteral are unresolved for their names and literal for
+	// their values, which count only when Wagon sends them.
+	wagonHeaders                  map[string]string
+	wagonUnresolved, wagonLiteral string
+	// withheld says why the username and password are not sent while the
+	// headers are: the password cannot be decrypted.
+	withheld string
 	// source names where the credentials came from, for error messages.
 	source string
 	// file names the settings file of a settings.xml server, when it is not
@@ -56,28 +73,62 @@ type server struct {
 func (c server) String() string   { return "server{" + c.ID + " " + c.source + "}" }
 func (c server) GoString() string { return c.String() }
 
+type headerProperty struct {
+	Name  string `xml:"name"`
+	Value string `xml:"value"`
+}
+
 // expand expands ${env.X} and ${user.home} in a settings.xml server as
 // Maven does, recording the first expression it could not expand, and sets
 // its headers from <httpHeaders>. Maven trims names and values (its XML
 // reader trims text) and keeps the last of two equal names; it sends an
-// encrypted {...} value as written, decrypting only the password.
+// encrypted {...} value as written, decrypting only the password, and a
+// value with an undefined expression as written too (observed with Maven
+// 3.8.8 and 3.10.3). It would send such a name as written as well, which
+// is no HTTP header name: jvmup ignores that entry.
 func (c *server) expand(home string) {
-	fields := []*string{&c.ID, &c.Username, &c.Password}
-	for i := range c.HTTPHeaders {
-		fields = append(fields, &c.HTTPHeaders[i].Name, &c.HTTPHeaders[i].Value)
+	c.unresolved = interpolate(home, &c.ID, &c.Username, &c.Password)
+	var names, values []*string
+	for _, list := range [][]headerProperty{c.HTTPHeaders, c.WagonAll, c.WagonGet} {
+		for i := range list {
+			names, values = append(names, &list[i].Name), append(values, &list[i].Value)
+		}
 	}
-	c.unresolved = interpolate(home, fields...)
-	c.headers = nil
-	for _, h := range c.HTTPHeaders {
+	n := len(c.HTTPHeaders)
+	if u := interpolate(home, names[:n]...); c.unresolved == "" {
+		c.unresolved = u
+	}
+	c.wagonUnresolved = interpolate(home, names[n:]...)
+	c.literal = interpolate(home, values[:n]...)
+	c.wagonLiteral = interpolate(home, values[n:]...)
+	for i := range c.RepositoryOrigins {
+		interpolate(home, &c.RepositoryOrigins[i])
+	}
+	c.headers = headerMap(c.HTTPHeaders)
+	c.wagonHeaders = headerMap(c.WagonAll)
+	if get := headerMap(c.WagonGet); get != nil {
+		if c.wagonHeaders == nil {
+			c.wagonHeaders = map[string]string{}
+		}
+		maps.Copy(c.wagonHeaders, get)
+	}
+}
+
+// headerMap returns the headers of a list of properties, nil if none:
+// names and values trimmed, the last of two equal names.
+func headerMap(list []headerProperty) map[string]string {
+	var headers map[string]string
+	for _, h := range list {
 		name := strings.TrimFunc(h.Name, javaSpace)
 		if name == "" {
 			continue
 		}
-		if c.headers == nil {
-			c.headers = map[string]string{}
+		if headers == nil {
+			headers = map[string]string{}
 		}
-		c.headers[name] = strings.TrimFunc(h.Value, javaSpace)
+		headers[name] = strings.TrimFunc(h.Value, javaSpace)
 	}
+	return headers
 }
 
 // javaSpace is what Java's String.trim removes.
@@ -146,10 +197,17 @@ func property(name, home string) (string, bool) {
 }
 
 type settings struct {
-	Servers []server     `xml:"servers>server"`
-	Mirrors []mirror     `xml:"mirrors>mirror"`
-	Proxies []mavenProxy `xml:"proxies>proxy"`
-	hosts   map[string]server
+	Servers        []server          `xml:"servers>server"`
+	Mirrors        []mirror          `xml:"mirrors>mirror"`
+	Proxies        []mavenProxy      `xml:"proxies>proxy"`
+	Profiles       []settingsProfile `xml:"profiles>profile"`
+	ActiveProfiles []string          `xml:"activeProfiles>activeProfile"`
+	// credentialScope is maven.repository.credentialScope of a Maven that
+	// scopes server credentials to origins (Maven 3.10), else "";
+	// origins are the origins declared per server ID (mavenSession).
+	credentialScope string
+	origins         map[string][]string
+	hosts           map[string]server
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -234,9 +292,12 @@ func readSettings(opts Options) (settings, error) {
 		effective = opts.Build.MavenSettings
 	}
 	if eff, ok := readEffectiveSettings(effective, home, files); ok {
-		s.Servers, s.Mirrors, s.Proxies = eff.Servers, eff.Mirrors, eff.Proxies
+		s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = eff.Servers, eff.Mirrors, eff.Proxies, eff.Profiles, eff.ActiveProfiles
 	} else if err := s.readMavenFiles(files, home); err != nil {
 		return s, err
+	}
+	if opts.Tool == "maven" {
+		s.mavenSession(opts.ProjectDir, opts.ToolVersion)
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
@@ -284,7 +345,7 @@ func (s *settings) readMavenFiles(files mavenFiles, home string) error {
 			user.Servers[i].file = files.user
 		}
 	}
-	s.Servers, s.Mirrors, s.Proxies = user.Servers, user.Mirrors, user.Proxies
+	s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = user.Servers, user.Mirrors, user.Proxies, user.Profiles, user.ActiveProfiles
 	if files.global != "" {
 		global, err := readMavenSettings(files.global, home, false)
 		if err != nil {
@@ -308,6 +369,16 @@ func (s *settings) readMavenFiles(files mavenFiles, home string) error {
 				s.Proxies = append(s.Proxies, m)
 			}
 		}
+		for _, p := range global.Profiles {
+			if !slices.ContainsFunc(s.Profiles, func(u settingsProfile) bool { return u.ID == p.ID }) {
+				s.Profiles = append(s.Profiles, p)
+			}
+		}
+		for _, id := range global.ActiveProfiles {
+			if !slices.Contains(s.ActiveProfiles, id) {
+				s.ActiveProfiles = append(s.ActiveProfiles, id)
+			}
+		}
 	}
 	return nil
 }
@@ -325,15 +396,18 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 		return s, false
 	}
 	var doc struct {
-		XMLName xml.Name
-		Servers []server     `xml:"servers>server"`
-		Mirrors []mirror     `xml:"mirrors>mirror"`
-		Proxies []mavenProxy `xml:"proxies>proxy"`
+		XMLName        xml.Name
+		Servers        []server          `xml:"servers>server"`
+		Mirrors        []mirror          `xml:"mirrors>mirror"`
+		Proxies        []mavenProxy      `xml:"proxies>proxy"`
+		Profiles       []settingsProfile `xml:"profiles>profile"`
+		ActiveProfiles []string          `xml:"activeProfiles>activeProfile"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil || doc.XMLName.Local != "settings" {
 		return s, false
 	}
-	s.Servers, s.Mirrors, s.Proxies = doc.Servers, doc.Mirrors, doc.Proxies
+	s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = doc.Servers, doc.Mirrors, doc.Proxies, doc.Profiles, doc.ActiveProfiles
+	s.interpolateProfiles(home)
 	// Maven has expanded what it could; an expression left in place was
 	// not defined, and interpolate reports it as before.
 	for i := range s.Servers {
@@ -370,11 +444,13 @@ func readEffectiveSettings(data []byte, home string, files mavenFiles) (s settin
 
 // decryptPasswords decrypts the server and proxy passwords encrypted with
 // settings-security.xml, as Maven does before it uses them. Maven sends
-// the text as written when it cannot decrypt it; jvmup does too for a
-// braced value that is not plexus-cipher's output, and never for real
-// ciphertext: such a server is dropped, with a note for 401 and 403 errors, and such a proxy
-// is marked for mavenProxies to skip. Notes name the server and the file,
-// never a password.
+// the text as written when it cannot decrypt it, with the server's headers
+// (observed with Maven 3.8.8 and 3.10.3); jvmup does too for a braced
+// value that is not plexus-cipher's output, and never for real ciphertext:
+// such a server keeps only its headers, or is dropped when it has none,
+// with a note for 401 and 403 errors, and such a proxy is marked for
+// mavenProxies to skip. Notes name the server and the file, never a
+// password.
 func (s *settings) decryptPasswords(master *mavenMaster) {
 	kept := s.Servers[:0]
 	for _, v := range s.Servers {
@@ -385,7 +461,14 @@ func (s *settings) decryptPasswords(master *mavenMaster) {
 				if v.file != "" {
 					where = " (" + v.file + ")"
 				}
-				s.notes = append(s.notes, "settings.xml server "+v.ID+where+" skipped: its password is encrypted and cannot be decrypted: "+problem)
+				why := "its password is encrypted and cannot be decrypted: " + problem
+				if len(v.headers) == 0 {
+					s.notes = append(s.notes, "settings.xml server "+v.ID+where+" skipped: "+why)
+					continue
+				}
+				v.Username, v.Password = "", ""
+				v.withheld = "settings.xml server " + v.ID + where + " sent its headers only: " + why
+				kept = append(kept, v)
 				continue
 			}
 			v.Username, v.Password = strings.TrimSpace(v.Username), plain
@@ -429,7 +512,17 @@ func readMavenSettings(file, home string, required bool) (settings, error) {
 		m.unresolved = interpolate(home, &m.ID, &m.URL, &m.MirrorOf)
 	}
 	s.interpolateProxies(home)
+	s.interpolateProfiles(home)
 	return s, nil
+}
+
+func (s *settings) interpolateProfiles(home string) {
+	for i := range s.Profiles {
+		s.Profiles[i].interpolate(home)
+	}
+	for i := range s.ActiveProfiles {
+		interpolate(home, &s.ActiveProfiles[i])
+	}
 }
 
 // readProperties reads an sbt credentials file as sbt's
@@ -584,6 +677,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 		c = cc
 	}
 	var note string
+	// withheld is true when the settings.xml server's username and
+	// password are held back (note says why).
+	withheld := false
 	for _, v := range s.Servers {
 		if v.ID == id {
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
@@ -597,6 +693,16 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 				c.source = "settings.xml server " + id
 				if v.file != "" {
 					c.source += " (" + v.file + ")"
+				}
+				switch why := s.originRefusal(v, u); {
+				case v.withheld != "":
+					note, withheld = v.withheld, true
+				case why != "":
+					// Maven 3.10 still sends the headers.
+					c.Username, c.Password = "", ""
+					note, withheld = why, true
+				case v.literal != "" && len(c.headers) > 0:
+					note = c.source + ": " + v.literal + " in a header value is not defined, so the value was sent as written, as Maven sends it"
 				}
 			}
 			break
@@ -615,6 +721,10 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	prefix := envPrefix(id)
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if (hasUser || hasPass) && withheld {
+		// The variables are sent in place of what was held back.
+		note = ""
+	}
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
