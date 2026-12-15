@@ -34,8 +34,9 @@ project (sbt build)
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle
   (Groovy and Kotlin DSL, version catalogs) are exported by running the tool.
-  Tested with sbt 1.9.9, 1.11.7, 1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.6.3,
-  3.8.8, 3.9.15 and 3.10.2 (3.6.3 is the oldest Maven jvmup runs), Gradle
+  Tested with sbt 1.9.9, 1.11.7, 1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.2.5,
+  3.5.4, 3.6.0, 3.6.2, 3.6.3, 3.8.8, 3.9.15, 3.10.2 and 3.10.3 (3.2.5 is the
+  oldest Maven jvmup runs), Gradle
   8.5, 9.8.1 and 9.9.3.
 * **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,
   Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld, Leiningen,
@@ -690,14 +691,17 @@ the repository root, counts as the build's wrapper.
 
 jvmup asks Maven for the effective POM and settings with maven-help-plugin.
 Version 3.6.0 of that plugin needs Maven 3.9.0, so for Maven 3.6.3 to 3.8.x
-jvmup runs 3.5.2 instead, the last release for older Maven. Both write the
-same model. The version is the wrapper's when `mvnw` runs the build;
-otherwise jvmup runs `mvn -v` first, a short start that reads no POM. When
-the version is not known, jvmup takes Maven 3.9 or later.
+jvmup runs 3.5.2 instead, and for Maven 3.2.5 to 3.6.2 it runs 3.3.0, the
+last release for each. All write the same model (checked with Maven 3.2.5,
+3.5.4, 3.6.0, 3.6.2, 3.8.8 and 3.10.3). The version is the wrapper's when
+`mvnw` runs the build; otherwise, also when `--command` names the Maven to
+run, jvmup runs `mvn -v` first, a short start that reads no POM. That
+version is the model's `toolVersion`. When the version is not known, jvmup
+takes Maven 3.9 or later.
 
-Maven 3.6.3 is the oldest Maven jvmup runs. With an older Maven it reads
+Maven 3.2.5 is the oldest Maven jvmup runs. With an older Maven it reads
 the POM files itself, as [below](#when-maven-cannot-build-the-model), and
-the error says to use Maven 3.6.3 or later.
+the error says to use Maven 3.2.5 or later.
 
 ### When Maven cannot build the model
 
@@ -772,8 +776,9 @@ its `errors` field, and exits `2` too; `jvmup check --model` on that model
 reports the error and exits `2` as well. Maven's effective settings are not
 available then, so jvmup reads the settings files itself. When Maven cannot
 start, `toolVersion` is the Maven wrapper's version, and is left out of the
-model when there is no wrapper, so plugin updates are not labelled with
-the Maven version they need.
+model when no wrapper runs the build (there is none, or `--command` names
+another Maven), so plugin updates are not labelled with the Maven version
+they need.
 
 ## scalafmt
 
@@ -1306,7 +1311,8 @@ script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
 
 jvmup splits `.mvn/maven.config` as the Maven that runs the build splits it
 (checked with Maven 3.8.8 and 3.10.3). The version is the model's
-`toolVersion`: the wrapper's Maven, else the Maven that ran. When it is not
+`toolVersion`: the wrapper's Maven when `mvnw` runs the build, else the Maven
+that ran (with `--command`, always the latter). When it is not
 known, jvmup reads the file as Maven 3.9 and later
 do: every current Maven does, and a file with one option or value per line
 reads the same under both rules.
@@ -1352,11 +1358,13 @@ decrypt it and sends it as written (trimmed), with or without
 If an encrypted password cannot be decrypted (no `settings-security.xml`, a
 master password that does not decrypt it, or Maven 4's
 `{[name=master,cipher=...]...}` format), jvmup does not send it: the
-server is skipped, and a 401 or 403 says why, naming the server and the
-file, never the password. A proxy is skipped the same way. Maven itself
-would send the encrypted text, which no repository accepts as a password.
-Give such a repository's credentials as `JVMUP_REPO_<ID>_USERNAME` and
-`_PASSWORD`.
+username and password are skipped, and a 401 or 403 says why, naming the
+server and the file, never the password. The server's
+[HTTP headers](#http-headers) are still sent, as Maven sends them
+(observed with Maven 3.8.8 and 3.10.3; jvmup 0.10.3 skipped them too). A proxy is skipped the same
+way. Maven itself would send the encrypted text as the password, which no
+repository accepts. Give such a repository's credentials as
+`JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
 
 A 401 or 403 names the file when it is not `~/.m2/settings.xml`
 (`settings.xml server corp (/home/me/.m2/corp-settings.xml)`), and says
@@ -1389,7 +1397,7 @@ for it) and a 401 or 403 from that repository names the variable. Other
 expressions, such as `${settings.localRepository}`, are not expanded and
 also make the entry ignored.
 
-**HTTP headers.** From 0.10.3 jvmup also sends the headers in a server's
+<a id="http-headers"></a>**HTTP headers.** From 0.10.3 jvmup also sends the headers in a server's
 `<configuration><httpHeaders>`, as Maven does, to the repository with that
 ID (or the mirror with that ID). This is how a GitLab package registry
 takes a token:
@@ -1413,11 +1421,74 @@ trimmed, `${env.NAME}` is expanded, the last of two headers with the same
 name wins, and an `Authorization` header replaces the username and
 password. A server for a mirrored repository's ID sends nothing to the
 mirror; the mirror's own ID counts. Maven does not decrypt an encrypted
-`{...}` header value, and jvmup sends it as written too. A header with an
-undefined variable makes jvmup ignore the whole server entry, as for a
-username (Maven would send the text `${env.NAME}`). Headers are read from
-Maven's effective settings and from the files, and like the username and
-password they apply to every build.
+`{...}` header value, and jvmup sends it as written too. A header value
+with an undefined variable is sent as written, with the text `${env.NAME}`,
+as Maven sends it, and a 401 or 403 names the variable (jvmup 0.10.3
+ignored the whole server entry). An undefined variable in a
+header name still makes jvmup ignore the entry, as for a username: Maven
+would send that name as written, which is not a valid HTTP header name.
+Headers are read from Maven's effective settings and from the files, and
+like the username and password they apply to every build.
+
+Wagon's legacy `<configuration><httpConfiguration>` headers, those of
+`<all>` and of `<get>` requests, are sent too when Maven reaches
+repositories with Wagon: Maven before 3.9, or Maven 3.9 and later with
+`-Dmaven.resolver.transport=wagon` (in `.mvn/maven.config`, `MAVEN_ARGS`,
+`.mvn/jvm.config`, `MAVEN_OPTS` or the properties of an active
+settings profile). As in Wagon, they win over `<httpHeaders>` of the same
+name, and `<get>`'s over `<all>`'s (observed with Maven 3.5.4, 3.6.0,
+3.6.2, 3.8.8 and 3.10.3). Maven 3.9 and later with their default transport
+ignore them, and so does jvmup. Maven 3.2.5 (Wagon 2.8) sends both values
+of a header named in both places; jvmup sends the `<httpConfiguration>`
+one.
+
+```xml
+<server>
+  <id>legacy</id>
+  <configuration>
+    <httpConfiguration>
+      <all>
+        <headers>
+          <property>
+            <name>X-Team</name>
+            <value>builds</value>
+          </property>
+        </headers>
+      </all>
+    </httpConfiguration>
+  </configuration>
+</server>
+```
+
+**Credentials bound to origins (Maven 3.10).** Maven 3.10 sends a server's
+username and password only to the origins (scheme, host and port) declared
+for its ID: those of the mirrors with that ID, of the repositories and
+plugin repositories of the settings profiles that `<activeProfiles>` names
+(not those turned on with `-P` or `<activation>`), of central
+(`https://repo.maven.apache.org`, unless such a profile declares
+`central`), and the server's own `<repositoryOrigins>`:
+
+```xml
+<server>
+  <id>corp</id>
+  <username>reader</username>
+  <password>secret</password>
+  <repositoryOrigins>
+    <repositoryOrigin>https://repo.example.com</repositoryOrigin>
+  </repositoryOrigins>
+</server>
+```
+
+When origins are declared for the ID and the repository's is not one of
+them, jvmup does not send the username and password either, and a 401 or
+403 says so; the server's headers are still sent, as Maven sends them.
+With `-Dmaven.repository.credentialScope=strict` (read from the same places
+as `maven.resolver.transport` above), an ID with no declared origin gets no
+username and password; with `=id`, Maven and jvmup match by ID only, as
+before 3.10 (observed with Maven 3.10.3; the code is in 3.10.2, not in
+3.9.16). jvmup applies this to Maven 3.10, and when the Maven version is
+not known. When no origin is declared for the ID, Maven sends the
+credentials and warns; jvmup sends them without a warning.
 
 ### 5. Gradle properties
 
@@ -2391,7 +2462,7 @@ deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_H
 version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
 jvmup .` on macOS), or update the tool.
 
-Maven 3.6.3 is the oldest Maven jvmup runs; with an older one (also
+Maven 3.2.5 is the oldest Maven jvmup runs; with an older one (also
 through `mvnw`) it reads the POM files itself and exits `2` (see [which
 Maven versions](supported-builds.md#which-maven-versions)).
 
@@ -2471,6 +2542,13 @@ A repository that takes a token in a header, such as a GitLab package
 registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
 of the `settings.xml` server with the repository's ID, as Maven does (see
 [HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
+
+`Maven does not send its username and password to https://...` means the
+build runs Maven 3.10, which binds server credentials to the origins
+declared for the server's ID; jvmup holds them back as Maven does. Add the
+origin to the server's `<repositoryOrigins>`, or set
+`maven.repository.credentialScope=id` (see [credentials bound to
+origins](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
 Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the
@@ -3097,7 +3175,7 @@ easiest way to see real examples.
 |---|---|---|
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
-| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. When Maven cannot start, it is the wrapper's version, or absent without a wrapper. |
+| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | shown to the user: in the text and Markdown report as `Warning: …` lines, and on stderr (`jvmup: warning: …`) with `--format json` and `jvmup export` |
@@ -3338,7 +3416,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. The command also runs `allCredentials` for each project and writes the host, realm, user and password of each entry to `credentials.json`, which jvmup creates empty with mode 0600 next to the model; jvmup puts them in the project's `Build` (never encoded), matched by host. The JVM's proxy system properties go the same way to `proxy.json`; see [proxies](repositories-and-credentials.md#proxies). |
 | Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so the `//|` header of `build.mill` is read instead. Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded), and are not asked for by `jvmup export`. If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). Mill itself is checked as `com.lihaoyi:mill-dist`. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
-| Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2, the last release for older Maven, on Maven 3.6.3 to 3.8; the version is the wrapper's when `mvnw` runs, else what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.6.3 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows. `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version of the Maven that ran, taken from the super POM's origin comments in the verbose effective POM (`org.apache.maven:maven-model-builder:3.9.11:super-pom`). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
+| Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2 on Maven 3.6.3 to 3.8; 3.3.0, the last release for older Maven, on Maven 3.2.5 to 3.6.2; the version is the wrapper's when `mvnw` runs, else (also with `--command`) what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.2.5 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows. `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version `mvn -v` gave, else the one the super POM's origin comments in the verbose effective POM name (`org.apache.maven:maven-model-builder:3.9.11:super-pom`; Maven 3.6.0 and older write none). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. Each build also writes the username and password configured for each of its Maven repositories (project, settings, plugin and buildscript repositories) to its own `credentials*.json`, created with mode 0600 where the file system has POSIX permissions; jvmup matches them to the merged model's repositories by name, or by host where names collide, and puts them in the project's `Build` (never encoded). See [credentials Gradle and sbt resolved](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved). A repository whose credentials the script cannot read on this Gradle version is written, by name and class name only, to `problems*.json` and becomes a warning. The main build writes the JVM's proxy system properties to `proxy.json` (0600); see [proxies](repositories-and-credentials.md#proxies). |
 
 The physical artifact name is computed by the exporter: `cats-core_2.13`,

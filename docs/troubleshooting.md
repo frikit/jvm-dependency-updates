@@ -145,6 +145,13 @@ registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
 of the `settings.xml` server with the repository's ID, as Maven does (see
 [HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
+`Maven does not send its username and password to https://...` means the
+build runs Maven 3.10, which binds server credentials to the origins
+declared for the server's ID; jvmup holds them back as Maven does. Add the
+origin to the server's `<repositoryOrigins>`, or set
+`maven.repository.credentialScope=id` (see [credentials bound to
+origins](repositories-and-credentials.md#4-maven-settingsxml-servers)).
+
 Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the
 `JVMUP_REPO_*` variables: jvmup only knows Gradle's `<name>Username` and

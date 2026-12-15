@@ -1,0 +1,281 @@
+package metadata
+
+import (
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// mavenRequest makes one metadata request to repository id at the header
+// server with the settings files and options given, and returns the headers
+// of the first request and the error.
+func mavenRequest(t *testing.T, s *headerServer, id string, files map[string]string, opts Options) (http.Header, error) {
+	t.Helper()
+	home := t.TempDir()
+	dir := t.TempDir()
+	for name, content := range files {
+		root := home
+		if strings.HasPrefix(name, ".mvn/") {
+			root = dir
+		}
+		writeFiles(t, root, map[string]string{name: strings.ReplaceAll(content, "@URL@", s.URL)})
+	}
+	opts.HomeDir, opts.Tool, opts.ProjectDir = home, "maven", dir
+	_, err := NewClient(opts).Versions(t.Context(), model.Repository{ID: id, URL: s.URL + "/m2"}, "g", "a")
+	reqs := s.requests()
+	if len(reqs) == 0 {
+		t.Fatal("no request")
+	}
+	return reqs[0], err
+}
+
+// A server whose password cannot be decrypted still sends its headers, as
+// Maven 3.8.8 and 3.10.3 do; jvmup never sends the ciphertext, which Maven
+// sends as the password, and the 401 says why (#23).
+func TestUndecryptablePasswordKeepsHeaders(t *testing.T) {
+	isolateMaven(t)
+	server := `<server><id>corp</id><username>u</username><password>` + testSecretEncrypted + `</password>
+<configuration><httpHeaders><property><name>Private-Token</name><value>s3cret-t</value></property></httpHeaders></configuration></server>`
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		build    string
+		accepted bool
+	}{
+		{name: "settings.xml", files: map[string]string{".m2/settings.xml": "<settings><servers>" + server + "</servers></settings>"}, accepted: true},
+		{name: "effective settings", build: "<settings><servers>" + server + "</servers></settings>", accepted: true},
+		{name: "rejected", files: map[string]string{".m2/settings.xml": "<settings><servers>" + server + "</servers></settings>"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newHeaderServer(t, func(h http.Header) bool { return tc.accepted && h.Get("Private-Token") == "s3cret-t" })
+			opts := Options{ToolVersion: "3.10.3"}
+			if tc.build != "" {
+				opts.Build = &model.BuildConfig{MavenSettings: []byte(tc.build)}
+			}
+			got, err := mavenRequest(t, s, "corp", tc.files, opts)
+			if got.Get("Private-Token") != "s3cret-t" || got.Get("Authorization") != "" {
+				t.Errorf("headers %v", got)
+			}
+			if tc.accepted && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.accepted && (err == nil || !strings.Contains(err.Error(), "(settings.xml server corp sent its headers only: its password is encrypted and cannot be decrypted: ") ||
+				strings.Contains(err.Error(), "4BZF22") || strings.Contains(err.Error(), "s3cret")) {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
+}
+
+// Wagon's legacy <httpConfiguration> headers of all and GET requests go
+// with <httpHeaders> when Wagon is the transport: Maven before 3.9, or
+// maven.resolver.transport=wagon. They win over <httpHeaders>, and GET's
+// over all's; Maven 3.9 and later send only <httpHeaders> otherwise
+// (observed with 3.5.4, 3.6.0, 3.6.2, 3.8.8, 3.9.16 and 3.10.3) (#23).
+func TestWagonHTTPConfigurationHeaders(t *testing.T) {
+	isolateMaven(t)
+	server := `<server><id>corp</id><configuration>
+<httpHeaders><property><name>X-New</name><value>n</value></property><property><name>X-Both</name><value>from-httpHeaders</value></property></httpHeaders>
+<httpConfiguration>
+<all><headers><property><name>X-All</name><value>a</value></property><property><name>X-Both</name><value>from-all</value></property><property><name>X-AllGet</name><value>all</value></property></headers></all>
+<get><headers><property><name>X-Get</name><value>g</value></property><property><name>X-AllGet</name><value>get</value></property></headers></get>
+<head><headers><property><name>X-Head</name><value>h</value></property></headers></head>
+<put><headers><property><name>X-Put</name><value>p</value></property></headers></put>
+</httpConfiguration></configuration></server>`
+	settingsXML := "<settings><servers>" + server + "</servers>%s</settings>"
+	wagon := map[string]string{"X-New": "n", "X-Both": "from-all", "X-All": "a", "X-AllGet": "get", "X-Get": "g", "X-Head": "", "X-Put": ""}
+	native := map[string]string{"X-New": "n", "X-Both": "from-httpHeaders", "X-All": "", "X-AllGet": "", "X-Get": "", "X-Head": "", "X-Put": ""}
+	for _, tc := range []struct {
+		name, version, profiles string
+		files                   map[string]string
+		env                     map[string]string
+		effective               bool
+		want                    map[string]string
+	}{
+		{name: "Maven 3.8", version: "3.8.8", want: wagon},
+		{name: "Maven 3.8, effective settings", version: "3.8.8", effective: true, want: wagon},
+		{name: "Maven 3.10", version: "3.10.3", want: native},
+		{name: "Maven 3.9", version: "3.9.16", want: native},
+		{name: "unknown version", want: native},
+		{name: "maven.config", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n"}, want: wagon},
+		{name: "MAVEN_ARGS", version: "3.10.3", env: map[string]string{"MAVEN_ARGS": "-Dmaven.resolver.transport=wagon"}, want: wagon},
+		{name: "MAVEN_OPTS", version: "3.10.3", env: map[string]string{"MAVEN_OPTS": "-Dmaven.resolver.transport=wagon"}, want: wagon},
+		{name: "MAVEN_ARGS wins", version: "3.10.3", env: map[string]string{"MAVEN_OPTS": "-Dmaven.resolver.transport=wagon", "MAVEN_ARGS": "-Dmaven.resolver.transport=native"}, want: native},
+		{name: "settings profile", version: "3.10.3", profiles: `<profiles><profile><id>w</id><properties><maven.resolver.transport>wagon</maven.resolver.transport></properties></profile></profiles><activeProfiles><activeProfile>w</activeProfile></activeProfiles>`, want: wagon},
+		{name: "inactive settings profile", version: "3.10.3", profiles: `<profiles><profile><id>w</id><properties><maven.resolver.transport>wagon</maven.resolver.transport></properties></profile></profiles>`, want: native},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			s := newHeaderServer(t, func(http.Header) bool { return true })
+			files := map[string]string{}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			text := strings.Replace(settingsXML, "%s", tc.profiles, 1)
+			opts := Options{ToolVersion: tc.version}
+			if tc.effective {
+				opts.Build = &model.BuildConfig{MavenSettings: []byte(text)}
+			} else {
+				files[".m2/settings.xml"] = text
+			}
+			got, err := mavenRequest(t, s, "corp", files, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, v := range tc.want {
+				if got.Get(name) != v {
+					t.Errorf("%s: got %q, want %q", name, got.Get(name), v)
+				}
+			}
+		})
+	}
+}
+
+// Maven 3.10 sends a server's username and password only to the origins
+// declared for its ID (mirrors, repositories of <activeProfiles> profiles,
+// central, <repositoryOrigins>), and with
+// maven.repository.credentialScope=strict only when some origin is
+// declared; its headers go either way (observed with Maven 3.10.3) (#23).
+func TestMavenCredentialScope(t *testing.T) {
+	isolateMaven(t)
+	const basic = "Basic dTpzM2NyZXQtcA=="
+	server := func(id, extra string) string {
+		return `<server><id>` + id + `</id><username>u</username><password>s3cret-p</password>` + extra + `
+<configuration><httpHeaders><property><name>X-Team</name><value>t</value></property></httpHeaders></configuration></server>`
+	}
+	settingsXML := func(servers, rest string) string {
+		return "<settings><servers>" + servers + "</servers>" + rest + "</settings>"
+	}
+	origins := func(list ...string) string {
+		var b strings.Builder
+		for _, o := range list {
+			b.WriteString("<repositoryOrigin>" + o + "</repositoryOrigin>")
+		}
+		return "<repositoryOrigins>" + b.String() + "</repositoryOrigins>"
+	}
+	activeRepo := `<profiles><profile><id>p</id><repositories><repository><id>corp</id><url>@URL@/m2</url></repository></repositories></profile></profiles>`
+	for _, tc := range []struct {
+		name, version, id, settings string
+		files                       map[string]string
+		env                         map[string]string
+		effective                   bool
+		auth                        string // the Authorization sent
+		err                         string // in the 401 error
+	}{
+		{name: "no origin declared", settings: settingsXML(server("corp", ""), ""), auth: basic},
+		{name: "strict", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("corp", ""), ""),
+			err:      "settings.xml server corp: Maven does not send its username and password to http://127.0.0.1:"},
+		{name: "strict in MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Dmaven.repository.credentialScope=strict"},
+			settings: settingsXML(server("corp", ""), ""), err: "with maven.repository.credentialScope=strict"},
+		{name: "strict in an active profile", settings: settingsXML(server("corp", ""),
+			`<profiles><profile><id>p</id><properties><maven.repository.credentialScope>strict</maven.repository.credentialScope></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`),
+			err: "with maven.repository.credentialScope=strict"},
+		{name: "strict in a default profile", settings: settingsXML(server("corp", ""),
+			`<profiles><profile><id>p</id><activation><activeByDefault>true</activeByDefault></activation><properties><maven.repository.credentialScope>strict</maven.repository.credentialScope></properties></profile></profiles>`),
+			err: "with maven.repository.credentialScope=strict"},
+		{name: "default profile turned off", files: map[string]string{".mvn/maven.config": "-P\n!p\n"}, settings: settingsXML(server("corp", ""),
+			`<profiles><profile><id>p</id><activation><activeByDefault>true</activeByDefault></activation><properties><maven.repository.credentialScope>strict</maven.repository.credentialScope></properties></profile></profiles>`),
+			auth: basic},
+		{name: "strict on Maven 3.9", version: "3.9.16", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("corp", origins("https://other.example")), ""), auth: basic},
+		{name: "other origin", settings: settingsXML(server("corp", origins("https://other.example", "http://127.0.0.1:1")), ""),
+			err: ", as the origins declared for this ID are https://other.example, http://127.0.0.1:1; add http://127.0.0.1:"},
+		{name: "other origin, effective settings", effective: true, settings: settingsXML(server("corp", origins("https://other.example")), ""),
+			err: "settings.xml server corp (Maven's effective settings): Maven does not send"},
+		{name: "other origin, id scope", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=id\n"},
+			settings: settingsXML(server("corp", origins("https://other.example")), ""), auth: basic},
+		{name: "declared origin", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("corp", origins("HTTP://@HOST@/some/path")), ""), auth: basic},
+		{name: "repository of an active profile", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("corp", ""), activeRepo+`<activeProfiles><activeProfile>p</activeProfile></activeProfiles>`), auth: basic},
+		{name: "repository of a profile named with -P", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n-Pp\n"},
+			settings: settingsXML(server("corp", ""), activeRepo), err: "with maven.repository.credentialScope=strict"},
+		{name: "mirror", id: "corp", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("mir", ""), `<mirrors><mirror><id>mir</id><mirrorOf>corp</mirrorOf><url>@URL@/m2</url></mirror></mirrors>`), auth: basic},
+		{name: "central", id: "central", settings: settingsXML(server("central", ""), ""),
+			err: "settings.xml server central: Maven does not send its username and password to http://127.0.0.1:"},
+		{name: "central redefined in an active profile", id: "central", settings: settingsXML(server("central", ""),
+			`<profiles><profile><id>p</id><repositories><repository><id>central</id><url>@URL@/m2</url></repository></repositories></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`),
+			auth: basic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
+			u, _ := url.Parse(s.URL)
+			text := strings.ReplaceAll(tc.settings, "@HOST@", u.Host)
+			files := map[string]string{}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			version := tc.version
+			if version == "" {
+				version = "3.10.3"
+			}
+			opts := Options{ToolVersion: version}
+			if tc.effective {
+				opts.Build = &model.BuildConfig{MavenSettings: []byte(strings.ReplaceAll(text, "@URL@", s.URL))}
+			} else {
+				files[".m2/settings.xml"] = text
+			}
+			id := tc.id
+			if id == "" {
+				id = "corp"
+			}
+			got, err := mavenRequest(t, s, id, files, opts)
+			if got.Get("Authorization") != tc.auth || got.Get("X-Team") != "t" {
+				t.Errorf("Authorization %q, X-Team %q", got.Get("Authorization"), got.Get("X-Team"))
+			}
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			if err != nil && strings.Contains(err.Error(), "s3cret") {
+				t.Errorf("secret in error %q", err)
+			}
+		})
+	}
+}
+
+func TestMavenOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Repo.Example:443/m2": "https://repo.example",
+		"http://repo.example:80":      "http://repo.example",
+		"https://repo.example:80/x":   "https://repo.example:80",
+		"HTTP://127.0.0.1:8081/a/b":   "http://127.0.0.1:8081",
+		"https://u:p@repo.example/m2": "https://repo.example",
+		"https://[::1]:8443/m2":       "https://[::1]:8443",
+		"repo.example":                "",
+		"file:///tmp/repo":            "",
+		"${env.UNSET}":                "",
+	} {
+		if got := mavenOrigin(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	for v, want := range map[string]bool{"": true, "3.10.0": true, "3.10.3": true, "3.10.0-rc-1": true, "3.9.16": false, "3.8.8": false, "4.0.0": false, "4.0.0-rc-5": false} {
+		if got := originScoped(v); got != want {
+			t.Errorf("originScoped(%q) = %v", v, got)
+		}
+	}
+	active, inactive := profileOptions([]string{"-Pa,!b", "--activate-profiles", "+c,-d,?e"})
+	if want := []string{"a", "c", "e"}; !slices.Equal(sortedKeys(active), want) || !slices.Equal(sortedKeys(inactive), []string{"b", "d"}) {
+		t.Errorf("active %v, inactive %v", active, inactive)
+	}
+}
+
+func sortedKeys(m map[string]bool) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
