@@ -137,7 +137,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 |---|---|---|
 | `id` | no | the build's name for it; used for credentials and mirrors. Must not contain credentials. |
 | `url` | yes | base URL (`https://`, `http://` or `file:`); userinfo is stripped from reports |
-| `layout` | no | `maven` (default) or `ivy` (sbt's Ivy-style patterns) |
+| `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
 
 `content` has `include` and `exclude` lists of rules and two flags. A

@@ -586,9 +586,15 @@ Your build files are not changed.
   list where that cannot be done (a `repositoriesTask` that changes the
   defaults themselves) keeps the module's `repositories` task, with a
   warning; dependencies missing from it are unchecked, not missing.
-  On Mill 1.0.0 to 1.0.5, the `repositories.default` of a scala-cli
-  `config.json` wins over `COURSIER_REPOSITORIES`, so the plugin cannot be
-  loaded there: the fallback below applies.
+  A scala-cli `config.json` with `repositories.default` does not stop
+  the plugin on Mill 1.0.1 and later, which read `COURSIER_REPOSITORIES`
+  first (checked with 1.0.1, 1.0.5 and 1.4.1). Mill 1.0.0 cannot load any
+  build with such a file: its coursier (2.1.25-M13) replaces every
+  repository list with those repositories, Mill's own internal one too,
+  so even `mill resolve __` fails (`mill-internal::0+mill-internal`
+  not found), and so does jvmup. Upgrade Mill, or unset
+  `repositories.default` (or point `SCALA_CLI_CONFIG` at another file)
+  for that build.
 * **Side effects.** Mill runs without its daemon for that one run, so a
   running daemon keeps its loaded build. The run writes the meta-build's
   and the evaluated tasks' entries in `out/`, and the plugin's own
