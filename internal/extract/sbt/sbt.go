@@ -190,7 +190,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		p.Build.ProxyProperties = props
 	}
 	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
-	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories, ivy(raw.Meta.UseCoursier)))
+	// sbt-scalafmt downloads it with coursier whatever useCoursier says
+	// (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6); the row
+	// joins the meta-build's module, and so its repositories, when there is
+	// one.
+	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories, false))
 	return p, nil
 }
 

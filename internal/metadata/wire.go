@@ -139,7 +139,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 	case "ant":
 		// Ivy's BasicURLHandler (the JDK's Basic authentication) and the
 		// Maven Resolver Ant Tasks: ISO-8859-1. Ivy's own credentials
-		// follow the challenge (model.Credential.ChallengeCharset).
+		// follow the challenge (model.Credential.ChallengeCharset). With
+		// Apache HttpClient on its class path Ivy sends US-ASCII instead
+		// (observed with Ivy 2.6.0 and HttpClient 4.5.14); jvmup does not
+		// read Ant's class path.
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
@@ -158,7 +161,7 @@ type mavenWire struct {
 
 // forRepo returns the encoding Maven uses for repository id (the mirror's
 // ID when a mirror stands in), as its resolver configuration sets it
-// (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3):
+// (observed with Maven 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3):
 //
 //   - maven.resolver.transport=wagon sends as Maven 3.8 does.
 //   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver

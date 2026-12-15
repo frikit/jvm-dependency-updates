@@ -244,6 +244,10 @@ func TestMavenForRepo(t *testing.T) {
 		{name: "an unknown charset changes nothing", version: "3.10.3", props: map[string]string{"aether.transport.http.credentialEncoding": "x-unknown"}, basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "3.9 preemptiveAuth: US-ASCII, proxy unchanged", version: "3.9.16", props: map[string]string{"aether.connector.http.preemptiveAuth": "true", "aether.connector.http.credentialEncoding": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
 		{name: "3.10.2 preemptiveAuth", version: "3.10.2", props: map[string]string{"aether.transport.http.preemptiveAuth": "TRUE"}, basic: asciiBytes, proxy: latin1Bytes},
+		// Observed with 3.10.0 (resolver 2.0.24) and 3.10.1 (2.0.25), also
+		// with the .corp suffix (#37).
+		{name: "3.10.0 preemptiveAuth over credentialEncoding", version: "3.10.0", props: map[string]string{"aether.transport.http.preemptiveAuth": "true", "aether.transport.http.credentialEncoding": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
+		{name: "3.10.1 preemptiveAuth for the repository", version: "3.10.1", props: map[string]string{"aether.transport.http.preemptiveAuth.corp": "true", "aether.transport.http.credentialEncoding.corp": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
 		{name: "3.10.3 preemptiveAuth follows credentialEncoding", version: "3.10.3", props: map[string]string{"aether.transport.http.preemptiveAuth": "true", "aether.transport.http.credentialEncoding": "UTF-8"}, basic: utf8Bytes, proxy: utf8Bytes},
 		{name: "3.10.2 ignores the 3.9 name", version: "3.10.2", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "preemptiveAuth false", version: "3.9.11", props: map[string]string{"aether.connector.http.preemptiveAuth": "false"}, basic: latin1Bytes, proxy: latin1Bytes},
