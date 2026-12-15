@@ -499,7 +499,7 @@ func TestUserinfoOnTheWire(t *testing.T) {
 }
 
 // A tool whose Basic authentication answers a challenge through the JDK's
-// Authenticator or sbt's Ivy (OkHttp) sends ISO-8859-1, and UTF-8 when the
+// Authenticator or sbt's Ivy sends ISO-8859-1, and UTF-8 when the
 // challenge has charset="UTF-8" (#22; observed with sbt 1.11.7 and
 // useCoursier := false, and with Ivy 2.6.0 in Groovy's Grape on JDK 21).
 // Maven and coursier do not follow the challenge.

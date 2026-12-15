@@ -95,10 +95,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 	w := wire{tool: toolName(tool)}
 	switch tool {
 	case "gradle":
-		// Apache HttpClient 4's BasicScheme with no charset: US-ASCII, also
-		// for the proxy and for userinfo, which wins over the repository's
-		// credentials; a challenge's charset is ignored (observed with
-		// Gradle 8.5 and 9.9.4).
+		// Apache HttpClient 4's BasicScheme with no charset: US-ASCII
+		// (observed with Gradle 8.5 and 9.9.4), also for the proxy and for
+		// userinfo, which wins over the repository's credentials; a
+		// challenge's charset is ignored (observed with 9.9.4).
 		w.basic, w.header, w.proxy = asciiBytes, httpcoreBytes, asciiBytes
 		w.userinfoFirst = true
 	case "maven":
@@ -115,9 +115,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		}
 	case "sbt":
 		// coursier and Ivy both leave userinfo out (observed with sbt
-		// 1.11.7). Ivy (useCoursier := false) answers a challenge through
-		// OkHttp's JavaNetAuthenticator: ISO-8859-1, UTF-8 when the
-		// challenge asks.
+		// 1.11.7). Ivy (useCoursier := false) waits for the challenge and
+		// answers ISO-8859-1, or UTF-8 when the challenge asks for it
+		// (observed with 1.11.7).
 		w.userinfo = userinfoNone
 		if o.ivy {
 			w.basic, w.challenge = latin1Bytes, true

@@ -1987,12 +1987,14 @@ jvmup does too:
   credentials with the first request as US-ASCII, whatever
   `credentialEncoding` says, in Maven 3.9 and in 3.10 before 3.10.3
   (maven-resolver before 2.0.27); Maven 3.10.3 keeps `credentialEncoding`.
-  The proxy's credentials are not affected.
+  The proxy's credentials are not affected (observed with 3.9.11, 3.9.16,
+  3.10.2 and 3.10.3).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `MAVEN_OPTS`, `.mvn/jvm.config` and `JAVA_TOOL_OPTIONS`.
 It does not see `-D` options typed on the `mvn` command line, nor
-properties of active `settings.xml` profiles, which Maven also reads.
+properties of active `settings.xml` profiles, which Maven also reads
+(checked with 3.10.3); set them in one of the places above instead.
 
 ### When a repository refuses
 
