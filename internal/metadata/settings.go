@@ -67,6 +67,8 @@ type server struct {
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
 	optional bool
+	// challenge is model.Credential's ChallengeCharset.
+	challenge bool
 }
 
 // String and GoString leave the secrets out of %v.
@@ -776,7 +778,7 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 
 func fromBuild(bc model.Credential) server {
 	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
-		source: bc.Source, realm: bc.Realm, optional: bc.Optional}
+		source: bc.Source, realm: bc.Realm, optional: bc.Optional, challenge: bc.ChallengeCharset}
 }
 
 // coursierFor returns the first coursier credential for u with this realm

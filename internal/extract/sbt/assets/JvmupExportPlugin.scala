@@ -16,6 +16,8 @@ object JvmupExportPlugin extends AutoPlugin {
       val e = Project.extract(s)
       val refs = e.structure.allProjectRefs
       val (cross, warnings) = JvmupCross.builds(e, s, refs)
+      // useCoursier (sbt 1.3 to 1.x), looked up by name: sbt 2 has no Ivy.
+      val useCoursierKey = e.structure.index.keyMap.get("useCoursier").map(k => SettingKey(k.asInstanceOf[AttributeKey[Boolean]]))
       val modules = refs.map { ref =>
         def opt[T](k: SettingKey[T]): Option[T] = e.getOpt(ref / k)
         val sv = opt(scalaVersion).getOrElse("")
@@ -43,7 +45,8 @@ object JvmupExportPlugin extends AutoPlugin {
           "scalaBinaryVersion" -> JvmupJson.q(sbv),
           "dependencies" -> deps.mkString("[", ",", "]"),
           "repositories" -> JvmupJson.repos(repos),
-          "crossBuilds" -> cross.getOrElse(ref, Nil).mkString("[", ",", "]")
+          "crossBuilds" -> cross.getOrElse(ref, Nil).mkString("[", ",", "]"),
+          "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" })
         ))
       }
       val json = JvmupJson.obj(Seq(

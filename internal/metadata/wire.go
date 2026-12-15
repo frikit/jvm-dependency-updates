@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -44,34 +45,97 @@ const (
 type wire struct {
 	tool          string // the tool's name, for messages
 	basic, header charset
+	// proxy is how the tool encodes the credentials of an HTTP proxy
+	// (Proxy-Authorization).
+	proxy charset
+	// challenge and proxyChallenge say that Basic authentication to the
+	// repository and to the proxy follows the server's challenge: sent as
+	// ISO-8859-1, as UTF-8 when the 401 (407) challenge has
+	// charset="UTF-8", as the JDK's Authenticator and sbt's Ivy do.
+	challenge, proxyChallenge bool
+	// userinfo is how the tool sends a user and password written into
+	// the repository URL; userinfoFirst says that they win over the
+	// credentials configured for the repository.
+	userinfo      userinfoMode
+	userinfoFirst bool
+	// maven holds the resolver configuration of a Maven 3.9 or later
+	// build, whose encoding depends on the repository (forRepo).
+	maven *mavenWire
+}
+
+// userinfoMode is how a tool sends the userinfo of a repository URL.
+type userinfoMode int
+
+const (
+	// userinfoDecoded sends it percent-decoded, as Basic authentication
+	// in the tool's charset; net/http does the same.
+	userinfoDecoded userinfoMode = iota
+	// userinfoRaw sends it as written, percent escapes and all.
+	userinfoRaw
+	// userinfoNone does not send it.
+	userinfoNone
+)
+
+// wireOptions is what the build tells about its HTTP client beyond the
+// tool and its version.
+type wireOptions struct {
+	// ivy is set for an sbt build that resolves with Ivy
+	// (useCoursier := false).
+	ivy bool
+	// maven are the resolver configuration properties of a Maven build
+	// (mavenResolverProperties).
+	maven map[string]string
 }
 
 // wireFor returns the encoding of the tool at this version ("" if not
 // known). Other tools send UTF-8: coursier (sbt, Mill, scala-cli, bleep,
 // Pants), bld and Amper encode Basic authentication as UTF-8, and Bazel and
 // Please send the bytes of the file as they are.
-func wireFor(tool, toolVersion string) wire {
+func wireFor(tool, toolVersion string, o wireOptions) wire {
 	w := wire{tool: toolName(tool)}
 	switch tool {
 	case "gradle":
-		// Apache HttpClient 4's BasicScheme with no charset: US-ASCII
-		// (observed with Gradle 8.5 and 9.9.4).
-		w.basic, w.header = asciiBytes, httpcoreBytes
+		// Apache HttpClient 4's BasicScheme with no charset: US-ASCII, also
+		// for the proxy and for userinfo, which wins over the repository's
+		// credentials; a challenge's charset is ignored (observed with
+		// Gradle 8.5 and 9.9.4).
+		w.basic, w.header, w.proxy = asciiBytes, httpcoreBytes, asciiBytes
+		w.userinfoFirst = true
 	case "maven":
-		// Maven 3.9 and later: maven-resolver's credentialEncoding,
-		// ISO-8859-1 (observed with 3.9.11 and 3.10.3). Maven 3.8 (Wagon)
-		// sends UTF-8 (observed with 3.8.8).
-		w.basic, w.header = latin1Bytes, httpcoreBytes
+		w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
 		if toolVersion != "" && version.Compare(toolVersion, "3.9.0") < 0 {
-			w.basic = utf8Bytes
+			// Maven 3.8 (Wagon): UTF-8 to the repository, US-ASCII to the
+			// proxy, userinfo as written (observed with 3.8.8).
+			w.basic, w.proxy, w.userinfo = utf8Bytes, asciiBytes, userinfoRaw
+		} else {
+			// Maven 3.9 and later: maven-resolver's credentialEncoding,
+			// ISO-8859-1 by default (observed with 3.9.11 and 3.10.3), and
+			// its options per repository (forRepo).
+			w.maven = &mavenWire{version: toolVersion, props: o.maven}
 		}
+	case "sbt":
+		// coursier and Ivy both leave userinfo out (observed with sbt
+		// 1.11.7). Ivy (useCoursier := false) answers a challenge through
+		// OkHttp's JavaNetAuthenticator: ISO-8859-1, UTF-8 when the
+		// challenge asks.
+		w.userinfo = userinfoNone
+		if o.ivy {
+			w.basic, w.challenge = latin1Bytes, true
+		}
+	case "mill", "scala-cli", "pants", "bazel":
+		// coursier's proxy Authenticator: the JDK's Basic authentication
+		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill and
+		// scala-cli send userinfo as written; their exporters turn it into
+		// credentials.
+		w.proxy, w.proxyChallenge = latin1Bytes, true
 	case "leiningen", "clojure", "scripts":
 		// maven-resolver's Apache transport (Leiningen, tools.deps, JBang,
 		// Kotlin scripts) and Ivy through the JDK (Groovy Grape): ISO-8859-1.
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 	case "ant":
 		// Ivy's BasicURLHandler (the JDK's Basic authentication) and the
-		// Maven Resolver Ant Tasks: ISO-8859-1.
+		// Maven Resolver Ant Tasks: ISO-8859-1. Ivy's own credentials
+		// follow the challenge (model.Credential.ChallengeCharset).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
@@ -79,6 +143,72 @@ func wireFor(tool, toolVersion string) wire {
 		w.basic, w.header = utf8Bytes, jdkBytes
 	}
 	return w
+}
+
+// mavenWire is the configuration of maven-resolver that decides how Maven
+// 3.9 and later send credentials.
+type mavenWire struct {
+	version string
+	props   map[string]string
+}
+
+// forRepo returns the encoding Maven uses for repository id (the mirror's
+// ID when a mirror stands in), as its resolver configuration sets it
+// (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3):
+//
+//   - maven.resolver.transport=wagon sends as Maven 3.8 does.
+//   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver
+//     1.9; aether.transport.http.* in 3.10, resolver 2), for the
+//     repository (with the suffix .<id>) or for all, sets the charset of
+//     Basic authentication, of the proxy's credentials and of userinfo.
+//   - preemptiveAuth sends Basic authentication with the first request as
+//     US-ASCII, whatever credentialEncoding says, before resolver 2.0.27
+//     (Maven 3.10.3); the proxy's credentials are not affected.
+func (w wire) forRepo(id string) wire {
+	m := w.maven
+	if m == nil {
+		return w
+	}
+	if strings.EqualFold(strings.TrimSpace(m.props["maven.resolver.transport"]), "wagon") {
+		w.basic, w.proxy, w.userinfo = utf8Bytes, asciiBytes, userinfoRaw
+		return w
+	}
+	prefix := "aether.transport.http."
+	resolver19 := m.version != "" && version.Compare(m.version, "3.10.0") < 0
+	if resolver19 {
+		prefix = "aether.connector.http."
+	}
+	get := func(key string) (string, bool) {
+		if v, ok := m.props[key+"."+id]; ok && id != "" {
+			return v, true
+		}
+		v, ok := m.props[key]
+		return v, ok
+	}
+	if v, ok := get(prefix + "credentialEncoding"); ok {
+		if cs, known := javaCharset(v); known {
+			w.basic, w.proxy = cs, cs
+		}
+	}
+	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") &&
+		(resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0) {
+		w.basic = asciiBytes
+	}
+	return w
+}
+
+// javaCharset maps a Java charset name (or alias) to the charsets jvmup
+// knows.
+func javaCharset(name string) (charset, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "utf-8", "utf8", "unicode-1-1-utf-8":
+		return utf8Bytes, true
+	case "iso-8859-1", "iso8859-1", "iso8859_1", "iso_8859_1", "iso_8859-1", "8859_1", "latin1", "l1", "iso-latin-1", "ibm819", "cp819", "csisolatin1", "819", "iso-ir-100":
+		return latin1Bytes, true
+	case "us-ascii", "ascii", "us", "iso646-us", "ascii7", "646", "cp367", "ibm367", "csascii", "default", "iso_646.irv:1983", "ansi_x3.4-1968", "ansi_x3.4-1986", "iso_646.irv:1991", "iso-ir-6":
+		return asciiBytes, true
+	}
+	return utf8Bytes, false
 }
 
 // errUnsendable says that the tool cannot send a header value at all.
@@ -120,25 +250,39 @@ func encode(s string, cs charset, http2 bool) (out string, replaced bool, err er
 }
 
 // basicAuth returns the Authorization value for the username and password.
-func (w wire) basicAuth(user, pass string) string {
-	raw, _, _ := encode(user+":"+pass, w.basic, false)
+func (w wire) basicAuth(user, pass string) string { return basicValue(user, pass, w.basic) }
+
+// proxyAuth returns the Proxy-Authorization value for the proxy's username
+// and password; utf8 says that the proxy asked for UTF-8 and the tool
+// follows that.
+func (w wire) proxyAuth(user, pass string, utf8 bool) string {
+	cs := w.proxy
+	if utf8 && w.proxyChallenge {
+		cs = utf8Bytes
+	}
+	return basicValue(user, pass, cs)
+}
+
+func basicValue(user, pass string, cs charset) string {
+	raw, _, _ := encode(user+":"+pass, cs, false)
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(raw))
 }
 
 // http2 reports whether the JDK's HttpClient would use HTTP/2 for u, which it
-// asks for by default: over TLS, when the server agrees, as Go's client does
-// (jvmup assumes it does); over plain HTTP the JDK stays on HTTP/1.1.
+// asks for by default: over TLS, when the server agrees, as Go's client does;
+// over plain HTTP the JDK stays on HTTP/1.1. Whether the server agrees is
+// known once it answered (Client.send).
 func http2(u *url.URL) bool { return strings.EqualFold(u.Scheme, "https") }
 
 // authorize puts cred's Basic authentication and headers on req as the tool
-// sends them. An Authorization header replaces Basic authentication; a
-// second one (cred.extraAuthorization, JeKa's named repositories) follows
-// it. The error never quotes a value.
-func (w wire) authorize(req *http.Request, cred server) error {
+// sends them; h2 says that the JDK's HttpClient would use HTTP/2. An
+// Authorization header replaces Basic authentication; a second one
+// (cred.extraAuthorization, JeKa) follows it. The error never quotes a
+// value.
+func (w wire) authorize(req *http.Request, cred server, h2 bool) error {
 	if cred.Username != "" {
 		req.Header.Set("Authorization", w.basicAuth(cred.Username, cred.Password))
 	}
-	h2 := http2(req.URL)
 	for _, name := range slices.Sorted(maps.Keys(cred.headers)) {
 		v, _, err := encode(cred.headers[name], w.header, h2)
 		if err != nil {
@@ -156,14 +300,60 @@ func (w wire) authorize(req *http.Request, cred server) error {
 	return nil
 }
 
+// protocolMatters reports whether cred's headers go out differently over
+// HTTP/1.1 and HTTP/2.
+func (w wire) protocolMatters(cred server) bool {
+	if w.header != jdkBytes {
+		return false
+	}
+	for _, v := range append(slices.Collect(maps.Values(cred.headers)), cred.extraAuthorization) {
+		h1, _, _ := encode(v, w.header, false)
+		h2, _, _ := encode(v, w.header, true)
+		if h1 != h2 {
+			return true
+		}
+	}
+	return false
+}
+
+// followChallenge returns the wire to answer a 401 with: UTF-8 when the
+// tool follows the challenge's charset (w.challenge) and the Basic
+// challenge asks for it, and whether that changes the bytes of cred.
+func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
+	if !w.challenge || cred.Username == "" || !basicUTF8(challenges) {
+		return w, false
+	}
+	u := w
+	u.basic = utf8Bytes
+	return u, u.basicAuth(cred.Username, cred.Password) != w.basicAuth(cred.Username, cred.Password)
+}
+
+// basicUTF8 reports whether a Basic challenge asks for UTF-8 credentials
+// (charset="UTF-8", RFC 7617), as the JDK reads it: the parameter name and
+// value ignore case, the value may be quoted.
+func basicUTF8(challenges []string) bool {
+	for _, ch := range challenges {
+		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
+		if !strings.EqualFold(scheme, "Basic") {
+			continue
+		}
+		if m := charsetParam.FindStringSubmatch(params); m != nil {
+			return strings.EqualFold(m[1], "UTF-8")
+		}
+	}
+	return false
+}
+
+var charsetParam = regexp.MustCompile(`(?i)(?:^|[\s,])charset\s*=\s*"?([^",\s]*)"?`)
+
 func (w wire) unsendable(name string, cred server) error {
 	return fmt.Errorf("header %s from %s has a character above U+00FF, which %s cannot send: the build fails on it too", name, cred.source, w.tool)
 }
 
-// replaced names what the tool sends to u with '?' in place of some
-// characters ("the username", "the password", "header <name>"); nil when
-// nothing is replaced.
-func (w wire) replaced(cred server, u *url.URL) []string {
+// replaced names what the tool sends with '?' in place of some characters
+// ("the username", "the password", "header <name>"); nil when nothing is
+// replaced. h2 is as for authorize.
+func (w wire) replaced(cred server, h2 bool) []string {
 	var what []string
 	if cred.Username != "" {
 		if _, r, _ := encode(cred.Username, w.basic, false); r {
@@ -173,7 +363,6 @@ func (w wire) replaced(cred server, u *url.URL) []string {
 			what = append(what, "the password")
 		}
 	}
-	h2 := http2(u)
 	for _, name := range slices.Sorted(maps.Keys(cred.headers)) {
 		if _, r, _ := encode(cred.headers[name], w.header, h2); r {
 			what = append(what, "header "+name)
@@ -183,4 +372,44 @@ func (w wire) replaced(cred server, u *url.URL) []string {
 		what = append(what, "header Authorization")
 	}
 	return what
+}
+
+// userinfoCredentials returns what the tool sends for the userinfo of the
+// repository URL raw, whose parsed form is u: nothing, the user and
+// password percent-decoded, or as written.
+func (w wire) userinfoCredentials(raw string, u *url.URL) (server, bool) {
+	if u.User == nil || w.userinfo == userinfoNone {
+		return server{}, false
+	}
+	user := u.User.Username()
+	pass, _ := u.User.Password()
+	if w.userinfo == userinfoRaw {
+		var ok bool
+		if user, pass, ok = rawUserinfo(raw); !ok {
+			return server{}, false
+		}
+	}
+	if user == "" && pass == "" {
+		return server{}, false
+	}
+	return server{Username: user, Password: pass, source: "the repository URL"}, true
+}
+
+// rawUserinfo returns the user and password of URL s as written: what
+// net/url takes as userinfo (the authority up to its last @), split at its
+// first colon.
+func rawUserinfo(s string) (user, pass string, ok bool) {
+	s, _, _ = strings.Cut(s, "#")
+	s, _, _ = strings.Cut(s, "?")
+	_, rest, found := strings.Cut(s, "://")
+	if !found {
+		return "", "", false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return "", "", false
+	}
+	user, pass, _ = strings.Cut(authority[:at], ":")
+	return user, pass, true
 }

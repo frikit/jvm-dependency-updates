@@ -526,8 +526,14 @@ func TestBuildProxyProperties(t *testing.T) {
 				t.Errorf("hint %q, want %q", got, tc.want)
 			}
 			if tc.name == "Gradle's JVM" {
+				// The credentials stay with the route; net/http gets the
+				// proxy without them, so that it does not encode them.
+				rt, _ := s.route(u)
+				if rt.http == nil || rt.http.proxy.User.Username() != "u" {
+					t.Errorf("route %v", rt)
+				}
 				p, _ := s.proxy(&http.Request{URL: u})
-				if p == nil || p.User.Username() != "u" {
+				if p == nil || p.User != nil || p.Host != "jvm.example:2222" {
 					t.Errorf("proxy %v", p)
 				}
 			}

@@ -55,6 +55,9 @@ type BuildConfig struct {
 	// inside it, so they cover every place the tool takes JVM options from.
 	// Nil when the exporter did not report them. May hold a proxy password.
 	ProxyProperties JVMProperties
+	// Ivy is set for an sbt build that resolves with Ivy (useCoursier :=
+	// false in every project), which encodes credentials its own way.
+	Ivy bool
 }
 
 // JVMProperties are JVM system properties by name. They may hold a
@@ -90,7 +93,8 @@ type Credential struct {
 	Headers map[string]string
 	// ExtraAuthorization is a second Authorization header, sent after Basic
 	// authentication (or an Authorization in Headers) instead of being
-	// replaced by it: JeKa sends a named repository both. A secret.
+	// replaced by it: JeKa sends a named repository both, and a URL
+	// repository its Basic authentication twice. A secret.
 	ExtraAuthorization string
 	// Realm and Optional hold the username, password and headers back from
 	// the first request, as coursier does with an Authentication (bleep's
@@ -99,6 +103,10 @@ type Credential struct {
 	// that answer is a Basic challenge for exactly this realm.
 	Realm    string
 	Optional bool
+	// ChallengeCharset says that the tool sends the username and password
+	// as ISO-8859-1, or as UTF-8 when the repository's challenge asks for
+	// charset="UTF-8": Ivy's credentials, through the JDK's Authenticator.
+	ChallengeCharset bool
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
@@ -108,7 +116,8 @@ type Credential struct {
 func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
-		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional
+		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
+		c.ChallengeCharset == o.ChallengeCharset
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

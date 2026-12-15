@@ -64,6 +64,9 @@ type rawModule struct {
 	Dependencies       []rawDep   `json:"dependencies"`
 	Repositories       []rawRepo  `json:"repositories"`
 	CrossBuilds        []rawCross `json:"crossBuilds"`
+	// UseCoursier is the project's useCoursier; nil where sbt has none
+	// (sbt 2).
+	UseCoursier *bool `json:"useCoursier"`
 }
 
 // rawCross is a module evaluated at another crossScalaVersions entry.
@@ -177,6 +180,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			p.Build = &model.BuildConfig{Credentials: c}
 		}
 	}
+	if !opts.SkipBuildConfig && ivy(raw.Modules) {
+		if p.Build == nil {
+			p.Build = &model.BuildConfig{}
+		}
+		p.Build.Ivy = true
+	}
 	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok {
 		if p.Build == nil {
 			p.Build = &model.BuildConfig{}
@@ -186,6 +195,18 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
 	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories))
 	return p, nil
+}
+
+// ivy reports whether every project resolves with Ivy (useCoursier :=
+// false), which sends credentials as ISO-8859-1 where coursier sends UTF-8.
+// A build that mixes the two is taken to use coursier.
+func ivy(modules []rawModule) bool {
+	for _, m := range modules {
+		if m.UseCoursier == nil || *m.UseCoursier {
+			return false
+		}
+	}
+	return len(modules) > 0
 }
 
 // metaModule names the module of sbt itself and its plugins.

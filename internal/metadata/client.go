@@ -3,6 +3,7 @@ package metadata
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -80,6 +81,12 @@ type Client struct {
 	poms     map[pomKey]*pomCall
 	// wire is how the build tool encodes credentials.
 	wire wire
+	// proxyUTF8 holds the hosts of proxies whose challenge asked for UTF-8
+	// credentials; h1 the scheme://host of repositories that answered over
+	// HTTP/1.1, where the JDK's HttpClient sends header values as US-ASCII.
+	proxyUTF8, h1 sync.Map
+	// tlsConfig, when set (by tests), replaces the default TLS settings.
+	tlsConfig *tls.Config
 }
 
 func NewClient(opts Options) *Client { return &Client{opts: opts} }
@@ -91,7 +98,16 @@ func (c *Client) init() {
 	}
 	c.slots = make(chan struct{}, n)
 	c.lookups = make(map[key]*lookup)
-	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion)
+	var wo wireOptions
+	if c.opts.Build != nil {
+		wo.ivy = c.opts.Build.Ivy
+	}
+	if c.opts.Tool == "maven" {
+		env := defaultMavenEnv
+		env.version = c.opts.ToolVersion
+		wo.maven = mavenResolverProperties(c.opts.ProjectDir, env)
+	}
+	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion, wo)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -100,10 +116,25 @@ func (c *Client) init() {
 	// route goes in the request's context, for the Proxy function (an HTTP
 	// proxy) and DialContext (a SOCKS proxy).
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	if c.tlsConfig != nil {
+		t.TLSClientConfig = c.tlsConfig
+	}
 	t.Proxy = func(req *http.Request) (*url.URL, error) { return c.settings.proxy(req) }
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return c.settings.dial(ctx, dialer, network, addr)
+	}
+	// The proxy's credentials go as the build tool encodes them, never as
+	// net/http would put the proxy URL's userinfo (UTF-8).
+	t.GetProxyConnectHeader = func(ctx context.Context, _ *url.URL, _ string) (http.Header, error) {
+		if v := c.proxyAuthorization(ctx); v != "" {
+			return http.Header{"Proxy-Authorization": {v}}, nil
+		}
+		return nil, nil
+	}
+	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, _ *http.Request, resp *http.Response) error {
+		c.noteProxyChallenge(ctx, proxyURL.Host, resp)
+		return nil
 	}
 	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -141,17 +172,91 @@ type routing struct {
 }
 
 func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !r.c.settings.proxyEnv {
-		rt, err := r.c.settings.route(req.URL)
-		if err != nil {
-			if req.Body != nil {
-				req.Body.Close()
-			}
-			return nil, err
-		}
-		req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
+	if r.c.settings.proxyEnv {
+		return r.t.RoundTrip(req)
 	}
-	return r.t.RoundTrip(req)
+	rt, err := r.c.settings.route(req.URL)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
+	d := rt.http
+	if d == nil || d.proxy.User == nil {
+		return r.t.RoundTrip(req)
+	}
+	_, utf8 := r.c.proxyUTF8.Load(d.proxy.Host)
+	if strings.EqualFold(req.URL.Scheme, "https") {
+		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
+		// OnProxyConnectResponse notes the challenge of a 407.
+		resp, err := r.t.RoundTrip(req)
+		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+			return r.t.RoundTrip(req)
+		}
+		return resp, err
+	}
+	// Through the proxy: the request carries the credentials, on a copy
+	// so that a redirect does not take them along.
+	send := func() (*http.Response, error) {
+		out := req.Clone(req.Context())
+		out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context()))
+		return r.t.RoundTrip(out)
+	}
+	resp, err := send()
+	if err == nil && resp.StatusCode == http.StatusProxyAuthRequired && !utf8 {
+		r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
+		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); now {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			return send()
+		}
+	}
+	return resp, err
+}
+
+// wireKey holds the encoding of a request's credentials (Client.get) in its
+// context, for the proxy's credentials.
+type wireKey struct{}
+
+// requestWire is the encoding the request in ctx uses.
+func (c *Client) requestWire(ctx context.Context) wire {
+	if w, ok := ctx.Value(wireKey{}).(wire); ok {
+		return w
+	}
+	return c.wire
+}
+
+// proxyAuthorization is the Proxy-Authorization value for the HTTP proxy
+// of the request in ctx, "" when it has none or no credentials.
+func (c *Client) proxyAuthorization(ctx context.Context) string {
+	rt, ok := ctx.Value(routeKey{}).(route)
+	if !ok || rt.http == nil || rt.http.proxy.User == nil {
+		return ""
+	}
+	d := rt.http
+	pass, _ := d.proxy.User.Password()
+	_, utf8 := c.proxyUTF8.Load(d.proxy.Host)
+	return c.requestWire(ctx).proxyAuth(d.proxy.User.Username(), pass, utf8)
+}
+
+// noteProxyChallenge remembers that the proxy at host asked for UTF-8
+// credentials, when the tool follows that and its credentials then change.
+func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http.Response) {
+	if resp.StatusCode != http.StatusProxyAuthRequired {
+		return
+	}
+	rt, ok := ctx.Value(routeKey{}).(route)
+	w := c.requestWire(ctx)
+	if !ok || rt.http == nil || rt.http.proxy.User == nil || !w.proxyChallenge || !basicUTF8(resp.Header.Values("Proxy-Authenticate")) {
+		return
+	}
+	user := rt.http.proxy.User.Username()
+	pass, _ := rt.http.proxy.User.Password()
+	if w.proxyAuth(user, pass, true) != w.proxyAuth(user, pass, false) {
+		c.proxyUTF8.Store(host, true)
+	}
 }
 
 // Warnings are problems with the configuration jvmup read for its lookups,
@@ -245,12 +350,24 @@ type sentKey struct{}
 // the repository asks for them, as coursier's CacheUrl does. hint explains a
 // 401 or 403.
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
+	w := c.wire.forRepo(repo.ID)
+	// The URL's userinfo goes as the tool sends it, never as net/http
+	// would (decoded, UTF-8).
+	userinfo, hasUserinfo := w.userinfoCredentials(repo.URL, u)
+	if u.User != nil {
+		bare := *u
+		bare.User = nil
+		u = &bare
+	}
 	cred, note := c.settings.credentials(repo.ID, u, declared)
+	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
+		cred, note = userinfo, ""
+	}
 	held := cred.held()
 	if held {
-		resp, err = c.send(ctx, u, server{})
+		resp, err = c.send(ctx, w, u, server{})
 	} else {
-		resp, err = c.send(ctx, u, cred)
+		resp, err = c.send(ctx, w, u, cred)
 	}
 	if err != nil {
 		return nil, "", err
@@ -269,7 +386,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if resp, err = c.send(ctx, u, cred); err != nil {
+		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
 		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends():
@@ -277,20 +394,28 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
-				if resp, err = c.send(ctx, u, rc); err != nil {
+				if resp, err = c.send(ctx, w, u, rc); err != nil {
 					return nil, "", err
 				}
 				cred = rc
 			}
 		}
 	}
-	// What the tool cannot send either; net/http sends the URL's userinfo
-	// as it is.
-	replaced := c.wire.replaced(cred, u)
-	if !cred.sends() && u.User != nil {
-		// net/http sent the URL's userinfo.
-		cred = server{Username: u.User.Username(), source: "the repository URL"}
+	// The JDK and sbt's Ivy answer a challenge for UTF-8 with UTF-8.
+	if resp.StatusCode == http.StatusUnauthorized && cred.sends() {
+		wc := w
+		wc.challenge = wc.challenge || cred.challenge
+		if utf, changed := wc.followChallenge(cred, resp.Header.Values("WWW-Authenticate")); changed {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, utf, u, cred); err != nil {
+				return nil, "", err
+			}
+			w = utf
+		}
 	}
+	// What the tool cannot send either.
+	replaced := w.replaced(cred, c.http2(u))
 	hint = c.settings.authHint(resp.StatusCode, repo.ID, u, cred, note)
 	if hint != "" && note == "" && len(replaced) > 0 {
 		// The build fails the same way.
@@ -302,13 +427,40 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 	return resp, hint, nil
 }
 
-func (c *Client) send(ctx context.Context, u *url.URL, cred server) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(context.WithValue(ctx, sentKey{}, cred), http.MethodGet, u.String(), nil)
+// send requests u with cred encoded as w says. A repository that answers
+// over HTTP/1.1 where jvmup took the JDK's HttpClient to use HTTP/2 is asked
+// again with the header values the JDK sends over HTTP/1.1, and from then
+// on directly.
+func (c *Client) send(ctx context.Context, w wire, u *url.URL, cred server) (*http.Response, error) {
+	h2 := c.http2(u)
+	resp, err := c.sendOnce(ctx, w, u, cred, h2)
+	if err == nil && h2 && resp.ProtoMajor == 1 && w.protocolMatters(cred) {
+		c.h1.Store(strings.ToLower(u.Scheme+"://"+u.Host), true)
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		return c.sendOnce(ctx, w, u, cred, false)
+	}
+	return resp, err
+}
+
+// http2 reports whether the JDK's HttpClient would use HTTP/2 for u, as far
+// as jvmup knows: over TLS, unless the repository answered over HTTP/1.1.
+func (c *Client) http2(u *url.URL) bool {
+	if !http2(u) {
+		return false
+	}
+	_, h1 := c.h1.Load(strings.ToLower(u.Scheme + "://" + u.Host))
+	return !h1
+}
+
+func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, h2 bool) (*http.Response, error) {
+	ctx = context.WithValue(context.WithValue(ctx, sentKey{}, cred), wireKey{}, w)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, errors.New("invalid request")
 	}
 	req.Header.Set("User-Agent", "jvmup")
-	if err := c.wire.authorize(req, cred); err != nil {
+	if err := w.authorize(req, cred, h2); err != nil {
 		return nil, err
 	}
 	resp, err := c.http.Do(req)

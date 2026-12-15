@@ -16,7 +16,7 @@ const ivySecret = "s3cret-ivy-91c4"
 func TestIvyCredentials(t *testing.T) {
 	ivy := `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="1"/></dependencies></ivy-module>`
 	cred := func(host, user, pass, file string) model.Credential {
-		return model.Credential{Host: host, Username: user, Password: pass, Source: file + " credentials for host " + host}
+		return model.Credential{Host: host, Username: user, Password: pass, ChallengeCharset: true, Source: file + " credentials for host " + host}
 	}
 	for _, tc := range []struct {
 		name     string

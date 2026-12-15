@@ -94,6 +94,36 @@ func Userinfo(raw string) (user, password, host string, ok bool) {
 	return u.User.Username(), password, strings.ToLower(u.Host), true
 }
 
+// RawUserinfo returns the user and password of an http(s) repository URL
+// as coursier reads them (Mill, scala-cli): the raw user information, its
+// percent escapes kept, before the only @ of the authority, split at the
+// first colon. A URL Repository refuses gives none, and so does one
+// without a user.
+func RawUserinfo(raw string) (user, password string, u *url.URL, ok bool) {
+	raw = strings.TrimSpace(raw)
+	u, err := redact.Repository(raw)
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return "", "", nil, false
+	}
+	_, rest, found := strings.Cut(raw, "://")
+	if !found {
+		return "", "", nil, false
+	}
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	if strings.Count(authority, "@") != 1 {
+		return "", "", nil, false
+	}
+	userinfo, _, _ := strings.Cut(authority, "@")
+	user, password, _ = strings.Cut(userinfo, ":")
+	if user == "" {
+		return "", "", nil, false
+	}
+	return user, password, u, true
+}
+
 // Redact removes user information from every URL in s, for messages that
 // quote build file text: everything from "://" to the last @ of the URL, so
 // a password with an unencoded @, / or ? is removed whole.

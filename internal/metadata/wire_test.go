@@ -1,11 +1,18 @@
 package metadata
 
 import (
+	"cmp"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -74,7 +81,7 @@ func TestWireFor(t *testing.T) {
 		{"bazel", "", utf8Bytes, utf8Bytes},
 		{"", "", utf8Bytes, utf8Bytes},
 	} {
-		if w := wireFor(tc.tool, tc.version); w.basic != tc.basic || w.header != tc.header {
+		if w := wireFor(tc.tool, tc.version, wireOptions{}); w.basic != tc.basic || w.header != tc.header {
 			t.Errorf("%s %s: got %d %d, want %d %d", tc.tool, tc.version, w.basic, w.header, tc.basic, tc.header)
 		}
 	}
@@ -163,5 +170,461 @@ func TestCredentialsOnTheWire(t *testing.T) {
 				t.Errorf("X-Token %s, want %s", got, tc.token)
 			}
 		})
+	}
+}
+
+// The test credentials: é (U+00E9) is one byte in ISO-8859-1 and two in
+// UTF-8, € (U+20AC) has no ISO-8859-1 byte.
+const (
+	wireUser = "ué"
+	wirePass = "pé€"
+)
+
+// wireHex is user:pass as charset cs sends it, in hex.
+func wireHex(cs charset, user, pass string) string {
+	raw, _, _ := encode(user+":"+pass, cs, false)
+	return hex.EncodeToString([]byte(raw))
+}
+
+// basicHex decodes a Basic header value to hex ("" for anything else).
+func basicHex(v string) string {
+	b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, "Basic "))
+	if err != nil || !strings.HasPrefix(v, "Basic ") {
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+func TestWireForProxyAndUserinfo(t *testing.T) {
+	for _, tc := range []struct {
+		tool, version             string
+		o                         wireOptions
+		basic, proxy              charset
+		challenge, proxyChallenge bool
+		userinfo                  userinfoMode
+	}{
+		{tool: "gradle", basic: asciiBytes, proxy: asciiBytes},
+		{tool: "maven", version: "3.10.3", basic: latin1Bytes, proxy: latin1Bytes},
+		{tool: "maven", version: "3.8.8", basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
+		{tool: "sbt", userinfo: userinfoNone},
+		{tool: "sbt", o: wireOptions{ivy: true}, basic: latin1Bytes, challenge: true, userinfo: userinfoNone},
+		{tool: "mill", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "scala-cli", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "pants", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "bazel", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "jeka"},
+		{tool: ""},
+	} {
+		w := wireFor(tc.tool, tc.version, tc.o).forRepo("corp")
+		if w.basic != tc.basic || w.proxy != tc.proxy || w.challenge != tc.challenge || w.proxyChallenge != tc.proxyChallenge || w.userinfo != tc.userinfo {
+			t.Errorf("%s %s: got %+v", tc.tool, tc.version, w)
+		}
+	}
+}
+
+// Maven 3.9 and later send credentials as maven-resolver's configuration
+// says (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3).
+func TestMavenForRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		props         map[string]string
+		basic, proxy  charset
+		userinfo      userinfoMode
+	}{
+		{name: "default", version: "3.10.3", basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "unknown version", basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "wagon", version: "3.9.11", props: map[string]string{"maven.resolver.transport": "wagon"}, basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
+		{name: "wagon ignores the resolver's options", version: "3.10.3",
+			props: map[string]string{"maven.resolver.transport": "Wagon", "aether.transport.http.credentialEncoding": "US-ASCII", "aether.transport.http.preemptiveAuth": "true"},
+			basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
+		{name: "3.10 credentialEncoding", version: "3.10.3", props: map[string]string{"aether.transport.http.credentialEncoding": "UTF-8"}, basic: utf8Bytes, proxy: utf8Bytes},
+		{name: "3.10 ignores the 3.9 name", version: "3.10.3", props: map[string]string{"aether.connector.http.credentialEncoding": "UTF-8"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "3.9 credentialEncoding for the repository", version: "3.9.11", props: map[string]string{"aether.connector.http.credentialEncoding.corp": "utf8", "aether.connector.http.credentialEncoding": "US-ASCII"}, basic: utf8Bytes, proxy: utf8Bytes},
+		{name: "3.9 credentialEncoding for another repository", version: "3.9.11", props: map[string]string{"aether.connector.http.credentialEncoding.other": "UTF-8"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "an unknown charset changes nothing", version: "3.10.3", props: map[string]string{"aether.transport.http.credentialEncoding": "x-unknown"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "3.9 preemptiveAuth: US-ASCII, proxy unchanged", version: "3.9.16", props: map[string]string{"aether.connector.http.preemptiveAuth": "true", "aether.connector.http.credentialEncoding": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
+		{name: "3.10.2 preemptiveAuth", version: "3.10.2", props: map[string]string{"aether.transport.http.preemptiveAuth": "TRUE"}, basic: asciiBytes, proxy: latin1Bytes},
+		{name: "3.10.3 preemptiveAuth follows credentialEncoding", version: "3.10.3", props: map[string]string{"aether.transport.http.preemptiveAuth": "true", "aether.transport.http.credentialEncoding": "UTF-8"}, basic: utf8Bytes, proxy: utf8Bytes},
+		{name: "3.10.2 ignores the 3.9 name", version: "3.10.2", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "preemptiveAuth false", version: "3.9.11", props: map[string]string{"aether.connector.http.preemptiveAuth": "false"}, basic: latin1Bytes, proxy: latin1Bytes},
+	} {
+		w := wireFor("maven", tc.version, wireOptions{maven: tc.props}).forRepo("corp")
+		if w.basic != tc.basic || w.proxy != tc.proxy || w.userinfo != tc.userinfo {
+			t.Errorf("%s: got basic %d proxy %d userinfo %d", tc.name, w.basic, w.proxy, w.userinfo)
+		}
+	}
+}
+
+// The resolver's options come from the JVM's system properties and, over
+// them, from .mvn/maven.config and MAVEN_ARGS.
+func TestMavenResolverProperties(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mvn/maven.config": "-Daether.connector.http.credentialEncoding=UTF-8\n-Dmaven.resolver.transport=native\n",
+		".mvn/jvm.config":   "-Daether.connector.http.preemptiveAuth=true -Dother=x",
+	})
+	env := mavenEnv{goos: "linux", version: "3.9.11", getenv: func(k string) string {
+		return map[string]string{"MAVEN_OPTS": "-Dmaven.resolver.transport=wagon", "MAVEN_ARGS": "-D aether.connector.http.credentialEncoding.corp=ISO-8859-1"}[k]
+	}}
+	got := mavenResolverProperties(dir, env)
+	want := map[string]string{"aether.connector.http.credentialEncoding": "UTF-8", "maven.resolver.transport": "native",
+		"aether.connector.http.preemptiveAuth": "true", "aether.connector.http.credentialEncoding.corp": "ISO-8859-1"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// wireProxy is an HTTP proxy that records the Proxy-Authorization of each
+// request (hex of the Basic payloads, joined with +; CONNECT requests
+// prefixed with "CONNECT "). With challenge set it answers 407 with that challenge
+// until the credentials are want, then serves metadata (a CONNECT gets
+// 403, so the tunnel ends there).
+func wireProxy(t *testing.T, challenge, want string) (*httptest.Server, func() []string) {
+	var mu sync.Mutex
+	var seen []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var all []string
+		for _, v := range r.Header.Values("Proxy-Authorization") {
+			all = append(all, basicHex(v))
+		}
+		got := strings.Join(all, "+")
+		mu.Lock()
+		if r.Method == http.MethodConnect {
+			seen = append(seen, "CONNECT "+got)
+		} else {
+			seen = append(seen, got)
+		}
+		mu.Unlock()
+		if challenge != "" && got != want {
+			w.Header().Set("Proxy-Authenticate", challenge)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		if r.Method == http.MethodConnect {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(s.Close)
+	return s, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// Proxy credentials go as the build tool encodes them (#22), observed
+// through a logging proxy: Gradle 9.9.4 and Maven 3.8.8 (and Maven 3.9 or
+// later with Wagon) send US-ASCII, Maven 3.9.11 and 3.10.3 ISO-8859-1 or
+// their credentialEncoding, Mill 1.4.1 and scala-cli 1.19.0 (the JDK's
+// Authenticator) ISO-8859-1, or UTF-8 once the proxy asks for it. Neither
+// Gradle nor Maven follows that.
+func TestProxyCredentialsOnTheWire(t *testing.T) {
+	clearProxyEnv(t)
+	const utf8Challenge = `Basic realm="proxy", charset="UTF-8"`
+	ascii, latin1, utf8 := wireHex(asciiBytes, wireUser, wirePass), wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
+	for _, tc := range []struct {
+		name, tool, version, scheme string
+		maven                       bool   // a settings.xml proxy, else JVM properties
+		mavenConfig                 string // .mvn/maven.config
+		challenge                   string
+		want                        []string
+		ok                          bool
+	}{
+		{name: "Gradle", tool: "gradle", version: "9.9.4", want: []string{ascii}, ok: true},
+		{name: "Gradle ignores the charset", tool: "gradle", challenge: utf8Challenge, want: []string{ascii}},
+		{name: "Gradle CONNECT", tool: "gradle", scheme: "https", want: []string{"CONNECT " + ascii}},
+		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", maven: true, want: []string{latin1}, ok: true},
+		{name: "Maven 3.10.3 CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", want: []string{"CONNECT " + latin1}},
+		{name: "Maven 3.10.3 ignores the charset", tool: "maven", version: "3.10.3", maven: true, challenge: utf8Challenge, want: []string{latin1}},
+		{name: "Maven 3.10.3 credentialEncoding", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Daether.transport.http.credentialEncoding=UTF-8", want: []string{utf8}, ok: true},
+		{name: "Maven 3.10.3 Wagon", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Dmaven.resolver.transport=wagon", want: []string{ascii}, ok: true},
+		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", maven: true, want: []string{ascii}, ok: true},
+		{name: "Mill", tool: "mill", want: []string{latin1}, ok: true},
+		{name: "Mill: UTF-8 when the proxy asks", tool: "mill", challenge: utf8Challenge, want: []string{latin1, utf8}, ok: true},
+		{name: "Mill CONNECT: UTF-8 when the proxy asks", tool: "mill", scheme: "https", challenge: utf8Challenge, want: []string{"CONNECT " + latin1, "CONNECT " + utf8}},
+		{name: "scala-cli: no charset, no second try", tool: "scala-cli", challenge: `Basic realm="proxy"`, want: []string{latin1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := ""
+			if tc.challenge != "" {
+				want = utf8
+			}
+			p, seen := wireProxy(t, tc.challenge, want)
+			pu, _ := url.Parse(p.URL)
+			home, dir := t.TempDir(), t.TempDir()
+			opts := Options{HomeDir: home, ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version}
+			if tc.maven {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>p</id><host>` + pu.Hostname() + `</host><port>` + pu.Port() +
+					`</port><username>u&#xe9;</username><password>p&#xe9;&#x20ac;</password></proxy></proxies></settings>`})
+				if tc.mavenConfig != "" {
+					writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig + "\n"})
+				}
+			} else {
+				props := model.JVMProperties{"http.nonProxyHosts": ""}
+				for _, s := range []string{"http", "https"} {
+					props[s+".proxyHost"], props[s+".proxyPort"] = pu.Hostname(), pu.Port()
+					props[s+".proxyUser"], props[s+".proxyPassword"] = wireUser, wirePass
+				}
+				if tc.tool != "gradle" {
+					// coursier's Authenticator answers for http.proxyHost.
+					props["http.proxyProtocol"] = "http"
+				}
+				opts.Build = &model.BuildConfig{ProxyProperties: props}
+			}
+			scheme := cmp.Or(tc.scheme, "http")
+			c := NewClient(opts)
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: scheme + "://repo.example.invalid/m2/"}, "g", "a")
+			if (err == nil) != tc.ok {
+				t.Errorf("error %v", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "pé") {
+				t.Errorf("the error shows the password: %v", err)
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A redirect does not take the proxy's credentials along to a repository
+// reached directly.
+func TestProxyCredentialsNotRedirected(t *testing.T) {
+	clearProxyEnv(t)
+	var leaked []string
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = append(leaked, r.Header.Values("Proxy-Authorization")...)
+		fmt.Fprint(w, fixture)
+	}))
+	defer direct.Close()
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, direct.URL+"/m2/g/a/maven-metadata.xml", http.StatusFound)
+	}))
+	defer p.Close()
+	pu, _ := url.Parse(p.URL)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "gradle", Build: &model.BuildConfig{ProxyProperties: model.JVMProperties{
+		"http.proxyHost": pu.Hostname(), "http.proxyPort": pu.Port(), "http.proxyUser": "u", "http.proxyPassword": "s3cret"}}})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/m2/"}, "g", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if leaked != nil {
+		t.Errorf("the repository got %q", leaked)
+	}
+}
+
+// wireRepo is a repository that records the Authorization values of each
+// request (hex of Basic payloads, the value itself otherwise) and answers
+// 401 with challenge unless the first is want.
+func wireRepo(t *testing.T, challenge, want string) (*httptest.Server, func() [][]string) {
+	var mu sync.Mutex
+	var seen [][]string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got []string
+		for _, v := range r.Header.Values("Authorization") {
+			got = append(got, cmp.Or(basicHex(v), v))
+		}
+		mu.Lock()
+		seen = append(seen, got)
+		mu.Unlock()
+		if len(got) == 0 || got[0] != want {
+			w.Header().Set("WWW-Authenticate", challenge)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(s.Close)
+	return s, func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// The user and password written into a repository URL go as the tool
+// sends them (#22): Gradle 9.9.4 percent-decoded as US-ASCII, over the
+// repository's credentials; Maven 3.9.11 and 3.10.3 decoded as their
+// credentialEncoding, Maven 3.8.8 and Wagon as written; sbt 1.11.7 not at
+// all. Configured credentials win in Maven, and JVMUP_REPO_* everywhere.
+func TestUserinfoOnTheWire(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	const userinfo = "u%C3%A9:p%C3%A9%E2%82%AC"
+	raw := hex.EncodeToString([]byte(userinfo))
+	build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "r", Password: "s", Source: "the build"}}}
+	rs := hex.EncodeToString([]byte("r:s"))
+	for _, tc := range []struct {
+		name, tool, version, settings string
+		build                         *model.BuildConfig
+		env                           bool
+		want                          []string
+	}{
+		{name: "Gradle", tool: "gradle", want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
+		{name: "Gradle: userinfo wins over the build's credentials", tool: "gradle", build: build, want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
+		{name: "Gradle: JVMUP_REPO_* wins over userinfo", tool: "gradle", env: true, want: []string{hex.EncodeToString([]byte("e:v"))}},
+		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
+		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
+		{name: "sbt", tool: "sbt", want: nil},
+		{name: "sbt with Ivy", tool: "sbt", build: &model.BuildConfig{Ivy: true}, want: nil},
+		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := wireRepo(t, `Basic realm="r"`, "none")
+			home, dir := t.TempDir(), t.TempDir()
+			if tc.settings != "" {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings>" + tc.settings + "</settings>"})
+			}
+			if tc.env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", "e")
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "v")
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version, Build: tc.build})
+			repoURL := strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/"
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repoURL}, "g", "a")
+			if err == nil || strings.Contains(err.Error(), "%C3") {
+				t.Errorf("error %v", err)
+			}
+			got := seen()
+			if len(got) == 0 || !slices.Equal(got[0], tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A tool whose Basic authentication answers a challenge through the JDK's
+// Authenticator or sbt's Ivy (OkHttp) sends ISO-8859-1, and UTF-8 when the
+// challenge has charset="UTF-8" (#22; observed with sbt 1.11.7 and
+// useCoursier := false, and with Ivy 2.6.0 in Groovy's Grape on JDK 21).
+// Maven and coursier do not follow the challenge.
+func TestChallengeCharset(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	const utf8Challenge = `Basic realm="r", charset="utf-8"`
+	latin1, utf8 := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
+	cred := model.Credential{RepositoryID: "corp", Username: wireUser, Password: wirePass, Source: "src"}
+	ivyCred := cred
+	ivyCred.ChallengeCharset = true
+	for _, tc := range []struct {
+		name, tool, version, challenge string
+		build                          *model.BuildConfig
+		want                           [][]string
+		ok                             bool
+	}{
+		{name: "sbt with Ivy", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Ivy: true, Credentials: []model.Credential{cred}},
+			want: [][]string{{latin1}, {utf8}}, ok: true},
+		{name: "sbt with Ivy, no charset", tool: "sbt", challenge: `Basic realm="r"`, build: &model.BuildConfig{Ivy: true, Credentials: []model.Credential{cred}},
+			want: [][]string{{latin1}}},
+		{name: "sbt with coursier", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
+			want: [][]string{{utf8}}, ok: true},
+		{name: "Ant: Ivy's credentials", tool: "ant", challenge: `Basic charset=UTF-8 , realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{ivyCred}},
+			want: [][]string{{latin1}, {utf8}}, ok: true},
+		{name: "Ant: other credentials", tool: "ant", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
+			want: [][]string{{latin1}}},
+		{name: "Maven", tool: "maven", version: "3.10.3", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
+			want: [][]string{{latin1}}},
+		{name: "another scheme's charset", tool: "sbt", challenge: `Bearer charset="UTF-8"`, build: &model.BuildConfig{Ivy: true, Credentials: []model.Credential{cred}},
+			want: [][]string{{latin1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := wireRepo(t, tc.challenge, utf8)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Build: tc.build})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			if (err == nil) != tc.ok {
+				t.Errorf("error %v", err)
+			}
+			if got := seen(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// JeKa's HTTP client (the JDK's) sends a header value's ISO-8859-1 byte
+// over HTTP/2 and '?' over HTTP/1.1 (observed with JeKa 0.11.79 over TLS).
+// A repository that speaks only HTTP/1.1 is asked again with '?', and
+// later requests to it go with '?' at once.
+func TestJeKaHeaderProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		h2    bool
+		first []string // X-Token of the first lookup's requests, hex
+		next  []string
+	}{
+		{"HTTP/2", true, []string{"742de9"}, []string{"742de9"}},
+		{"HTTP/1.1 only", false, []string{"742de9", "742d3f"}, []string{"742d3f"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, hex.EncodeToString([]byte(r.Header.Get("X-Token"))))
+				mu.Unlock()
+				if (r.ProtoMajor == 2) != tc.h2 {
+					t.Errorf("protocol %s", r.Proto)
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			srv.EnableHTTP2 = tc.h2
+			srv.StartTLS()
+			defer srv.Close()
+			pool := x509.NewCertPool()
+			pool.AddCert(srv.Certificate())
+			cred := model.Credential{RepositoryID: "corp", Headers: map[string]string{"X-Token": "t-é"}, Source: "src"}
+			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "jeka", Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+			c.tlsConfig = &tls.Config{RootCAs: pool}
+			repo := model.Repository{ID: "corp", URL: srv.URL + "/m2/"}
+			for i, want := range [][]string{tc.first, tc.next} {
+				mu.Lock()
+				seen = nil
+				mu.Unlock()
+				if _, err := c.Versions(t.Context(), repo, "g", fmt.Sprint("a", i)); err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				if !slices.Equal(seen, want) {
+					t.Errorf("lookup %d: X-Token %q, want %q", i, seen, want)
+				}
+				mu.Unlock()
+			}
+		})
+	}
+}
+
+// A JeKa URL repository gets its Basic authentication twice, as JeKa
+// sends it (observed with 0.11.79).
+func TestJeKaBasicTwice(t *testing.T) {
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("r:s"))
+	srv, seen := wireRepo(t, `Basic realm="r"`, hex.EncodeToString([]byte("r:s")))
+	cred := model.Credential{RepositoryID: "corp", Username: "r", Password: "s", ExtraAuthorization: basic, Source: "src"}
+	c := NewClient(Options{HomeDir: t.TempDir(), Tool: "jeka", Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, rs := seen(), hex.EncodeToString([]byte("r:s")); !reflect.DeepEqual(got, [][]string{{rs, rs}}) {
+		t.Errorf("Authorization %q", got)
+	}
+}
+
+func TestRawUserinfo(t *testing.T) {
+	for _, tc := range []struct{ in, user, pass string }{
+		{"https://u%40x:p%2Fy@host/m2", "u%40x", "p%2Fy"},
+		{"https://u:p@ss@host/m2?q=a@b#f@g", "u", "p@ss"},
+		{"https://user@host", "user", ""},
+	} {
+		if u, p, ok := rawUserinfo(tc.in); !ok || u != tc.user || p != tc.pass {
+			t.Errorf("%s: %q %q %v", tc.in, u, p, ok)
+		}
+	}
+	if _, _, ok := rawUserinfo("https://host/m2@x"); ok {
+		t.Error("an @ in the path is not userinfo")
 	}
 }

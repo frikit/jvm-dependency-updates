@@ -167,8 +167,11 @@ func (s *ivySettings) credential(file string, n *node) {
 		return
 	}
 	s.credentials = slices.DeleteFunc(s.credentials, func(c model.Credential) bool { return c.Host == host })
+	// Ivy answers a challenge through the JDK's Authenticator, which sends
+	// UTF-8 when the challenge asks for it (observed with Ivy 2.6.0 in
+	// Groovy's Grape on JDK 21).
 	s.credentials = append(s.credentials, model.Credential{Host: host, Username: values["username"], Password: values["passwd"],
-		Source: filepath.Base(file) + " credentials for host " + host})
+		ChallengeCharset: true, Source: filepath.Base(file) + " credentials for host " + host})
 }
 
 // readIvy returns the dependencies of an ivy.xml file.
