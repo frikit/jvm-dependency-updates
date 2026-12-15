@@ -272,7 +272,7 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 // systemProp.* properties) and rules_jvm_external's coursier
 // (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
 // launcher with an empty environment, and bleep is a native image that does
-// not read JAVA_TOOL_OPTIONS (its documentation): neither has any here; Pants
+// not read JAVA_TOOL_OPTIONS (bleep 1.0.0-RC2 sources): neither has any here; Pants
 // 2.34's [coursier].jvm_options come from the extractor.
 // Maven is not here: it uses settings.xml proxies (and mavenJVMProperties
 // for SOCKS). When jvmup runs Gradle or sbt, the properties of its JVM
@@ -535,7 +535,7 @@ func mavenMajorMinor(version string) (major, minor int) {
 	return major, minor
 }
 
-// bazelProxyProperties adds the JVM options rules_jvm_external (6.x and
+// bazelProxyProperties adds the JVM options rules_jvm_external (5.0 to
 // 7.x, private/proxy.bzl) makes of http_proxy, https_proxy and no_proxy for
 // coursier, after COURSIER_OPTS. The lower-case variable wins, even when
 // empty. It parses the URLs its own way: the user is the text before the

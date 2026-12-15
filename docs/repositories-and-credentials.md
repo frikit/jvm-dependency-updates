@@ -1351,8 +1351,9 @@ credential files are those of coursier's default config folder, unless it
 sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
 `-Dcoursier.config-dir`.
 
-**Bazel**: rules_jvm_external (6.x and 7.x) runs coursier's `coursier.jar`
-(2.1.8 or 2.1.24) with `java -jar`, adding `COURSIER_OPTS` and JVM options
+**Bazel**: rules_jvm_external (5.0 to 7.x, whose `private/proxy.bzl` is
+the same in all of them) runs coursier's `coursier.jar` (2.1.0-RC6 to
+2.1.24) with `java -jar`, adding `COURSIER_OPTS` and JVM options
 it makes of the proxy variables (checked with its `private/proxy.bzl` and
 the 2.1.24 jar through a logging proxy). `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
@@ -1372,9 +1373,23 @@ scala-cli configuration when `SCALA_CLI_CONFIG` is not set:
 * A `settings.xml` proxy replaces all of these, as coursier's setup runs
   after them.
 
-The `maven` and `gradle` resolvers of rules_jvm_external do not run
-coursier; jvmup treats every Bazel build as using the default `coursier`
-resolver.
+Not handled, as jvmup treats every Bazel build as rules_jvm_external 5.0
+or later with its default `coursier` resolver (read in the
+rules_jvm_external sources, not run):
+
+* Versions before 5.0 pass the proxy variables differently (no
+  `proxyProtocol`; in 4.2 to 4.5 a quoted `http.nonProxyHosts`, whose first
+  and last entries never match; before 2.9 only the host and port) and run
+  coursier 2.0, which has no proxy setup.
+* `resolver = "maven"` (6.1 and later) and `resolver = "gradle"` (6.8 and
+  later) do not run coursier and do not read the proxy variables. They
+  resolve when the lock file is pinned (`bazel run @maven//:pin`), in a JVM
+  that takes its proxy only from Java properties (`JAVA_TOOL_OPTIONS`, and
+  from 6.8 the `JDK_JAVA_OPTIONS` of the fetch), and never from
+  `settings.xml` proxies; the pinned jars are then fetched by Bazel's own
+  downloader.
+* `--repo_env` in a `.bazelrc` changes the variables rules_jvm_external
+  sees; jvmup reads only its own environment.
 
 Not used: `java.net.useSystemProxies` outside macOS.
 
