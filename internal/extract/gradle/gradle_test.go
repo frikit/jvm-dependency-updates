@@ -524,6 +524,15 @@ func TestIntegrationSubstitution(t *testing.T) {
 	}
 }
 
+func TestIntegrationPlatformProjectConstraints(t *testing.T) {
+	bom := fixtureModules(t, "platform")[":bom"]
+	wantDependency(t, bom, "org.slf4j", "slf4j-api", "2.0.0", "api", "library")
+	// api project(':core') is a project of this build, not a repository module.
+	if len(bom.Dependencies) != 1 {
+		t.Errorf("unexpected dependencies: %s", mustJSON(t, bom.Dependencies))
+	}
+}
+
 func TestIntegrationSuites(t *testing.T) {
 	root := fixtureModules(t, "suites")[":"]
 	wantDependency(t, root, "org.junit.jupiter", "junit-jupiter", "5.10.0", "testImplementation", "library")
