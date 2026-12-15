@@ -199,7 +199,8 @@ script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
 
 jvmup splits `.mvn/maven.config` as the Maven that runs the build splits it
 (checked with Maven 3.8.8 and 3.10.3). The version is the model's
-`toolVersion`: the wrapper's Maven, else the Maven that ran. When it is not
+`toolVersion`: the wrapper's Maven when `mvnw` runs the build, else the Maven
+that ran (with `--command`, always the latter). When it is not
 known, jvmup reads the file as Maven 3.9 and later
 do: every current Maven does, and a file with one option or value per line
 reads the same under both rules.

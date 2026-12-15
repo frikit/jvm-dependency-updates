@@ -64,7 +64,7 @@ deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_H
 version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
 jvmup .` on macOS), or update the tool.
 
-Maven 3.6.3 is the oldest Maven jvmup runs; with an older one (also
+Maven 3.2.5 is the oldest Maven jvmup runs; with an older one (also
 through `mvnw`) it reads the POM files itself and exits `2` (see [which
 Maven versions](supported-builds.md#which-maven-versions)).
 

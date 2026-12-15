@@ -157,9 +157,10 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime) sessionEnv {
 	return env
 }
 
-// newSession gathers the session for the build in root. wrapperVersion is
-// the Maven version of the build's wrapper, "" if none.
-func newSession(root, wrapperVersion string, env sessionEnv) *session {
+// newSession gathers the session for the build in root. known is the
+// version of the Maven that runs the build as far as jvmup knows it without
+// mvn -v (the wrapper's, when mvnw runs), "" if not known.
+func newSession(root, known string, env sessionEnv) *session {
 	s := &session{user: properties{}, system: properties{}, env: properties{}, os: properties{}, active: map[string]bool{}, inactive: map[string]bool{},
 		unknown: map[string]bool{}, pathSep: ":", started: env.runtime != nil}
 	if env.goos == "windows" {
@@ -169,7 +170,7 @@ func newSession(root, wrapperVersion string, env sessionEnv) *session {
 	if rt == nil {
 		rt = fallbackRuntime(env)
 	}
-	s.mavenVersion = first(rt.version, wrapperVersion)
+	s.mavenVersion = first(rt.version, known)
 
 	// System properties: the JVM's, then -D in jvm.config and MAVEN_OPTS,
 	// and the environment as env.NAME (upper case on Windows, as Maven
