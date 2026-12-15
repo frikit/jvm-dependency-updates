@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -235,6 +234,9 @@ type settings struct {
 	// environment proxy is used instead of proxies, the build tool's.
 	proxyEnv bool
 	proxies  []proxyDef
+	// jvmProxies are Maven's JVM proxies, for repositories that no
+	// settings.xml proxy serves (mavenUsesJVMProxies).
+	jvmProxies []proxyDef
 	// proxyNotes explain proxies that were skipped, for connection errors.
 	proxyNotes []string
 	// httpForHTTPS lets an http proxy serve https repositories, as Maven
@@ -852,15 +854,24 @@ func (s *settings) interpolateProxies(home string) {
 func (s *settings) readProxies(opts Options, home string) error {
 	if opts.Tool == "maven" {
 		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
-		// Maven 3's HTTP client (Apache HttpClient) opens plain sockets,
-		// which go through -DsocksProxyHost, also to an HTTP proxy (checked
-		// with Maven 3.10.3). Maven 4 defaults to the JDK's HttpClient,
-		// whose sockets do not (not checked with Maven 4).
-		major, _, _ := strings.Cut(strings.TrimSpace(opts.ToolVersion), ".")
-		if n, err := strconv.Atoi(major); err != nil || n < 4 {
-			if d, ok := jvmSocketProxy(mavenJVMProperties(opts.ProjectDir, defaultMavenEnv)); ok {
-				s.proxies = append(s.proxies, d)
+		env := defaultMavenEnv
+		env.version = opts.ToolVersion
+		props := mavenJVMProperties(opts.ProjectDir, env)
+		if mavenUsesJVMProxies(opts.ToolVersion, props) {
+			// Only for repositories no settings.xml proxy serves; SOCKS is
+			// left to the socket.
+			for _, d := range jvmProxies(props, "") {
+				if d.scheme != "socket" && !d.socks() {
+					s.jvmProxies = append(s.jvmProxies, d)
+				}
 			}
+		}
+		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)
+		// open plain sockets, which go through -DsocksProxyHost, also to an
+		// HTTP proxy (checked with Maven 3.8.8, 3.9.11, 3.10.3 and
+		// 4.0.0-rc-7).
+		if d, ok := jvmSocketProxy(props); ok {
+			s.proxies = append(s.proxies, d)
 		}
 		s.socksForProxy = true
 		return nil

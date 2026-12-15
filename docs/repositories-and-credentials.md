@@ -1118,16 +1118,27 @@ tool would use:
   proxy, decrypted if it is encrypted (see [encrypted
   passwords](#4-maven-settingsxml-servers)). A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
-  Maven ignores
-  `-Dhttps.proxyHost` in `MAVEN_OPTS`, and so does jvmup. But Maven 3's
-  HTTP client opens plain sockets, so `-DsocksProxyHost` in
+  Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
+  and so does jvmup. A repository that no `settings.xml` proxy serves goes
+  through the JVM's `http(s).proxyHost` (as described for Gradle below,
+  `http.nonProxyHosts` included, but without `http(s).proxyUser`) when the
+  transport reads the system properties:
+  * the Wagon transport: the default before Maven 3.9, and
+    `-Dmaven.resolver.transport=wagon` later;
+  * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
+  * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
+
+  The proxy properties count only from `JAVA_TOOL_OPTIONS`,
+  `.mvn/jvm.config` and `MAVEN_OPTS`; the transport settings also from
+  `.mvn/maven.config` and `MAVEN_ARGS` (checked with Maven 3.8.8, 3.9.11,
+  3.10.3 and 4.0.0-rc-7 through logging proxies).
+  Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in
   `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
-  or `MAVEN_ARGS` carries its connections, also those to a `settings.xml`
-  proxy, unless `socksNonProxyHosts` names the host (checked with Maven
-  3.10.3). jvmup
-  does the same, as described for Gradle below. Maven 4 uses the JDK's
-  HTTP client, which does not do this, so jvmup does not either (not
-  checked with Maven 4).
+  or `MAVEN_ARGS` carries their connections, also those to a `settings.xml`
+  proxy, unless `socksNonProxyHosts` names the host (checked with the same
+  versions). jvmup does the same, as described for Gradle below. Maven
+  4.0.0-rc-7 uses Apache HttpClient too: it ships no transport on the
+  JDK's HTTP client.
 * **Gradle and sbt, when jvmup runs them**: the proxy system properties of
   the JVM the build ran in, which the exporter reads inside it. That covers
   every place the tool takes JVM options from: `GRADLE_OPTS`, `JAVA_OPTS`,

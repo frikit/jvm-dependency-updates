@@ -420,7 +420,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // JAVA_TOOL_OPTIONS, .mvn/jvm.config, then MAVEN_OPTS, a later one winning
 // (the mvn script puts jvm.config before MAVEN_OPTS). Maven then sets the
 // -D options of .mvn/maven.config and MAVEN_ARGS as system properties,
-// which the JDK's SOCKS settings follow (checked with Maven 3.10.3); its
+// which the JDK's SOCKS settings and the resolver's transport settings
+// (mavenTransportKeys) follow, but http.proxyHost and the other HTTP proxy
+// properties do not (checked with Maven 3.10.3 and 4.0.0-rc-7); its
 // user.name stays the one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
@@ -441,7 +443,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 			args = append(args, a.value)
 		}
 	}
-	for _, name := range []string{"socksProxyHost", "socksProxyPort", "socksProxyVersion", "socksNonProxyHosts"} {
+	for _, name := range append([]string{"socksProxyHost", "socksProxyPort", "socksProxyVersion", "socksNonProxyHosts"}, mavenTransportKeys...) {
 		if v, ok := defineOption(config, name); ok {
 			props[name] = jvmProperty{v, ".mvn/maven.config"}
 		}
@@ -484,6 +486,53 @@ func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
 		}
 	}
 	return out
+}
+
+// mavenTransportKeys are the resolver settings that decide whether Maven
+// uses the JVM's HTTP proxy properties (mavenUsesJVMProxies).
+var mavenTransportKeys = []string{"maven.resolver.transport", "aether.connector.http.useSystemProperties", "aether.transport.apache.useSystemProperties"}
+
+// mavenUsesJVMProxies reports whether the Maven of that version, with the
+// resolver settings of props, routes a repository that no settings.xml
+// proxy serves through the JVM's http(s).proxyHost, as the JDK's
+// ProxySelector picks it (http.nonProxyHosts included), without the
+// http(s).proxyUser credentials. Its Apache HttpClient does this when it
+// "uses system properties": the Wagon transport, Maven's default before
+// 3.9 and -Dmaven.resolver.transport=wagon later, always; the default
+// transport of Maven 3.9 with -Daether.connector.http.useSystemProperties=true,
+// and that of Maven 3.10 and 4 (Apache HttpClient too; Maven 4.0.0-rc-7
+// ships no JDK HttpClient transport) with
+// -Daether.transport.apache.useSystemProperties=true. Checked with Maven
+// 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies. An
+// unknown version is taken as a current one.
+func mavenUsesJVMProxies(version string, props map[string]jvmProperty) bool {
+	major, minor := mavenMajorMinor(version)
+	if major == 3 && minor < 9 {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon") {
+		return true
+	}
+	key := "aether.transport.apache.useSystemProperties"
+	if major == 3 && minor == 9 {
+		key = "aether.connector.http.useSystemProperties"
+	}
+	return strings.EqualFold(props[key].value, "true")
+}
+
+// mavenMajorMinor reads the major and minor version of a Maven version
+// such as 3.9.11 or 4.0.0-rc-7; 0, 0 when it is not known.
+func mavenMajorMinor(version string) (major, minor int) {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 2 {
+		return 0, 0
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(strings.SplitN(parts[1], "-", 2)[0])
+	if err1 != nil || err2 != nil {
+		return 0, 0
+	}
+	return major, minor
 }
 
 // bazelProxyProperties adds the JVM options rules_jvm_external (6.x and
@@ -945,6 +994,9 @@ type routeKey struct{}
 func (s *settings) route(u *url.URL) (route, error) {
 	var r route
 	d := proxyFor(s.proxies, u, s.httpForHTTPS)
+	if d == nil {
+		d = proxyFor(s.jvmProxies, u, false)
+	}
 	if d != nil && d.err != "" {
 		return r, errors.New(d.err)
 	}
