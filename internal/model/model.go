@@ -63,6 +63,12 @@ type BuildConfig struct {
 	// unless -gs names another. Empty when not known: the settings file of
 	// the wrapper's distribution or of mvn on PATH is then read.
 	MavenHome string
+	// RulesJVMExternal is the rules_jvm_external version a Bazel build
+	// names in MODULE.bazel or WORKSPACE, "" when it is not known, and
+	// BazelResolver the resolver of its maven.install tags (coursier,
+	// maven or gradle). They decide the proxies and mirrors of the lookups.
+	RulesJVMExternal string
+	BazelResolver    string
 }
 
 // JVMProperties are JVM system properties by name. They may hold a
