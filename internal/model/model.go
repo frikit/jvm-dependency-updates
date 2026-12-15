@@ -107,6 +107,15 @@ type Credential struct {
 	// as ISO-8859-1, or as UTF-8 when the repository's challenge asks for
 	// charset="UTF-8": Ivy's credentials, through the JDK's Authenticator.
 	ChallengeCharset bool
+	// CoursierRedirects follows a coursier Authentication on a redirect: the
+	// credentials are dropped on every redirect, to the same host too, unless
+	// PassOnRedirect is set and the new location is https://, or http://
+	// with HTTPSOnly false. Without it they stay with the same host, port
+	// and scheme. PassOnRedirect and HTTPSOnly are the Authentication's
+	// options of those names.
+	CoursierRedirects bool
+	PassOnRedirect    bool
+	HTTPSOnly         bool
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
@@ -117,7 +126,8 @@ func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
-		c.ChallengeCharset == o.ChallengeCharset
+		c.ChallengeCharset == o.ChallengeCharset &&
+		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

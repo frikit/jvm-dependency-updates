@@ -178,7 +178,7 @@ func TestResolvedModules(t *testing.T) {
 	if !root.exact || !reflect.DeepEqual(root.repos, []model.Repository{model.MavenCentral, {ID: "127.0.0.1:8081", URL: "http://127.0.0.1:8081"}}) {
 		t.Errorf("root %+v", root)
 	}
-	wantCreds := []repoCredential{{id: "central"}, {id: "127.0.0.1:8081", cred: &model.Credential{RepositoryID: "127.0.0.1:8081", Host: "127.0.0.1:8081", Username: "u", Password: "pw-1",
+	wantCreds := []repoCredential{{id: "central"}, {id: "127.0.0.1:8081", cred: &model.Credential{RepositoryID: "127.0.0.1:8081", Host: "127.0.0.1:8081", Username: "u", Password: "pw-1", CoursierRedirects: true,
 		Source: "the credentials of the repository in the repositoriesTask of Mill module (root)"}}, {id: "central"}}
 	if !reflect.DeepEqual(root.creds, wantCreds) {
 		t.Errorf("root credentials %v", root.creds)
@@ -253,9 +253,9 @@ func TestExtractWithPlugin(t *testing.T) {
 	// the plugin's win over the repositories task's URL. lib keeps its
 	// repositories task, but its credentials hold.
 	wantCreds := []model.Credential{
-		{RepositoryID: "corp.example", Host: "corp.example", Username: "reader", Password: "pw-7f3e", Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
-		{RepositoryID: "tok.example", Host: "tok.example", Headers: map[string]string{"Private-Token": "tok-9c1d"}, Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
-		{RepositoryID: "lib.example", Host: "lib.example", Username: "u", Password: "lib-pw", Source: "the credentials of the repository in the repositoriesTask of Mill module lib"},
+		{RepositoryID: "corp.example", Host: "corp.example", Username: "reader", Password: "pw-7f3e", CoursierRedirects: true, Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
+		{RepositoryID: "tok.example", Host: "tok.example", Headers: map[string]string{"Private-Token": "tok-9c1d"}, CoursierRedirects: true, Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
+		{RepositoryID: "lib.example", Host: "lib.example", Username: "u", Password: "lib-pw", CoursierRedirects: true, Source: "the credentials of the repository in the repositoriesTask of Mill module lib"},
 	}
 	if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, wantCreds) {
 		if p.Build != nil {
@@ -441,9 +441,9 @@ func TestExtractIncompleteRepositories(t *testing.T) {
 				t.Errorf("warnings %q", p.Warnings)
 			}
 			wantCreds := []model.Credential{
-				{RepositoryID: "realm.example", Host: "realm.example", Username: "u", Password: "realm-pw", Realm: "Corp",
+				{RepositoryID: "realm.example", Host: "realm.example", Username: "u", Password: "realm-pw", Realm: "Corp", CoursierRedirects: true,
 					Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
-				{RepositoryID: "opt.example", Host: "opt.example", Username: "u", Password: "opt-pw", Optional: true,
+				{RepositoryID: "opt.example", Host: "opt.example", Username: "u", Password: "opt-pw", Optional: true, CoursierRedirects: true,
 					Source: "the credentials of the repository in the repositoriesTask of Mill module app"},
 			}
 			if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, wantCreds) {
@@ -547,5 +547,25 @@ func TestHeaderMetaBuild(t *testing.T) {
 	}
 	if _, ok := headerMetaBuild(t.TempDir(), "", "1.0.0"); ok {
 		t.Error("no build file")
+	}
+}
+
+// The redirect options of a coursier Authentication travel with its
+// credentials; coursier drops them on any redirect unless passOnRedirect.
+func TestCredentialRedirectOptions(t *testing.T) {
+	for _, a := range []pluginAuth{
+		{User: "u", Password: "p"},
+		{User: "u", Password: "p", PassOnRedirect: true, HTTPSOnly: true},
+		{Headers: [][2]string{{"X-Token", "t"}}, PassOnRedirect: true},
+	} {
+		var out pluginAuth
+		data, _ := json.Marshal(map[string]any{"user": a.User, "password": a.Password, "headers": a.Headers, "passOnRedirect": a.PassOnRedirect, "httpsOnly": a.HTTPSOnly})
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatal(err)
+		}
+		c := credential(&out, "corp", "Corp.Example", "app")
+		if c == nil || !c.CoursierRedirects || c.PassOnRedirect != a.PassOnRedirect || c.HTTPSOnly != a.HTTPSOnly || c.Host != "corp.example" {
+			t.Errorf("%+v: got %+v", a, c)
+		}
 	}
 }

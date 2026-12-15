@@ -512,9 +512,12 @@ func repositoryCredentials(values map[string]json.RawMessage, skip map[string]bo
 				}
 				continue
 			}
+			// Coursier keeps them in an Authentication that no redirect
+			// passes on.
 			out = append(out, repoCredential{id: extract.HostID(u), cred: &model.Credential{
 				RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host), Username: user, Password: password,
-				Source: "the repository URL in the repositories of Mill module " + module}})
+				CoursierRedirects: true,
+				Source:            "the repository URL in the repositories of Mill module " + module}})
 		}
 	}
 	return out
@@ -560,10 +563,11 @@ func agreeingCredentials(entries []repoCredential) ([]model.Credential, []string
 }
 
 // sameSecrets reports whether two credentials send the same thing, at the
-// same time.
+// same time and to the same places.
 func sameSecrets(a, b model.Credential) bool {
 	return a.Username == b.Username && a.Password == b.Password && maps.Equal(a.Headers, b.Headers) &&
-		a.Realm == b.Realm && a.Optional == b.Optional
+		a.Realm == b.Realm && a.Optional == b.Optional &&
+		a.CoursierRedirects == b.CoursierRedirects && a.PassOnRedirect == b.PassOnRedirect && a.HTTPSOnly == b.HTTPSOnly
 }
 
 // urlCredentials returns the user and password of an http(s) repository

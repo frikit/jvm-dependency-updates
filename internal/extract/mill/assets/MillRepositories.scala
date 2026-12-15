@@ -202,7 +202,10 @@ object MillRepositories extends ExternalModule {
           "headers" -> headers.map { case (k, v) => s"[${str(k)},${str(v)}]" }.mkString("[", ",", "]"),
           "realm" -> str(a.realmOpt.getOrElse("")),
           // Held back, with realm, until the repository asks (CacheUrl).
-          "optional" -> a.optional.toString
+          "optional" -> a.optional.toString,
+          // Whether CacheUrl passes them on a redirect, and only to https.
+          "passOnRedirect" -> a.passOnRedirect.toString,
+          "httpsOnly" -> a.httpsOnly.toString
         ))
       )
     case Some(_) => Seq("authenticated" -> "true")

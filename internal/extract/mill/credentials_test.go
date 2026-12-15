@@ -25,7 +25,7 @@ import (
 // as written, not percent-decoded, keyed by the host ID the model uses.
 func TestRepositoryCredentials(t *testing.T) {
 	cred := func(id, host, user, pass, module string) model.Credential {
-		return model.Credential{RepositoryID: id, Host: host, Username: user, Password: pass,
+		return model.Credential{RepositoryID: id, Host: host, Username: user, Password: pass, CoursierRedirects: true,
 			Source: "the repository URL in the repositories of Mill module " + module}
 	}
 	for _, tc := range []struct {
@@ -122,7 +122,7 @@ func TestExtractRepositoryCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []model.Credential{{RepositoryID: "repo.example", Host: "repo.example", Username: "reader", Password: "pw-7f3e",
+	want := []model.Credential{{RepositoryID: "repo.example", Host: "repo.example", Username: "reader", Password: "pw-7f3e", CoursierRedirects: true,
 		Source: "the repository URL in the repositories of Mill module core"}}
 	if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, want) {
 		t.Errorf("build %v", p.Build)

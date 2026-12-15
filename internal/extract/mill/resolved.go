@@ -195,13 +195,15 @@ func ivyRepository(r pluginRepo) (repo model.Repository, label, w string, ok boo
 // credential is the credentials coursier's Authentication sends to the
 // repository with ID id on host, or nil for none. Coursier also keeps the
 // user information of a repository URL there. A realm or optional holds
-// them back until the repository asks, as coursier's CacheUrl does.
+// them back until the repository asks, and a redirect drops them unless
+// passOnRedirect allows it, as coursier's CacheUrl does.
 func credential(a *pluginAuth, id, host, module string) *model.Credential {
 	if a == nil || a.User == "" && len(a.Headers) == 0 {
 		return nil
 	}
 	c := &model.Credential{RepositoryID: id, Host: strings.ToLower(host), Username: a.User, Password: a.Password,
 		Realm: a.Realm, Optional: a.Optional,
+		CoursierRedirects: true, PassOnRedirect: a.PassOnRedirect, HTTPSOnly: a.HTTPSOnly,
 		Source: "the credentials of the repository in the repositoriesTask of Mill module " + module}
 	for _, h := range a.Headers {
 		if c.Headers == nil {

@@ -147,22 +147,31 @@ func (c *Client) init() {
 			return errors.New("too many redirects")
 		}
 		first := via[0].URL
-		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
+		sent, _ := req.Context().Value(sentKey{}).(server)
+		// A coursier Authentication (coursierRedirects) is dropped on every
+		// redirect, to the same host too; other credentials stay with the
+		// same host, port and scheme.
+		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme || sent.coursierRedirects {
 			req.Header.Del("Authorization")
-			sent, _ := req.Context().Value(sentKey{}).(server)
 			// net/http forwards other headers: a repository's own (tokens)
 			// stay with its host.
 			for name := range sent.headers {
 				req.Header.Del(name)
 			}
-			// Coursier forwards credentials to another host only for
+			// Coursier forwards credentials, headers included, only for
 			// pass-on-redirect=true, and otherwise uses its own entry for
-			// the new host, if any.
+			// the new location, if any.
+			// The request's own wire: a retry may have switched it (UTF-8
+			// after a challenge that asked for it).
+			w := c.wire
+			if rw, ok := req.Context().Value(wireKey{}).(wire); ok {
+				w = rw
+			}
 			scheme := strings.ToLower(req.URL.Scheme)
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
-				req.Header.Set("Authorization", c.wire.basicAuth(sent.Username, sent.Password))
+				return w.authorize(req, sent, c.http2(req.URL))
 			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok {
-				req.Header.Set("Authorization", c.wire.basicAuth(cc.Username, cc.Password))
+				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 			}
 		}
 		return nil

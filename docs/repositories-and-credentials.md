@@ -556,6 +556,13 @@ Your build files are not changed.
   1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is the one the build pins,
   else the one `mill --version` reports; when neither is known, jvmup
   sends them as Mill 1.3.0 and later do.
+* **Redirects.** As coursier does, a redirect drops the credentials of an
+  `Authentication`, to the same host too, unless it has
+  `passOnRedirect = true` and the new location is `https://`, or
+  `http://` with `httpsOnly = false`; then the user, password and headers
+  all go along. Credentials written into a repository URL are never
+  passed on. Mill 1.0.0, 1.0.5, 1.1.0 and 1.4.1 behave the same way
+  (checked against a local server).
 * **How credentials are used.** They are matched by the repository's ID
   (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
   wins over them. `jvmup export` does not ask for them, and they never
@@ -909,7 +916,9 @@ redirect to another host, port or scheme they are dropped, headers from
 Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does.
+there, as coursier does. Mill's credentials are dropped on any redirect,
+to the same host too, unless their `Authentication` passes them on (see
+[Mill](#credentials-mill-resolves)).
 
 URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. Userinfo written into a repository
