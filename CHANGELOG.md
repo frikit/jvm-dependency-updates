@@ -6,6 +6,16 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.5 — 2026-12-15
+
+### Fixed
+
+- When Gradle, sbt or Maven cannot run on the JDK it was started with
+  ("Unsupported class file major version", or an older sbt launcher
+  refusing the Security Manager on Java 18 and later), the error now ends
+  with a hint to set `JAVA_HOME` or update the tool. Gradle's own message
+  names jvmup's init script, which read as a jvmup bug (#26).
+
 ## 0.10.4 — 2026-12-15
 
 ### Fixed
