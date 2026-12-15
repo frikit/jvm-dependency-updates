@@ -36,8 +36,11 @@ import java.nio.file.{Files, Paths, StandardOpenOption}
  * scalafmt from those alone.
  *
  * Credentials (a repository's coursier Authentication) are written only
- * when JVMUP_MILL_CREDENTIALS is "1". Nothing is printed: jvmup creates the
- * output file, readable only by the user, and deletes it.
+ * when JVMUP_MILL_CREDENTIALS is "1", and so are the JVM's proxy settings:
+ * the system properties named in JVMUP_MILL_PROPERTIES (comma-separated),
+ * as coursier's requests in this JVM see them, java.home included (the
+ * JDK's net.properties). Nothing is printed: jvmup creates the output
+ * file, readable only by the user, and deletes it.
  *
  * Rebuild the jar with scripts/build-mill-plugin.sh after changing this file.
  */
@@ -124,11 +127,21 @@ object MillRepositories extends ExternalModule {
     // scalafmt resolve from.
     val defaultsEntry = entry("defaults", evaluate(defaults.repositoriesTask))
 
+    // The JVM's proxy settings: the same in this run as in the daemon's,
+    // which sets the launcher's properties before each command. They may
+    // hold a proxy password.
+    val properties =
+      if (!withAuth) Nil
+      else {
+        val names = env.getOrElse("JVMUP_MILL_PROPERTIES", "").split(",").toSeq.map(_.trim).filter(_.nonEmpty)
+        Seq("properties" -> obj(names.flatMap(k => sys.props.get(k).map(v => k -> str(v)))))
+      }
+
     val json = obj(Seq(
       "defaultsError" -> str(defaultsError),
       "modules" -> entries.mkString("[", ",", "]"),
       "defaults" -> defaultsEntry
-    ) ++ meta)
+    ) ++ meta ++ properties)
     Files.write(
       Paths.get(output),
       json.getBytes(StandardCharsets.UTF_8),

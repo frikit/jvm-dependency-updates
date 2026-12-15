@@ -1085,13 +1085,15 @@ func addNetProperties(props map[string]jvmProperty, javaHome string) {
 func isNetProperty(p jvmProperty) bool { return strings.HasSuffix(p.source, netPropertiesSuffix) }
 
 // buildProxyProperties are the proxy properties the exporter read inside
-// the build tool's JVM, with that JVM as their source; for Pants, those of
-// its [coursier].jvm_options.
+// the build tool's JVM (Gradle's, sbt's, the JVM Mill resolves in), with
+// that JVM as their source; for Pants, those of its [coursier].jvm_options.
 func buildProxyProperties(tool string, values model.JVMProperties) map[string]jvmProperty {
 	source := tool + "'s JVM"
 	switch tool {
 	case "gradle":
 		source = "Gradle's JVM"
+	case "mill":
+		source = "Mill's JVM"
 	case "pants":
 		// Pants passes them to coursier's launcher as -J-D options.
 		source = "[coursier].jvm_options in pants.toml"

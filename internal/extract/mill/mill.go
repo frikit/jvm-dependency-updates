@@ -223,6 +223,15 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			meta.RepositoriesIncomplete = reasonNotRead
 			tool.RepositoriesIncomplete = reasonNotRead
 		} else {
+			// The proxy settings coursier follows in Mill's JVM: whatever
+			// set them (.mill-jvm-opts, the environment, the launcher) and
+			// java.home, whose net.properties holds the JDK's defaults.
+			if props := proxyProperties(out.Properties); props != nil && !opts.SkipBuildConfig {
+				if p.Build == nil {
+					p.Build = &model.BuildConfig{}
+				}
+				p.Build.ProxyProperties = props
+			}
 			modules := out.Modules
 			if out.Meta != nil {
 				m := *out.Meta
@@ -318,6 +327,21 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		p.Warnings = append(p.Warnings, scalafmtWarning)
 	}
 	return p, nil
+}
+
+// proxyProperties keeps the extract.ProxyKeys of the properties the plugin
+// wrote; nil when it wrote none.
+func proxyProperties(values map[string]string) model.JVMProperties {
+	if values == nil {
+		return nil
+	}
+	props := model.JVMProperties{}
+	for k, v := range values {
+		if slices.Contains(extract.ProxyKeys, k) {
+			props[k] = v
+		}
+	}
+	return props
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).

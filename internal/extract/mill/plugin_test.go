@@ -220,7 +220,8 @@ func TestExtractWithPlugin(t *testing.T) {
 	    {"type":"maven","root":"https://tok.example/m2","auth":{"user":"","password":"","headers":[["Private-Token","tok-9c1d"]],"realm":""}}]},
 	  {"name":"app.test","exact":true,"repositories":[{"type":"maven","root":"https://repo1.maven.org/maven2"},
 	    {"type":"maven","root":"https://corp.example/m2","auth":{"user":"reader","password":"pw-7f3e","headers":[],"realm":""}}]},
-	  {"name":"lib","exact":false,"repositories":[{"type":"maven","root":"https://lib.example/m2","auth":{"user":"u","password":"lib-pw","headers":[],"realm":""}}]}]}`
+	  {"name":"lib","exact":false,"repositories":[{"type":"maven","root":"https://lib.example/m2","auth":{"user":"u","password":"lib-pw","headers":[],"realm":""}}]}],
+	  "properties":{"https.proxyHost":"proxy.example","https.proxyPassword":"proxy-pw","java.home":"/jdk","file.encoding":"UTF-8"}}`
 	answers := map[string]string{
 		"resolve": "app.mvnDeps\napp.repositories\napp.test.mvnDeps\nlib.mvnDeps\nlib.repositories\n",
 		"show":    `{"app.mvnDeps":["g:a:1"],"app.repositories":["https://u:url-pw@corp.example/m2/"],"app.test.mvnDeps":["g:t:1"],"lib.mvnDeps":["g:l:1"],"lib.repositories":["https://u:lib-pw@lib.example/m2/"]}`,
@@ -266,6 +267,10 @@ func TestExtractWithPlugin(t *testing.T) {
 		}
 		t.Errorf("credentials %v", p.Build)
 	}
+	// The proxy settings of Mill's JVM, java.home for its net.properties.
+	if want := (model.JVMProperties{"https.proxyHost": "proxy.example", "https.proxyPassword": "proxy-pw", "java.home": "/jdk"}); p.Build == nil || !reflect.DeepEqual(p.Build.ProxyProperties, want) {
+		t.Errorf("proxy properties %#v", p.Build)
+	}
 	wantWarnings := []string{"could not read exactly the repositories of Mill modules lib (their repositoriesTask changes coursier's default repositories), so their repositories task is used: repositories added in repositoriesTask are not searched"}
 	if !reflect.DeepEqual(p.Warnings, wantWarnings) {
 		t.Errorf("warnings %q", p.Warnings)
@@ -275,14 +280,15 @@ func TestExtractWithPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(exported) + log.String() + fmt.Sprintf("%v %+v %#v", p, p, p.Build) + strings.Join(p.Warnings, "\n")
-	for _, secret := range []string{"pw-7f3e", "tok-9c1d", "url-pw", "lib-pw"} {
+	for _, secret := range []string{"pw-7f3e", "tok-9c1d", "url-pw", "lib-pw", "proxy-pw"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("%s is in the output", secret)
 		}
 	}
 	env := readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
 	if !strings.Contains(env, "COURSIER_REPOSITORIES=file:///") || !strings.Contains(env, "|ivy2Local|central\n") ||
-		!strings.Contains(env, envOriginal+"=\n") || !strings.Contains(env, envCredentials+"=1") {
+		!strings.Contains(env, envOriginal+"=\n") || !strings.Contains(env, envCredentials+"=1") ||
+		!strings.Contains(env, envProperties+"="+strings.Join(extract.ProxyKeys, ",")) {
 		t.Errorf("plugin environment %s", env)
 	}
 
@@ -297,7 +303,7 @@ func TestExtractWithPlugin(t *testing.T) {
 	}
 	env = readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
 	if !strings.Contains(env, " central https://env.example/m2\n") || !strings.Contains(env, envOriginal+"=central https://env.example/m2\n") ||
-		!strings.Contains(env, envCredentials+"=0") {
+		!strings.Contains(env, envCredentials+"=0") || !strings.HasSuffix(env, envProperties+"=\n") {
 		t.Errorf("plugin environment %s", env)
 	}
 }

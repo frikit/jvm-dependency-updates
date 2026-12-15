@@ -1038,6 +1038,15 @@ func TestNetProperties(t *testing.T) {
 	if got := route("gradle", "", model.JVMProperties{"java.home": javaHome, "https.proxyUser": "u", "https.proxyPassword": "pw"}); got != want {
 		t.Errorf("gradle credentials for a net.properties proxy: %q", got)
 	}
+	// Mill: the JVM it resolves in, as jvmup's plugin read it (checked
+	// with Mill 1.0.6 and 1.4.1 on a copy of JDK 21 whose net.properties
+	// names a proxy, with and without the daemon).
+	if got := route("mill", "1.4.1", model.JVMProperties{"java.home": javaHome}); got != want {
+		t.Errorf("mill: %q\nwant %q", got, want)
+	}
+	if got := route("mill", "1.0.6", model.JVMProperties{"java.home": javaHome, "https.proxyHost": "sys.example"}); got != "http://sys.example:3128 from -Dhttps.proxyHost (Mill's JVM)" {
+		t.Errorf("mill, a system property wins: %q", got)
+	}
 	java8 := t.TempDir()
 	writeFiles(t, java8, map[string]string{"lib/net.properties": "https.proxyHost=old.example\n"})
 	if got := route("sbt", "", model.JVMProperties{"java.home": java8}); !strings.HasPrefix(got, "http://old.example:443 from") {
