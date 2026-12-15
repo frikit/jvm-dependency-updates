@@ -266,10 +266,15 @@ func readSettings(opts Options) (settings, error) {
 	if opts.Build != nil {
 		s.build = opts.Build.Credentials
 	}
-	s.coursier, s.notes = readCoursier(runtime.GOOS, home, os.LookupEnv)
+	lookupEnv := toolEnv(opts)
+	getenv := func(name string) string {
+		v, _ := lookupEnv(name)
+		return v
+	}
+	s.coursier, s.notes = readCoursier(runtime.GOOS, home, lookupEnv)
 	if coursierTools[opts.Tool] {
 		var w []string
-		env := coursierEnv(opts.Tool, opts.ProjectDir, home, os.Getenv)
+		env := coursierEnv(opts.Tool, opts.ProjectDir, home, getenv)
 		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, env)
 		s.warnings = append(s.warnings, w...)
 		cli, w := readScalaCliMirrors(scalaCliConfigFile(runtime.GOOS, home, env))
@@ -903,9 +908,11 @@ func (s *settings) readProxies(opts Options, home string) error {
 	lookupEnv, getenv := os.LookupEnv, os.Getenv
 	switch tool {
 	case "pants":
-		// Pants runs coursier with an empty environment.
-		lookupEnv = func(string) (string, bool) { return "", false }
-		getenv = func(string) string { return "" }
+		lookupEnv = toolEnv(opts)
+		getenv = func(name string) string {
+			v, _ := lookupEnv(name)
+			return v
+		}
 	case "bazel":
 		// rules_jvm_external turns the proxy variables into JVM options
 		// itself, so they are not used as they are.
@@ -930,6 +937,30 @@ func (s *settings) readProxies(opts Options, home string) error {
 	}
 	s.socksForProxy = opts.Tool == "gradle"
 	return nil
+}
+
+// toolEnv is the environment coursier sees: Pants (2.34) runs its native
+// coursier with an empty environment (its local executor clears it, and
+// the Process sets only coursier's cache folders), so of the variables
+// coursier reads only the Java properties of [coursier].jvm_options stand
+// in (coursierProperties: coursier.mirrors, coursier.config-dir,
+// scala-cli.config ...). Every other tool sees jvmup's environment.
+func toolEnv(opts Options) func(string) (string, bool) {
+	if opts.Tool != "pants" {
+		return os.LookupEnv
+	}
+	var props model.JVMProperties
+	if opts.Build != nil {
+		props = opts.Build.ProxyProperties
+	}
+	return func(name string) (string, bool) {
+		if p, ok := coursierProperties[name]; ok {
+			if v := props[p]; v != "" {
+				return v, true
+			}
+		}
+		return "", false
+	}
 }
 
 // setupToolName is how messages name a build tool that runs coursier's

@@ -1054,6 +1054,8 @@ whose coursier reads them:
 
 * Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS`, `JDK_JAVA_OPTIONS`
   and `JAVA_TOOL_OPTIONS`, in the order of [proxies](#proxies);
+* Pants: `-D` options in `[coursier].jvm_options`; the variables do not
+  reach its coursier (see [Pants](#coursiers-proxy-setup) below);
 * scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
@@ -1067,8 +1069,9 @@ with `scala-cli --power config repositories.mirrors`, after its mirror
 files, so they apply to sbt, Mill, scala-cli, bleep and Pants builds alike
 (checked with scala-cli 1.19.0, Mill 1.4.1 and sbt 1.9.9, 1.13.2 and
 2.1.2), and so does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill
-and scala-cli) the `scala-cli.config` property, else `secrets/config.json`
-in scala-cli's data folder:
+and scala-cli, and for Pants from `[coursier].jvm_options`) the
+`scala-cli.config` property, else `secrets/config.json` in scala-cli's
+data folder:
 
 | OS | File |
 |---|---|
@@ -1173,10 +1176,13 @@ tool would use:
   * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
     passes to coursier, then the proxy variables (see [coursier's proxy
     setup](#coursiers-proxy-setup));
-  * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34) in
-    `pants.toml`. Pants runs coursier with an empty environment, so not
-    even `JAVA_TOOL_OPTIONS` reaches it;
-  * bleep: none. Its native launcher does not read `JAVA_TOOL_OPTIONS`.
+  * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
+    `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
+    [Pants](supported-builds.md#pants)). Pants runs coursier with an empty
+    environment, so not even `JAVA_TOOL_OPTIONS` reaches it;
+  * bleep: none. Its native image does not read `JAVA_TOOL_OPTIONS`, and it
+    takes `-D` options only on its command line, which jvmup cannot see
+    (bleep 1.0.0-RC2: its sources and its networking documentation).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -1334,15 +1340,23 @@ same for these builds:
   its lookups the same way.
 
 **Pants** runs coursier's native launcher (2.1.24 by default) with an empty
-environment. So `CS_MAVEN_HOME`, `MAVEN_HOME` and `SCALA_CLI_CONFIG` are
-not used: the settings file is `~/.m2/settings.xml`, unless
-`[coursier].jvm_options` (Pants 2.34) sets `-Dcs.maven.home` or
-`-Dmaven.home`, and the scala-cli configuration is the default one.
+environment (read in the Pants 2.34 sources; the native launcher was not
+run). So `CS_MAVEN_HOME`, `MAVEN_HOME`, `SCALA_CLI_CONFIG`,
+`COURSIER_MIRRORS`, `COURSIER_CONFIG_DIR`, `COURSIER_CREDENTIALS` and the
+`XDG_*` folders are not used, by coursier or by jvmup: the settings file is
+`~/.m2/settings.xml`, unless `[coursier].jvm_options` sets
+`-Dcs.maven.home` or `-Dmaven.home`; the scala-cli configuration is the
+default one, unless it sets `-Dscala-cli.config`; and the mirror and
+credential files are those of coursier's default config folder, unless it
+sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
+`-Dcoursier.config-dir`.
 
 **Bazel**: rules_jvm_external (6.x and 7.x) runs coursier's `coursier.jar`
 (2.1.8 or 2.1.24) with `java -jar`, adding `COURSIER_OPTS` and JVM options
 it makes of the proxy variables (checked with its `private/proxy.bzl` and
-the 2.1.24 jar through a logging proxy):
+the 2.1.24 jar through a logging proxy). `-Dscala-cli.config` in
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
+scala-cli configuration when `SCALA_CLI_CONFIG` is not set:
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for

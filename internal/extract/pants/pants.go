@@ -111,50 +111,34 @@ type config struct {
 }
 
 func readConfig(file string) (*config, error) {
-	data, err := os.ReadFile(file)
+	srcs, warnings, err := optionSources(file, os.LookupEnv)
 	if err != nil {
 		return nil, err
 	}
-	m, err := readTOML(file, string(data))
-	if err != nil {
-		return nil, err
+	cfg := &config{defaultResolve: defaultResolve, scala: map[string]string{}, warnings: warnings}
+	if v, ok := scalarOption(srcs, "jvm.default_resolve"); ok {
+		cfg.defaultResolve = v
 	}
-	cfg := &config{defaultResolve: defaultResolve, scala: map[string]string{}}
-	if v, ok := m["jvm.default_resolve"]; ok && !v.isList {
-		cfg.defaultResolve = v.str
-	}
-	for k, v := range m {
-		if resolve, ok := strings.CutPrefix(k, "scala.version_for_resolve."); ok && !v.isList {
-			cfg.scala[resolve] = v.str
+	for _, src := range srcs {
+		for k, v := range src.values {
+			if resolve, ok := strings.CutPrefix(k, "scala.version_for_resolve."); ok && !v.isList {
+				cfg.scala[resolve] = v.str
+			}
 		}
-	}
-	if v, ok := m["scala.version_for_resolve"]; ok && !v.isList {
-		// The string form of a dict option: "{'jvm-default': '2.13.8'}".
-		if d, ok := pythonValue(v.str); ok && d.Kind == starlark.Dict {
-			for _, e := range d.Entries {
-				cfg.scala[e.Key.Str] = e.Value.Str
+		if v, ok := src.values["scala.version_for_resolve"]; ok && !v.isList {
+			// The string form of a dict option: "{'jvm-default': '2.13.8'}".
+			if d, ok := pythonValue(strings.TrimPrefix(v.str, "+")); ok && d.Kind == starlark.Dict {
+				for _, e := range d.Entries {
+					cfg.scala[e.Key.Str] = e.Value.Str
+				}
 			}
 		}
 	}
-	cfg.jvmProperties = jvmOptions(m)
-	repos := slices.Clone(defaultRepos)
-	if v, ok := m["coursier.repos"]; ok {
-		if v.isList {
-			repos = v.list
-		} else {
-			edited, ok := editList(repos, v.str)
-			if !ok {
-				cfg.warnings = append(cfg.warnings, fmt.Sprintf("pants.toml: [coursier].repos value %q was not understood; using the default repositories", buildfiles.Redact(v.str)))
-			}
-			repos = edited
-		}
-	}
-	if v, ok := m["coursier.repos.add"]; ok && v.isList {
-		repos = append(repos, v.list...)
-	}
-	if v, ok := m["coursier.repos.remove"]; ok && v.isList {
-		repos = slices.DeleteFunc(repos, func(r string) bool { return slices.Contains(v.list, r) })
-	}
+	opts, w := listOption(srcs, "coursier.jvm_options", nil)
+	cfg.warnings = append(cfg.warnings, w...)
+	cfg.jvmProperties = jvmOptions(opts)
+	repos, w := listOption(srcs, "coursier.repos", defaultRepos)
+	cfg.warnings = append(cfg.warnings, w...)
 	for _, r := range repos {
 		repo, err := buildfiles.Repository(r)
 		if err != nil {
@@ -171,23 +155,8 @@ func readConfig(file string) (*config, error) {
 // jvmOptions reads the system properties of [coursier].jvm_options (Pants
 // 2.34): Pants puts -J before each option that lacks it and passes them to
 // coursier's launcher, which sets the -J-Dname=value ones as system
-// properties before its proxy setup and ignores the rest. A string value
-// is a Pants list edit; .add and .remove lists apply after it.
-func jvmOptions(m map[string]tomlValue) model.JVMProperties {
-	var opts []string
-	if v, ok := m["coursier.jvm_options"]; ok {
-		if v.isList {
-			opts = v.list
-		} else {
-			opts, _ = editList(nil, v.str)
-		}
-	}
-	if v, ok := m["coursier.jvm_options.add"]; ok && v.isList {
-		opts = append(opts, v.list...)
-	}
-	if v, ok := m["coursier.jvm_options.remove"]; ok && v.isList {
-		opts = slices.DeleteFunc(opts, func(o string) bool { return slices.Contains(v.list, o) })
-	}
+// properties before its proxy setup and ignores the rest.
+func jvmOptions(opts []string) model.JVMProperties {
 	props := model.JVMProperties{}
 	for _, o := range opts {
 		kv, ok := strings.CutPrefix(strings.TrimPrefix(o, "-J"), "-D")
@@ -206,40 +175,6 @@ func pythonValue(s string) (starlark.Value, bool) {
 		return starlark.Value{}, false
 	}
 	return f.Calls[0].Args[0], true
-}
-
-// editList applies a Pants list option string: "[...]" replaces the list,
-// "+[...]" appends and "-[...]" removes; edits may be joined by commas.
-func editList(list []string, s string) ([]string, bool) {
-	s = strings.TrimSpace(s)
-	op := byte('=')
-	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
-		op, s = s[0], s[1:]
-	}
-	end := strings.IndexByte(s, ']')
-	if !strings.HasPrefix(s, "[") || end < 0 {
-		return list, false
-	}
-	v, ok := pythonValue(s[:end+1])
-	if !ok || v.Kind != starlark.List {
-		return list, false
-	}
-	var items []string
-	for _, it := range v.Items {
-		items = append(items, it.Str)
-	}
-	switch op {
-	case '=':
-		list = items
-	case '+':
-		list = append(slices.Clone(list), items...)
-	case '-':
-		list = slices.DeleteFunc(slices.Clone(list), func(r string) bool { return slices.Contains(items, r) })
-	}
-	if rest := strings.TrimSpace(s[end+1:]); rest != "" {
-		return editList(list, strings.TrimPrefix(rest, ","))
-	}
-	return list, true
 }
 
 func (cfg *config) artifact(file string, c *starlark.Call) model.Dependency {

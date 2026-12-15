@@ -179,6 +179,18 @@ files. `scala_artifact` gets the Scala suffix from
 `[scala.version_for_resolve]` in `pants.toml`. Repositories come from
 `[coursier] repos`. Artifacts with `jar=` or `url=` are unchecked.
 
+Options are read as Pants 2.34 layers them, a later source editing the
+lists of an earlier one: `pants.toml` (or the files `PANTS_CONFIG_FILES`
+names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
+(unless `[GLOBAL] pantsrc = false`; `pantsrc_files` and
+`PANTS_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
+`PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
+`PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `+['…']` or
+`['…']` edits or replaces the list; any other text is one item to add, so
+`PANTS_COURSIER_JVM_OPTIONS='-Da=1 -Db=2'` is one option. Command-line
+flags and `@file` values are not read, nor `%(…)s` interpolation (such a
+value is skipped with a warning).
+
 ## Please
 
 `maven_jar` rules in `BUILD` and `BUILD.plz` files, including a per-rule
