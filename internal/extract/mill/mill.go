@@ -137,9 +137,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	p := &model.Project{
 		SchemaVersion: model.SchemaVersion,
 		Tool:          "mill",
-		ToolVersion:   millVersion,
-		Root:          dir,
-		Warnings:      warnings,
+		// The pinned version, else the one the Mill command reported: how
+		// the build's coursier sends credentials depends on it.
+		ToolVersion: version,
+		Root:        dir,
+		Warnings:    warnings,
 	}
 	p.Modules, p.Warnings = toModules(values, buildFile, p.Warnings)
 

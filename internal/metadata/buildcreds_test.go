@@ -145,6 +145,8 @@ func TestBuildHeaders(t *testing.T) {
 // held back from the first request, as coursier 2.1.26's CacheUrl does:
 // optional ones are sent after any 4xx but 408 and 429, realm-bound ones
 // only after a Basic challenge for exactly their realm. Headers wait too.
+// The coursier of Mill before 1.3.0 sends optional ones after a 408 and a
+// 429 as well (observed with Mill 1.0.0, 1.0.5 and 1.1.0).
 func TestBuildCredentialsHeldBack(t *testing.T) {
 	const token = "held-secret-51f"
 	for _, tc := range []struct {
@@ -155,6 +157,8 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		asked    string // the realm of that answer's Basic challenge, if any
 		env      bool
 		sbt      bool // an sbt credentials file for the host
+		tool     string
+		version  string
 		sent     []bool
 		err      string
 	}{
@@ -163,6 +167,12 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		{name: "optional after a 403", optional: true, status: 403, sent: []bool{false, true}},
 		{name: "optional not after a 429", optional: true, status: 429, sent: []bool{false}, err: "HTTP 429"},
 		{name: "optional not after a 408", optional: true, status: 408, sent: []bool{false}, err: "HTTP 408"},
+		{name: "Mill 1.0.5: optional after a 408", optional: true, status: 408, tool: "mill", version: "1.0.5", sent: []bool{false, true}},
+		{name: "Mill 1.1.0: optional after a 429", optional: true, status: 429, tool: "mill", version: "1.1.0-native", sent: []bool{false, true}},
+		{name: "Mill 1.3.0-M1: optional after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0-M1", sent: []bool{false, true}},
+		{name: "Mill 1.3.0: optional not after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0", sent: []bool{false}, err: "HTTP 429"},
+		{name: "Mill of no known version: optional not after a 408", optional: true, status: 408, tool: "mill", sent: []bool{false}, err: "HTTP 408"},
+		{name: "Mill 1.0.0: realm not after a 408 that names none", realm: "Corp", status: 408, tool: "mill", version: "1.0.0", sent: []bool{false}, err: "HTTP 408"},
 		{name: "realm matches", realm: "Corp", status: 401, asked: "Corp", sent: []bool{false, true}},
 		{name: "optional realm matches on a 403", realm: "Corp", optional: true, status: 403, asked: "Corp", sent: []bool{false, true}},
 		{name: "realm differs", realm: "Corp", status: 401, asked: "Other", sent: []bool{false},
@@ -210,7 +220,7 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 			}
 			build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "u", Password: token,
 				Headers: map[string]string{"X-Token": token}, Realm: tc.realm, Optional: tc.optional, Source: "bleep corp"}}}
-			vs, err := NewClient(Options{HomeDir: home, Build: build}).Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a")
+			vs, err := NewClient(Options{HomeDir: home, Build: build, Tool: tc.tool, ToolVersion: tc.version}).Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a")
 			if tc.err == "" && (err != nil || len(vs) != 2) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Fatalf("got %v %v, want error %q", vs, err, tc.err)
 			}

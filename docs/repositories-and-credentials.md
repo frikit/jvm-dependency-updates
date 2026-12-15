@@ -550,8 +550,12 @@ Your build files are not changed.
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
   challenge for exactly that realm. Mill 1.0.0 and 1.4.1 send them the
-  same way (checked against a local server), except that the coursier of
-  Mill 1.0.x also sends them after a 408 or 429.
+  same way (checked against a local server), except that Mill before
+  1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
+  or 429; so does jvmup for those versions (checked with Mill 1.0.0,
+  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is the one the build pins,
+  else the one `mill --version` reports; when neither is known, jvmup
+  sends them as Mill 1.3.0 and later do.
 * **How credentials are used.** They are matched by the repository's ID
   (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
   wins over them. `jvmup export` does not ask for them, and they never

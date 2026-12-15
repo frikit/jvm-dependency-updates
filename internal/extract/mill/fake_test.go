@@ -389,8 +389,15 @@ func TestExtractFallbacks(t *testing.T) {
 				t.Errorf("warnings %q, modules %+v", p.Warnings, p.Modules)
 			}
 			// The version was probed, not pinned: no mill-dist row.
-			if p.ToolVersion != "" {
-				t.Errorf("tool version %q", p.ToolVersion)
+			if want := strings.TrimSpace(strings.TrimPrefix(tc.answers["version"], "Mill Build Tool version ")); p.ToolVersion != want {
+				t.Errorf("tool version %q, want %q", p.ToolVersion, want)
+			}
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if d.Artifact == "mill-dist" {
+						t.Errorf("mill-dist row in %s", m.Name)
+					}
+				}
 			}
 		})
 	}

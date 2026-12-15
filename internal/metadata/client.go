@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type Options struct {
@@ -87,6 +88,9 @@ type Client struct {
 	proxyUTF8, h1 sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
+	// retryableAsks makes a 408 and a 429 also release held-back
+	// credentials (heldOnRetryable).
+	retryableAsks bool
 }
 
 func NewClient(opts Options) *Client { return &Client{opts: opts} }
@@ -108,6 +112,7 @@ func (c *Client) init() {
 		wo.maven = mavenResolverProperties(c.opts.ProjectDir, env)
 	}
 	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion, wo)
+	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -375,7 +380,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 	switch {
 	case held:
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
-		if !asksForCredentials(resp.StatusCode) {
+		if !c.asksForCredentials(resp.StatusCode) {
 			cred = server{}
 			break
 		}
@@ -477,9 +482,22 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 
 // asksForCredentials reports whether coursier answers a status by sending
 // held-back credentials: any 4xx but 408 (timeout) and 429 (rate limit),
-// so also the 403 or 404 of a repository that hides what it holds.
-func asksForCredentials(status int) bool {
-	return status/100 == 4 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+// so also the 403 or 404 of a repository that hides what it holds; the
+// coursier of an older Mill also sends them after a 408 or 429
+// (heldOnRetryable).
+func (c *Client) asksForCredentials(status int) bool {
+	retryable := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+	return status/100 == 4 && (!retryable || c.retryableAsks)
+}
+
+// heldOnRetryable reports whether the tool's coursier sends held-back
+// credentials after a 408 or 429 as well: coursier before 2.1.26, which
+// Mill before 1.3.0 uses (observed with Mill 1.0.0, 1.0.5 and 1.1.0; Mill
+// 1.3.1 and 1.4.1 do not). An unknown Mill version is taken to be a
+// current one.
+func heldOnRetryable(tool, toolVersion string) bool {
+	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
+	return tool == "mill" && v != "" && version.Compare(v, "1.3.0") < 0
 }
 
 // heldNote explains realm-bound credentials that were not sent; realms are
