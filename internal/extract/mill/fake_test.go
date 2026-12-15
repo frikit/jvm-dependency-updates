@@ -28,7 +28,8 @@ import (
 //
 // The run of jvmup's plugin (see fakePlugin) writes the file "plugin" to the
 // plugin's output file, or every module with Maven Central when there is none
-// (and the meta-build, when asked for, with its repositories task first).
+// (and the meta-build, when asked for, with its repositories task first, and
+// Mill's defaults).
 func scriptedMill(args []string) int {
 	dir := os.Getenv("JVMUP_FAKE_DIR")
 	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -148,6 +149,8 @@ func defaultPluginOutput(dir string) []byte {
 	for name, rs := range repos {
 		out.Modules = append(out.Modules, pluginModule{Name: name, Exact: true, Repositories: rs})
 	}
+	// Mill's default repositories: Maven Central.
+	out.Defaults = &pluginModule{Name: "defaults", Exact: true, Repositories: []pluginRepo{{Type: "maven", Root: "https://repo1.maven.org/maven2"}}}
 	// The meta-build: its repositories task, then Maven Central.
 	if os.Getenv(envMeta) == "1" {
 		out.Meta = &pluginModule{Name: "mill-build", Exact: true}
@@ -269,8 +272,8 @@ func TestExtractWithFakeMill(t *testing.T) {
 		"core: org.junit:junit-bom:5.12.2:import bom",
 		"core.test: org.scalameta:munit_3:1.0.0:test",
 		"core.test: :not a dependency:: (unparsed dependency not a dependency)",
-		"mill-build: com.lihaoyi:mill-dist:1.4.1: build",
 		"mill-build: com.goyeau:mill-scalafix_mill1_3:0.5.0:build plugin",
+		"mill: com.lihaoyi:mill-dist:1.4.1: build",
 	}
 	if got := summarize(p); !reflect.DeepEqual(got, want) {
 		t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
@@ -289,7 +292,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 	}
 	// The meta-build resolves plugins from its repositories task and Mill's
 	// defaults, as the plugin read them, with the credentials of the URL.
-	meta := p.Modules[len(p.Modules)-1]
+	meta := p.Modules[len(p.Modules)-2]
 	if meta.Name != "mill-build" || !reflect.DeepEqual(meta.Repositories, []model.Repository{{ID: "plugins.example", URL: "https://plugins.example/m2/"}, model.MavenCentral}) ||
 		meta.RepositoriesIncomplete != "" {
 		t.Errorf("meta-build %+v", meta)
@@ -389,8 +392,15 @@ func TestExtractFallbacks(t *testing.T) {
 				t.Errorf("warnings %q, modules %+v", p.Warnings, p.Modules)
 			}
 			// The version was probed, not pinned: no mill-dist row.
-			if p.ToolVersion != "" {
-				t.Errorf("tool version %q", p.ToolVersion)
+			if want := strings.TrimSpace(strings.TrimPrefix(tc.answers["version"], "Mill Build Tool version ")); p.ToolVersion != want {
+				t.Errorf("tool version %q, want %q", p.ToolVersion, want)
+			}
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if d.Artifact == "mill-dist" {
+						t.Errorf("mill-dist row in %s", m.Name)
+					}
+				}
 			}
 		})
 	}

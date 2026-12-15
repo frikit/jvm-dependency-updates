@@ -145,6 +145,8 @@ func TestBuildHeaders(t *testing.T) {
 // held back from the first request, as coursier 2.1.26's CacheUrl does:
 // optional ones are sent after any 4xx but 408 and 429, realm-bound ones
 // only after a Basic challenge for exactly their realm. Headers wait too.
+// The coursier of Mill before 1.3.0 sends optional ones after a 408 and a
+// 429 as well (observed with Mill 1.0.0, 1.0.5 and 1.1.0).
 func TestBuildCredentialsHeldBack(t *testing.T) {
 	const token = "held-secret-51f"
 	for _, tc := range []struct {
@@ -155,6 +157,8 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		asked    string // the realm of that answer's Basic challenge, if any
 		env      bool
 		sbt      bool // an sbt credentials file for the host
+		tool     string
+		version  string
 		sent     []bool
 		err      string
 	}{
@@ -163,6 +167,12 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		{name: "optional after a 403", optional: true, status: 403, sent: []bool{false, true}},
 		{name: "optional not after a 429", optional: true, status: 429, sent: []bool{false}, err: "HTTP 429"},
 		{name: "optional not after a 408", optional: true, status: 408, sent: []bool{false}, err: "HTTP 408"},
+		{name: "Mill 1.0.5: optional after a 408", optional: true, status: 408, tool: "mill", version: "1.0.5", sent: []bool{false, true}},
+		{name: "Mill 1.1.0: optional after a 429", optional: true, status: 429, tool: "mill", version: "1.1.0-native", sent: []bool{false, true}},
+		{name: "Mill 1.3.0-M1: optional after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0-M1", sent: []bool{false, true}},
+		{name: "Mill 1.3.0: optional not after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0", sent: []bool{false}, err: "HTTP 429"},
+		{name: "Mill of no known version: optional not after a 408", optional: true, status: 408, tool: "mill", sent: []bool{false}, err: "HTTP 408"},
+		{name: "Mill 1.0.0: realm not after a 408 that names none", realm: "Corp", status: 408, tool: "mill", version: "1.0.0", sent: []bool{false}, err: "HTTP 408"},
 		{name: "realm matches", realm: "Corp", status: 401, asked: "Corp", sent: []bool{false, true}},
 		{name: "optional realm matches on a 403", realm: "Corp", optional: true, status: 403, asked: "Corp", sent: []bool{false, true}},
 		{name: "realm differs", realm: "Corp", status: 401, asked: "Other", sent: []bool{false},
@@ -210,7 +220,7 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 			}
 			build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "u", Password: token,
 				Headers: map[string]string{"X-Token": token}, Realm: tc.realm, Optional: tc.optional, Source: "bleep corp"}}}
-			vs, err := NewClient(Options{HomeDir: home, Build: build}).Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a")
+			vs, err := NewClient(Options{HomeDir: home, Build: build, Tool: tc.tool, ToolVersion: tc.version}).Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL}, "g", "a")
 			if tc.err == "" && (err != nil || len(vs) != 2) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Fatalf("got %v %v, want error %q", vs, err, tc.err)
 			}
@@ -224,6 +234,74 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 			}
 			if other != 0 {
 				t.Errorf("the sbt credentials were sent %d times", other)
+			}
+		})
+	}
+}
+
+// A coursier Authentication (a Mill repository's) is dropped on every
+// redirect, to the same host too, unless passOnRedirect is set and the new
+// location is https://, or http:// with httpsOnly false; then the user,
+// password and headers all go along. Other build credentials stay with the
+// same host, port and scheme. Observed with Mill 1.0.0, 1.0.5, 1.1.0 and
+// 1.4.1 against a local server.
+func TestBuildCredentialsOnRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		coursier          bool
+		pass, httpsOnly   bool
+		otherHost         bool
+		headerOnly        bool
+		wantUser, wantHdr bool
+	}{
+		{name: "build credentials stay on the same host", wantUser: true, wantHdr: true},
+		{name: "build credentials leave another host", otherHost: true},
+		{name: "coursier: dropped on the same host", coursier: true},
+		{name: "coursier: dropped on another host", coursier: true, otherHost: true},
+		{name: "coursier: passed on the same host", coursier: true, pass: true, wantUser: true, wantHdr: true},
+		{name: "coursier: passed to another host", coursier: true, pass: true, otherHost: true, wantUser: true, wantHdr: true},
+		{name: "coursier: https only keeps them from http", coursier: true, pass: true, httpsOnly: true, otherHost: true},
+		{name: "coursier: headers alone are passed, without Basic", coursier: true, pass: true, otherHost: true, headerOnly: true, wantHdr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotUser, gotHdr, gotAuth atomic.Bool
+			end := func(w http.ResponseWriter, r *http.Request) {
+				user, _, ok := r.BasicAuth()
+				gotUser.Store(ok && user == "u")
+				gotAuth.Store(r.Header.Get("Authorization") != "")
+				gotHdr.Store(r.Header.Get("X-Token") == "tok")
+				fmt.Fprint(w, fixture)
+			}
+			target := httptest.NewServer(http.HandlerFunc(end))
+			defer target.Close()
+			var start *httptest.Server
+			start = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/end/") {
+					end(w, r)
+					return
+				}
+				base := start.URL
+				if tc.otherHost {
+					base = target.URL
+				}
+				http.Redirect(w, r, base+"/end"+r.URL.Path, http.StatusFound)
+			}))
+			defer start.Close()
+			c := model.Credential{RepositoryID: "corp", Username: "u", Password: "p", Headers: map[string]string{"X-Token": "tok"},
+				CoursierRedirects: tc.coursier, PassOnRedirect: tc.pass, HTTPSOnly: tc.httpsOnly, Source: "the build"}
+			if tc.headerOnly {
+				c.Username, c.Password = "", ""
+			}
+			build := &model.BuildConfig{Credentials: []model.Credential{c}}
+			vs, err := NewClient(Options{HomeDir: t.TempDir(), Build: build}).Versions(t.Context(), model.Repository{ID: "corp", URL: start.URL + "/m2"}, "g", "a")
+			if err != nil || len(vs) != 2 {
+				t.Fatalf("got %v, %v", vs, err)
+			}
+			if gotUser.Load() != tc.wantUser || gotHdr.Load() != tc.wantHdr {
+				t.Errorf("after the redirect: user %v, header %v; want %v, %v", gotUser.Load(), gotHdr.Load(), tc.wantUser, tc.wantHdr)
+			}
+			if tc.headerOnly && gotAuth.Load() {
+				t.Error("an Authorization header was sent for header-only credentials")
 			}
 		})
 	}

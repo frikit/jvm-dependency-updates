@@ -342,6 +342,41 @@ func TestIvyDirectoryListing(t *testing.T) {
 	}
 }
 
+// An Ivy repository with [orgPath] lists revisions in the Maven folders
+// and has neither maven-metadata.xml nor POMs to ask for.
+func TestIvyOrgPathListing(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path != "/ivy/com/example/lib/" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `<a href="../">../</a><a href="1.0.0/">1.0.0/</a><a href="1.1.0/">1.1.0/</a>`)
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	repo := model.Repository{ID: "corp", URL: s.URL + "/ivy/", Layout: model.LayoutIvyOrgPath}
+	vs, err := c.Versions(t.Context(), repo, "com.example", "lib")
+	if err != nil || !slices.Equal(vs, []string{"1.0.0", "1.1.0"}) {
+		t.Fatalf("got %v, %v", vs, err)
+	}
+	if rel, err := c.Relocation(t.Context(), repo, "com.example", "lib", "1.1.0"); rel != nil || err != nil {
+		t.Fatalf("relocation %v, %v", rel, err)
+	}
+	if p, err := c.MavenPrerequisite(t.Context(), repo, "com.example", "lib", "1.1.0"); p != "" || err != nil {
+		t.Fatalf("prerequisite %q, %v", p, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(paths, []string{"/ivy/com/example/lib/"}) {
+		t.Fatalf("requests %v, want only the listing", paths)
+	}
+}
+
 func TestMavenListingFallback(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/m2/uk/gov/hmrc/lib_3/" {

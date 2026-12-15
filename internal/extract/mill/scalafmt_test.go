@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
-// The scalafmt version goes to the mill-build module. The fixture is copied,
+// The scalafmt version goes to the mill module, with Mill's default
+// repositories (Maven Central here). The fixture is copied,
 // so testdata keeps no .scalafmt.conf.
 func TestIntegrationScalafmt(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
@@ -27,7 +29,7 @@ func TestIntegrationScalafmt(t *testing.T) {
 	for _, m := range p.Modules {
 		for _, d := range m.Dependencies {
 			if d.Artifact == "scalafmt-core_2.13" {
-				if m.Name != "mill-build" || d.Version != "3.8.3" || d.Kind != "build" || d.Source.Line != 1 {
+				if m.Name != toolModule || len(m.Repositories) != 1 || m.Repositories[0] != model.MavenCentral || d.Version != "3.8.3" || d.Kind != "build" || d.Source.Line != 1 {
 					t.Fatalf("scalafmt in %s: %+v", m.Name, d)
 				}
 				return

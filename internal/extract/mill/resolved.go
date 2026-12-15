@@ -159,17 +159,17 @@ func modelRepository(r pluginRepo) (repo model.Repository, label, w string, ok b
 // ivyRepository maps an Ivy repository by the folder coursier lists for a
 // module's revisions (the plugin's listing): root/[organisation]/[module]/
 // is jvmup's Ivy layout, whatever follows [revision];
-// root/[orgPath]/[module]/ is the Maven folder layout, whose revisions jvmup
-// lists when there is no maven-metadata.xml. Local ones are left out, as
-// ivy2Local is.
+// root/[orgPath]/[module]/ is its Ivy layout with Maven folders
+// (model.LayoutIvyOrgPath), which jvmup lists without asking for
+// maven-metadata.xml or POMs. Local ones are left out, as ivy2Local is.
 func ivyRepository(r pluginRepo) (repo model.Repository, label, w string, ok bool) {
 	label = redact.URL(r.Pattern)
 	root, layout := "", ""
 	switch {
 	case strings.HasSuffix(r.Listing, "/"+markOrg+"/"+markModule+"/"):
-		root, layout = strings.TrimSuffix(r.Listing, markOrg+"/"+markModule+"/"), "ivy"
+		root, layout = strings.TrimSuffix(r.Listing, markOrg+"/"+markModule+"/"), model.LayoutIvy
 	case strings.HasSuffix(r.Listing, "/"+markOrgPath+"/"+markModule+"/"):
-		root = strings.TrimSuffix(r.Listing, markOrgPath+"/"+markModule+"/")
+		root, layout = strings.TrimSuffix(r.Listing, markOrgPath+"/"+markModule+"/"), model.LayoutIvyOrgPath
 	}
 	if strings.Contains(root, "\x01") {
 		root = ""
@@ -195,13 +195,15 @@ func ivyRepository(r pluginRepo) (repo model.Repository, label, w string, ok boo
 // credential is the credentials coursier's Authentication sends to the
 // repository with ID id on host, or nil for none. Coursier also keeps the
 // user information of a repository URL there. A realm or optional holds
-// them back until the repository asks, as coursier's CacheUrl does.
+// them back until the repository asks, and a redirect drops them unless
+// passOnRedirect allows it, as coursier's CacheUrl does.
 func credential(a *pluginAuth, id, host, module string) *model.Credential {
 	if a == nil || a.User == "" && len(a.Headers) == 0 {
 		return nil
 	}
 	c := &model.Credential{RepositoryID: id, Host: strings.ToLower(host), Username: a.User, Password: a.Password,
 		Realm: a.Realm, Optional: a.Optional,
+		CoursierRedirects: true, PassOnRedirect: a.PassOnRedirect, HTTPSOnly: a.HTTPSOnly,
 		Source: "the credentials of the repository in the repositoriesTask of Mill module " + module}
 	for _, h := range a.Headers {
 		if c.Headers == nil {

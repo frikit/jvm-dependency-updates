@@ -187,3 +187,11 @@ func TestCredentialEqualEmpty(t *testing.T) {
 		t.Error("Empty")
 	}
 }
+
+func TestRepositoryIvy(t *testing.T) {
+	for layout, want := range map[string]bool{"": false, "maven": false, LayoutIvy: true, LayoutIvyOrgPath: true} {
+		if got := (Repository{URL: "https://repo.example.com/", Layout: layout}).Ivy(); got != want {
+			t.Errorf("layout %q: Ivy() = %v, want %v", layout, got, want)
+		}
+	}
+}

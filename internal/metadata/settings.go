@@ -58,6 +58,9 @@ type server struct {
 	file string
 	// passOnRedirect and httpsOnly are coursier's options of the same names.
 	passOnRedirect, httpsOnly bool
+	// coursierRedirects drops the credentials on every redirect, as coursier
+	// does with an Authentication (model.Credential's CoursierRedirects).
+	coursierRedirects bool
 	// headers are sent with each request to the repository's host; an
 	// Authorization header replaces Basic authentication. Values are secrets.
 	headers map[string]string
@@ -579,7 +582,7 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 		}
 	}
 	// Maven mirrors only replace Maven-layout repositories.
-	if r.Layout == "ivy" || s.mirrorMode == noMirrors && !wrapperCheck(r) {
+	if r.Ivy() || s.mirrorMode == noMirrors && !wrapperCheck(r) {
 		return r, nil
 	}
 	use := func(m mirror) (model.Repository, error) {
@@ -643,7 +646,7 @@ func (s *settings) coursierSettingsMirrors(home string) {
 // to r when the build tool does not use settings.xml mirrors, for errors:
 // people who relied on it learn why the repository itself was asked.
 func (s *settings) unusedMirror(r model.Repository) string {
-	if s.mirrorMode != noMirrors || r.Layout == "ivy" || wrapperCheck(r) {
+	if s.mirrorMode != noMirrors || r.Ivy() || wrapperCheck(r) {
 		return ""
 	}
 	for _, m := range s.Mirrors {
@@ -730,7 +733,7 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional = "", false
+		c.realm, c.optional, c.coursierRedirects = "", false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
@@ -778,7 +781,8 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 
 func fromBuild(bc model.Credential) server {
 	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
-		source: bc.Source, realm: bc.Realm, optional: bc.Optional, challenge: bc.ChallengeCharset}
+		source: bc.Source, realm: bc.Realm, optional: bc.Optional, challenge: bc.ChallengeCharset,
+		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly}
 }
 
 // coursierFor returns the first coursier credential for u with this realm

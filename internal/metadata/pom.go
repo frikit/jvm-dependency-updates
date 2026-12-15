@@ -191,7 +191,7 @@ var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
 // is absent, declares no prerequisite (prerequisites are not inherited) or
 // the value cannot be resolved; an error only when a POM could not be read.
 func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string) (string, error) {
-	if repo.Layout == "ivy" {
+	if repo.Ivy() {
 		return "", nil
 	}
 	doc, err := c.pom(ctx, repo, group, artifact, version)

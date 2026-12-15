@@ -241,7 +241,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				var filters []*model.RepositoryContent
 				for _, repo := range admitted {
 					artifact := d.Artifact
-					if repo.Layout == "ivy" && d.IvyModule != "" {
+					if repo.Layout == model.LayoutIvy && d.IvyModule != "" {
 						artifact = d.IvyModule
 					}
 					filters = append(filters, repo.Content)
@@ -367,7 +367,7 @@ func mavenRequirements(ctx context.Context, client MavenRequirementClient, build
 	// slot finds the repository that offered v to results[i].
 	slot := func(i int, v string) (key, bool) {
 		for _, job := range answered[i] {
-			if job.err == nil && job.repo.Layout != "ivy" && slices.Contains(job.versions, v) {
+			if job.err == nil && !job.repo.Ivy() && slices.Contains(job.versions, v) {
 				return key{job.repo, job.group, job.artifact, v}, true
 			}
 		}
@@ -441,7 +441,7 @@ func relocations(ctx context.Context, client RelocationClient, results []Result,
 	// Results are read by field: mavenRequirements fills another field meanwhile.
 	for i := range results {
 		r := &results[i]
-		if latest[i] == nil || r.Latest == "" || latest[i].repo.Layout == "ivy" {
+		if latest[i] == nil || r.Latest == "" || latest[i].repo.Ivy() {
 			continue
 		}
 		k := key{latest[i].repo, latest[i].group, latest[i].artifact, r.Latest}

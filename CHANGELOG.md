@@ -6,6 +6,27 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.8 — 2026-12-15
+
+### Fixed
+
+- Mill: Ivy repositories with an `[orgPath]` pattern are listed without
+  `maven-metadata.xml` or POM requests (#24).
+- Mill before 1.3.0: held-back credentials are sent after a 408 or 429, as
+  its coursier does (#24).
+- Mill: redirects follow the `passOnRedirect` and `httpsOnly` options of a
+  coursier `Authentication`; credentials are dropped on other redirects,
+  to the same host too, as coursier drops them (#24).
+
+### Changed
+
+- Mill: `mill-dist` (Mill itself) and scalafmt are in a module of their
+  own, `mill`, looked up in Mill's default repositories, which Mill
+  downloads them from, instead of the meta-build's. JSON consumers and
+  module filters see them move from `mill-build` to `mill` (#24).
+- Docs: a scala-cli `repositories.default` stops Mill 1.0.0 itself from
+  loading any build; on Mill 1.0.1 and later jvmup's plugin loads (#24).
+
 ## 0.10.7 — 2026-12-15
 
 ### Fixed

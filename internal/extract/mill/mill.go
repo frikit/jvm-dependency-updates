@@ -137,21 +137,32 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	p := &model.Project{
 		SchemaVersion: model.SchemaVersion,
 		Tool:          "mill",
-		ToolVersion:   millVersion,
-		Root:          dir,
-		Warnings:      warnings,
+		// The pinned version, else the one the Mill command reported: how
+		// the build's coursier sends credentials depends on it.
+		ToolVersion: version,
+		Root:        dir,
+		Warnings:    warnings,
 	}
 	p.Modules, p.Warnings = toModules(values, buildFile, p.Warnings)
 
-	// Build plugins live in the meta-build (level 1), with the repositories
-	// of its repositories task (the //| repositories: header).
-	meta := model.Module{Name: metaModule, Repositories: []model.Repository{model.MavenCentral}}
+	// Mill itself (mill-dist) and scalafmt: Mill resolves its own jars and
+	// scalafmt from its default repositories alone, never from the
+	// meta-build's.
+	tool := model.Module{Name: toolModule, Repositories: []model.Repository{model.MavenCentral}}
 	if millVersion != "" {
-		meta.Dependencies = append(meta.Dependencies, model.Dependency{
+		tool.Dependencies = append(tool.Dependencies, model.Dependency{
 			Group: "com.lihaoyi", Artifact: "mill-dist", Name: "mill", Version: millVersion,
 			Kind: model.KindBuildDep, Source: &model.Source{File: versionFile},
 		})
 	}
+	scalafmt, scalafmtWarning := extract.Scalafmt(dir)
+	if scalafmt != nil {
+		tool.Dependencies = append(tool.Dependencies, *scalafmt)
+	}
+
+	// Build plugins live in the meta-build (level 1), with the repositories
+	// of its repositories task (the //| repositories: header).
+	meta := model.Module{Name: metaModule, Repositories: []model.Repository{model.MavenCentral}}
 	var metaRepos []string
 	plugins := false
 	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
@@ -199,7 +210,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// repositories task, read above, is the fallback; dependencies missing
 	// from it are unchecked, since the module may resolve them elsewhere.
 	var resolved map[string]resolvedModule
-	if len(p.Modules) > 0 || plugins {
+	if len(p.Modules) > 0 || plugins || len(tool.Dependencies) > 0 {
 		out, err := resolvedRepositories(ctx, dir, bin, opts.Log, !opts.SkipBuildConfig, metaErr == nil, metaRepos)
 		if err != nil {
 			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
@@ -210,11 +221,17 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 				p.Modules[i].RepositoriesIncomplete = reasonNotRead
 			}
 			meta.RepositoriesIncomplete = reasonNotRead
+			tool.RepositoriesIncomplete = reasonNotRead
 		} else {
 			modules := out.Modules
 			if out.Meta != nil {
 				m := *out.Meta
 				m.Name = metaModule
+				modules = append(slices.Clip(modules), m)
+			}
+			if out.Defaults != nil {
+				m := *out.Defaults
+				m.Name = toolModule
 				modules = append(slices.Clip(modules), m)
 			}
 			var w []string
@@ -263,6 +280,17 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 					meta.RepositoriesIncomplete = reasonNotReported
 				}
 			}
+			switch r, ok := resolved[toolModule]; {
+			case ok && r.exact:
+				tool.Repositories = r.repos
+				tool.RepositoriesIncomplete = r.incomplete()
+			case ok:
+				tool.RepositoriesIncomplete = reasonInexact
+			case reported[toolModule]:
+				tool.RepositoriesIncomplete = reasonFailed
+			default:
+				tool.RepositoriesIncomplete = reasonNotReported
+			}
 		}
 	}
 	if !opts.SkipBuildConfig {
@@ -283,7 +311,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if len(meta.Dependencies) > 0 {
 		p.Modules = append(p.Modules, meta)
 	}
-	extract.AddScalafmt(p, dir, meta.Name, meta.Repositories)
+	if len(tool.Dependencies) > 0 {
+		p.Modules = append(p.Modules, tool)
+	}
+	if scalafmtWarning != "" {
+		p.Warnings = append(p.Warnings, scalafmtWarning)
+	}
 	return p, nil
 }
 
@@ -465,6 +498,10 @@ const (
 // metaModule names the meta-build's module in the model.
 const metaModule = "mill-build"
 
+// toolModule names the model's module for Mill itself (mill-dist) and
+// scalafmt, which resolve from Mill's default repositories.
+const toolModule = "mill"
+
 // metaBuildOverrides lists the files under mill-build/ that define
 // repositoriesTask, which may change the meta-build's repositories.
 func metaBuildOverrides(dir string) []string {
@@ -510,9 +547,12 @@ func repositoryCredentials(values map[string]json.RawMessage, skip map[string]bo
 				}
 				continue
 			}
+			// Coursier keeps them in an Authentication that no redirect
+			// passes on.
 			out = append(out, repoCredential{id: extract.HostID(u), cred: &model.Credential{
 				RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host), Username: user, Password: password,
-				Source: "the repository URL in the repositories of Mill module " + module}})
+				CoursierRedirects: true,
+				Source:            "the repository URL in the repositories of Mill module " + module}})
 		}
 	}
 	return out
@@ -558,10 +598,11 @@ func agreeingCredentials(entries []repoCredential) ([]model.Credential, []string
 }
 
 // sameSecrets reports whether two credentials send the same thing, at the
-// same time.
+// same time and to the same places.
 func sameSecrets(a, b model.Credential) bool {
 	return a.Username == b.Username && a.Password == b.Password && maps.Equal(a.Headers, b.Headers) &&
-		a.Realm == b.Realm && a.Optional == b.Optional
+		a.Realm == b.Realm && a.Optional == b.Optional &&
+		a.CoursierRedirects == b.CoursierRedirects && a.PassOnRedirect == b.PassOnRedirect && a.HTTPSOnly == b.HTTPSOnly
 }
 
 // urlCredentials returns the user and password of an http(s) repository

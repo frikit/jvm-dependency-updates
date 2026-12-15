@@ -244,7 +244,7 @@ func (m coursierMirror) replace(r model.Repository) (model.Repository, bool) {
 		switch {
 		case m.tree && (root == f || strings.HasPrefix(root, f+"/")):
 			to = m.to + root[len(f):]
-		case !m.tree && r.Layout != "ivy" && (f == "*" || root == f):
+		case !m.tree && !r.Ivy() && (f == "*" || root == f):
 			to = m.to
 		default:
 			continue

@@ -55,6 +55,9 @@ type pluginOutput struct {
 	Modules       []pluginModule `json:"modules"`
 	// Meta is the meta-build, when jvmup asked for it.
 	Meta *pluginModule `json:"meta"`
+	// Defaults is Mill's default repositories, the list of a module that
+	// adds none.
+	Defaults *pluginModule `json:"defaults"`
 }
 
 type pluginModule struct {
@@ -82,6 +85,11 @@ type pluginAuth struct {
 	Headers  [][2]string `json:"headers"`
 	Realm    string      `json:"realm"`
 	Optional bool        `json:"optional"`
+	// PassOnRedirect and HTTPSOnly are the Authentication's options of
+	// those names: whether coursier passes it on a redirect, and only to an
+	// https:// location.
+	PassOnRedirect bool `json:"passOnRedirect"`
+	HTTPSOnly      bool `json:"httpsOnly"`
 }
 
 // resolvedRepositories runs jvmup's plugin in the build and returns the

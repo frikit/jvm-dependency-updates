@@ -530,15 +530,21 @@ Your build files are not changed.
   of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill does
   (environment variables, and Mill's `PWD_URI`, `MILL_BIN_PLATFORM` and
   the like). A `mill-build/build.mill` that overrides `repositoriesTask`
-  keeps its `repositories` and Maven Central, with a warning. Mill itself
-  (`mill-dist`) and scalafmt are looked up in the same repositories,
-  though Mill resolves them from coursier's defaults only.
+  keeps its `repositories` and Maven Central, with a warning.
+* **Mill itself and scalafmt.** Mill resolves its own jars and the
+  scalafmt of `.scalafmt.conf` from coursier's defaults alone, never from
+  the meta-build's `repositories` (checked against local servers with
+  Mill 1.0.0 and 1.4.1). So `mill-dist` and scalafmt are in a module of
+  their own, `mill`, with the defaults the plugin reads (a module that
+  adds no repositories). When the plugin cannot read them, the module
+  keeps Maven Central and is marked incomplete.
 * **Repository types.** Maven repositories over HTTP(S) and `file:` are
   searched. An Ivy repository is searched when the folder coursier lists
   for a module's revisions (its metadata pattern up to `[revision]`) is
   `<root>/[organisation]/[module]/`, whatever the pattern says after
-  `[revision]`, or `<root>/[orgPath]/[module]/`, which jvmup reads as a
-  Maven folder layout. Other Ivy patterns, URL schemes jvmup cannot fetch
+  `[revision]`, or `<root>/[orgPath]/[module]/` (the group's dots as
+  slashes), whose revision folders jvmup lists without asking for
+  `maven-metadata.xml` or POMs, as coursier does. Other Ivy patterns, URL schemes jvmup cannot fetch
   (`s3://`, `gs://`) and other repository classes are skipped with a
   warning that names them and the modules that use them. A dependency
   that the searched repositories lack is then **unchecked**, with the
@@ -549,8 +555,19 @@ Your build files are not changed.
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
   challenge for exactly that realm. Mill 1.0.0 and 1.4.1 send them the
-  same way (checked against a local server), except that the coursier of
-  Mill 1.0.x also sends them after a 408 or 429.
+  same way (checked against a local server), except that Mill before
+  1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
+  or 429; so does jvmup for those versions (checked with Mill 1.0.0,
+  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is the one the build pins,
+  else the one `mill --version` reports; when neither is known, jvmup
+  sends them as Mill 1.3.0 and later do.
+* **Redirects.** As coursier does, a redirect drops the credentials of an
+  `Authentication`, to the same host too, unless it has
+  `passOnRedirect = true` and the new location is `https://`, or
+  `http://` with `httpsOnly = false`; then the user, password and headers
+  all go along. Credentials written into a repository URL are never
+  passed on. Mill 1.0.0, 1.0.5, 1.1.0 and 1.4.1 behave the same way
+  (checked against a local server).
 * **How credentials are used.** They are matched by the repository's ID
   (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
   wins over them. `jvmup export` does not ask for them, and they never
@@ -569,9 +586,15 @@ Your build files are not changed.
   list where that cannot be done (a `repositoriesTask` that changes the
   defaults themselves) keeps the module's `repositories` task, with a
   warning; dependencies missing from it are unchecked, not missing.
-  On Mill 1.0.0 to 1.0.5, the `repositories.default` of a scala-cli
-  `config.json` wins over `COURSIER_REPOSITORIES`, so the plugin cannot be
-  loaded there: the fallback below applies.
+  A scala-cli `config.json` with `repositories.default` does not stop
+  the plugin on Mill 1.0.1 and later, which read `COURSIER_REPOSITORIES`
+  first (checked with 1.0.1, 1.0.5 and 1.4.1). Mill 1.0.0 cannot load any
+  build with such a file: its coursier (2.1.25-M13) replaces every
+  repository list with those repositories, Mill's own internal one too,
+  so even `mill resolve __` fails (`mill-internal::0+mill-internal`
+  not found), and so does jvmup. Upgrade Mill, or unset
+  `repositories.default` (or point `SCALA_CLI_CONFIG` at another file)
+  for that build.
 * **Side effects.** Mill runs without its daemon for that one run, so a
   running daemon keeps its loaded build. The run writes the meta-build's
   and the evaluated tasks' entries in `out/`, and the plugin's own
@@ -904,7 +927,9 @@ redirect to another host, port or scheme they are dropped, headers from
 Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does.
+there, as coursier does. Mill's credentials are dropped on any redirect,
+to the same host too, unless their `Authentication` passes them on (see
+[Mill](#credentials-mill-resolves)).
 
 URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. Userinfo written into a repository

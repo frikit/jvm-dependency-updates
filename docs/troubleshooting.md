@@ -280,10 +280,14 @@ task, so repositories added in `repositoriesTask` are not searched and
 their dependencies show as unchecked ("missing from declared
 repositories; jvmup could not read ..."). Run `jvmup -v` to see Mill's
 output. To check those dependencies anyway, list the repositories in
-`repositories` and give their credentials in `JVMUP_REPO_<ID>_*`. On
-Mill 1.0.0 to 1.0.5, a scala-cli `config.json` with `repositories.default`
-stops the plugin from loading: Mill reads it before
-`COURSIER_REPOSITORIES`.
+`repositories` and give their credentials in `JVMUP_REPO_<ID>_*`.
+
+"Resolution failed ... mill-internal::0+mill-internal ... not found" on
+Mill 1.0.0 comes from a scala-cli `config.json` that sets
+`repositories.default`: Mill 1.0.0 then cannot load any build, with or
+without jvmup. Upgrade to Mill 1.0.1 or later, or unset it for that
+build (`scala-cli --power config --unset repositories.default`, or point
+`SCALA_CLI_CONFIG` at another file).
 
 "could not read exactly the repositories of Mill modules ..." means the
 plugin ran but could not tell coursier's default repositories apart from

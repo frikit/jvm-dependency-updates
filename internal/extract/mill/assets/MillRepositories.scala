@@ -31,6 +31,10 @@ import java.nio.file.{Files, Paths, StandardOpenOption}
  * plugin cannot run at meta-level 1 itself: --import only reaches the
  * build's own class path.
  *
+ * It also writes Mill's default repositories ("defaults"), the list a
+ * module that adds none resolves with: Mill resolves its own jars and
+ * scalafmt from those alone.
+ *
  * Credentials (a repository's coursier Authentication) are written only
  * when JVMUP_MILL_CREDENTIALS is "1". Nothing is printed: jvmup creates the
  * output file, readable only by the user, and deletes it.
@@ -116,9 +120,14 @@ object MillRepositories extends ExternalModule {
         Seq("meta" -> entry("mill-build", result))
       }
 
+    // Mill's default repositories alone, which Mill's own jars and
+    // scalafmt resolve from.
+    val defaultsEntry = entry("defaults", evaluate(defaults.repositoriesTask))
+
     val json = obj(Seq(
       "defaultsError" -> str(defaultsError),
-      "modules" -> entries.mkString("[", ",", "]")
+      "modules" -> entries.mkString("[", ",", "]"),
+      "defaults" -> defaultsEntry
     ) ++ meta)
     Files.write(
       Paths.get(output),
@@ -202,7 +211,10 @@ object MillRepositories extends ExternalModule {
           "headers" -> headers.map { case (k, v) => s"[${str(k)},${str(v)}]" }.mkString("[", ",", "]"),
           "realm" -> str(a.realmOpt.getOrElse("")),
           // Held back, with realm, until the repository asks (CacheUrl).
-          "optional" -> a.optional.toString
+          "optional" -> a.optional.toString,
+          // Whether CacheUrl passes them on a redirect, and only to https.
+          "passOnRedirect" -> a.passOnRedirect.toString,
+          "httpsOnly" -> a.httpsOnly.toString
         ))
       )
     case Some(_) => Seq("authenticated" -> "true")
