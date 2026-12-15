@@ -871,6 +871,22 @@ func (s *settings) readProxies(opts Options, home string) error {
 	props := jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv)
 	if opts.Build != nil && opts.Build.ProxyProperties != nil {
 		props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
+		if opts.Tool == "gradle" {
+			// The JDK's SOCKS user is the user.name Gradle's daemon started
+			// with, which only JAVA_TOOL_OPTIONS sets: Gradle sets the
+			// exporter's value (from GRADLE_OPTS, org.gradle.jvmargs or
+			// systemProp.user.name) after the JVM started (checked with
+			// Gradle 9.9.4 and a SOCKS proxy).
+			delete(props, "user.name")
+			if p, ok := jvmProxyProperties("gradle", "", "", func(name string) string {
+				if name == "JAVA_TOOL_OPTIONS" {
+					return os.Getenv(name)
+				}
+				return ""
+			})["user.name"]; ok {
+				props["user.name"] = p
+			}
+		}
 	}
 	tool := opts.Tool
 	lookupEnv, getenv := os.LookupEnv, os.Getenv

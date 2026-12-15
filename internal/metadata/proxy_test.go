@@ -427,6 +427,20 @@ func TestJVMProxyFallbacks(t *testing.T) {
 		{"legacy proxyHost serves http", map[string]string{"proxyHost": "legacy"}, "sbt", plain, "http://legacy:80"},
 		{"legacy proxyHost on https, port from https.proxyPort", map[string]string{"proxyHost": "legacy", "https.proxyPort": "8443"}, "gradle", central, "http://legacy:8443"},
 		{"legacy proxy has no auth", map[string]string{"proxyHost": "legacy", "https.proxyUser": "u", "https.proxyPassword": "p"}, "gradle", central, "http://legacy:443"},
+		// Gradle scopes proxy credentials to the host and the port it reads
+		// with Integer.parseInt, across schemes (checked with Gradle 9.9.4
+		// through a logging proxy that asks for credentials).
+		{"Gradle: decimal port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", central, "http://u:pw@p:3128"},
+		{"Gradle: hexadecimal port scopes the credentials to 443", map[string]string{"https.proxyHost": "p", "https.proxyPort": "0xC38", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", central, "http://p:3128"},
+		{"Gradle: # port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "#C38", "https.proxyUser": "u"}, "gradle", central, "http://p:3128"},
+		{"Gradle: octal port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "06070", "https.proxyUser": "u"}, "gradle", central, "http://p:3128"},
+		{"Gradle: hexadecimal 443 matches the default", map[string]string{"https.proxyHost": "p", "https.proxyPort": "0x1BB", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", central, "http://u:pw@p:443"},
+		{"Gradle: legacy proxyPort scopes to 443", map[string]string{"https.proxyHost": "p", "proxyPort": "3128", "https.proxyUser": "u"}, "gradle", central, "http://p:3128"},
+		{"Gradle: trimmed user and port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": " u ", "https.proxyPassword": " pw "}, "gradle", central, "http://u:pw@p:3128"},
+		{"Gradle: http credentials at the same host and port", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "http.proxyHost": "P", "http.proxyPort": "3128", "http.proxyUser": "hu", "http.proxyPassword": "hpw"}, "gradle", central, "http://hu:hpw@p:3128"},
+		{"Gradle: https credentials win at the same scope", map[string]string{"https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": "su", "http.proxyHost": "p", "http.proxyPort": "3128", "http.proxyUser": "hu"}, "gradle", plain, "http://su:@p:3128"},
+		{"Gradle: legacy proxy at a scoped host and port", map[string]string{"proxyHost": "p", "proxyPort": "3128", "http.proxyHost": "q", "https.proxyHost": "p", "https.proxyPort": "3128", "https.proxyUser": "u"}, "gradle", plain, "http://q:3128"},
+		{"Gradle: legacy proxy gets matching credentials", map[string]string{"proxyHost": "p", "proxyPort": "443", "https.proxyHost": "p", "https.proxyUser": "u", "https.proxyPassword": "pw"}, "gradle", plain, "http://u:pw@p:443"},
 		{"scheme property wins over legacy", map[string]string{"proxyHost": "legacy", "https.proxyHost": "a"}, "sbt", central, "http://a:443"},
 		{"legacy wins over SOCKS", map[string]string{"proxyHost": "legacy", "socksProxyHost": "s"}, "sbt", central, "http://legacy:443"},
 		{"SOCKS", map[string]string{"socksProxyHost": "s", "socksProxyPort": "1081"}, "sbt", central, "socks5://s:1081"},
@@ -607,6 +621,59 @@ func TestBuildProxyProperties(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Gradle's daemon starts with the user.name of JAVA_TOOL_OPTIONS only and
+// sets the one of GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name
+// later, so the exporter's value is not the JDK's SOCKS user (checked with
+// Gradle 9.9.4 and a SOCKS proxy).
+func TestGradleExportedUserName(t *testing.T) {
+	for _, k := range proxyEnvVars {
+		t.Setenv(k, "")
+	}
+	build := &model.BuildConfig{ProxyProperties: model.JVMProperties{"socksProxyHost": "socks.example", "user.name": "fromprop"}}
+	user := func() string {
+		s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "gradle", ProjectDir: t.TempDir(), Build: build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range s.proxies {
+			if d.scheme == "socket" {
+				if d.proxy.User == nil {
+					return "(login name)"
+				}
+				return d.proxy.User.Username()
+			}
+		}
+		return "(no SOCKS proxy)"
+	}
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	if got := user(); got != "(login name)" {
+		t.Errorf("without JAVA_TOOL_OPTIONS: %s", got)
+	}
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.name=tool")
+	if got := user(); got != "tool" {
+		t.Errorf("JAVA_TOOL_OPTIONS: %s", got)
+	}
+	build.ProxyProperties["user.name"] = "tool"
+	if got := user(); got != "tool" {
+		t.Errorf("same value: %s", got)
+	}
+}
+
+// A 407 says why Gradle did not send the credentials.
+func TestGradleProxyAuthHint(t *testing.T) {
+	props := map[string]jvmProperty{
+		"https.proxyHost": {"p.example", "the project's gradle.properties"},
+		"https.proxyPort": {"0xC38", "the project's gradle.properties"},
+		"https.proxyUser": {"u", "the project's gradle.properties"},
+	}
+	s := settings{proxies: jvmProxies(props, "gradle"), socksForProxy: true}
+	u, _ := url.Parse("https://repo.example.com/m2/x")
+	want := " (through proxy p.example:3128 from -Dhttps.proxyHost (the project's gradle.properties); Gradle sends -Dhttps.proxyUser (the project's gradle.properties) only to p.example:443, as it reads -Dhttps.proxyPort as a decimal number)"
+	if got := s.proxyHint(u); got != want {
+		t.Errorf("hint %q\nwant %q", got, want)
 	}
 }
 

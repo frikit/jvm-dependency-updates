@@ -1213,9 +1213,11 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
   SOCKS4 request on the same connection, from the JDK and from jvmup.
 * The SOCKS user id (SOCKS4) and user name (SOCKS5) is your login name,
   or `-Duser.name` when the JVM starts with it. For Gradle only
-  `JAVA_TOOL_OPTIONS` counts: its daemon sets `-Duser.name` from
-  `org.gradle.jvmargs` after the JVM started, and the JDK keeps the login
-  name (checked with Gradle 9.9.4).
+  `JAVA_TOOL_OPTIONS` counts, also when jvmup reads the properties of
+  Gradle's JVM: its daemon sets `-Duser.name` from `org.gradle.jvmargs`,
+  `GRADLE_OPTS` or `systemProp.user.name` after the JVM started, and the
+  JDK keeps the login name (checked with Gradle 9.9.4, with and without
+  the daemon).
 * A host is used as written. A host with white space around it, such as
   `systemProp.https.proxyHost=proxy.example.com ` with a trailing space,
   cannot be resolved, so the JVM fails every request through that proxy;
@@ -1225,9 +1227,17 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
 
 Proxy credentials:
 
-* Gradle sends `http(s).proxyUser` and `http(s).proxyPassword` to an
-  `http(s).proxyHost` proxy, and so does jvmup. A legacy `proxyHost` proxy
-  gets none.
+* Gradle sends `http(s).proxyUser` and `http(s).proxyPassword` to the
+  proxy at `http(s).proxyHost` and the port it reads from
+  `http(s).proxyPort`, and so does jvmup. Gradle trims these values and
+  reads the port with `Integer.parseInt`: a port that is not a decimal
+  number, or not set, counts as 80 (`http.`) or 443 (`https.`). So
+  `-Dhttps.proxyPort=0xC38` routes through port 3128, as the JDK reads it,
+  but the credentials are kept for port 443 and not sent, and the same
+  for a port that only the legacy `proxyPort` sets; a 407 then says so.
+  The credentials go to whichever proxy is at that host and port, also for
+  the other scheme or a legacy `proxyHost`, and `https.` ones win over
+  `http.` ones there (checked with Gradle 9.9.4 through a logging proxy).
 * They go with the bytes the tool sends (`Proxy-Authorization`), on a
   CONNECT tunnel too: Gradle (9.9.4) US-ASCII, every non-ASCII character
   `?`; Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the

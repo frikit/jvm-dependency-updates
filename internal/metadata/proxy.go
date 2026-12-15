@@ -720,7 +720,8 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 // sends direct, and under Gradle the connection to an HTTP proxy too.
 //
 // Proxy credentials: Gradle sends http(s).proxyUser and
-// http(s).proxyPassword to an http(s).proxyHost proxy; Mill and scala-cli
+// http(s).proxyPassword to the proxy at the host and port it scopes them
+// to (gradleProxyAuth); Mill and scala-cli
 // send what coursier's proxy Authenticator gives (coursierProxyAuth), so do
 // Pants and rules_jvm_external through coursier's launcher, as far as the
 // JDK lets Basic authentication through (basicDisabled). The
@@ -745,9 +746,6 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		case set(scheme + ".proxyHost"):
 			from := scheme + ".proxyHost"
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
-			if user := props[scheme+".proxyUser"].value; tool == "gradle" && user != "" {
-				d.proxy.User = url.UserPassword(user, props[scheme+".proxyPassword"].value)
-			}
 			if coursierProxyTools[tool] {
 				d.proxy.User = coursierProxyAuth(props, props[from].value, d.proxy.Port())
 			}
@@ -760,6 +758,9 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
 		default:
 			continue
+		}
+		if tool == "gradle" {
+			d.proxy.User, d.noAuth = gradleProxyAuth(props, scheme, d.proxy)
 		}
 		if d.proxy.User != nil && jdkAuthSchemeTools[tool] {
 			if name, off := basicDisabled(props, scheme); off {
@@ -774,6 +775,49 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		defs = append(defs, d)
 	}
 	return defs
+}
+
+// gradleProxyAuth is what Gradle (9.9.4) sends to the HTTP proxy p, which
+// serves repositories of scheme: it scopes http.proxyUser and
+// http.proxyPassword, then https.proxyUser and https.proxyPassword (which
+// win for the same scope), to the host of the same prefix and its port, all
+// trimmed, the port read with Integer.parseInt (80 or 443 when it is not
+// set or not a decimal number; JavaSystemPropertiesProxySettings). They
+// go to any proxy at that host and port, whichever property chose it,
+// while the JDK reads the port its own way (jvmInteger). So -Dhttps.proxyPort
+// written as 0xC38, #C38 or 06070 routes to port 3128 but scopes the
+// credentials to 443, and a proxy from proxyHost and proxyPort gets the
+// credentials of a prefix only at the same host and port (checked with
+// Gradle 9.9.4 through a logging proxy). noAuth says why the credentials
+// of scheme's own prefix are not sent, for HTTP 407.
+func gradleProxyAuth(props map[string]jvmProperty, scheme string, p *url.URL) (user *url.Userinfo, noAuth string) {
+	host, port := p.Hostname(), p.Port()
+	for _, prefix := range []string{"http", "https"} {
+		name := strings.TrimSpace(props[prefix+".proxyUser"].value)
+		h := strings.Trim(strings.TrimSpace(props[prefix+".proxyHost"].value), "[]")
+		if name == "" || h == "" {
+			continue
+		}
+		scope := gradleProxyPort(props[prefix+".proxyPort"].value, map[string]int64{"https": 443, "http": 80}[prefix])
+		if strings.EqualFold(h, host) && strconv.FormatInt(scope, 10) == port {
+			user = url.UserPassword(name, strings.TrimSpace(props[prefix+".proxyPassword"].value))
+		} else if prefix == scheme {
+			noAuth = fmt.Sprintf("Gradle sends -D%s.proxyUser (%s) only to %s:%d, as it reads -D%s.proxyPort as a decimal number", prefix, props[prefix+".proxyUser"].source, h, scope, prefix)
+		}
+	}
+	if user != nil {
+		noAuth = ""
+	}
+	return user, noAuth
+}
+
+// gradleProxyPort reads a proxy port as Gradle does: trimmed, with
+// Integer.parseInt, else defaultPort.
+func gradleProxyPort(s string, defaultPort int64) int64 {
+	if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 32); err == nil {
+		return n
+	}
+	return defaultPort
 }
 
 // jvmSocketProxy is the SOCKS proxy every socket of the JVM uses, from

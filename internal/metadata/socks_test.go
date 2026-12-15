@@ -154,7 +154,7 @@ func TestClientUsesSOCKS(t *testing.T) {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "socksProxyVersion": "4", "user.name": "bob"}
 			},
 			socks: []string{"SOCKS4 10.9.8.7:80 id=bob"}, http: []string{"GET /maven/g/a/maven-metadata.xml"}},
-		{name: "SOCKS5 authentication with -Duser.name", tool: "gradle",
+		{name: "SOCKS5 authentication with -Duser.name", tool: "sbt",
 			props: func(_, socks string) model.JVMProperties {
 				return model.JVMProperties{"socksProxyHost": host(socks), "socksProxyPort": port(socks), "user.name": "bob"}
 			},
