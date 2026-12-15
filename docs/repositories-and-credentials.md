@@ -213,6 +213,8 @@ reads the same under both rules.
   The line `-gs g.xml` is not an option at all; Maven stops on it.
 * **Maven before 3.9** splits the whole file at white space. A comment line
   is split too, and Maven stops on it.
+* **Maven before 3.3.1** (3.2.5) reads neither `.mvn/maven.config` nor
+  `.mvn/jvm.config`, and jvmup ignores them for it too.
 
 Either way, Maven then joins an argument that starts with `"` with the ones
 after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and

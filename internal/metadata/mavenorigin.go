@@ -66,6 +66,9 @@ func (s *settings) mavenSession(dir, version string) {
 	if wagonTransport(version, props["maven.resolver.transport"]) {
 		for i := range s.Servers {
 			v := &s.Servers[i]
+			if v.unresolved == "" {
+				v.unresolved = v.wagonUnresolved
+			}
 			if len(v.wagonHeaders) == 0 {
 				continue
 			}

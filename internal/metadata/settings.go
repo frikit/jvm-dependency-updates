@@ -43,10 +43,11 @@ type server struct {
 	// literal is the first ${...} expression that could not be expanded in
 	// a header value: Maven sends the value as written, and so does jvmup.
 	literal string
-	// wagonHeaders are WagonAll with WagonGet over them; wagonLiteral is
-	// literal for their values.
-	wagonHeaders map[string]string
-	wagonLiteral string
+	// wagonHeaders are WagonAll with WagonGet over them; wagonUnresolved
+	// and wagonLiteral are unresolved for their names and literal for
+	// their values, which count only when Wagon sends them.
+	wagonHeaders                  map[string]string
+	wagonUnresolved, wagonLiteral string
 	// withheld says why the username and password are not sent while the
 	// headers are: the password cannot be decrypted.
 	withheld string
@@ -93,11 +94,13 @@ func (c *server) expand(home string) {
 			names, values = append(names, &list[i].Name), append(values, &list[i].Value)
 		}
 	}
-	if u := interpolate(home, names...); c.unresolved == "" {
+	n := len(c.HTTPHeaders)
+	if u := interpolate(home, names[:n]...); c.unresolved == "" {
 		c.unresolved = u
 	}
-	c.literal = interpolate(home, values[:len(c.HTTPHeaders)]...)
-	c.wagonLiteral = interpolate(home, values[len(c.HTTPHeaders):]...)
+	c.wagonUnresolved = interpolate(home, names[n:]...)
+	c.literal = interpolate(home, values[:n]...)
+	c.wagonLiteral = interpolate(home, values[n:]...)
 	for i := range c.RepositoryOrigins {
 		interpolate(home, &c.RepositoryOrigins[i])
 	}
@@ -674,6 +677,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 		c = cc
 	}
 	var note string
+	// withheld is true when the settings.xml server's username and
+	// password are held back (note says why).
+	withheld := false
 	for _, v := range s.Servers {
 		if v.ID == id {
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
@@ -690,11 +696,11 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 				}
 				switch why := s.originRefusal(v, u); {
 				case v.withheld != "":
-					note = v.withheld
+					note, withheld = v.withheld, true
 				case why != "":
 					// Maven 3.10 still sends the headers.
 					c.Username, c.Password = "", ""
-					note = why
+					note, withheld = why, true
 				case v.literal != "" && len(c.headers) > 0:
 					note = c.source + ": " + v.literal + " in a header value is not defined, so the value was sent as written, as Maven sends it"
 				}
@@ -715,6 +721,10 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	prefix := envPrefix(id)
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if (hasUser || hasPass) && withheld {
+		// The variables are sent in place of what was held back.
+		note = ""
+	}
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.

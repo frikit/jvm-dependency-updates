@@ -279,3 +279,43 @@ func sortedKeys(m map[string]bool) []string {
 	slices.Sort(keys)
 	return keys
 }
+
+// An undefined variable in the name of a Wagon header makes the server
+// entry ignored only when Wagon sends those headers; JVMUP_REPO_<ID>_*
+// replace credentials that are held back, and a 401 then names them.
+func TestHeldBackCredentialsAndOverrides(t *testing.T) {
+	isolateMaven(t)
+	unsetenv(t, "JVMUP_TEST_UNSET")
+	wagonName := `<settings><servers><server><id>corp</id><username>u</username><password>s3cret-p</password><configuration>
+<httpConfiguration><all><headers><property><name>X-${env.JVMUP_TEST_UNSET}</name><value>v</value></property></headers></all></httpConfiguration>
+</configuration></server></servers></settings>`
+	undecryptable := `<settings><servers><server><id>corp</id><username>u</username><password>` + testSecretEncrypted + `</password>
+<configuration><httpHeaders><property><name>X-Team</name><value>t</value></property></httpHeaders></configuration></server></servers></settings>`
+	otherOrigin := `<settings><servers><server><id>corp</id><username>u</username><password>s3cret-p</password>
+<repositoryOrigins><repositoryOrigin>https://other.example</repositoryOrigin></repositoryOrigins></server></servers></settings>`
+	for _, tc := range []struct {
+		name, version, settings, auth, err string
+		env                                map[string]string
+	}{
+		{name: "Wagon name, native transport", version: "3.10.3", settings: wagonName, auth: "Basic dTpzM2NyZXQtcA==", err: "(credentials from settings.xml server corp were rejected)"},
+		{name: "Wagon name, Wagon", version: "3.8.8", settings: wagonName, err: "(settings.xml server corp ignored: ${env.JVMUP_TEST_UNSET} is not defined)"},
+		{name: "undecryptable, variables", version: "3.10.3", settings: undecryptable, env: map[string]string{"JVMUP_REPO_CORP_USERNAME": "e", "JVMUP_REPO_CORP_PASSWORD": "s3cret-e"},
+			auth: "Basic ZTpzM2NyZXQtZQ==", err: "(credentials from JVMUP_REPO_CORP_PASSWORD were rejected)"},
+		{name: "other origin, variables", version: "3.10.3", settings: otherOrigin, env: map[string]string{"JVMUP_REPO_CORP_USERNAME": "e", "JVMUP_REPO_CORP_PASSWORD": "s3cret-e"},
+			auth: "Basic ZTpzM2NyZXQtZQ==", err: "(credentials from JVMUP_REPO_CORP_PASSWORD were rejected)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			s := newHeaderServer(t, func(http.Header) bool { return false })
+			got, err := mavenRequest(t, s, "corp", map[string]string{".m2/settings.xml": tc.settings}, Options{ToolVersion: tc.version})
+			if got.Get("Authorization") != tc.auth {
+				t.Errorf("Authorization %q, want %q", got.Get("Authorization"), tc.auth)
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), tc.err) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+		})
+	}
+}

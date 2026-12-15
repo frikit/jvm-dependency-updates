@@ -399,7 +399,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	if dir != "" {
+	if dir != "" && readsMvnDir(env.version) {
 		if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
 			text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
 			addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")

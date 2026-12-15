@@ -153,6 +153,14 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime) sessionEnv {
 		mavenVersion = rt.version
 	}
 	files := metadata.FindMavenSettings(root, home, mavenVersion)
+	// The global settings are those of the Maven that ran mvn -v, which
+	// --command may name, unless -gs names a file.
+	if rt != nil && rt.home != "" && files.GlobalFrom == "" {
+		files.Global = ""
+		if conf := filepath.Join(rt.home, "conf", "settings.xml"); exists(conf) {
+			files.Global = conf
+		}
+	}
 	env.settingsFiles = []string{files.Global, files.User}
 	return env
 }

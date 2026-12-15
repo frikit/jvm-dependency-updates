@@ -152,7 +152,7 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 		return file
 	}
 	jvm := map[string]jvmProperty{}
-	if dir != "" {
+	if dir != "" && readsMvnDir(env.version) {
 		if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
 			// The mvn script joins the lines and expands
 			// ${MAVEN_PROJECTBASEDIR}.
@@ -307,6 +307,13 @@ func readsLines(mavenVersion string) bool {
 // MAVEN_ARGS to the command line, as Maven 3.9 and later do.
 func readsMavenArgs(mavenVersion string) bool { return readsLines(mavenVersion) }
 
+// readsMvnDir reports whether the Maven of that version reads
+// .mvn/maven.config and .mvn/jvm.config: Maven 3.3.1 and later do, 3.2.5
+// reads neither (checked).
+func readsMvnDir(mavenVersion string) bool {
+	return mavenVersion == "" || version.Compare(mavenVersion, "3.3.1") >= 0
+}
+
 // mavenConfigArgs returns the arguments of .mvn/maven.config as the Maven of
 // that version reads them (checked with Maven 3.8.8 and 3.10.3). Maven 3.9
 // and later take each line that is not empty as one argument, as written,
@@ -315,7 +322,7 @@ func readsMavenArgs(mavenVersion string) bool { return readsLines(mavenVersion) 
 // space, comments too. The arguments then go through Maven's CleanArgument.
 func mavenConfigArgs(file, mavenVersion string) []string {
 	data, err := os.ReadFile(file)
-	if err != nil {
+	if err != nil || !readsMvnDir(mavenVersion) {
 		return nil
 	}
 	text := string(data)
@@ -518,7 +525,7 @@ func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 		}
 	}
 	jvm := map[string]jvmProperty{}
-	if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil && readsMvnDir(env.version) {
 		text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
 		addJVMProperties(jvm, jvmArgs(text), "")
 	}
