@@ -136,7 +136,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | Field | Required | Meaning |
 |---|---|---|
 | `id` | no | the build's name for it; used for credentials and mirrors. Must not contain credentials. |
-| `url` | yes | base URL (`https://`, `http://` or `file:`); userinfo is stripped from reports |
+| `url` | yes | base URL (`https://`, `http://` or `file:`). Userinfo (`https://user:password@host/m2`) is accepted but never kept: jvmup takes it out of every URL of a model it exports or reads, so `jvmup export` and reports never show it, and sends it to this repository as the `tool` sends it ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). A URL whose host a password may have given is left out with a warning. |
 | `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
 
