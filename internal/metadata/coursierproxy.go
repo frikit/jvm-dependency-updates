@@ -20,9 +20,9 @@ import (
 // in its launcher and its daemon (Mill 1.0.6 does not; 1.3.1, 1.4.0 and
 // 1.4.1 do, checked in their jars), scala-cli (1.19.0), and the coursier
 // command-line launcher (since 2.1.0-RC1, in its main) that Pants runs (the
-// native cs 2.1.6 or 2.1.24) and rules_jvm_external 5.0 to 7.x run (the
-// coursier.jar of 2.1.0-RC6 to 2.1.24, its default resolver; checked in their
-// sources and the 2.1.24 jar). sbt carries the class in lm-coursier but
+// native cs 2.1.6 or 2.1.24) and rules_jvm_external 5.0 to 7.x run (its
+// default resolver: the coursier.jar of 2.1.8 or 2.1.24 in 6.x and 7.x,
+// checked in their sources and the 2.1.24 jar; 5.x pins 2.1.0-RC6 or 2.1.2). sbt carries the class in lm-coursier but
 // never calls it (sbt 1.9.9 to 1.13.2 and 2.1.2, checked in their jars and
 // with a logging proxy), and bleep uses coursier as a library without it
 // (1.0.0-M16, coursier 2.1.26: no call in its sources).

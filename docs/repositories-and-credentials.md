@@ -1353,10 +1353,10 @@ sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
 `-Dcoursier.config-dir`.
 
 **Bazel**: rules_jvm_external (5.0 to 7.x, whose `private/proxy.bzl` is
-the same in all of them) runs coursier's `coursier.jar` (2.1.0-RC6 to
-2.1.24) with `java -jar`, adding `COURSIER_OPTS` and JVM options
-it makes of the proxy variables (checked with its `private/proxy.bzl` and
-the 2.1.24 jar through a logging proxy). `-Dscala-cli.config` in
+the same in all of them) runs coursier's `coursier.jar` (2.1.8 or 2.1.24
+in 6.x and 7.x; 2.1.0-RC6 or 2.1.2 in 5.x) with `java -jar`, adding
+`COURSIER_OPTS` and JVM options it makes of the proxy variables (checked
+with its `private/proxy.bzl` and the 2.1.24 jar through a logging proxy). `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
 scala-cli configuration when `SCALA_CLI_CONFIG` is not set:
 
