@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -419,11 +420,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
 // JAVA_TOOL_OPTIONS, .mvn/jvm.config, then MAVEN_OPTS, a later one winning
 // (the mvn script puts jvm.config before MAVEN_OPTS). Maven then sets the
-// -D options of .mvn/maven.config and MAVEN_ARGS as system properties,
-// which the JDK's SOCKS settings and the resolver's transport settings
-// (mavenTransportKeys) follow, but http.proxyHost and the other HTTP proxy
-// properties do not (checked with Maven 3.10.3 and 4.0.0-rc-7); its
-// user.name stays the one the JVM started with.
+// -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
+// system properties before it resolves anything, so the JDK's proxy
+// settings (netPropertyKeys) and the resolver's transport settings
+// (mavenTransportKeys) follow them (checked with Maven 3.8.8, 3.9.11,
+// 3.10.3 and 4.0.0-rc-7 through a logging proxy); its user.name stays the
+// one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
@@ -443,7 +445,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 			args = append(args, a.value)
 		}
 	}
-	for _, name := range append([]string{"socksProxyHost", "socksProxyPort", "socksProxyVersion", "socksNonProxyHosts"}, mavenTransportKeys...) {
+	for _, name := range append(slices.Clone(netPropertyKeys), mavenTransportKeys...) {
 		if v, ok := defineOption(config, name); ok {
 			props[name] = jvmProperty{v, ".mvn/maven.config"}
 		}
@@ -986,10 +988,14 @@ func addNetProperties(props map[string]jvmProperty, javaHome string) {
 	if javaHome == "" {
 		return
 	}
+	// Java 8 keeps the file in lib.
 	file := filepath.Join(javaHome, "conf", "net.properties")
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return
+		file = filepath.Join(javaHome, "lib", "net.properties")
+		if data, err = os.ReadFile(file); err != nil {
+			return
+		}
 	}
 	values := parseProperties(javaprops.Latin1(data))
 	for _, k := range netPropertyKeys {

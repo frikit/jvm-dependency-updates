@@ -1131,10 +1131,11 @@ tool would use:
   * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
   * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
 
-  The proxy properties count only from `JAVA_TOOL_OPTIONS`,
-  `.mvn/jvm.config` and `MAVEN_OPTS`; the transport settings also from
-  `.mvn/maven.config` and `MAVEN_ARGS` (checked with Maven 3.8.8, 3.9.11,
-  3.10.3 and 4.0.0-rc-7 through logging proxies).
+  The proxy properties and the transport settings are read from
+  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
+  and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
+  last two as system properties before it resolves anything (checked with
+  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
   Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in
   `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
   or `MAVEN_ARGS` carries their connections, also those to a `settings.xml`

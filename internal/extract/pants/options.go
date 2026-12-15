@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 )
 
@@ -156,7 +155,8 @@ func listOption(srcs []optionSource, key string, def []string) ([]string, []stri
 				if name := src.env[key]; name != "" {
 					where = name
 				}
-				warnings = append(warnings, fmt.Sprintf("%s: [%s].%s value %q was not understood and was skipped", where, section, option, buildfiles.Redact(v.str)))
+				// The value is left out: a JVM option may hold a password.
+				warnings = append(warnings, fmt.Sprintf("%s: the value of [%s].%s was not understood and was skipped", where, section, option))
 			}
 		}
 		if v, ok := src.values[key+".add"]; ok && v.isList {

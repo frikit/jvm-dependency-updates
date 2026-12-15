@@ -292,6 +292,16 @@ func TestConfigWarnings(t *testing.T) {
 	if len(cfg.warnings) != 1 || strings.Contains(cfg.warnings[0], "secret") || !strings.Contains(cfg.warnings[0], "was not understood") {
 		t.Errorf("warnings %q", cfg.warnings)
 	}
+	// A JVM option the warning would quote is left out of it.
+	t.Setenv("PANTS_COURSIER_JVM_OPTIONS", "+[-Dhttps.proxyPassword=pw-secret")
+	cfg, err = readConfig(filepath.Join(dir, "pants.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.warnings) != 2 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
+		!slices.Contains(cfg.warnings, "PANTS_COURSIER_JVM_OPTIONS: the value of [coursier].jvm_options was not understood and was skipped") {
+		t.Errorf("warnings %q", cfg.warnings)
+	}
 	if repoIDs(model.Module{Repositories: cfg.repos}) != "https://maven-central.storage-download.googleapis.com/maven2,central" {
 		t.Errorf("repos %+v", cfg.repos)
 	}

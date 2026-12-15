@@ -841,7 +841,9 @@ func TestMavenSOCKS(t *testing.T) {
 		{name: "Wagon: a settings.xml proxy that skips the host", version: "3.8.8", mavenOpts: "-Dhttps.proxyHost=h.example", settings: "<proxy><host>s.example</host><nonProxyHosts>*.maven.org</nonProxyHosts></proxy>", want: "http://h.example:443"},
 		{name: "Maven 3.10 with the Wagon transport", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example -Dmaven.resolver.transport=wagon", want: "http://h.example:443"},
 		{name: "transport from .mvn/maven.config", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example", mavenConfig: "-Dmaven.resolver.transport=wagon", want: "http://h.example:443"},
-		{name: "-Dhttps.proxyHost in .mvn/maven.config is not used", version: "3.8.8", mavenConfig: "-Dhttps.proxyHost=h.example", want: ""},
+		{name: "-Dhttps.proxyHost in .mvn/maven.config", version: "3.8.8", mavenConfig: "-Dhttps.proxyHost=h.example", want: "http://h.example:443"},
+		{name: "-Dhttps.proxyHost in MAVEN_ARGS wins over MAVEN_OPTS", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=o.example", mavenArgs: "-Dmaven.resolver.transport=wagon -Dhttps.proxyHost=a.example -Dhttps.proxyPort=3128", want: "http://a.example:3128"},
+		{name: "-Dhttps.proxyHost in .mvn/maven.config, default transport", version: "3.10.3", mavenConfig: "-Dhttps.proxyHost=h.example", want: ""},
 		{name: "Maven 3.9: aether.connector.http.useSystemProperties", version: "3.9.11", mavenOpts: "-Dhttps.proxyHost=h.example", mavenArgs: "-Daether.connector.http.useSystemProperties=true", want: "http://h.example:443"},
 		{name: "Maven 3.9 ignores the apache key", version: "3.9.11", mavenOpts: "-Dhttps.proxyHost=h.example -Daether.transport.apache.useSystemProperties=true", want: ""},
 		{name: "Maven 4: aether.transport.apache.useSystemProperties", version: "4.0.0-rc-7", mavenOpts: "-Dhttps.proxyHost=h.example -Daether.transport.apache.useSystemProperties=TRUE", want: "http://h.example:443"},
@@ -922,6 +924,11 @@ func TestNetProperties(t *testing.T) {
 	// Gradle scopes credentials with system properties only.
 	if got := route("gradle", "", model.JVMProperties{"java.home": javaHome, "https.proxyUser": "u", "https.proxyPassword": "pw"}); got != want {
 		t.Errorf("gradle credentials for a net.properties proxy: %q", got)
+	}
+	java8 := t.TempDir()
+	writeFiles(t, java8, map[string]string{"lib/net.properties": "https.proxyHost=old.example\n"})
+	if got := route("sbt", "", model.JVMProperties{"java.home": java8}); !strings.HasPrefix(got, "http://old.example:443 from") {
+		t.Errorf("Java 8: %q", got)
 	}
 	if got := route("gradle", "", model.JVMProperties{"java.home": filepath.Join(javaHome, "missing")}); got != "" {
 		t.Errorf("no net.properties: %q", got)
