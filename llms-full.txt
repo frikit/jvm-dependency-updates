@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.8
+VERSION=0.10.9
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.9-0.20261215120000-abcdef123456`.
+`0.10.10-0.20261215120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -3216,7 +3216,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.8
+          VERSION: 0.10.9
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3281,8 +3281,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.8/jvmup_0.10.8_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.8_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.8_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.9/jvmup_0.10.9_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.9_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.9_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4939,6 +4939,35 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.9 — 2026-12-15
+
+### Fixed
+
+- Mill: proxy `-D` options in `JDK_JAVA_OPTIONS` are read, in the order
+  Mill's launcher applies them: the native `./mill` launcher lets
+  `.mill-jvm-opts` win, the JVM launcher lets the environment win (#21).
+- Maven: `-Dhttps.proxyHost` and the other JVM proxy options (from
+  `MAVEN_OPTS`, `.mvn/jvm.config`, `.mvn/maven.config` or `MAVEN_ARGS`) are
+  used for repositories without a settings.xml proxy when the transport
+  reads system properties: Wagon, or that version's `useSystemProperties`
+  setting. Maven 4 gets SOCKS too (#21).
+- Pants: options are read from `.pants.rc`, `~/.pants.rc`, `/etc/pantsrc`,
+  `PANTS_CONFIG_FILES` and `PANTS_COURSIER_*` variables, with Pants' list
+  grammar; `-Dscala-cli.config` in `[coursier].jvm_options` is followed.
+  Bazel follows `-Dscala-cli.config` in `COURSIER_OPTS`,
+  `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS` (#21).
+- Proxies set in the JDK's `conf/net.properties` are followed for Gradle,
+  sbt and Maven builds (#21).
+
+### Changed
+
+- Gradle: proxy credentials go only to the host and decimal port Gradle
+  scopes them to (a hex port or the legacy `proxyPort` gets none), with a
+  hint on the 407; the SOCKS user comes only from `JAVA_TOOL_OPTIONS` (#21).
+- Pants: coursier variables in jvmup's environment (`COURSIER_MIRRORS`,
+  `SCALA_CLI_CONFIG`, …) no longer apply, since Pants clears them for
+  coursier; `-D` options in `jvm_options` do (#21).
 
 ## 0.10.8 — 2026-12-15
 

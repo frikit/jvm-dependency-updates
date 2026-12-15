@@ -6,6 +6,35 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.9 — 2026-12-15
+
+### Fixed
+
+- Mill: proxy `-D` options in `JDK_JAVA_OPTIONS` are read, in the order
+  Mill's launcher applies them: the native `./mill` launcher lets
+  `.mill-jvm-opts` win, the JVM launcher lets the environment win (#21).
+- Maven: `-Dhttps.proxyHost` and the other JVM proxy options (from
+  `MAVEN_OPTS`, `.mvn/jvm.config`, `.mvn/maven.config` or `MAVEN_ARGS`) are
+  used for repositories without a settings.xml proxy when the transport
+  reads system properties: Wagon, or that version's `useSystemProperties`
+  setting. Maven 4 gets SOCKS too (#21).
+- Pants: options are read from `.pants.rc`, `~/.pants.rc`, `/etc/pantsrc`,
+  `PANTS_CONFIG_FILES` and `PANTS_COURSIER_*` variables, with Pants' list
+  grammar; `-Dscala-cli.config` in `[coursier].jvm_options` is followed.
+  Bazel follows `-Dscala-cli.config` in `COURSIER_OPTS`,
+  `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS` (#21).
+- Proxies set in the JDK's `conf/net.properties` are followed for Gradle,
+  sbt and Maven builds (#21).
+
+### Changed
+
+- Gradle: proxy credentials go only to the host and decimal port Gradle
+  scopes them to (a hex port or the legacy `proxyPort` gets none), with a
+  hint on the 407; the SOCKS user comes only from `JAVA_TOOL_OPTIONS` (#21).
+- Pants: coursier variables in jvmup's environment (`COURSIER_MIRRORS`,
+  `SCALA_CLI_CONFIG`, …) no longer apply, since Pants clears them for
+  coursier; `-D` options in `jvm_options` do (#21).
+
 ## 0.10.8 — 2026-12-15
 
 ### Fixed
