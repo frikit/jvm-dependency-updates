@@ -158,11 +158,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := run(cmd); err != nil {
-		return nil, fmt.Errorf("sbt export failed: %v\n%s", err, logBuf.Tail(40))
+		return nil, fmt.Errorf("sbt export failed: %v\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
 	}
 	data, err := os.ReadFile(out)
 	if err != nil {
-		return nil, fmt.Errorf("sbt export wrote no model: %v\n%s", err, logBuf.Tail(40))
+		return nil, fmt.Errorf("sbt export wrote no model: %v\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
 	}
 	var raw rawExport
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -393,4 +393,12 @@ func (t *tailBuffer) Tail(n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// hint is a line explaining a known cause of a failed run, or "".
+func hint(output string) string {
+	if h := extract.JDKHint("sbt", output); h != "" {
+		return "\n" + h
+	}
+	return ""
 }

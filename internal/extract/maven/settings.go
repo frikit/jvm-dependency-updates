@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -165,7 +166,7 @@ var unresolvable = regexp.MustCompile(`(?i)resolv|could not transfer|could not f
 // Maven's output.
 func buildError(root, command string, err error, key, tail string, settings metadata.MavenSettings) error {
 	if key == "" {
-		return fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, err, tail)
+		return fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s%s", root, command, err, tail, jdkHint(tail))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Maven effective-pom in %s failed: %s\n", root, key)
@@ -177,7 +178,15 @@ func buildError(root, command string, err error, key, tail string, settings meta
 			fmt.Fprintf(&b, "Check that %s declares the repository or a mirror of it, and its credentials.\n", settings.User)
 		}
 	}
-	return fmt.Errorf("%sCommand %s: %w. Last lines of Maven's output:\n%s", b.String(), command, err, tail)
+	return fmt.Errorf("%sCommand %s: %w. Last lines of Maven's output:\n%s%s", b.String(), command, err, tail, jdkHint(tail))
+}
+
+// jdkHint is a line explaining that the JDK is too new for Maven, or "".
+func jdkHint(output string) string {
+	if h := extract.JDKHint("Maven", output); h != "" {
+		return "\n" + h
+	}
+	return ""
 }
 
 // describeSettings says which settings files Maven was given.

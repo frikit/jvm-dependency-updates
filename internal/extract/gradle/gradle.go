@@ -80,7 +80,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// that only jvmup asks for. Their failure must not fail an export that
 		// worked before they were exported.
 		if err != nil || ctx.Err() != nil || len(main.extras.ForcedBuilds) == 0 {
-			return nil, fmt.Errorf("gradle export in %s: %w\n%s", root, runErr, bytes.TrimSpace(tail))
+			return nil, fmt.Errorf("gradle export in %s: %w\n%s%s", root, runErr, bytes.TrimSpace(tail), hint("Gradle", tail))
 		}
 		main.project.Warnings = append(main.project.Warnings, fmt.Sprintf(
 			"Gradle failed (%v) after the export, while configuring included builds %s for it; see the log with --verbose",
@@ -208,4 +208,12 @@ func (t *logTail) Write(p []byte) (int, error) {
 		*t = append(*t, p...)
 	}
 	return n, nil
+}
+
+// hint is a line explaining a known cause of a failed run, or "".
+func hint(tool string, output []byte) string {
+	if h := extract.JDKHint(tool, string(output)); h != "" {
+		return "\n" + h
+	}
+	return ""
 }
