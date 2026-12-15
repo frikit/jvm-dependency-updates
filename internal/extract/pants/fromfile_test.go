@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -179,14 +180,14 @@ func TestInterpolation(t *testing.T) {
 		warn  string
 	}{
 		{name: "env, buildroot and homedir",
-			toml:  "[coursier]\nrepos = ['%(env.JVMUP_TEST_REPO)s', 'file://%(buildroot)s/m2']\njvm_options = ['-Dhome=%(homedir)s']\n",
-			repos: "https://env.example/m2,file://ROOT/m2", props: "home=HOME"},
+			toml:  "[coursier]\nrepos = ['%(env.JVMUP_TEST_REPO)s']\njvm_options = ['-Dhome=%(homedir)s', '-Droot=%(buildroot)s']\n",
+			repos: "https://env.example/m2", props: "home=HOME root=ROOT"},
 		{name: "DEFAULT and the section's own values, recursively",
 			toml:  "[DEFAULT]\nhost = 'default.example'\nbase = 'https://%(host)s'\n[coursier]\nhost = 'own.example'\nrepos = ['%(base)s/m2']\n",
 			repos: "https://own.example/m2"},
 		{name: "pants_workdir and pants_distdir",
 			toml:  "[coursier]\njvm_options = ['-Dw=%(pants_workdir)s', '-Dd=%(pants_distdir)s']\n",
-			props: "d=ROOT/dist w=ROOT/.pants.d"},
+			props: "d=DIST w=WORK"},
 		{name: "PANTS_PANTS_WORKDIR",
 			toml:  "[coursier]\njvm_options = ['-Dw=%(pants_workdir)s']\n",
 			env:   map[string]string{"PANTS_PANTS_WORKDIR": "/work"},
@@ -237,7 +238,11 @@ func TestInterpolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fix := strings.NewReplacer("ROOT", dir, "HOME", home).Replace
+			if runtime.GOOS == "windows" && strings.Contains(tc.toml, "@%(buildroot)s") {
+				// The drive letter's ":" would start a trail, in Pants too.
+				t.Skip("an absolute @file path on Windows")
+			}
+			fix := strings.NewReplacer("ROOT", dir, "HOME", home, "DIST", filepath.Join(dir, "dist"), "WORK", filepath.Join(dir, ".pants.d")).Replace
 			if tc.repos != "" {
 				if got := repoIDs(model.Module{Repositories: cfg.repos}); got != fix(tc.repos) {
 					t.Errorf("repos %s, want %s (warnings %q)", got, fix(tc.repos), cfg.warnings)
@@ -307,5 +312,20 @@ func TestScalaVersionForResolve(t *testing.T) {
 				t.Errorf("got %q, want %q (warnings %q)", got, tc.want, cfg.warnings)
 			}
 		})
+	}
+}
+
+// A PANTS_CONFIG_FILES value Pants cannot use stops it, and jvmup.
+func TestConfigFilesErrors(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"pants.toml": ""})
+	for v, want := range map[string]string{
+		"+[":            `PANTS_CONFIG_FILES value "+[" is not a Pants list`,
+		"@missing.json": "PANTS_CONFIG_FILES: Pants stops: @missing.json cannot be read",
+	} {
+		t.Setenv("PANTS_CONFIG_FILES", v)
+		if _, err := readConfig(filepath.Join(dir, "pants.toml")); err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", v, err, want)
+		}
 	}
 }

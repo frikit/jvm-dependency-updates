@@ -182,7 +182,8 @@ const maxBazelrcDepth = 16
 
 // readBazelrc reads the rc files Bazel reads, in its order: the system
 // rc, the workspace's .bazelrc and ~/.bazelrc, each with the files it
-// imports where the import stands. A missing try-import is skipped; a
+// imports where the import stands. Lines for one platform
+// (--enable_platform_specific_config) are not read. A missing try-import is skipped; a
 // missing import, which stops Bazel, gives a warning.
 func readBazelrc(files []string, workspace string) *bazelrc {
 	rc := &bazelrc{}
@@ -211,11 +212,14 @@ func readBazelrc(files []string, workspace string) *bazelrc {
 				if len(words) != 2 {
 					continue
 				}
+				// A relative path is relative to the folder Bazel runs
+				// in, not to the importing file (checked with Bazel
+				// 9.3.3); jvmup takes that to be the workspace.
 				path := strings.ReplaceAll(words[1], "%workspace%", workspace)
 				if !filepath.IsAbs(path) {
-					path = filepath.Join(filepath.Dir(file), path)
+					path = filepath.Join(workspace, path)
 				}
-				read(path, depth+1, words[0] == "try-import")
+				read(filepath.Clean(path), depth+1, words[0] == "try-import")
 				continue
 			}
 			command, config, _ := strings.Cut(words[0], ":")
@@ -223,7 +227,7 @@ func readBazelrc(files []string, workspace string) *bazelrc {
 		}
 	}
 	for _, f := range files {
-		read(f, 0, true)
+		read(filepath.Clean(f), 0, true)
 	}
 	return rc
 }

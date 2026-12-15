@@ -84,7 +84,9 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 	files := []string{file}
 	if v, ok := lookupEnv("PANTS_CONFIG_FILES"); ok {
 		edits, err := expandList(root, v)
-		if err != nil {
+		if errors.Is(err, errNotUnderstood) {
+			return nil, nil, fmt.Errorf("PANTS_CONFIG_FILES value %q is not a Pants list", v)
+		} else if err != nil {
 			return nil, nil, fmt.Errorf("PANTS_CONFIG_FILES: %v", err)
 		}
 		files = applyListEdits(files, edits)

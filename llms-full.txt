@@ -2603,7 +2603,9 @@ repository rule, which Bazel builds from its own environment and the
 
 * The rc files are `/etc/bazel.bazelrc` (`%ProgramData%\bazel.bazelrc` on
   Windows), the workspace's `.bazelrc` and `~/.bazelrc`, with their
-  `import` and `try-import` lines (`%workspace%` is the workspace).
+  `import` and `try-import` lines (`%workspace%` is the workspace; Bazel
+  reads a relative path from the folder it runs in, which jvmup takes to
+  be the workspace).
 * Their `always`, `common` and `build` lines apply, in that order across
   the files (so a workspace `build` line wins over a home `common` one),
   each in file order, with `--config=name` expanding the `build:name`
@@ -2619,11 +2621,14 @@ repository rule, which Bazel builds from its own environment and the
   too with `--incompatible_repo_env_ignores_action_env`.
 * The Bazel version is `USE_BAZEL_VERSION`, else that of `.bazeliskrc` in
   the workspace or the home folder, else `.bazelversion`; when none is
-  set jvmup takes the latest. Bazel 6 and 7 pass a non-ASCII value on with
-  each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
+  set jvmup takes the latest. Bazel before 8 passes a non-ASCII value on
+  with each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
   as `Ã©`; observed in `http_proxy`, `COURSIER_OPTS`, `JAVA_TOOL_OPTIONS`
-  and `JDK_JAVA_OPTIONS`), and jvmup does the same.
-* Command-line options are not seen.
+  and `JDK_JAVA_OPTIONS` with Bazel 6.5.0 and 7.7.3), and jvmup does the
+  same.
+* Command-line options, `--bazelrc` and the lines of
+  `--enable_platform_specific_config` (`build:linux`, `build:macos`, ...)
+  are not seen.
 
 **The coursier resolver** (the default): rules_jvm_external runs
 coursier's `coursier.jar` with `java -jar`, adding `COURSIER_OPTS` (from
@@ -2633,7 +2638,9 @@ and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
-takes the latest when it cannot tell. `-Dscala-cli.config` in
+takes the latest when it cannot tell. Bazel may pick a later version
+than the root module's `bazel_dep` when another module asks for one;
+jvmup does not follow that. `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
 scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 

@@ -189,8 +189,9 @@ func TestBazelrcRepoEnv(t *testing.T) {
 		{name: "quotes, separate value, continuation, comments", workspace: "build --repo_env=FOO=x # comment\nbuild --repo_env BAR=sep \"--repo_env=QUX=a b\" \\\n  --repo_env=ZED=cont\nbuild \"--repo_env=HASH=a#b\" --repo_env=CUT=a#b\n",
 			want: map[string]string{"FOO": "x", "BAR": "sep", "QUX": "a b", "ZED": "cont", "HASH": "a#b", "CUT": "a"}},
 		{name: "imports", workspace: "try-import %workspace%/missing.bazelrc\nimport %workspace%/sub/more.bazelrc\nbuild --repo_env=BAR=after\n",
-			other: map[string]string{"sub/more.bazelrc": "common --repo_env=FOO=imported\nbuild --repo_env=BAR=imported\n"},
-			want:  map[string]string{"FOO": "imported", "BAR": "after"}},
+			other: map[string]string{"sub/more.bazelrc": "common --repo_env=FOO=imported\nbuild --repo_env=BAR=imported\nimport rc/inner.bazelrc\n", "rc/inner.bazelrc": "build --repo_env=QUX=workspace-relative\n",
+				"sub/rc/inner.bazelrc": "build --repo_env=QUX=file-relative\n"},
+			want: map[string]string{"FOO": "imported", "BAR": "after", "QUX": "workspace-relative"}},
 		// Bazel 7.7.3 and 8.9.0: --action_env reaches repository rules,
 		// --repo_env wins whatever the order, --action_env=NAME changes
 		// nothing.
