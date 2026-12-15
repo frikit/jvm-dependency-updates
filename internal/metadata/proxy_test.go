@@ -907,7 +907,7 @@ func TestMavenJVMProxyCredentials(t *testing.T) {
 		return `<settings><profiles><profile><id>p</id><properties><` + key + `>true</` + key + `></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>`
 	}
 	for _, tc := range []struct {
-		name, version, mavenOpts, mavenConfig, settings string
+		name, version, mavenOpts, mavenConfig, mavenArgs, settings string
 		// http and https are the proxies of an http:// and an https://
 		// repository, with the credentials sent; "" when there is none.
 		http, https string
@@ -920,6 +920,10 @@ func TestMavenJVMProxyCredentials(t *testing.T) {
 			http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
 		{name: "useSystemProperties from .mvn/maven.config", version: "3.10.3", mavenOpts: both, mavenConfig: "-Daether.transport.apache.useSystemProperties=true",
 			http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "credentials in .mvn/maven.config", version: "3.10.3", mavenOpts: "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttp.proxyUser=ignored" + apache,
+			mavenConfig: "-Dhttp.proxyUser=hu\n-Dhttp.proxyPassword=hp", http: "http://hu:hp@p.example:3128"},
+		{name: "credentials in MAVEN_ARGS", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128" + apache,
+			mavenArgs: "-Dhttps.proxyUser=su -Dhttps.proxyPassword=sp", https: "http://su:sp@p.example:3128"},
 		{name: "the host's case is ignored", version: "3.10.3",
 			mavenOpts: "-Dhttp.proxyHost=P.EXAMPLE -Dhttp.proxyPort=3128 -Dhttp.proxyUser=hu -Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128 -Dhttps.proxyUser=su -Dhttps.proxyPassword=sp -Dhttp.proxyPassword=hp" + apache,
 			http:      "http://hu:hp@P.EXAMPLE:3128", https: "http://su:sp@p.example:3128"},
@@ -949,6 +953,7 @@ func TestMavenJVMProxyCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home, dir := t.TempDir(), t.TempDir()
 			t.Setenv("MAVEN_OPTS", tc.mavenOpts)
+			t.Setenv("MAVEN_ARGS", tc.mavenArgs)
 			if tc.mavenConfig != "" {
 				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
 			}
@@ -977,18 +982,25 @@ func TestMavenJVMProxyCredentials(t *testing.T) {
 			}
 		})
 	}
-	t.Run("sent to the proxy", func(t *testing.T) {
-		p, seen := proxyServer(t, http.StatusOK)
-		pu, _ := url.Parse(p.URL)
-		t.Setenv("MAVEN_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=none -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hp"+apache)
-		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
-		if _, err := c.Versions(context.Background(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}, "g", "a"); err != nil {
-			t.Fatal(err)
-		}
-		if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml hu:hp"}; !reflect.DeepEqual(*seen, want) {
-			t.Errorf("proxy saw %q", *seen)
-		}
-	})
+	// Encoded as credentialEncoding says, ISO-8859-1 by default (observed
+	// with 3.10.3).
+	for _, tc := range []struct{ name, args, want string }{
+		{"sent to the proxy", "", "hu:h\xe4?"},
+		{"sent to the proxy with credentialEncoding", " -Daether.transport.http.credentialEncoding=UTF-8", "hu:hä€"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, seen := proxyServer(t, http.StatusOK)
+			pu, _ := url.Parse(p.URL)
+			t.Setenv("MAVEN_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=none -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hä€"+apache+tc.args)
+			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
+			if _, err := c.Versions(context.Background(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml " + tc.want}; !reflect.DeepEqual(*seen, want) {
+				t.Errorf("proxy saw %q, want %q", *seen, want)
+			}
+		})
+	}
 }
 
 // The JDK takes the proxy settings that are not system properties from

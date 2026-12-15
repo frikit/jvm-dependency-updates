@@ -445,7 +445,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 			args = append(args, a.value)
 		}
 	}
-	for _, name := range append(slices.Clone(netPropertyKeys), mavenTransportKeys...) {
+	for _, name := range slices.Concat(netPropertyKeys, mavenTransportKeys, mavenProxyAuthKeys) {
 		if v, ok := defineOption(config, name); ok {
 			props[name] = jvmProperty{v, ".mvn/maven.config"}
 		}
@@ -490,6 +490,11 @@ func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
 	}
 	return out
 }
+
+// mavenProxyAuthKeys are the JVM's proxy credentials, which Maven 3.10
+// sends to a JVM proxy (mavenJVMProxyAuth), also when they are -D options
+// of .mvn/maven.config or MAVEN_ARGS (observed with Maven 3.10.3).
+var mavenProxyAuthKeys = []string{"http.proxyUser", "http.proxyPassword", "https.proxyUser", "https.proxyPassword"}
 
 // mavenTransportKeys are the resolver settings that decide whether Maven
 // uses the JVM's HTTP proxy properties (mavenUsesJVMProxies).

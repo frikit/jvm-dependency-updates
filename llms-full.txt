@@ -2308,9 +2308,11 @@ tool would use:
   `http.proxyPassword` for an `http://` repository (`https.*` for an
   `https://` one) when `http.proxyHost` and `http.proxyPort` (read as a
   decimal number, 80 or 443 when not set) name that proxy, else the other
-  prefix's under the same rule; the password defaults to empty. jvmup sends
-  them the same way, encoded as the repository's credentials are (see
-  `credentialEncoding` below). Wagon (Maven 3.8, and later with
+  prefix's under the same rule; the password defaults to empty. They are
+  read from the same places as the proxy properties below, and encoded with
+  the resolver's `credentialEncoding` (ISO-8859-1 unless set; see [Maven's
+  resolver options](#non-ascii-characters-on-the-wire)). jvmup sends them
+  the same way. Wagon (Maven 3.8, and later with
   `maven.resolver.transport=wagon`), Maven 3.9 and Maven 4.0.0-rc-7
   (maven-resolver 2.0.23) send none, and a 407 then says so (observed with
   Maven 3.8.8, 3.9.11, 3.10.2, 3.10.3 and 4.0.0-rc-7 through a logging
