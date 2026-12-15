@@ -251,7 +251,7 @@ master password that does not decrypt it, or Maven 4's
 username and password are skipped, and a 401 or 403 says why, naming the
 server and the file, never the password. The server's
 [HTTP headers](#http-headers) are still sent, as Maven sends them
-(observed with Maven 3.8.8 and 3.10.3; jvmup 0.10.3 skipped them too). A proxy is skipped the same
+(observed with Maven 3.8.8 and 3.10.3; earlier jvmup versions skipped them too). A proxy is skipped the same
 way. Maven itself would send the encrypted text as the password, which no
 repository accepts. Give such a repository's credentials as
 `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
@@ -313,8 +313,8 @@ password. A server for a mirrored repository's ID sends nothing to the
 mirror; the mirror's own ID counts. Maven does not decrypt an encrypted
 `{...}` header value, and jvmup sends it as written too. A header value
 with an undefined variable is sent as written, with the text `${env.NAME}`,
-as Maven sends it, and a 401 or 403 names the variable (jvmup 0.10.3
-ignored the whole server entry). An undefined variable in a
+as Maven sends it, and a 401 or 403 names the variable (earlier jvmup
+versions ignored the whole server entry). An undefined variable in a
 header name still makes jvmup ignore the entry, as for a username: Maven
 would send that name as written, which is not a valid HTTP header name.
 Headers are read from Maven's effective settings and from the files, and
