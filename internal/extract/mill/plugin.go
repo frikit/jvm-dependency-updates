@@ -137,7 +137,7 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, w
 		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
 	}
 	if withAuth {
-		env = append(env, envProperties+"="+strings.Join(extract.ProxyKeys, ","))
+		env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
 	}
 	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, err := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)

@@ -342,7 +342,16 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
-// proxyProperties keeps the extract.ProxyKeys of the properties the plugin
+// propertyKeys are the properties of Mill's JVM the plugin writes: the
+// proxy settings (extract.ProxyKeys), and what coursier's proxy setup and
+// the JDK's proxy authentication also read from them: where settings.xml
+// is (cs.maven.home, maven.home), the proxy protocols coursier sets, and
+// the schemes the JDK does not send to a proxy.
+var propertyKeys = append(slices.Clip(extract.ProxyKeys),
+	"cs.maven.home", "maven.home", "http.proxyProtocol", "https.proxyProtocol",
+	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes")
+
+// proxyProperties keeps the propertyKeys of the properties the plugin
 // wrote; nil when it wrote none.
 func proxyProperties(values map[string]string) model.JVMProperties {
 	if values == nil {
@@ -350,7 +359,7 @@ func proxyProperties(values map[string]string) model.JVMProperties {
 	}
 	props := model.JVMProperties{}
 	for k, v := range values {
-		if slices.Contains(extract.ProxyKeys, k) {
+		if slices.Contains(propertyKeys, k) {
 			props[k] = v
 		}
 	}
