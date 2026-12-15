@@ -174,8 +174,12 @@ as `fileOverride` are skipped.
 * String constants, `+`, `%` and `.format()` are evaluated; other
   expressions are unchecked, and code inside `def`, `if` and `for` is
   reported as a warning.
-* Not read: `bazel_dep` (Bazel Central Registry modules, not Maven),
-  `.bazelversion`, `maven.from_toml`.
+* `bazel_dep` modules (Bazel Central Registry, not Maven) and
+  `maven.from_toml` are not read. The `bazel_dep` of rules_jvm_external
+  (or its `http_archive` or `git_repository` in `WORKSPACE`), the
+  `resolver` of `maven.install`, `.bazelversion` and the `.bazelrc` files
+  decide the proxies and mirrors of the lookups (see
+  [Bazel proxies](repositories-and-credentials.md#bazel)).
 
 ## Pants
 
@@ -192,9 +196,24 @@ names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
 `PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
 `PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `+['…']` or
 `['…']` edits or replaces the list; any other text is one item to add, so
-`PANTS_COURSIER_JVM_OPTIONS='-Da=1 -Db=2'` is one option. Command-line
-flags and `@file` values are not read, nor `%(…)s` interpolation (such a
-value is skipped with a warning).
+`PANTS_COURSIER_JVM_OPTIONS='-Da=1 -Db=2'` is one option. A
+`[DEFAULT]` value stands in for an option its own section does not set,
+and its list edits come first. `[scala].version_for_resolve` is a dict: a
+table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it.
+Command-line flags are not read.
+
+As in Pants (read in the 2.34 sources), the strings of the config and rc
+files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
+for an environment variable, `buildroot`, `homedir`, `user`,
+`pants_workdir` and `pants_distdir`, and the string values of `[DEFAULT]`
+and of the value's own section. Environment values are taken literally. A
+placeholder without a value stops Pants; jvmup skips the value with a
+warning. A value `@path` (relative to the build root; `@?path` when the
+file may be missing, `@@` for a literal `@`) is read from the file: a
+JSON or YAML list of strings replaces a list option, a dict a dict
+option, and the text of another file is parsed as the value would be;
+`@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file. A file
+Pants cannot use is skipped with a warning.
 
 ## Please
 

@@ -709,8 +709,10 @@ own, and jvmup sends it the same way: see
   no userinfo.
 * **Bazel.** In rules_jvm_external repositories
   (`maven_install(repositories = [...])` or the `maven.install` tag):
-  * user information in the URL, `"https://user:pass@host/path"`,
-    percent-decoded. The URL in the model has it removed.
+  * user information in the URL, `"https://user:pass@host/path"`, sent
+    as written, percent escapes kept, as coursier sends it (observed with
+    rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0). The URL in the
+    model has it removed.
   * `{"repo_url": "...", "credentials": {"user": "...", "password": "..."}}`
     and `maven.repository(url, user = ..., password = ...)` (the
     `specs.bzl` helper of rules_jvm_external before 7.0). Both values must
@@ -986,10 +988,10 @@ wire):
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
-| Bazel (rules_jvm_external) | percent-decoded (not checked on the wire) |
+| Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
-and as `p%40ss` from Maven 3.8, Mill and scala-cli. `JVMUP_REPO_<ID>_*`
+and as `p%40ss` from Maven 3.8, Mill, scala-cli and Bazel. `JVMUP_REPO_<ID>_*`
 always wins over userinfo. The readers of the other tools take userinfo
 out of the URL themselves; give those credentials through the sources
 above.
@@ -1062,8 +1064,9 @@ mirrors (below) come first.
 
 ### Coursier mirrors
 
-For builds that resolve with coursier (sbt, Mill, scala-cli, bleep and
-Pants), coursier's mirrors come first, as in coursier:
+For builds that resolve with coursier (sbt, Mill, scala-cli, bleep, Pants,
+and Bazel with rules_jvm_external's default `coursier` resolver),
+coursier's mirrors come first, as in coursier:
 
 * the file named by `COURSIER_MIRRORS`, or else `mirror.properties` in
   coursier's config directory (`COURSIER_CONFIG_DIR`, or
@@ -1099,6 +1102,10 @@ whose coursier reads them:
   [proxies](#proxies);
 * Pants: `-D` options in `[coursier].jvm_options`; the variables do not
   reach its coursier (see [Pants](#coursiers-proxy-setup) below);
+* Bazel: `-D` options in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and
+  `COURSIER_OPTS`, as rules_jvm_external's repository rule sees them (see
+  [Bazel](#bazel) below; checked with rules_jvm_external
+  4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
 * scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
@@ -1109,12 +1116,13 @@ whose coursier reads them:
 
 **scala-cli's `repositories.mirrors`.** coursier also reads the mirrors set
 with `scala-cli --power config repositories.mirrors`, after its mirror
-files, so they apply to sbt, Mill, scala-cli, bleep and Pants builds alike
-(checked with scala-cli 1.19.0, Mill 1.4.1 and sbt 1.9.9, 1.13.2 and
-2.1.2), and so does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill
-and scala-cli, and for Pants from `[coursier].jvm_options`) the
-`scala-cli.config` property, else `secrets/config.json` in scala-cli's
-data folder:
+files, so they apply to sbt, Mill, scala-cli, bleep, Pants and Bazel
+builds alike (checked with scala-cli 1.19.0, Mill 1.4.1, sbt 1.9.9, 1.13.2
+and 2.1.2, and rules_jvm_external 5.3 and 6.7; rules_jvm_external before
+5.0 runs coursier 2.0, which does not read them, checked with 4.5), and so
+does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill, scala-cli and
+Bazel, and for Pants from `[coursier].jvm_options`) the `scala-cli.config`
+property, else `secrets/config.json` in scala-cli's data folder:
 
 | OS | File |
 |---|---|
@@ -1150,10 +1158,9 @@ build's and the meta-build's resolvers are not searched.
 
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
 jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
-Bazel builds: rules_jvm_external reads these variables its own way, and
-jvmup does the same (see [coursier's proxy
-setup](#coursiers-proxy-setup)). Otherwise jvmup uses the proxy the build
-tool would use:
+Bazel builds: rules_jvm_external reads these variables its own way, or
+not at all, and jvmup does the same (see [Bazel](#bazel)). Otherwise
+jvmup uses the proxy the build tool would use:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -1260,8 +1267,8 @@ tool would use:
     `systemProp.*` in the build's and the Gradle user home's
     `gradle.properties` (the user home wins);
   * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
-    passes to coursier, then the proxy variables (see [coursier's proxy
-    setup](#coursiers-proxy-setup));
+    passes to coursier, then the proxy variables, as the repository rule
+    sees them; the maven and gradle resolvers differ (see [Bazel](#bazel));
   * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
     `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
     [Pants](supported-builds.md#pants)). Pants runs coursier with an empty
@@ -1349,8 +1356,9 @@ Proxy credentials:
   (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and UTF-8
   once the proxy's 407 challenge asks for `charset="UTF-8"`. jvmup sends
   them with the first request and, for Mill, scala-cli, Pants and Bazel,
-  once more as UTF-8 after such a challenge (Pants and Bazel not checked
-  on the wire). Gradle and Maven ignore the charset. Credentials in
+  once more as UTF-8 after such a challenge (Bazel checked with
+  rules_jvm_external 6.7 on Bazel 8.9.0 and 9.3.3, which sends them only
+  after a 407; Pants not checked on the wire). Gradle and Maven ignore the charset. Credentials in
   `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
   (next section).
@@ -1437,45 +1445,93 @@ credential files are those of coursier's default config folder, unless it
 sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
 `-Dcoursier.config-dir`.
 
-**Bazel**: rules_jvm_external (5.0 to 7.x, whose `private/proxy.bzl` is
-the same in all of them) runs coursier's `coursier.jar` (2.1.8 or 2.1.24
-in 6.x and 7.x; 2.1.0-RC6 or 2.1.2 in 5.x) with `java -jar`, adding
-`COURSIER_OPTS` and JVM options it makes of the proxy variables (checked
-with its `private/proxy.bzl` and the 2.1.24 jar through a logging proxy). `-Dscala-cli.config` in
+#### Bazel
+
+**The environment.** rules_jvm_external reads the variables of its
+repository rule, which Bazel builds from its own environment and the
+`.bazelrc` files, and jvmup does the same (checked with Bazel 7.7.3,
+8.9.0 and 9.3.3):
+
+* The rc files are `/etc/bazel.bazelrc` (`%ProgramData%\bazel.bazelrc` on
+  Windows), the workspace's `.bazelrc` and `~/.bazelrc`, with their
+  `import` and `try-import` lines (`%workspace%` is the workspace).
+* Their `always`, `common` and `build` lines apply, in that order across
+  the files (so a workspace `build` line wins over a home `common` one),
+  each in file order, with `--config=name` expanding the `build:name`
+  lines where it stands. `fetch` and `sync` lines do not apply to a
+  build. Quotes, `\` at the end of a line, and `#` comments are read as
+  Bazel reads them.
+* `--repo_env=NAME=VALUE` sets a variable, `--repo_env=NAME` takes the
+  value of Bazel's environment if it has one, and `--repo_env==NAME`
+  removes it (Bazel 9). Before Bazel 9 `--action_env=NAME=VALUE` sets it
+  too, with `--repo_env` winning whatever the order; Bazel 9 ignores
+  `--action_env` here unless
+  `--noincompatible_repo_env_ignores_action_env` is set, and Bazel 8 does
+  too with `--incompatible_repo_env_ignores_action_env`.
+* The Bazel version is `USE_BAZEL_VERSION`, else that of `.bazeliskrc` in
+  the workspace or the home folder, else `.bazelversion`; when none is
+  set jvmup takes the latest. Bazel 6 and 7 pass a non-ASCII value on with
+  each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
+  as `Ã©`; observed in `http_proxy`, `COURSIER_OPTS`, `JAVA_TOOL_OPTIONS`
+  and `JDK_JAVA_OPTIONS`), and jvmup does the same.
+* Command-line options are not seen.
+
+**The coursier resolver** (the default): rules_jvm_external runs
+coursier's `coursier.jar` with `java -jar`, adding `COURSIER_OPTS` (from
+3.2) and JVM options it makes of the proxy variables (evaluated with
+Bazel 9.3.3 for rules_jvm_external 2.9, 3.1, 4.1, 4.2, 4.3, 5.0 and 7.3,
+and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
+jvmup reads the rules_jvm_external version from `bazel_dep` and
+`single_version_override` in `MODULE.bazel`, or from the `http_archive`
+(`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
+takes the latest when it cannot tell. `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
-scala-cli configuration when `SCALA_CLI_CONFIG` is not set:
+scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for
   http repositories only. The lower-case variable wins even when empty.
 * The URL is split its own way: the user and password before the last `@`
   (a user without `:` is also the password), the host after it up to a
-  `:`, and a path stays in the host when there is no port.
-* `no_proxy` becomes `http.nonProxyHosts`, with `,` turned into `|` and a
-  leading `.` into `*.`.
-* coursier sends `https_proxy`'s user and password to no proxy, as
-  rules_jvm_external marks it with protocol `https`; it sends
-  `http_proxy`'s to the same host and port, also for https repositories.
-* A `settings.xml` proxy replaces all of these, as coursier's setup runs
-  after them.
+  `:`, and a path stays in the host when there is no port. Before 3.1 the
+  port runs to the next `:` rather than the first `/`; before 4.1 a URL
+  without `://` stops the rule, and jvmup fails the lookups with the same
+  reason; before 2.9 only the host and port are read, and a URL without a
+  port stops the rule too.
+* `no_proxy` becomes `http.nonProxyHosts`, with `,` turned into `|` and
+  `,.` into `|*.` (from 4.3 also a leading `.`). 4.2 to 4.5 put the list
+  in quotes, which then belong to its first and last entries, so those
+  never match (checked with 4.5).
+* coursier sends `https_proxy`'s user and password to no proxy; it sends
+  `http_proxy`'s to the same host and port, also for https repositories
+  (checked with 4.5, 5.3 and 6.7).
+* From 5.0 (coursier 2.1) coursier's proxy setup runs after these, so a
+  `settings.xml` proxy replaces them (checked with 5.0, 5.3, 6.0 and 6.7).
+  rules_jvm_external before 5.0 runs coursier 2.0, which has no proxy
+  setup (checked with 4.5).
 
-Not handled, as jvmup treats every Bazel build as rules_jvm_external 5.0
-or later with its default `coursier` resolver (read in the
-rules_jvm_external sources, not run):
+**The maven resolver** (`resolver = "maven"`, 6.1 and later) and **the
+gradle resolver** (`resolver = "gradle"`, 6.8 and later) do not run
+coursier. They resolve when the lock file is pinned (`bazel run
+@maven//:pin`), and do not read the proxy variables, `settings.xml`
+proxies or coursier's mirrors (checked with 6.7 and 7.2 through a logging
+proxy and repository):
 
-* Versions before 5.0 pass the proxy variables differently (no
-  `proxyProtocol`; in 4.2 to 4.5 a quoted `http.nonProxyHosts`, whose first
-  and last entries never match; before 2.9 only the host and port) and run
-  coursier 2.0, which has no proxy setup.
-* `resolver = "maven"` (6.1 and later) and `resolver = "gradle"` (6.8 and
-  later) do not run coursier and do not read the proxy variables. They
-  resolve when the lock file is pinned (`bazel run @maven//:pin`), in a JVM
-  that takes its proxy only from Java properties (`JAVA_TOOL_OPTIONS`, and
-  from 6.8 the `JDK_JAVA_OPTIONS` of the fetch), and never from
-  `settings.xml` proxies; the pinned jars are then fetched by Bazel's own
-  downloader.
-* `--repo_env` in a `.bazelrc` changes the variables rules_jvm_external
-  sees; jvmup reads only its own environment.
+* The maven resolver before 7.1 uses no proxy at all, and neither does
+  jvmup.
+* From 7.1 it uses the JDK's HTTP client, and the gradle resolver uses
+  Gradle: both take the proxy from the Java properties of the pin's JVM,
+  that is `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` of the shell, and
+  from 6.8 the repository rule's `JDK_JAVA_OPTIONS`, of which only the
+  first word counts (rules_jvm_external puts it unquoted on the command
+  line, so a second word stops the pin). jvmup uses these, the gradle
+  resolver's with Gradle's proxy rules. The maven resolver answers a proxy
+  only from `~/.netrc`, which jvmup does not do, and uses no SOCKS proxy.
+
+When the `maven.install` tags of a build use different resolvers, jvmup
+warns and uses the coursier resolver's proxies and mirrors.
+
+### Other JDK proxy settings
 
 **`$JAVA_HOME/conf/net.properties`.** The JDK takes the proxy settings
 that are not system properties (`http(s).proxyHost` and `Port`,
