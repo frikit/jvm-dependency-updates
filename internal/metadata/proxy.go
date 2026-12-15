@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -680,15 +682,16 @@ var millLocalProperty = map[string]bool{"path": true, "line": true, "native": tr
 // the bootstrap script ./mill (1.x) downloads it on macOS and Linux unless
 // the version ends in -jvm (MILL_VERSION, else .mill-version,
 // .config/mill-version, build.mill.yaml or the build file's header, as the
-// script reads them). On Linux the script falls back to the JVM launcher
-// when glibc is older than 2.43, which jvmup does not check. Without a
-// ./mill, jvmup runs the mill on PATH, taken to be a JVM launcher, as
-// Homebrew's is.
+// script reads them). On Linux the scripts of Mill 1.1 and later fall back
+// to the JVM launcher when glibc is older than the version they name
+// (millNeedsGlibc). Without a ./mill, jvmup runs the mill on PATH, taken to
+// be a JVM launcher, as Homebrew's is.
 func millNativeLauncher(projectDir, goos string, getenv func(string) string) bool {
 	if projectDir == "" || (goos != "darwin" && goos != "linux") {
 		return false
 	}
-	if info, err := os.Stat(filepath.Join(projectDir, "mill")); err != nil || !info.Mode().IsRegular() {
+	script, err := os.ReadFile(filepath.Join(projectDir, "mill"))
+	if err != nil {
 		return false
 	}
 	v := strings.TrimSpace(getenv("MILL_VERSION"))
@@ -701,8 +704,57 @@ func millNativeLauncher(projectDir, goos string, getenv func(string) string) boo
 	if major, _, _ := strings.Cut(v, "."); major == "0" {
 		return false
 	}
+	if goos == "linux" {
+		if major, minor, ok := millNeedsGlibc(script); ok {
+			return glibcAtLeast(glibcVersion(), major, minor)
+		}
+	}
 	return true
 }
+
+// millGlibcCheck finds the glibc version the bootstrap script's
+// check_glibc_version requires (2.39 in the scripts of Mill 1.1.0 to 1.3.1,
+// 2.43 in those of 1.4.x; those of 1.0.x have no check).
+var millGlibcCheck = regexp.MustCompile(`required_version="([0-9]+)\.([0-9]+)"`)
+
+// millNeedsGlibc returns the glibc version the ./mill script needs for the
+// native launcher on Linux; ok is false when it checks none.
+func millNeedsGlibc(script []byte) (major, minor int, ok bool) {
+	if !bytes.Contains(script, []byte("check_glibc_version")) {
+		return 0, 0, false
+	}
+	m := millGlibcCheck.FindSubmatch(script)
+	if m == nil {
+		return 0, 0, false
+	}
+	major, _ = strconv.Atoi(string(m[1]))
+	minor, _ = strconv.Atoi(string(m[2]))
+	return major, minor, true
+}
+
+// glibcAtLeast compares the version check_glibc_version reads with the one
+// it requires; "" (not found, as with musl) is too old, as for the script.
+func glibcAtLeast(found string, major, minor int) bool {
+	m := lddVersion.FindStringSubmatch(found)
+	if m == nil {
+		return false
+	}
+	maj, _ := strconv.Atoi(m[1])
+	mnr, _ := strconv.Atoi(m[2])
+	return maj > major || maj == major && mnr >= minor
+}
+
+// lddVersion is what check_glibc_version takes from the first line of
+// "ldd --version": the major.minor at its end.
+var lddVersion = regexp.MustCompile(`([0-9]+)\.([0-9]+)$`)
+
+// glibcVersion is the first line of "ldd --version" (its standard output,
+// as the script reads it), read once; tests replace it.
+var glibcVersion = sync.OnceValue(func() string {
+	out, _ := exec.Command("ldd", "--version").Output()
+	first, _, _ := strings.Cut(string(out), "\n")
+	return first
+})
 
 // pinnedMillVersion is the version the bootstrap script reads from the
 // build's files: the first line of .mill-version or .config/mill-version,

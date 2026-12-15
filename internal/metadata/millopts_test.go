@@ -94,3 +94,47 @@ func TestMillJVMOptionFiles(t *testing.T) {
 		t.Errorf("header %q", strings.ReplaceAll(got, "\n", `\n`))
 	}
 }
+
+// On Linux the ./mill scripts of Mill 1.1 and later run the native launcher
+// only on a glibc at least as new as the one they name, as the first line
+// of "ldd --version" gives it (bootstrap scripts of Mill 1.0.0 to 1.4.1).
+func TestMillNativeLauncherGlibc(t *testing.T) {
+	check := func(required string) string {
+		return "#!/usr/bin/env sh\ncheck_glibc_version() {\n  required_version=\"" + required + "\"\n" +
+			"  glibc_version=$(ldd --version 2>/dev/null | head -n 1 | grep -oE '[0-9]+\\.[0-9]+$' || echo \"\")\n}\n"
+	}
+	old := glibcVersion
+	t.Cleanup(func() { glibcVersion = old })
+	// The real probe: a version line on glibc, "" elsewhere.
+	if v := old(); v != "" && !lddVersion.MatchString(v) && runtime.GOOS != "linux" {
+		t.Errorf("ldd --version on %s: %q", runtime.GOOS, v)
+	}
+	for _, tc := range []struct {
+		script, ldd, goos string
+		want              bool
+	}{
+		{check("2.43"), "ldd (GNU libc) 2.43", "linux", true},
+		{check("2.43"), "ldd (Ubuntu GLIBC 2.39-0ubuntu8.4) 2.39", "linux", false},
+		{check("2.43"), "ldd (GNU libc) 2.44", "linux", true},
+		{check("2.43"), "ldd (GNU libc) 3.1", "linux", true},
+		{check("2.39"), "ldd (Ubuntu GLIBC 2.39-0ubuntu8.4) 2.39", "linux", true},
+		{check("2.39"), "ldd (GNU libc) 2.38", "linux", false},
+		// musl's ldd writes its version to standard error.
+		{check("2.39"), "", "linux", false},
+		// The script's grep needs the version at the very end of the line.
+		{check("2.39"), "ldd (GNU libc) 2.40 ", "linux", false},
+		// The scripts of Mill 1.0.x check nothing.
+		{"#!/usr/bin/env sh\nset_artifact_suffix(){\n", "", "linux", true},
+		{check("2.43"), "", "darwin", true},
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"mill": tc.script, ".mill-version": "1.4.1\n"})
+		glibcVersion = func() string { return tc.ldd }
+		if got := millNativeLauncher(dir, tc.goos, func(string) string { return "" }); got != tc.want {
+			t.Errorf("%s, ldd %q, script %.60q: native %v, want %v", tc.goos, tc.ldd, tc.script, got, tc.want)
+		}
+	}
+	if _, _, ok := millNeedsGlibc([]byte("check_glibc_version() {\n")); ok {
+		t.Error("a check without a version")
+	}
+}
