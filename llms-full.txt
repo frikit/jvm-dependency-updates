@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.5
+VERSION=0.10.6
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.6-0.20261215120000-abcdef123456`.
+`0.10.7-0.20261215120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -3028,7 +3028,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.5
+          VERSION: 0.10.6
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3093,8 +3093,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.5/jvmup_0.10.5_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.5_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.5_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.6/jvmup_0.10.6_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.6_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.6_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4748,6 +4748,31 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.6 — 2026-12-15
+
+### Fixed
+
+- Maven 3.2.5 to 3.6.2 are asked for the model with maven-help-plugin 3.3.0
+  instead of jvmup reading the POM files; 3.2.5 is now the oldest Maven
+  jvmup runs. For Maven before 3.3.1, `.mvn/maven.config` and
+  `.mvn/jvm.config` are ignored, as that Maven ignores them (#23).
+- With `--command`, `toolVersion`, global settings and the POM-reader
+  fallback follow that Maven, not the project's `mvnw` (#23).
+- Settings headers match Maven more closely: a server whose encrypted
+  password cannot be decrypted still sends its `<httpHeaders>` (never the
+  ciphertext); a header value with an undefined `${env.X}` is sent as
+  written; Wagon's `<httpConfiguration>` headers for all and GET requests
+  are sent on Maven before 3.9, or with `maven.resolver.transport=wagon`
+  (#23).
+
+### Changed
+
+- Maven 3.10: server usernames and passwords are held back as Maven holds
+  them back, by origin, `<repositoryOrigins>` and
+  `maven.repository.credentialScope` (`strict`, `id`). Headers are still
+  sent, and a 401 says what to change. A model without `toolVersion` gets
+  the 3.10 rules (#23).
 
 ## 0.10.5 — 2026-12-15
 
