@@ -510,10 +510,11 @@ var realmParam = regexp.MustCompile(`(?i)(?:^|[\s,])realm="([^"]*)"`)
 
 func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool, group, artifact string) ([]string, error) {
 	// A coordinate is a sequence of path components under the repository root.
-	// Maven: group/with/slashes/artifact. Ivy: dotted.group/module[/scala_x/sbt_y].
+	// Maven and Ivy with [orgPath]: group/with/slashes/artifact. Ivy:
+	// dotted.group/module[/scala_x/sbt_y].
 	parts := append(strings.Split(group, "."), artifact)
-	ivy := repo.Layout == "ivy"
-	if ivy {
+	ivy := repo.Ivy()
+	if repo.Layout == model.LayoutIvy {
 		parts = append([]string{group}, strings.Split(artifact, "/")...)
 	}
 	for _, p := range parts {
@@ -692,7 +693,7 @@ type Relocation struct {
 // the POM declares none. Coordinates the relocation omits keep their values.
 // The POM is read once per client and shared with MavenPrerequisite.
 func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, artifact, version string) (*Relocation, error) {
-	if repo.Layout == "ivy" {
+	if repo.Ivy() {
 		return nil, nil
 	}
 	doc, err := c.pom(ctx, repo, group, artifact, version)

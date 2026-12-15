@@ -61,6 +61,7 @@ func TestCoursierMirrorReplace(t *testing.T) {
 		{"maven needs the exact root", maven, model.Repository{URL: "https://repo1.maven.org/maven2/sub"}, model.Repository{}, false},
 		{"maven * mirrors every Maven repository", any, central, model.Repository{ID: "all.example.com", URL: "https://all.example.com/m2"}, true},
 		{"maven never mirrors Ivy", any, ivy, model.Repository{}, false},
+		{"maven never mirrors Ivy with [orgPath]", any, model.Repository{URL: "https://repo.example.org/ivy/", Layout: model.LayoutIvyOrgPath}, model.Repository{}, false},
 		{"tree keeps the rest of the path, Ivy too", tree, ivy, model.Repository{ID: "tree.example.com", URL: "https://tree.example.com/root/ivy-releases", Layout: "ivy"}, true},
 		{"tree root itself", tree, model.Repository{URL: "https://repo.example.org/"}, model.Repository{ID: "tree.example.com", URL: "https://tree.example.com/root"}, true},
 		{"tree is a path prefix, not a text prefix", tree, model.Repository{URL: "https://repo.example.org2/x"}, model.Repository{}, false},

@@ -579,7 +579,7 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 		}
 	}
 	// Maven mirrors only replace Maven-layout repositories.
-	if r.Layout == "ivy" || s.mirrorMode == noMirrors && !wrapperCheck(r) {
+	if r.Ivy() || s.mirrorMode == noMirrors && !wrapperCheck(r) {
 		return r, nil
 	}
 	use := func(m mirror) (model.Repository, error) {
@@ -643,7 +643,7 @@ func (s *settings) coursierSettingsMirrors(home string) {
 // to r when the build tool does not use settings.xml mirrors, for errors:
 // people who relied on it learn why the repository itself was asked.
 func (s *settings) unusedMirror(r model.Repository) string {
-	if s.mirrorMode != noMirrors || r.Layout == "ivy" || wrapperCheck(r) {
+	if s.mirrorMode != noMirrors || r.Ivy() || wrapperCheck(r) {
 		return ""
 	}
 	for _, m := range s.Mirrors {

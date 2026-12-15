@@ -116,6 +116,9 @@ break a quoted launcher path with spaces and split arguments at `=`.
   child directories that start with a digit count).
 * Ivy layout (`layout: "ivy"`) for sbt plugin repositories:
   `org/module/scala_2.12/sbt_1.0/<version>/`.
+  `layout: "ivy-orgpath"` (a Mill Ivy repository with `[orgPath]`) lists
+  `org/path/module/<version>/`; neither reads `maven-metadata.xml` or
+  POMs.
 * `file:` repositories (e.g. `mavenLocal`) are read from disk.
 * At most `--concurrency` requests at once; identical requests share one
   in-flight call and a per-run cache keyed by repository ID, URL, group and

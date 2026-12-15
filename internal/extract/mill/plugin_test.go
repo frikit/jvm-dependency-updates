@@ -128,7 +128,7 @@ func TestModelRepository(t *testing.T) {
 		{"ivy with another file layout", ivy("https://ivy.example/r/[organisation]/[module]/[revision]/[artifact]-[revision].[ext]", "https://ivy.example/r/\x01o/\x01m/"),
 			model.Repository{ID: "ivy.example", URL: "https://ivy.example/r/", Layout: "ivy"}, "", "", true},
 		{"ivy orgPath", ivy("https://ivy.example/r/[orgPath]/[module]/[revision]/[artifact]-[revision].[ext]", "https://ivy.example/r/\x01p/\x01m/"),
-			model.Repository{ID: "ivy.example", URL: "https://ivy.example/r/"}, "", "", true},
+			model.Repository{ID: "ivy.example", URL: "https://ivy.example/r/", Layout: model.LayoutIvyOrgPath}, "", "", true},
 		{"ivy2Local", ivy("file:/home/me/.ivy2/local/"+sbtStyle, "file:/home/me/.ivy2/local/\x01o/\x01m/"), model.Repository{}, "", "", false},
 		{"local ivy, other layout", ivy("file:///C:/ivy/[module]/[revision]/x.[ext]", ""), model.Repository{}, "", "", false},
 		{"ivy, no listing", ivy("https://ivy.example/[organisation]/[module]/v[revision]/[artifact].[ext]", ""), model.Repository{},

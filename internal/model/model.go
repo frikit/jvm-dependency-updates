@@ -222,17 +222,33 @@ type Source struct {
 	Line int    `json:"line,omitempty"`
 }
 
-// Repository is a Maven-layout repository, or an Ivy-layout one using sbt's
-// ivyStylePatterns ([organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)[revision]/...).
+// Repository layouts (Repository.Layout). "" and "maven" are the Maven
+// layout.
+const (
+	// LayoutIvy is sbt's ivyStylePatterns:
+	// [organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)[revision]/...
+	LayoutIvy = "ivy"
+	// LayoutIvyOrgPath is an Ivy repository whose revisions are folders
+	// [orgPath]/[module]/[revision]/ (the group's dots as slashes, as in the
+	// Maven layout), with no maven-metadata.xml and no POMs.
+	LayoutIvyOrgPath = "ivy-orgpath"
+)
+
+// Repository is a Maven-layout repository, or an Ivy one (see the Layout*
+// constants).
 type Repository struct {
 	ID     string `json:"id,omitempty"`
 	URL    string `json:"url"`
-	Layout string `json:"layout,omitempty"` // "" or "maven" (default) | "ivy"
+	Layout string `json:"layout,omitempty"` // "" or "maven" (default) | "ivy" | "ivy-orgpath"
 	// Content limits the modules the build looks up in this repository, as
 	// Gradle's content filters (content { }, mavenContent { },
 	// exclusiveContent { }) do. Nil means every module.
 	Content *RepositoryContent `json:"content,omitempty"`
 }
+
+// Ivy reports whether the repository has an Ivy layout: it lists revisions
+// as folders and has no maven-metadata.xml or POMs.
+func (r Repository) Ivy() bool { return r.Layout == LayoutIvy || r.Layout == LayoutIvyOrgPath }
 
 // RepositoryContent is a repository's content filter. A module is looked up
 // in the repository only when it matches at least one Include rule (or there

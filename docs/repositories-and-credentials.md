@@ -537,8 +537,9 @@ Your build files are not changed.
   searched. An Ivy repository is searched when the folder coursier lists
   for a module's revisions (its metadata pattern up to `[revision]`) is
   `<root>/[organisation]/[module]/`, whatever the pattern says after
-  `[revision]`, or `<root>/[orgPath]/[module]/`, which jvmup reads as a
-  Maven folder layout. Other Ivy patterns, URL schemes jvmup cannot fetch
+  `[revision]`, or `<root>/[orgPath]/[module]/` (the group's dots as
+  slashes), whose revision folders jvmup lists without asking for
+  `maven-metadata.xml` or POMs, as coursier does. Other Ivy patterns, URL schemes jvmup cannot fetch
   (`s3://`, `gs://`) and other repository classes are skipped with a
   warning that names them and the modules that use them. A dependency
   that the searched repositories lack is then **unchecked**, with the
