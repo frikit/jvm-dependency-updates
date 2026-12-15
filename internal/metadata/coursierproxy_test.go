@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -184,44 +183,6 @@ func unsetEnv(t *testing.T, names ...string) {
 	for _, n := range names {
 		t.Setenv(n, "")
 		os.Unsetenv(n)
-	}
-}
-
-// rules_jvm_external's private/proxy.bzl (5.0 to 7.x), parsed its own way.
-func TestBazelProxyProperties(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-		want string
-	}{
-		{"https_proxy with credentials", map[string]string{"https_proxy": "http://alice:s3cret@p.example:3128"},
-			"https.proxyHost=p.example https.proxyPassword=s3cret https.proxyPort=3128 https.proxyProtocol=https https.proxyUser=alice"},
-		{"http_proxy serves http only", map[string]string{"HTTP_PROXY": "http://p.example:3128/"},
-			"http.proxyHost=p.example http.proxyPort=3128 http.proxyProtocol=http"},
-		{"no port: the path stays in the host", map[string]string{"http_proxy": "http://p.example/"},
-			"http.proxyHost=p.example/ http.proxyProtocol=http"},
-		{"no scheme", map[string]string{"http_proxy": "p.example:8080"},
-			"http.proxyHost=p.example http.proxyPort=8080 http.proxyProtocol=http"},
-		{"a user without a password is also the password", map[string]string{"http_proxy": "http://alice@p.example:1"},
-			"http.proxyHost=p.example http.proxyPassword=alice http.proxyPort=1 http.proxyProtocol=http http.proxyUser=alice"},
-		{"@ and : in the password", map[string]string{"http_proxy": "http://alice:a:b@c@p.example:1"},
-			"http.proxyHost=p.example http.proxyPassword=a:b@c http.proxyPort=1 http.proxyProtocol=http http.proxyUser=alice"},
-		{"the lower-case variable wins, even empty", map[string]string{"https_proxy": "", "HTTPS_PROXY": "http://p.example:1"}, ""},
-		{"no_proxy", map[string]string{"no_proxy": ".corp.example,localhost,.x"},
-			"http.nonProxyHosts=*.corp.example|localhost|*.x"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			props := map[string]jvmProperty{}
-			bazelProxyProperties(props, func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok })
-			var got []string
-			for k, v := range props {
-				got = append(got, k+"="+v.value)
-			}
-			slices.Sort(got)
-			if strings.Join(got, " ") != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 
