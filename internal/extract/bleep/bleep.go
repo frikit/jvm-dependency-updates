@@ -685,10 +685,20 @@ func (b *build) addCredentials(dir string) {
 				b.project.Warnings = append(b.project.Warnings, where+" has a user or a password alone; bleep sends no Basic authentication")
 				user, pass = "", ""
 			}
+			// coursier's Authentication drops them on a redirect unless
+			// passOnRedirect, which bleep sets to true by default, as it sets
+			// httpsOnly (bleep 1.0.0-RC1 and RC2, model.Authentications).
 			c := model.Credential{RepositoryID: r.id, Host: r.host, Username: user, Password: pass,
-				Source: "bleep config.yaml authentication for " + redact.URL(e.Key)}
+				CoursierRedirects: true,
+				Source:            "bleep config.yaml authentication for " + redact.URL(e.Key)}
 			var ok bool
 			if c.Realm, c.Optional, ok = b.holdBack(where, e.Value); !ok {
+				break
+			}
+			if c.PassOnRedirect, ok = b.flag(where, e.Value, "passOnRedirect", true); !ok {
+				break
+			}
+			if c.HTTPSOnly, ok = b.flag(where, e.Value, "httpsOnly", true); !ok {
 				break
 			}
 			c.Headers = b.headers(where, e.Value.Get("headers"))
@@ -725,18 +735,29 @@ func (b *build) holdBack(where string, n *yamlite.Node) (realm string, optional 
 			return "", false, false
 		}
 	}
-	if o := n.Get("optional"); !o.Null() {
-		// YAML 1.2, which bleep reads, spells booleans in three cases.
-		switch v, _ := o.Text(); v {
-		case "true", "True", "TRUE":
-			optional = true
-		case "false", "False", "FALSE":
-		default:
-			b.project.Warnings = append(b.project.Warnings, where+": optional is not true or false; the authentication is not used")
-			return "", false, false
-		}
+	if optional, ok = b.flag(where, n, "optional", false); !ok {
+		return "", false, false
 	}
 	return realm, optional, true
+}
+
+// flag reads an authentication's boolean option key, def when it is not
+// set. A value that is not a boolean makes bleep reject its config.yaml;
+// jvmup skips the entry with a warning.
+func (b *build) flag(where string, n *yamlite.Node, key string, def bool) (value, ok bool) {
+	o := n.Get(key)
+	if o.Null() {
+		return def, true
+	}
+	// YAML 1.2, which bleep reads, spells booleans in three cases.
+	switch v, _ := o.Text(); v {
+	case "true", "True", "TRUE":
+		return true, true
+	case "false", "False", "FALSE":
+		return false, true
+	}
+	b.project.Warnings = append(b.project.Warnings, where+": "+key+" is not true or false; the authentication is not used")
+	return false, false
 }
 
 // headers reads an authentication's headers map. A header that cannot be
