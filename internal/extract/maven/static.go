@@ -178,9 +178,12 @@ func staticProject(root string, s *session) (*model.Project, error) {
 	// The Maven that runs the build: the session knows it from mvn -v or,
 	// when mvnw runs, from the wrapper.
 	project.ToolVersion = s.mavenVersion
-	extensions, err := coreExtensions(root)
+	extensions, warning, err := coreExtensions(root, s.mavenVersion)
 	if err != nil {
 		project.Warnings = append(project.Warnings, err.Error())
+	}
+	if warning != "" {
+		project.Warnings = append(project.Warnings, warning)
 	}
 	project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, extensions...)
 	return project, nil

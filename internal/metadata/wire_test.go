@@ -275,6 +275,67 @@ func TestMavenResolverProperties(t *testing.T) {
 	}
 }
 
+// Maven 3.9, 3.10 and 4 also read the resolver options from the
+// properties of the requested settings.xml profiles, below the system
+// properties and -D options (credentialEncoding observed with 3.9.11,
+// 3.10.3 and 4.0.0-rc-7) (#35).
+func TestMavenResolverOptionsFromSettingsProfiles(t *testing.T) {
+	isolateMaven(t)
+	const pass = "p€ss"
+	profile := func(key, value, activation string) string {
+		return `<profiles><profile><id>p</id>` + activation + `<properties><` + key + `>` + value + `</` + key + `></properties></profile></profiles>`
+	}
+	active := `<activeProfiles><activeProfile>p</activeProfile></activeProfiles>`
+	utf8 := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:"+pass))
+	latin1 := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:p?ss"))
+	for _, tc := range []struct {
+		name, version, profiles string
+		files, env              map[string]string
+		effective               bool
+		want                    string
+	}{
+		{name: "Maven 3.10", version: "3.10.3", profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "") + active, want: utf8},
+		{name: "Maven 3.10, effective settings", version: "3.10.3", effective: true, profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "") + active, want: utf8},
+		{name: "Maven 4", version: "4.0.0-rc-7", profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "") + active, want: utf8},
+		{name: "Maven 3.9", version: "3.9.11", profiles: profile("aether.connector.http.credentialEncoding", "UTF-8", "") + active, want: utf8},
+		{name: "for the repository", version: "3.10.3", profiles: profile("aether.transport.http.credentialEncoding.corp", "UTF-8", "") + active, want: utf8},
+		{name: "active by default", version: "3.10.3", profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "<activation><activeByDefault>true</activeByDefault></activation>"), want: utf8},
+		{name: "named with -P", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-Pp\n"}, profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", ""), want: utf8},
+		{name: "not requested", version: "3.10.3", profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", ""), want: latin1},
+		{name: "turned off with -P", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-P!p\n"},
+			profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "<activation><activeByDefault>true</activeByDefault></activation>"), want: latin1},
+		{name: "MAVEN_OPTS wins", version: "3.10.3", env: map[string]string{"MAVEN_OPTS": "-Daether.transport.http.credentialEncoding=ISO-8859-1"},
+			profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "") + active, want: latin1},
+		{name: ".mvn/maven.config wins", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-Daether.transport.http.credentialEncoding=ISO-8859-1\n"},
+			profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "") + active, want: latin1},
+		{name: "Wagon from a profile", version: "3.10.3", profiles: profile("maven.resolver.transport", "wagon", "") + active, want: utf8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			s := newHeaderServer(t, func(http.Header) bool { return true })
+			u, _ := url.Parse(s.URL)
+			text := `<settings><servers><server><id>corp</id><username>u</username><password>` + pass + `</password>
+<repositoryOrigins><repositoryOrigin>http://` + u.Host + `</repositoryOrigin></repositoryOrigins></server></servers>` + tc.profiles + `</settings>`
+			files := maps.Clone(tc.files)
+			if files == nil {
+				files = map[string]string{}
+			}
+			opts := Options{ToolVersion: tc.version}
+			if tc.effective {
+				opts.Build = &model.BuildConfig{MavenSettings: []byte(text)}
+			} else {
+				files[".m2/settings.xml"] = text
+			}
+			got, _ := mavenRequest(t, s, "corp", files, opts)
+			if got.Get("Authorization") != tc.want {
+				t.Errorf("Authorization %q, want %q", got.Get("Authorization"), tc.want)
+			}
+		})
+	}
+}
+
 // wireProxy is an HTTP proxy that records the Proxy-Authorization of each
 // request (hex of the Basic payloads, joined with +; CONNECT requests
 // prefixed with "CONNECT "). With challenge set it answers 407 with that challenge

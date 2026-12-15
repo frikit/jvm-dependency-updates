@@ -52,6 +52,9 @@ type server struct {
 	withheld string
 	// source names where the credentials came from, for error messages.
 	source string
+	// originWarning is the warning Maven logs when it sends these
+	// credentials (originWarning of settings).
+	originWarning string
 	// file names the settings file of a settings.xml server, when it is not
 	// ~/.m2/settings.xml.
 	file string
@@ -211,7 +214,10 @@ type settings struct {
 	// origins are the origins declared per server ID (mavenSession).
 	credentialScope string
 	origins         map[string][]string
-	hosts           map[string]server
+	// repositoryOrigins is true when that Maven reads a server's
+	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
+	repositoryOrigins bool
+	hosts             map[string]server
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -296,6 +302,14 @@ func readSettings(opts Options) (settings, error) {
 	mavenEnv := defaultMavenEnv
 	mavenEnv.version = opts.ToolVersion
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
+	// The global settings are those of the Maven that ran the build, which
+	// --command may name, unless -gs names a file.
+	if opts.Tool == "maven" && opts.Build != nil && opts.Build.MavenHome != "" && files.globalFrom == "" {
+		files.global = ""
+		if conf := filepath.Join(opts.Build.MavenHome, "conf", "settings.xml"); isFile(conf) {
+			files.global = conf
+		}
+	}
 	// Maven's effective settings, when the export asked Maven for them,
 	// replace the files: they hold whatever Maven was given, also through
 	// ~/.mavenrc, a wrapper or Maven 4's project settings.
@@ -716,6 +730,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 				case v.literal != "" && len(c.headers) > 0:
 					note = c.source + ": " + v.literal + " in a header value is not defined, so the value was sent as written, as Maven sends it"
 				}
+				if !withheld {
+					c.originWarning = s.originWarning(v, u)
+				}
 			}
 			break
 		}
@@ -744,6 +761,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
+	}
+	if hasUser || hasPass {
+		c.originWarning = ""
 	}
 	if user, ok := os.LookupEnv(prefix + "USERNAME"); ok {
 		c.Username = user
@@ -882,13 +902,27 @@ func (s *settings) readProxies(opts Options, home string) error {
 		if opts.Build != nil {
 			addNetProperties(props, opts.Build.ProxyProperties["java.home"])
 		}
+		// The transport settings of the requested settings profiles come
+		// below the system properties and -D options.
+		for k, v := range s.resolverProfileProperties(opts.ProjectDir, env) {
+			if _, set := props[k]; !set && slices.Contains(mavenTransportKeys, k) {
+				props[k] = jvmProperty{v, "settings.xml profile"}
+			}
+		}
 		if mavenUsesJVMProxies(opts.ToolVersion, props) {
 			// Only for repositories no settings.xml proxy serves; SOCKS is
 			// left to the socket.
+			auth := mavenSendsJVMProxyAuth(opts.ToolVersion, props)
 			for _, d := range jvmProxies(props, "") {
-				if d.scheme != "socket" && !d.socks() {
-					s.jvmProxies = append(s.jvmProxies, d)
+				if d.scheme == "socket" || d.socks() {
+					continue
 				}
+				if auth {
+					d.proxy.User = mavenJVMProxyAuth(props, d.scheme, d.proxy)
+				} else if user, ok := props[d.scheme+".proxyUser"]; ok && !isNetProperty(user) {
+					d.noAuth = "this Maven does not send -D" + d.scheme + ".proxyUser (" + user.source + ") to it; Maven 3.10 does, with -Daether.transport.apache.useSystemProperties=true"
+				}
+				s.jvmProxies = append(s.jvmProxies, d)
 			}
 		}
 		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)

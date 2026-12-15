@@ -460,11 +460,12 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 // maven-resolver that change how Maven sends credentials (aether.* and
 // maven.resolver.transport), as Maven puts them in its session: the system
 // properties of its JVM (JAVA_TOOL_OPTIONS, .mvn/jvm.config, MAVEN_OPTS),
-// then the -D options of .mvn/maven.config and MAVEN_ARGS, which win. -D
-// options on the mvn command line and properties of settings.xml profiles
-// are not seen.
+// then the -D options of .mvn/maven.config and MAVEN_ARGS, which win.
+// Properties of the requested settings.xml profiles, which come below
+// these, are added by the caller (resolverProfileProperties). -D options
+// typed on the mvn command line are not seen.
 func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
-	keep := func(k string) bool { return strings.HasPrefix(k, "aether.") || k == "maven.resolver.transport" }
+	keep := resolverKey
 	out := map[string]string{}
 	for k, p := range mavenJVMProperties(dir, env) {
 		if keep(k) {
@@ -520,6 +521,72 @@ func mavenUsesJVMProxies(version string, props map[string]jvmProperty) bool {
 		key = "aether.connector.http.useSystemProperties"
 	}
 	return strings.EqualFold(props[key].value, "true")
+}
+
+// mavenSendsJVMProxyAuth reports whether the Maven of that version, which
+// routes through the JVM's proxies (mavenUsesJVMProxies), answers a 407
+// from one with the JVM's proxy credentials (mavenJVMProxyAuth): the
+// native transport of Maven 3.10 (maven-resolver 2.0.24 and later,
+// SystemProxyAuthenticationStrategy) does, with
+// -Daether.transport.apache.useSystemProperties=true. Wagon, Maven 3.9
+// and Maven 4.0.0-rc-7 (resolver 2.0.23) do not. Observed with Maven
+// 3.8.8, 3.9.11, 3.10.2, 3.10.3 and 4.0.0-rc-7 through a logging proxy,
+// for http and https repositories. An unknown version is taken as a
+// current one.
+func mavenSendsJVMProxyAuth(version string, props map[string]jvmProperty) bool {
+	if major, minor := mavenMajorMinor(version); version != "" && (major != 3 || minor < 10) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon") {
+		return false
+	}
+	return strings.EqualFold(props["aether.transport.apache.useSystemProperties"].value, "true")
+}
+
+// mavenJVMProxyAuth is what Maven 3.10 sends to the JVM's proxy p when it
+// asks for credentials (HTTP 407) for a repository of scheme: the
+// <scheme>.proxyUser and <scheme>.proxyPassword system properties when
+// <scheme>.proxyHost names p's host (case ignored) and <scheme>.proxyPort
+// its port (read with Integer.parseInt, 80 or 443 when it is not set; a
+// port that is not a decimal number matches nothing), else those of the
+// other prefix under the same rule. The password defaults to "". nil when
+// neither matches. net.properties holds no credentials Maven reads.
+func mavenJVMProxyAuth(props map[string]jvmProperty, scheme string, p *url.URL) *url.Userinfo {
+	other := "https"
+	if scheme == "https" {
+		other = "http"
+	}
+	for _, prefix := range []string{scheme, other} {
+		get := func(name string) (string, bool) {
+			v, ok := props[prefix+".proxy"+name]
+			if !ok || isNetProperty(v) {
+				return "", false
+			}
+			return v.value, true
+		}
+		host, ok := get("Host")
+		if !ok || !strings.EqualFold(host, p.Hostname()) {
+			continue
+		}
+		port := int64(80)
+		if prefix == "https" {
+			port = 443
+		}
+		if v, ok := get("Port"); ok {
+			n, err := strconv.ParseInt(v, 10, 32)
+			if err != nil {
+				continue
+			}
+			port = n
+		}
+		user, ok := get("User")
+		if !ok || strconv.FormatInt(port, 10) != p.Port() {
+			continue
+		}
+		pass, _ := get("Password")
+		return url.UserPassword(user, pass)
+	}
+	return nil
 }
 
 // mavenMajorMinor reads the major and minor version of a Maven version

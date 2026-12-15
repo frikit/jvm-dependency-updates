@@ -199,6 +199,75 @@ func TestEffectiveSettingsFallBack(t *testing.T) {
 	}
 }
 
+// The lookups read the global settings of the Maven that ran, which
+// --command may name, when Maven's effective settings are not available:
+// the export names its Maven home, from mvn -v, also when Maven cannot
+// build the model (#35).
+func TestMavenHomeOfCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail string // what effective-pom prints when it fails
+	}{
+		{name: "effective settings fail"},
+		{name: "effective POM fails", fail: "[ERROR] [ERROR] Some problems were encountered while processing the POMs:\n[FATAL] Non-parseable POM\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, command, _ := fakeMavenBuild(t, map[string]string{"mvnw": "#!/bin/sh\n", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.9.11-bin.zip\n"})
+			home := t.TempDir()
+			t.Setenv("JVMUP_FAKE_HOME", home)
+			t.Setenv("JVMUP_FAKE_SETTINGS_FAIL", "1")
+			t.Setenv("JVMUP_FAKE_FAIL", tc.fail)
+			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+			if partial, ok := err.(*extract.PartialError); ok {
+				p, err = partial.Project, nil
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Build == nil || p.Build.MavenHome != home || p.Build.MavenSettings != nil {
+				t.Errorf("build %#v", p.Build)
+			}
+			p, err = (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, SkipBuildConfig: true})
+			if partial, ok := err.(*extract.PartialError); ok {
+				p = partial.Project
+			}
+			if p == nil || p.Build != nil {
+				t.Errorf("export: build %#v", p)
+			}
+		})
+	}
+}
+
+func TestMavenHome(t *testing.T) {
+	// The installation as EvalSymlinks gives it (/private/var on macOS).
+	dist, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, dist, map[string]string{"bin/mvn": "#!/bin/sh\n", "bin/mvn.cmd": "", "bin/other": "", "conf/settings.xml": "<settings/>"})
+	bare := t.TempDir()
+	writeTree(t, bare, map[string]string{"bin/mvn": "#!/bin/sh\n"})
+	for _, tc := range []struct {
+		name, command, want string
+		rt                  *mavenRuntime
+	}{
+		{name: "mvn -v wins", rt: &mavenRuntime{home: "/opt/maven"}, command: filepath.Join(dist, "bin", "mvn"), want: "/opt/maven"},
+		{name: "bin/mvn of an installation", command: filepath.Join(dist, "bin", "mvn"), want: dist},
+		{name: "bin/mvn.cmd", command: filepath.Join(dist, "bin", "mvn.cmd"), want: dist},
+		{name: "relative to the build", command: filepath.Join("..", filepath.Base(dist), "bin", "mvn"), want: dist},
+		{name: "another command", command: filepath.Join(dist, "bin", "other")},
+		{name: "no conf/settings.xml", command: filepath.Join(bare, "bin", "mvn")},
+		{name: "no command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(filepath.Dir(dist), "build")
+			if got := mavenHome(tc.rt, root, tc.command); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Real -q output of Maven 3.10 when it cannot read a build.
 const (
 	parentOutput = `[ERROR] [ERROR] Some problems were encountered while processing the POMs:

@@ -146,11 +146,15 @@ of the `settings.xml` server with the repository's ID, as Maven does (see
 [HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
 `Maven does not send its username and password to https://...` means the
-build runs Maven 3.10, which binds server credentials to the origins
-declared for the server's ID; jvmup holds them back as Maven does. Add the
-origin to the server's `<repositoryOrigins>`, or set
-`maven.repository.credentialScope=id` (see [credentials bound to
-origins](repositories-and-credentials.md#4-maven-settingsxml-servers)).
+build runs Maven 3.10 (or Maven 4 from 4.0.0-rc-7), which binds server
+credentials to the origins declared for the server's ID; jvmup holds them
+back as Maven does. Add the origin to the server's `<repositoryOrigins>`
+(Maven 3.10 only), or set `maven.repository.credentialScope=id` (see
+[credentials bound to
+origins](repositories-and-credentials.md#4-maven-settingsxml-servers)). The
+warning `Maven sends its username and password to https://... and warns`
+is Maven's own warning for an ID with no declared origin: the credentials
+are sent, and adding the origin to `<repositoryOrigins>` silences both.
 
 Gradle builds that read credentials in the build script under their own
 property names (`providers.gradleProperty("artifactoryUser")`) need the

@@ -144,7 +144,8 @@ func within(t *testing.T, d time.Duration, f func()) {
 // fakeMaven stands in for Maven. It appends its arguments and MAVEN_ARGS to
 // JVMUP_FAKE_RECORD as one JSON line, with the mode of the -Doutput file
 // before it writes it. -v prints JVMUP_FAKE_VERSION as Maven 3.6.3 does, in
-// bold, or fails when that is "fail". effective-pom prints JVMUP_FAKE_FAIL
+// bold, with JVMUP_FAKE_HOME (default /opt/maven) as Maven home, or fails
+// when the version is "fail". effective-pom prints JVMUP_FAKE_FAIL
 // and fails when that is set, else writes JVMUP_FAKE_CONTENT;
 // effective-settings writes JVMUP_FAKE_SETTINGS, or fails printing it when
 // JVMUP_FAKE_SETTINGS_FAIL is set.
@@ -178,7 +179,11 @@ func fakeMaven() int {
 		if v == "fail" {
 			return 1
 		}
-		fmt.Printf("\x1b[1mApache Maven %s (cecedd343002696d0abb50b32b541b8a6ba2883f)\x1b[m\nMaven home: /opt/maven\n", v)
+		home := os.Getenv("JVMUP_FAKE_HOME")
+		if home == "" {
+			home = "/opt/maven"
+		}
+		fmt.Printf("\x1b[1mApache Maven %s (cecedd343002696d0abb50b32b541b8a6ba2883f)\x1b[m\nMaven home: %s\n", v, home)
 		return 0
 	}
 	content := os.Getenv("JVMUP_FAKE_CONTENT")

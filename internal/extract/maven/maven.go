@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
@@ -96,6 +97,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			rt = askRuntime(ctx, root, command)
 		}
 		if p, serr := staticProject(root, newSession(root, known, defaultSessionEnv(root, known, rt))); serr == nil {
+			if !opts.SkipBuildConfig {
+				p.Build = buildConfig(nil, rt, root, command)
+			}
 			return &extract.PartialError{Project: p, Err: err}
 		}
 		return err
@@ -126,14 +130,15 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
-	p, err := readProject(root, bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("read Maven reactor %s: %w", root, err)
-	}
 	// The Maven that ran: the wrapper's or what mvn -v said, else the one
 	// the effective POM names. A wrapper that --command does not run says
 	// nothing about it.
-	p.ToolVersion = first(known, mavenVersion(data, nil))
+	ran := first(known, mavenVersion(data, nil))
+	p, err := readProject(root, ran, bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("read Maven reactor %s: %w", root, err)
+	}
+	p.ToolVersion = ran
 
 	// The help plugin supplies XML. The Go adapter writes the shared JSON contract.
 	payload, err := json.Marshal(p)
@@ -158,21 +163,65 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// jvmup export: nothing is looked up.
 	} else {
 		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
-		// The JDK of Maven's JVM, whose conf/net.properties holds proxy
-		// defaults: what mvn -v said, else JAVA_HOME, which the mvn script
-		// and the wrapper run.
-		javaHome := os.Getenv("JAVA_HOME")
-		if rt != nil && rt.javaHome != "" {
-			javaHome = rt.javaHome
-		}
-		if data != nil || javaHome != "" {
-			project.Build = &model.BuildConfig{MavenSettings: data}
-			if javaHome != "" {
-				project.Build.ProxyProperties = model.JVMProperties{"java.home": javaHome}
-			}
-		}
+		project.Build = buildConfig(data, rt, root, command)
 	}
 	return &project, nil
+}
+
+// buildConfig is what the lookups take from the Maven that ran: its
+// effective settings (nil if Maven did not give them), the JDK of its JVM,
+// whose conf/net.properties holds proxy defaults (what mvn -v said, else
+// JAVA_HOME, which the mvn script and the wrapper run), and its
+// installation (mavenHome). nil when none is known.
+func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model.BuildConfig {
+	javaHome := os.Getenv("JAVA_HOME")
+	if rt != nil && rt.javaHome != "" {
+		javaHome = rt.javaHome
+	}
+	home := mavenHome(rt, root, command)
+	if settings == nil && javaHome == "" && home == "" {
+		return nil
+	}
+	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home}
+	if javaHome != "" {
+		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
+	}
+	return b
+}
+
+// mavenHome is the installation of the Maven that runs the build, whose
+// conf/settings.xml are its global settings: the Maven home mvn -v named,
+// else, when command (--command, run in root) is bin/mvn of an
+// installation, that installation. "" when neither tells: the lookups then
+// take the wrapper's distribution or mvn on PATH, as Maven runs them when
+// no --command is given.
+func mavenHome(rt *mavenRuntime, root, command string) string {
+	if rt != nil && rt.home != "" {
+		return rt.home
+	}
+	if command == "" || !strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(command), ".cmd"), ".CMD"), "mvn") {
+		return ""
+	}
+	path := command
+	if !filepath.IsAbs(path) && strings.ContainsAny(path, `/\`) {
+		path = filepath.Join(root, path)
+	} else if !filepath.IsAbs(path) {
+		var err error
+		if path, err = exec.LookPath(command); err != nil {
+			return ""
+		}
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	bin := filepath.Dir(path)
+	if filepath.Base(bin) != "bin" {
+		return ""
+	}
+	if home := filepath.Dir(bin); isFile(filepath.Join(home, "conf", "settings.xml")) {
+		return home
+	}
+	return ""
 }
 
 // mavenCmd runs Maven in root with -q -B, the settings options that came

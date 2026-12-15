@@ -130,7 +130,7 @@ type modulePOM struct {
 	props          properties
 }
 
-func readProject(root string, r io.Reader) (*model.Project, error) {
+func readProject(root, known string, r io.Reader) (*model.Project, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
@@ -218,10 +218,13 @@ func readProject(root string, r io.Reader) (*model.Project, error) {
 	if wrapper != nil {
 		project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, *wrapper)
 	}
-	project.ToolVersion = mavenVersion(data, runningWrapper(root, wrapper))
-	extensions, err := coreExtensions(root)
+	project.ToolVersion = first(known, mavenVersion(data, runningWrapper(root, wrapper)))
+	extensions, warning, err := coreExtensions(root, project.ToolVersion)
 	if err != nil {
 		return nil, err
+	}
+	if warning != "" {
+		project.Warnings = append(project.Warnings, warning)
 	}
 	project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, extensions...)
 	return project, nil

@@ -337,8 +337,12 @@ func TestExtractFallsBackToPOMFiles(t *testing.T) {
 			t.Errorf("error:\n%s", err)
 		}
 		p := partial.Project
-		if p.Build != nil || len(p.Modules) != 1 || !slices.Contains(rowsOf(p.Modules[0]), "g:a:1.0:library:compile") {
+		if len(p.Modules) != 1 || !slices.Contains(rowsOf(p.Modules[0]), "g:a:1.0:library:compile") {
 			t.Errorf("project %+v", p)
+		}
+		// The lookups take the global settings of the Maven that ran (#35).
+		if skip && p.Build != nil || !skip && (p.Build == nil || p.Build.MavenSettings != nil || p.Build.MavenHome != "/opt/maven") {
+			t.Errorf("build %#v", p.Build)
 		}
 		// No effective-settings run: it would fail on the same POM. mvn -v,
 		// run once before, tells the Maven version and the Java and OS

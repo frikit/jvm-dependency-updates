@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -86,6 +87,8 @@ type Client struct {
 	// credentials; h1 the scheme://host of repositories that answered over
 	// HTTP/1.1, where the JDK's HttpClient sends header values as US-ASCII.
 	proxyUTF8, h1 sync.Map
+	// met holds the warnings the lookups met, once each (Warnings).
+	met sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// retryableAsks makes a 408 and a 429 also release held-back
@@ -106,12 +109,6 @@ func (c *Client) init() {
 	if c.opts.Build != nil {
 		wo.ivy = c.opts.Build.Ivy
 	}
-	if c.opts.Tool == "maven" {
-		env := defaultMavenEnv
-		env.version = c.opts.ToolVersion
-		wo.maven = mavenResolverProperties(c.opts.ProjectDir, env)
-	}
-	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion, wo)
 	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
@@ -177,6 +174,15 @@ func (c *Client) init() {
 		return nil
 	}
 	c.settings, c.initErr = readSettings(c.opts)
+	if c.opts.Tool == "maven" {
+		// The properties of the requested settings profiles come below
+		// the system properties and -D options.
+		env := defaultMavenEnv
+		env.version = c.opts.ToolVersion
+		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
+		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))
+	}
+	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion, wo)
 }
 
 // routing puts each request's route (settings.route) in its context.
@@ -274,10 +280,18 @@ func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http
 }
 
 // Warnings are problems with the configuration jvmup read for its lookups,
-// such as an unusable coursier mirror, for the report's warnings.
+// such as an unusable coursier mirror, for the report's warnings, then
+// what the lookups met that the build tool warns about (Maven's
+// credentials sent to an origin not declared for them), sorted.
 func (c *Client) Warnings() []string {
 	c.once.Do(c.init)
-	return slices.Clone(c.settings.warnings)
+	var met []string
+	c.met.Range(func(k, _ any) bool {
+		met = append(met, k.(string))
+		return true
+	})
+	slices.Sort(met)
+	return append(slices.Clone(c.settings.warnings), met...)
 }
 
 // Versions returns nil, nil for an absent artifact and a non-nil slice for
@@ -384,6 +398,9 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 	cred, note := c.settings.credentials(repo.ID, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
+	}
+	if cred.originWarning != "" {
+		c.met.Store(cred.originWarning, true)
 	}
 	held := cred.held()
 	if held {

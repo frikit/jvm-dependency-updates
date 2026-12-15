@@ -64,6 +64,11 @@ Maven 3.2.5 is the oldest Maven jvmup runs. With an older Maven it reads
 the POM files itself, as [below](#when-maven-cannot-build-the-model), and
 the error says to use Maven 3.2.5 or later.
 
+The build extensions of `.mvn/extensions.xml` are reported as `build` rows
+of the first module. Maven 3.3.1 is the first to read that file (checked
+with Maven 3.2.5, 3.3.1 and 3.3.9 through a logging repository): with
+Maven 3.2.5 jvmup does not report them, and a warning says why.
+
 ### When Maven cannot build the model
 
 When Maven fails to read the build, for example because a parent POM is in
