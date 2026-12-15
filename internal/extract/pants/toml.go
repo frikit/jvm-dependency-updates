@@ -2,16 +2,25 @@ package pants
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // tomlValue is a string or a list of strings; other TOML values keep their
-// text. Inline tables are flattened into dotted keys.
+// text (raw). Tables are flattened into dotted keys, each table also
+// leaving an entry of its own (isTable), so that an empty one is seen.
 type tomlValue struct {
-	str    string
-	list   []string
-	isList bool
+	str     string
+	list    []string
+	isList  bool
+	isTable bool
+	raw     bool
+	// path is the key's parts, which may contain dots when quoted.
+	path []string
 }
+
+// isString reports whether v is a TOML string.
+func (v tomlValue) isString() bool { return !v.isList && !v.isTable && !v.raw }
 
 // readTOML reads the part of TOML that pants.toml uses for the options
 // jvmup needs: tables, dotted and quoted keys, strings, arrays and inline
@@ -69,7 +78,7 @@ func (t *tomlReader) space(newlines bool) {
 }
 
 func (t *tomlReader) document() error {
-	table := ""
+	var table []string
 	for {
 		t.space(true)
 		if t.pos >= len(t.src) {
@@ -85,6 +94,9 @@ func (t *tomlReader) document() error {
 			if err != nil {
 				return err
 			}
+			if !array {
+				t.table(key)
+			}
 			if t.peek() != ']' || array && !strings.HasPrefix(t.src[t.pos:], "]]") {
 				return t.errorf("expected ] after table name")
 			}
@@ -99,13 +111,11 @@ func (t *tomlReader) document() error {
 				return err
 			}
 			if t.peek() != '=' {
-				return t.errorf("expected = after key %s", key)
+				return t.errorf("expected = after key %s", strings.Join(key, "."))
 			}
 			t.pos++
 			t.space(false)
-			if table != "" {
-				key = table + "." + key
-			}
+			key = append(slices.Clone(table), key...)
 			if err := t.value(key); err != nil {
 				return err
 			}
@@ -117,8 +127,19 @@ func (t *tomlReader) document() error {
 	}
 }
 
+// table records a table, and the tables it is in, so that each is seen
+// even when empty.
+func (t *tomlReader) table(path []string) {
+	for i := 1; i <= len(path); i++ {
+		k := strings.Join(path[:i], ".")
+		if _, ok := t.out[k]; !ok {
+			t.out[k] = tomlValue{isTable: true, path: slices.Clone(path[:i])}
+		}
+	}
+}
+
 // key reads a dotted key such as scala.version_for_resolve or "jvm-default".
-func (t *tomlReader) key() (string, error) {
+func (t *tomlReader) key() ([]string, error) {
 	var parts []string
 	for {
 		t.space(false)
@@ -126,7 +147,7 @@ func (t *tomlReader) key() (string, error) {
 		case c == '"' || c == '\'':
 			s, err := t.str()
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			parts = append(parts, s)
 		default:
@@ -135,13 +156,13 @@ func (t *tomlReader) key() (string, error) {
 				t.pos++
 			}
 			if t.pos == start {
-				return "", t.errorf("expected a key")
+				return nil, t.errorf("expected a key")
 			}
 			parts = append(parts, t.src[start:t.pos])
 		}
 		t.space(false)
 		if t.peek() != '.' {
-			return strings.Join(parts, "."), nil
+			return parts, nil
 		}
 		t.pos++
 	}
@@ -151,7 +172,9 @@ func isBare(c byte) bool {
 	return c == '_' || c == '-' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-func (t *tomlReader) value(key string) error {
+func (t *tomlReader) value(path []string) error {
+	key := strings.Join(path, ".")
+	t.table(path[:len(path)-1])
 	if t.depth >= maxTOMLDepth {
 		return t.errorf("arrays and inline tables nested deeper than %d", maxTOMLDepth)
 	}
@@ -163,10 +186,10 @@ func (t *tomlReader) value(key string) error {
 		if err != nil {
 			return err
 		}
-		t.out[key] = tomlValue{str: s}
+		t.out[key] = tomlValue{str: s, path: path}
 	case '[':
 		t.pos++
-		v := tomlValue{isList: true}
+		v := tomlValue{isList: true, path: path}
 		for {
 			t.space(true)
 			if t.peek() == ']' {
@@ -184,10 +207,14 @@ func (t *tomlReader) value(key string) error {
 				return t.errorf("unterminated array")
 			default:
 				// Nested arrays, tables or numbers: not needed, skip them.
-				if err := t.value(key + ".[]"); err != nil {
+				if err := t.value(append(slices.Clone(path), "[]")); err != nil {
 					return err
 				}
-				delete(t.out, key+".[]")
+				for k := range t.out {
+					if k == key+".[]" || strings.HasPrefix(k, key+".[].") {
+						delete(t.out, k)
+					}
+				}
 			}
 			t.space(true)
 			if t.peek() == ',' {
@@ -201,6 +228,7 @@ func (t *tomlReader) value(key string) error {
 		t.out[key] = v
 	case '{':
 		t.pos++
+		t.table(path)
 		for {
 			t.space(true)
 			if t.peek() == '}' {
@@ -216,7 +244,7 @@ func (t *tomlReader) value(key string) error {
 			}
 			t.pos++
 			t.space(false)
-			if err := t.value(key + "." + k); err != nil {
+			if err := t.value(append(slices.Clone(path), k...)); err != nil {
 				return err
 			}
 			t.space(true)
@@ -235,7 +263,7 @@ func (t *tomlReader) value(key string) error {
 		if text == "" {
 			return t.errorf("expected a value")
 		}
-		t.out[key] = tomlValue{str: text}
+		t.out[key] = tomlValue{str: text, raw: true, path: path}
 	}
 	return nil
 }

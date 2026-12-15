@@ -266,7 +266,8 @@ func TestEditList(t *testing.T) {
 		{"['x'] , bogus", "a,b", false},
 		{"[unclosed('x']", "a,b", false},
 		{"[1]", "a,b", false},
-		{"%(env.X)s", "a,b", false},
+		// Placeholders are replaced in config files only, before this.
+		{"%(env.X)s", "a,b,%(env.X)s", true},
 	} {
 		got := base
 		edits, ok := parseListEdits(tc.in)
@@ -284,12 +285,16 @@ func TestEditList(t *testing.T) {
 
 func TestConfigWarnings(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("REPO", "")
+	os.Unsetenv("REPO")
 	write(t, dir, map[string]string{"pants.toml": "[coursier]\nrepos = \"%(env.REPO)s https://u:secret@x/\"\n[scala]\nversion_for_resolve = \"not a dict\"\n"})
 	cfg, err := readConfig(filepath.Join(dir, "pants.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.warnings) != 1 || strings.Contains(cfg.warnings[0], "secret") || !strings.Contains(cfg.warnings[0], "was not understood") {
+	if len(cfg.warnings) != 2 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
+		!slices.Contains(cfg.warnings, "pants.toml: [coursier].repos: no value for the placeholder %(env.REPO)s, so Pants stops; the value was skipped") ||
+		!slices.Contains(cfg.warnings, "pants.toml: the value of [scala].version_for_resolve was not understood and was skipped") {
 		t.Errorf("warnings %q", cfg.warnings)
 	}
 	// A JVM option the warning would quote is left out of it.
@@ -298,7 +303,7 @@ func TestConfigWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.warnings) != 2 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
+	if len(cfg.warnings) != 3 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
 		!slices.Contains(cfg.warnings, "PANTS_COURSIER_JVM_OPTIONS: the value of [coursier].jvm_options was not understood and was skipped") {
 		t.Errorf("warnings %q", cfg.warnings)
 	}
