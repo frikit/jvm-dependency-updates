@@ -339,6 +339,7 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		{name: "Maven 3.10.3 CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", want: []string{"CONNECT " + latin1}},
 		{name: "Maven 3.10.3 ignores the charset", tool: "maven", version: "3.10.3", maven: true, challenge: utf8Challenge, want: []string{latin1}},
 		{name: "Maven 3.10.3 credentialEncoding", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Daether.transport.http.credentialEncoding=UTF-8", want: []string{utf8}, ok: true},
+		{name: "Maven 3.10.3 credentialEncoding CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", mavenConfig: "-Daether.transport.http.credentialEncoding.corp=UTF-8", want: []string{"CONNECT " + utf8}},
 		{name: "Maven 3.10.3 Wagon", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Dmaven.resolver.transport=wagon", want: []string{ascii}, ok: true},
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", maven: true, want: []string{ascii}, ok: true},
 		{name: "Mill", tool: "mill", want: []string{latin1}, ok: true},
