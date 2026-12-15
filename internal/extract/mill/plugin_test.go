@@ -640,3 +640,51 @@ func TestToolModuleRepositories(t *testing.T) {
 		})
 	}
 }
+
+// A build may have modules named mill and mill-build (with _root_ imports,
+// as Mill 1.4.1 compiles): Mill's own module and the meta-build's then take
+// other names, and neither is joined with the build's.
+func TestModuleNameClash(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"resolve": "mill.mvnDeps\nmill.repositories\nmill-build.mvnDeps\n",
+		"show":    `{"mill.mvnDeps":["org.example:own:1.0"],"mill.repositories":["https://own.example/m2"],"mill-build.mvnDeps":["org.example:other:1.0"]}`,
+		"meta":    `{"mvnDeps":["com.example::plug::1.0"],"repositories":["https://plugins.example/m2"]}`,
+		"plugin": `{"modules":[
+		  {"name":"mill","exact":true,"repositories":[{"type":"maven","root":"https://own.example/m2"}]},
+		  {"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://other.example/m2"}]}],
+		  "meta":{"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://plugins.example/m2"}]},
+		  "defaults":{"name":"defaults","exact":true,"repositories":[{"type":"maven","root":"https://repo1.maven.org/maven2"}]}}`,
+	})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		var s []string
+		for _, d := range m.Dependencies {
+			s = append(s, d.Artifact)
+		}
+		for _, r := range m.Repositories {
+			s = append(s, r.URL)
+		}
+		if _, dup := got[m.Name]; dup {
+			t.Errorf("two modules named %s", m.Name)
+		}
+		got[m.Name] = strings.Join(s, " ")
+	}
+	want := map[string]string{
+		"mill":         "own https://own.example/m2",
+		"mill-build":   "other https://other.example/m2",
+		"(mill-build)": "plug_mill1_3 https://plugins.example/m2",
+		"(mill)":       "mill-dist https://repo1.maven.org/maven2/",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("modules\n got %q\nwant %q", got, want)
+	}
+	if freeName("mill", map[string]bool{"app": true}) != "mill" {
+		t.Error("no clash")
+	}
+}
