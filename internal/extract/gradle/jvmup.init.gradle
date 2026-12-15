@@ -383,6 +383,10 @@ def libraryDependencies(project) {
             }
         }
         config.dependencyConstraints.each {
+            // A constraint on a project of this build (api(project(":core")) in a
+            // java-platform) names no repository module, as project() does in
+            // dependencies { }.
+            if (it.metaClass.respondsTo(it, 'getProjectDependency')) return
             def dep = declaration(it, config.name, libraryKind(it))
             if (sourceSetScope) dep.sourceSetScope = true
             deps << dep
