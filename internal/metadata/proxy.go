@@ -841,13 +841,20 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 // of scheme's own prefix are not sent, for HTTP 407.
 func gradleProxyAuth(props map[string]jvmProperty, scheme string, p *url.URL) (user *url.Userinfo, noAuth string) {
 	host, port := p.Hostname(), p.Port()
+	// Gradle reads system properties, not net.properties.
+	system := func(name string) string {
+		if v := props[name]; !isNetProperty(v) {
+			return v.value
+		}
+		return ""
+	}
 	for _, prefix := range []string{"http", "https"} {
-		name := strings.TrimSpace(props[prefix+".proxyUser"].value)
-		h := strings.Trim(strings.TrimSpace(props[prefix+".proxyHost"].value), "[]")
+		name := strings.TrimSpace(system(prefix + ".proxyUser"))
+		h := strings.Trim(strings.TrimSpace(system(prefix+".proxyHost")), "[]")
 		if name == "" || h == "" {
 			continue
 		}
-		scope := gradleProxyPort(props[prefix+".proxyPort"].value, map[string]int64{"https": 443, "http": 80}[prefix])
+		scope := gradleProxyPort(system(prefix+".proxyPort"), map[string]int64{"https": 443, "http": 80}[prefix])
 		if strings.EqualFold(h, host) && strconv.FormatInt(scope, 10) == port {
 			user = url.UserPassword(name, strings.TrimSpace(props[prefix+".proxyPassword"].value))
 		} else if prefix == scheme {
@@ -957,6 +964,47 @@ func jvmProxyPort(props map[string]jvmProperty, names []string, defaultPort int6
 	}
 	return defaultPort, ""
 }
+
+// netPropertyKeys are the proxy settings the JDK reads with NetProperties
+// (DefaultProxySelector, SocksSocketImpl, HttpURLConnection): the system
+// property, else the value in $JAVA_HOME/conf/net.properties. Gradle's
+// proxy credentials and coursier's proxy setup read system properties
+// only (isNetProperty).
+var netPropertyKeys = []string{
+	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
+	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
+	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes",
+}
+
+// netPropertiesSuffix ends the source of a value from net.properties.
+const netPropertiesSuffix = "net.properties of the JDK"
+
+// addNetProperties adds the values of conf/net.properties in javaHome for
+// the netPropertyKeys that props does not set (checked with Gradle 9.9.4
+// and a copy of JDK 21 whose net.properties names a proxy).
+func addNetProperties(props map[string]jvmProperty, javaHome string) {
+	if javaHome == "" {
+		return
+	}
+	file := filepath.Join(javaHome, "conf", "net.properties")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return
+	}
+	values := parseProperties(javaprops.Latin1(data))
+	for _, k := range netPropertyKeys {
+		if _, ok := props[k]; ok {
+			continue
+		}
+		if v, ok := values[k]; ok {
+			props[k] = jvmProperty{v, file + ", the " + netPropertiesSuffix}
+		}
+	}
+}
+
+// isNetProperty reports whether p came from net.properties rather than a
+// system property.
+func isNetProperty(p jvmProperty) bool { return strings.HasSuffix(p.source, netPropertiesSuffix) }
 
 // buildProxyProperties are the proxy properties the exporter read inside
 // the build tool's JVM, with that JVM as their source; for Pants, those of

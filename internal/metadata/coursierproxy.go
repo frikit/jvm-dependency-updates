@@ -132,7 +132,7 @@ func coursierProxySetup(props map[string]jvmProperty, home, projectDir string, l
 // default (Basic) without Basic.
 func allowBasicTunnelling(props map[string]jvmProperty, source string) {
 	const name = "jdk.http.auth.tunneling.disabledSchemes"
-	if _, ok := props[name]; !ok {
+	if p, ok := props[name]; !ok || isNetProperty(p) {
 		props[name] = jvmProperty{"", source}
 	}
 }

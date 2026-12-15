@@ -887,3 +887,65 @@ func TestMavenSOCKS(t *testing.T) {
 		})
 	}
 }
+
+// The JDK takes the proxy settings that are not system properties from
+// conf/net.properties in its java.home (checked with Gradle 9.9.4 and a
+// copy of JDK 21 whose net.properties names a proxy, and Maven 3.8.8).
+func TestNetProperties(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	javaHome := t.TempDir()
+	writeFiles(t, javaHome, map[string]string{"conf/net.properties": "java.net.useSystemProxies=false\nhttp.nonProxyHosts=localhost|127.*|[::1]\njdk.http.auth.tunneling.disabledSchemes=Basic\nhttps.proxyHost=net.example\nhttps.proxyPort=3128\nhttp.proxyUser=ignored\n"})
+	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
+	route := func(tool, version string, props model.JVMProperties) string {
+		t.Helper()
+		s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: tool, ToolVersion: version, ProjectDir: t.TempDir(), Build: &model.BuildConfig{ProxyProperties: props}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.route(central)
+		switch {
+		case err != nil:
+			return "error: " + err.Error()
+		case r.http != nil:
+			return r.http.proxy.String() + " from " + r.http.source
+		}
+		return ""
+	}
+	want := "http://net.example:3128 from -Dhttps.proxyHost (" + filepath.Join(javaHome, "conf", "net.properties") + ", the net.properties of the JDK)"
+	if got := route("gradle", "", model.JVMProperties{"java.home": javaHome}); got != want {
+		t.Errorf("gradle: %q\nwant %q", got, want)
+	}
+	if got := route("sbt", "", model.JVMProperties{"java.home": javaHome, "https.proxyHost": "sys.example"}); got != "http://sys.example:3128 from -Dhttps.proxyHost (sbt's JVM)" {
+		t.Errorf("a system property wins: %q", got)
+	}
+	// Gradle scopes credentials with system properties only.
+	if got := route("gradle", "", model.JVMProperties{"java.home": javaHome, "https.proxyUser": "u", "https.proxyPassword": "pw"}); got != want {
+		t.Errorf("gradle credentials for a net.properties proxy: %q", got)
+	}
+	if got := route("gradle", "", model.JVMProperties{"java.home": filepath.Join(javaHome, "missing")}); got != "" {
+		t.Errorf("no net.properties: %q", got)
+	}
+	// Maven's Wagon transport.
+	if got := route("maven", "3.8.8", model.JVMProperties{"java.home": javaHome}); got != want {
+		t.Errorf("maven 3.8.8: %q", got)
+	}
+	if got := route("maven", "3.10.3", model.JVMProperties{"java.home": javaHome}); got != "" {
+		t.Errorf("maven 3.10.3: %q", got)
+	}
+}
+
+// coursier's proxy setup clears jdk.http.auth.tunneling.disabledSchemes
+// unless it is a system property; net.properties' Basic does not count.
+func TestNetPropertiesTunneling(t *testing.T) {
+	props := map[string]jvmProperty{"jdk.http.auth.tunneling.disabledSchemes": {"Basic", "/jdk/conf/net.properties, the " + netPropertiesSuffix}}
+	allowBasicTunnelling(props, "coursier's proxy setup")
+	if p := props["jdk.http.auth.tunneling.disabledSchemes"]; p.value != "" {
+		t.Errorf("%v", p)
+	}
+	props = map[string]jvmProperty{"jdk.http.auth.tunneling.disabledSchemes": {"Basic", "JAVA_OPTS"}}
+	allowBasicTunnelling(props, "coursier's proxy setup")
+	if p := props["jdk.http.auth.tunneling.disabledSchemes"]; p.value != "Basic" {
+		t.Errorf("%v", p)
+	}
+}

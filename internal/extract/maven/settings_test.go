@@ -188,7 +188,7 @@ func TestEffectiveSettingsFallBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.Build != nil || len(p.Modules) != 1 {
+			if (p.Build != nil && p.Build.MavenSettings != nil) || len(p.Modules) != 1 {
 				t.Errorf("project %+v", p)
 			}
 			want := "jvmup: Maven's effective settings are not available (" + tc.note + "); reading the settings files instead\n"

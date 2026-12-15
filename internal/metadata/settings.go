@@ -862,6 +862,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		env := defaultMavenEnv
 		env.version = opts.ToolVersion
 		props := mavenJVMProperties(opts.ProjectDir, env)
+		if opts.Build != nil {
+			addNetProperties(props, opts.Build.ProxyProperties["java.home"])
+		}
 		if mavenUsesJVMProxies(opts.ToolVersion, props) {
 			// Only for repositories no settings.xml proxy serves; SOCKS is
 			// left to the socket.
@@ -887,6 +890,12 @@ func (s *settings) readProxies(opts Options, home string) error {
 	props := jvmProxyProperties(opts.Tool, opts.ProjectDir, home, os.Getenv)
 	if opts.Build != nil && opts.Build.ProxyProperties != nil {
 		props = buildProxyProperties(opts.Tool, opts.Build.ProxyProperties)
+		// The JDK reads the proxy settings it does not find in the system
+		// properties from net.properties of the JVM's java.home.
+		if home, ok := props["java.home"]; ok {
+			delete(props, "java.home")
+			addNetProperties(props, home.value)
+		}
 		if opts.Tool == "gradle" {
 			// The JDK's SOCKS user is the user.name Gradle's daemon started
 			// with, which only JAVA_TOOL_OPTIONS sets: Gradle sets the

@@ -1391,6 +1391,19 @@ rules_jvm_external sources, not run):
 * `--repo_env` in a `.bazelrc` changes the variables rules_jvm_external
   sees; jvmup reads only its own environment.
 
+**`$JAVA_HOME/conf/net.properties`.** The JDK takes the proxy settings
+that are not system properties (`http(s).proxyHost` and `Port`,
+`proxyHost`, `socksProxyHost` and the rest, `http.nonProxyHosts`,
+`socksNonProxyHosts` and the `jdk.http.auth.*.disabledSchemes`) from
+`conf/net.properties` of its installation, and so does jvmup for the JDK
+it knows the build tool ran on: Gradle's and sbt's, which the exporter
+reads inside their JVM, and Maven's, from `mvn -v` or else `JAVA_HOME`
+(checked with Gradle 9.9.4 and Maven 3.8.8 on a copy of JDK 21 whose
+`net.properties` names a proxy). Gradle's proxy credentials and coursier's
+proxy setup read system properties only, so a proxy that only
+`net.properties` names gets no credentials from them. For the other tools,
+and with `--model`, `net.properties` is not read.
+
 Not used: `java.net.useSystemProxies` outside macOS.
 
 A connection error, a timeout or HTTP 407 names the proxy and where it was

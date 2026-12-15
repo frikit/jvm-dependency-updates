@@ -120,7 +120,7 @@ object JvmupProxy {
     "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
     "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
     "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
-    "user.name")
+    "user.name", "java.home")
 
   def write(file: File): Unit =
     if (file.isFile) {
