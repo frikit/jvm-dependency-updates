@@ -6,6 +6,32 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.7 — 2026-12-15
+
+### Fixed
+
+- Proxy credentials are sent with the bytes the build tool uses, also on
+  HTTPS tunnels: US-ASCII for Gradle and for Maven 3.8 or Wagon;
+  ISO-8859-1 or `credentialEncoding` for Maven 3.9 and later; ISO-8859-1,
+  then UTF-8 when asked, for Mill, scala-cli, Pants and Bazel (#22).
+- Maven's `credentialEncoding`, `preemptiveAuth` and
+  `maven.resolver.transport` options are followed for repository and proxy
+  credentials (#22).
+- sbt with `useCoursier := false`, and Ivy credentials in Ant, answer a
+  `charset="UTF-8"` challenge in UTF-8 (#22).
+- JeKa: a repository that speaks only HTTP/1.1 gets JeKa's HTTP/1.1 header
+  bytes, and a URL repository with credentials gets Basic twice, as JeKa
+  sends it (#22).
+
+### Changed
+
+- A user and password written into a repository URL are sent as the tool
+  sends them: decoded for Gradle and Maven 3.9 and later, as written for
+  Maven 3.8, Mill and scala-cli, and not at all for sbt (jvmup sent them
+  before) (#22).
+- A repository or proxy that asks for UTF-8 first gets one ISO-8859-1
+  attempt, and an HTTP/1.1-only JeKa host one extra request (#22).
+
 ## 0.10.6 — 2026-12-15
 
 ### Fixed
