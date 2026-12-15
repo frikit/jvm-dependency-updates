@@ -213,6 +213,31 @@ func defineOption(args []string, name string) (string, bool) {
 	return value, found
 }
 
+// defines returns every property Maven's -D / --define options in args
+// set, the last one of a name winning, as defineOption reads them.
+func defines(args []string) map[string]string {
+	out := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		def, inline, ok := mavenOption(args[i], "D", "define")
+		if !ok {
+			continue
+		}
+		if !inline {
+			if i+1 >= len(args) {
+				continue
+			}
+			i++
+			def = args[i]
+		}
+		k, v, hasValue := strings.Cut(def, "=")
+		if !hasValue {
+			v = "true"
+		}
+		out[k] = v
+	}
+	return out
+}
+
 // argToken is one argument: its value and its text as written.
 type argToken struct{ value, raw string }
 

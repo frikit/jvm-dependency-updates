@@ -201,3 +201,30 @@ func TestCrossBuilds(t *testing.T) {
 		t.Errorf("%s %v", data, err)
 	}
 }
+
+// sbt sends credentials as Ivy does when every project resolves with Ivy
+// (useCoursier := false); sbt 2 reports no useCoursier.
+func TestIvy(t *testing.T) {
+	f, tr := false, true
+	for _, tc := range []struct {
+		name    string
+		modules []rawModule
+		want    bool
+	}{
+		{"all Ivy", []rawModule{{UseCoursier: &f}, {UseCoursier: &f}}, true},
+		{"mixed", []rawModule{{UseCoursier: &f}, {UseCoursier: &tr}}, false},
+		{"sbt 2", []rawModule{{}}, false},
+		{"none", nil, false},
+	} {
+		if got := ivy(tc.modules); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+	var raw rawExport
+	if err := json.Unmarshal([]byte(`{"modules":[{"name":"a","useCoursier":false},{"name":"b","useCoursier":null}]}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw.Modules[0].UseCoursier == nil || *raw.Modules[0].UseCoursier || raw.Modules[1].UseCoursier != nil {
+		t.Errorf("decoded %+v", raw.Modules)
+	}
+}

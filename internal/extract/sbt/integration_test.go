@@ -207,3 +207,37 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 		}
 	}
 }
+
+// The export reports whether sbt resolves with Ivy, so credentials go as
+// Ivy sends them (#22).
+func TestIntegrationIvy(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, tc := range []struct {
+		name  string
+		edits map[string]string
+		want  bool
+	}{
+		{"coursier", nil, false},
+		{"useCoursier := false", map[string]string{"build.sbt": "+\nThisBuild / useCoursier := false\n"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := copyFixture(t, "sbt1-basic", tc.edits)
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.Build != nil && p.Build.Ivy; got != tc.want {
+				t.Errorf("Ivy %v, want %v", got, tc.want)
+			}
+		})
+	}
+	p, err := Extractor{}.Extract(context.Background(), "../../../testdata/sbt2-basic", extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Build != nil && p.Build.Ivy {
+		t.Error("sbt 2 has no Ivy")
+	}
+}

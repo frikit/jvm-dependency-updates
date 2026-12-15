@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
@@ -17,6 +18,9 @@ type build struct {
 	deps                           []model.Dependency
 	repos                          []model.Repository
 	warnings                       []string
+	// credentials are the users and passwords of repository URLs, which
+	// scala-cli sends as written (observed with scala-cli 1.19.0).
+	credentials []model.Credential
 }
 
 func newBuild() *build { return &build{} }
@@ -296,6 +300,10 @@ func (b *build) repository(v string, src *model.Source) {
 		b.warnings = append(b.warnings, fmt.Sprintf("%s: %v", where, err))
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
 		b.addRepo(model.Repository{ID: extract.HostID(u), URL: u.String()})
+		if user, password, _, ok := buildfiles.RawUserinfo(v); ok {
+			b.credentials = append(b.credentials, model.Credential{RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host),
+				Username: user, Password: password, Source: "the repository URL at " + where})
+		}
 	case err == nil && u.Scheme == "file":
 		// a local repository
 	default:

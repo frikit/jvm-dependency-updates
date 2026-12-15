@@ -427,8 +427,9 @@ func (x *extractor) credential(p *props, prefix, id, host string) {
 // add adds the credentials and headers JeKa sends to repository id. As in
 // JkRepoCredentials, Basic authentication is sent unless the username and
 // the password are both blank, and it replaces an Authorization header:
-// JeKa overwrites the header of a URL in jeka.repos.download, and sends a
-// named repository both, Basic first.
+// JeKa overwrites the header of a URL in jeka.repos.download and sends it
+// Basic authentication twice, and sends a named repository both, Basic
+// first (observed with 0.11.79).
 func (x *extractor) add(p *props, prefix, id, host, user, pass, source string) {
 	c := model.Credential{RepositoryID: id, Host: host, Source: source}
 	c.Headers = x.headers(p, prefix, id)
@@ -449,13 +450,18 @@ func (x *extractor) add(p *props, prefix, id, host, user, pass, source string) {
 			}
 		}
 		maps.DeleteFunc(c.Headers, func(name, _ string) bool { return name == "Authorization" })
+		basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 		if user != "" {
 			c.Username, c.Password = user, pass
 		} else {
 			if c.Headers == nil {
 				c.Headers = map[string]string{}
 			}
-			c.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+pass))
+			c.Headers["Authorization"] = basic
+		}
+		if prefix == "jeka.repos.download" {
+			// The second Authorization line of a URL repository.
+			c.ExtraAuthorization = basic
 		}
 	}
 	if len(c.Headers) == 0 {

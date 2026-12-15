@@ -360,3 +360,35 @@ func TestRepositoryWarningsRedacted(t *testing.T) {
 		}
 	}
 }
+
+// scala-cli sends the user and password of a repository URL as written,
+// percent escapes kept (observed with scala-cli 1.19.0): they become
+// credentials, never part of the model, and jvmup export asks for none.
+func TestRepositoryUserinfoCredentials(t *testing.T) {
+	dir := t.TempDir()
+	src := "//> using repository https://u%C3%A9:p%C3%A9-s3cret@repo.example.com/m2\n//> using dep com.example::lib:1.0\nobject A\n"
+	if err := os.WriteFile(filepath.Join(dir, "a.scala"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Build == nil || len(p.Build.Credentials) != 1 {
+		t.Fatalf("build %#v", p.Build)
+	}
+	c := p.Build.Credentials[0]
+	if c.RepositoryID != "repo.example.com" || c.Host != "repo.example.com" || c.Username != "u%C3%A9" || c.Password != "p%C3%A9-s3cret" ||
+		!strings.HasPrefix(c.Source, "the repository URL at ") {
+		t.Errorf("credential %+v", c)
+	}
+	for _, r := range p.Modules[0].Repositories {
+		if strings.Contains(r.URL+r.ID, "s3cret") {
+			t.Errorf("repository %+v", r)
+		}
+	}
+	skipped, err := Extractor{}.Extract(context.Background(), dir, extract.Options{SkipBuildConfig: true})
+	if err != nil || skipped.Build != nil {
+		t.Errorf("SkipBuildConfig: %#v %v", skipped.Build, err)
+	}
+}

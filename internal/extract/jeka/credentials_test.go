@@ -32,7 +32,10 @@ func TestCredentials(t *testing.T) {
 jeka.repos.download.username=alice
 jeka.repos.download.password=s3cret-a
 `},
-			want: []string{"https://a.example.com/maven a.example.com alice:s3cret-a", "https://b.example.com:8443/maven b.example.com:8443 alice:s3cret-a"},
+			// JeKa sends a URL repository Basic authentication twice
+			// (observed with 0.11.79).
+			want: []string{"https://a.example.com/maven a.example.com alice:s3cret-a then Authorization=Basic YWxpY2U6czNjcmV0LWE=",
+				"https://b.example.com:8443/maven b.example.com:8443 alice:s3cret-a then Authorization=Basic YWxpY2U6czNjcmV0LWE="},
 		},
 		{
 			// As java.util.Properties reads them (#10); the URL is trimmed.
@@ -95,7 +98,7 @@ corp.pass=s3cret-b
 			name:    "JEKA_USER_HOME moves global.properties",
 			files:   map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\n", "jekahome/global.properties": "jeka.repos.download.username=dave\njeka.repos.download.password=s3cret-d\n"},
 			environ: []string{"JEKA_USER_HOME=<root>/jekahome"},
-			want:    []string{"https://corp.example.com/maven corp.example.com dave:s3cret-d"},
+			want:    []string{"https://corp.example.com/maven corp.example.com dave:s3cret-d then Authorization=Basic ZGF2ZTpzM2NyZXQtZA=="},
 		},
 		{
 			name: "parent jeka.properties is inherited",
@@ -108,7 +111,7 @@ corp.pass=s3cret-b
 		{
 			name:  "username without password",
 			files: map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.username=frank\n"},
-			want:  []string{"https://corp.example.com/maven corp.example.com frank:"},
+			want:  []string{"https://corp.example.com/maven corp.example.com frank: then Authorization=Basic ZnJhbms6"},
 		},
 		{
 			name:     "undefined placeholder sends nothing",
@@ -119,7 +122,7 @@ corp.pass=s3cret-b
 			// JkRepoCredentials.toAuthorizationHeader: only both blank send nothing (#14).
 			name:  "password without username",
 			files: map[string]string{"jeka.properties": "jeka.repos.download=https://corp.example.com/maven\njeka.repos.download.password=s3cret-h\n"},
-			want:  []string{"https://corp.example.com/maven corp.example.com : Authorization=Basic OnMzY3JldC1o"},
+			want:  []string{"https://corp.example.com/maven corp.example.com : Authorization=Basic OnMzY3JldC1o then Authorization=Basic OnMzY3JldC1o"},
 		},
 		{
 			name:  "blank username and password send nothing",
@@ -132,14 +135,14 @@ corp.pass=s3cret-b
 			want: []string{"https://a.example.com/maven a.example.com : Authorization=Bearer s3cret-t X-Team=a b"},
 		},
 		{
-			// JeKa puts Basic over the Authorization header of a URL, and
-			// sends a named repository both, Basic first (observed with
+			// JeKa puts Basic over the Authorization header of a URL, twice,
+			// and sends a named repository both, Basic first (observed with
 			// 0.11.79).
 			name: "Basic authentication and an Authorization header",
 			files: map[string]string{"jeka.properties": "jeka.repos.download=https://a.example.com/maven, corp\njeka.repos.corp=https://corp.example.com/maven\n" +
 				"jeka.repos.download.username=u\njeka.repos.download.password=s3cret-p\njeka.repos.download.headers.authorization=Bearer s3cret-t\njeka.repos.download.headers.X-Token=s3cret-x\n" +
 				"jeka.repos.corp.username=v\njeka.repos.corp.password=s3cret-q\njeka.repos.corp.headers.Authorization=Bearer s3cret-c\n"},
-			want: []string{"https://a.example.com/maven a.example.com u:s3cret-p X-Token=s3cret-x", "corp corp.example.com v:s3cret-q then Authorization=Bearer s3cret-c"},
+			want: []string{"https://a.example.com/maven a.example.com u:s3cret-p X-Token=s3cret-x then Authorization=Basic dTpzM2NyZXQtcA==", "corp corp.example.com v:s3cret-q then Authorization=Bearer s3cret-c"},
 		},
 		{
 			name:    "named repository: password only, header from the environment",

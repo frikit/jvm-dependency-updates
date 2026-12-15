@@ -203,6 +203,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		m.Dependencies = []model.Dependency{}
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
+	if !opts.SkipBuildConfig {
+		extract.AddCredentials(p, b.credentials...)
+	}
 	extract.AddScalafmt(p, root, m.Name, m.Repositories)
 	return p, nil
 }

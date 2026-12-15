@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
@@ -564,32 +565,10 @@ func sameSecrets(a, b model.Credential) bool {
 }
 
 // urlCredentials returns the user and password of an http(s) repository
-// URL as coursier reads them: the raw user information before the only @
-// of the authority, split at the first colon. A URL jvmup does not search
-// (see redact.Repository) gives none.
+// URL as coursier reads them (buildfiles.RawUserinfo): Mill sends them as
+// written, percent escapes kept (observed with Mill 1.4.1).
 func urlCredentials(raw string) (user, password string, u *url.URL, ok bool) {
-	raw = strings.TrimSpace(raw)
-	u, err := redact.Repository(raw)
-	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
-		return "", "", nil, false
-	}
-	_, rest, found := strings.Cut(raw, "://")
-	if !found {
-		return "", "", nil, false
-	}
-	authority := rest
-	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-		authority = rest[:i]
-	}
-	if strings.Count(authority, "@") != 1 {
-		return "", "", nil, false
-	}
-	userinfo, _, _ := strings.Cut(authority, "@")
-	user, password, _ = strings.Cut(userinfo, ":")
-	if user == "" {
-		return "", "", nil, false
-	}
-	return user, password, u, true
+	return buildfiles.RawUserinfo(raw)
 }
 
 // repositoriesTaskOverrides lists the build files that define

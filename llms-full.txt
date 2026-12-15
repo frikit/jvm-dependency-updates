@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.6
+VERSION=0.10.7
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.7-0.20261215120000-abcdef123456`.
+`0.10.8-0.20261215120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1610,7 +1610,10 @@ files (a missing or unreadable file is skipped, with sbt's own warning),
 meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
 files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
-realm, else the first realm in alphabetical order, is used.
+realm, else the first realm in alphabetical order, is used. sbt also
+reports whether each project resolves with Ivy (`useCoursier := false`);
+when every project does, the credentials go as Ivy sends them (see
+[Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
 
 ### Credentials Mill resolves
 
@@ -1772,6 +1775,14 @@ own, and jvmup sends it the same way: see
   expanded. They go to that host on any port, sent with the first request,
   so the realm is not used; with several entries for a host, the last wins.
   An entry with a property jvmup cannot resolve is skipped with a warning.
+  They are sent as ISO-8859-1, and once more as UTF-8 when the repository's
+  challenge asks for it, as Ivy does through the JDK (Ivy uses Apache
+  HttpClient instead when it is on Ant's classpath; jvmup does not follow
+  that).
+* **scala-cli.** The user and password written into a `//> using
+  repository` URL (`https://user:pass@host/m2`), sent as written, percent
+  escapes kept, as scala-cli 1.19.0 sends them; the URL in the model has
+  no userinfo.
 * **Bazel.** In rules_jvm_external repositories
   (`maven_install(repositories = [...])` or the `maven.install` tag):
   * user information in the URL, `"https://user:pass@host/path"`,
@@ -1824,12 +1835,12 @@ own, and jvmup sends it the same way: see
   `jekaGithub`; JeKa does this since 0.11.77), from the same sources. A header from an environment
   variable has JeKa's lower-cased name with `_` as `.`
   (`JEKA_REPOS_CORP_HEADERS_TOKEN` sends `token`). Basic authentication
-  replaces an `Authorization` header: JeKa overwrites the header of a URL
-  repository, and sends a named repository both, Basic first. A header
-  whose value uses an undefined property, or that is not a valid HTTP
-  header, is skipped with a warning naming its key. jvmup sends a named
-  repository's `Authorization` header after Basic authentication, as a
-  second `Authorization` line, as JeKa does. Header values are sent as JeKa's
+  replaces an `Authorization` header: JeKa drops the header of a URL
+  repository and sends it Basic authentication twice, as two identical
+  `Authorization` lines, and sends a named repository both, Basic first.
+  A header whose value uses an undefined property, or that is not a valid
+  HTTP header, is skipped with a warning naming its key. jvmup sends the
+  same `Authorization` lines as JeKa does. Header values are sent as JeKa's
   HTTP client sends them (see
   [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
 
@@ -1921,12 +1932,13 @@ too, and one that works works.
 | Tool | Basic authentication | Header values | How it was checked |
 |---|---|---|---|
 | Gradle (8.5, 9.9.4) | US-ASCII: every non-ASCII character is `?` | ISO-8859-1; U+0080–U+009F and characters above U+00FF are `?` (Apache HttpCore) | observed on the wire; source (`HttpClientConfigurer`) |
-| Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?` | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
-| Maven before 3.9 (Wagon) | UTF-8 | as Gradle | observed on the wire with 3.8.8 |
-| JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 (plain `http://`) each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire (HTTP/1.1); source (JDK 21 HPACK) for HTTP/2 |
+| Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?`; its `credentialEncoding` when set (below) | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
+| Maven before 3.9 (3.8.8), and Maven 3.9 and later with `-Dmaven.resolver.transport=wagon` (Wagon) | UTF-8 | as Gradle | observed on the wire |
+| JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire, over HTTP/1.1 and over TLS with and without HTTP/2 |
 | sbt, Mill, scala-cli, bleep, Pants (coursier) | UTF-8 | UTF-8 | observed on the wire (sbt 1.11.7, scala-cli 1.19.0); source (coursier 2.1.27) |
+| sbt with `useCoursier := false` (Ivy) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with sbt 1.11.7 |
 | Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1 | as Gradle | source |
-| Groovy Grape 5.0, Ant with Ivy 2.5 (the JDK's Basic authentication) | ISO-8859-1 | — | source (JDK 21) |
+| Groovy Grape, Ant with Ivy (the JDK's Basic authentication) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with Groovy 6.0.1 (Ivy 2.6.0) on JDK 21; source (JDK 21) |
 | bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
 | Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
 
@@ -1935,20 +1947,54 @@ the header column matters for the tools whose headers it reads (Maven's
 `<httpHeaders>`, JeKa, bleep, Mill).
 
 So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
-UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. Over `https://`, jvmup
-takes JeKa's client to use HTTP/2, as it does when the repository offers
-it; a repository that speaks only HTTP/1.1 gets `?` from JeKa where jvmup
-sends the byte. When a repository rejects credentials that the tool sends
-with `?`, the message says so:
+UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. When a repository
+rejects credentials that the tool sends with `?`, the message says so:
 `(credentials from settings.xml server corp were rejected; Maven sends some
 characters of the password as '?', and so did jvmup)`. It never shows the
 password or the character.
 
-Not followed: sbt with `useCoursier := false` (Ivy) sends ISO-8859-1 where
-jvmup sends UTF-8 as for coursier; the JDK sends UTF-8 instead of
-ISO-8859-1 when the repository's challenge asks for `charset="UTF-8"`; and
-Maven 3.9.x (before resolver 2.0.27) with `aether.connector.http.preemptiveAuth`
-sends US-ASCII. Use ASCII credentials to stay clear of all of these.
+**A challenge that asks for UTF-8.** The JDK's Basic authentication (Ivy
+in Ant and Groovy Grape) and sbt's Ivy wait for the repository's 401 and
+send UTF-8 when its `WWW-Authenticate: Basic` challenge has
+`charset="UTF-8"` (RFC 7617; name and value in any case). jvmup sends the
+credentials with the first request, as ISO-8859-1, and when such a
+challenge comes back, sends them once more as UTF-8. That applies to sbt
+builds whose every project has `useCoursier := false`, and to the
+`<credentials>` of Ant's Ivy settings. Gradle, Maven, coursier and JeKa
+ignore the charset, and so does jvmup for them. Groovy Grape follows it
+too, but jvmup cannot tell Grape's repositories from JBang's, so it does
+not.
+
+**JeKa over HTTPS.** JeKa's client asks for HTTP/2 and uses it when the
+repository offers it. jvmup does the same over `https://`; when the
+repository answers over HTTP/1.1, the request is sent once more with the
+header values JeKa sends over HTTP/1.1, and from then on directly.
+
+**Maven's resolver options.** Maven 3.9 and later read these from
+`-D` options (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3), and
+jvmup does too:
+
+* `maven.resolver.transport=wagon` sends as Maven 3.8 does: UTF-8 to the
+  repository, US-ASCII to the proxy, and userinfo as written. The options
+  below then change nothing.
+* `credentialEncoding` (`aether.connector.http.credentialEncoding` in
+  Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10; with
+  `.<repository ID>` added for one repository, which wins) sets the
+  charset of the repository's and the proxy's credentials and of
+  userinfo. Maven 3.10 ignores the 3.9 name. A charset other than UTF-8,
+  ISO-8859-1 and US-ASCII (and their Java aliases) is not followed.
+* `preemptiveAuth` (the same two names) sends the repository's
+  credentials with the first request as US-ASCII, whatever
+  `credentialEncoding` says, in Maven 3.9 and in 3.10 before 3.10.3
+  (maven-resolver before 2.0.27); Maven 3.10.3 keeps `credentialEncoding`.
+  The proxy's credentials are not affected (observed with 3.9.11, 3.9.16,
+  3.10.2 and 3.10.3).
+
+jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
+properties, from `MAVEN_OPTS`, `.mvn/jvm.config` and `JAVA_TOOL_OPTIONS`.
+It does not see `-D` options typed on the `mvn` command line, nor
+properties of active `settings.xml` profiles, which Maven also reads
+(checked with 3.10.3); set them in one of the places above instead.
 
 ### When a repository refuses
 
@@ -1975,9 +2021,25 @@ there, as coursier does.
 URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. Userinfo written into a repository
 URL in a build file is dropped from the model (and so from `jvmup export`),
-Mill's included. Bazel's and Mill's are still sent to that repository (see
-[Mill](#credentials-mill-resolves) and [Bazel](#credentials-in-build-files));
-for other tools give those credentials through the sources above.
+Mill's and scala-cli's included. sbt, Gradle and Maven report URLs as the
+build tool resolved them, userinfo included.
+
+A user and password written into the URL (`https://user:pass@host/m2`) go
+to that repository as the tool sends them (observed on the wire):
+
+| Tool | Userinfo |
+|---|---|
+| Gradle (9.9.4) | percent-decoded, US-ASCII; it wins over the repository's `credentials` |
+| Maven 3.9 and later (3.9.11, 3.10.3) | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
+| Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
+| sbt (1.11.7), with coursier or Ivy | not sent |
+| Bazel (rules_jvm_external) | percent-decoded (not checked on the wire) |
+
+So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
+and as `p%40ss` from Maven 3.8, Mill and scala-cli. `JVMUP_REPO_<ID>_*`
+always wins over userinfo. The other tools do not get userinfo from jvmup;
+give those credentials through the sources above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
 URL parsers read it: `https://host/path@v2` stays on `host`. A password
@@ -2244,6 +2306,17 @@ Proxy credentials:
 * Gradle sends `http(s).proxyUser` and `http(s).proxyPassword` to an
   `http(s).proxyHost` proxy, and so does jvmup. A legacy `proxyHost` proxy
   gets none.
+* They go with the bytes the tool sends (`Proxy-Authorization`), on a
+  CONNECT tunnel too: Gradle (9.9.4) US-ASCII, every non-ASCII character
+  `?`; Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the
+  `credentialEncoding` of [Maven's resolver options](#non-ascii-characters-on-the-wire);
+  Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII; Mill
+  (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and UTF-8
+  once the proxy's 407 challenge asks for `charset="UTF-8"`. jvmup sends
+  them with the first request and, for Mill, scala-cli, Pants and Bazel,
+  once more as UTF-8 after such a challenge (Pants and Bazel not checked
+  on the wire). Gradle and Maven ignore the charset. Credentials in
+  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
   (next section).
 * The JDK sends Basic proxy credentials on an https tunnel only when
@@ -3028,7 +3101,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.6
+          VERSION: 0.10.7
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3093,8 +3166,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.6/jvmup_0.10.6_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.6_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.6_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.7/jvmup_0.10.7_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.7_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.7_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4748,6 +4821,32 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.7 — 2026-12-15
+
+### Fixed
+
+- Proxy credentials are sent with the bytes the build tool uses, also on
+  HTTPS tunnels: US-ASCII for Gradle and for Maven 3.8 or Wagon;
+  ISO-8859-1 or `credentialEncoding` for Maven 3.9 and later; ISO-8859-1,
+  then UTF-8 when asked, for Mill, scala-cli, Pants and Bazel (#22).
+- Maven's `credentialEncoding`, `preemptiveAuth` and
+  `maven.resolver.transport` options are followed for repository and proxy
+  credentials (#22).
+- sbt with `useCoursier := false`, and Ivy credentials in Ant, answer a
+  `charset="UTF-8"` challenge in UTF-8 (#22).
+- JeKa: a repository that speaks only HTTP/1.1 gets JeKa's HTTP/1.1 header
+  bytes, and a URL repository with credentials gets Basic twice, as JeKa
+  sends it (#22).
+
+### Changed
+
+- A user and password written into a repository URL are sent as the tool
+  sends them: decoded for Gradle and Maven 3.9 and later, as written for
+  Maven 3.8, Mill and scala-cli, and not at all for sbt (jvmup sent them
+  before) (#22).
+- A repository or proxy that asks for UTF-8 first gets one ISO-8859-1
+  attempt, and an HTTP/1.1-only JeKa host one extra request (#22).
 
 ## 0.10.6 — 2026-12-15
 

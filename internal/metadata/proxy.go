@@ -426,6 +426,40 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	return props
 }
 
+// mavenResolverProperties returns the configuration properties of
+// maven-resolver that change how Maven sends credentials (aether.* and
+// maven.resolver.transport), as Maven puts them in its session: the system
+// properties of its JVM (JAVA_TOOL_OPTIONS, .mvn/jvm.config, MAVEN_OPTS),
+// then the -D options of .mvn/maven.config and MAVEN_ARGS, which win. -D
+// options on the mvn command line and properties of settings.xml profiles
+// are not seen.
+func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
+	keep := func(k string) bool { return strings.HasPrefix(k, "aether.") || k == "maven.resolver.transport" }
+	out := map[string]string{}
+	for k, p := range mavenJVMProperties(dir, env) {
+		if keep(k) {
+			out[k] = p.value
+		}
+	}
+	var config, args []string
+	if dir != "" {
+		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
+	}
+	if readsMavenArgs(env.version) {
+		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
+			args = append(args, a.value)
+		}
+	}
+	for _, source := range [][]string{config, args} {
+		for k, v := range defines(source) {
+			if keep(k) {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
 // bazelProxyProperties adds the JVM options rules_jvm_external (6.x and
 // 7.x, private/proxy.bzl) makes of http_proxy, https_proxy and no_proxy for
 // coursier, after COURSIER_OPTS. The lower-case variable wins, even when
@@ -813,7 +847,11 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 		}
 	}
 	if r.http != nil {
-		return r.http.proxy, nil
+		// Without its userinfo, which net/http would send as UTF-8: the
+		// routing transport sends the credentials (Client.proxyAuthorization).
+		p := *r.http.proxy
+		p.User = nil
+		return &p, nil
 	}
 	return nil, nil
 }
