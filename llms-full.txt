@@ -2353,9 +2353,10 @@ tool would use:
   without the daemon that jvmup's plugin uses (checked with Mill 1.0.6 and
   1.4.1 through logging proxies). A daemon that is already running keeps
   the JVM it started with, though: Mill 1.4.1 starts a new one when
-  `mill-jvm-opts`, `JAVA_OPTS` or `JDK_JAVA_OPTIONS` change, but not for
-  `JAVA_TOOL_OPTIONS`; Mill 1.0.6 keeps it for any change of the
-  environment. jvmup reads the current settings.
+  `JAVA_OPTS` changes, but not for `JAVA_TOOL_OPTIONS`; Mill 1.0.6 keeps
+  it for a change of either (checked). By Mill's source, a change of
+  `mill-jvm-opts` also starts a new daemon. jvmup reads the current
+  settings.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
   `JAVA_TOOL_OPTIONS`, and in:
