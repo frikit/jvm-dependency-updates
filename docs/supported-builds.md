@@ -154,7 +154,7 @@ build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt`), with the file and line as its source. sbt looks
 it up in the meta-build's resolvers, like plugins; Mill in coursier's
 default repositories, which Mill downloads it from (module `mill`, with
-`mill-dist`); scala-cli in the project's
+`mill-dist`, or `(mill)` when the build has a module named `mill`); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
 `version` gives a warning; a `${?VAR}` substitution is reported as
 unchecked. Only the root file is read: `version` keys inside objects such

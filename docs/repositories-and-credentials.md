@@ -1093,8 +1093,10 @@ in for `COURSIER_MIRRORS` and `COURSIER_EXTRA_MIRRORS` when those are not
 set (and `coursier.config-dir` for `COURSIER_CONFIG_DIR`), for the tools
 whose coursier reads them:
 
-* Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS`, `JDK_JAVA_OPTIONS`
-  and `JAVA_TOOL_OPTIONS`, in the order of [proxies](#proxies);
+* Mill: `-D` options in `mill-jvm-opts` (`.mill-jvm-opts`,
+  `.config/mill-jvm-opts` or the build header), `JAVA_OPTS`,
+  `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, in the order of
+  [proxies](#proxies);
 * Pants: `-D` options in `[coursier].jvm_options`; the variables do not
   reach its coursier (see [Pants](#coursiers-proxy-setup) below);
 * scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
@@ -1205,33 +1207,53 @@ tool would use:
   versions). jvmup does the same, as described for Gradle below. Maven
   4.0.0-rc-7 uses Apache HttpClient too: it ships no transport on the
   JDK's HTTP client.
-* **Gradle and sbt, when jvmup runs them**: the proxy system properties of
-  the JVM the build ran in, which the exporter reads inside it. That covers
+* **Gradle, sbt and Mill, when jvmup runs them**: the proxy system
+  properties of the JVM the build ran in, which the exporter reads inside
+  it (for Mill, jvmup's plugin, in the JVM that resolves). That covers
   every place the tool takes JVM options from: `GRADLE_OPTS`, `JAVA_OPTS`,
   `org.gradle.jvmargs` and `systemProp.*` in any `gradle.properties`;
   `.jvmopts`, `.sbtopts`, the global `sbtopts`, `JAVA_OPTS` and `SBT_OPTS`;
-  `JAVA_TOOL_OPTIONS`; and on macOS the system proxy settings the JDK
-  copies into them. They replace the files jvmup reads itself (next item).
-  They go to a file in jvmup's temporary directory that only you can read,
-  never into the model or the log. `jvmup export` does not ask for them.
-* **Every other tool**, and Gradle and sbt with `--model`: the same
-  properties, read from `-D` options in `JAVA_TOOL_OPTIONS`, and in:
+  Mill's `mill-jvm-opts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS` and what its
+  launcher passes on; `JAVA_TOOL_OPTIONS`; and on macOS the system proxy
+  settings the JDK copies into them. They replace the files jvmup reads
+  itself (next item). They go to a file in jvmup's temporary directory
+  that only you can read, never into the model or the log. `jvmup export`
+  does not ask for them. Mill's daemon sets the launcher's properties
+  before each command, so it resolves with the same ones as the run
+  without the daemon that jvmup's plugin uses (checked with Mill 1.0.6 and
+  1.4.1 through logging proxies). A daemon that is already running keeps
+  the JVM it started with, though: Mill 1.4.1 starts a new one when
+  `mill-jvm-opts`, `JAVA_OPTS` or `JDK_JAVA_OPTIONS` change, but not for
+  `JAVA_TOOL_OPTIONS`; Mill 1.0.6 keeps it for any change of the
+  environment. jvmup reads the current settings.
+* **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
+  when jvmup's plugin fails: the same properties, read from `-D` options in
+  `JAVA_TOOL_OPTIONS`, and in:
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
     `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
     set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
     `SBT_OPTS`;
-  * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `.mill-jvm-opts`, which
-    Mill's launcher puts on the command line of the JVM that resolves. The
-    native launcher, which the `./mill` script downloads on macOS and
-    Linux, stops there. The JVM launcher (a `mill` on `PATH`, such as
-    Homebrew's, or a `-jvm` version) passes the properties of its own JVM
-    (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`) after
-    `.mill-jvm-opts`, so they win, except `jdk.*` and `user.*` (checked with
-    Mill 1.4.1 through a logging proxy). On Linux with glibc older than
-    2.43, `./mill` falls back to the JVM launcher, which jvmup does not
-    detect;
+  * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
+    Mill's launcher puts on the command line of the JVM that resolves:
+    the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`
+    (Mill 1.1.7 and later) and the `mill-jvm-opts` entry of the root build
+    file's header (`build.mill.yaml`, then `//| mill-jvm-opts:` in
+    `build.mill`; before Mill 1.1, `build.mill`, `build.mill.scala` and
+    `build.sc`), a string or a list. An empty file hides the others. Each
+    line, or list item, is one option, not split at spaces, with `$VAR`
+    and `${VAR}` filled in as Mill does. The native launcher, which the
+    `./mill` script downloads on macOS and Linux, stops there. The JVM
+    launcher (a `mill` on `PATH`, such as Homebrew's, or a `-jvm` version)
+    passes the properties of its own JVM (`JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS`, `JAVA_OPTS`) after `mill-jvm-opts`, so they win,
+    except `jdk.*` and `user.*` (checked with Mill 1.0.6 and 1.4.1 through
+    logging proxies). On Linux, the `./mill` scripts of Mill 1.1.0 to
+    1.3.1 take the JVM launcher when glibc is older than 2.39, those of
+    1.4.x when it is older than 2.43; jvmup reads the version from the
+    project's `./mill` and glibc's from `ldd --version`, as the script
+    does (from the scripts' source; not run on Linux);
   * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
@@ -1459,13 +1481,21 @@ that are not system properties (`http(s).proxyHost` and `Port`,
 `proxyHost`, `socksProxyHost` and the rest, `http.nonProxyHosts`,
 `socksNonProxyHosts` and the `jdk.http.auth.*.disabledSchemes`) from
 `conf/net.properties` of its installation, and so does jvmup for the JDK
-it knows the build tool ran on: Gradle's and sbt's, which the exporter
-reads inside their JVM, and Maven's, from `mvn -v` or else `JAVA_HOME`
-(checked with Gradle 9.9.4 and Maven 3.8.8 on a copy of JDK 21 whose
-`net.properties` names a proxy). Gradle's proxy credentials and coursier's
-proxy setup read system properties only, so a proxy that only
-`net.properties` names gets no credentials from them. For the other tools,
-and with `--model`, `net.properties` is not read.
+it knows the build tool ran on: Gradle's, sbt's and Mill's, which the
+exporter reads inside their JVM, and Maven's, from `mvn -v` or else
+`JAVA_HOME` (checked with Gradle 9.9.4, Maven 3.8.8 and Mill 1.0.0, 1.0.6
+and 1.4.1 on a copy of JDK 21 whose `net.properties` names a proxy). Mill
+1.1 and later run on a JDK of their own (`mill-jvm-version`, Zulu 25 by
+default for Mill 1.4.1), unless `mill-jvm-version` is `system`; Mill 1.0.x
+on `JAVA_HOME`. Gradle's proxy credentials and coursier's proxy setup read
+system properties only, so a proxy that only `net.properties` names gets
+no credentials from them. For the other tools, and with `--model`,
+`net.properties` is not read. scala-cli's native launcher (Homebrew's)
+reads none: a proxy in the `net.properties` of `JAVA_HOME` or of the
+`java` on `PATH` is not used (checked with scala-cli 1.19.0). Bazel's
+rules_jvm_external runs coursier on Bazel's own JDK from 6.8 (unless
+`RJE_COURSIER_USE_JAVA_HOME` is set), before that on `JAVA_HOME` or the
+`java` on `PATH`; jvmup does not read either one's.
 
 Not used: `java.net.useSystemProxies` outside macOS.
 
@@ -1509,6 +1539,34 @@ dependencies are `unchecked`). When a `settings.xml` mirror was asked
 instead, the line names both: `private via mirror corp: …`. Use `--strict`
 to exit 3 when any repository failed. See
 [troubleshooting](troubleshooting.md) for common cases.
+
+### Retries
+
+For a Mill build, jvmup asks again where the coursier of that Mill version
+does (checked with Mill 1.0.6, 1.1.0, 1.1.10, 1.3.1 and 1.4.1 against a
+server that logs each request):
+
+| Mill | Asked again | Waits |
+|---|---|---|
+| 1.0.x | never | |
+| 1.1.0 to 1.1.6 | HTTP 5xx | 10 ms, doubling; Mill without end, jvmup 5 attempts |
+| 1.1.7 to 1.1.10 | HTTP 429, 5xx | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
+| 1.3.0 and later, or not known | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
+| 1.3.0 and later, or not known | HTTP 429 | the host's pause (see below) |
+
+A `Retry-After` is followed up to 5 s (1 minute when `CI` is set, or
+`COURSIER_MAX_HTTP_RETRY_AFTER`, as a Go duration such as `30s`). On Mill
+1.3.0 and later a 429 pauses every request to that host: for its
+`Retry-After`, or for coursier's own pause (1 s, doubled by each 429 that
+starts a pause, back to 1 s after any other answer), whichever is longer;
+these waits do not count as attempts, and a `Retry-After` over the limit
+is not waited for at all. coursier adds up to a second at random to such a
+pause; jvmup does not. To stay fast, jvmup waits at most 15 s for one
+request (Mill waits up to a minute for a 429, `COURSIER_MAX_THROTTLE_WAIT`),
+and once a host used up a request's retries, the next requests to it are
+asked once, until it answers without an error. The error says why it
+stopped, for example `metadata request returned HTTP 503 (after 5
+attempts, as Mill 1.4.1 makes)`. Other build tools are asked once.
 
 ## Timeouts and concurrency
 
