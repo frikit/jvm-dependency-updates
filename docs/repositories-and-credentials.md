@@ -530,9 +530,14 @@ Your build files are not changed.
   of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill does
   (environment variables, and Mill's `PWD_URI`, `MILL_BIN_PLATFORM` and
   the like). A `mill-build/build.mill` that overrides `repositoriesTask`
-  keeps its `repositories` and Maven Central, with a warning. Mill itself
-  (`mill-dist`) and scalafmt are looked up in the same repositories,
-  though Mill resolves them from coursier's defaults only.
+  keeps its `repositories` and Maven Central, with a warning.
+* **Mill itself and scalafmt.** Mill resolves its own jars and the
+  scalafmt of `.scalafmt.conf` from coursier's defaults alone, never from
+  the meta-build's `repositories` (checked against local servers with
+  Mill 1.0.0 and 1.4.1). So `mill-dist` and scalafmt are in a module of
+  their own, `mill`, with the defaults the plugin reads (a module that
+  adds no repositories). When the plugin cannot read them, the module
+  keeps Maven Central and is marked incomplete.
 * **Repository types.** Maven repositories over HTTP(S) and `file:` are
   searched. An Ivy repository is searched when the folder coursier lists
   for a module's revisions (its metadata pattern up to `[revision]`) is

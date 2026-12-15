@@ -55,6 +55,9 @@ type pluginOutput struct {
 	Modules       []pluginModule `json:"modules"`
 	// Meta is the meta-build, when jvmup asked for it.
 	Meta *pluginModule `json:"meta"`
+	// Defaults is Mill's default repositories, the list of a module that
+	// adds none.
+	Defaults *pluginModule `json:"defaults"`
 }
 
 type pluginModule struct {

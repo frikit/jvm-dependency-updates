@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -241,10 +242,10 @@ func TestExtractWithPlugin(t *testing.T) {
 		}
 	}
 	wantRepos := map[string][]string{
-		"app":        {"central=https://repo1.maven.org/maven2/", "corp.example=https://corp.example/m2", "tok.example=https://tok.example/m2"},
-		"app.test":   {"central=https://repo1.maven.org/maven2/", "corp.example=https://corp.example/m2"},
-		"lib":        {"central=https://repo1.maven.org/maven2/", "lib.example=https://lib.example/m2/"},
-		"mill-build": {"central=https://repo1.maven.org/maven2/"},
+		"app":      {"central=https://repo1.maven.org/maven2/", "corp.example=https://corp.example/m2", "tok.example=https://tok.example/m2"},
+		"app.test": {"central=https://repo1.maven.org/maven2/", "corp.example=https://corp.example/m2"},
+		"lib":      {"central=https://repo1.maven.org/maven2/", "lib.example=https://lib.example/m2/"},
+		"mill":     {"central=https://repo1.maven.org/maven2/"},
 	}
 	if !reflect.DeepEqual(repos, wantRepos) {
 		t.Errorf("repositories\n got %v\nwant %v", repos, wantRepos)
@@ -301,10 +302,11 @@ func TestExtractWithPlugin(t *testing.T) {
 	}
 }
 
-// A build without dependencies does not start the plugin.
+// A build without dependencies, a pinned Mill version or a scalafmt
+// version does not start the plugin.
 func TestExtractWithoutModulesSkipsPlugin(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	writeFiles(t, dir, map[string]string{"build.mill": "package build\n"})
 	bin, calls := scripted(t, map[string]string{"resolve": "compile\n", "meta": `{}`})
 	if _, err := (Extractor{}).Extract(context.Background(), dir, extract.Options{Command: bin}); err != nil {
 		t.Fatal(err)
@@ -481,9 +483,8 @@ object app extends JavaModule
 	if len(p.Warnings) != 0 {
 		t.Errorf("warnings %q", p.Warnings)
 	}
-	meta := p.Modules[len(p.Modules)-1]
+	meta := p.Modules[len(p.Modules)-2]
 	want := []string{
-		"mill-build: com.lihaoyi:mill-dist:1.0.0: build",
 		"mill-build: com.example:plug_mill1_3:1.0:build plugin",
 		"mill-build: com.example:other_mill1_3:2.0:build plugin",
 	}
@@ -567,5 +568,69 @@ func TestCredentialRedirectOptions(t *testing.T) {
 		if c == nil || !c.CoursierRedirects || c.PassOnRedirect != a.PassOnRedirect || c.HTTPSOnly != a.HTTPSOnly || c.Host != "corp.example" {
 			t.Errorf("%+v: got %+v", a, c)
 		}
+	}
+}
+
+// Mill itself (mill-dist) and scalafmt resolve from Mill's default
+// repositories alone, never from the meta-build's: they get a module of
+// their own with the defaults the plugin read.
+func TestToolModuleRepositories(t *testing.T) {
+	// The meta-build resolves from its own repositories and the defaults.
+	meta := `{"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://plugins.example/m2"},{"type":"maven","root":"https://mirror.example/m2","auth":{"user":"u","password":"mirror-pw","headers":[]}}]}`
+	for _, tc := range []struct {
+		name, plugin string
+		repos        []model.Repository
+		incomplete   string
+		creds        int
+	}{
+		{"defaults", `{"modules":[],"meta":` + meta + `,"defaults":{"name":"defaults","exact":true,"repositories":[{"type":"maven","root":"https://mirror.example/m2","auth":{"user":"u","password":"mirror-pw","headers":[]}}]}}`,
+			[]model.Repository{{ID: "mirror.example", URL: "https://mirror.example/m2"}}, "", 1},
+		{"defaults inexact", `{"modules":[],"meta":` + meta + `,"defaults":{"name":"defaults","exact":false,"repositories":[{"type":"maven","root":"https://mirror.example/m2","auth":{"user":"u","password":"mirror-pw","headers":[]}}]}}`,
+			[]model.Repository{model.MavenCentral}, reasonInexact, 1},
+		{"defaults failed", `{"modules":[],"meta":` + meta + `,"defaults":{"name":"defaults","error":"boom"}}`,
+			[]model.Repository{model.MavenCentral}, reasonFailed, 1},
+		{"no defaults reported", `{"modules":[],"meta":` + meta + `}`,
+			[]model.Repository{model.MavenCentral}, reasonNotReported, 1},
+		{"plugin failed", "ERROR", []model.Repository{model.MavenCentral}, reasonNotRead, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n", ".scalafmt.conf": "version = 3.8.3\n"})
+			bin, calls := scripted(t, map[string]string{
+				"resolve": "compile\n",
+				"meta":    `{"mvnDeps":["com.example::plug::1.0"],"repositories":["https://plugins.example/m2"]}`,
+				"plugin":  tc.plugin,
+			})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(callsOf(t, calls), func(c string) bool { return strings.Contains(c, "--import") }) {
+				t.Error("the plugin did not run")
+			}
+			byName := map[string]model.Module{}
+			for _, m := range p.Modules {
+				byName[m.Name] = m
+			}
+			tool := byName[toolModule]
+			if got := summarize(&model.Project{Modules: []model.Module{tool}}); !reflect.DeepEqual(got, []string{
+				"mill: com.lihaoyi:mill-dist:1.4.1: build", "mill: org.scalameta:scalafmt-core_2.13:3.8.3: build"}) {
+				t.Errorf("mill module %q", got)
+			}
+			if !reflect.DeepEqual(tool.Repositories, tc.repos) || tool.RepositoriesIncomplete != tc.incomplete {
+				t.Errorf("mill module repositories %v, incomplete %q", tool.Repositories, tool.RepositoriesIncomplete)
+			}
+			if got := summarize(&model.Project{Modules: []model.Module{byName[metaModule]}}); !reflect.DeepEqual(got, []string{"mill-build: com.example:plug_mill1_3:1.0:build plugin"}) {
+				t.Errorf("meta-build %q", got)
+			}
+			if n := 0; p.Build != nil {
+				n = len(p.Build.Credentials)
+				if n != tc.creds {
+					t.Errorf("credentials %d, want %d", n, tc.creds)
+				}
+			} else if tc.creds != 0 {
+				t.Error("no credentials")
+			}
+		})
 	}
 }
