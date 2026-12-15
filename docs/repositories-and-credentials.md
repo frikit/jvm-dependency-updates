@@ -1052,8 +1052,8 @@ in for `COURSIER_MIRRORS` and `COURSIER_EXTRA_MIRRORS` when those are not
 set (and `coursier.config-dir` for `COURSIER_CONFIG_DIR`), for the tools
 whose coursier reads them:
 
-* Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS` and
-  `JAVA_TOOL_OPTIONS`;
+* Mill: `-D` options in `.mill-jvm-opts`, `JAVA_OPTS`, `JDK_JAVA_OPTIONS`
+  and `JAVA_TOOL_OPTIONS`, in the order of [proxies](#proxies);
 * scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
@@ -1145,7 +1145,16 @@ tool would use:
     `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
     set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
     `SBT_OPTS`;
-  * Mill: `.mill-jvm-opts`, `JAVA_OPTS`;
+  * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `.mill-jvm-opts`, which
+    Mill's launcher puts on the command line of the JVM that resolves. The
+    native launcher, which the `./mill` script downloads on macOS and
+    Linux, stops there. The JVM launcher (a `mill` on `PATH`, such as
+    Homebrew's, or a `-jvm` version) passes the properties of its own JVM
+    (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`) after
+    `.mill-jvm-opts`, so they win, except `jdk.*` and `user.*` (checked with
+    Mill 1.4.1 through a logging proxy). On Linux with glibc older than
+    2.43, `./mill` falls back to the JVM launcher, which jvmup does not
+    detect;
   * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's

@@ -329,8 +329,34 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JAVA_OPTS")
 		env("SBT_OPTS")
 	case "mill":
-		file(".mill-jvm-opts")
+		// Mill's launcher (1.4.1) starts the JVM that resolves with
+		// JDK_JAVA_OPTIONS set to JDK_JAVA_OPTIONS and JAVA_OPTS joined, and
+		// .mill-jvm-opts on its command line, which wins (checked with the
+		// native launcher and a logging proxy).
+		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
+		file(".mill-jvm-opts")
+		if !millNativeLauncher(projectDir, runtime.GOOS, getenv) {
+			// The JVM launcher (a mill on PATH, a -jvm version) also passes
+			// the system properties its own JVM got from JAVA_TOOL_OPTIONS,
+			// JDK_JAVA_OPTIONS and JAVA_OPTS (which its script puts on its
+			// command line) as -D options after .mill-jvm-opts, all but
+			// those under java., jdk., user. and a few other prefixes
+			// (ClientUtil.getUserSetProperties; checked with Homebrew's
+			// Mill 1.4.1 and a logging proxy).
+			launcher := map[string]jvmProperty{}
+			for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS"} {
+				if v := getenv(name); v != "" {
+					addJVMProperties(launcher, jvmArgs(v), name)
+				}
+			}
+			for k, p := range launcher {
+				first, _, _ := strings.Cut(k, ".")
+				if !millLocalProperty[first] {
+					props[k] = p
+				}
+			}
+		}
 	case "scala-cli":
 		// The options scala-cli applies to its own JVM, as for mirrors
 		// (coursierEnv).
@@ -518,6 +544,77 @@ func bazelProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (
 		v = strings.ReplaceAll(strings.ReplaceAll(v, ",", "|"), "|.", "|*.")
 		props["http.nonProxyHosts"] = jvmProperty{v, name + ", through rules_jvm_external"}
 	}
+}
+
+// millLocalProperty are the first parts of the property names Mill's JVM
+// launcher does not pass on (ClientUtil.getUserSetProperties, Mill 1.4.1).
+var millLocalProperty = map[string]bool{"path": true, "line": true, "native": true, "sun": true, "os": true, "java": true, "file": true, "jdk": true, "user": true}
+
+// millNativeLauncher reports whether the build runs Mill's native launcher:
+// the bootstrap script ./mill (1.x) downloads it on macOS and Linux unless
+// the version ends in -jvm (MILL_VERSION, else .mill-version,
+// .config/mill-version, build.mill.yaml or the build file's header, as the
+// script reads them). On Linux the script falls back to the JVM launcher
+// when glibc is older than 2.43, which jvmup does not check. Without a
+// ./mill, jvmup runs the mill on PATH, taken to be a JVM launcher, as
+// Homebrew's is.
+func millNativeLauncher(projectDir, goos string, getenv func(string) string) bool {
+	if projectDir == "" || (goos != "darwin" && goos != "linux") {
+		return false
+	}
+	if info, err := os.Stat(filepath.Join(projectDir, "mill")); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	v := strings.TrimSpace(getenv("MILL_VERSION"))
+	if v == "" {
+		v = pinnedMillVersion(projectDir)
+	}
+	if strings.HasSuffix(v, "-jvm") {
+		return false
+	}
+	if major, _, _ := strings.Cut(v, "."); major == "0" {
+		return false
+	}
+	return true
+}
+
+// pinnedMillVersion is the version the bootstrap script reads from the
+// build's files: the first line of .mill-version or .config/mill-version,
+// else the mill-version: entry of build.mill.yaml or of the "//|" header
+// of build.mill, build.mill.scala or build.sc.
+func pinnedMillVersion(dir string) string {
+	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
+		if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
+			return strings.TrimSpace(first)
+		}
+	}
+	value := func(line string) string {
+		_, v, _ := strings.Cut(line, ":")
+		v, _, _ = strings.Cut(v, "#")
+		return strings.TrimSpace(strings.NewReplacer(`"`, "", "'", "").Replace(v))
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "build.mill.yaml")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "mill-version:") {
+				return value(line)
+			}
+		}
+		return ""
+	}
+	for _, f := range []string{"build.mill", "build.mill.scala", "build.sc"} {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if i := strings.Index(line, "//|"); i >= 0 && strings.Contains(line[i:], "mill-version") {
+				return value(line[i:])
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 // sbtComment is a comment after an option in an sbt options file.

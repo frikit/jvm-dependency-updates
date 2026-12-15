@@ -190,6 +190,75 @@ func TestJVMProxyProperties(t *testing.T) {
 	}
 }
 
+// Mill's launcher gives the JVM that resolves JDK_JAVA_OPTIONS and
+// JAVA_OPTS through JDK_JAVA_OPTIONS, and .mill-jvm-opts on its command
+// line; the JVM launcher adds its own system properties after them (checked
+// with Mill 1.4.1's native launcher, Homebrew's JVM launcher and a logging
+// proxy).
+func TestMillJVMOptions(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	get := func(key string) jvmProperty { return jvmProxyProperties("mill", dir, home, getenv)[key] }
+
+	env["JDK_JAVA_OPTIONS"] = "-Dhttps.proxyHost=jdk.example -Dhttps.proxyPort=1"
+	if p := get("https.proxyHost"); p.value != "jdk.example" || p.source != "JDK_JAVA_OPTIONS" {
+		t.Fatalf("JDK_JAVA_OPTIONS: %v", p)
+	}
+	env["JAVA_TOOL_OPTIONS"] = "-Dhttps.proxyHost=tool.example"
+	if p := get("https.proxyHost"); p.value != "jdk.example" {
+		t.Errorf("JDK_JAVA_OPTIONS wins over JAVA_TOOL_OPTIONS: %v", p)
+	}
+	env["JAVA_OPTS"] = "-Dhttps.proxyHost=opts.example"
+	if p := get("https.proxyHost"); p.value != "opts.example" || get("https.proxyPort").value != "1" {
+		t.Errorf("JAVA_OPTS wins over JDK_JAVA_OPTIONS: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{".mill-jvm-opts": "-Dhttps.proxyHost=file.example\n-Djdk.http.auth.tunneling.disabledSchemes=Basic\n"})
+	env["JDK_JAVA_OPTIONS"] = "-Djdk.http.auth.tunneling.disabledSchemes="
+	// Without ./mill the launcher is a JVM: its properties win, but not jdk.*.
+	if p := get("https.proxyHost"); p.value != "opts.example" || p.source != "JAVA_OPTS" {
+		t.Errorf("JVM launcher: %v", p)
+	}
+	if p := get("jdk.http.auth.tunneling.disabledSchemes"); p.value != "Basic" {
+		t.Errorf("JVM launcher keeps jdk.* of .mill-jvm-opts: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{"mill": "#!/bin/sh\n", ".mill-version": "1.4.1\n"})
+	want := "file.example"
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		want = "opts.example"
+	}
+	if p := get("https.proxyHost"); p.value != want {
+		t.Errorf("native launcher on %s: %v, want %s", runtime.GOOS, p, want)
+	}
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1-jvm\n"})
+	if p := get("https.proxyHost"); p.value != "opts.example" {
+		t.Errorf("-jvm version: %v", p)
+	}
+	env["MILL_VERSION"] = "1.4.1"
+	if p := get("https.proxyHost"); p.value != want {
+		t.Errorf("MILL_VERSION: %v", p)
+	}
+}
+
+func TestPinnedMillVersion(t *testing.T) {
+	for _, tc := range []struct {
+		files map[string]string
+		want  string
+	}{
+		{map[string]string{".mill-version": "1.4.1-jvm\r\nx"}, "1.4.1-jvm"},
+		{map[string]string{".config/mill-version": "1.3.1\n"}, "1.3.1"},
+		{map[string]string{"build.mill.yaml": "extends: x\nmill-version: '1.4.1-jvm' # pinned\n"}, "1.4.1-jvm"},
+		{map[string]string{"build.mill": "//| mill-version: \"1.4.1-jvm\"\npackage build\n"}, "1.4.1-jvm"},
+		{map[string]string{"build.mill": "package build\n"}, ""},
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, tc.files)
+		if got := pinnedMillVersion(dir); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.files, got, tc.want)
+		}
+	}
+}
+
 // org.gradle.jvmargs starts the build JVM, whose -D options Gradle's
 // dependency resolution uses; the user home's replaces the project's as a
 // whole, and systemProp.* is set after the JVM started.
