@@ -765,7 +765,9 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server, bool) {
 	var byHost *model.Credential
 	for i, bc := range s.build {
-		if bc.Empty() {
+		// The user information of a URL goes as the tool sends it
+		// (urlUserinfo), never as the build's credentials.
+		if bc.Empty() || bc.FromURL != "" {
 			continue
 		}
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())
@@ -784,6 +786,21 @@ func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server
 		return fromBuild(*byHost), true
 	}
 	return server{}, false
+}
+
+// urlUserinfo returns the user and password, as written, that the build
+// wrote into the URL of repository r (model.Credential.FromURL), when r
+// was declared, not a mirror standing in for it.
+func (s *settings) urlUserinfo(r model.Repository, declared bool) (user, pass string, ok bool) {
+	if !declared {
+		return "", "", false
+	}
+	for _, bc := range s.build {
+		if bc.FromURL != "" && bc.RepositoryID == r.ID && strings.TrimRight(bc.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/") {
+			return bc.Username, bc.Password, true
+		}
+	}
+	return "", "", false
 }
 
 func fromBuild(bc model.Credential) server {

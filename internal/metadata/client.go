@@ -366,12 +366,20 @@ type sentKey struct{}
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
 	w := c.wire.forRepo(repo.ID)
 	// The URL's userinfo goes as the tool sends it, never as net/http
-	// would (decoded, UTF-8).
-	userinfo, hasUserinfo := w.userinfoCredentials(repo.URL, u)
+	// would (decoded, UTF-8). The model's URLs have none
+	// (extract.MoveUserinfo keeps it in the build's credentials), but a
+	// repository given to Versions directly may.
+	var userinfo server
+	var hasUserinfo bool
 	if u.User != nil {
+		if user, pass, ok := rawUserinfo(repo.URL); ok {
+			userinfo, hasUserinfo = w.userinfoCredentials(user, pass)
+		}
 		bare := *u
 		bare.User = nil
 		u = &bare
+	} else if user, pass, ok := c.settings.urlUserinfo(repo, declared); ok {
+		userinfo, hasUserinfo = w.userinfoCredentials(user, pass)
 	}
 	cred, note := c.settings.credentials(repo.ID, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {

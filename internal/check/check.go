@@ -272,6 +272,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				r.Reason = "no version declared"
 			case declaredRepos == 0:
 				r.Reason = "no repositories declared"
+				if m.RepositoriesIncomplete != "" {
+					// The module may resolve from repositories the model
+					// could not list.
+					r.Reason += "; " + m.RepositoriesIncomplete
+				}
 			case len(repos) == 0:
 				r.Reason = "every declared repository is retired"
 			default:

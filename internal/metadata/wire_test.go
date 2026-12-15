@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -208,8 +209,8 @@ func TestWireForProxyAndUserinfo(t *testing.T) {
 		{tool: "maven", version: "3.8.8", basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
 		{tool: "sbt", userinfo: userinfoNone},
 		{tool: "sbt", o: wireOptions{ivy: true}, basic: latin1Bytes, challenge: true, userinfo: userinfoNone},
-		{tool: "mill", proxy: latin1Bytes, proxyChallenge: true},
-		{tool: "scala-cli", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "mill", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
+		{tool: "scala-cli", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "pants", proxy: latin1Bytes, proxyChallenge: true},
 		{tool: "bazel", proxy: latin1Bytes, proxyChallenge: true},
 		{tool: "jeka"},
@@ -447,8 +448,12 @@ func wireRepo(t *testing.T, challenge, want string) (*httptest.Server, func() []
 // The user and password written into a repository URL go as the tool
 // sends them (#22): Gradle 9.9.4 percent-decoded as US-ASCII, over the
 // repository's credentials; Maven 3.9.11 and 3.10.3 decoded as their
-// credentialEncoding, Maven 3.8.8 and Wagon as written; sbt 1.11.7 not at
-// all. Configured credentials win in Maven, and JVMUP_REPO_* everywhere.
+// credentialEncoding, Maven 3.8.8 and Wagon as written; Mill and scala-cli
+// as written; sbt 1.11.7 not at all. Configured credentials win in Maven,
+// and JVMUP_REPO_* everywhere. The bytes are the same whether the URL
+// still holds them (a repository given to Versions directly) or
+// extract.MoveUserinfo moved them to the build's credentials, as it does
+// for every model (#33).
 func TestUserinfoOnTheWire(t *testing.T) {
 	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
 		t.Setenv(k, "")
@@ -456,11 +461,15 @@ func TestUserinfoOnTheWire(t *testing.T) {
 	}
 	const userinfo = "u%C3%A9:p%C3%A9%E2%82%AC"
 	raw := hex.EncodeToString([]byte(userinfo))
-	build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "r", Password: "s", Source: "the build"}}}
+	build := func() *model.BuildConfig {
+		return &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "r", Password: "s", Source: "the build"}}}
+	}
 	rs := hex.EncodeToString([]byte("r:s"))
+	wagon := map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n"}
 	for _, tc := range []struct {
 		name, tool, version, settings string
-		build                         *model.BuildConfig
+		build                         func() *model.BuildConfig
+		project                       map[string]string // files of the project
 		env                           bool
 		want                          []string
 	}{
@@ -468,29 +477,95 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{name: "Gradle: userinfo wins over the build's credentials", tool: "gradle", build: build, want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
 		{name: "Gradle: JVMUP_REPO_* wins over userinfo", tool: "gradle", env: true, want: []string{hex.EncodeToString([]byte("e:v"))}},
 		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
 		{name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
+		{name: "Maven 3.9.11 with Wagon", tool: "maven", version: "3.9.11", project: wagon, want: []string{raw}},
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
+		{name: "Mill", tool: "mill", version: "1.4.1", want: []string{raw}},
+		{name: "scala-cli", tool: "scala-cli", want: []string{raw}},
 		{name: "sbt", tool: "sbt", want: nil},
-		{name: "sbt with Ivy", tool: "sbt", build: &model.BuildConfig{Ivy: true}, want: nil},
+		{name: "sbt with Ivy", tool: "sbt", build: func() *model.BuildConfig { return &model.BuildConfig{Ivy: true} }, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
 	} {
+		for _, moved := range []bool{false, true} {
+			name := tc.name
+			if moved {
+				name += ", moved"
+			}
+			t.Run(name, func(t *testing.T) {
+				srv, seen := wireRepo(t, `Basic realm="r"`, "none")
+				home, dir := t.TempDir(), t.TempDir()
+				if tc.settings != "" {
+					writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings>" + tc.settings + "</settings>"})
+				}
+				writeFiles(t, dir, tc.project)
+				if tc.env {
+					t.Setenv("JVMUP_REPO_CORP_USERNAME", "e")
+					t.Setenv("JVMUP_REPO_CORP_PASSWORD", "v")
+				}
+				p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
+					{ID: "corp", URL: strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/"}}}}}
+				if tc.build != nil {
+					p.Build = tc.build()
+				}
+				if moved {
+					extract.MoveUserinfo(&p)
+					if got, want := p.Modules[0].Repositories[0].URL, srv.URL+"/m2/"; got != want {
+						t.Fatalf("URL %q, want %q", got, want)
+					}
+				}
+				c := NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version, Build: p.Build})
+				_, err := c.Versions(t.Context(), p.Modules[0].Repositories[0], "g", "a")
+				if err == nil || strings.Contains(err.Error(), "%C3") {
+					t.Errorf("error %v", err)
+				}
+				got := seen()
+				if len(got) == 0 || !slices.Equal(got[0], tc.want) {
+					t.Errorf("Authorization %q, want %q", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// The user information moved out of a URL goes to that repository alone:
+// not to another repository on the same host, nor to a settings.xml mirror
+// that stands in for it, nor with another ID on the same URL (#33).
+func TestMovedUserinfoStaysWithItsRepository(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JVMUP_REPO_OTHER_USERNAME", "JVMUP_REPO_OTHER_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	srv, seen := wireRepo(t, `Basic realm="r"`, "none")
+	p := model.Project{Tool: "gradle", Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
+		{ID: "corp", URL: strings.Replace(srv.URL, "://", "://u:p@", 1) + "/m2"}}}}}
+	extract.MoveUserinfo(&p)
+	moved := hex.EncodeToString([]byte("u:p"))
+	for _, tc := range []struct {
+		name     string
+		repo     model.Repository
+		settings string
+		want     []string
+	}{
+		{"its repository", model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "", []string{moved}},
+		{"another path on the host", model.Repository{ID: "corp", URL: srv.URL + "/other/"}, "", nil},
+		{"another ID", model.Repository{ID: "other", URL: srv.URL + "/m2"}, "", nil},
+		{"a mirror", model.Repository{ID: "corp", URL: srv.URL + "/m2"},
+			"<mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>" + srv.URL + "/m2</url></mirror></mirrors>", nil},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, seen := wireRepo(t, `Basic realm="r"`, "none")
-			home, dir := t.TempDir(), t.TempDir()
+			home := t.TempDir()
 			if tc.settings != "" {
 				writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings>" + tc.settings + "</settings>"})
 			}
-			if tc.env {
-				t.Setenv("JVMUP_REPO_CORP_USERNAME", "e")
-				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "v")
+			tool := "gradle"
+			if tc.settings != "" {
+				tool = "maven"
 			}
-			c := NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version, Build: tc.build})
-			repoURL := strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/"
-			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repoURL}, "g", "a")
-			if err == nil || strings.Contains(err.Error(), "%C3") {
-				t.Errorf("error %v", err)
-			}
-			got := seen()
+			before := len(seen())
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tool, ToolVersion: "3.10.3", Build: p.Build})
+			c.Versions(t.Context(), tc.repo, "g", "a")
+			got := seen()[before:]
 			if len(got) == 0 || !slices.Equal(got[0], tc.want) {
 				t.Errorf("Authorization %q, want %q", got, tc.want)
 			}

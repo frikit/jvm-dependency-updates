@@ -116,6 +116,15 @@ type Credential struct {
 	CoursierRedirects bool
 	PassOnRedirect    bool
 	HTTPSOnly         bool
+	// FromURL, when set, is the URL of the repository with ID RepositoryID,
+	// without user information, that Username and Password were written
+	// into (https://user:password@host/m2): they are kept as written,
+	// percent escapes included, and go only to that repository, as the
+	// build tool sends a URL's user information: percent-decoded, as
+	// written or not at all, and before or after its other credentials
+	// (internal/metadata decides by tool). extract.MoveUserinfo puts them
+	// here, so that the model never carries them.
+	FromURL string
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
@@ -127,7 +136,8 @@ func (c Credential) Equal(o Credential) bool {
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
 		c.ChallengeCharset == o.ChallengeCharset &&
-		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly
+		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
+		c.FromURL == o.FromURL
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

@@ -44,7 +44,11 @@ func TestSlashPasswordsNeverPrinted(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := e2eCheck(t, path, "Zq9")
-		if r.Results[0].Status != "unchecked" || len(r.Errors) != 1 {
+		// A URL whose host may come from the password is not searched
+		// (extract.MoveUserinfo): the module's dependencies say so.
+		refused := repos[0].ID == ""
+		if r.Results[0].Status != "unchecked" || !refused && len(r.Errors) != 1 ||
+			refused && (len(r.Errors) != 0 || !strings.Contains(r.Results[0].Reason, "did not search repository http://127.0.0.1:1/m2")) {
 			t.Errorf("%+v: %+v", repos, r)
 		}
 	}

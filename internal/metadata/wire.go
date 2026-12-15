@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -126,8 +127,11 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// coursier's proxy Authenticator: the JDK's Basic authentication
 		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill and
 		// scala-cli send userinfo as written; their exporters turn it into
-		// credentials.
+		// credentials, so only a model read with --model gets here with it.
 		w.proxy, w.proxyChallenge = latin1Bytes, true
+		if tool == "mill" || tool == "scala-cli" {
+			w.userinfo = userinfoRaw
+		}
 	case "leiningen", "clojure", "scripts":
 		// maven-resolver's Apache transport (Leiningen, tools.deps, JBang,
 		// Kotlin scripts) and Ivy through the JDK (Groovy Grape): ISO-8859-1.
@@ -374,18 +378,17 @@ func (w wire) replaced(cred server, h2 bool) []string {
 	return what
 }
 
-// userinfoCredentials returns what the tool sends for the userinfo of the
-// repository URL raw, whose parsed form is u: nothing, the user and
-// password percent-decoded, or as written.
-func (w wire) userinfoCredentials(raw string, u *url.URL) (server, bool) {
-	if u.User == nil || w.userinfo == userinfoNone {
+// userinfoCredentials returns what the tool sends for the user and
+// password written into a repository URL, given as written (percent
+// escapes kept): nothing, the user and password percent-decoded as net/url
+// decodes them, or as written.
+func (w wire) userinfoCredentials(user, pass string) (server, bool) {
+	switch w.userinfo {
+	case userinfoNone:
 		return server{}, false
-	}
-	user := u.User.Username()
-	pass, _ := u.User.Password()
-	if w.userinfo == userinfoRaw {
+	case userinfoDecoded:
 		var ok bool
-		if user, pass, ok = rawUserinfo(raw); !ok {
+		if user, pass, ok = decodeUserinfo(user, pass); !ok {
 			return server{}, false
 		}
 	}
@@ -395,21 +398,22 @@ func (w wire) userinfoCredentials(raw string, u *url.URL) (server, bool) {
 	return server{Username: user, Password: pass, source: "the repository URL"}, true
 }
 
+// decodeUserinfo percent-decodes a user and password written into a URL,
+// as net/url does when it parses the URL; ok is false when net/url would
+// not read them.
+func decodeUserinfo(user, pass string) (string, string, bool) {
+	u, err := url.Parse("http://" + user + ":" + pass + "@host/")
+	if err != nil || u.User == nil {
+		return "", "", false
+	}
+	p, _ := u.User.Password()
+	return u.User.Username(), p, true
+}
+
 // rawUserinfo returns the user and password of URL s as written: what
 // net/url takes as userinfo (the authority up to its last @), split at its
 // first colon.
 func rawUserinfo(s string) (user, pass string, ok bool) {
-	s, _, _ = strings.Cut(s, "#")
-	s, _, _ = strings.Cut(s, "?")
-	_, rest, found := strings.Cut(s, "://")
-	if !found {
-		return "", "", false
-	}
-	authority, _, _ := strings.Cut(rest, "/")
-	at := strings.LastIndex(authority, "@")
-	if at < 0 {
-		return "", "", false
-	}
-	user, pass, _ = strings.Cut(authority[:at], ":")
-	return user, pass, true
+	_, user, pass, ok = redact.SplitUserinfo(s)
+	return user, pass, ok
 }

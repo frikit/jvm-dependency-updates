@@ -282,7 +282,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = nil
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "jvmup:", err)
+		// The build tool's output may quote a repository URL with its
+		// userinfo.
+		fmt.Fprintln(stderr, "jvmup:", redact.Text(err.Error()))
 		// A JSON report is printed for every check that got this far, so a
 		// caller parses each run the same way; the exit code says it failed.
 		if sub == "check" && c.format == "json" {
@@ -290,13 +292,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	// The model never carries URL user information: it moves to the
+	// build's credentials, for the lookups, whether an exporter wrote the
+	// model or --model read it.
+	extract.MoveUserinfo(p)
 	// A partial model is reported with its errors, and the run still exits
 	// 2, so a script never takes it for a full check. Text and markdown
 	// reports print the errors and warnings themselves; JSON keeps them in
 	// the report, so people see them on stderr, as with export.
-	for i, e := range p.Errors {
-		p.Errors[i] = redact.Text(e)
-	}
 	partialModel := len(p.Errors) > 0
 	if sub == "export" || c.format == "json" {
 		for _, e := range p.Errors {
