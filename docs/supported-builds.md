@@ -51,11 +51,17 @@ the repository root, counts as the build's wrapper.
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
 The meta-build module (`project (sbt build)`) holds the root build's plugins,
-not the other build's. sbt 1 allows a project of another build with the
+not the other build's, also when the root build's projects disable
+`JvmPlugin`. sbt 1 allows a project of another build with the
 name of one of this build; its module is then named after its build too,
-relative to the root: `core in ../other` (a build that is not a folder
-keeps its URI). sbt 2 refuses such a build: the projects' output folders
-overlap (observed with sbt 1.11.7, 2.1.1 and 2.1.2).
+relative to the root: `core in ../other`. A build that is not a folder
+shows its URI without user information, query and fragment, which may
+hold a token (`core in git:https://git.example.com/lib.git`), and distinct
+builds that would get the same name are numbered in the order of their
+URIs (`core in ../other (2)`). sbt 2 allows such a project only when its
+output folder differs, for example with a `target` of its own; otherwise it
+refuses the build because the output folders overlap (observed with sbt
+1.11.7, 2.1.1 and 2.1.2).
 
 ### Which Maven versions
 
