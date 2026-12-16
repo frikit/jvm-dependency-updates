@@ -147,7 +147,8 @@ corp.pass-on-redirect=false
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
-  `true` for builds that do not resolve with coursier.
+  `true` for builds that do not resolve with coursier, Bazel's maven and
+  gradle resolvers included.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which

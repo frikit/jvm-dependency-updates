@@ -305,13 +305,18 @@ func readSettings(opts Options) (s settings, err error) {
 	// tool's coursier: HTTPS only from 2.1.27, any scheme before
 	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
 	// which sends them over HTTP, and Mill 1.4.1, which does not).
-	httpsOnly := coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s))
+	// Builds that do not resolve with coursier (Bazel's maven and gradle
+	// resolvers, Gradle, Maven, ...) keep jvmup's rule: HTTPS only.
+	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
+	httpsOnly := true
+	if s.coursierHeld {
+		httpsOnly = coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s))
+	}
 	for i := range s.coursier {
 		if !s.coursier[i].httpsOnlySet {
 			s.coursier[i].httpsOnly = httpsOnly
 		}
 	}
-	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
 	if opts.Tool == "sbt" {
 		// sbt sends none of coursier's own credentials (sbt 1.11.7 and
 		// 2.1.3: COURSIER_CREDENTIALS inline or as a file, and

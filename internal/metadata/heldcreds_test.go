@@ -148,3 +148,41 @@ func TestCoursierHeldBazelResolver(t *testing.T) {
 		}
 	}
 }
+
+// Bazel's maven and gradle resolvers do not run coursier: coursier's
+// credentials for a bare host keep jvmup's previous rule there (HTTPS
+// only, with the first request); only the coursier resolver takes the
+// https-only default of its coursier (2.1.24: any scheme) (#44).
+func TestBazelResolversCoursierCredentialsOverHTTP(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
+	t.Setenv("COURSIER_CREDENTIALS", "127.0.0.1 u:p")
+	for _, tc := range []struct {
+		resolver string
+		want     []string
+	}{
+		{"maven", []string{"", ""}},
+		{"gradle", []string{"", ""}},
+		{"coursier", []string{"", "Basic dTpw"}},
+	} {
+		t.Run(tc.resolver, func(t *testing.T) {
+			fakeRetryClock(t)
+			s, seen := heldServer(t, 404)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1,
+				Build: &model.BuildConfig{RulesJVMExternal: "7.3", BazelResolver: tc.resolver}})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+			got := seen()
+			if len(got) > 2 {
+				got = got[:2]
+			}
+			for i := range got {
+				if strings.Contains(got[i], "dTpw") {
+					got[i] = "Basic dTpw"
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
