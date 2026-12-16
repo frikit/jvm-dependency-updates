@@ -712,15 +712,19 @@ own, and jvmup sends it the same way: see
   redirect, the host is the one that answered with the 401, and the
   credentials go there, also when the repository that redirected has no
   entry (over the JDK; HttpClient authenticates only to a host that has
-  one). Over the JDK, Ivy follows no redirect to another scheme
-  (`HttpURLConnection` follows only to the same protocol), so jvmup stops
-  there too. When the repository offers Digest as well as Basic, the JDK
-  answers with Digest, so nothing; HttpClient answers with Digest when it
-  has an entry for the Digest challenge's realm and with Basic otherwise
-  (`AuthenticationStrategyImpl` in HttpClient 4.5). jvmup, which cannot
-  send Digest, then sends nothing and says so. A challenge that is not
-  well formed (a parameter twice, a quoted string without its end) gets
-  nothing. jvmup does the same, for the repositories Ivy reads in that
+  one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
+  the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
+  a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
+  observed with sbt 1.11.7: a 302 was followed, a 308 was not). When the
+  repository offers Digest as well as Basic, the JDK answers with Digest,
+  so nothing; HttpClient answers with Digest when it has an entry for the
+  Digest challenge's realm and can answer that challenge (a `qop`, if
+  any, that lists `auth`, and an algorithm Java has), and with Basic
+  otherwise (`AuthenticationStrategyImpl`, `DigestScheme` and
+  `HttpAuthenticator` in HttpClient 4.5). jvmup, which cannot send
+  Digest, then sends nothing and says so. A challenge that is not well
+  formed (a parameter twice, a parameter without its value, a quoted
+  string without its end) gets nothing. jvmup does the same, for the repositories Ivy reads in that
   build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
   and HttpClient 4.5.14). When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
@@ -749,10 +753,13 @@ own, and jvmup sends it the same way: see
   (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
   stands for the jars in it, a folder in `CLASSPATH` only for itself, as
   Ant's launcher reads them. When Ivy is in none of them, the
-  `classpath`, `classpathref` or nested `<classpath>` of the Ivy
-  `<taskdef>` or `<typedef>` in `build.xml` and its imports is read too
-  (paths, `<pathelement>` and `<fileset>`s with their includes and
-  excludes, in Ant's pattern syntax, with properties expanded), relative
+  `classpath`, `classpathref` or nested `<classpath>` of the
+  `<taskdef>` or `<typedef>` in `build.xml` and its imports that defines
+  Ivy's resolve task is read too (each definition has a class loader of
+  its own unless they share a `loaderref`; paths, `<pathelement>` and
+  `<fileset>`s with their includes and excludes, in Ant's pattern syntax,
+  with properties expanded and nested patterns counted only when their
+  `if` and `unless` hold), relative
   to the project's `basedir` also in an imported file, `${basedir}`
   included, and split as Ant splits paths (at `;` and `:`,
   keeping a Windows drive letter), since Ant loads Ivy
@@ -1122,8 +1129,9 @@ wire):
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
-repository (tools.deps' `maven.clj`), so jvmup asks none of that
-module's repositories, also for a model that `jvmup check --model`
+repository (tools.deps' `maven.clj`, which checks the URL as written,
+so also `http:/repo`), so jvmup asks none of that module's repositories
+or plugin repositories, also for a model that `jvmup check --model`
 reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the

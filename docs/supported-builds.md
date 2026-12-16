@@ -171,13 +171,18 @@ set of resolvers; a project of another build with the same name as one of
 this build is named `<project> in <build folder>`. From sbt-scalafmt 2.6
 the credentials are the build's, as for every sbt project
 ([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)).
-Before 2.6, each repository gets the first of the formatted project's own
-`credentials` for its host, whatever their realm, with the first request,
-and none of the build's others (`COURSIER_CREDENTIALS` still apply):
-`credentials +=` on the root project is not sent for a subproject
-(observed with sbt 1.12.15 and sbt-scalafmt 2.5.6). So a subproject whose
-credentials differ gets a lookup of its own too, whose repository IDs end
-in ` (<project>)`. The
+Before 2.6, each repository from `fullResolvers` gets the first of the
+formatted project's own `credentials` whose host is the repository's,
+compared as written (`CORP.example.com` is not `corp.example.com`),
+whatever their realm, with the first request, and none of the build's
+others (`COURSIER_CREDENTIALS` still apply); the Maven Central that
+coursier asks by default gets none, also when `fullResolvers` lists it
+with credentials. `credentials +=` on the root project is not sent for a
+subproject (observed with sbt 1.12.15 and sbt-scalafmt 2.5.6; with sbt
+1.11.7, credentials for `LOCALHOST` and then `localhost` sent the
+second). So a subproject whose credentials differ gets a lookup of its
+own too, kept apart from the root project's even where a repository ID
+and URL are the same. The
 artifact is the one sbt-scalafmt's scalafmt-dynamic picks:
 `scalafmt-core_2.12` on sbt 1; on sbt 2 `scalafmt-core_2.13` with
 sbt-scalafmt 2.5, and from sbt-scalafmt 2.6 `scalafmt-core_3` for
@@ -374,7 +379,11 @@ Each script is one module:
   default resolver), which jvmup does not follow, so it is unchecked; the
   rules are matched as Ivy matches them (a missing attribute is `*`, the
   default matcher `exactOrRegexp`, rules of other matchers before `exact`
-  ones), and a pattern jvmup cannot evaluate counts as a match. The
+  ones, with Ivy properties expanded), and a pattern jvmup cannot
+  evaluate counts as a match. A rule with a property jvmup cannot
+  resolve (Ivy also reads Java's system properties), or an included
+  settings file jvmup cannot read, may send any grab elsewhere, so every
+  grab is then unchecked and says why. The
   settings' `<credentials>` are used as for
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
