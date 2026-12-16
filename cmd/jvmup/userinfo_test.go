@@ -130,16 +130,19 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 // of a URL it quotes, as Gradle quotes the repositories it searched.
 func TestExportErrorDropsUserinfo(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "settings.gradle"), []byte("rootProject.name = 'app'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, sub := range []string{"export", "check"} {
-		r := cli(t, sub, "--format", "json", "--command", "https://u:s3cret@host.example/gradle", dir)
-		if sub == "export" {
-			r = cli(t, sub, "--command", "https://u:s3cret@host.example/gradle", dir)
+	for name, content := range map[string]string{
+		"settings.gradle": "rootProject.name = 'app'\n",
+		"gradlew":         "#!/bin/sh\necho '- maven(https://u:s3cret@host.example/gradle)' >&2\nexit 1\n",
+		"gradlew.bat":     "@echo off\r\necho - maven(https://u:s3cret@host.example/gradle) 1>&2\r\nexit /b 1\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
 		}
-		if r.code != 2 || strings.Contains(r.stdout+r.stderr, "s3cret") {
-			t.Errorf("%s: exit %d\n%s%s", sub, r.code, r.stdout, r.stderr)
+	}
+	for _, args := range [][]string{{"export", dir}, {"check", "--format", "json", dir}} {
+		r := cli(t, args...)
+		if r.code != 2 || strings.Contains(r.stdout+r.stderr, "s3cret") || !strings.Contains(r.stdout+r.stderr, "host.example/gradle") {
+			t.Errorf("%s: exit %d\n%s%s", args[0], r.code, r.stdout, r.stderr)
 		}
 	}
 }
