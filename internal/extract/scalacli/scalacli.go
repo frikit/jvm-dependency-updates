@@ -227,13 +227,19 @@ var launcherVersion = staticVersion
 // (scala-cli.sh) that names the version it downloads and runs.
 var scalaCliVersionLine = regexp.MustCompile(`(?m)^SCALA_CLI_VERSION="?([0-9][^"\s]*)"?\s*$`)
 
+// scalaCliBatchVersionLine is the line of the Windows launcher
+// (scala-cli.bat: set "SCALA_CLI_VERSION=1.20.0") that names its version;
+// cmd takes the name case-insensitively.
+var scalaCliBatchVersionLine = regexp.MustCompile(`(?mi)^[ \t]*@?set[ \t]+"?SCALA_CLI_VERSION=([0-9][^"\s]*)"?[ \t]*\r?$`)
+
 // homebrewCellar is the path of a scala-cli Homebrew installed: its
 // version, then an optional revision.
 var homebrewCellar = regexp.MustCompile(`/Cellar/scala-cli/([0-9][^/_]*)(?:_[0-9]+)?/`)
 
 // staticVersion reads the version of the scala-cli that bin starts from
 // its files, without running it, as for every file-based build: the
-// launcher script's SCALA_CLI_VERSION, or the Homebrew Cellar folder the
+// launcher script's SCALA_CLI_VERSION (scala-cli.sh, or scala-cli.bat on
+// Windows), or the Homebrew Cellar folder the
 // command resolves to. "" otherwise (a native binary elsewhere), which the
 // lookups take as the latest scala-cli.
 func staticVersion(bin, root string) string {
@@ -262,10 +268,16 @@ func staticVersion(bin, root string) string {
 	head := make([]byte, 16<<10)
 	n, _ := io.ReadFull(f, head)
 	head = head[:n]
-	if !bytes.HasPrefix(head, []byte("#!")) {
+	re := scalaCliVersionLine
+	switch ext := strings.ToLower(filepath.Ext(path)); {
+	case bytes.HasPrefix(head, []byte("#!")):
+	case ext == ".bat" || ext == ".cmd":
+		// The Windows launcher, read as cmd runs it, not run.
+		re = scalaCliBatchVersionLine
+	default:
 		return ""
 	}
-	if m := scalaCliVersionLine.FindSubmatch(head); m != nil {
+	if m := re.FindSubmatch(head); m != nil {
 		return string(m[1])
 	}
 	return ""

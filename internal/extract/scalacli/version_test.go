@@ -80,3 +80,30 @@ func TestScalaCliVersion(t *testing.T) {
 		t.Error("scala-cli was run")
 	}
 }
+
+// The Windows launcher, scala-cli.bat, names its version with
+// set "SCALA_CLI_VERSION=..." (scala-cli's scala-cli.bat); it is read, not
+// run, also when PATH finds it as scala-cli on Windows (#44).
+func TestScalaCliBatchLauncherVersion(t *testing.T) {
+	dir := t.TempDir()
+	bat := filepath.Join(dir, "scala-cli.bat")
+	content := "@echo off\r\n\r\nrem This is the launcher script of Scala CLI.\r\n\r\nsetlocal enabledelayedexpansion\r\n\r\nset \"SCALA_CLI_VERSION=1.20.0\"\r\n\r\nset SCALA_CLI_URL=https://repo.example/v%SCALA_CLI_VERSION%/scala-cli.bat\r\n%SCALA_CLI_BIN_PATH% %*\r\n"
+	if err := os.WriteFile(bat, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "plain.cmd")
+	if err := os.WriteFile(plain, []byte("@echo off\r\nset SCALA_CLI_VERSION=1.18.0\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ bin, want string }{{bat, "1.20.0"}, {plain, "1.18.0"}} {
+		if got := staticVersion(tc.bin, dir); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.bin, got, tc.want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATH", dir)
+		if got := staticVersion("scala-cli", t.TempDir()); got != "1.20.0" {
+			t.Errorf("scala-cli on PATH: %q, want 1.20.0", got)
+		}
+	}
+}

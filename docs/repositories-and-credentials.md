@@ -2070,8 +2070,8 @@ version gets a warning and rules_jvm_external's own (from the sources of
 version its files do not tell, a model without one) is taken as the
 latest. For scala-cli, it is read, without running it, from the
 `scala-cli` of `--command` or on `PATH`: the `SCALA_CLI_VERSION` of a
-launcher script (`scala-cli.sh`), or the Homebrew Cellar folder it
-resolves to.
+launcher script (`scala-cli.sh`, or `scala-cli.bat` on Windows), or the
+Homebrew Cellar folder it resolves to.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
