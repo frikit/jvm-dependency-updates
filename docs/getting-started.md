@@ -125,7 +125,9 @@ project (sbt build)
 ```
 
 * One section per module. Build plugins and the build tool itself are in
-  their own section: `project (sbt build)` for sbt, `mill-build` (plugins)
+  their own section: `project (sbt build)` for sbt (and
+  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`),
+  `mill-build` (plugins)
   and `mill` (Mill itself and scalafmt) for Mill,
   and a `Plugins` group inside each Maven or Gradle module.
 * **Patch / Minor / Major** show the newest version at each level. `-` means

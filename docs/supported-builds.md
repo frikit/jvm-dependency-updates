@@ -152,9 +152,12 @@ For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
 build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
 `org.scalameta:scalafmt`), with the file and line as its source. sbt looks
-it up in the meta-build's resolvers, like plugins, as coursier does, since
-sbt-scalafmt downloads it with coursier (in a module of its own,
-`scalafmt (sbt-scalafmt)`, when the meta-build resolves with Ivy); Mill in coursier's
+it up in a module of its own, `scalafmt (sbt-scalafmt)`, in the root
+project's resolvers, as coursier does: sbt-scalafmt downloads it with
+coursier, whatever `useCoursier` says, from the resolvers and credentials
+of the project it formats, not the meta-build's (observed with sbt 1.12.15
+and sbt-scalafmt 2.6.2; credentials set in `project/plugins.sbt` were sent
+too, and the build's own won over them); Mill in coursier's
 default repositories, which Mill downloads it from (module `mill`, with
 `mill-dist`, or `(mill)` when the build has a module named `mill`); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a

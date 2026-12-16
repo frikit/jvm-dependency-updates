@@ -46,7 +46,10 @@ object JvmupExportPlugin extends AutoPlugin {
           "dependencies" -> deps.mkString("[", ",", "]"),
           "repositories" -> JvmupJson.repos(repos),
           "crossBuilds" -> cross.getOrElse(ref, Nil).mkString("[", ",", "]"),
-          "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" })
+          "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" }),
+          // The root project of the build jvmup runs in: sbt-scalafmt
+          // downloads scalafmt from its resolvers.
+          "root" -> (try { ref.build == e.structure.root && ref.project == e.structure.rootProject(ref.build) } catch { case NonFatal(_) => false }).toString
         ))
       }
       val json = JvmupJson.obj(Seq(

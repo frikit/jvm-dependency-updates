@@ -936,9 +936,9 @@ repositories that Ivy reads: those of sbt projects with `useCoursier :=
 false` (of the meta-build when `project/*.sbt` sets it), of Groovy Grape
 scripts and of Ant's Ivy settings, unless Ant's Ivy uses HttpClient
 (above). sbt-scalafmt downloads scalafmt with coursier whatever
-`useCoursier` says, so with an Ivy meta-build the scalafmt row is in a
-module of its own, `scalafmt (sbt-scalafmt)`, looked up as coursier
-does. Gradle, Maven, coursier, JeKa and maven-resolver in JBang, Kotlin
+`useCoursier` says, so the scalafmt row, in a module of its own,
+`scalafmt (sbt-scalafmt)`, is looked up as coursier does
+([scalafmt](supported-builds.md#scalafmt)). Gradle, Maven, coursier, JeKa and maven-resolver in JBang, Kotlin
 scripts, Leiningen and the Clojure CLI ignore the charset, and so does
 jvmup for them. A model keeps how each repository is read in its
 `client` field ([model](integration/model.md#repository)). A repository

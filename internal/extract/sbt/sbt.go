@@ -68,6 +68,8 @@ type rawModule struct {
 	// UseCoursier is the project's useCoursier; nil where sbt has none
 	// (sbt 2).
 	UseCoursier *bool `json:"useCoursier"`
+	// Root marks the build's root project.
+	Root bool `json:"root"`
 }
 
 // rawCross is a module evaluated at another crossScalaVersions entry.
@@ -198,19 +200,23 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
-// addScalafmt adds the scalafmt of dir's .scalafmt.conf to p. scalafmt is
-// fetched like a plugin, from the meta-build's resolvers. sbt-scalafmt
-// downloads it with coursier whatever useCoursier says
-// (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6): the row
-// joins the meta-build's module when the meta-build resolves with coursier
-// too, and goes to a module of its own, with the same repositories read by
-// coursier, when it resolves with Ivy.
+// addScalafmt adds the scalafmt of dir's .scalafmt.conf to p, in a module
+// of its own. sbt-scalafmt downloads it with coursier whatever useCoursier
+// says (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6), from
+// the resolvers and credentials of the project it formats, not the
+// meta-build's: a resolver only in build.sbt was asked for scalafmt-core,
+// one only in project/plugins.sbt was not (observed with sbt 1.12.15 and
+// sbt-scalafmt 2.6.2). The root project's repositories stand for every
+// project's; an export without the root project uses the meta-build's.
 func addScalafmt(p *model.Project, dir string, raw *rawExport) {
-	module := metaModule
-	if ivy(raw.Meta.UseCoursier) {
-		module = scalafmtModule
+	repositories := raw.Meta.Repositories
+	for _, m := range raw.Modules {
+		if m.Root {
+			repositories = m.Repositories
+			break
+		}
 	}
-	extract.AddScalafmt(p, dir, module, repos(raw.Meta.Repositories, false))
+	extract.AddScalafmt(p, dir, scalafmtModule, repos(repositories, false))
 }
 
 // ivy reports whether a project resolves with Ivy (useCoursier := false),
@@ -223,9 +229,8 @@ func ivy(useCoursier *bool) bool { return useCoursier != nil && !*useCoursier }
 // metaModule names the module of sbt itself and its plugins.
 const metaModule = "project (sbt build)"
 
-// scalafmtModule names the module of scalafmt when the meta-build
-// resolves with Ivy: sbt-scalafmt fetches it with coursier all the same.
-// No sbt project can have this name.
+// scalafmtModule names the module of scalafmt (addScalafmt). No sbt
+// project can have this name.
 const scalafmtModule = "scalafmt (sbt-scalafmt)"
 
 func toModel(dir string, raw *rawExport) *model.Project {

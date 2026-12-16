@@ -119,7 +119,8 @@ func TestExportInTempDirWithSpaces(t *testing.T) {
 	})
 }
 
-// The scalafmt version goes to the meta-build, looked up in its resolvers.
+// The scalafmt version goes to a module of its own; sample has no root
+// project, so it is looked up in the meta-build's resolvers.
 func TestScalafmtVersion(t *testing.T) {
 	dir := t.TempDir()
 	conf := filepath.Join(dir, ".scalafmt.conf")
@@ -133,7 +134,7 @@ func TestScalafmtVersion(t *testing.T) {
 	}
 	meta := p.Modules[len(p.Modules)-1]
 	d := meta.Dependencies[len(meta.Dependencies)-1]
-	if meta.Name != metaModule || len(meta.Repositories) != 1 || d.Artifact != "scalafmt-core_2.13" || d.Name != "scalafmt" || d.Version != "3.8.3" ||
+	if meta.Name != scalafmtModule || len(meta.Dependencies) != 1 || len(meta.Repositories) != 1 || d.Artifact != "scalafmt-core_2.13" || d.Name != "scalafmt" || d.Version != "3.8.3" ||
 		d.Kind != "build" || d.Source == nil || d.Source.File != conf || d.Source.Line != 2 {
 		t.Fatalf("meta module %+v", meta)
 	}
@@ -230,43 +231,62 @@ func TestIvy(t *testing.T) {
 	}
 }
 
-// sbt-scalafmt fetches scalafmt with coursier whatever useCoursier says:
-// when the meta-build resolves with Ivy, scalafmt goes to a module of its
-// own whose repositories coursier reads (#43).
-func TestScalafmtWithIvyMetaBuild(t *testing.T) {
+// sbt-scalafmt downloads scalafmt with coursier from the resolvers and
+// credentials of the project it formats, not the meta-build's: a resolver
+// only in build.sbt was asked for scalafmt-core, one only in
+// project/plugins.sbt was not, and credentials from either were sent
+// (observed with sbt 1.12.15 and sbt-scalafmt 2.6.2). The row is in a
+// module of its own with the root project's repositories, read by
+// coursier whatever useCoursier says (#43).
+func TestScalafmtRepositories(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.8.3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, useCoursier := range []bool{true, false} {
-		var raw rawExport
-		if err := json.Unmarshal([]byte(`{"sbtVersion":"1.11.7",
-			"meta":{"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],
-				"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]}}`), &raw); err != nil {
-			t.Fatal(err)
-		}
-		raw.Meta.UseCoursier = &useCoursier
-		p := toModel(dir, &raw)
-		addScalafmt(p, dir, &raw)
-		found := false
-		for _, m := range p.Modules {
-			for _, d := range m.Dependencies {
-				if d.Name != "scalafmt" {
-					continue
-				}
-				found = true
-				if want := map[bool]string{true: metaModule, false: scalafmtModule}[useCoursier]; m.Name != want {
-					t.Errorf("useCoursier %v: scalafmt in module %q, want %q", useCoursier, m.Name, want)
-				}
-				for _, r := range m.Repositories {
-					if r.Client != "" {
-						t.Errorf("useCoursier %v: scalafmt looked up through %s in %s", useCoursier, r.Client, r.URL)
+	const export = `{"sbtVersion":"1.12.15",
+		"modules":[{"name":"core","repositories":[{"id":"sub","url":"https://sub.example.com/m2/"}]},
+			{"name":"app","root":true,"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]}],
+		"meta":{"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],
+			"repositories":[{"id":"plugins","url":"https://plugins.example.com/m2/"}]}}`
+	for _, tc := range []struct {
+		name        string
+		useCoursier bool
+		noRoot      bool
+		want        string
+	}{
+		{"coursier", true, false, "https://repo.example.com/m2/"},
+		{"Ivy", false, false, "https://repo.example.com/m2/"},
+		// An export without the root project (a model of an older jvmup's
+		// plugin): the meta-build's repositories, as before.
+		{"no root", true, true, "https://plugins.example.com/m2/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw rawExport
+			if err := json.Unmarshal([]byte(export), &raw); err != nil {
+				t.Fatal(err)
+			}
+			if tc.noRoot {
+				raw.Modules[1].Root = false
+			}
+			raw.Meta.UseCoursier = &tc.useCoursier
+			raw.Modules[1].UseCoursier = &tc.useCoursier
+			p := toModel(dir, &raw)
+			addScalafmt(p, dir, &raw)
+			var rows []string
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if d.Name != "scalafmt" {
+						continue
+					}
+					rows = append(rows, m.Name)
+					if len(m.Repositories) != 1 || m.Repositories[0].URL != tc.want || m.Repositories[0].Client != "" {
+						t.Errorf("scalafmt looked up in %+v, want %s through coursier", m.Repositories, tc.want)
 					}
 				}
 			}
-		}
-		if !found {
-			t.Errorf("useCoursier %v: no scalafmt row", useCoursier)
-		}
+			if want := []string{scalafmtModule}; !reflect.DeepEqual(rows, want) {
+				t.Errorf("scalafmt rows in %q, want %q", rows, want)
+			}
+		})
 	}
 }
