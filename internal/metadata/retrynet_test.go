@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -278,5 +280,154 @@ func TestRetryJitter(t *testing.T) {
 	}
 	if defaultJitter(0) != 0 {
 		t.Error("no jitter for no pause")
+	}
+}
+
+// testClock is a clock that sleeps and runs by hand.
+type testClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	slept []time.Duration
+}
+
+func (c *testClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+func (c *testClock) Sleep(_ context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	c.slept = append(c.slept, d)
+	return nil
+}
+
+func testRetrier(t *testing.T, tool, version string, props map[string]string) (*retrier, *testClock) {
+	t.Helper()
+	c := &testClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	p := retryPolicyFor(tool, version, func(string) (string, bool) { return "", false }, props, "", true)
+	return &retrier{policy: p, sleep: c.Sleep, now: c.Now, jitter: func(time.Duration) time.Duration { return 0 }}, c
+}
+
+// A backoff that saturates (no maximum, a huge multiplier) is compared with
+// what is left of jvmup's bounds, so no sum overflows into a wait of
+// centuries (#44).
+func TestRetrySaturatedBackoff(t *testing.T) {
+	r, c := testRetrier(t, "scala-cli", "1.19.0", map[string]string{
+		"coursier.exception-retry-backoff-max-delay":  "Inf",
+		"coursier.exception-retry-backoff-multiplier": "1e20",
+	})
+	u, _ := url.Parse("https://repo.example/m2/x")
+	refused := func() (*http.Response, string, error) {
+		return nil, "", &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+	}
+	_, _, err := r.do(t.Context(), u, refused)
+	var total time.Duration
+	for _, d := range c.slept {
+		if d < 0 || d > maxRetryWait {
+			t.Fatalf("waited %v", c.slept)
+		}
+		total += d
+	}
+	if err == nil || !strings.Contains(err.Error(), "jvmup stops retrying") || total > maxRetryWait {
+		t.Errorf("%v after waiting %v", err, c.slept)
+	}
+	if got := clampDuration(1e300); got != time.Duration(math.MaxInt64) {
+		t.Errorf("clamp %v", got)
+	}
+	if got := clampDuration(-5); got != 0 {
+		t.Errorf("clamp %v", got)
+	}
+}
+
+// No attempt starts after maxRetryTime, also when reading the answer or an
+// immediate resend takes the time (#44).
+func TestRetryNoAttemptAfterDeadline(t *testing.T) {
+	u, _ := url.Parse("https://repo.example/m2/x")
+	t.Run("slow answer", func(t *testing.T) {
+		r, c := testRetrier(t, "scala-cli", "1.19.0", nil)
+		sent := 0
+		// A 503 at 22 s whose body takes 7 s to read: the 2 s wait would
+		// end past 30 s.
+		slow := func() (*http.Response, string, error) {
+			sent++
+			if sent == 1 {
+				c.advance(21 * time.Second)
+				return &http.Response{StatusCode: 503, Header: http.Header{}, Body: http.NoBody}, "", nil
+			}
+			return &http.Response{StatusCode: 503, Header: http.Header{}, Body: &clockBody{c: c, d: 7 * time.Second}}, "", nil
+		}
+		resp, hint, err := r.do(t.Context(), u, slow)
+		if err != nil || resp == nil || resp.StatusCode != 503 || sent != 2 || !strings.Contains(hint, "jvmup stops retrying") {
+			t.Errorf("%v %q %v after %d requests, slept %v", resp, hint, err, sent, c.slept)
+		}
+	})
+	t.Run("resend", func(t *testing.T) {
+		r, c := testRetrier(t, "scala-cli", "1.19.0", nil)
+		sent := 0
+		reset := func() (*http.Response, string, error) {
+			sent++
+			c.advance(31 * time.Second)
+			return nil, "", &net.OpError{Op: "read", Err: errors.New("connection reset by peer")}
+		}
+		if _, _, err := r.do(t.Context(), u, reset); err == nil || sent != 1 {
+			t.Errorf("%v after %d requests", err, sent)
+		}
+	})
+}
+
+// clockBody is a 503 body whose reading takes d.
+type clockBody struct {
+	c    *testClock
+	d    time.Duration
+	done bool
+}
+
+func (b *clockBody) Read(p []byte) (int, error) {
+	if !b.done {
+		b.done = true
+		b.c.advance(b.d)
+	}
+	return 0, io.EOF
+}
+func (b *clockBody) Close() error { return nil }
+
+// No request goes to a host while its pause runs, also once another answer
+// cleared the Retry-After it was too long for, or a request to it used up
+// its retries: it fails without being sent when jvmup would wait longer
+// than it does, as coursier's HostThrottle and Retry (2.1.27) fail it when
+// past their budget (#44).
+func TestRetryNoRequestDuringPause(t *testing.T) {
+	u, _ := url.Parse("https://repo.example/m2/x")
+	for _, tc := range []struct {
+		name   string
+		gaveUp bool
+		left   time.Duration
+		sent   int
+		err    string
+	}{
+		{"pause longer than jvmup waits", false, 60 * time.Second, 0, "not sent: the repository is rate limited for 1m0s more; jvmup waits at most 15s"},
+		{"host that used up its retries", true, 3 * time.Second, 0, "used up its retries"},
+		{"short pause is waited for", false, 3 * time.Second, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, c := testRetrier(t, "mill", "1.4.1", nil)
+			h := r.host(u)
+			h.notBefore, h.gaveUp = c.Now().Add(tc.left), tc.gaveUp
+			sent := 0
+			ok := func() (*http.Response, string, error) {
+				sent++
+				if c.Now().Before(h.notBefore) {
+					t.Errorf("sent during the pause")
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody}, "", nil
+			}
+			_, _, err := r.do(t.Context(), u, ok)
+			if sent != tc.sent || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%v after %d requests", err, sent)
+			}
+		})
 	}
 }

@@ -2004,7 +2004,9 @@ To stay fast, jvmup is bounded where coursier is not: it waits at most
 no attempt after 30 s (so at the default `--timeout` of 20 s a request
 that times out is tried twice, not 5 times), and once a host used up a
 request's retries, the next requests to it are asked once, until it
-answers without an error. The error says why it stopped, for example
+answers without an error. As in coursier, no request goes to a host while
+its pause runs: one whose pause is longer than jvmup waits fails without
+being sent, saying so. The error says why it stopped, for example
 `metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
 makes)`. Maven and Gradle builds are asked once.
 

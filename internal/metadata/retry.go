@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -379,7 +380,7 @@ func scalaDuration(s string) (d time.Duration, ok, infinite bool) {
 		return 0, false, false
 	}
 	unit, found := scalaDurationUnits[strings.TrimSpace(s[i:])]
-	if !found || n < 0 || n*float64(unit) > math.MaxInt64 {
+	if !found || n < 0 || n*float64(unit) >= math.MaxInt64 {
 		return 0, false, false
 	}
 	return time.Duration(n * float64(unit)), true, false
@@ -483,29 +484,55 @@ func (e *retryError) Error() string { return e.err.Error() + e.note }
 func (e *retryError) Unwrap() error { return e.err }
 
 // backoff is the n-th (from 0) wait of a backoff from initial, multiplied
-// by mult each time, up to limit (0 for none).
+// by mult each time, up to limit (0 for none), at most the longest
+// duration.
 func backoff(initial time.Duration, mult float64, n int, limit time.Duration) time.Duration {
 	d := float64(initial) * math.Pow(mult, float64(n))
 	if limit > 0 && d > float64(limit) {
 		return limit
 	}
-	if d >= math.MaxInt64 {
-		return time.Duration(math.MaxInt64)
-	}
-	return time.Duration(d)
+	return clampDuration(d)
 }
 
+// clampDuration converts nanoseconds to a duration, the longest one when
+// they do not fit (a float conversion out of range differs between
+// platforms).
+func clampDuration(d float64) time.Duration {
+	if d >= math.MaxInt64 || math.IsNaN(d) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(max(d, 0))
+}
+
+// budget is what is left of jvmup's bounds on one request: its waits and
+// the time after which it starts no attempt.
+type budget struct {
+	start  time.Time
+	waited time.Duration
+	now    func() time.Time
+}
+
+// fits reports whether a wait of d stays within both bounds, compared with
+// what is left so that no sum overflows.
+func (b *budget) fits(d time.Duration) bool {
+	return d >= 0 && d <= maxRetryWait-b.waited && d <= maxRetryTime-b.now().Sub(b.start)
+}
+
+// late reports whether jvmup starts no further attempt.
+func (b *budget) late() bool { return b.now().Sub(b.start) >= maxRetryTime }
+
 // holdOff waits while the host holds coursier off: the pause is read again
-// after each wait, since another answer may have made it longer
-// meanwhile. A host that asked for too long a pause gets no request until
-// it is over, as in coursier: the error says so. jvmup sends the request
-// once its own wait limit is reached, or the host used up an earlier
-// request's retries.
-func (r *retrier) holdOff(ctx context.Context, h *hostState, gaveUp bool, waited *time.Duration) error {
+// after each wait, since another answer may have made it longer meanwhile.
+// As in coursier, no request is sent to the host before its pause is over:
+// one that asked for too long a pause, or whose pause outlasts what jvmup
+// or the tool waits, fails without being sent, and so does one to a host
+// that used up an earlier request's retries.
+func (r *retrier) holdOff(ctx context.Context, h *hostState, gaveUp bool, b *budget, deadline *time.Time) error {
 	p := r.policy
 	for {
 		r.mu.Lock()
-		left, tooLong, asked := h.notBefore.Sub(r.now()), h.tooLong, h.asked
+		now := r.now()
+		left, tooLong, asked := h.notBefore.Sub(now), h.tooLong, h.asked
 		r.mu.Unlock()
 		if left <= 0 {
 			return nil
@@ -513,25 +540,34 @@ func (r *retrier) holdOff(ctx context.Context, h *hostState, gaveUp bool, waited
 		if tooLong {
 			return fmt.Errorf("not sent: the repository asked to wait %v, longer than the %v %s waits, and %s waits for it to pass (%v left)", asked, p.maxRetryAfter, p.tool, p.tool, left.Round(time.Second))
 		}
+		if deadline.IsZero() {
+			*deadline = now.Add(p.maxThrottle)
+		}
 		wait := left + r.jitter(min(left, time.Second))
-		if gaveUp || *waited+wait > maxRetryWait {
-			return nil
+		switch {
+		case gaveUp:
+			return fmt.Errorf("not sent: the repository is rate limited for %v more, and an earlier request to it used up its retries", left.Round(time.Second))
+		case wait > deadline.Sub(now):
+			return fmt.Errorf("not sent: the repository is rate limited for %v more, longer than the %v %s waits", left.Round(time.Second), p.maxThrottle, p.tool)
+		case !b.fits(wait):
+			return fmt.Errorf("not sent: the repository is rate limited for %v more; jvmup waits at most %v, %s would wait", left.Round(time.Second), maxRetryWait, p.tool)
 		}
 		if err := r.sleep(ctx, wait); err != nil {
 			return err
 		}
-		*waited += wait
+		b.waited += wait
 	}
 }
 
 // sendOnce runs send, again at once where the JDK or coursier would: once
 // after a connection that failed after the request went out (resend), and
-// for coursier before 2.1.13 up to 3 more times after a TLS failure.
-func (r *retrier) sendOnce(ctx context.Context, send func() (*http.Response, string, error)) (*http.Response, string, error) {
+// for coursier before 2.1.13 up to 3 more times after a TLS failure; not
+// once jvmup starts no further attempt.
+func (r *retrier) sendOnce(ctx context.Context, b *budget, send func() (*http.Response, string, error)) (*http.Response, string, error) {
 	p := r.policy
 	resp, hint, err := send()
 	ssl, resent := p.sslRetries, false
-	for err != nil && ctx.Err() == nil {
+	for err != nil && ctx.Err() == nil && !b.late() {
 		switch f := classifyFailure(err); {
 		case f == resetFail && p.resend && !resent:
 			resent = true
@@ -556,23 +592,31 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	r.mu.Lock()
 	gaveUp := h.gaveUp
 	r.mu.Unlock()
-	start := r.now()
+	b := &budget{start: r.now(), now: r.now}
 	attempt, httpFailures, netFailures := 1, 0, 0
-	var waited time.Duration
 	var deadline time.Time
 	giveUp := func() {
 		r.mu.Lock()
 		h.gaveUp = true
 		r.mu.Unlock()
 	}
-	overBudget := func(wait time.Duration) bool {
-		return waited+wait > maxRetryWait || r.now().Sub(start)+wait > maxRetryTime
-	}
+	// The last answer, for when jvmup stops before the next attempt.
+	var lastResp *http.Response
+	var lastHint string
+	var lastErr error
+	lateNote := fmt.Sprintf(" (after %%d attempts; jvmup starts none after %v, %s would try again)", maxRetryTime, p.tool)
 	for {
-		if err := r.holdOff(ctx, h, gaveUp, &waited); err != nil {
+		if err := r.holdOff(ctx, h, gaveUp, b, &deadline); err != nil {
 			return nil, "", err
 		}
-		resp, hint, err := r.sendOnce(ctx, send)
+		if attempt > 1 && b.late() {
+			giveUp()
+			if lastErr != nil {
+				return nil, "", &retryError{lastErr, fmt.Sprintf(lateNote, attempt-1)}
+			}
+			return lastResp, lastHint + fmt.Sprintf(lateNote, attempt-1), nil
+		}
+		resp, hint, err := r.sendOnce(ctx, b, send)
 		if err != nil {
 			f := classifyFailure(err)
 			if ctx.Err() != nil || f == notNetwork || p.errKind == nil || !p.errKind(f) {
@@ -586,7 +630,7 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			switch {
 			case attempt >= p.attempts:
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
-			case overBudget(wait):
+			case !b.fits(wait):
 				note = fmt.Sprintf(" (after %d attempts; jvmup stops retrying after %v, %s would try again)", attempt, maxRetryTime, p.tool)
 			}
 			if note != "" {
@@ -596,16 +640,17 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			if err := r.sleep(ctx, wait); err != nil {
 				return nil, "", err
 			}
-			waited += wait
+			b.waited += wait
 			netFailures++
 			attempt++
+			lastResp, lastHint, lastErr = nil, "", err
 			continue
 		}
 		kind := p.kind(resp.StatusCode)
-		now := r.now()
 		if kind != throttled {
-			// The host answers again: coursier's pause starts over, and
-			// jvmup retries it again.
+			// The host answers again: coursier's own pause starts over
+			// (HostThrottle.succeeded; a Retry-After still running stays),
+			// and jvmup retries it again.
 			r.mu.Lock()
 			h.pause, h.tooLong = p.throttleDelay, false
 			if kind == final {
@@ -619,6 +664,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if gaveUp {
 			return resp, hint + " (not retried: an earlier request to this host was, without success)", nil
 		}
+		// Read what is left of the answer first: it counts against the
+		// time jvmup gives the request, and it is kept for the error.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		now := r.now()
 		var wait time.Duration
 		note := ""
 		switch kind {
@@ -642,7 +693,10 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			tooLong := hasRA && ra > p.maxRetryAfter
 			if !h.notBefore.After(now) {
 				ours := h.pause
-				h.pause = min(time.Duration(float64(ours)*p.multiplier), p.throttleMax)
+				h.pause = clampDuration(float64(ours) * p.multiplier)
+				if p.throttleMax > 0 {
+					h.pause = min(h.pause, p.throttleMax)
+				}
 				h.tooLong = tooLong
 				h.notBefore = now.Add(max(ra, ours))
 			} else {
@@ -663,23 +717,22 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			switch {
 			case tooLong:
 				note = fmt.Sprintf(" (the repository asked to wait %v, longer than the %v %s waits)", ra, p.maxRetryAfter, p.tool)
-			case now.Add(wait).After(deadline):
+			case wait > deadline.Sub(now):
 				note = fmt.Sprintf(" (rate limited for longer than the %v %s waits)", p.maxThrottle, p.tool)
 			}
 		}
-		if note == "" && overBudget(wait) {
+		if note == "" && !b.fits(wait) {
 			note = fmt.Sprintf(" (jvmup stops retrying after %v; %s would wait longer)", maxRetryWait, p.tool)
 		}
 		if note != "" {
 			giveUp()
 			return resp, hint + note, nil
 		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
 		if err := r.sleep(ctx, wait); err != nil {
 			return nil, "", err
 		}
-		waited += wait
+		b.waited += wait
+		lastResp, lastHint, lastErr = resp, hint, nil
 	}
 }
 
