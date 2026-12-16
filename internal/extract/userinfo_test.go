@@ -305,7 +305,15 @@ func TestMoveUserinfoNestedURLInQuery(t *testing.T) {
 			t.Errorf("%s: repository %+v, build %+v", raw, r, p.Build)
 		}
 	}
-	p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://cdn.example.com/m2?x=1"}}}}}
+	// Raw user information in the nested URL: the repository is left out,
+	// as for any URL whose @ may have moved its host, and no output has
+	// the password.
+	p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://u:S3CR3T1@cdn.example.com/m2"}}}}}
+	MoveUserinfo(p)
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "S3CR3T1") || len(p.Modules[0].Repositories) != 0 {
+		t.Errorf("raw nested user information: %s", data)
+	}
+	p = &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://cdn.example.com/m2?x=1"}}}}}
 	MoveUserinfo(p)
 	if r := p.Modules[0].Repositories[0]; r.QueryCredentials != "" || !strings.Contains(r.URL, "cdn.example.com") {
 		t.Errorf("a nested URL without credentials: %+v", r)

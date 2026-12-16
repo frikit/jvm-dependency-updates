@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestText(t *testing.T) {
@@ -379,6 +380,28 @@ func TestNestedURLInQuery(t *testing.T) {
 		if got := NestedCredentials(v); got != want {
 			t.Errorf("NestedCredentials(%q) = %v", v, got)
 		}
+	}
+}
+
+// Nested and encoded URLs in a query take time linear in their length:
+// decoding each value again inside the next took exponential time.
+func TestNestedURLInQueryLinear(t *testing.T) {
+	in := "GET https://repo.example/m2?n=" + strings.Repeat("%3A//?a=", 2000) + "%" + strings.Repeat("25", 60) +
+		" https://repo.example/m2?n=" + strings.Repeat("https://x.example/?a=", 2000) + "https://y.example/?token=S3CR3T1"
+	done := make(chan string, 1)
+	go func() { done <- Text(in) }()
+	select {
+	case got := <-done:
+		if strings.Contains(got, "S3CR3T1") {
+			t.Errorf("token kept: %.200q", got[len(got)-200:])
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Text takes more than 10s")
+	}
+	// Deeper than four URLs, a value with credentials is masked whole.
+	deep := "https://repo.example/m2?n=" + strings.Repeat("https://x.example/?a=", 6) + "https://y.example/?token=S3CR3T1"
+	if got := Text(deep); strings.Contains(got, "S3CR3T1") {
+		t.Errorf("deep: %q", got)
 	}
 }
 

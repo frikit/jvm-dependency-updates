@@ -150,15 +150,19 @@ var queryParam = regexp.MustCompile("[?&]([^=&#?\\s\"'`<>]+)=([^&#\\s\\v\"`<>]*)
 // unless one opened the URL (build output quotes URLs in '...'): then the
 // last one before whitespace closes it. One at the end of a value closes
 // a quote too.
-func queryCredentials(s string) []span {
+func queryCredentials(s string) []span { return nestedQueryCredentials(s, 0) }
+
+// nestedQueryCredentials is queryCredentials for a query depth URLs deep in
+// the values of another's parameters; deeper than 4, values are masked whole.
+func nestedQueryCredentials(s string, depth int) []span {
 	var spans []span
 	for _, m := range queryParam.FindAllStringSubmatchIndex(s, -1) {
 		if !CredentialParam(s[m[2]:m[3]]) {
 			// A URL as the value: its own credential parameters, which
 			// this value took in, and one percent-encoded whole.
 			v := s[m[4]:m[5]]
-			if strings.Contains(v, "://") {
-				for _, sp := range queryCredentials(v) {
+			if strings.Contains(v, "://") && depth < 4 {
+				for _, sp := range nestedQueryCredentials(v, depth+1) {
 					spans = append(spans, span{start: m[4] + sp.start, end: m[4] + sp.end, mask: true})
 				}
 			} else if NestedCredentials(v) {
@@ -186,11 +190,13 @@ func queryCredentials(s string) []span {
 
 // NestedCredentials reports whether query value v is a URL with
 // credentials, as written or percent-decoded (up to three times): user
-// information, or credential parameters in its own query, which may hold
-// another such URL.
+// information, or a credential parameter anywhere in it, in the query of
+// a URL it holds too. It takes time linear in v.
 func NestedCredentials(v string) bool {
 	for range 4 {
-		if strings.Contains(v, "://") && (HasUserinfo(v) || nestedQuery(v)) {
+		if strings.Contains(v, "://") && (HasUserinfo(v) || slices.ContainsFunc(paramName.FindAllStringSubmatch(v, -1), func(m []string) bool {
+			return CredentialParam(m[1])
+		})) {
 			return true
 		}
 		d, err := url.QueryUnescape(v)
@@ -202,16 +208,9 @@ func NestedCredentials(v string) bool {
 	return false
 }
 
-// nestedQuery reports whether s has a credential parameter, or a value that
-// NestedCredentials finds one in.
-func nestedQuery(s string) bool {
-	for _, m := range queryParam.FindAllStringSubmatchIndex(s, -1) {
-		if CredentialParam(s[m[2]:m[3]]) || NestedCredentials(s[m[4]:m[5]]) {
-			return true
-		}
-	}
-	return false
-}
+// paramName matches the name of each parameter of each query in a text,
+// a query in the value of another's parameter too.
+var paramName = regexp.MustCompile("[?&]([^=&#?\\s\"'`<>]+)=")
 
 // quotedURL reports whether an apostrophe that no other closes opens the
 // word of s that i is in.

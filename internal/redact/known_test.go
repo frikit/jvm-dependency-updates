@@ -127,6 +127,7 @@ func FuzzSecret(f *testing.F) {
 	f.Add("s3cret value/x", "x https://u:", "@h/m2")
 	f.Add("abcdef", "abcde", "fabcdef")
 	f.Add(`"-Dp.password=`, `Picked up JAVA_TOOL_OPTIONS: `, `" x`)
+	f.Add("alpha+bravo", "GET https://repo.example/m2?next=https://cdn.example/m2?token=", "&x=%3A//?a=%2525 y")
 	f.Fuzz(func(t *testing.T, v, before, after string) {
 		if len(v) < MinSecret || strings.ContainsAny(v, "*\r\n") || placeholder.MatchString(v) {
 			t.Skip()
