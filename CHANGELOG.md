@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+## 0.12.2 — 2026-12-16
+
+### Fixed
+
+- Integration tests (`JVMUP_INTEGRATION=1`) no longer leave test-server or
+  placeholder entries in the developer's caches. sbt, Mill and scala-cli use
+  a cache of the tests' own, `jvmup-integration-tests` in the user cache
+  folder (pruned of test-server entries when no other test process uses it,
+  or a private one in the temp folder). The Maven test uses a local
+  repository inside its build, and Gradle and Mill leave no daemons (#47).
+
 ## 0.12.1 — 2026-12-16
 
 ### Fixed
