@@ -2004,7 +2004,13 @@ uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 rules_jvm_external. For Pants, the version is the one the `pants`
 launcher runs: `PANTS_VERSION` when it is set and not empty, else
 `[GLOBAL].pants_version` of `pants.toml` (the launcher reads no other
-config file; from scie-pants' source). A version jvmup does not know
+config file; from scie-pants' source). For Bazel, it is the coursier
+that `COURSIER_URL` names in place of rules_jvm_external's own, with
+`COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
+download is checked against its own launcher's checksum), read from the
+URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
+version gets a warning and rules_jvm_external's own (from the sources of
+6.7, 6.10 and 7.3; not run). A version jvmup does not know
 (Bazel and bleep builds, scala-cli, a Pants build that pins none, a model
 without one) is taken as the latest.
 

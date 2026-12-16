@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -32,6 +33,33 @@ type bazelSetup struct {
 	lookupEnv func(string) (string, bool)
 	// warnings are .bazelrc problems.
 	warnings []string
+	// coursier is the version of the coursier launcher COURSIER_URL and
+	// COURSIER_SHA256 put in place of rules_jvm_external's own, "" when
+	// they do not.
+	coursier string
+}
+
+// coursierURLVersion finds a coursier version in the URL of a coursier
+// launcher: .../download/v2.1.26/coursier.jar, .../2.1.25-M19/... or
+// coursier-2.1.24.jar.
+var coursierURLVersion = regexp.MustCompile(`(?:^|[/_-])v?(2\.\d+\.\d+(?:-M\d+|-RC\d+)?)(?:[/._-]|$)`)
+
+// overrideCoursier reads the coursier launcher COURSIER_URL names, which
+// rules_jvm_external downloads first, checked against COURSIER_SHA256
+// from 6.10 (get_coursier_sha256; before, against its own launcher's
+// checksum, so only a copy of that launcher can be used). From the
+// sources of 6.7, 6.10 and 7.3; not run.
+func (b *bazelSetup) overrideCoursier() {
+	u, set := b.lookupEnv("COURSIER_URL")
+	sum, summed := b.lookupEnv("COURSIER_SHA256")
+	if !set || !summed || strings.TrimSpace(sum) == "" || b.before("6.10") {
+		return
+	}
+	if m := coursierURLVersion.FindStringSubmatch(u); m != nil {
+		b.coursier = m[1]
+		return
+	}
+	b.warnings = append(b.warnings, "COURSIER_URL names no coursier version jvmup can read; its lookups retry as rules_jvm_external's own coursier does")
 }
 
 // newBazelSetup reads the Bazel version and the .bazelrc files of a build.
@@ -65,6 +93,7 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 		env = bazelLatin1Env(env)
 	}
 	b.lookupEnv = env
+	b.overrideCoursier()
 	return b
 }
 

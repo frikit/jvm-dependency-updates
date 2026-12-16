@@ -447,3 +447,49 @@ func TestBazelMirrors(t *testing.T) {
 		})
 	}
 }
+
+// COURSIER_URL and, from rules_jvm_external 6.10, COURSIER_SHA256 put
+// another coursier launcher in place of rules_jvm_external's (2.1.24):
+// the lookups retry as that coursier does (from the sources of 6.7, 6.10
+// and 7.3) (#44).
+func TestBazelCoursierOverride(t *testing.T) {
+	unsetEnv(t, "COURSIER_URL", "COURSIER_SHA256", "USE_BAZEL_VERSION")
+	for _, tc := range []struct {
+		name, rje, url, sum string
+		want               coursierRetry
+		name2, warning     string
+	}{
+		{name: "own launcher", rje: "7.3", want: csNone, name2: "rules_jvm_external 7.3"},
+		{name: "a release", rje: "7.3", url: "https://github.com/coursier/coursier/releases/download/v2.1.26/coursier.jar", sum: "abc", want: cs226, name2: "rules_jvm_external 7.3 with coursier 2.1.26"},
+		{name: "a milestone", rje: "6.10", url: "https://mirror.example/coursier/2.1.25-M23/coursier.jar", sum: "abc", want: csM24, name2: "rules_jvm_external 6.10 with coursier 2.1.25-M23"},
+		{name: "an old one", rje: "7.3", url: "https://mirror.example/coursier-2.1.8.jar", sum: "abc", want: csSSL},
+		{name: "without COURSIER_SHA256", rje: "7.3", url: "https://github.com/coursier/coursier/releases/download/v2.1.26/coursier.jar", want: csNone},
+		{name: "before 6.10, the checksum is its own", rje: "6.9", url: "https://github.com/coursier/coursier/releases/download/v2.1.26/coursier.jar", sum: "abc", want: csNone},
+		{name: "no version in the URL", rje: "7.3", url: "https://mirror.example/latest/coursier.jar", sum: "abc", want: csNone, warning: "COURSIER_URL names no coursier version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rc := ""
+			if tc.url != "" {
+				rc += "common --repo_env=COURSIER_URL=" + tc.url + "\n"
+			}
+			if tc.sum != "" {
+				rc += "common --repo_env=COURSIER_SHA256=" + tc.sum + "\n"
+			}
+			writeFiles(t, dir, map[string]string{".bazelrc": rc, ".bazelversion": "8.4.2\n"})
+			opts := Options{Tool: "bazel", ProjectDir: dir, HomeDir: t.TempDir(), Build: &model.BuildConfig{RulesJVMExternal: tc.rje}}
+			b := newBazelSetup(opts, opts.HomeDir)
+			s := &settings{bazel: b}
+			cs, name, ok := coursierFor("bazel", toolCoursierVersion(opts, s), b.rje, true)
+			if !ok || cs != tc.want || tc.name2 != "" && name != tc.name2 {
+				t.Errorf("%v %q, want %v %q", cs, name, tc.want, tc.name2)
+			}
+			if got := strings.Join(b.warnings, "\n"); tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
+	}
+	if !coursierHTTPSOnly("bazel", "2.1.27") || coursierHTTPSOnly("bazel", "2.1.26") || coursierHTTPSOnly("bazel", "") {
+		t.Error("https-only default of an overriding coursier")
+	}
+}

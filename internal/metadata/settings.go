@@ -302,7 +302,7 @@ func readSettings(opts Options) (s settings, err error) {
 	// tool's coursier: HTTPS only from 2.1.27, any scheme before
 	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
 	// which sends them over HTTP).
-	httpsOnly := coursierHTTPSOnly(opts.Tool, opts.ToolVersion)
+	httpsOnly := coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s))
 	for i := range s.coursier {
 		if !s.coursier[i].httpsOnlySet {
 			s.coursier[i].httpsOnly = httpsOnly

@@ -123,7 +123,9 @@ const maxRetryTime = 30 * time.Second
 // and its name for messages; ok is false for a tool that does not resolve
 // with coursier. bazelRJE is the rules_jvm_external version of a Bazel
 // build ("" when not known), bazelCoursier whether it resolves with
-// coursier. An unknown version is taken as the latest.
+// coursier; for Bazel, toolVersion is the coursier version that replaces
+// rules_jvm_external's (bazelSetup.coursier), "" for its own. An unknown
+// version is taken as the latest.
 func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs coursierRetry, name string, ok bool) {
 	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
@@ -204,12 +206,32 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs cou
 		if bazelRJE != "" {
 			name += " " + bazelRJE
 		}
+		if v != "" {
+			return coursierClass(v), name + " with coursier " + v, true
+		}
 		if bazelRJE != "" && version.Compare(bazelRJE, "6.7") < 0 {
 			return csSSL, name, true
 		}
 		return csNone, name, true
 	}
 	return 0, "", false
+}
+
+// coursierClass is the retry behaviour of a coursier version.
+func coursierClass(v string) coursierRetry {
+	switch {
+	case version.Compare(v, "2.1.13") < 0:
+		return csSSL
+	case version.Compare(v, "2.1.25-M20") < 0:
+		return csNone
+	case version.Compare(v, "2.1.25-M25") < 0:
+		return csM24
+	case version.Compare(v, "2.1.25-M26") < 0:
+		return csM25
+	case version.Compare(v, "2.1.26") < 0:
+		return csM26
+	}
+	return cs226
 }
 
 // coursierReleasesOnRetryable reports whether the tool's coursier sends
@@ -236,9 +258,12 @@ func coursierHTTPSOnly(tool, toolVersion string) bool {
 		return !before("1.4.0")
 	case "scala-cli":
 		return !before("1.20.0")
-	case "bleep", "pants", "bazel":
-		// bleep 1.0.0-RC2: 2.1.26; Pants and rules_jvm_external: 2.1.24
-		// at the latest.
+	case "bazel":
+		// rules_jvm_external: 2.1.24 at the latest; toolVersion is the
+		// coursier that replaces it.
+		return v != "" && version.Compare(v, "2.1.27") >= 0
+	case "bleep", "pants":
+		// bleep 1.0.0-RC2: 2.1.26; Pants: 2.1.24 at the latest.
 		return false
 	}
 	return true
@@ -807,6 +832,18 @@ func defaultJitter(limit time.Duration) time.Duration {
 // defaultRetrier is the retrier of a client for opts, once its settings
 // are read: coursier's environment is the tool's (Pants and Bazel set
 // their own), its properties those of the JVM it runs in.
+// toolCoursierVersion is the version coursierFor takes: the tool's, and
+// for Bazel the coursier that replaces rules_jvm_external's, if any.
+func toolCoursierVersion(opts Options, s *settings) string {
+	if opts.Tool == "bazel" {
+		if s.bazel == nil {
+			return ""
+		}
+		return s.bazel.coursier
+	}
+	return opts.ToolVersion
+}
+
 func defaultRetrier(opts Options, s *settings, home string) *retrier {
 	rje, coursier := "", true
 	lookupEnv := toolEnv(opts)
@@ -827,7 +864,7 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 			props[k] = v.value
 		}
 	}
-	p := retryPolicyFor(opts.Tool, opts.ToolVersion, lookupEnv, props, rje, coursier)
+	p := retryPolicyFor(opts.Tool, toolCoursierVersion(opts, s), lookupEnv, props, rje, coursier)
 	if p == nil {
 		return nil
 	}

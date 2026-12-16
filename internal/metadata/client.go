@@ -226,7 +226,7 @@ func (c *Client) init() {
 	if c.settings.bazel != nil {
 		rje, resolver = c.settings.bazel.rje, c.settings.bazel.resolver == "coursier"
 	}
-	c.retryableAsks = coursierReleasesOnRetryable(c.opts.Tool, c.opts.ToolVersion, rje, resolver)
+	c.retryableAsks = coursierReleasesOnRetryable(c.opts.Tool, toolCoursierVersion(c.opts, &c.settings), rje, resolver)
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
