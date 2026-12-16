@@ -173,7 +173,8 @@ they were set; for other tools `-Dhttps.proxyHost`, the legacy
 `-DproxyHost` or `-DsocksProxyHost` in `JAVA_TOOL_OPTIONS` and the tool's
 options files; for Mill, scala-cli, Pants and Bazel also the
 `settings.xml` proxy and the scala-cli `httpProxy` setting that coursier
-applies, and for Bazel `https_proxy` as rules_jvm_external reads it (see
+applies, and for Bazel `https_proxy` as rules_jvm_external reads it,
+`--repo_env` in `.bazelrc` included (see
 [proxies](repositories-and-credentials.md#proxies) for every source). The
 error names the proxy used and where it was set,
 `(through proxy proxy.example.com:3128 from settings.xml proxy corp)` or

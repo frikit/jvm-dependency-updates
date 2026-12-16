@@ -614,66 +614,6 @@ func mavenMajorMinor(version string) (major, minor int) {
 	return major, minor
 }
 
-// bazelProxyProperties adds the JVM options rules_jvm_external (5.0 to
-// 7.x, private/proxy.bzl) makes of http_proxy, https_proxy and no_proxy for
-// coursier, after COURSIER_OPTS. The lower-case variable wins, even when
-// empty. It parses the URLs its own way: the user is the text before the
-// first ":" of what comes before the last "@", the password the rest (or
-// the user again, without ":"), the host what follows the last "@" up to a
-// ":" (a path stays when there is no port), and no_proxy's commas become |
-// with a leading "." turned into "*.". http_proxy serves http only.
-func bazelProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (string, bool)) {
-	get := func(name string) (string, string) {
-		if v, ok := lookupEnv(name); ok {
-			return v, name
-		}
-		upper := strings.ToUpper(name)
-		v, _ := lookupEnv(upper)
-		return v, upper
-	}
-	for _, scheme := range []string{"http", "https"} {
-		v, name := get(scheme + "_proxy")
-		if v == "" {
-			continue
-		}
-		source := name + ", through rules_jvm_external"
-		set := func(key, value string) {
-			if value != "" {
-				props[scheme+"."+key] = jvmProperty{value, source}
-			}
-		}
-		set("proxyProtocol", scheme)
-		rest := v
-		if _, after, ok := strings.Cut(v, "://"); ok {
-			rest = after
-		}
-		if i := strings.LastIndex(rest, "@"); i >= 0 {
-			user, password, ok := strings.Cut(rest[:i], ":")
-			if !ok {
-				password = user
-			}
-			set("proxyUser", user)
-			set("proxyPassword", password)
-		}
-		netloc := rest[strings.LastIndex(rest, "@")+1:]
-		host, _, _ := strings.Cut(netloc, ":")
-		set("proxyHost", host)
-		netloc, _, _ = strings.Cut(rest, "/")
-		netloc = netloc[strings.LastIndex(netloc, "@")+1:]
-		if _, after, ok := strings.Cut(netloc, ":"); ok {
-			port, _, _ := strings.Cut(after, ":")
-			set("proxyPort", port)
-		}
-	}
-	if v, name := get("no_proxy"); v != "" {
-		if strings.HasPrefix(v, ".") {
-			v = "*" + v
-		}
-		v = strings.ReplaceAll(strings.ReplaceAll(v, ",", "|"), "|.", "|*.")
-		props["http.nonProxyHosts"] = jvmProperty{v, name + ", through rules_jvm_external"}
-	}
-}
-
 // millLocalProperty are the first parts of the property names Mill's JVM
 // launcher does not pass on (ClientUtil.getUserSetProperties, Mill 1.4.1).
 var millLocalProperty = map[string]bool{"path": true, "line": true, "native": true, "sun": true, "os": true, "java": true, "file": true, "jdk": true, "user": true}

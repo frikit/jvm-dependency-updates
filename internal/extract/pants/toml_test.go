@@ -16,6 +16,13 @@ func dumpTOML(m map[string]tomlValue) string {
 	var out []string
 	for _, k := range keys {
 		v := m[k]
+		if v.isTable {
+			// Tables show only when empty.
+			if !slices.ContainsFunc(keys, func(o string) bool { return strings.HasPrefix(o, k+".") }) {
+				out = append(out, k+"={}")
+			}
+			continue
+		}
 		if v.isList {
 			out = append(out, fmt.Sprintf("%s=%q", k, v.list))
 		} else {
@@ -37,12 +44,12 @@ func TestReadTOML(t *testing.T) {
 		{"bare values keep their text", "a = 1\nb = true\nc = 1979-05-27T07:32:00Z\nd = 3.5 # c\n", `a="1" b="true" c="1979-05-27T07:32:00Z" d="3.5"`},
 		{"arrays", "a = [\n  \"x\", # c\n  'y',\n]\nb = []\n", `a=["x" "y"] b=[]`},
 		// Tables inside arrays leave a key under "[]" that nothing looks up.
-		{"nested arrays and numbers are skipped", "a = [[\"x\"], 1, \"y\", {k = \"v\"}]\n", `a=["y"] a.[].k="v"`},
+		{"nested arrays and numbers are skipped", "a = [[\"x\"], 1, \"y\", {k = \"v\"}]\n", `a=["y"]`},
 		// A bare value runs to the next , ] } or #, so a missing comma
 		// between bare values in an inline table goes unnoticed.
 		{"lenient bare values", "a = { b = 1 c = 2 }\n", `a.b="1 c = 2"`},
 		{"inline tables", "a = { b = \"x\", c = { d = ['y'] } }\n", `a.b="x" a.c.d=["y"]`},
-		{"empty inline table", "a = {}\n", ``},
+		{"empty inline table", "a = {}\n[b]\n", `a={} b={}`},
 		{"escapes", `a = "q\"b\\t\t\n\r\b\f"` + "\n", "a=\"q\\\"b\\\\t\\t\\n\\r\\b\\f\""},
 		{"literal string keeps backslashes", `a = 'C:\Users\x'` + "\n", `a="C:\\Users\\x"`},
 		{"multi-line basic", "a = \"\"\"\nx\ny\"\"\"\nb = 1\n", `a="x\ny" b="1"`},

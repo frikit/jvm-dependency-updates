@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -62,6 +63,14 @@ type reader struct {
 	// (jvmup export).
 	skipCredentials bool
 	credentials     []model.Credential
+	// rje is the rules_jvm_external version the build names ("" when not
+	// known); rjeOverridden is set when a MODULE.bazel override other than
+	// single_version_override replaces the module.
+	rje           string
+	rjeOverridden bool
+	// resolvers are the resolvers of the installs, in order, without
+	// repeats.
+	resolvers []string
 }
 
 func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
@@ -92,9 +101,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, fmt.Errorf("no rules_jvm_external maven.install, maven.artifact or maven_install found in %s; "+
 			"bazel_dep modules come from the Bazel Central Registry and are not checked", root)
 	}
+	resolver := r.resolver()
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, Warnings: r.warnings}
-	if len(r.credentials) > 0 {
-		p.Build = &model.BuildConfig{Credentials: r.credentials}
+	if !opts.SkipBuildConfig {
+		p.Build = &model.BuildConfig{Credentials: r.credentials, RulesJVMExternal: r.rje, BazelResolver: resolver}
 	}
 	for _, in := range r.installs {
 		p.Modules = append(p.Modules, in.finish())
@@ -166,6 +176,9 @@ func (r *reader) moduleFile(file string, optional bool) error {
 			self = name.Kind == starlark.String && name.Str == "rules_jvm_external"
 			continue
 		}
+		if r.moduleVersion(c) {
+			continue
+		}
 		if c.Func == "use_extension" && c.Target != "" {
 			bzl, _ := c.Arg("extension_bzl_file", 0)
 			name, _ := c.Arg("extension_name", 1)
@@ -218,6 +231,9 @@ func (r *reader) workspace(file string, data []byte) error {
 	if err != nil {
 		return err
 	}
+	for _, c := range f.Calls {
+		r.workspaceVersion(c)
+	}
 	installFuncs := []string{"maven_install"}
 	for _, c := range f.Calls {
 		if c.Func != "load" || len(c.Args) == 0 || !strings.Contains(c.Args[0].Str, "rules_jvm_external") {
@@ -263,6 +279,17 @@ func (r *reader) name(file string, c *starlark.Call) string {
 }
 
 func (r *reader) readInstall(file string, c *starlark.Call, in *install, bzlmod bool) {
+	resolver := "coursier"
+	if v, ok := c.Arg("resolver", -1); ok {
+		if s, unknown := buildfiles.Text(v); unknown == "" && s != "" {
+			resolver = s
+		} else {
+			r.warn(file, c.Line, "resolver could not be evaluated; the coursier resolver is assumed")
+		}
+	}
+	if !slices.Contains(r.resolvers, resolver) {
+		r.resolvers = append(r.resolvers, resolver)
+	}
 	if v, ok := c.Arg("repositories", -1); ok {
 		r.repositories(file, c, v, in)
 	} else if bzlmod {
@@ -385,14 +412,16 @@ func (r *reader) specCredential(file string, spec starlark.Value, repo model.Rep
 }
 
 // credential records the user and password of a repository URL such as
-// https://user:pass@host/path, which rules_jvm_external sends to that
-// repository. The model keeps the URL without them.
+// https://user:pass@host/path, which rules_jvm_external's coursier sends to
+// that repository as written, percent escapes kept, as UTF-8 (observed
+// with rules_jvm_external 6.7 on Bazel 7 and 8). The model keeps the URL
+// without them.
 func (r *reader) credential(file, raw string, repo model.Repository) {
-	user, password, host, ok := buildfiles.Userinfo(raw)
+	user, password, u, ok := buildfiles.RawUserinfo(raw)
 	if !ok || r.skipCredentials {
 		return
 	}
-	c := model.Credential{RepositoryID: repo.ID, Host: host, Username: user, Password: password,
+	c := model.Credential{RepositoryID: repo.ID, Host: strings.ToLower(u.Host), Username: user, Password: password,
 		Source: "the repository URL in " + buildfiles.Rel(r.root, file)}
 	if !slices.ContainsFunc(r.credentials, func(have model.Credential) bool {
 		return have.RepositoryID == c.RepositoryID && have.Host == c.Host && have.Username == c.Username && have.Password == c.Password
@@ -517,4 +546,106 @@ func labelPath(root string, v starlark.Value) (string, bool) {
 		return "", false
 	}
 	return filepath.Join(root, filepath.FromSlash(pkg), filepath.FromSlash(name)), true
+}
+
+// moduleVersion reads the rules_jvm_external version of a MODULE.bazel
+// call: bazel_dep(name = "rules_jvm_external", version = ...), which
+// single_version_override(version = ...) replaces. Bazel's version
+// resolution may pick a later version that another module asks for; jvmup
+// takes the one the build names. archive_override, git_override and
+// local_path_override leave the version unknown.
+func (r *reader) moduleVersion(c *starlark.Call) bool {
+	arg := func(name string) string {
+		v, ok := c.Arg(name, -1)
+		if !ok || v.Kind != starlark.String || v.Unknown != "" {
+			return ""
+		}
+		return v.Str
+	}
+	switch c.Func {
+	case "bazel_dep":
+		if arg("name") == "rules_jvm_external" && !r.rjeOverridden {
+			r.rje = arg("version")
+		}
+	case "single_version_override":
+		if arg("module_name") == "rules_jvm_external" && arg("version") != "" {
+			r.rje, r.rjeOverridden = arg("version"), true
+		}
+	case "archive_override", "git_override", "local_path_override":
+		if arg("module_name") == "rules_jvm_external" {
+			r.rje, r.rjeOverridden = "", true
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+var (
+	// rjePrefix is the folder a release archive unpacks to.
+	rjePrefix = regexp.MustCompile(`^rules_jvm_external-([0-9][0-9A-Za-z.+-]*)$`)
+	// rjeURL matches the GitHub archive and release URLs of a version.
+	rjeURL = regexp.MustCompile(`/(?:archive/(?:refs/tags/)?([0-9][0-9A-Za-z.+-]*?)\.(?:zip|tar\.gz)|releases/download/([0-9][^/]*)/)`)
+)
+
+// workspaceVersion reads the rules_jvm_external version from the WORKSPACE
+// rule that fetches it: an http_archive's strip_prefix or URL, or a
+// git_repository's tag.
+func (r *reader) workspaceVersion(c *starlark.Call) {
+	if c.Func != "http_archive" && c.Func != "git_repository" && c.Func != "local_repository" {
+		return
+	}
+	if name, _ := c.Arg("name", -1); name.Kind != starlark.String || name.Str != "rules_jvm_external" || r.rje != "" {
+		return
+	}
+	text := func(name string) string {
+		v, ok := c.Arg(name, -1)
+		if !ok {
+			return ""
+		}
+		s, unknown := buildfiles.Text(v)
+		if unknown != "" {
+			return ""
+		}
+		return s
+	}
+	if m := rjePrefix.FindStringSubmatch(text("strip_prefix")); m != nil {
+		r.rje = m[1]
+		return
+	}
+	if c.Func == "git_repository" {
+		r.rje = strings.TrimPrefix(text("tag"), "v")
+		return
+	}
+	var urls []string
+	if u := text("url"); u != "" {
+		urls = append(urls, u)
+	}
+	if v, ok := c.Arg("urls", -1); ok && (v.Kind == starlark.List || v.Kind == starlark.Tuple) {
+		for _, it := range v.Items {
+			if s, unknown := buildfiles.Text(it); unknown == "" {
+				urls = append(urls, s)
+			}
+		}
+	}
+	for _, u := range urls {
+		if m := rjeURL.FindStringSubmatch(u); m != nil {
+			r.rje = m[1] + m[2]
+			return
+		}
+	}
+}
+
+// resolver is the resolver jvmup follows for proxies and mirrors: the one
+// every install uses, else coursier (the default) with a warning.
+func (r *reader) resolver() string {
+	switch len(r.resolvers) {
+	case 0:
+		return "coursier"
+	case 1:
+		return r.resolvers[0]
+	}
+	r.warnings = append(r.warnings, fmt.Sprintf("the installs use different resolvers (%s); lookups use the proxies and mirrors of the coursier resolver",
+		strings.Join(r.resolvers, ", ")))
+	return "coursier"
 }

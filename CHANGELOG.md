@@ -6,6 +6,25 @@ change behaviour.
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-16
+
+### Fixed
+
+- Bazel: `--repo_env` (and `--action_env` before Bazel 9) is read from the
+  `.bazelrc` files the way Bazel applies them, for the variables the
+  lookups use (#36).
+- Bazel: proxy options follow the rules_jvm_external version in use, and
+  the `maven` and `gradle` resolvers get their own proxy rules (none for
+  `maven` before 7.1; Java properties from 7.1 and for `gradle`) (#36).
+- Bazel: coursier mirror files and `-Dcoursier.mirrors` (in
+  `COURSIER_OPTS`, `JDK_JAVA_OPTIONS` or `JAVA_TOOL_OPTIONS`) are used, and
+  scala-cli mirrors from rules_jvm_external 5.0 (#36).
+- Bazel: user information in a repository URL is sent as written, as
+  rules_jvm_external does, instead of percent-decoded (#36).
+- Pants: `@file` option values, `%(…)s` interpolation in config and rc
+  files, `[DEFAULT]` fallbacks and exact `scala.version_for_resolve` dict
+  edits work as in Pants 2.34 (#36).
+
 ## 0.11.0 — 2026-12-16
 
 ### Fixed

@@ -28,7 +28,7 @@ type coursierMirror struct {
 
 // coursierTools are the build tools that resolve with coursier and so use
 // its mirrors.
-var coursierTools = map[string]bool{"sbt": true, "mill": true, "scala-cli": true, "bleep": true, "pants": true}
+var coursierTools = map[string]bool{"sbt": true, "mill": true, "scala-cli": true, "bleep": true, "pants": true, "bazel": true}
 
 // readCoursierMirrors reads coursier's mirror files, as CoursierEnv does:
 // the file named by COURSIER_MIRRORS, else mirror.properties in each config

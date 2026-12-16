@@ -30,8 +30,10 @@ use_repo(maven, "maven")
 		want  []model.Credential
 	}{
 		{"none", module(`"` + nexus + `"`), nil},
-		{"percent-decoded, deduped", module(`"https://us%40er:` + bazelSecret + `%2F@Nexus.Example.com/m2", "https://us%40er:` + bazelSecret + `%2F@Nexus.Example.com/m2/"`),
-			[]model.Credential{cred("https://Nexus.Example.com/m2", "nexus.example.com", "us@er", bazelSecret+"/", "MODULE.bazel")}},
+		// coursier sends them as written, percent escapes kept (observed
+		// with rules_jvm_external 6.7).
+		{"as written, deduped", module(`"https://us%40er:` + bazelSecret + `%2F@Nexus.Example.com/m2", "https://us%40er:` + bazelSecret + `%2F@Nexus.Example.com/m2/"`),
+			[]model.Credential{cred("https://Nexus.Example.com/m2", "nexus.example.com", "us%40er", bazelSecret+"%2F", "MODULE.bazel")}},
 		{"token only, Maven Central, repository call", module(`maven.repository("https://tok@repo1.maven.org/maven2"), {"repo_url": "https://u:` + bazelSecret + `@b.example.com:8443/r"}`),
 			[]model.Credential{
 				cred("central", "repo1.maven.org", "tok", "", "MODULE.bazel"),
@@ -100,7 +102,7 @@ maven_install(artifacts = ["a:b:1"], repositories = [
     maven.repository("https://d.example.com/r", user = None, password = None),
 ])
 `})
-	if p.Build != nil {
+	if len(p.Build.Credentials) > 0 {
 		t.Errorf("credentials %v", p.Build.Credentials)
 	}
 	checkWarnings(t, p.Warnings, []string{
@@ -123,5 +125,63 @@ func checkWarnings(t *testing.T, got, want []string) {
 		if !strings.Contains(got[i], want[i]) {
 			t.Errorf("warning %q, want %q", got[i], want[i])
 		}
+	}
+}
+
+func TestRulesVersionAndResolver(t *testing.T) {
+	const install = `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	const workspace = `load("@rules_jvm_external//:defs.bzl", "maven_install")
+maven_install(artifacts = ["a:b:1"], repositories = ["https://repo.example/m2"])
+`
+	for _, tc := range []struct {
+		name, file, content string
+		version, resolver   string
+		warning             string
+	}{
+		{"bazel_dep", "MODULE.bazel", `bazel_dep(name = "rules_jvm_external", version = "6.7")
+` + install, "6.7", "coursier", ""},
+		{"single_version_override wins", "MODULE.bazel", `single_version_override(module_name = "rules_jvm_external", version = "6.9")
+bazel_dep(name = "rules_jvm_external", version = "6.7")
+` + install, "6.9", "coursier", ""},
+		{"archive_override", "MODULE.bazel", `bazel_dep(name = "rules_jvm_external", version = "6.7")
+archive_override(module_name = "rules_jvm_external", urls = ["https://example.com/rje.zip"])
+` + install, "", "coursier", ""},
+		{"resolver", "MODULE.bazel", `bazel_dep(name = "rules_jvm_external", version = "7.2")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"], resolver = "maven", lock_file = "//:maven_install.json")
+`, "7.2", "maven", ""},
+		{"mixed resolvers", "MODULE.bazel", `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"], resolver = "gradle")
+maven.install(name = "other", artifacts = ["a:c:1"])
+`, "", "coursier", "different resolvers (gradle, coursier)"},
+		{"strip_prefix", "WORKSPACE", `load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+RULES_JVM_EXTERNAL_TAG = "4.5"
+http_archive(
+    name = "rules_jvm_external",
+    strip_prefix = "rules_jvm_external-%s" % RULES_JVM_EXTERNAL_TAG,
+    url = "https://github.com/bazelbuild/rules_jvm_external/archive/%s.zip" % RULES_JVM_EXTERNAL_TAG,
+)
+` + workspace, "4.5", "coursier", ""},
+		{"release URL", "WORKSPACE", `http_archive(name = "rules_jvm_external", urls = ["https://github.com/bazel-contrib/rules_jvm_external/releases/download/5.3/rules_jvm_external-5.3.tar.gz"])
+` + workspace, "5.3", "coursier", ""},
+		{"archive URL", "WORKSPACE", `http_archive(name = "rules_jvm_external", url = "https://github.com/bazelbuild/rules_jvm_external/archive/refs/tags/4.2.tar.gz")
+` + workspace, "4.2", "coursier", ""},
+		{"git tag", "WORKSPACE", `git_repository(name = "rules_jvm_external", remote = "https://github.com/bazelbuild/rules_jvm_external", tag = "3.3")
+` + workspace, "3.3", "coursier", ""},
+		{"unknown", "WORKSPACE", `local_repository(name = "rules_jvm_external", path = "third_party/rje")
+` + workspace, "", "coursier", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := run(t, map[string]string{tc.file: tc.content})
+			if p.Build.RulesJVMExternal != tc.version || p.Build.BazelResolver != tc.resolver {
+				t.Errorf("version %q resolver %q, want %q %q", p.Build.RulesJVMExternal, p.Build.BazelResolver, tc.version, tc.resolver)
+			}
+			got := strings.Join(p.Warnings, "\n")
+			if tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
 	}
 }

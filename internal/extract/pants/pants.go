@@ -111,29 +111,18 @@ type config struct {
 }
 
 func readConfig(file string) (*config, error) {
-	srcs, warnings, err := optionSources(file, os.LookupEnv)
+	srcs, warnings, err := optionSources(file, os.Environ())
 	if err != nil {
 		return nil, err
 	}
-	cfg := &config{defaultResolve: defaultResolve, scala: map[string]string{}, warnings: warnings}
-	if v, ok := scalarOption(srcs, "jvm.default_resolve"); ok {
+	cfg := &config{defaultResolve: defaultResolve, warnings: warnings}
+	v, ok, w := scalarOption(srcs, "jvm.default_resolve")
+	cfg.warnings = append(cfg.warnings, w...)
+	if ok {
 		cfg.defaultResolve = v
 	}
-	for _, src := range srcs {
-		for k, v := range src.values {
-			if resolve, ok := strings.CutPrefix(k, "scala.version_for_resolve."); ok && !v.isList {
-				cfg.scala[resolve] = v.str
-			}
-		}
-		if v, ok := src.values["scala.version_for_resolve"]; ok && !v.isList {
-			// The string form of a dict option: "{'jvm-default': '2.13.8'}".
-			if d, ok := pythonValue(strings.TrimPrefix(v.str, "+")); ok && d.Kind == starlark.Dict {
-				for _, e := range d.Entries {
-					cfg.scala[e.Key.Str] = e.Value.Str
-				}
-			}
-		}
-	}
+	cfg.scala, w = dictOption(srcs, "scala.version_for_resolve")
+	cfg.warnings = append(cfg.warnings, w...)
 	opts, w := listOption(srcs, "coursier.jvm_options", nil)
 	cfg.warnings = append(cfg.warnings, w...)
 	cfg.jvmProperties = jvmOptions(opts)

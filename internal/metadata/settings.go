@@ -255,6 +255,8 @@ type settings struct {
 	// tool names it in messages.
 	mirrorMode mirrorMode
 	tool       string
+	// bazel is how a Bazel build resolves; nil for other tools.
+	bazel *bazelSetup
 }
 
 func readSettings(opts Options) (settings, error) {
@@ -273,19 +275,34 @@ func readSettings(opts Options) (settings, error) {
 		s.build = opts.Build.Credentials
 	}
 	lookupEnv := toolEnv(opts)
+	if opts.Tool == "bazel" {
+		s.bazel = newBazelSetup(opts, home)
+		s.warnings = append(s.warnings, s.bazel.warnings...)
+		lookupEnv = s.bazel.lookupEnv
+	}
 	getenv := func(name string) string {
 		v, _ := lookupEnv(name)
 		return v
 	}
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, lookupEnv)
-	if coursierTools[opts.Tool] {
+	// rules_jvm_external's coursier reads coursier's mirror files (checked
+	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
+	// and, from coursier 2.1 (rules_jvm_external 5.0), scala-cli's
+	// repositories.mirrors (checked with 5.3 and 6.7); its maven and
+	// gradle resolvers read neither.
+	if coursierTools[opts.Tool] && (s.bazel == nil || s.bazel.resolver == "coursier") {
 		var w []string
+		if s.bazel != nil {
+			getenv = s.bazel.coursierGetenv
+		}
 		env := coursierEnv(opts.Tool, opts.ProjectDir, home, getenv)
 		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, env)
 		s.warnings = append(s.warnings, w...)
-		cli, w := readScalaCliMirrors(scalaCliConfigFile(runtime.GOOS, home, env))
-		s.coursierMirrors = append(s.coursierMirrors, cli...)
-		s.warnings = append(s.warnings, w...)
+		if s.bazel == nil || !s.bazel.before("5.0") {
+			cli, w := readScalaCliMirrors(scalaCliConfigFile(runtime.GOOS, home, env))
+			s.coursierMirrors = append(s.coursierMirrors, cli...)
+			s.warnings = append(s.warnings, w...)
+		}
 	}
 	if opts.Tool == "bazel" {
 		s.useNetrc = true
@@ -935,6 +952,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		s.socksForProxy = true
 		return nil
 	}
+	if s.bazel != nil {
+		return s.bazelProxies(opts, home)
+	}
 	// The properties the build tool's JVM had, when its exporter read
 	// them, cover every place it takes them from; else they are read from
 	// the files and variables jvmup knows.
@@ -973,11 +993,6 @@ func (s *settings) readProxies(opts Options, home string) error {
 			v, _ := lookupEnv(name)
 			return v
 		}
-	case "bazel":
-		// rules_jvm_external turns the proxy variables into JVM options
-		// itself, so they are not used as they are.
-		bazelProxyProperties(props, os.LookupEnv)
-		s.proxyEnv = false
 	}
 	switch {
 	case !coursierProxyTools[tool]:
