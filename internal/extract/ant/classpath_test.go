@@ -91,6 +91,13 @@ func TestIvyClient(t *testing.T) {
 		// path does not see the taskdef's jars.
 		{"Ivy on Ant's class path", byRef, map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient, "extra/ivy.jar": ivy26}, map[string]string{"ANT_ARGS": "-lib extra"}, false, model.ClientIvy},
 		{"Ivy before 2.5", byRef, map[string][]string{"lib/ivy.jar": ivy24, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		// A path that refers to itself, an unknown path, a property that is
+		// not set and a folder of classes are read as Ant reads them.
+		{"a class folder", taskdef(`<path id="a"><path refid="a"/><path refid="none"/><pathelement path="${unset}"/><fileset dir="${unset}"/>
+<pathelement location="lib/ivy.jar"/><pathelement location="classes"/></path>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="a"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "classes/empty.jar": nil, "classes/" + httpClientClass: nil}, nil, false, model.ClientIvyHTTPClient},
+		{"ant on PATH outside an installation", byAttr, map[string][]string{"lib/ivy.jar": ivy26}, nil, true, model.ClientIvy},
 		{"another taskdef", taskdef(`<taskdef name="x" classname="com.example.X" classpath="lib/httpclient.jar"/>`), map[string][]string{"lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
