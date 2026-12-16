@@ -14,9 +14,11 @@ const heldLimit = 64 << 10
 // Writer passes a build tool's output on to w a line at a time, through
 // Text, for a log or the tail of an error message. Redacting there, before
 // a tail cuts the output, keeps the line that starts a secret with the
-// lines that hold the rest of it: a JVM startup line whose quoted value
-// goes on across lines is held until the value ends (Pending). A value that
-// goes on past heldLimit bytes is masked to its closing quote.
+// lines that hold the rest of it: the lines of a JVM startup record
+// (startupRecords) are held until a line that is not part of it, so a
+// quoted value that goes on across lines is read whole. A record that goes
+// on past heldLimit bytes is written; a value still open is masked up to
+// its closing quote.
 type Writer struct {
 	mu   sync.Mutex
 	w    io.Writer
@@ -61,17 +63,30 @@ func (r *Writer) ended(line []byte) {
 		r.quote = 0
 		line = line[i+1:]
 	}
-	r.held = append(r.held, line...)
-	s := string(r.held)
-	if strings.Contains(s, "Picked up ") {
-		if q := pendingQuote(s); q != 0 {
-			if len(r.held) < heldLimit {
-				return
-			}
-			r.quote = q
+	if len(r.held) > 0 {
+		// Unless the line goes on with the startup record held, that
+		// record ended with the line before.
+		recs := startupRecords(string(r.held) + string(line))
+		if len(recs) == 0 || recs[len(recs)-1][1] < len(r.held) {
+			r.emit()
 		}
 	}
-	io.WriteString(r.w, Text(s))
+	r.held = append(r.held, line...)
+	s := string(r.held)
+	if !strings.Contains(s, "Picked up ") || !openRecord(s) {
+		r.emit()
+		return
+	}
+	if len(r.held) >= heldLimit {
+		// Too long to hold: what is open is masked up to its quote.
+		r.quote = pendingQuote(s)
+		r.emit()
+	}
+}
+
+// emit writes the lines held.
+func (r *Writer) emit() {
+	io.WriteString(r.w, Text(string(r.held)))
 	r.held = r.held[:0]
 }
 

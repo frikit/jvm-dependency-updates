@@ -1010,11 +1010,13 @@ Credentials in a URL's query leave the model the same way: the parameters
 parameters, in any case. `https://repo.example/m2?access_token=T&x=1` is
 `https://repo.example/m2?x=1` in the model; the query as written stays
 with jvmup's build credentials, for that repository alone, and messages
-show `access_token=***`. A model saved with `jvmup export` therefore needs
-the token again for `jvmup check --model`, through `JVMUP_REPO_<ID>_*` or
-a header (`<httpHeaders>` of a `settings.xml` server, or `Authorization`),
-as for userinfo; few repositories take a token in a header under the same
-name, so check which one yours reads. Where the lookups put the query is
+show `access_token=***`. A model saved with `jvmup export` no longer holds
+the token, and nothing puts it back into the query: `jvmup check --model`
+asks that repository without it. Give it credentials the repository
+accepts another way, such as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`
+(many repositories take a token as the password of Basic authentication)
+or, for Maven, an `<httpHeaders>` header of its `settings.xml` server; or
+check the build itself rather than the saved model. Where the lookups put the query is
 the tool's, observed on the wire with `?access_token=T&x=1`:
 
 | Tool | The query in the URLs asked for |
@@ -1113,9 +1115,11 @@ changes where the other ends. Where the reading is unsure, more is masked:
 a quote after a backslash closes nothing, and the rest of the line is
 masked when it leaves a quote open, or when a quote opened the option and
 what follows its value is not another JVM option (`"-Dp.password=a" "b"`):
-the JVM refuses both. An option on a later line of the startup line,
-after a line break outside quotes in the variable, is read as ordinary
-text.
+the JVM refuses both. The JVM also splits these variables at line breaks
+and prints them as they are, so the lines after the `Picked up` line that
+start with an option belong to it too (held back in the same way); a line
+of the variable that starts with anything else cannot be told from the
+output that follows, and is read as ordinary text.
 
 ## Mirrors
 

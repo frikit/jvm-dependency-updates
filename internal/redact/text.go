@@ -153,6 +153,7 @@ func QueryCredential(name string) bool {
 // when the rest of the line (of the startup line: of its record) leaves a
 // quote open, which the JVM refuses, all of it is masked.
 func properties(s string, urls []span) ([]span, byte) {
+	recs := startupRecords(s)
 	var spans []span
 	var pending byte
 	// quote is the quote open at i, as a line reads from its start: a
@@ -168,7 +169,7 @@ func properties(s string, urls []span) ([]span, byte) {
 		switch {
 		case slices.ContainsFunc(urls, func(u span) bool { return u.start <= i && i < u.end }):
 			continue
-		case c == '\n' || c == '\r':
+		case (c == '\n' || c == '\r') && !inRecord(recs, i):
 			quote = 0
 		case closes:
 			quote = 0
@@ -179,7 +180,7 @@ func properties(s string, urls []span) ([]span, byte) {
 		if i < skip || closes || c != '-' && c != '"' && c != '\'' || c == '-' && i > 0 && wordByte(s[i-1]) {
 			continue
 		}
-		sp, next, open, ok := property(s, i, before)
+		sp, next, open, ok := property(s, i, before, inRecord(recs, i))
 		if !ok {
 			continue
 		}
@@ -194,25 +195,84 @@ func properties(s string, urls []span) ([]span, byte) {
 	return spans, pending
 }
 
-// jvmLine reports whether the line of s that holds position i is a JVM
-// startup line, up to i.
-func jvmLine(s string, i int) bool {
-	line := s[strings.LastIndexByte(s[:i], '\n')+1 : i]
-	for _, v := range []string{"Picked up JAVA_TOOL_OPTIONS:", "Picked up JDK_JAVA_OPTIONS:", "Picked up _JAVA_OPTIONS:"} {
-		if strings.Contains(line, v) {
-			return true
+// startupMarkers start the line the JVM prints with the options it picked
+// up from these variables.
+var startupMarkers = []string{"Picked up JAVA_TOOL_OPTIONS:", "Picked up JDK_JAVA_OPTIONS:", "Picked up _JAVA_OPTIONS:"}
+
+// startupRecords are the parts of s that the JVM printed as the options it
+// picked up: from a marker to the end of its line, and on over the lines
+// that follow while a quote is open or while they start with an option
+// (- or a quote and -): the JVM splits the variable at any whitespace,
+// line breaks too, and prints it as it is. The last record runs to the end
+// of s when its last line ends; what follows may still be part of it.
+func startupRecords(s string) [][2]int {
+	var recs [][2]int
+	for i := 0; i < len(s); {
+		m := -1
+		for _, v := range startupMarkers {
+			if j := strings.Index(s[i:], v); j >= 0 && (m < 0 || i+j < m) {
+				m = i + j
+			}
 		}
+		if m < 0 {
+			break
+		}
+		var quote byte
+		k := m
+		for ; k < len(s); k++ {
+			c := s[k]
+			if c == '\n' || c == '\r' {
+				if quote != 0 {
+					continue
+				}
+				next := k + 1
+				for next < len(s) && (s[next] == '\n' || s[next] == '\r') {
+					next++
+				}
+				if next < len(s) && !optionLine(s[next:]) {
+					break
+				}
+				k = next - 1
+				continue
+			}
+			switch {
+			case quote != 0 && c == quote:
+				quote = 0
+			case quote == 0 && (c == '"' || c == '\''):
+				quote = c
+			}
+		}
+		recs = append(recs, [2]int{m, k})
+		i = max(k, m+1)
 	}
-	return false
+	return recs
+}
+
+// optionLine reports whether line, after leading spaces, starts with an
+// option: - or a quote and -.
+func optionLine(line string) bool {
+	line = strings.TrimLeft(line, " \t")
+	return strings.HasPrefix(line, "-") || len(line) > 1 && (line[0] == '"' || line[0] == '\'') && line[1] == '-'
+}
+
+// inRecord reports whether position i of s is in one of recs.
+func inRecord(recs [][2]int, i int) bool {
+	return slices.ContainsFunc(recs, func(r [2]int) bool { return r[0] <= i && i < r[1] })
+}
+
+// openRecord reports whether the last startup record of s runs to its end,
+// so that the lines that follow may still belong to it.
+func openRecord(s string) bool {
+	recs := startupRecords(s)
+	return len(recs) > 0 && recs[len(recs)-1][1] == len(s)
 }
 
 // property reads the option that may start at st, inside quote (0 for
-// none). ok is false when it is
-// not a password-like -D option; else sp is its value (or more, see
+// none); jvm tells that st is in a startup record (startupRecords). ok is
+// false when it is not a password-like -D option; else sp is its value (or more, see
 // properties), next where the scan goes on, and open the quote s ends
 // inside, if it ends inside the value of a startup line.
-func property(s string, st int, quote byte) (sp span, next int, open byte, ok bool) {
-	jvm := jvmLine(s, st)
+func property(s string, st int, quote byte, jvm bool) (sp span, next int, open byte, ok bool) {
 	// ends reports whether the option ends at s[k]: whitespace outside
 	// quotes, or a line end, unless a startup line's quote goes on.
 	ends := func(k int) bool {

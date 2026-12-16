@@ -39,6 +39,13 @@ func TestWriterHoldsValueAcrossLines(t *testing.T) {
 	if before != "x\nPicked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=*** -Da=b\nnext\n" || after != before {
 		t.Errorf("%q, then %q", before, after)
 	}
+	// The JVM splits the variable at line breaks too: a line that starts
+	// with an option goes on with the record, and the record is held
+	// until a line that does not.
+	before, after = write(t, false, "Picked up JAVA_TOOL_OPTIONS: -Da=b\n", "-Dp.password=\"first\n", "SECOND\"\n", "[INFO] next\n")
+	if before != "Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=***\n[INFO] next\n" || after != before {
+		t.Errorf("%q, then %q", before, after)
+	}
 	// A value that never ends is masked to the end.
 	before, after = write(t, false, start, "SECOND\nmore")
 	if before != "" || after != "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***" {

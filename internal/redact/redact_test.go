@@ -3,6 +3,7 @@ package redact
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -283,6 +284,11 @@ func TestTextProperties(t *testing.T) {
 		{"Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=\"first\nSECOND\" -Da=b\nnext", "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=*** -Da=b\nnext"},
 		{"Picked up JDK_JAVA_OPTIONS: '-Dp.password=first\r\nSECOND' -Da=b", "Picked up JDK_JAVA_OPTIONS: '-Dp.password=***' -Da=b"},
 		{"Picked up _JAVA_OPTIONS: -Dp.password=\"first\nSECOND", "Picked up _JAVA_OPTIONS: -Dp.password=***"},
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\r\n\r\n-Dp.password=\"first\r\nSECOND\"\r\nnext", "Picked up JAVA_TOOL_OPTIONS: -Da=b\r\n\r\n-Dp.password=***\r\nnext"},
+		// The JVM splits the variable at line breaks too, and prints it as
+		// it is: lines that start with an option go on with the record
+		// (JDK 21 and 25: p.password = first\nSECOND).
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=\"first\nSECOND\"\n  -Dq.token=t\nOpenJDK 64-Bit -Dx.token=\"a\nb\"", "Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=***\n  -Dq.token=***\nOpenJDK 64-Bit -Dx.token=***\nb\""},
 		// Quotes in the -D itself, which the JVM also reads (JDK 21 and 25).
 		{`x -"D"p.password=SECRET -Da=b`, `x -"D"p.password=*** -Da=b`},
 		{`x '-D'p.password=SECRET -Da=b`, `x '-D'p.password=*** -Da=b`},
@@ -386,9 +392,17 @@ func FuzzProperties(f *testing.F) {
 		for _, jvm := range []bool{false, true} {
 			prefix := ""
 			if jvm && strings.ContainsAny(before, "\n\r") {
-				// The quotes of before were read a line at a time above;
-				// the JVM reads them across lines.
-				continue
+				// The JVM reads before's quotes across lines (they were
+				// read a line at a time above), and a line of the startup
+				// record that starts with no option cannot be told from
+				// the output that follows it: a known limit.
+				lines := strings.Split(strings.ReplaceAll(before, "\r", "\n"), "\n")
+				last := len(lines) - 1
+				if strings.ContainsAny(before, `"'`) || slices.ContainsFunc(lines[1:last], func(l string) bool {
+					return l != "" && !strings.HasPrefix(strings.TrimLeft(l, " \t"), "-")
+				}) || strings.TrimLeft(lines[last], " \t") != "" && !strings.HasPrefix(strings.TrimLeft(lines[last], " \t"), "-") {
+					continue
+				}
 			}
 			if jvm {
 				// A startup line, whose quoted values go on across lines: a
