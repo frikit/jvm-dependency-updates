@@ -475,3 +475,33 @@ func TestMavenCredentialScopeOfLauncher(t *testing.T) {
 		})
 	}
 }
+
+// A ~/.mavenrc jvmup cannot follow may set any credential scope, so the
+// lookups take the safe side, strict: settings.xml credentials do not go
+// to a repository without a declared origin. A return in a function that
+// is never called does not end the file: its later strict scope holds
+// (#44).
+func TestMavenCredentialScopeUnknownRC(t *testing.T) {
+	isolateMaven(t)
+	const basic = "Basic dTpzM2NyZXQtcA=="
+	settings := "<settings><servers><server><id>corp</id><username>u</username><password>s3cret-p</password></server></servers></settings>"
+	for _, tc := range []struct{ name, rc, version, auth string }{
+		{"a strict scope after a function's return", "f() {\n  return 0\n}\nMAVEN_OPTS=-Dmaven.repository.credentialScope=strict\n", "3.10.3", ""},
+		{"a scope set in a condition", "[ -n \"$CORP\" ] && MAVEN_OPTS=-Dmaven.repository.credentialScope=id\nMAVEN_ARGS=-q\n", "3.10.3", ""},
+		{"source", ". ~/.corp-maven\n", "3.10.3", ""},
+		{"plain assignments", "MAVEN_ARGS=-q\n", "3.10.3", basic},
+		{"Maven 3.9 has no credential scope", ". ~/.corp-maven\n", "3.9.11", basic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("MAVEN_SKIP_RC", "")
+			writeFiles(t, home, map[string]string{".mavenrc": tc.rc})
+			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
+			got, _ := mavenRequest(t, s, "corp", map[string]string{".m2/settings.xml": settings}, Options{ToolVersion: tc.version})
+			if got.Get("Authorization") != tc.auth {
+				t.Errorf("Authorization %q, want %q", got.Get("Authorization"), tc.auth)
+			}
+		})
+	}
+}

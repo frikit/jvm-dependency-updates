@@ -382,7 +382,13 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	if opts.Tool == "maven" {
 		s.mavenSession(opts.ProjectDir, mavenEnv)
-		s.warnings = append(s.warnings, readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv)).warnings...)
+		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
+		s.warnings = append(s.warnings, rc.warnings...)
+		// An rc file jvmup cannot follow may set any credential scope:
+		// the safe side for credentials is strict (markUnknown).
+		if rc.unknown != "" && s.credentialScope != "" {
+			s.credentialScope = scopeStrict
+		}
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool

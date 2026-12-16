@@ -246,8 +246,20 @@ of here-documents (`<<WORD`, `<<-WORD`), and
 everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
 file). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
-ends; nested `setlocal` scopes end one at a time. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
-gets a warning, since Maven may then run with options jvmup did not see.
+ends; nested `setlocal` scopes end one at a time. Function bodies are
+skipped, not run: a `return` or `exit` in one does not end the file. A
+skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME` gets a
+warning, since Maven may then run with options jvmup did not see.
+
+When jvmup cannot tell what a file sets (it calls a function it defines,
+uses `eval`, `source` or `.`, `set`, `read`, `declare` and the like,
+assigns inside a condition, loop or subshell, or has a `return`, `exit`
+or `exec` that may not run; in a batch file `call`, `goto`, `set /a` or
+`set /p`, or a `set` inside an `if` or `for`), it takes the safe side for
+credentials: for Maven 3.10 and later it assumes
+`maven.repository.credentialScope=strict`, so settings.xml credentials go
+only to repositories they declare an origin for, and warns once, naming
+the file and line.
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
 
