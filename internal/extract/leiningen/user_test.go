@@ -12,6 +12,8 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // TestMain keeps the tests away from the user's ~/.lein, and lets the test
@@ -28,7 +30,9 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("LEIN_HOME", home)
 	os.Unsetenv("LEIN_NO_USER_PROFILES")
+	caches := testcache.Take()
 	code := m.Run()
+	caches.Clean()
 	os.RemoveAll(home)
 	os.Exit(code)
 }

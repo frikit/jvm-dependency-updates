@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 func TestMillCommand(t *testing.T) {
@@ -37,7 +39,10 @@ func TestMillCommand(t *testing.T) {
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_MILL") {
 	case "":
-		os.Exit(m.Run())
+		caches := testcache.Take()
+		code := m.Run()
+		caches.Clean()
+		os.Exit(code)
 	case "version":
 		child := exec.Command(os.Args[0])
 		child.Env = append(os.Environ(), "JVMUP_FAKE_MILL=sleep")

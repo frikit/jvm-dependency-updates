@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // The test binary doubles as a fake build tool, so exec tests need no shell
@@ -21,7 +23,10 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_TOOL") {
 	case "":
-		os.Exit(m.Run())
+		caches := testcache.Take()
+		code := m.Run()
+		caches.Clean()
+		os.Exit(code)
 	case "fail":
 		fmt.Println("early-message")
 		os.Stdout.Write(make([]byte, 16384))
