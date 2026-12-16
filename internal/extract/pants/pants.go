@@ -94,8 +94,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if len(p.Modules) == 0 {
 		return nil, fmt.Errorf("no jvm_artifact or scala_artifact targets found in the BUILD files under %s", root)
 	}
-	if len(cfg.jvmProperties) > 0 && !opts.SkipBuildConfig {
-		p.Build = &model.BuildConfig{ProxyProperties: cfg.jvmProperties}
+	if !opts.SkipBuildConfig {
+		if len(cfg.jvmProperties) > 0 {
+			p.Build = &model.BuildConfig{ProxyProperties: cfg.jvmProperties}
+		}
+		if cfg.coursier != "" {
+			if p.Build == nil {
+				p.Build = &model.BuildConfig{}
+			}
+			p.Build.CoursierVersion = cfg.coursier
+		}
 	}
 	return p, nil
 }
@@ -113,6 +121,9 @@ type config struct {
 	// jvmProperties are the -D options of [coursier].jvm_options: they may
 	// set a proxy, and hold its password.
 	jvmProperties model.JVMProperties
+	// coursier is the coursier version [coursier].version selects, "" for
+	// Pants' default.
+	coursier string
 }
 
 func readConfig(file string) (*config, error) {
@@ -121,7 +132,12 @@ func readConfig(file string) (*config, error) {
 		return nil, err
 	}
 	cfg := &config{defaultResolve: defaultResolve, warnings: warnings}
-	cfg.version = pantsVersion(file, srcs)
+	cfg.version = pantsVersion(file)
+	// [coursier].version: the coursier Pants downloads and runs, such as
+	// "v2.1.24"; Pants' default otherwise.
+	cv, _, w := scalarOption(srcs, "coursier.version")
+	cfg.warnings = append(cfg.warnings, w...)
+	cfg.coursier = strings.TrimPrefix(strings.TrimSpace(cv), "v")
 	v, ok, w := scalarOption(srcs, "jvm.default_resolve")
 	cfg.warnings = append(cfg.warnings, w...)
 	if ok {
@@ -147,20 +163,24 @@ func readConfig(file string) (*config, error) {
 	return cfg, nil
 }
 
-// pantsVersion is the Pants version the launcher runs (config.version).
-func pantsVersion(file string, srcs []optionSource) string {
+// pantsVersion is the Pants version the launcher runs (config.version):
+// PANTS_VERSION, else [GLOBAL].pants_version of the root pants.toml, which
+// it parses itself, as written, whatever PANTS_CONFIG_FILES says
+// (scie-pants src/main.rs and src/config.rs).
+func pantsVersion(file string) string {
 	if v := strings.TrimSpace(os.Getenv("PANTS_VERSION")); v != "" {
 		return v
 	}
-	for _, src := range srcs {
-		if src.name != "pants.toml" {
-			continue
-		}
-		if tv, ok := src.values["GLOBAL.pants_version"]; ok {
-			only := optionSource{name: src.name, values: map[string]tomlValue{"GLOBAL.pants_version": tv}, root: src.root}
-			v, _, _ := scalarOption([]optionSource{only}, "GLOBAL.pants_version")
-			return strings.TrimSpace(v)
-		}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	m, err := readTOML(file, string(data))
+	if err != nil {
+		return ""
+	}
+	if v, ok := m["GLOBAL.pants_version"]; ok && !v.isList && !v.isTable {
+		return strings.TrimSpace(v.str)
 	}
 	return ""
 }

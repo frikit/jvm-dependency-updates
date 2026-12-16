@@ -1282,7 +1282,7 @@ func TestScalaCliJVMProperties(t *testing.T) {
 	}
 	// The retry policy and coursier's mirrors read the same.
 	p := retryPolicyFor("scala-cli", "1.19.0", func(string) (string, bool) { return "", false },
-		map[string]string{"coursier.http-retry-backoff-initial-delay": get("coursier.http-retry-backoff-initial-delay").value}, "", true)
+		map[string]string{"coursier.http-retry-backoff-initial-delay": get("coursier.http-retry-backoff-initial-delay").value}, "", true, "")
 	if p.delay != 2*time.Second {
 		t.Errorf("delay %v", p.delay)
 	}

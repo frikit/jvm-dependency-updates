@@ -142,7 +142,8 @@ corp.pass-on-redirect=false
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
-  1.4.0, scala-cli 1.20.0, and for a version jvmup does not know), `false`
+  1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
+  for a version jvmup does not know), `false`
   before
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
@@ -2029,8 +2030,11 @@ uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 (its `coursierDefault` at each release), bleep, Pants and
 rules_jvm_external. For Pants, the version is the one the `pants`
 launcher runs: `PANTS_VERSION` when it is set and not empty, else
-`[GLOBAL].pants_version` of `pants.toml` (the launcher reads no other
-config file; from scie-pants' source). For Bazel, it is the coursier
+`[GLOBAL].pants_version` of the root `pants.toml`, as written (the
+launcher reads no other config file, whatever `PANTS_CONFIG_FILES` says;
+from scie-pants' source). Its coursier is `[coursier].version` (also from
+an rc file or `PANTS_COURSIER_VERSION`), else Pants' default; `jvmup
+export` does not carry it, so `check --model` takes the default. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the

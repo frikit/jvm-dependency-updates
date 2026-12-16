@@ -2,6 +2,7 @@ package pants
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -18,9 +19,52 @@ func TestPantsVersion(t *testing.T) {
 		{"an empty PANTS_VERSION is not set", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", " ", "2.30.1"},
 		{"not from an rc file", "[GLOBAL]\npants_version = \"2.30.1\"\n", "[GLOBAL]\npants_version = \"2.29.0\"\n", "", "2.30.1"},
 		{"none", "", "", "", ""},
+		// The launcher reads the root pants.toml whatever
+		// PANTS_CONFIG_FILES says (#44).
+		{"pants.toml left out of PANTS_CONFIG_FILES", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", "", "2.30.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PANTS_VERSION", tc.env)
+			t.Setenv("PANTS_CONFIG_FILES", `["other.toml"]`)
+			if tc.name != "pants.toml left out of PANTS_CONFIG_FILES" {
+				os.Unsetenv("PANTS_CONFIG_FILES")
+			}
+			t.Setenv("HOME", t.TempDir())
+			dir := t.TempDir()
+			files := map[string]string{"pants.toml": tc.toml, "other.toml": "", "BUILD": "jvm_artifact(name='x', group='com.example', artifact='lib', version='1.0')\n"}
+			if tc.rc != "" {
+				files[".pants.rc"] = tc.rc
+			}
+			write(t, dir, files)
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolVersion != tc.want {
+				t.Errorf("ToolVersion %q, want %q", p.ToolVersion, tc.want)
+			}
+		})
+	}
+}
+
+// The coursier Pants runs is [coursier].version (PANTS_COURSIER_VERSION,
+// an rc file), "v2.1.24" and the like; the lookups retry and send
+// credentials as that coursier does (#44).
+func TestPantsCoursierVersion(t *testing.T) {
+	for _, tc := range []struct{ name, toml, rc, env, want string }{
+		{"none", "[GLOBAL]\npants_version = \"2.31.0\"\n", "", "", ""},
+		{"pants.toml", "[coursier]\nversion = \"v2.1.27\"\n", "", "", "2.1.27"},
+		{"an rc file", "[coursier]\nversion = \"v2.1.27\"\n", "[coursier]\nversion = \"v2.1.26\"\n", "", "2.1.26"},
+		{"PANTS_COURSIER_VERSION", "[coursier]\nversion = \"v2.1.27\"\n", "", "v2.1.24", "2.1.24"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PANTS_VERSION", "")
+			t.Setenv("PANTS_CONFIG_FILES", "")
+			os.Unsetenv("PANTS_CONFIG_FILES")
+			t.Setenv("PANTS_COURSIER_VERSION", tc.env)
+			if tc.env == "" {
+				os.Unsetenv("PANTS_COURSIER_VERSION")
+			}
 			t.Setenv("HOME", t.TempDir())
 			dir := t.TempDir()
 			files := map[string]string{"pants.toml": tc.toml, "BUILD": "jvm_artifact(name='x', group='com.example', artifact='lib', version='1.0')\n"}
@@ -32,8 +76,16 @@ func TestPantsVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.ToolVersion != tc.want {
-				t.Errorf("ToolVersion %q, want %q", p.ToolVersion, tc.want)
+			got := ""
+			if p.Build != nil {
+				got = p.Build.CoursierVersion
+			}
+			if got != tc.want {
+				t.Errorf("coursier %q, want %q", got, tc.want)
+			}
+			p, err = Extractor{}.Extract(context.Background(), dir, extract.Options{SkipBuildConfig: true})
+			if err != nil || p.Build != nil {
+				t.Errorf("export: %v %v", p.Build, err)
 			}
 		})
 	}

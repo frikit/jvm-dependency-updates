@@ -66,6 +66,11 @@ type BuildConfig struct {
 	// maven or gradle). They decide the proxies and mirrors of the lookups.
 	RulesJVMExternal string
 	BazelResolver    string
+	// CoursierVersion is the coursier a Pants build selects with
+	// [coursier].version (without its "v"), "" when it keeps Pants'
+	// default. It decides how the lookups retry and send coursier's
+	// credentials.
+	CoursierVersion string
 }
 
 // JVMProperties are JVM system properties by name. They may hold a

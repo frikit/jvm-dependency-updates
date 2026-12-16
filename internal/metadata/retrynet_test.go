@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // failingServer answers each request to a path: the first fail of them
@@ -205,7 +207,7 @@ func (timeoutError) Temporary() bool { return true }
 // tried twice at the default --timeout of 20 s, not 5 times.
 func TestRetryTimeBudget(t *testing.T) {
 	slept := fakeRetryClock(t)
-	r := &retrier{policy: retryPolicyFor("scala-cli", "1.19.0", func(string) (string, bool) { return "", false }, nil, "", true), sleep: retrySleep, now: retryNow, jitter: retryJitter}
+	r := &retrier{policy: retryPolicyFor("scala-cli", "1.19.0", func(string) (string, bool) { return "", false }, nil, "", true, ""), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	u, _ := url.Parse("https://repo.example/m2/x")
 	sent := 0
 	timesOut := func() (*http.Response, string, error) {
@@ -223,7 +225,7 @@ func TestRetryTimeBudget(t *testing.T) {
 // another answer may have made it longer meanwhile (#44).
 func TestRetryHoldOffExtended(t *testing.T) {
 	slept := fakeRetryClock(t)
-	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true), now: retryNow, jitter: retryJitter}
+	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true, ""), now: retryNow, jitter: retryJitter}
 	u, _ := url.Parse("https://repo.example/m2/x")
 	h := r.host(u)
 	start := retryNow()
@@ -307,7 +309,7 @@ func (c *testClock) Sleep(_ context.Context, d time.Duration) error {
 func testRetrier(t *testing.T, tool, version string, props map[string]string) (*retrier, *testClock) {
 	t.Helper()
 	c := &testClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
-	p := retryPolicyFor(tool, version, func(string) (string, bool) { return "", false }, props, "", true)
+	p := retryPolicyFor(tool, version, func(string) (string, bool) { return "", false }, props, "", true, "")
 	return &retrier{policy: p, sleep: c.Sleep, now: c.Now, jitter: func(time.Duration) time.Duration { return 0 }}, c
 }
 
@@ -490,3 +492,35 @@ func (b *hookBody) Read(p []byte) (int, error) {
 	return 0, io.EOF
 }
 func (b *hookBody) Close() error { return nil }
+
+// A Pants build's [coursier].version decides the retries and the
+// https-only default, not its Pants version alone: Pants 2.31 runs
+// coursier 2.1.24 by default, and v2.1.27 when the build selects it (#44).
+func TestPantsCoursierVersionPolicy(t *testing.T) {
+	none := func(string) (string, bool) { return "", false }
+	for _, tc := range []struct {
+		coursier  string
+		throttled bool
+		https     bool
+		releases  bool
+	}{
+		{"", false, false, true},
+		{"2.1.27", true, true, false},
+		{"2.1.6", false, false, true},
+	} {
+		opts := Options{Tool: "pants", ToolVersion: "2.31.0", Build: &model.BuildConfig{CoursierVersion: tc.coursier}}
+		p := retryPolicyFor("pants", "2.31.0", none, nil, "", true, pinnedCoursier(opts))
+		if got := p.kind(429) == throttled; got != tc.throttled {
+			t.Errorf("%q: 429 throttled %v", tc.coursier, got)
+		}
+		if got := coursierHTTPSOnly("pants", "2.31.0", pinnedCoursier(opts)); got != tc.https {
+			t.Errorf("%q: https-only %v", tc.coursier, got)
+		}
+		if got := coursierReleasesOnRetryable("pants", "2.31.0", "", true, pinnedCoursier(opts)); got != tc.releases {
+			t.Errorf("%q: releases on 408 %v", tc.coursier, got)
+		}
+	}
+	if _, name, _ := coursierFor("pants", "2.31.0", "", true, "2.1.27"); name != "Pants 2.31.0 with coursier 2.1.27" {
+		t.Errorf("name %q", name)
+	}
+}

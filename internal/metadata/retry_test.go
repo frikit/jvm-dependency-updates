@@ -49,7 +49,7 @@ func fakeRetryClock(t *testing.T) func() []time.Duration {
 func TestRetryPolicyFor(t *testing.T) {
 	env := map[string]string{}
 	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
-	policy := func(tool, version string) *retryPolicy { return retryPolicyFor(tool, version, lookup, nil, "", true) }
+	policy := func(tool, version string) *retryPolicy { return retryPolicyFor(tool, version, lookup, nil, "", true, "") }
 	kinds := func(p *retryPolicy) string {
 		if p == nil {
 			return "none"
@@ -146,7 +146,7 @@ func TestRetryPolicyProperties(t *testing.T) {
 		"coursier.retry-throttle-initial-delay":          "500 millis",
 		"coursier.retry-throttle-max-delay":              "1min",
 	}
-	p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true)
+	p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true, "")
 	type tuning struct {
 		attempts                                               int
 		delay, maxDelay, errDelay, errMaxDelay                 time.Duration
@@ -162,19 +162,19 @@ func TestRetryPolicyProperties(t *testing.T) {
 	}
 	// The variable wins over the property.
 	env["COURSIER_MAX_HTTP_RETRY_AFTER"] = "7s"
-	if p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true); p.maxRetryAfter != 7*time.Second {
+	if p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true, ""); p.maxRetryAfter != 7*time.Second {
 		t.Errorf("variable: %v", p.maxRetryAfter)
 	}
 	// sbt's shaded coursier reads them under lmcoursier.internal.shaded.
-	if p := retryPolicyFor("sbt", "2.1.3", lookup, props, "", true); p.attempts != 5 || p.delay != time.Second {
+	if p := retryPolicyFor("sbt", "2.1.3", lookup, props, "", true, ""); p.attempts != 5 || p.delay != time.Second {
 		t.Errorf("sbt 2.1.3 with coursier's names: %+v", p)
 	}
 	shaded := map[string]string{"lmcoursier.internal.shaded.coursier.http-retry-backoff-initial-delay": "3s", "coursier.exception-retry": "2"}
-	if p := retryPolicyFor("sbt", "2.1.3", lookup, shaded, "", true); p.attempts != 5 || p.delay != 3*time.Second {
+	if p := retryPolicyFor("sbt", "2.1.3", lookup, shaded, "", true, ""); p.attempts != 5 || p.delay != 3*time.Second {
 		t.Errorf("sbt 2.1.3 with the shaded names: %+v", p)
 	}
 	// Coursier before 2.1.25-M25 has no such settings.
-	if p := retryPolicyFor("sbt", "1.11.7", lookup, props, "", true); p.attempts != 1 || p.errKind != nil {
+	if p := retryPolicyFor("sbt", "1.11.7", lookup, props, "", true, ""); p.attempts != 1 || p.errKind != nil {
 		t.Errorf("sbt 1.11.7: %+v", p)
 	}
 	for _, tc := range []struct {
@@ -333,7 +333,7 @@ func TestRetriesGiveUpOnAHost(t *testing.T) {
 // a pause too long to wait for gets the request at once.
 func TestRetryHoldOff(t *testing.T) {
 	slept := fakeRetryClock(t)
-	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true), sleep: retrySleep, now: retryNow, jitter: retryJitter}
+	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true, ""), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	u, _ := url.Parse("https://repo.example/m2/x")
 	h := r.host(u)
 	h.notBefore = retryNow().Add(3 * time.Second)

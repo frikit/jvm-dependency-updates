@@ -487,7 +487,7 @@ func TestBazelCoursierOverride(t *testing.T) {
 			opts := Options{Tool: "bazel", ProjectDir: dir, HomeDir: t.TempDir(), Build: &model.BuildConfig{RulesJVMExternal: tc.rje}}
 			b := newBazelSetup(opts, opts.HomeDir)
 			s := &settings{bazel: b}
-			cs, name, ok := coursierFor("bazel", toolCoursierVersion(opts, s), b.rje, true)
+			cs, name, ok := coursierFor("bazel", toolCoursierVersion(opts, s), b.rje, true, "")
 			if !ok || cs != tc.want || tc.name2 != "" && name != tc.name2 {
 				t.Errorf("%v %q, want %v %q", cs, name, tc.want, tc.name2)
 			}
@@ -496,7 +496,7 @@ func TestBazelCoursierOverride(t *testing.T) {
 			}
 		})
 	}
-	if !coursierHTTPSOnly("bazel", "2.1.27") || coursierHTTPSOnly("bazel", "2.1.26") || coursierHTTPSOnly("bazel", "") {
+	if !coursierHTTPSOnly("bazel", "2.1.27", "") || coursierHTTPSOnly("bazel", "2.1.26", "") || coursierHTTPSOnly("bazel", "", "") {
 		t.Error("https-only default of an overriding coursier")
 	}
 }

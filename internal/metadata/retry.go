@@ -124,9 +124,11 @@ const maxRetryTime = 30 * time.Second
 // with coursier. bazelRJE is the rules_jvm_external version of a Bazel
 // build ("" when not known), bazelCoursier whether it resolves with
 // coursier; for Bazel, toolVersion is the coursier version that replaces
-// rules_jvm_external's (bazelSetup.coursier), "" for its own. An unknown
+// rules_jvm_external's (bazelSetup.coursier), "" for its own. coursier is
+// the coursier version the build's configuration selects (Pants'
+// [coursier].version, pinnedCoursier), "" for the tool's own. An unknown
 // version is taken as the latest.
-func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs coursierRetry, name string, ok bool) {
+func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool, coursier string) (cs coursierRetry, name string, ok bool) {
 	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
 	named := func(n string) string {
@@ -190,8 +192,11 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs cou
 		// bleep 1.0.0-RC2: coursier 2.1.26.
 		return cs226, named("bleep"), true
 	case "pants":
-		// Pants runs coursier's launcher: 2.1.6 up to Pants 2.30, 2.1.24
-		// from 2.31.
+		// Pants runs coursier's launcher: [coursier].version, else 2.1.6
+		// up to Pants 2.30, 2.1.24 from 2.31.
+		if coursier != "" {
+			return coursierClass(coursier), named("Pants") + " with coursier " + coursier, true
+		}
 		if before("2.31.0") {
 			return csSSL, named("Pants"), true
 		}
@@ -239,16 +244,17 @@ func coursierClass(v string) coursierRetry {
 // 2.1.26 (CacheUrl.is4xx; observed with Mill 1.0.0, 1.0.5 and 1.1.0 and
 // sbt 1.11.7, which do; Mill 1.3.1 and 1.4.1, sbt 2.1.3 and scala-cli
 // 1.19.0 do not).
-func coursierReleasesOnRetryable(tool, toolVersion, bazelRJE string, bazelCoursier bool) bool {
-	cs, _, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier)
+func coursierReleasesOnRetryable(tool, toolVersion, bazelRJE string, bazelCoursier bool, coursier string) bool {
+	cs, _, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier, coursier)
 	return ok && cs != cs226
 }
 
 // coursierHTTPSOnly is the https-only default of coursier's credentials
 // for the tool's coursier: true from coursier 2.1.27 (Mill 1.4.0,
 // scala-cli 1.20.0), false before; true for sbt, for a tool that does not
-// resolve with coursier, and for an unknown version.
-func coursierHTTPSOnly(tool, toolVersion string) bool {
+// resolve with coursier, and for an unknown version. coursier is the
+// version the build selects, as for coursierFor.
+func coursierHTTPSOnly(tool, toolVersion, coursier string) bool {
 	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
 	switch tool {
@@ -263,8 +269,11 @@ func coursierHTTPSOnly(tool, toolVersion string) bool {
 		// rules_jvm_external: 2.1.24 at the latest; toolVersion is the
 		// coursier that replaces it.
 		return v != "" && version.Compare(v, "2.1.27") >= 0
-	case "bleep", "pants":
-		// bleep 1.0.0-RC2: 2.1.26; Pants: 2.1.24 at the latest.
+	case "pants":
+		// Pants: [coursier].version, else 2.1.24 at the latest.
+		return coursier != "" && version.Compare(coursier, "2.1.27") >= 0
+	case "bleep":
+		// bleep 1.0.0-RC2: 2.1.26.
 		return false
 	}
 	return true
@@ -273,8 +282,8 @@ func coursierHTTPSOnly(tool, toolVersion string) bool {
 // retryPolicyFor returns the policy of the tool's version; nil for none.
 // props are the system properties of the JVM coursier runs in, which
 // tune 2.1.25 and later.
-func retryPolicyFor(tool, toolVersion string, lookupEnv func(string) (string, bool), props map[string]string, bazelRJE string, bazelCoursier bool) *retryPolicy {
-	cs, name, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier)
+func retryPolicyFor(tool, toolVersion string, lookupEnv func(string) (string, bool), props map[string]string, bazelRJE string, bazelCoursier bool, coursier string) *retryPolicy {
+	cs, name, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier, coursier)
 	if !ok {
 		return nil
 	}
@@ -845,6 +854,16 @@ func defaultJitter(limit time.Duration) time.Duration {
 // defaultRetrier is the retrier of a client for opts, once its settings
 // are read: coursier's environment is the tool's (Pants and Bazel set
 // their own), its properties those of the JVM it runs in.
+// pinnedCoursier is the coursier version a Pants build selects with
+// [coursier].version, "" otherwise (and for a model, which does not carry
+// it).
+func pinnedCoursier(opts Options) string {
+	if opts.Tool != "pants" || opts.Build == nil {
+		return ""
+	}
+	return opts.Build.CoursierVersion
+}
+
 // toolCoursierVersion is the version coursierFor takes: the tool's, and
 // for Bazel the coursier that replaces rules_jvm_external's, if any.
 func toolCoursierVersion(opts Options, s *settings) string {
@@ -877,7 +896,7 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 			props[k] = v.value
 		}
 	}
-	p := retryPolicyFor(opts.Tool, toolCoursierVersion(opts, s), lookupEnv, props, rje, coursier)
+	p := retryPolicyFor(opts.Tool, toolCoursierVersion(opts, s), lookupEnv, props, rje, coursier, pinnedCoursier(opts))
 	if p == nil {
 		return nil
 	}

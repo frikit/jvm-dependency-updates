@@ -310,7 +310,7 @@ func readSettings(opts Options) (s settings, err error) {
 	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
 	httpsOnly := true
 	if s.coursierHeld {
-		httpsOnly = coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s))
+		httpsOnly = coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s), pinnedCoursier(opts))
 	}
 	for i := range s.coursier {
 		if !s.coursier[i].httpsOnlySet {
