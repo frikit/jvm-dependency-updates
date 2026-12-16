@@ -48,6 +48,25 @@ wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
 `repo.gradle.org`). A Gradle or Maven wrapper in a parent directory, up to
 the repository root, counts as the build's wrapper.
 
+An sbt build that depends on a project of another build
+(`ProjectRef(file("../other"), "core")`) exports that build's projects too.
+The meta-build module (`project (sbt build)`) holds the root build's plugins,
+not the other build's, also when the root build's projects disable
+`JvmPlugin`. sbt 1 allows a project of another build with the
+name of one of this build; its module is then named after its build too,
+relative to the root: `core in ../other`. A build that is not a folder
+shows its URI, parsed, without user information, query and fragment,
+also in the URL it wraps, since they may hold a token (`core in
+git:https://git.example.com/lib.git`); a URI that does not parse shows as
+`another build`. Distinct builds that would get the same name are
+numbered in the order of their URIs (`core in ../other (2)`), skipping
+any name another module already has. If the root build's meta-build
+cannot be read, jvmup warns, and the scalafmt version is unchecked, since
+which sbt-scalafmt fetches it is not known. sbt 2 allows such a project only when its
+output folder differs, for example with a `target` of its own; otherwise it
+refuses the build because the output folders overlap (observed with sbt
+1.11.7, 2.1.1 and 2.1.2).
+
 ### Which Maven versions
 
 jvmup asks Maven for the effective POM and settings with maven-help-plugin.
@@ -167,8 +186,9 @@ the module then says that more repositories may be asked (observed with
 sbt 1.11.7 and sbt-scalafmt 2.5.6: an Ivy-pattern resolver was not asked).
 A subproject whose resolvers differ from the root project's gets a lookup
 of its own, in the module `scalafmt (sbt-scalafmt, <project>)`, one per
-set of resolvers; a project of another build with the same name as one of
-this build is named `<project> in <build folder>`. From sbt-scalafmt 2.6
+set of resolvers. Projects of another build (a `ProjectRef`) are not
+looked up: sbt-scalafmt formats them with that build's plugins and
+`.scalafmt.conf`. From sbt-scalafmt 2.6
 the credentials are the build's, as for every sbt project
 ([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)).
 Before 2.6, each repository from `fullResolvers`, and no other at its

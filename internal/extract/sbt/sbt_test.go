@@ -378,11 +378,13 @@ func TestScalafmtPerRepositories(t *testing.T) {
 			want: map[string][]string{scalafmtModule: {"sub"}}},
 		{name: "2.6: every resolver", plugin: "2.6.2", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
 			want: map[string][]string{scalafmtModule: {"sub", "ivyr"}}},
-		// Projects of the same name in two builds are told apart (#43).
-		{name: "same name in another build", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central}},
+		// sbt-scalafmt formats the projects of the build whose meta-build
+		// has it, with that build's .scalafmt.conf: a project of another
+		// build (a ProjectRef) is not formatted with this one (#48).
+		{name: "another build", modules: []rawModule{{Name: "app", Root: true, Build: fileURI(real), Repositories: []rawRepo{central}},
 			{Name: "core", Build: fileURI(real), Repositories: []rawRepo{central, sub}},
 			{Name: "core", Build: other, Repositories: []rawRepo{sub}}},
-			want: map[string][]string{scalafmtModule: {"central"}, "scalafmt (sbt-scalafmt, core)": {"central", "sub"}, "scalafmt (sbt-scalafmt, core in ../other)": {"sub"}}},
+			want: map[string][]string{scalafmtModule: {"central"}, "scalafmt (sbt-scalafmt, core)": {"central", "sub"}}},
 		{name: "one set", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central}}, {Name: "app", Root: true, Repositories: []rawRepo{central}}},
 			want: map[string][]string{scalafmtModule: {"central"}}},
 		{name: "a subproject's own", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central, sub}}, {Name: "app", Root: true, Repositories: []rawRepo{central}},
@@ -536,5 +538,111 @@ func TestScalafmtProjectCredentials(t *testing.T) {
 				t.Errorf("credential %+v", c)
 			}
 		})
+	}
+}
+
+// A project of another build (a ProjectRef) with the name of a project of
+// this build is named after its build too, relative to the root, so every
+// module has a name of its own; the root build's keep theirs. A build URI
+// loses its user information, query and fragment, which may hold a token;
+// distinct builds whose labels are then the same, or whose file URIs name
+// one folder (%6F is o), are numbered in the order of their URIs (#48).
+func TestModuleNamesAcrossBuilds(t *testing.T) {
+	dir := t.TempDir()
+	// sbt gives canonical paths; the folder jvmup was given may be a link.
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := fileURI(real)
+	sibling := func(name string) string { return fileURI(filepath.Join(filepath.Dir(real), name)) }
+	raw := rawExport{SbtVersion: "1.11.7", Modules: []rawModule{
+		{Name: "root", Root: true, Build: root},
+		{Name: "core", Build: root},
+		{Name: "core", Build: sibling("other")},
+		{Name: "core", Build: "git:https://git.example.com/lib.git#main"},
+		{Name: "core", Build: "git:https://user:tok3n@git.example.com/lib.git?access_token=tok4#v2"},
+		{Name: "core", Build: strings.Replace(sibling("other"), "/other/", "/%6Fther/", 1)},
+		{Name: "lib", Build: sibling("other")},
+		{Name: "util", Build: sibling("one")},
+		{Name: "util", Build: sibling("two")},
+		{Name: "plain"},
+	}}
+	// Without a root project, the root build is dir's.
+	if got := rootBuild(real, &rawExport{}); got != root {
+		t.Errorf("rootBuild %q, want %q", got, root)
+	}
+	p := toModel(dir, &raw)
+	var got []string
+	for _, m := range p.Modules {
+		got = append(got, m.Name)
+	}
+	want := []string{"root", "core", "core in ../other (2)", "core in git:https://git.example.com/lib.git", "core in git:https://git.example.com/lib.git (2)",
+		"core in ../other", "lib", "util in ../one", "util in ../two", "plain", metaModule}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("modules %q, want %q", got, want)
+	}
+	if s := strings.Join(got, " "); strings.Contains(s, "tok3n") || strings.Contains(s, "tok4") {
+		t.Errorf("a module name holds the token: %q", got)
+	}
+	// A number never gives a name another module has: other%20(2) is
+	// "../other (2)" itself, so the second ../other gets (3) (#48).
+	raw = rawExport{SbtVersion: "1.11.7", Modules: []rawModule{
+		{Name: "root", Root: true, Build: root},
+		{Name: "core", Build: sibling("other")},
+		{Name: "core", Build: strings.Replace(sibling("other"), "/other/", "/%6Fther/", 1)},
+		{Name: "core", Build: strings.Replace(sibling("other"), "/other/", "/other%20(2)/", 1)},
+	}}
+	got = nil
+	for _, m := range toModel(dir, &raw).Modules {
+		got = append(got, m.Name)
+	}
+	if want := []string{"root", "core in ../other (3)", "core in ../other", "core in ../other (2)", metaModule}; !reflect.DeepEqual(got, want) {
+		t.Errorf("modules %q, want %q", got, want)
+	}
+}
+
+// A build URI's label comes from the parsed URI, inner URL included, with
+// user information, query and fragment cleared: an @ in the query does not
+// hide where it starts. A URI that does not parse gets a generic label
+// (#48).
+func TestBuildLabel(t *testing.T) {
+	for _, tc := range []struct{ build, want string }{
+		{"git:https://git.example.com/lib.git?account=dev@example.com&access_token=secret", "git:https://git.example.com/lib.git"},
+		{"git:https://user:secret@git.example.com/lib.git#secret", "git:https://git.example.com/lib.git"},
+		{"https://user:secret@git.example.com/lib.git?access_token=secret", "https://git.example.com/lib.git"},
+		{"git://git.example.com/lib.git#secret", "git://git.example.com/lib.git"},
+		{"git:%zzsecret", "another build"},
+		{"ssh:git@git.example.com:secret/lib.git", "another build"},
+	} {
+		if got := buildLabel(t.TempDir(), tc.build); got != tc.want {
+			t.Errorf("buildLabel(%q) = %q, want %q", tc.build, got, tc.want)
+		}
+	}
+}
+
+// Without the root build's meta-build, the sbt-scalafmt version, and with
+// it the scalafmt artifact, is not known: the dependency is unchecked, not
+// guessed (#48).
+func TestScalafmtWithoutRootMeta(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw := rawExport{SbtVersion: "2.1.1", MetaMissing: true, Modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{{ID: "corp", URL: "https://corp.example.com/m2/"}}}}}
+	p := toModel(dir, &raw)
+	addScalafmt(p, dir, &raw, nil)
+	var found bool
+	for _, m := range p.Modules {
+		if !strings.HasPrefix(m.Name, "scalafmt") {
+			continue
+		}
+		found = true
+		if d := m.Dependencies[0]; !strings.Contains(d.UncheckedReason, "meta-build") || len(m.Repositories) != 0 {
+			t.Errorf("%s: %+v, repositories %+v", m.Name, d, m.Repositories)
+		}
+	}
+	if !found {
+		t.Error("no scalafmt module")
 	}
 }

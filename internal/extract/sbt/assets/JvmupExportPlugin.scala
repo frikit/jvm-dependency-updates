@@ -8,7 +8,18 @@ import scala.util.control.NonFatal
 
 object JvmupExportPlugin extends AutoPlugin {
   override def trigger = allRequirements
-  override def requires = plugins.JvmPlugin
+  // CorePlugin, not JvmPlugin: a build whose projects all disable
+  // JvmPlugin still gets jvmupMeta, so that its own meta-build is exported
+  // and not that of a build it refers to.
+  override def requires = plugins.CorePlugin
+
+  // The meta-build of every build in the run (a ProjectRef to another build
+  // brings that build's) compiles its own JvmupMeta, and the command may come
+  // from any of them: each build keeps its own JSON in this setting, and the
+  // command reads the root build's.
+  val jvmupMeta = SettingKey[String]("jvmupMeta", "The meta-build of this build, as JSON, for jvmupExport.")
+
+  override def buildSettings = Seq(jvmupMeta := JvmupMeta.json)
 
   override def globalSettings = Seq(
     commands += Command.single("jvmupExport") { (s0: State, out: String) =>
@@ -64,11 +75,16 @@ object JvmupExportPlugin extends AutoPlugin {
           "build" -> JvmupJson.q(ref.build.toString)
         ))
       }
+      val meta = JvmupExportPlugin.rootMeta(e)
+      val metaWarnings =
+        if (meta.isEmpty) Seq("the meta-build of the root build (project/) could not be read, so its plugins are not checked")
+        else Nil
       val json = JvmupJson.obj(Seq(
         "sbtVersion" -> JvmupJson.q(e.get(sbtVersion)),
-        "warnings" -> warnings.map(JvmupJson.q).mkString("[", ",", "]"),
+        "warnings" -> (warnings ++ metaWarnings).map(JvmupJson.q).mkString("[", ",", "]"),
         "modules" -> modules.mkString("[", ",", "]"),
-        "meta" -> JvmupMeta.json
+        "meta" -> meta.getOrElse("{}"),
+        "metaMissing" -> meta.isEmpty.toString
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
@@ -77,6 +93,15 @@ object JvmupExportPlugin extends AutoPlugin {
       s
     }
   )
+
+  // The root build's meta-build, from its jvmupMeta, looked up by name: the
+  // key of another build's plugin is another instance. None when the root
+  // build has none: this plugin's own JvmupMeta may be another build's.
+  def rootMeta(e: Extracted): Option[String] =
+    try e.structure.index.keyMap.get("jvmupMeta").flatMap { k =>
+      (BuildRef(e.structure.root) / SettingKey(k.asInstanceOf[AttributeKey[String]])).get(e.structure.data)
+    }
+    catch { case NonFatal(_) => None }
 }
 
 // The repository credentials sbt resolved, written to a file jvmup created

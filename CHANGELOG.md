@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.15.0 — 2026-12-16
+
+### Fixed
+
+- sbt: a build that depends on a project of another build
+  (`ProjectRef(file("../other"), "core")`) keeps the root build's plugins
+  in the `project (sbt build)` module. Before, it listed the other build's
+  plugins, and sbt-scalafmt went missing. This holds when the root build's
+  projects disable `JvmPlugin` too. Each meta-build compiles into a folder
+  of its own, named by the SHA-256 of its path (#48).
+- sbt: a project of another build that shares its name with one of this
+  build is named after its build, relative to the root:
+  `core in ../other` (#48). In such names:
+  - a build that is not a folder shows its URI without user information,
+    query or fragment (`core in git:https://git.example.com/lib.git`);
+  - a URI that does not parse shows as `another build`;
+  - builds that would share a name are numbered, `(2)`, `(3)` and so on,
+    skipping names already in use.
+- Module names are redacted like the rest of the output (#48).
+- sbt: scalafmt is looked up only for the root build's projects. When the
+  root build's meta-build cannot be read, jvmup warns and the scalafmt
+  version is unchecked rather than guessed (#48).
+
 ## 0.14.0 — 2026-12-16
 
 ### Security

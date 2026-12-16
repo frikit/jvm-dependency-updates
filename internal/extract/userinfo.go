@@ -89,6 +89,8 @@ func MoveUserinfo(p *model.Project) {
 	}
 	for i := range p.Modules {
 		m := &p.Modules[i]
+		// A name may quote a URL, as an sbt project of a build at a git URL.
+		m.Name = redact.Text(m.Name)
 		var refused []string
 		if m.Repositories, refused = move(m.Repositories); len(refused) > 0 {
 			libraryReason(m, "jvmup did not search repository "+refused[0]+": a password in its URL may have changed its host")

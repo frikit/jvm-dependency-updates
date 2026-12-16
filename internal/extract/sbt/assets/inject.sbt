@@ -1,7 +1,12 @@
 // Injected by jvmup with --addPluginSbtFile for one run. Applies to the meta-build
 // (project/). Compiles with Scala 2.12 (sbt 1.x) and Scala 3 (sbt 2.x).
 
-target := file("@TARGET@")
+// One folder per meta-build: a ProjectRef to another build loads that
+// build's meta-build too, and sbt 1 would compile both into one folder, where
+// the last one's classes win. Named by the SHA-256 of its canonical path:
+// String.hashCode gives sibling folders Aa and BB one folder.
+target := file("@TARGET@") / ("build-" + java.security.MessageDigest.getInstance("SHA-256")
+  .digest(baseDirectory.value.getCanonicalPath.getBytes("UTF-8")).take(16).map(b => "%02x".format(b & 0xff)).mkString)
 
 Compile / unmanagedSourceDirectories += file("@SRC@")
 

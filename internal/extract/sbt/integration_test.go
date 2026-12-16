@@ -312,3 +312,120 @@ func TestIntegrationScalafmtCredentials(t *testing.T) {
 		})
 	}
 }
+
+// A ProjectRef to another build loads that build's meta-build too. The
+// export keeps the root build's plugins, not the other build's, also where
+// String.hashCode gives the two folders one value (Aa and BB), and a
+// project of the other build with a name of this build's gets a module
+// name of its own. sbt 2 allows that only where their output folders
+// differ (observed with sbt 2.1.1: "Overlapping output directories"
+// otherwise). sbt-scalafmt 2.5 asks Central and the Maven resolvers of the
+// root build's projects only (#48).
+func TestIntegrationMultiBuild(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, tc := range []struct {
+		sbt, other, ivyURL, plugin string
+		names                      []string
+	}{
+		{"1.11.7", `lazy val core = project.settings(resolvers += "b" at "https://b.example.com/m2/")`, `url("https://ivy.example.com/r/")`, "sbt-scalafmt_2.12_1.0",
+			[]string{"root", "core", "bb", "core in ../BB", metaModule, scalafmtModule, "scalafmt (sbt-scalafmt, core)"}},
+		{"2.1.1", `lazy val core = project.settings(target := baseDirectory.value / "target-bb", resolvers += "b" at "https://b.example.com/m2/")`, `new java.net.URI("https://ivy.example.com/r/").toURL`, "sbt-scalafmt_sbt2_3",
+			[]string{"root", "core", "bb-root", "core in ../BB", metaModule, scalafmtModule, "scalafmt (sbt-scalafmt, core)"}},
+	} {
+		t.Run(tc.sbt, func(t *testing.T) {
+			base := t.TempDir()
+			writeFiles(t, base, map[string]string{
+				"Aa/project/build.properties": "sbt.version=" + tc.sbt + "\n",
+				"Aa/project/plugins.sbt":      `addSbtPlugin("org.scalameta" % "sbt-scalafmt" % "2.5.6")` + "\n",
+				"Aa/.scalafmt.conf":           "version = 3.8.3\nrunner.dialect = scala213\n",
+				"BB/project/build.properties": "sbt.version=" + tc.sbt + "\n",
+				"BB/project/plugins.sbt":      `libraryDependencies += "org.slf4j" % "slf4j-api" % "2.0.16"` + "\n",
+				"BB/build.sbt":                tc.other + "\n",
+				"Aa/build.sbt": `lazy val core = project.settings(resolvers += "a" at "https://a.example.com/m2/", resolvers += Resolver.url("ivyr", ` + tc.ivyURL + `)(Resolver.ivyStylePatterns))
+lazy val otherRef = ProjectRef(file("../BB"), "core")
+lazy val root = (project in file(".")).aggregate(core).dependsOn(otherRef)
+`,
+			})
+			p, err := Extractor{}.Extract(context.Background(), filepath.Join(base, "Aa"), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			repos := map[string][]string{}
+			for _, m := range p.Modules {
+				names = append(names, m.Name)
+				for _, r := range m.Repositories {
+					repos[m.Name] = append(repos[m.Name], r.ID)
+				}
+			}
+			if !reflect.DeepEqual(names, tc.names) {
+				t.Errorf("modules %q, want %q", names, tc.names)
+			}
+			checkRootMeta(t, p, tc.plugin)
+			if got := repos["scalafmt (sbt-scalafmt, core)"]; !reflect.DeepEqual(got, []string{"central", "a"}) {
+				t.Errorf("scalafmt for core asks %v", got)
+			}
+		})
+	}
+}
+
+// A root build whose projects all disable JvmPlugin still exports its own
+// meta-build, not that of the build it refers to (#48).
+func TestIntegrationMultiBuildWithoutJvmPlugin(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, tc := range []struct{ sbt, plugin string }{{"1.11.7", "sbt-scalafmt_2.12_1.0"}, {"2.1.1", "sbt-scalafmt_sbt2_3"}} {
+		t.Run(tc.sbt, func(t *testing.T) {
+			base := t.TempDir()
+			writeFiles(t, base, map[string]string{
+				"app/project/build.properties":   "sbt.version=" + tc.sbt + "\n",
+				"app/project/plugins.sbt":        `addSbtPlugin("org.scalameta" % "sbt-scalafmt" % "2.5.6")` + "\n",
+				"other/project/build.properties": "sbt.version=" + tc.sbt + "\n",
+				"other/project/plugins.sbt":      `libraryDependencies += "org.slf4j" % "slf4j-api" % "2.0.16"` + "\n",
+				"other/build.sbt":                "lazy val lib = project\n",
+				"app/build.sbt": `lazy val otherRef = ProjectRef(file("../other"), "lib")
+lazy val root = (project in file(".")).disablePlugins(plugins.JvmPlugin).aggregate(otherRef)
+`,
+			})
+			p, err := Extractor{}.Extract(context.Background(), filepath.Join(base, "app"), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkRootMeta(t, p, tc.plugin)
+			if len(p.Warnings) != 0 {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+		})
+	}
+}
+
+// checkRootMeta fails unless the meta-build module has the root build's
+// sbt-scalafmt and not the other build's slf4j-api.
+func checkRootMeta(t *testing.T, p *model.Project, plugin string) {
+	t.Helper()
+	var meta []string
+	for _, m := range p.Modules {
+		if m.Name == metaModule {
+			meta = artifacts(m.Dependencies)
+		}
+	}
+	if !slices.Contains(meta, plugin+":2.5.6") || slices.Contains(meta, "slf4j-api:2.0.16") {
+		t.Errorf("meta-build %v, want %s:2.5.6 and not the other build's slf4j-api", meta, plugin)
+	}
+}
+
+func writeFiles(t *testing.T, base string, files map[string]string) {
+	t.Helper()
+	for file, content := range files {
+		path := filepath.Join(base, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
