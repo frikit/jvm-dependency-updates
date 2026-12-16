@@ -49,6 +49,14 @@ func parseChallenges(values []string) []challenge {
 						p.skip(", \t")
 						name, value, ok := p.param()
 						if !ok {
+							if p.missingValue() {
+								// name= without a value: a parameter, not
+								// another challenge, whose scheme would be
+								// followed by a space, a comma or the end.
+								c.malformed = true
+								p.until(',')
+								continue
+							}
 							p.i = save
 							break
 						}
@@ -140,6 +148,19 @@ func (p *challengeParser) param() (name, value string, ok bool) {
 	return name, b.String(), true
 }
 
+// missingValue reports whether the input reads token BWS "=" and then
+// nothing, a comma or another "=": a parameter without its value. It
+// reads nothing.
+func (p *challengeParser) missingValue() bool {
+	start := p.i
+	defer func() { p.i = start }()
+	if p.token() == "" {
+		return false
+	}
+	p.skip(" \t")
+	return p.i < len(p.s) && p.s[p.i] == '='
+}
+
 func isTokenChar(c byte) bool {
 	switch {
 	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
@@ -167,6 +188,32 @@ func firstScheme(values []string, scheme string) (challenge, bool) {
 		}
 	}
 	return challenge{}, false
+}
+
+// httpClientDigest reports whether Apache HttpClient 4.5 can answer the
+// Digest challenge c for a GET: its qop, if any, lists auth, and Java has a
+// digest for its algorithm (MD5 by default; MD5-sess as MD5). Otherwise it
+// tries the next scheme (DigestScheme.createDigestHeader,
+// HttpAuthenticator.generateAuthResponse).
+func httpClientDigest(c challenge) bool {
+	if qop, ok := c.params["qop"]; ok {
+		auth := false
+		for v := range strings.SplitSeq(qop, ",") {
+			auth = auth || strings.EqualFold(strings.TrimSpace(v), "auth")
+		}
+		if !auth {
+			return false
+		}
+	}
+	alg, ok := c.params["algorithm"]
+	if !ok {
+		return true
+	}
+	switch strings.ToUpper(alg) {
+	case "MD5", "MD5-SESS", "MD2", "SHA", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512":
+		return true
+	}
+	return false
 }
 
 // offers reports whether the header values hold a challenge of scheme

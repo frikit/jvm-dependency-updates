@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -104,6 +105,50 @@ func TestIvyRedirectToHTTP(t *testing.T) {
 	}
 }
 
+// Ivy reads repositories over the JDK's HttpURLConnection also in sbt
+// (librarymanagement-ivy 1.11.6 registers no URL handler of its own), and
+// the JDK follows only 300 to 307 (followRedirect in JDK 21): sbt 1.11.7
+// with useCoursier := false followed a 302 and stopped at a 308. So a 308
+// target gets no request, and from sbt's Ivy no redirect to another scheme
+// either (#43).
+func TestIvyJDKRedirects(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	for _, tc := range []struct {
+		tool, client string
+		status       int
+		https        bool
+		asked        bool
+	}{
+		{"ant", model.ClientIvy, http.StatusPermanentRedirect, false, false},
+		{"sbt", model.ClientIvy, http.StatusPermanentRedirect, false, false},
+		{"sbt", model.ClientIvy, http.StatusFound, false, true},
+		{"sbt", model.ClientIvy, http.StatusFound, true, false},
+		{"ant", model.ClientIvyHTTPClient, http.StatusPermanentRedirect, false, true},
+		{"sbt", "", http.StatusPermanentRedirect, false, true},
+	} {
+		t.Run(fmt.Sprintf("%s %s %d https=%v", tc.tool, tc.client, tc.status, tc.https), func(t *testing.T) {
+			target, seen := ivyRepo(t, 404, "")
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "http://127.0.0.1:"+portOf(target)+r.URL.Path)
+				w.WriteHeader(tc.status)
+			})
+			var origin *httptest.Server
+			if tc.https {
+				origin = httptest.NewTLSServer(h)
+			} else {
+				origin = httptest.NewServer(h)
+			}
+			t.Cleanup(origin.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: "1.11.7"})
+			trust(c, origin)
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/", Client: tc.client}, "g", "a")
+			if asked := len(seen()) > 0; asked != tc.asked {
+				t.Errorf("the target was asked: %v, want %v", asked, tc.asked)
+			}
+		})
+	}
+}
+
 // After a redirect, a repository Ant's Ivy or Grape reads gets only Ivy's
 // own credentials, never coursier's for the new host (#43).
 func TestIvyRedirectIgnoresCoursierCredentials(t *testing.T) {
@@ -168,6 +213,30 @@ func TestIvyAnonymousRedirector(t *testing.T) {
 func TestIvyDigestOtherRealm(t *testing.T) {
 	unsetRepoEnv(t, "corp")
 	creds := []model.Credential{{Host: "127.0.0.1", Realm: "corp", Username: "u", Password: "p", Ivy: true, Source: "ivysettings.xml"}}
+	// HttpClient falls back to Basic, also with an entry for Digest's realm,
+	// when it cannot answer the Digest challenge: a qop without auth for a
+	// GET, or an algorithm Java has no digest for (DigestScheme.createDigest
+	// and HttpAuthenticator.generateAuthResponse in HttpClient 4.5) (#43).
+	both := append(slices.Clone(creds), model.Credential{Host: "127.0.0.1", Realm: "d", Username: "du", Password: "dp", Ivy: true, Source: "ivysettings.xml"})
+	for _, tc := range []struct {
+		challenge string
+		basic     bool
+	}{
+		{`Digest realm="d", nonce="n", qop="auth-int", Basic realm="corp"`, true},
+		{`Digest realm="d", nonce="n", algorithm=SHA-512-256, Basic realm="corp"`, true},
+		{`Digest realm="d", nonce="n", qop="auth-int,auth", Basic realm="corp"`, false},
+		{`Digest realm="d", nonce="n", algorithm=MD5-sess, Basic realm="corp"`, false},
+	} {
+		t.Run(tc.challenge, func(t *testing.T) {
+			srv, seen := ivyRepo(t, 401, tc.challenge)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: both}})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvyHTTPClient}, "g", "a")
+			got := seen()
+			if sent := len(got) > 1 && reflect.DeepEqual(got[1], []string{hexOf("u:p")}); sent != tc.basic {
+				t.Errorf("Authorization %q, Basic sent %v, want %v", got, sent, tc.basic)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		client string
 		want   [][]string
@@ -194,8 +263,8 @@ func TestMalformedChallenge(t *testing.T) {
 	entry := func(realm, user string) model.Credential {
 		return model.Credential{Host: "127.0.0.1", Realm: realm, Username: user, Password: "p", Ivy: true, Source: "ivysettings.xml"}
 	}
-	creds := []model.Credential{entry("public", "pub"), entry("private", "priv"), entry("unterminated", "un")}
-	for _, challenge := range []string{`Basic realm="public", REALM="private"`, `Basic realm="unterminated`} {
+	creds := []model.Credential{entry("public", "pub"), entry("private", "priv"), entry("unterminated", "un"), entry("corp", "corp")}
+	for _, challenge := range []string{`Basic realm="public", REALM="private"`, `Basic realm="unterminated`, `Basic realm="corp", charset=`} {
 		t.Run(challenge, func(t *testing.T) {
 			srv, seen := ivyRepo(t, 401, challenge)
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})

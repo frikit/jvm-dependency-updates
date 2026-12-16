@@ -160,11 +160,18 @@ func (c *Client) init() {
 		first := via[0].URL
 		sent, _ := req.Context().Value(sentKey{}).(server)
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
-		// Ivy over the JDK: HttpURLConnection follows a redirect only to
-		// the same scheme (followRedirect0 in JDK 21); Ivy then fails on
-		// the 3xx.
-		if c.ivyJDK(repo) && !strings.EqualFold(req.URL.Scheme, via[len(via)-1].URL.Scheme) {
-			return http.ErrUseLastResponse
+		// Ivy over the JDK, in Ant, Grape and sbt (whose Ivy registers no
+		// URL handler of its own): HttpURLConnection follows only 300 to
+		// 307, and only to the same scheme (followRedirect in JDK 21); Ivy
+		// then fails on the 3xx.
+		if repo.Client == model.ClientIvy {
+			status := 0
+			if req.Response != nil {
+				status = req.Response.StatusCode
+			}
+			if status > 307 || !strings.EqualFold(req.URL.Scheme, via[len(via)-1].URL.Scheme) {
+				return http.ErrUseLastResponse
+			}
 		}
 		// A coursier Authentication (coursierRedirects) is dropped on every
 		// redirect, to the same host too; other credentials stay with the
@@ -540,7 +547,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			// in Digest, Basic order that has an entry
 			// (AuthenticationStrategyImpl.select in HttpClient 4.5).
 			_, digestEntry, _ := c.settings.ivyFor(at, digest.params["realm"])
-			if c.ivyJDK(repo) || digestEntry {
+			if c.ivyJDK(repo) || digestEntry && httpClientDigest(digest) {
 				note = fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
 				cred = server{}
 				break

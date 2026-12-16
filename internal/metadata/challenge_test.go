@@ -47,6 +47,12 @@ func TestParseChallenges(t *testing.T) {
 		{[]string{``, `,`, `Basic realm="unterminated`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "unterminated"}, malformed: true}}},
 		{[]string{`Basic realm="public", REALM="private", Bearer realm=x`},
 			[]challenge{{scheme: "basic", params: map[string]string{"realm": "private"}, malformed: true}, {scheme: "bearer", params: map[string]string{"realm": "x"}}}},
+		// A parameter without its value is not the start of another
+		// challenge: a scheme is followed by a space, a comma or the end
+		// (#43).
+		{[]string{`Basic realm="corp", charset=`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "corp"}, malformed: true}}},
+		{[]string{`Basic realm="corp", charset = , Bearer realm=x`},
+			[]challenge{{scheme: "basic", params: map[string]string{"realm": "corp"}, malformed: true}, {scheme: "bearer", params: map[string]string{"realm": "x"}}}},
 	} {
 		if got := parseChallenges(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q:\n got %+v\nwant %+v", tc.in, got, tc.want)
