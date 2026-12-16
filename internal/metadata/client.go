@@ -144,6 +144,10 @@ func (c *Client) init() {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
+		// net/http names the URL it came from, query and all, in a Referer:
+		// a token in the query would reach the next origin. The build
+		// tools' Java clients send none, and neither does jvmup.
+		req.Header.Del("Referer")
 		first := via[0].URL
 		sent, _ := req.Context().Value(sentKey{}).(server)
 		// A coursier Authentication (coursierRedirects) is dropped on every

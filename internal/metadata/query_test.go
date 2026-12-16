@@ -79,3 +79,51 @@ func TestRepositoryURLQueryOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+// A repository that redirects to another origin: net/http puts the URL it
+// came from, query and all, in the Referer of the next request, and the
+// token with it. No request carries a Referer: not after one hop, nor after
+// two, nor for a query before the path (#46).
+func TestRedirectSendsNoReferer(t *testing.T) {
+	for _, tc := range []struct{ name, tool, version string }{
+		{"query after the path", "bld", ""},
+		{"query before the path", "maven", "3.10.3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var referers []string
+			note := func(r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if v := r.Header.Get("Referer"); v != "" {
+					referers = append(referers, v)
+				}
+			}
+			final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				note(r)
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(final.Close)
+			hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				note(r)
+				http.Redirect(w, r, final.URL+"/next?page=2", http.StatusFound)
+			}))
+			t.Cleanup(hop.Close)
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				note(r)
+				http.Redirect(w, r, hop.URL+"/hop?access_token=SECRETTOK", http.StatusFound)
+			}))
+			t.Cleanup(first.Close)
+			p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
+				{ID: "corp", URL: first.URL + "/m2?access_token=SECRETTOK"}}}}}
+			extract.MoveUserinfo(&p)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Build: p.Build})
+			c.Versions(t.Context(), p.Modules[0].Repositories[0], "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if len(referers) > 0 {
+				t.Errorf("Referer sent: %q", referers)
+			}
+		})
+	}
+}
