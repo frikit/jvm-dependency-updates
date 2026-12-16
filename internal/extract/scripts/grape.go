@@ -31,6 +31,9 @@ type grapeState struct {
 	incomplete string
 	// settings are the user's settings file, for its <modules> routes.
 	settings ant.IvySettings
+	// engine says why jvmup cannot tell what a grab asks: Groovy grabs
+	// with another engine, or not at all.
+	engine string
 }
 
 // route returns the resolver other than downloadGrapes that the settings'
@@ -56,6 +59,11 @@ func (g *grapeState) repositories() []model.Repository {
 
 func (g *grapeState) load() {
 	g.repos = []model.Repository{model.MavenCentral}
+	if g.engine = grapeEngine(); g.engine != "" {
+		g.repos = nil
+		g.warnings = append(g.warnings, g.engine)
+		return
+	}
 	file, vars, unseen := grapeConfig(g.root)
 	if unseen != "" {
 		// Settings jvmup cannot read replace Maven Central too: ask only
@@ -91,10 +99,7 @@ func (g *grapeState) load() {
 // JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS, which the groovy
 // launcher passes on; -D options on its command line are not seen.
 func grapeConfig(root string) (file string, vars map[string]string, unseen string) {
-	props, _ := extract.LauncherProperties(lookupEnv)
-	opts, _ := lookupEnv("JAVA_OPTS")
-	// The launcher splits JAVA_OPTS at white space, without quotes.
-	extract.SystemProperties(props, strings.Fields(opts))
+	props := groovyProperties()
 	home := props["user.home"]
 	if home == "" {
 		home, _ = userHome()
@@ -135,6 +140,34 @@ func grapeConfig(root string) (file string, vars map[string]string, unseen strin
 		return f, vars, ""
 	}
 	return "", vars, ""
+}
+
+// groovyProperties returns the system properties the groovy launcher
+// passes on: those of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS.
+func groovyProperties() map[string]string {
+	props, _ := extract.LauncherProperties(lookupEnv)
+	opts, _ := lookupEnv("JAVA_OPTS")
+	// The launcher splits JAVA_OPTS at white space, without quotes.
+	extract.SystemProperties(props, strings.Fields(opts))
+	return props
+}
+
+// grapeEngine says why jvmup cannot model Groovy's grabs, or "": Groovy
+// grabs with the engine the system property groovy.grape.impl names,
+// GrapeIvy by default, and not at all with groovy.grape.enable=false
+// (Grape.getInstance and Grape.enableGrapes in Groovy 6; GrapeIvy was
+// groovy.grape.GrapeIvy before 6).
+func grapeEngine() string {
+	props := groovyProperties()
+	if v, ok := props["groovy.grape.enable"]; ok && !strings.EqualFold(v, "true") {
+		return "Grape is turned off (groovy.grape.enable=" + v + "), so jvmup does not look up grabs"
+	}
+	switch impl := props["groovy.grape.impl"]; impl {
+	case "", "groovy.grape.ivy.GrapeIvy", "groovy.grape.GrapeIvy":
+		return ""
+	default:
+		return "Grape grabs with " + impl + " (groovy.grape.impl), which jvmup does not model, so jvmup does not look up grabs"
+	}
 }
 
 func isFile(p string) bool {

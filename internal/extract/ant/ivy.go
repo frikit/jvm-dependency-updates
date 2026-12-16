@@ -29,10 +29,14 @@ var stockCentral = map[string]bool{
 const m2Pattern = "[organisation]/[module]/[revision]/[artifact]-[revision](-[classifier]).[ext]"
 
 type ivySettings struct {
-	props    *props
-	repos    []model.Repository
-	warnings []string
-	visited  map[string]bool
+	props *props
+	// uncertain holds, by name, why the value of an Ivy variable is not
+	// certain: it is set under a condition on a variable jvmup cannot see
+	// (Ivy also reads Java's system properties), or from one.
+	uncertain map[string]string
+	repos     []model.Repository
+	warnings  []string
+	visited   map[string]bool
 	// skipCredentials leaves <credentials> unread (jvmup export).
 	skipCredentials bool
 	credentials     []model.Credential
@@ -133,7 +137,11 @@ func stockResolver(name string) *node {
 // read collects the Maven-layout repositories an ivysettings file declares.
 // Other resolver types use Ivy patterns the model cannot express.
 func (s *ivySettings) read(file string) error {
-	if s.visited[file] || len(s.visited) > 20 {
+	if s.visited[file] {
+		return nil
+	}
+	if len(s.visited) > 20 {
+		s.unreadInclude(file)
 		return nil
 	}
 	s.visited[file] = true
@@ -168,21 +176,49 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 				}{{&r.organisation, "organisation"}, {&r.name, "name"}, {&r.revision, "revision"}, {&r.matcher, "matcher"}, {&r.resolver, "resolver"}} {
 					v, unresolved := s.props.expand(m.attr(a.name))
 					*a.to = v
-					if unresolved != "" && r.unresolved == "" {
-						r.unresolved = unresolved
+					if r.unresolved != "" {
+						continue
+					}
+					if why := s.uncertainIn(m.attr(a.name)); why != "" {
+						r.unresolved = why
+					} else if unresolved != "" {
+						r.unresolved = unresolved + ", which is not defined"
 					}
 				}
 				s.routes = append(s.routes, r)
 			}
 		case c.name == "property":
-			if name := c.attr("name"); name != "" {
-				v, _ := s.props.expandExact(c.attr("value"))
-				s.props.define(name, v)
+			// Ivy's variables: a later value replaces an earlier one
+			// unless override="false", and ifset and unlessset name
+			// variables that must be set or not
+			// (XmlSettingsParser.propertyStarted, IvySettings.setVariable).
+			name := c.attr("name")
+			if name == "" {
+				continue
 			}
+			allowed, unseen := s.setAllowed(c)
+			if unseen != "" {
+				s.markUncertain(name, "${"+name+"}, which is set depending on "+unseen+", which jvmup cannot see")
+				continue
+			}
+			if !allowed {
+				continue
+			}
+			override := c.attr("override") == "" || strings.EqualFold(c.attr("override"), "true")
+			v, unresolved := s.props.expandExact(c.attr("value"))
+			switch why := s.uncertainIn(c.attr("value")); {
+			case why != "":
+				s.markUncertain(name, why)
+			case unresolved != "":
+				s.markUncertain(name, "${"+name+"}, whose value uses "+unresolved+", which is not defined")
+			case override:
+				delete(s.uncertain, name)
+			}
+			s.props.set(name, v, override)
 		case c.name == "properties":
 			if f := c.attr("file"); f != "" {
 				f, _ = s.props.expand(f)
-				s.props.addFile(resolvePath(file, f))
+				s.props.addFileOverride(resolvePath(file, f), c.attr("override") == "" || strings.EqualFold(c.attr("override"), "true"))
 			}
 		case c.name == "include":
 			s.include(file, c)
@@ -198,6 +234,50 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q (%s) uses a layout jvmup cannot read; dependencies only available there are reported as not found",
 				file, c.line, c.attr("name"), c.name))
 		}
+	}
+}
+
+// setAllowed reports whether the ifset and unlessset of a <property> let
+// it be set; unseen names a variable they test that jvmup does not know,
+// which Java's system properties may set.
+func (s *ivySettings) setAllowed(n *node) (allowed bool, unseen string) {
+	allowed = true
+	if v := n.attr("ifset"); v != "" {
+		if _, ok := s.props.lookup(v, true); !ok {
+			return false, v
+		}
+	}
+	if v := n.attr("unlessset"); v != "" {
+		if _, ok := s.props.lookup(v, true); ok {
+			return false, ""
+		}
+		return false, v
+	}
+	return allowed, ""
+}
+
+func (s *ivySettings) markUncertain(name, why string) {
+	if s.uncertain == nil {
+		s.uncertain = map[string]string{}
+	}
+	s.uncertain[name] = why
+}
+
+// uncertainIn returns why a ${name} in raw has no certain value, or "".
+func (s *ivySettings) uncertainIn(raw string) string {
+	for rest := raw; ; {
+		i := strings.Index(rest, "${")
+		if i < 0 {
+			return ""
+		}
+		j := strings.IndexByte(rest[i:], '}')
+		if j < 0 {
+			return ""
+		}
+		if why, ok := s.uncertain[rest[i+2:i+j]]; ok {
+			return why
+		}
+		rest = rest[i+j+1:]
 	}
 }
 
@@ -256,6 +336,7 @@ func (s *ivySettings) include(file string, n *node) {
 	}
 	if err := s.read(target); err != nil {
 		s.warnings = append(s.warnings, err.Error())
+		s.unreadInclude(target)
 	}
 }
 

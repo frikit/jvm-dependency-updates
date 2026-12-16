@@ -34,21 +34,23 @@ func (s IvySettings) Route(group, artifact, version, chain string) (resolver, un
 	// jvmup does not know may match any module, in any order.
 	for _, r := range s.routes {
 		if r.unresolved != "" {
-			return r.resolver, "a <modules> rule uses " + r.unresolved + ", which is not defined"
+			return r.resolver, "a <modules> rule uses " + r.unresolved
 		}
 	}
+	// Rules jvmup could not read may come before any it read.
+	if s.unread != "" {
+		return "", "the settings include " + s.unread + ", which jvmup could not read"
+	}
+	// The first rule that matches decides, also when it names chain.
 	for pass := range 3 {
 		for _, r := range s.routes {
 			if r.rank(group, artifact) == pass && r.matches(group, artifact, version) {
 				if r.resolver == chain {
-					break
+					return "", ""
 				}
 				return r.resolver, ""
 			}
 		}
-	}
-	if s.unread != "" {
-		return "", "the settings include " + s.unread + ", which jvmup could not read"
 	}
 	return "", ""
 }

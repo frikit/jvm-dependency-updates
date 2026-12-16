@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,6 +191,48 @@ func TestGrapeModuleRouteUnknown(t *testing.T) {
 			d := module(t, p, "app.groovy").Dependencies[0]
 			if tc.reason == "" && d.UncheckedReason != "" || tc.reason != "" && !strings.Contains(d.UncheckedReason, tc.reason) {
 				t.Errorf("unchecked %q, want %q", d.UncheckedReason, tc.reason)
+			}
+		})
+	}
+}
+
+// Groovy grabs with the engine groovy.grape.impl names, GrapeIvy by
+// default (Grape.getInstance); with another engine, or with grapes turned
+// off (groovy.grape.enable=false), jvmup cannot tell what a grab asks, so
+// every grab is unchecked and no settings are read (#43).
+func TestGrapeEngine(t *testing.T) {
+	for _, tc := range []struct{ opts, reason string }{
+		{"-Dgroovy.grape.impl=groovy.grape.maven.GrapeMaven", "groovy.grape.maven.GrapeMaven"},
+		{"-Dgroovy.grape.enable=false", "groovy.grape.enable"},
+		{"-Dgroovy.grape.impl=groovy.grape.ivy.GrapeIvy", ""},
+		{"-Dgroovy.grape.impl=groovy.grape.GrapeIvy", ""},
+		{"", ""},
+	} {
+		t.Run(tc.opts, func(t *testing.T) {
+			t.Cleanup(noGrapeConfig)
+			tmp := t.TempDir()
+			write(t, tmp, map[string]string{
+				"home/.groovy/grapeConfig.xml": `<ivysettings><resolvers><chain name="downloadGrapes"><ibiblio name="corp" m2compatible="true" root="https://corp.example.com/m2/"/></chain></resolvers></ivysettings>`,
+				"project/app.groovy":           "@Grab('org.example:open:1.0.0')\nimport x\n",
+			})
+			lookupEnv = func(name string) (string, bool) {
+				if name == "JAVA_OPTS" && tc.opts != "" {
+					return tc.opts, true
+				}
+				return "", false
+			}
+			userHome = func() (string, error) { return filepath.Join(tmp, "home"), nil }
+			p, err := Extractor{}.Extract(t.Context(), filepath.Join(tmp, "project"), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := module(t, p, "app.groovy")
+			d := m.Dependencies[0]
+			if tc.reason == "" && d.UncheckedReason != "" || tc.reason != "" && !strings.Contains(d.UncheckedReason, tc.reason) {
+				t.Errorf("unchecked %q, want %q", d.UncheckedReason, tc.reason)
+			}
+			if asksCorp := slices.ContainsFunc(m.Repositories, func(r model.Repository) bool { return strings.Contains(r.URL, "corp.example.com") }); asksCorp == (tc.reason != "") {
+				t.Errorf("repositories %+v", m.Repositories)
 			}
 		})
 	}

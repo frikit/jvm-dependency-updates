@@ -378,6 +378,10 @@ func (s *script) grape(g *grapeState) error {
 		if d.UncheckedReason != "" {
 			continue
 		}
+		if g.engine != "" {
+			d.UncheckedReason = g.engine
+			continue
+		}
 		switch r, unknown := g.route(d.Group, d.Artifact, d.Version); {
 		case unknown != "":
 			d.UncheckedReason = "Grape's settings may send this module to another Ivy resolver: " + unknown

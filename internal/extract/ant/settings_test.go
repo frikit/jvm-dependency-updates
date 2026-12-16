@@ -1,6 +1,7 @@
 package ant
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -177,6 +178,69 @@ func TestIvyModuleRoutes(t *testing.T) {
 	}
 	if _, unknown := inc.Route("org.other", "x", "1", "downloadGrapes"); !strings.Contains(unknown, "https://settings.example.com/ivysettings.xml") {
 		t.Errorf("unread include: %q", unknown)
+	}
+	// An Ivy <property> overrides an earlier value unless override="false",
+	// and counts only when its ifset and unlessset allow
+	// (XmlSettingsParser.propertyStarted, IvySettings.setVariable) (#43).
+	write(t, dir, map[string]string{"override.xml": `<ivysettings><property name="private.org" value="com.first"/><property name="private.org" value="com.private"/>
+<property name="kept" value="com.kept"/><property name="kept" value="com.other" override="false"/>
+<property name="gated" value="com.gated"/><property name="gated" value="com.ifset" ifset="kept"/><property name="gated" value="com.unlessset" unlessset="kept"/>
+<resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers>
+<modules><module organisation="${private.org}" matcher="exact" resolver="private"/><module organisation="${kept}" matcher="exact" resolver="kept"/><module organisation="${gated}" matcher="exact" resolver="gated"/></modules></ivysettings>`})
+	over, err := ReadIvySettings(filepath.Join(dir, "override.xml"), nil, false, "downloadGrapes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for group, want := range map[string]string{"com.private": "private", "com.first": "", "com.kept": "kept", "com.other": "", "com.gated": "", "com.ifset": "gated", "com.unlessset": ""} {
+		if got, unknown := over.Route(group, "x", "1", "downloadGrapes"); got != want || unknown != "" {
+			t.Errorf("Route(%s) = %q %q, want %q", group, got, unknown, want)
+		}
+	}
+	// ifset or unlessset on a variable jvmup does not know (Ivy also reads
+	// Java's system properties): the value is not certain, so every grab
+	// is unchecked (#43).
+	for _, attr := range []string{"ifset", "unlessset"} {
+		write(t, dir, map[string]string{attr + ".xml": `<ivysettings><property name="org" value="com.a"/><property name="org" value="com.b" ` + attr + `="sys.flag"/>
+<resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers>
+<modules><module organisation="${org}" matcher="exact" resolver="private"/></modules></ivysettings>`})
+		cond, err := ReadIvySettings(filepath.Join(dir, attr+".xml"), nil, false, "downloadGrapes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range []string{"com.a", "com.b", "org.other"} {
+			if _, unknown := cond.Route(group, "x", "1", "downloadGrapes"); !strings.Contains(unknown, "sys.flag") {
+				t.Errorf("%s: Route(%s) unknown %q", attr, group, unknown)
+			}
+		}
+	}
+	// An include that exists but that jvmup cannot parse (here UTF-16,
+	// which Ivy reads) may hold <modules> rules too (#43).
+	utf16 := []byte{0xff, 0xfe}
+	for _, r := range `<?xml version="1.0" encoding="UTF-16"?><ivysettings><modules><module organisation="com.private" resolver="private"/></modules></ivysettings>` {
+		utf16 = append(utf16, byte(r), 0)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "utf16.xml"), utf16, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, map[string]string{"parsefail.xml": `<ivysettings><include file="utf16.xml"/>
+<resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers></ivysettings>`})
+	pf, err := ReadIvySettings(filepath.Join(dir, "parsefail.xml"), nil, false, "downloadGrapes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, unknown := pf.Route("com.private", "x", "1", "downloadGrapes"); got != "private" && unknown == "" {
+		t.Errorf("an include jvmup cannot parse: %q %q", got, unknown)
+	}
+	// The first rule that matches decides, also when it names the default
+	// chain itself (IvySettings.getResolverName) (#43).
+	write(t, dir, map[string]string{"first.xml": `<ivysettings><resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers>
+<modules><module organisation="com.x" resolver="downloadGrapes"/><module organisation="com.x" name="a" matcher="exact" resolver="private"/></modules></ivysettings>`})
+	first, err := ReadIvySettings(filepath.Join(dir, "first.xml"), nil, false, "downloadGrapes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, unknown := first.Route("com.x", "a", "1", "downloadGrapes"); got != "" || unknown != "" {
+		t.Errorf("a rule for the default chain first: %q %q", got, unknown)
 	}
 	// A matcher jvmup does not know may match anything.
 	custom := moduleRoute{organisation: "com.custom", matcher: "mine", resolver: "custom"}
