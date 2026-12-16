@@ -658,17 +658,18 @@ func (b *bazelSetup) coursierJavaHome() string {
 // rules_jvm_external looks for it (test -f ../bazel_tools/jdk/bin/java
 // from its repository, in the output base's external folder; 6.8 to 7.3):
 // a Bazel without one (bazel_nojdk) gives JAVA_HOME's java. When the
-// output base is not there (Bazel has not run in the workspace, or it is
-// not where bazelOutputBase finds it), Bazel's own release is taken, which
-// embeds a JDK.
+// output base holds no bazel_tools (Bazel has not run in the workspace,
+// or it is not where bazelOutputBase finds it), Bazel's own release is
+// taken, which embeds a JDK.
 func (b *bazelSetup) hasEmbeddedJava() bool {
 	if b.outputBase == "" {
 		return true
 	}
-	if fi, err := os.Stat(b.outputBase); err != nil || !fi.IsDir() {
+	tools := filepath.Join(b.outputBase, "external", "bazel_tools")
+	if fi, err := os.Stat(tools); err != nil || !fi.IsDir() {
 		return true
 	}
-	java := filepath.Join(b.outputBase, "external", "bazel_tools", "jdk", "bin", "java")
+	java := filepath.Join(tools, "jdk", "bin", "java")
 	for _, f := range []string{java, java + ".exe"} {
 		if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
 			return true

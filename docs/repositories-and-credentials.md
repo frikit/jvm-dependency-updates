@@ -1970,8 +1970,9 @@ and jvmup looks there too: the last `startup --output_base` of the
 `.bazelrc` files, else the MD5 of the workspace's path in the output user
 root (`startup --output_user_root`, else `_bazel_$USER` in
 `$TEST_TMPDIR`, `$XDG_CACHE_HOME/bazel` or `~/.cache/bazel` on Linux,
-`/var/tmp` on macOS; from Bazel 8.0.0's source). When that output base is
-not there (Bazel has not run in the workspace yet), or on Windows without
+`/var/tmp` on macOS; from Bazel 8.0.0's source). When that output base
+holds no `external/bazel_tools` (Bazel has not run in the workspace
+yet), or on Windows without
 `--output_base` (where Bazel hashes the folder as Windows spells it,
 not checked), jvmup takes Bazel's own release, which has the java.
 On Windows the embedded java is `java.exe`, which `test -f …/java` may

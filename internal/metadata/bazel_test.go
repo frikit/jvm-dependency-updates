@@ -351,6 +351,8 @@ func TestBazelRoutes(t *testing.T) {
 		// coursier.bzl L243-256) (#44).
 		{name: "coursier 6.8: no embedded java, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
 			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base=OTHER/ob\n", "OTHER/ob/external/bazel_tools/BUILD": ""}), u: central, want: fromJDK},
+		{name: "coursier 6.8: an output base without bazel_tools yet", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
+			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base=OTHER/ob\n", "OTHER/ob/server/x": ""}), u: central, want: ""},
 		{name: "coursier 7.3: the embedded java in the output base", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
 			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base OTHER/ob\n", "OTHER/ob/external/bazel_tools/jdk/bin/java": ""}), u: central, want: ""},
 		{name: "coursier 7.3: RJE_COURSIER_USE_JAVA_HOME", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "RJE_COURSIER_USE_JAVA_HOME": ""}, files: jdk, u: central, want: fromJDK},
