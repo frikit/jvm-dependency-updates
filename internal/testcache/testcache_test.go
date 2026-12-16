@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -19,63 +18,95 @@ func mkdirs(t *testing.T, root string, paths ...string) {
 	}
 }
 
+func touch(t *testing.T, root string, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		f := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func exists(root, p string) bool {
 	_, err := os.Stat(filepath.Join(root, filepath.FromSlash(p)))
 	return err == nil
 }
 
-// Clean removes what the run added under test hosts and placeholder groups,
-// keeps what was there before, keeps everything else, and keeps the entry of
-// a test server that is still listening (another package's).
+func check(t *testing.T, root string, keep, gone []string) {
+	t.Helper()
+	for _, p := range keep {
+		if !exists(root, p) {
+			t.Errorf("removed %s", p)
+		}
+	}
+	for _, p := range gone {
+		if exists(root, p) {
+			t.Errorf("kept %s", p)
+		}
+	}
+}
+
+// Clean removes the test hosts' coursier entries the run created (not one
+// whose server still listens: another package's), only the added files of a
+// test-host entry that existed, and only empty placeholder-group folders.
+// Everything else stays.
 func TestClean(t *testing.T) {
-	home, cache, xdg := t.TempDir(), t.TempDir(), t.TempDir()
-	env := map[string]string{"COURSIER_CACHE": cache, "XDG_CACHE_HOME": xdg, "LOCALAPPDATA": xdg}
+	home, cache := t.TempDir(), t.TempDir()
+	env := map[string]string{"COURSIER_CACHE": cache, "XDG_CACHE_HOME": t.TempDir(), "LOCALAPPDATA": t.TempDir()}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
 	_, live, _ := net.SplitHostPort(l.Addr().String())
-	mkdirs(t, cache,
-		"http/127.0.0.1%3A1", "https/repo1.maven.org", ".structure.lock")
-	mkdirs(t, home,
-		".m2/repository/com/example/old", ".m2/repository/org/apache")
+	touch(t, cache, "http/127.0.0.1%3A1/m2/old.pom", "https/repo1.maven.org/a.pom")
+	mkdirs(t, home, ".m2/repository/com/example/old", ".m2/repository/org/apache")
 	s := take(func(k string) string { return env[k] }, home)
-	mkdirs(t, cache,
-		"http/127.0.0.1%3A2/m2", "http/u%40127.0.0.1%3A3", "http/localhost%3A4", "https/repo.example",
-		"http/marker.example.invalid", "http/127.0.0.1%3A"+live, "https/repo.maven.apache.org")
-	mkdirs(t, home,
-		".m2/repository/com/example/new", ".m2/repository/org/e2e/lib", ".m2/repository/org/apache/new",
-		".ivy2/cache/com.example", ".ivy2/local/org.e2e", ".gradle/caches/modules-2/files-2.1/com.example",
-		".gradle/caches/modules-2/metadata-2.107/descriptors/org.e2e")
+
+	touch(t, cache,
+		"http/127.0.0.1%3A1/m2/new.pom", "http/127.0.0.1%3A2/m2/a.pom", "http/u%40127.0.0.1%3A3/a.pom",
+		"http/localhost%3A4/a.pom", "https/repo.example/a.pom", "http/marker.example.invalid/a",
+		"http/127.0.0.1%3A"+live+"/a.pom", "https/repo.maven.apache.org/a.pom", "http/localhost/a.pom")
+	mkdirs(t, home, ".m2/repository/org/e2e", ".ivy2/cache/com.example", ".gradle/caches/modules-2/metadata-2.107/descriptors/org.e2e")
+	touch(t, home, ".m2/repository/com/example/mine/1.0/mine-1.0.pom", ".ivy2/local/org.e2e/lib/ivy.xml")
 	s.Clean()
-	for _, p := range []string{"http/127.0.0.1%3A1", "https/repo1.maven.org", "http/127.0.0.1%3A" + live, "https/repo.maven.apache.org"} {
-		if !exists(cache, p) {
-			t.Errorf("removed %s", p)
-		}
-	}
-	for _, p := range []string{"http/127.0.0.1%3A2", "http/u%40127.0.0.1%3A3", "http/localhost%3A4", "https/repo.example", "http/marker.example.invalid"} {
-		if exists(cache, p) {
-			t.Errorf("kept %s", p)
-		}
-	}
-	for _, p := range []string{".m2/repository/com/example/old", ".m2/repository/org/apache/new"} {
-		if !exists(home, p) {
-			t.Errorf("removed ~/%s", p)
-		}
-	}
-	for _, p := range []string{".m2/repository/com/example/new", ".m2/repository/org/e2e", ".ivy2/cache/com.example", ".ivy2/local/org.e2e",
-		".gradle/caches/modules-2/files-2.1/com.example", ".gradle/caches/modules-2/metadata-2.107/descriptors/org.e2e"} {
-		if exists(home, p) {
-			t.Errorf("kept ~/%s", p)
-		}
-	}
+
+	check(t, cache,
+		[]string{"http/127.0.0.1%3A1/m2/old.pom", "https/repo1.maven.org/a.pom", "http/127.0.0.1%3A" + live + "/a.pom",
+			"https/repo.maven.apache.org/a.pom", "http/localhost/a.pom"},
+		[]string{"http/127.0.0.1%3A1/m2/new.pom", "http/127.0.0.1%3A2", "http/u%40127.0.0.1%3A3", "http/localhost%3A4",
+			"https/repo.example", "http/marker.example.invalid"})
+	check(t, home,
+		[]string{".m2/repository/com/example/old", ".m2/repository/com/example/mine/1.0/mine-1.0.pom", ".ivy2/local/org.e2e/lib/ivy.xml"},
+		[]string{".m2/repository/org/e2e", ".ivy2/cache/com.example", ".gradle/caches/modules-2/metadata-2.107/descriptors/org.e2e"})
 }
 
-// The default coursier cache of each OS, and GRADLE_USER_HOME.
-func TestDefaultLocations(t *testing.T) {
-	home, gradle, xdg := t.TempDir(), t.TempDir(), t.TempDir()
-	env := map[string]string{"GRADLE_USER_HOME": gradle, "XDG_CACHE_HOME": xdg, "LOCALAPPDATA": xdg}
+// A cache folder that cannot be read at the start is left alone.
+func TestUnreadFolderIsKept(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("permission bits")
+	}
+	home, cache := t.TempDir(), t.TempDir()
+	env := map[string]string{"COURSIER_CACHE": cache}
+	mkdirs(t, cache, "http")
+	os.Chmod(filepath.Join(cache, "http"), 0o000)
+	s := take(func(k string) string { return env[k] }, home)
+	os.Chmod(filepath.Join(cache, "http"), 0o755)
+	touch(t, cache, "http/127.0.0.1%3A5/a.pom")
+	s.Clean()
+	check(t, cache, []string{"http/127.0.0.1%3A5/a.pom"}, nil)
+}
+
+// The default coursier cache of each OS, -Dcoursier.cache and
+// -Dsbt.coursier.home in the JVM options, and GRADLE_USER_HOME.
+func TestLocations(t *testing.T) {
+	home, gradle, xdg, sbtHome, csCache := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	env := map[string]string{"GRADLE_USER_HOME": gradle, "XDG_CACHE_HOME": xdg, "LOCALAPPDATA": xdg,
+		"SBT_OPTS": "-Xmx1g -Dsbt.coursier.home=" + sbtHome, "JAVA_OPTS": "-Dcoursier.cache=" + csCache}
 	def := map[string]string{
 		"darwin":  filepath.Join(home, "Library", "Caches", "Coursier", "v1"),
 		"windows": filepath.Join(xdg, "Coursier", "cache", "v1"),
@@ -84,54 +115,65 @@ func TestDefaultLocations(t *testing.T) {
 		def = filepath.Join(xdg, "coursier", "v1")
 	}
 	s := take(func(k string) string { return env[k] }, home)
-	if got := s.coursierCaches(); !slices.Equal(got, []string{def}) {
-		t.Fatalf("caches %q, want %q", got, def)
+	want := []string{csCache, filepath.Join(sbtHome, "cache"), def}
+	if got := s.coursierCaches(); !slices.Equal(got, want) {
+		t.Fatalf("caches %q, want %q", got, want)
 	}
-	mkdirs(t, def, "http/127.0.0.1%3A9")
+	if runtime.GOOS == "windows" {
+		delete(env, "LOCALAPPDATA")
+		if got := s.coursierCaches(); got[len(got)-1] != filepath.Join(home, "AppData", "Local", "Coursier", "cache", "v1") {
+			t.Errorf("Windows fallback %q", got)
+		}
+		env["LOCALAPPDATA"] = xdg
+	}
+	for _, c := range want {
+		mkdirs(t, c, "http/127.0.0.1%3A9")
+	}
 	mkdirs(t, gradle, "caches/modules-2/files-2.1/com.example")
 	mkdirs(t, home, ".gradle/caches/modules-2/files-2.1/com.example")
 	s.Clean()
-	if exists(def, "http/127.0.0.1%3A9") || exists(gradle, "caches/modules-2/files-2.1/com.example") {
-		t.Error("kept entries of the default cache or GRADLE_USER_HOME")
+	for _, c := range want {
+		check(t, c, nil, []string{"http/127.0.0.1%3A9"})
 	}
-	if !exists(home, ".gradle/caches/modules-2/files-2.1/com.example") {
-		t.Error("removed ~/.gradle although GRADLE_USER_HOME is set")
-	}
+	check(t, gradle, nil, []string{"caches/modules-2/files-2.1/com.example"})
+	check(t, home, []string{".gradle/caches/modules-2/files-2.1/com.example"}, nil)
 }
 
-// Without JVMUP_INTEGRATION, or on CI, nothing is recorded or removed.
-func TestTakeOnlyForLocalIntegrationRuns(t *testing.T) {
-	t.Setenv("JVMUP_INTEGRATION", "")
-	if Take() != nil {
-		t.Error("snapshot without JVMUP_INTEGRATION")
+// Only JVMUP_INTEGRATION=1 off CI records anything.
+func TestTake(t *testing.T) {
+	t.Setenv("CI", "")
+	os.Unsetenv("CI")
+	for _, v := range []string{"", "0", "true"} {
+		t.Setenv("JVMUP_INTEGRATION", v)
+		if Take() != nil {
+			t.Errorf("snapshot with JVMUP_INTEGRATION=%q", v)
+		}
 	}
 	t.Setenv("JVMUP_INTEGRATION", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	if Take() == nil {
+		t.Error("no snapshot for a local integration run")
+	}
 	t.Setenv("CI", "true")
 	if Take() != nil {
 		t.Error("snapshot on CI")
-	}
-	t.Setenv("CI", "")
-	os.Unsetenv("CI")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	if s := Take(); s == nil {
-		t.Error("no snapshot for a local integration run")
 	}
 	var none *Snapshot
 	none.Clean()
 }
 
-func TestTestHost(t *testing.T) {
+func TestLoopback(t *testing.T) {
 	for name, want := range map[string]bool{
 		"127.0.0.1%3A18322": true, "u%40127.0.0.1%3A18323": true, "u%25C3%25A9%3Ap%40localhost%3A1": true,
 		"%5B%3A%3A1%5D%3A8443": true, "repo.example": true, "marker.example.invalid": true, "repo.example.test": true,
-		"repo1.maven.org": false, "localhost.corp.net": false, "example.com": false,
+		"localhost": false, "127.0.0.1": false, "repo1.maven.org": false, "localhost.corp.net": false, "example.com": false,
 	} {
-		if got := testHost(name); got != want {
-			t.Errorf("testHost(%q) = %v", name, got)
+		if got := loopback(name); got != want {
+			t.Errorf("loopback(%q) = %v", name, got)
 		}
 	}
-	if strings.Contains(groups[0], "/") {
-		t.Fatal("groups are dotted")
+	if listening("repo.example") || listening("127.0.0.1") {
+		t.Error("listening without a loopback port")
 	}
 }

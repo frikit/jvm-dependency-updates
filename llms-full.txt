@@ -4772,12 +4772,15 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   build tools on `PATH` and download dependencies on first run. The variable
   is for this repository's tests only; the binary does not read it.
 * Integration tests share your dependency caches (coursier, `~/.m2`, Ivy,
-  Gradle), so public dependencies are downloaded once. What a run adds there
-  for its local test servers (`127.0.0.1` and placeholder hosts) and for the
-  placeholder groups `com.example` and `org.e2e` is removed when the package
-  ends (`internal/testcache`); entries that existed before are kept. A
-  package whose tests run a build tool calls `testcache.Take` and `Clean` in
-  its `TestMain`. CI skips this, since its machines are thrown away.
+  Gradle), so public dependencies are downloaded once. The JVM takes
+  `user.home` from the system user, not `$HOME`, so the build tools cache
+  responses of the local test servers there. When a package ends,
+  `internal/testcache` removes the coursier entries the run created for
+  loopback test servers (once their port is closed) and for reserved hosts
+  such as `repo.example`, and the empty `com.example`/`org.e2e` folders it
+  created; nothing that existed before, and no folder with files in it, is
+  touched. A package whose tests run a build tool calls `testcache.Take` and
+  `Clean` in its `TestMain`. CI skips this.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.
