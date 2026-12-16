@@ -130,12 +130,12 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 		}
 		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+strings.Join(kept, " "))
 	}
-	var out logTail
+	var out extract.Tail
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := run(cmd); err != nil {
 		return nil
 	}
-	return parseRuntime(out)
+	return parseRuntime([]byte(out.String()))
 }
 
 // defaultSessionEnv is the environment of this process, with rt (what mvn -v

@@ -353,7 +353,7 @@ func TestBuildError(t *testing.T) {
 			var k keyLine
 			k.Write([]byte(tc.output))
 			cause := errors.New("exit status 1")
-			err := buildError("/build", "mvn", cause, k.line(), lastLines(logTail(tc.output), tailLines), tc.settings)
+			err := buildError("/build", "mvn", cause, k.line(), lastLines(tc.output, tailLines), tc.settings)
 			if !errors.Is(err, cause) {
 				t.Errorf("does not wrap the cause: %v", err)
 			}
@@ -391,12 +391,54 @@ func TestExportFailureLeadsWithKeyLine(t *testing.T) {
 	}
 }
 
+// A token is redacted before the key line is cut short, and a line longer
+// than the capture limit, whose @ may lie beyond it, is not a key line.
+func TestKeyLineRedactsBeforeCutting(t *testing.T) {
+	token := strings.Repeat("T0K", 40)
+	long := strings.Repeat("T0K", 3000)
+	for _, tc := range []struct{ output, want string }{
+		{"[ERROR] " + strings.Repeat("a", 960) + " https://user:" + token + "@repo.example/m2\n",
+			strings.Repeat("a", 960) + " https://repo.example/m2"},
+		{"[ERROR] Could not transfer from https://user:" + long + "@repo.example/m2: status code: 401\n[ERROR] other\n", "other"},
+		{"[FATAL] https://user:" + long + "@repo.example/m2", ""},
+	} {
+		var k keyLine
+		for chunk := range slices.Chunk([]byte(tc.output), 100) {
+			k.Write(chunk)
+		}
+		if got := k.line(); got != tc.want {
+			t.Errorf("key line %.80q, want %.80q", got, tc.want)
+		}
+	}
+	// Cut at 1,000 bytes after redaction, at the start of a character.
+	var k keyLine
+	k.Write([]byte("[ERROR] " + strings.Repeat("a", 999) + "é and more\n"))
+	if got := k.line(); got != strings.Repeat("a", 999)+"..." {
+		t.Errorf("key line %q", got)
+	}
+}
+
+// The tail of Maven's output in an export error keeps no part of a token
+// whose URL the tail cut.
+func TestExportFailureCutsTokenFromTail(t *testing.T) {
+	root, command, _ := fakeMavenBuild(t, nil)
+	t.Setenv("JVMUP_FAKE_FAIL", "[INFO] Scanning\n[INFO] Downloading from corp: https://user:"+strings.Repeat("T0K", 3000)+
+		"@repo.example/m2/a.pom\n"+parentOutput)
+	_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if msg := err.Error(); strings.Contains(msg, "T0K") || !strings.Contains(msg, "Non-resolvable parent POM") {
+		t.Errorf("error:\n%.2000s", msg)
+	}
+}
+
 func TestLastLines(t *testing.T) {
 	var out strings.Builder
 	for i := range 30 {
 		out.WriteString("line " + string(rune('a'+i%26)) + "\n")
 	}
-	got := lastLines(logTail(out.String()+"[ERROR] \n[ERROR] Re-run Maven using the -X switch\n"), 3)
+	got := lastLines(out.String()+"[ERROR] \n[ERROR] Re-run Maven using the -X switch\n", 3)
 	if got != "line b\nline c\nline d" {
 		t.Errorf("got %q", got)
 	}

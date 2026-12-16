@@ -47,6 +47,17 @@ func TestBuildFailure(t *testing.T) {
 	}
 }
 
+// The tail of Gradle's output in an export error keeps no part of a token
+// whose URL the tail cut.
+func TestBuildFailureCutsTokenFromTail(t *testing.T) {
+	command := fakeTool(t, "print", "", "> Configure project :\nCould not GET 'https://user:"+strings.Repeat("T0K", 3000)+
+		"@repo.example/m2/a.pom'.\nBUILD FAILED in 1s\n")
+	_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command})
+	if err == nil || strings.Contains(err.Error(), "T0K") || !strings.Contains(err.Error(), "BUILD FAILED in 1s") {
+		t.Fatalf("error: %.2000v", err)
+	}
+}
+
 // The project's wrapper runs instead of gradle on PATH; stubs for both
 // platforms keep a real Gradle out of this test.
 func TestWrapperRuns(t *testing.T) {

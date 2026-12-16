@@ -110,7 +110,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	plugin := helpPluginFor(known)
 	output := filepath.Join(tmp, "effective.xml")
 	cmd := mavenCmd(ctx, root, command, settings, plugin+":effective-pom", "-Doutput="+output, "-Dverbose")
-	var tail logTail
+	var tail extract.Tail
 	var key keyLine
 	cmd.Stdout = io.MultiWriter(&tail, &key)
 	if opts.Log != nil {
@@ -119,11 +119,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	cmd.Stderr = cmd.Stdout
 	if err := run(cmd); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail, tailLines))
+			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines))
 		}
 		// Maven could not load the build (an unreachable parent POM, say)
 		// or could not start.
-		return nil, fallback(buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings), cmd.ProcessState != nil)
+		return nil, fallback(buildError(root, command, err, key.line(), lastLines(tail.String(), tailLines), settings), cmd.ProcessState != nil)
 	}
 
 	data, err := os.ReadFile(output)
@@ -267,20 +267,4 @@ func mavenCommand(root, override, goos string) string {
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-type logTail []byte
-
-func (tail *logTail) Write(p []byte) (int, error) {
-	const limit = 8192
-	n := len(p)
-	if n >= limit {
-		*tail = append((*tail)[:0], p[n-limit:]...)
-	} else {
-		if excess := len(*tail) + n - limit; excess > 0 {
-			*tail = (*tail)[:copy(*tail, (*tail)[excess:])]
-		}
-		*tail = append(*tail, p...)
-	}
-	return n, nil
 }

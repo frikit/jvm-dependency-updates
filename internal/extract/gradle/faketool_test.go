@@ -22,10 +22,16 @@ func TestMain(m *testing.M) {
 	case "fail":
 		fmt.Println("early-message")
 		os.Stdout.Write(make([]byte, 16384))
+		// The line the tail cuts ends here.
+		fmt.Println()
 		fmt.Fprintln(os.Stderr, "late-message")
 		os.Exit(7)
 	case "write":
 		os.Exit(fakeWrite())
+	case "print":
+		// Prints JVMUP_FAKE_CONTENT and fails.
+		os.Stdout.WriteString(os.Getenv("JVMUP_FAKE_CONTENT"))
+		os.Exit(1)
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	}
