@@ -75,7 +75,7 @@ easiest way to see real examples.
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
-| `repositoriesIncomplete` | no | says why the module may also resolve from repositories the lists above leave out, such as a Mill `repositoriesTask` jvmup could not read. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. From 0.10.3. |
+| `repositoriesIncomplete` | no | says why the module may also resolve from repositories that `repositories` leaves out, such as a Mill `repositoriesTask` jvmup could not read. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. It covers `plugin` and `build` dependencies too when the module has no `pluginRepositories` and no `pluginRepositoriesIncomplete`, as they are then looked up in `repositories`; otherwise those have `pluginRepositoriesIncomplete` alone (changed after 0.12.1, see below). From 0.10.3. |
 | `pluginRepositoriesIncomplete` | no | says why `plugin` and `build` dependencies may also resolve from plugin repositories that `pluginRepositories` leaves out: the build declared them, but jvmup does not search them, such as a URL whose host a password may have given ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). One that none of the listed plugin repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`. With `pluginRepositories` empty, they are all **unchecked** with this text and are not looked up in `repositories`. jvmup sets it when it leaves out a plugin repository of a model. Added after 0.12.1. |
 
 ## Dependency
@@ -137,7 +137,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | Field | Required | Meaning |
 |---|---|---|
 | `id` | no | the build's name for it; used for credentials and mirrors. Must not contain credentials. |
-| `url` | yes | base URL (`https://`, `http://` or `file:`). Userinfo (`https://user:password@host/m2`) is accepted but never kept: jvmup takes it out of every URL of a model it exports or reads, so `jvmup export` and reports never show it, and sends it to this repository as the `tool` sends it ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). A URL whose host a password may have given is left out with a warning. |
+| `url` | yes | base URL (`https://`, `http://` or `file:`). Userinfo (`https://user:password@host/m2`) is accepted but never kept: jvmup takes it out of every URL of a model it exports or reads, so `jvmup export` and reports never show it, and sends it to this repository as the `tool` sends it ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). Credential parameters of the query (`?access_token=…`) are taken out the same way, and other parameters stay; after 0.12.1. A query is sent where the `tool` puts it. A URL whose host a password may have given is left out with a warning. |
 | `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
 
@@ -202,7 +202,12 @@ earlier ignore it and report those dependencies as missing.
 
 `pluginRepositoriesIncomplete` was added after 0.12.1 the same way. jvmup
 0.12.1 and earlier ignore it: with `pluginRepositories` empty, they look the
-plugins up in `repositories`.
+plugins up in `repositories`. From the same release, `repositoriesIncomplete`
+no longer applies to plugins looked up in `pluginRepositories`: a plugin
+that none of them has is missing, not unchecked, when only a library
+repository was left out. jvmup 0.10.10 to 0.12.1 wrote a refused plugin
+repository into `repositoriesIncomplete`; a model they exported reports
+such a plugin as missing when a later jvmup checks it. Export it again.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From
