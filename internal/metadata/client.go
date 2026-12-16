@@ -139,7 +139,7 @@ func (c *Client) init() {
 	// The proxy's credentials go as the build tool encodes them, never as
 	// net/http would put the proxy URL's userinfo (UTF-8).
 	t.GetProxyConnectHeader = func(ctx context.Context, _ *url.URL, _ string) (http.Header, error) {
-		if _, withheld := ctx.Value(withheldKey{}).(*bool); withheld {
+		if m, _ := ctx.Value(connectKey{}).(connectMode); m == connectWithheld {
 			return nil, nil
 		}
 		if v := c.proxyAuthorization(ctx); v != "" {
@@ -147,12 +147,18 @@ func (c *Client) init() {
 		}
 		return nil, nil
 	}
+	// It runs where the connection is dialled, which may outlive the
+	// request: what it found goes back in the error, never into shared
+	// state.
 	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, _ *http.Request, resp *http.Response) error {
-		if challenged, ok := ctx.Value(withheldKey{}).(*bool); ok {
-			*challenged = resp.StatusCode == http.StatusProxyAuthRequired
-			return nil
+		m, tracked := ctx.Value(connectKey{}).(connectMode)
+		if m != connectWithheld {
+			c.noteProxyChallenge(ctx, proxyURL.Host, resp)
 		}
-		c.noteProxyChallenge(ctx, proxyURL.Host, resp)
+		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
+			_, text, _ := strings.Cut(resp.Status, " ")
+			return &proxyChallengeError{text: text, challenges: resp.Header.Values("Proxy-Authenticate"), sent: m == connectSent}
+		}
 		return nil
 	}
 	c.http.Transport = routing{c, t}
@@ -264,23 +270,50 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 		_, before := r.c.proxyAsked.Load(asked)
 		withhold = !before
 	}
+	// As Apache HttpClient (Maven's native transport) does, credentials
+	// that wait for the proxy to ask go only in answer to a Basic
+	// challenge, and the proxy is taken to want them with every request
+	// once it accepted them, until it rejects them
+	// (AuthenticationStrategyImpl: only a Basic scheme is cached, on
+	// success, and removed on failure; httpclient 4.5.14).
+	settle := func(sent, rejected bool) {
+		if d.challenge != challengeOnce || !sent {
+			return
+		}
+		if rejected {
+			r.c.proxyAsked.Delete(asked)
+		} else {
+			r.c.proxyAsked.Store(asked, true)
+		}
+	}
 	if strings.EqualFold(req.URL.Scheme, "https") {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse notes the challenge of a 407.
+		if d.challenge == preemptive {
+			resp, err := r.t.RoundTrip(req)
+			if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+				return r.t.RoundTrip(req)
+			}
+			return resp, err
+		}
+		with := func(m connectMode) *http.Request {
+			return req.WithContext(context.WithValue(req.Context(), connectKey{}, m))
+		}
+		var pc *proxyChallengeError
 		if withhold {
-			challenged := new(bool)
-			resp, err := r.t.RoundTrip(req.WithContext(context.WithValue(req.Context(), withheldKey{}, challenged)))
-			if err == nil || !*challenged {
+			resp, err := r.t.RoundTrip(with(connectWithheld))
+			if !errors.As(err, &pc) {
 				return resp, err
 			}
-			if d.challenge == challengeOnce {
-				r.c.proxyAsked.Store(asked, true)
+			if !offersBasic(pc.challenges) {
+				return nil, pc
 			}
 		}
-		resp, err := r.t.RoundTrip(req)
+		resp, err := r.t.RoundTrip(with(connectSent))
 		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
-			return r.t.RoundTrip(req)
+			resp, err = r.t.RoundTrip(with(connectSent))
 		}
+		settle(err == nil || errors.As(err, &pc), err != nil)
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
@@ -293,13 +326,15 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 		return r.t.RoundTrip(out)
 	}
 	resp, err := send(!withhold)
-	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired {
-		if d.challenge == challengeOnce {
-			r.c.proxyAsked.Store(asked, true)
-		}
+	sent := !withhold
+	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && offersBasic(resp.Header.Values("Proxy-Authenticate")) {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		resp, err = send(true)
+		sent = true
+	}
+	if err == nil {
+		settle(sent, resp.StatusCode == http.StatusProxyAuthRequired)
 	}
 	if err == nil && resp.StatusCode == http.StatusProxyAuthRequired && !utf8 {
 		r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
@@ -312,9 +347,67 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// withheldKey marks a CONNECT whose proxy credentials are withheld until
-// the proxy asks; it holds whether it answered 407.
-type withheldKey struct{}
+// connectKey holds the connectMode of a CONNECT whose proxy credentials
+// wait for the proxy to ask.
+type connectKey struct{}
+
+type connectMode int
+
+const (
+	// connectWithheld: without the credentials.
+	connectWithheld connectMode = iota + 1
+	// connectSent: with them.
+	connectSent
+)
+
+// proxyChallengeError is a proxy's 407 to a CONNECT, with its challenges.
+// Its message is the one net/http gives.
+type proxyChallengeError struct {
+	text       string
+	challenges []string
+	sent       bool
+}
+
+func (e *proxyChallengeError) Error() string {
+	if !e.sent && !offersBasic(e.challenges) {
+		return e.text + " (" + unsentProxyScheme(e.challenges) + ")"
+	}
+	return e.text
+}
+
+// challengeSchemes are the authentication schemes of challenges, which
+// may hold several each ("Negotiate, Basic realm=\"x\"").
+func challengeSchemes(challenges []string) []string {
+	var out []string
+	for _, ch := range challenges {
+		for _, part := range strings.Split(ch, ",") {
+			first, _, _ := strings.Cut(strings.TrimSpace(part), " ")
+			if first != "" && !strings.Contains(first, "=") {
+				out = append(out, first)
+			}
+		}
+	}
+	return out
+}
+
+// offersBasic reports whether challenges offer Basic authentication.
+func offersBasic(challenges []string) bool {
+	for _, s := range challengeSchemes(challenges) {
+		if strings.EqualFold(s, "Basic") {
+			return true
+		}
+	}
+	return false
+}
+
+// unsentProxyScheme explains why jvmup did not answer a proxy's 407.
+func unsentProxyScheme(challenges []string) string {
+	schemes := challengeSchemes(challenges)
+	if len(schemes) == 0 {
+		return "the proxy names no authentication scheme; jvmup sends only Basic credentials"
+	}
+	return "the proxy asks for " + strings.Join(schemes, " or ") + " authentication, not Basic, the only scheme jvmup answers with; the build tool does not send Basic credentials to it either"
+}
 
 // wireKey holds the encoding of a request's credentials (Client.get) in its
 // context, for the proxy's credentials.
@@ -719,6 +812,13 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u, repo.ID)
+		if ch := resp.Header.Values("Proxy-Authenticate"); !offersBasic(ch) && c.settings.withholdsProxyAuth(u, repo.ID) {
+			if hint == "" {
+				hint = " ()"
+			}
+			hint = strings.TrimSuffix(hint, ")") + "; " + unsentProxyScheme(ch) + ")"
+			hint = strings.Replace(hint, "(; ", "(", 1)
+		}
 	}
 	return resp, hint, nil
 }

@@ -1489,7 +1489,11 @@ jvmup uses the proxy the build tool would use:
   request of that repository with 407, and from then on with each of its
   requests, so a proxy that never asks never sees them (observed with
   Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy). jvmup does the
-  same. A proxy with an undefined
+  same, as Apache HttpClient 4.5.14 (that transport) does: it answers only
+  a 407 that offers Basic, sends them from then on only once the proxy
+  accepted them, and again only after a 407 once it rejected them. A
+  proxy that asks for Digest or Negotiate only gets no credentials from
+  jvmup, and the error says so. A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
   Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
   and so does jvmup. A repository that no `settings.xml` proxy serves goes

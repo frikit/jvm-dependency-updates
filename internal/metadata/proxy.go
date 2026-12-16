@@ -1371,6 +1371,16 @@ func (s *settings) proxyHint(u *url.URL, repoID string) string {
 	return ""
 }
 
+// withholdsProxyAuth reports whether the HTTP proxy of u's route has
+// credentials that wait for it to ask.
+func (s *settings) withholdsProxyAuth(u *url.URL, repoID string) bool {
+	if s.proxyEnv {
+		return false
+	}
+	r, err := s.route(u, repoID)
+	return err == nil && r.http != nil && r.http.proxy.User != nil && r.http.challenge != preemptive
+}
+
 // proxyName names a SOCKS proxy and where it was set.
 func proxyName(d *proxyDef) string {
 	kind := "SOCKS proxy "
