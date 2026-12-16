@@ -78,7 +78,10 @@ func (s *settings) registerSecrets() {
 		name, v, _ := strings.Cut(kv, "=")
 		switch {
 		case strings.HasPrefix(name, "JVMUP_REPO_") && strings.HasSuffix(name, "_PASSWORD"):
-			redact.Secret(v)
+			// With its user, when JVMUP_REPO_<ID>_USERNAME gives one: the
+			// Basic authentication of the pair.
+			user := os.Getenv(strings.TrimSuffix(name, "PASSWORD") + "USERNAME")
+			redact.Credentials(user, v)
 		case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS":
 			redact.JVMOptions(v)
 		}

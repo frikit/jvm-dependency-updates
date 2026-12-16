@@ -38,6 +38,12 @@ func TestSecret(t *testing.T) {
 			t.Errorf("%q gave %q", s, got)
 		}
 	}
+	// A query value is known decoded as a query decodes it too: + is a
+	// space (#46).
+	Credential(model.Credential{Query: "token=alpha+bravo%21"})
+	if got := Text("x alpha bravo! y"); got != "x *** y" {
+		t.Errorf("decoded query value: %q", got)
+	}
 	// The start of a value at the end of output cut short.
 	if got := Partial("x p4ss w"); got != "x ***" {
 		t.Errorf("Partial: %q", got)

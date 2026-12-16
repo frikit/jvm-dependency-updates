@@ -60,8 +60,8 @@ func Credentials(user, pass string) {
 	}
 	Secret(pass)
 	var forms []string
-	for _, u := range []string{user, decoded(user)} {
-		for _, p := range []string{pass, decoded(pass)} {
+	for _, u := range decodings(user) {
+		for _, p := range decodings(pass) {
 			if len(p) >= MinSecret {
 				forms = append(forms, base64.StdEncoding.EncodeToString([]byte(u+":"+p)))
 			}
@@ -96,7 +96,7 @@ func secretForms(v string) []string {
 		return nil
 	}
 	forms := []string{v}
-	for _, w := range []string{v, decoded(v)} {
+	for _, w := range decodings(v) {
 		if len(w) < MinSecret {
 			continue
 		}
@@ -112,12 +112,17 @@ func secretForms(v string) []string {
 
 var placeholder = regexp.MustCompile(`^\$\{[^{}]*\}$`)
 
-// decoded is v percent-decoded, or v.
-func decoded(v string) string {
-	if d, err := url.PathUnescape(v); err == nil {
-		return d
+// decodings are v, and v percent-decoded as a path and as a query, where +
+// is a space.
+func decodings(v string) []string {
+	out := []string{v}
+	if d, err := url.PathUnescape(v); err == nil && d != v {
+		out = append(out, d)
 	}
-	return v
+	if d, err := url.QueryUnescape(v); err == nil && !slices.Contains(out, d) {
+		out = append(out, d)
+	}
+	return out
 }
 
 // lowerHex is s with the hex digits of its percent escapes in lower case.

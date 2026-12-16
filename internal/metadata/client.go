@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -415,6 +416,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
+	}
+	// The pair sent, whatever its sources (JVMUP_REPO_<ID>_PASSWORD with
+	// a user from settings.xml), is masked in all output, as Basic too.
+	if cred.Password != "" {
+		redact.Credentials(cred.Username, cred.Password)
 	}
 	held := cred.held()
 	if held {
