@@ -43,6 +43,10 @@ func TestReadMavenrc(t *testing.T) {
 		// (printf of the variables after ". file", CI unset) (#44).
 		{name: "here-documents are not read", user: "cat > /dev/null <<EOF\nMAVEN_OPTS=-Dheredoc=1\nEOF\nMAVEN_ARGS=-q\ncat > /dev/null <<-'END'\n\tMAVEN_OPTS=-Dtabbed=1\n\n# not a comment\n\tEND\ncat <<\"A\" <<B >/dev/null\nJAVA_HOME=/a\nA\nJAVA_HOME=/b\nB\nOTHER=1\n",
 			want: map[string]string{"MAVEN_ARGS": "-q", "OTHER": "1"}},
+		{name: "an empty here-document delimiter", user: "cat > /dev/null <<''\nMAVEN_OPTS=-Dheredoc=1\n\nMAVEN_ARGS=-q\ncat > /dev/null <<\"\" \nJAVA_HOME=/x\n\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}},
+		{name: "case arms over several lines", user: "case $X in\ncorp)\n  MAVEN_OPTS=-Dcorp=1\n  ;;\n(other)\n  MAVEN_ARGS=-X\n  ( : )\n  ;;\nesac\nMAVEN_ARGS=-q\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{"~/.mavenrc line 3 sets", "~/.mavenrc line 6 sets"}},
 		{name: "a shift is not a here-document", user: "X=$((1<<2))\n(( Y = 1<<3 ))\nMAVEN_ARGS=-q\n",
 			want: map[string]string{"MAVEN_ARGS": "-q"}},
 		{name: "if followed by a tab", user: "if\t[ -n \"$CI\" ]; then\n  MAVEN_OPTS=-Dci=1\nfi\nOTHER=1\n",

@@ -155,6 +155,24 @@ func mentionsMavenrcName(line string) bool {
 // shellBlockWords open and close the blocks whose assignments may not run.
 var shellBlockWords = map[string]int{"if": 1, "case": 1, "for": 1, "while": 1, "until": 1, "select": 1, "{": 1, "(": 1, "fi": -1, "esac": -1, "done": -1, "}": -1, ")": -1}
 
+// shellOpeners are the words that open the block each closing word ends.
+var shellOpeners = map[string][]string{"fi": {"if"}, "esac": {"case"}, "done": {"for", "while", "until", "select"}, "}": {"{"}, ")": {"("}}
+
+// closeShellBlock ends the innermost block that w closes, in blocks, the
+// opening words of the blocks still open. Within a case, a ) ends an arm's
+// pattern (corp) or (corp)), not a block: the case stays open up to esac.
+func closeShellBlock(blocks []string, w string) []string {
+	if w == ")" && len(blocks) > 0 && blocks[len(blocks)-1] == "case" {
+		return blocks
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if slices.Contains(shellOpeners[w], blocks[i]) {
+			return blocks[:i]
+		}
+	}
+	return blocks
+}
+
 // shellPrefixWords are reserved words after which a command starts.
 var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true, "do": true, "!": true, "if": true, "while": true, "until": true, "{": true, "(": true}
 
@@ -245,7 +263,8 @@ var shellStop = map[string]bool{"return": true, "exit": true, "exec": true}
 // names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning. After return,
 // exit or exec the rest is not read either.
 func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
-	depth := 0
+	// The opening words of the blocks still open.
+	var blocks []string
 	stopped := false
 	// The here-documents still open: their lines are input to a command,
 	// not commands, up to their delimiter.
@@ -266,10 +285,14 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		heredocs = shellHeredocs(line)
-		block := depth > 0 || stopped
+		block := len(blocks) > 0 || stopped
 		for _, w := range shellCommandWords(line) {
 			if d, ok := shellBlockWords[w]; ok {
-				depth += d
+				if d > 0 {
+					blocks = append(blocks, w)
+				} else {
+					blocks = closeShellBlock(blocks, w)
+				}
 				block = true
 			} else if w == "()" || w == "\x00" || shellPrefixWords[w] || w == "esac" {
 				block = true
@@ -277,7 +300,6 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				stopped = true
 			}
 		}
-		depth = max(depth, 0)
 		var assigns [][2]string
 		ok := false
 		if !block {
@@ -344,7 +366,11 @@ func shellHeredocs(line string) []heredoc {
 				i++
 			}
 			var delim strings.Builder
+			// A quoted empty word ('' or "") is a delimiter too: the
+			// here-document ends at an empty line.
+			word := false
 			for i < len(line) && !strings.ContainsRune(" \t;&|<>()", rune(line[i])) {
+				word = true
 				switch q := line[i]; q {
 				case '\'', '"':
 					end := strings.IndexByte(line[i+1:], q)
@@ -363,7 +389,7 @@ func shellHeredocs(line string) []heredoc {
 					i++
 				}
 			}
-			if delim.Len() > 0 {
+			if word {
 				h.delim = delim.String()
 				out = append(out, h)
 			}
