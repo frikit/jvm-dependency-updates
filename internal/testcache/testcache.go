@@ -70,9 +70,7 @@ var javaOptions = []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIO
 // and stop when it returns an error: then no cache of the tests' own can be
 // set up, and the tools would write to the developer's.
 func Use() (done func(), err error) {
-	// CI machines are thrown away after each run (GitHub Actions sets
-	// CI=true).
-	if os.Getenv("JVMUP_INTEGRATION") != "1" || onCI(os.Getenv("CI")) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		return func() {}, nil
 	}
 	// Without a user cache folder, a private cache (choose).
@@ -131,11 +129,6 @@ func withoutProperties(opts string, properties []string) string {
 		return opts
 	}
 	return strings.Join(kept, " ")
-}
-
-// onCI reports whether a CI variable says the run is on a CI machine.
-func onCI(ci string) bool {
-	return strings.EqualFold(ci, "true") || ci == "1"
 }
 
 // unquote returns a JVM argument without its quotes, as the JVM reads it.

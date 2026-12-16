@@ -107,9 +107,9 @@ func TestUse(t *testing.T) {
 
 // A cache the developer chose is used as it is and never pruned.
 func TestUseReplacesTheDevelopersCache(t *testing.T) {
-	mine := t.TempDir()
+	mine := filepath.Join(t.TempDir(), "my cache")
 	root := plainDir(t)
-	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": "-Dorg.gradle.daemon=true -Dcoursier.cache=" + mine}
+	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": `-Dorg.gradle.daemon=true "-Dcoursier.cache=` + mine + `"`}
 	get, set := fakeEnv(env)
 	mkdirs(t, filepath.Join(mine, "http", "127.0.0.1%3A2"))
 	done := ok(use(root, runtime.GOOS, get, set, noSbt))
@@ -140,7 +140,7 @@ func TestUseStopsOnArgumentFile(t *testing.T) {
 	}
 }
 
-// Only JVMUP_INTEGRATION=1 off CI changes anything.
+// Only JVMUP_INTEGRATION=1 changes anything.
 func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	base := plainDir(t)
 	userCacheDir = func() (string, error) { return base, nil }
@@ -157,13 +157,9 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 			t.Errorf("JVMUP_INTEGRATION=%q set COURSIER_CACHE", v)
 		}
 	}
+	// CI too: its runs are isolated like any other.
 	t.Setenv("JVMUP_INTEGRATION", "1")
 	t.Setenv("CI", "true")
-	ok(Use())()
-	if os.Getenv("COURSIER_CACHE") != "" {
-		t.Error("CI set COURSIER_CACHE")
-	}
-	t.Setenv("CI", "false")
 	ok(Use())()
 	if os.Getenv("COURSIER_CACHE") != filepath.Join(base, "jvmup-integration-tests", "coursier", "cache") {
 		t.Errorf("COURSIER_CACHE %q", os.Getenv("COURSIER_CACHE"))

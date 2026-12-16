@@ -78,7 +78,7 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   `mvnw` in the build passes it to your Maven on its command line), and the
   tests that run Mill keep its daemon in the build's own `out` folder and
   stop it. Gradle runs without a daemon (`-Dorg.gradle.daemon=false` in
-  `GRADLE_OPTS`). CI (`CI=true`) skips all this.
+  `GRADLE_OPTS`). CI runs the same way.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.
