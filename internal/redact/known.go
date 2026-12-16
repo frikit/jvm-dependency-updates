@@ -81,12 +81,16 @@ func ForgetSecrets() {
 func add(forms []string) {
 	known.Lock()
 	defer known.Unlock()
+	n := len(known.forms)
 	for _, f := range forms {
 		if len(f) >= MinSecret && !slices.Contains(known.forms, f) {
 			known.forms = append(known.forms, f)
 		}
 	}
-	slices.SortStableFunc(known.forms, func(a, b string) int { return len(b) - len(a) })
+	// Each lookup registers its pair again: only a new form sorts.
+	if len(known.forms) > n {
+		slices.SortStableFunc(known.forms, func(a, b string) int { return len(b) - len(a) })
+	}
 }
 
 // secretForms are the forms value v may be written in.
