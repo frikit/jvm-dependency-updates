@@ -144,7 +144,9 @@ func (b *build) read(file string) error {
 	if len(b.visited) == 1 {
 		if dir := root.attr("basedir"); dir != "" {
 			if dir, unresolved := b.props.expand(dir); unresolved == "" {
+				// ${basedir} too (ProjectHelper2 in Ant 1.10.15).
 				b.basedir = resolvePath(file, dir)
+				b.props.replace("basedir", b.basedir)
 			}
 		}
 	}

@@ -114,6 +114,20 @@ func TestIvyClient(t *testing.T) {
 			map[string][]string{"lib/runtime/ivy.jar": ivy26, "lib/runtime/x/httpclient-4.5.14.jar": httpClient}, nil, false, model.ClientIvy},
 		{"fileset folders", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib"><include name="runtime/*.jar"/></fileset></classpath></taskdef>`),
 			map[string][]string{"lib/runtime/ivy.jar": ivy26, "lib/other/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		// ${basedir} is the project's basedir too (ProjectHelper2 in Ant
+		// 1.10.15 sets it from <project basedir>) (#43).
+		{"the basedir property", `<project basedir="tools" xmlns:ivy="antlib:org.apache.ivy.ant"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${basedir}/lib/ivy.jar:${basedir}/lib/httpclient.jar"/><target name="r"><ivy:resolve/></target></project>`,
+			map[string][]string{"tools/lib/ivy.jar": ivy26, "tools/lib/httpclient.jar": httpClient, "lib/ivy.jar": ivy26}, nil, false, model.ClientIvyHTTPClient},
+		// Properties in a fileset's patterns are expanded (#43).
+		{"fileset excludes from a property", taskdef(`<property name="excluded.jars" value="**/httpclient*.jar"/><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib" includes="**/*.jar" excludes="${excluded.jars}"><exclude name="${excluded.jars}"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/x/httpclient-4.5.14.jar": httpClient}, nil, false, model.ClientIvy},
+		// The launcher puts CLASSPATH and -lib before ~/.ant/lib and
+		// $ANT_HOME/lib (Launcher.getJarArray in Ant 1.10.15): the first
+		// Ivy wins (#43).
+		{"-lib before ANT_HOME/lib", byAttr, map[string][]string{"anthome/lib/ivy.jar": ivy24, "extra/ivy.jar": ivy26, "extra/httpclient.jar": httpClient},
+			map[string]string{"ANT_HOME": "anthome", "ANT_ARGS": "-lib extra"}, false, model.ClientIvyHTTPClient},
+		{"~/.ant/lib before ANT_HOME/lib", byAttr, map[string][]string{"anthome/lib/ivy.jar": ivy24, "home/.ant/lib/ivy.jar": ivy26, "home/.ant/lib/httpclient.jar": httpClient},
+			map[string]string{"ANT_HOME": "anthome"}, false, model.ClientIvyHTTPClient},
 		{"another taskdef", taskdef(`<taskdef name="x" classname="com.example.X" classpath="lib/httpclient.jar"/>`), map[string][]string{"lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

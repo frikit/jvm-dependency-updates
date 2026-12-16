@@ -46,11 +46,9 @@ const (
 // -lib on the command line, ~/.antrc and ant.conf, and jars that the build
 // downloads before it resolves, are not seen.
 func (b *build) ivyClient() string {
-	var core []string
-	home := antHome()
-	if home != "" {
-		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
-	}
+	// In the launcher's order (Launcher.getJarArray in Ant 1.10.15):
+	// CLASSPATH, -lib, ~/.ant/lib, then $ANT_HOME/lib; the first Ivy wins.
+	var lib []string
 	args := strings.Fields(env("ANT_ARGS"))
 	userLib, classPath := true, true
 	for i, a := range args {
@@ -61,15 +59,20 @@ func (b *build) ivyClient() string {
 			classPath = false
 		case "-lib":
 			if i+1 < len(args) {
-				core = append(core, pathEntries(launcherPath(args[i+1]), true)...)
+				lib = append(lib, pathEntries(launcherPath(args[i+1]), true)...)
 			}
 		}
 	}
+	var core []string
+	if classPath {
+		core = append(core, pathEntries(launcherPath(env("CLASSPATH")), false)...)
+	}
+	core = append(core, lib...)
 	if h, err := userHome(); userLib && err == nil && h != "" {
 		core = append(core, jarsIn(filepath.Join(h, ".ant", "lib"))...)
 	}
-	if classPath {
-		core = append(core, pathEntries(launcherPath(env("CLASSPATH")), false)...)
+	if home := antHome(); home != "" {
+		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
 	}
 	task := b.ivyTaskClasspath()
 	loader := core
@@ -298,12 +301,18 @@ func (b *build) fileset(n *node) []string {
 		return nil
 	}
 	dir = b.resolve(dir)
+	// Properties in the patterns are expanded; one that is not set stays
+	// as written, as in Ant.
+	expand := func(s string) string {
+		v, _ := b.props.expand(s)
+		return v
+	}
 	split := func(list string) []string {
-		return strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' })
+		return strings.FieldsFunc(expand(list), func(r rune) bool { return r == ',' || r == ' ' })
 	}
 	includes, excludes := split(n.attr("includes")), split(n.attr("excludes"))
 	for _, c := range n.children {
-		if name := c.attr("name"); name != "" && c.name == "include" {
+		if name := expand(c.attr("name")); name != "" && c.name == "include" {
 			includes = append(includes, name)
 		} else if name != "" && c.name == "exclude" {
 			excludes = append(excludes, name)

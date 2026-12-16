@@ -26,6 +26,17 @@ func (p *props) define(name, value string) {
 	p.sources = append(p.sources, propSource{name: name, value: value})
 }
 
+// replace changes the value of a property defined before, such as basedir.
+func (p *props) replace(name, value string) {
+	for i, s := range p.sources {
+		if s.file == nil && s.name == name {
+			p.sources[i].value = value
+			return
+		}
+	}
+	p.define(name, value)
+}
+
 func (p *props) addFile(path string) {
 	if data, err := os.ReadFile(path); err == nil {
 		// Ant's <property file> and Ivy's <properties file> load it from an
