@@ -52,15 +52,25 @@ var tempBases = func() []string {
 	return bases
 }
 
-// cacheProperties are the JVM properties that choose a coursier cache.
-var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache="}
+// cacheProperties are the JVM properties that choose a cache the tests pin:
+// coursier's, and the Maven local repository sbt may use.
+var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dmaven.repo.local="}
+
+// daemonProperties start a Gradle daemon, which outlives the tests.
+var daemonProperties = []string{"-Dorg.gradle.daemon="}
+
+// javaOptions are the environment variables the JVM tools take options from:
+// the sbt launcher passes JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS after
+// SBT_OPTS, HotSpot applies _JAVA_OPTIONS after the command line, and Mill,
+// scala-cli and Gradle's scripts read them too.
+var javaOptions = []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS"}
 
 // Use points the coursier-based tools at the tests' own cache and returns a
 // function to call when the package's tests have run. Call it in TestMain,
 // and stop when it returns an error: then no cache of the tests' own can be
 // set up, and the tools would write to the developer's.
 func Use() (done func(), err error) {
-	if os.Getenv("JVMUP_INTEGRATION") != "1" || os.Getenv("CI") != "" || os.Getenv("COURSIER_CACHE") != "" {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" || os.Getenv("CI") != "" {
 		return func() {}, nil
 	}
 	// Without a user cache folder, a private cache (choose).
@@ -72,49 +82,60 @@ func Use() (done func(), err error) {
 }
 
 func use(root, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) (func(), error) {
+	// Gradle leaves a daemon running in the developer's Gradle home after
+	// each build; the tests' builds run without one, whatever the cache.
+	strip(daemonProperties, getenv, setenv)
+	setenv("GRADLE_OPTS", strings.TrimSpace(withoutProperties(getenv("GRADLE_OPTS"), daemonProperties)+" -Dorg.gradle.daemon=false"))
 	if getenv("COURSIER_CACHE") != "" {
 		return func() {}, nil
+	}
+	// An argument file may choose another cache, and it is not ours to edit.
+	if slices.ContainsFunc(jvmArgs(getenv("JDK_JAVA_OPTIONS")), func(arg string) bool { return strings.HasPrefix(unquote(arg), "@") }) {
+		return nil, fmt.Errorf("testcache: JDK_JAVA_OPTIONS reads an argument file, which may choose another cache: unset it, or set COURSIER_CACHE, for integration tests")
 	}
 	home, release, err := choose(root)
 	if err != nil {
 		return nil, err
 	}
 	setenv("COURSIER_CACHE", filepath.Join(home, "cache"))
-	// JVM options of the developer's that choose another cache: the sbt
-	// launcher passes JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS after SBT_OPTS,
-	// HotSpot applies _JAVA_OPTIONS after the command line, and Mill and
-	// scala-cli read them too.
-	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS"} {
-		if opts, ok := withoutCacheProperties(getenv(name)); ok {
-			setenv(name, opts)
-		}
-	}
+	strip(cacheProperties, getenv, setenv)
 	pinSbt(home, goos, getenv, setenv, lookPath)
-	// Gradle leaves a daemon running in the developer's Gradle home after
-	// each build; the tests' builds run without one.
-	setenv("GRADLE_OPTS", strings.TrimSpace(getenv("GRADLE_OPTS")+" -Dorg.gradle.daemon=false"))
 	return release, nil
 }
 
-// withoutCacheProperties drops the cache properties from JVM options, each
-// whole argument as HotSpot reads it (quotes group, as in "-Da=b c"), and
-// keeps the other arguments as written; ok reports whether there were any.
-func withoutCacheProperties(opts string) (string, bool) {
+// strip drops properties from the developer's JVM options.
+func strip(properties []string, getenv func(string) string, setenv func(string, string) error) {
+	for _, name := range javaOptions {
+		if opts := getenv(name); opts != "" {
+			if kept := withoutProperties(opts, properties); kept != opts {
+				setenv(name, kept)
+			}
+		}
+	}
+}
+
+// withoutProperties drops properties from JVM options, each whole argument
+// as HotSpot reads it (quotes group, as in "-Da=b c"), and keeps the other
+// arguments as written; with none to drop, opts is returned unchanged.
+func withoutProperties(opts string, properties []string) string {
 	var kept []string
 	dropped := false
 	for _, arg := range jvmArgs(opts) {
-		value := strings.NewReplacer(`"`, "", "'", "").Replace(arg)
-		if slices.ContainsFunc(cacheProperties, func(p string) bool { return strings.HasPrefix(value, p) }) {
+		value := unquote(arg)
+		if slices.ContainsFunc(properties, func(p string) bool { return strings.HasPrefix(value, p) }) {
 			dropped = true
 			continue
 		}
 		kept = append(kept, arg)
 	}
 	if !dropped {
-		return opts, false
+		return opts
 	}
-	return strings.Join(kept, " "), true
+	return strings.Join(kept, " ")
 }
+
+// unquote returns a JVM argument without its quotes, as the JVM reads it.
+func unquote(arg string) string { return strings.NewReplacer(`"`, "", "'", "").Replace(arg) }
 
 // jvmArgs splits JVM options from the environment as HotSpot does: at
 // whitespace outside single or double quotes. Each argument is returned as
@@ -155,7 +176,7 @@ func choose(root string) (home string, release func(), err error) {
 	home = filepath.Join(root, "coursier")
 	cache := filepath.Join(home, "cache")
 	if root != "" && !strings.ContainsAny(root, " \t") && os.MkdirAll(root, 0o755) == nil &&
-		!linked(root, filepath.Join(cache, "http")) && !linked(root, filepath.Join(cache, "https")) {
+		!linked(root, filepath.Join(cache, "http")) && !linked(root, filepath.Join(cache, "https")) && !linked(root, filepath.Join(home, "m2")) {
 		if f, err := lock(filepath.Join(root, "lock")); err == nil {
 			// Entries of an earlier run that was killed: the next run's
 			// servers may get the same ports.
@@ -194,7 +215,7 @@ func choose(root string) (home string, release func(), err error) {
 // would read them (one or more a line, # lines skipped). home has no space
 // (choose).
 func pinSbt(home, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) {
-	opts, _ := withoutCacheProperties(getenv("SBT_OPTS"))
+	opts := withoutProperties(getenv("SBT_OPTS"), cacheProperties)
 	if getenv("SBT_OPTS") == "" && goos == "windows" {
 		sbtHome := getenv("SBT_HOME")
 		if sbtHome == "" {
@@ -206,8 +227,8 @@ func pinSbt(home, goos string, getenv func(string) string, setenv func(string, s
 			opts = sbtConfig(filepath.Join(sbtHome, "conf", "sbtconfig.txt"))
 		}
 	}
-	// sbt also looks in its Maven local repository (~/.m2/repository) and
-	// leaves folders of the tests' groups there.
+	// sbt's mavenLocal resolver, where a build adds one, reads
+	// maven.repo.local.
 	setenv("SBT_OPTS", strings.TrimSpace(opts+" -Dsbt.coursier.home="+home+" -Dcoursier.cache="+filepath.Join(home, "cache")+
 		" -Dmaven.repo.local="+filepath.Join(home, "m2")))
 }

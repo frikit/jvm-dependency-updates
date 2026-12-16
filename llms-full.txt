@@ -4779,9 +4779,10 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   sbt's Maven local repository (`-Dmaven.repo.local`) last in `SBT_OPTS`
   (which win over an sbtopts file), to `jvmup-integration-tests/coursier`
   in your user cache folder
-  (`~/Library/Caches` on macOS, `~/.cache` on Linux), and leaves those two
+  (`~/Library/Caches` on macOS, `~/.cache` on Linux), and leaves those
   properties out of your `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-  `_JAVA_OPTIONS` and `JAVA_OPTS` for the run. Public dependencies are
+  `_JAVA_OPTIONS` and `JAVA_OPTS` for the run; an argument file
+  (`@file`) in `JDK_JAVA_OPTIONS` stops the tests. Public dependencies are
   downloaded into that folder once, so the first run is slow (give
   `go test` a `-timeout` of 60m); delete the folder to reclaim the space.
   The test servers' entries there are pruned when no other test process is
@@ -4795,7 +4796,7 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   `mvnw` in the build passes it to your Maven on its command line), and the
   tests that run Mill keep its daemon in the build's own `out` folder and
   stop it. Gradle runs without a daemon (`-Dorg.gradle.daemon=false` in
-  `GRADLE_OPTS`). CI skips all this.
+  `GRADLE_OPTS`, also with your own `COURSIER_CACHE`). CI skips all this.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

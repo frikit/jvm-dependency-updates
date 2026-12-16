@@ -108,12 +108,33 @@ func TestUse(t *testing.T) {
 // A cache the developer chose is used as it is and never pruned.
 func TestUseKeepsTheDevelopersChoice(t *testing.T) {
 	mine := t.TempDir()
-	env := map[string]string{"COURSIER_CACHE": mine}
+	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": "-Dorg.gradle.daemon=true -Dcoursier.cache=" + mine,
+		"JDK_JAVA_OPTIONS": "@" + filepath.Join(mine, "java.options")}
 	get, set := fakeEnv(env)
 	mkdirs(t, filepath.Join(mine, "http", "127.0.0.1%3A2"))
 	ok(use(t.TempDir(), runtime.GOOS, get, set, noSbt))()
-	if env["COURSIER_CACHE"] != mine || env["SBT_OPTS"] != "" || !exists(filepath.Join(mine, "http", "127.0.0.1%3A2")) {
+	if env["COURSIER_CACHE"] != mine || env["SBT_OPTS"] != "" || !exists(filepath.Join(mine, "http", "127.0.0.1%3A2")) ||
+		env["JDK_JAVA_OPTIONS"] != "@"+filepath.Join(mine, "java.options") {
 		t.Fatalf("env %v", env)
+	}
+	// Gradle still runs without a daemon.
+	if env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" || env["_JAVA_OPTIONS"] != "-Dcoursier.cache="+mine {
+		t.Errorf("env %v", env)
+	}
+}
+
+// An argument file in JDK_JAVA_OPTIONS may choose another cache: the tests
+// stop rather than edit it.
+func TestUseStopsOnArgumentFile(t *testing.T) {
+	for _, opts := range []string{"@java.options", "-Xmx1g '@my options'"} {
+		env := map[string]string{"JDK_JAVA_OPTIONS": opts}
+		get, set := fakeEnv(env)
+		if _, err := use(plainDir(t), runtime.GOOS, get, set, noSbt); err == nil || !strings.Contains(err.Error(), "argument file") {
+			t.Errorf("%q: %v", opts, err)
+		}
+		if env["COURSIER_CACHE"] != "" || env["SBT_OPTS"] != "" {
+			t.Errorf("%q: env %v", opts, env)
+		}
 	}
 }
 
@@ -153,7 +174,20 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 func TestPrivateCache(t *testing.T) {
 	mine := t.TempDir()
 	mkdirs(t, filepath.Join(mine, "127.0.0.1%3A2"))
+	// The private cache goes in a folder without a space, as on a machine
+	// whose temporary folder has none (TestUseFailsWithoutASafeCache).
+	base := plainDir(t)
+	tempBases = func() []string { return []string{base} }
+	defer func() { tempBases = func() []string { return []string{os.TempDir()} } }()
 	roots := map[string]func(t *testing.T) string{
+		"m2 link": func(t *testing.T) string {
+			root := plainDir(t)
+			mkdirs(t, filepath.Join(root, "coursier"))
+			if err := os.Symlink(mine, filepath.Join(root, "coursier", "m2")); err != nil {
+				t.Skip("no symbolic links:", err)
+			}
+			return root
+		},
 		"link": func(t *testing.T) string {
 			root := plainDir(t)
 			mkdirs(t, filepath.Join(root, "coursier", "cache"))
