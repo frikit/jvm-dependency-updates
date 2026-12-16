@@ -78,8 +78,24 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// flags used below, and a Mill that does not read the build file
 	// reports its own internals instead of the build.
 	version, where := millVersion, "pinned in "+relPath(dir, versionFile)
-	if version == "" {
+	projectLauncher := opts.Command == "" && bin != "mill"
+	if env := strings.TrimSpace(os.Getenv("MILL_VERSION")); env != "" && projectLauncher {
+		// The project's ./mill and mill.bat take MILL_VERSION over the
+		// files that pin a version (Mill 1.4.1's scripts).
+		version, where = env, "set by MILL_VERSION"
+	}
+	probed := version == ""
+	if probed {
 		version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
+	}
+	// The Mill that runs, whose coursier the lookups follow: a mill on PATH
+	// or a given command may not read the pin (Homebrew's launcher runs its
+	// own version whatever the build pins), so it is asked.
+	ran := version
+	if !probed && !projectLauncher {
+		if v := probeMillVersion(ctx, bin, dir); v != "" {
+			ran = v
+		}
 	}
 	if version != "" {
 		if err := checkSupported(version, where); err != nil {
@@ -137,9 +153,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	p := &model.Project{
 		SchemaVersion: model.SchemaVersion,
 		Tool:          "mill",
-		// The pinned version, else the one the Mill command reported: how
-		// the build's coursier sends credentials depends on it.
-		ToolVersion: version,
+		// The version of the Mill that runs: how the build's coursier sends
+		// credentials and retries requests depends on it. The mill-dist row
+		// keeps the pinned one.
+		ToolVersion: ran,
 		Root:        dir,
 		Warnings:    warnings,
 	}

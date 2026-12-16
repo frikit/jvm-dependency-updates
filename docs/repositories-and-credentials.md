@@ -598,9 +598,14 @@ Your build files are not changed.
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
   or 429; so does jvmup for those versions (checked with Mill 1.0.0,
-  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is the one the build pins,
-  else the one `mill --version` reports; when neither is known, jvmup
-  sends them as Mill 1.3.0 and later do.
+  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is that of the Mill that
+  runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION` when it
+  is set (the script takes it over the pin), else the one the build pins,
+  else the one `mill --version` reports; with a `mill` on `PATH` or
+  `--command`, the one that command's `--version` reports, since
+  Homebrew's launcher runs its own version whatever the build pins. When
+  none is known, jvmup sends them as Mill 1.3.0 and later do. The
+  `mill-dist` row always shows the pinned version.
 * **Redirects.** As coursier does, a redirect drops the credentials of an
   `Authentication`, to the same host too, unless it has
   `passOnRedirect = true` and the new location is `https://`, or
