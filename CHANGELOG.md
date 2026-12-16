@@ -6,6 +6,72 @@ change behaviour.
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-16
+
+### Security
+
+- Secrets that reached jvmup's output are masked (#46):
+  - A repository URL whose userinfo holds an apostrophe or another
+    sub-delimiter is redacted in full.
+  - Build output is redacted as it is written, before the end an error
+    quotes is cut, so a truncated message keeps no token prefix.
+  - The values of password-like `-D` options are masked in JVM startup
+    lines (`Picked up JAVA_TOOL_OPTIONS`), read as the JVM reads them:
+    quotes anywhere, values over several lines, and list elements.
+- jvmup masks every secret value it knows, wherever it appears in its
+  output: `-v` output, messages on stderr, and the strings of the report
+  and of the model `jvmup export` prints. The values come from:
+  - `settings.xml` servers and proxies, coursier, sbt and `.netrc`
+    credentials, and Gradle properties;
+  - `JVMUP_REPO_<ID>_PASSWORD`;
+  - password-like `-D` options in `*_OPTS` and `*_OPTIONS` variables,
+    `MAVEN_ARGS` and the project's JVM option files;
+  - the build's own credentials.
+
+  Each value is masked as written, percent-encoded and percent-decoded, as
+  JSON, in base64 and as Basic authentication. Values shorter than 6 bytes
+  are left alone (#46).
+- Credential parameters of a repository URL's query (`access_token`,
+  `token`, `sig` and the like, also percent-encoded, and any parameter
+  whose value is itself a URL with credentials) are taken out of the model
+  and sent only to that repository, where each tool puts them (#46).
+- Redirects carry no `Referer` header, which held the query and its
+  tokens (#46).
+- Gradle's output with `-v` is held until jvmup has read the credentials
+  Gradle resolved, then shown in full without them (#46).
+- For Maven, the secrets of the settings files that every reading of
+  `.mvn/maven.config` selects are masked before the Maven version is known.
+  Once it is known, those of the settings that version selects are masked
+  too (#46).
+- Markdown reports mask known secrets before escaping them (#46).
+
+### Changed
+
+- `jvmup export` now has Gradle resolve repository credentials, as
+  `jvmup check` does. jvmup uses them only to mask them in Gradle's output
+  and never keeps them in the model (#46).
+- New model fields:
+  - `queryCredentials` on a repository names the credential parameters
+    taken out of its URL. A model read back without them marks a dependency
+    only that repository could have as unchecked, not missing.
+  - `repositoriesIncompleteLibrariesOnly` says that `repositoriesIncomplete`
+    covers the library repositories alone (#46).
+- Each declaration of a repository keeps whether its own URL had
+  credentials. Lookups of a declaration with them and of one without do
+  not share cached metadata or POMs (#46).
+
+### Fixed
+
+- Plugins whose plugin repository is refused, for example a URL whose host
+  a password may have given, are no longer looked up in the library
+  repositories. They are unchecked with the reason why (#46).
+- A coursier mirror of a bare repository URL no longer replaces a
+  declaration that has credential parameters. A mirror of the URL as
+  written still replaces it, in coursier's mirror files and in
+  `settings.xml` alike (#46).
+- A mirror keeps its userinfo when the repository's query goes before the
+  path (#46).
+
 ## 0.12.2 — 2026-12-16
 
 ### Fixed
