@@ -731,11 +731,9 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if kind == final {
 			return resp, hint, nil
 		}
-		if gaveUp {
-			return resp, hint + " (not retried: an earlier request to this host was, without success)", nil
-		}
 		// The pause is the whole host's from the answer's headers on, as
-		// coursier registers it on the response code, before the body.
+		// coursier registers it on the response code, before the body,
+		// also for a request that is not retried.
 		var ra time.Duration
 		if kind == throttled {
 			now := r.now()
@@ -761,6 +759,9 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 				h.asked = ra
 			}
 			r.mu.Unlock()
+		}
+		if gaveUp {
+			return resp, hint + " (not retried: an earlier request to this host was, without success)", nil
 		}
 		// Read what is left of the answer: it counts against the time
 		// jvmup gives the request, and it is kept for the error.
@@ -790,6 +791,9 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			var tooLong bool
 			wait, tooLong = h.notBefore.Sub(now), h.tooLong
 			r.mu.Unlock()
+			// The pause may be over once the body is read: the next
+			// attempt goes at once, if jvmup still starts one (b.late).
+			wait = max(wait, 0)
 			wait += r.jitter(min(wait, time.Second))
 			if deadline.IsZero() {
 				deadline = now.Add(p.maxThrottle)

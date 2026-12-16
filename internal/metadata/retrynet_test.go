@@ -524,3 +524,42 @@ func TestPantsCoursierVersionPolicy(t *testing.T) {
 		t.Errorf("name %q", name)
 	}
 }
+
+// A 429 holds the host off also when an earlier request to it gave up: the
+// lookup is not retried, but its Retry-After still holds every later
+// request back, as coursier registers it on the response code (#44).
+func TestRetryPauseAfterGaveUp(t *testing.T) {
+	u, _ := url.Parse("https://repo.example/m2/x")
+	r, c := testRetrier(t, "mill", "1.4.1", nil)
+	h := r.host(u)
+	h.gaveUp = true
+	send := func() (*http.Response, string, error) {
+		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"5"}}, Body: http.NoBody}, "", nil
+	}
+	resp, hint, err := r.do(t.Context(), u, send)
+	if err != nil || resp.StatusCode != 429 || !strings.Contains(hint, "not retried") {
+		t.Fatalf("%v %q %v", resp, hint, err)
+	}
+	if want := c.Now().Add(5 * time.Second); h.notBefore.Before(want) {
+		t.Errorf("host held off until %v, want %v", h.notBefore, want)
+	}
+}
+
+// A 429 whose body takes longer to read than its Retry-After: the pause is
+// over, and the request goes again at once rather than failing on a
+// negative wait (#44).
+func TestRetryPauseOverWhileBodyRead(t *testing.T) {
+	u, _ := url.Parse("https://repo.example/m2/x")
+	r, c := testRetrier(t, "mill", "1.4.1", nil)
+	sent := 0
+	send := func() (*http.Response, string, error) {
+		sent++
+		if sent > 1 {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody}, "", nil
+		}
+		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"2"}}, Body: &hookBody{read: func() { c.advance(3 * time.Second) }}}, "", nil
+	}
+	if resp, hint, err := r.do(t.Context(), u, send); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %q %v", resp, hint, err)
+	}
+}
