@@ -166,9 +166,13 @@ files, as Maven reads them:
   and `${user.home}` are expanded. `.mvn/maven.config` is read as the Maven
   that runs reads it (see [below](#how-mvnmavenconfig-is-read)).
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
-  Maven that runs. That is the wrapper's distribution in
-  `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`) when the build has `mvnw`,
-  otherwise the installation of `mvn` on `PATH`, otherwise `MAVEN_HOME`.
+  Maven that runs. When jvmup runs Maven, that is the installation Maven
+  names as its "Maven home" (`mvn -v`), also with `--command`, or, when
+  `--command` names `bin/mvn` of an installation that cannot start, that
+  installation. Otherwise (`mvnw` runs the build, or `jvmup check --model`)
+  it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
+  `MAVEN_USER_HOME`) when the build has `mvnw`, otherwise the installation
+  of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 
@@ -350,7 +354,7 @@ one.
 </server>
 ```
 
-**Credentials bound to origins (Maven 3.10).** Maven 3.10 sends a server's
+**Credentials bound to origins (Maven 3.10 and 4).** Maven 3.10 sends a server's
 username and password only to the origins (scheme, host and port) declared
 for its ID: those of the mirrors with that ID, of the repositories and
 plugin repositories of the settings profiles that `<activeProfiles>` names
@@ -377,8 +381,17 @@ as `maven.resolver.transport` above), an ID with no declared origin gets no
 username and password; with `=id`, Maven and jvmup match by ID only, as
 before 3.10 (observed with Maven 3.10.3; the code is in 3.10.2, not in
 3.9.16). jvmup applies this to Maven 3.10, and when the Maven version is
-not known. When no origin is declared for the ID, Maven sends the
-credentials and warns; jvmup sends them without a warning.
+not known. When no origin is declared for the ID (the common case of a
+repository declared only in the POM), Maven sends the credentials and
+warns, once per ID and origin; jvmup sends them too and adds the same
+warning to the report's warnings, naming the origin to add to
+`<repositoryOrigins>`.
+
+Maven 4 does the same from 4.0.0-rc-7 (observed with rc-7; rc-6 has no such
+code), with one difference: it has no `<repositoryOrigins>`. Its settings
+builder reports the element as a problem and goes on without it, so only
+mirrors, the repositories of `<activeProfiles>` profiles and central
+declare origins there, and jvmup reads it that way for Maven 4.
 
 ### 5. Gradle properties
 
@@ -902,10 +915,19 @@ jvmup does too:
   3.10.2 and 3.10.3).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
-properties, from `MAVEN_OPTS`, `.mvn/jvm.config` and `JAVA_TOOL_OPTIONS`.
-It does not see `-D` options typed on the `mvn` command line, nor
-properties of active `settings.xml` profiles, which Maven also reads
-(checked with 3.10.3); set them in one of the places above instead.
+properties, from `MAVEN_OPTS`, `.mvn/jvm.config` and `JAVA_TOOL_OPTIONS`,
+a later one winning, and, below all of these, from the properties of the
+`settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
+`-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and those active by
+default that `-P` does not turn off (the settings files, or Maven's
+effective settings). That holds for every resolver option above, for
+`maven.repository.credentialScope` and for the `useSystemProperties`
+options of the [proxy section](#proxies) (observed with Maven 3.9.11,
+3.10.3 and 4.0.0-rc-7). jvmup cannot see `-D` options typed on the `mvn`
+command line, which Maven reads too, nor those a script named with
+`--command` adds; give them in `MAVEN_ARGS` (Maven 3.9 and later; jvmup
+runs Maven with it) or `.mvn/maven.config` instead, or in an active
+`settings.xml` profile.
 
 ### When a repository refuses
 
@@ -1143,18 +1165,39 @@ tool would use:
   Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
   and so does jvmup. A repository that no `settings.xml` proxy serves goes
   through the JVM's `http(s).proxyHost` (as described for Gradle below,
-  `http.nonProxyHosts` included, but without `http(s).proxyUser`) when the
+  `http.nonProxyHosts` included; for `http(s).proxyUser` see below) when the
   transport reads the system properties:
   * the Wagon transport: the default before Maven 3.9, and
     `-Dmaven.resolver.transport=wagon` later;
   * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
   * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
 
+  Of these, only Maven 3.10's native transport (maven-resolver 2.0.24 and
+  later) answers the proxy's 407 with the JVM's credentials, for `http://`
+  and `https://` repositories alike: `http.proxyUser` and
+  `http.proxyPassword` for an `http://` repository (`https.*` for an
+  `https://` one) when `http.proxyHost` and `http.proxyPort` (read as a
+  decimal number, 80 or 443 when not set) name that proxy, else the other
+  prefix's under the same rule; the password defaults to empty. They are
+  read from the same places as the proxy properties below, and encoded with
+  the resolver's `credentialEncoding` (ISO-8859-1 unless set; see [Maven's
+  resolver options](#non-ascii-characters-on-the-wire)). jvmup sends them
+  the same way. Wagon (Maven 3.8, and later with
+  `maven.resolver.transport=wagon`), Maven 3.9 and Maven 4.0.0-rc-7
+  (maven-resolver 2.0.23) send none, and a 407 then says so (observed with
+  Maven 3.8.8, 3.9.11, 3.10.2, 3.10.3 and 4.0.0-rc-7 through a logging
+  proxy that asks for credentials, the `http://` repositories behind a
+  `settings.xml` that drops Maven's default HTTP blocker mirror).
+
   The proxy properties and the transport settings are read from
   `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
   and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
   last two as system properties before it resolves anything (checked with
-  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
+  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies). The
+  transport settings also come from the properties of the requested
+  `settings.xml` profiles, below all of these (see [Maven's resolver
+  options](#non-ascii-characters-on-the-wire)); the proxy properties do not,
+  as Maven makes no system properties of them.
   Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in
   `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
   or `MAVEN_ARGS` carries their connections, also those to a `settings.xml`

@@ -58,6 +58,11 @@ type BuildConfig struct {
 	// Ivy is set for an sbt build that resolves with Ivy (useCoursier :=
 	// false in every project), which encodes credentials its own way.
 	Ivy bool
+	// MavenHome is the installation of the Maven that ran the build (its
+	// "Maven home"), whose conf/settings.xml is the global settings file
+	// unless -gs names another. Empty when not known: the settings file of
+	// the wrapper's distribution or of mvn on PATH is then read.
+	MavenHome string
 }
 
 // JVMProperties are JVM system properties by name. They may hold a

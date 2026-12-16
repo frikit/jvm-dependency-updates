@@ -890,6 +890,119 @@ func TestMavenSOCKS(t *testing.T) {
 	}
 }
 
+// Maven 3.10's native transport with
+// aether.transport.apache.useSystemProperties=true answers a 407 from the
+// JVM's proxy with -D<scheme>.proxyUser and -D<scheme>.proxyPassword when
+// -D<scheme>.proxyHost and -D<scheme>.proxyPort name that proxy, else
+// with the other prefix's; Wagon, Maven 3.9 and Maven 4.0.0-rc-7 send
+// nothing (observed with 3.8.8, 3.9.11, 3.10.2, 3.10.3 and 4.0.0-rc-7
+// through a logging proxy, for http:// and https:// repositories) (#35).
+func TestMavenJVMProxyCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("MAVEN_ARGS", "")
+	const both = "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hp -Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128 -Dhttps.proxyUser=su -Dhttps.proxyPassword=sp"
+	const apache = " -Daether.transport.apache.useSystemProperties=true"
+	profile := func(key string) string {
+		return `<settings><profiles><profile><id>p</id><properties><` + key + `>true</` + key + `></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>`
+	}
+	for _, tc := range []struct {
+		name, version, mavenOpts, mavenConfig, mavenArgs, settings string
+		// http and https are the proxies of an http:// and an https://
+		// repository, with the credentials sent; "" when there is none.
+		http, https string
+		noAuth      string // the 407 hint of the http:// repository's proxy
+	}{
+		{name: "Maven 3.10.3", version: "3.10.3", mavenOpts: both + apache, http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "Maven 3.10.2", version: "3.10.2", mavenOpts: both + apache, http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "unknown version", mavenOpts: both + apache, http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "useSystemProperties from a settings profile", version: "3.10.3", mavenOpts: both, settings: profile("aether.transport.apache.useSystemProperties"),
+			http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "useSystemProperties from .mvn/maven.config", version: "3.10.3", mavenOpts: both, mavenConfig: "-Daether.transport.apache.useSystemProperties=true",
+			http: "http://hu:hp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "credentials in .mvn/maven.config", version: "3.10.3", mavenOpts: "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttp.proxyUser=ignored" + apache,
+			mavenConfig: "-Dhttp.proxyUser=hu\n-Dhttp.proxyPassword=hp", http: "http://hu:hp@p.example:3128"},
+		{name: "credentials in MAVEN_ARGS", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128" + apache,
+			mavenArgs: "-Dhttps.proxyUser=su -Dhttps.proxyPassword=sp", https: "http://su:sp@p.example:3128"},
+		{name: "the host's case is ignored", version: "3.10.3",
+			mavenOpts: "-Dhttp.proxyHost=P.EXAMPLE -Dhttp.proxyPort=3128 -Dhttp.proxyUser=hu -Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128 -Dhttps.proxyUser=su -Dhttps.proxyPassword=sp -Dhttp.proxyPassword=hp" + apache,
+			http:      "http://hu:hp@P.EXAMPLE:3128", https: "http://su:sp@p.example:3128"},
+		{name: "the other prefix when this one has no user", version: "3.10.3",
+			mavenOpts: "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128 -Dhttps.proxyUser=su" + apache,
+			http:      "http://su:@p.example:3128", https: "http://su:@p.example:3128"},
+		{name: "the other prefix when this one names no proxy", version: "3.10.3",
+			mavenOpts: "-DproxyHost=p.example -DproxyPort=3128 -Dhttps.proxyHost=p.example -Dhttps.proxyPort=3128 -Dhttps.proxyUser=su -Dhttps.proxyPassword=sp" + apache,
+			http:      "http://su:sp@p.example:3128", https: "http://su:sp@p.example:3128"},
+		{name: "default ports", version: "3.10.3", mavenOpts: "-Dhttp.proxyHost=p.example -Dhttp.proxyUser=hu -Dhttps.proxyHost=p.example -Dhttps.proxyUser=su" + apache,
+			http: "http://hu:@p.example:80", https: "http://su:@p.example:443"},
+		{name: "a port that is not decimal matches nothing", version: "3.10.3", mavenOpts: "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=0xC38 -Dhttp.proxyUser=hu" + apache,
+			http: "http://p.example:3128"},
+		{name: "Maven 3.9", version: "3.9.11", mavenOpts: both + " -Daether.connector.http.useSystemProperties=true",
+			http: "http://p.example:3128", https: "http://p.example:3128", noAuth: "this Maven does not send -Dhttp.proxyUser (MAVEN_OPTS) to it; Maven 3.10 does"},
+		{name: "Maven 3.9, from a settings profile", version: "3.9.11", mavenOpts: both, settings: profile("aether.connector.http.useSystemProperties"),
+			http: "http://p.example:3128", https: "http://p.example:3128", noAuth: "this Maven does not send -Dhttp.proxyUser"},
+		{name: "Maven 4.0.0-rc-7", version: "4.0.0-rc-7", mavenOpts: both + apache, http: "http://p.example:3128", https: "http://p.example:3128", noAuth: "this Maven does not send"},
+		{name: "Maven 3.10 with Wagon", version: "3.10.3", mavenOpts: both + apache + " -Dmaven.resolver.transport=wagon", http: "http://p.example:3128", https: "http://p.example:3128", noAuth: "this Maven does not send"},
+		{name: "Maven 3.8", version: "3.8.8", mavenOpts: both, http: "http://p.example:3128", https: "http://p.example:3128", noAuth: "this Maven does not send"},
+		{name: "Maven 3.10 without useSystemProperties", version: "3.10.3", mavenOpts: both},
+		{name: "a settings profile that is not active", version: "3.10.3", mavenOpts: both,
+			settings: `<settings><profiles><profile><id>p</id><properties><aether.transport.apache.useSystemProperties>true</aether.transport.apache.useSystemProperties></properties></profile></profiles></settings>`},
+		{name: "-D options win over a settings profile", version: "3.10.3", mavenOpts: both + " -Daether.transport.apache.useSystemProperties=false",
+			settings: profile("aether.transport.apache.useSystemProperties")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("MAVEN_OPTS", tc.mavenOpts)
+			t.Setenv("MAVEN_ARGS", tc.mavenArgs)
+			if tc.mavenConfig != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
+			}
+			if tc.settings != "" {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": tc.settings})
+			}
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: tc.version, ProjectDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct{ repo, want string }{{"http://repo.example/m2/", tc.http}, {"https://repo.example/m2/", tc.https}} {
+				u, _ := url.Parse(c.repo)
+				r, err := s.route(u)
+				got := ""
+				if err != nil {
+					got = "error: " + err.Error()
+				} else if r.http != nil {
+					got = r.http.proxy.String()
+					if strings.HasPrefix(c.repo, "http:") && !strings.Contains(r.http.noAuth, tc.noAuth) {
+						t.Errorf("%s: noAuth %q, want %q", c.repo, r.http.noAuth, tc.noAuth)
+					}
+				}
+				if got != c.want {
+					t.Errorf("%s: route %q, want %q", c.repo, got, c.want)
+				}
+			}
+		})
+	}
+	// Encoded as credentialEncoding says, ISO-8859-1 by default (observed
+	// with 3.10.3).
+	for _, tc := range []struct{ name, args, want string }{
+		{"sent to the proxy", "", "hu:h\xe4?"},
+		{"sent to the proxy with credentialEncoding", " -Daether.transport.http.credentialEncoding=UTF-8", "hu:hä€"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, seen := proxyServer(t, http.StatusOK)
+			pu, _ := url.Parse(p.URL)
+			t.Setenv("MAVEN_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=none -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hä€"+apache+tc.args)
+			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
+			if _, err := c.Versions(context.Background(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml " + tc.want}; !reflect.DeepEqual(*seen, want) {
+				t.Errorf("proxy saw %q, want %q", *seen, want)
+			}
+		})
+	}
+}
+
 // The JDK takes the proxy settings that are not system properties from
 // conf/net.properties in its java.home (checked with Gradle 9.9.4 and a
 // copy of JDK 21 whose net.properties names a proxy, and Maven 3.8.8).

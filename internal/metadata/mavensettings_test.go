@@ -1,14 +1,18 @@
 package metadata
 
 import (
+	"encoding/base64"
 	"errors"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 func writeFiles(t *testing.T, root string, files map[string]string) {
@@ -255,5 +259,54 @@ func TestReadMavenInvocation(t *testing.T) {
 	}
 	if inv := readMavenInvocation(t.TempDir(), mavenEnv{getenv: func(string) string { return "" }}); inv.Config != nil || inv.Args != nil || len(inv.JVMProperties) != 0 {
 		t.Errorf("empty: %+v", inv)
+	}
+}
+
+// When Maven's effective settings are not available, the global settings
+// are those of the Maven that ran the build (Build.MavenHome, which the
+// export takes from mvn -v and which --command decides), not those of the
+// wrapper or of mvn on PATH; -gs still wins (#35).
+func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
+	isolateMaven(t)
+	server := func(user string) string {
+		return `<settings><servers><server><id>corp</id><username>` + user + `</username><password>p</password></server></servers></settings>`
+	}
+	for _, tc := range []struct {
+		name, mavenHome, mavenConfig string
+		noConf                       bool
+		want                         string // the user sent
+	}{
+		{name: "the wrapper's without a Maven home", want: "wrapper"},
+		{name: "the Maven that ran", mavenHome: "other", want: "other"},
+		{name: "-gs wins", mavenHome: "other", mavenConfig: "-gs\n${maven.multiModuleProjectDirectory}/global.xml\n", want: "gs"},
+		{name: "a Maven without conf/settings.xml", mavenHome: "other", noConf: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newHeaderServer(t, func(http.Header) bool { return true })
+			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.11/abc/conf/settings.xml": server("wrapper")})
+			writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\n", "global.xml": server("gs"),
+				".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.9.11-bin.zip\n"})
+			if tc.mavenConfig != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
+			}
+			if !tc.noConf {
+				writeFiles(t, other, map[string]string{"conf/settings.xml": server("other")})
+			}
+			opts := Options{HomeDir: home, Tool: "maven", ToolVersion: "3.9.11", ProjectDir: dir}
+			if tc.mavenHome != "" {
+				opts.Build = &model.BuildConfig{MavenHome: other}
+			}
+			if _, err := NewClient(opts).Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL + "/m2"}, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if tc.want != "" {
+				want = "Basic " + base64.StdEncoding.EncodeToString([]byte(tc.want+":p"))
+			}
+			if got := s.requests()[0].Get("Authorization"); got != want {
+				t.Errorf("Authorization %q, want %q (%s)", got, want, tc.want)
+			}
+		})
 	}
 }

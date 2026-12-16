@@ -95,6 +95,7 @@ func (s *settings) mavenSession(dir, version string) {
 	case scopeStrict, scopeID:
 		s.credentialScope = scope
 	}
+	s.repositoryOrigins = readsRepositoryOrigins(version)
 	s.origins = s.declaredOrigins()
 }
 
@@ -110,12 +111,24 @@ func wagonTransport(mavenVersion, transport string) bool {
 
 // originScoped reports whether the Maven of this version scopes server
 // credentials to origins: Maven 3.10 (from 3.10.0; observed with 3.10.2
-// and 3.10.3, not in 3.9.16). Maven 4 is not known to.
+// and 3.10.3, not in 3.9.16) and Maven 4 from 4.0.0-rc-7 (observed with
+// rc-7; the code is not in rc-6).
 func originScoped(mavenVersion string) bool {
 	if mavenVersion == "" {
 		return true
 	}
-	return version.Compare(mavenVersion, "3.10.0-alpha") >= 0 && version.Compare(mavenVersion, "4.0.0-alpha") < 0
+	if version.Compare(mavenVersion, "4.0.0-alpha") >= 0 {
+		return version.Compare(mavenVersion, "4.0.0-rc-7") >= 0
+	}
+	return version.Compare(mavenVersion, "3.10.0-alpha") >= 0
+}
+
+// readsRepositoryOrigins reports whether the Maven of this version, which
+// scopes credentials to origins, reads a server's <repositoryOrigins>:
+// Maven 3.10 does; Maven 4.0.0-rc-7 has no such element (its settings
+// builder reports a problem and goes on without it).
+func readsRepositoryOrigins(mavenVersion string) bool {
+	return mavenVersion == "" || version.Compare(mavenVersion, "4.0.0-alpha") < 0
 }
 
 // mavenProperties are the properties Maven's repository session reads its
@@ -132,6 +145,23 @@ func (s *settings) mavenProperties(dir, mavenVersion string) map[string]string {
 		inv = readMavenInvocation(dir, env)
 	}
 	args := append(slices.Clone(inv.Config), inv.Args...)
+	props := s.profileProperties(args)
+	maps.Copy(props, inv.JVMProperties)
+	for _, name := range []string{"maven.resolver.transport", "maven.repository.credentialScope"} {
+		if v, ok := defineOption(args, name); ok {
+			props[name] = v
+		}
+	}
+	return props
+}
+
+// profileProperties are the properties of the settings profiles Maven's
+// repository session takes its configuration from, a later profile
+// winning: those named in <activeProfiles> or with -P in args, and those
+// active by default that -P does not turn off (getPropertiesFromRequestedProfiles
+// of Maven 3.10.3 and 4.0.0-rc-7). They come before the system
+// properties and the -D options, which win.
+func (s *settings) profileProperties(args []string) map[string]string {
 	active, inactive := profileOptions(args)
 	for _, id := range s.ActiveProfiles {
 		active[strings.TrimSpace(id)] = true
@@ -146,13 +176,35 @@ func (s *settings) mavenProperties(dir, mavenVersion string) map[string]string {
 			props[e.XMLName.Local] = strings.TrimSpace(e.Value)
 		}
 	}
-	maps.Copy(props, inv.JVMProperties)
-	for _, name := range []string{"maven.resolver.transport", "maven.repository.credentialScope"} {
-		if v, ok := defineOption(args, name); ok {
-			props[name] = v
-		}
-	}
 	return props
+}
+
+// mavenProfileArgs are the arguments of .mvn/maven.config and MAVEN_ARGS
+// as the Maven of that version reads them, for their -P options.
+func mavenProfileArgs(dir string, env mavenEnv) []string {
+	if dir == "" {
+		return nil
+	}
+	inv := readMavenInvocation(dir, env)
+	return append(slices.Clone(inv.Config), inv.Args...)
+}
+
+// resolverProfileProperties are the properties of the requested settings
+// profiles (profileProperties) that configure Maven's resolver:
+// aether.* and maven.resolver.transport. Maven 3.9, 3.10 and 4 read them
+// there, below the system properties and -D options (observed with
+// 3.9.11, 3.10.3 and 4.0.0-rc-7 for useSystemProperties and
+// credentialEncoding).
+func (s *settings) resolverProfileProperties(dir string, env mavenEnv) map[string]string {
+	props := s.profileProperties(mavenProfileArgs(dir, env))
+	maps.DeleteFunc(props, func(k, _ string) bool { return !resolverKey(k) })
+	return props
+}
+
+// resolverKey reports whether a property configures maven-resolver in a
+// way jvmup follows.
+func resolverKey(k string) bool {
+	return strings.HasPrefix(k, "aether.") || k == "maven.resolver.transport"
 }
 
 // profileOptions returns the profile ids that -P turns on and off: a
@@ -229,9 +281,11 @@ func (s *settings) declaredOrigins() map[string][]string {
 			add("central", centralURL)
 		}
 	}
-	for _, v := range s.Servers {
-		for _, o := range v.RepositoryOrigins {
-			add(v.ID, strings.TrimSpace(o))
+	if s.repositoryOrigins {
+		for _, v := range s.Servers {
+			for _, o := range v.RepositoryOrigins {
+				add(v.ID, strings.TrimSpace(o))
+			}
 		}
 	}
 	return origins
@@ -260,27 +314,59 @@ func requestOrigin(p *url.URL) string {
 	return scheme + "://" + host + ":" + port
 }
 
-// originRefusal says why Maven 3.10 does not send the username and
+// originRefusal says why Maven 3.10 (or 4) does not send the username and
 // password of server v to u, "" when it does.
 func (s *settings) originRefusal(v server, u *url.URL) string {
 	if s.credentialScope == "" || s.credentialScope == scopeID || v.Username == "" {
 		return ""
 	}
 	target := requestOrigin(u)
-	name := "settings.xml server " + v.ID
-	if v.file != "" {
-		name += " (" + v.file + ")"
-	}
+	name := serverName(v)
 	if declared := s.origins[v.ID]; len(declared) > 0 {
 		if slices.Contains(declared, target) {
 			return ""
 		}
+		fix := "add " + target + " to the server's <repositoryOrigins>, or set maven.repository.credentialScope=id"
+		if !s.repositoryOrigins {
+			fix = "set maven.repository.credentialScope=id (Maven 4 does not read <repositoryOrigins>)"
+		}
 		return name + ": Maven does not send its username and password to " + target + ", as the origins declared for this ID are " +
-			strings.Join(declared, ", ") + "; add " + target + " to the server's <repositoryOrigins>, or set maven.repository.credentialScope=id"
+			strings.Join(declared, ", ") + "; " + fix
 	}
 	if s.credentialScope == scopeStrict {
-		return name + ": Maven does not send its username and password to " + target + " with maven.repository.credentialScope=strict, as no origin is declared for this ID; add " +
-			target + " to the server's <repositoryOrigins>"
+		fix := "; add " + target + " to the server's <repositoryOrigins>"
+		if !s.repositoryOrigins {
+			fix = "; declare a repository or mirror with this ID in the settings (Maven 4 does not read <repositoryOrigins>)"
+		}
+		return name + ": Maven does not send its username and password to " + target + " with maven.repository.credentialScope=strict, as no origin is declared for this ID" + fix
 	}
 	return ""
+}
+
+// originWarning is the warning Maven 3.10 (or 4) logs when it sends the
+// username and password of server v to u in its default origin scope, as
+// no origin is declared for the server's ID; "" when it does not warn
+// (observed with Maven 3.10.3 and 4.0.0-rc-7, once per ID and origin).
+func (s *settings) originWarning(v server, u *url.URL) string {
+	if s.credentialScope != scopeOrigin || v.Username == "" || len(s.origins[v.ID]) > 0 {
+		return ""
+	}
+	target := requestOrigin(u)
+	declared := "no repository or mirror with this ID is declared in the settings and the server declares no <repositoryOrigins>"
+	fix := "add " + target + " to the server's <repositoryOrigins> to bind them there, or set maven.repository.credentialScope=strict to refuse them"
+	if !s.repositoryOrigins {
+		declared = "no repository or mirror with this ID is declared in the settings"
+		fix = "set maven.repository.credentialScope=strict to refuse them"
+	}
+	return serverName(v) + ": Maven sends its username and password to " + target + " and warns, as " + declared + "; jvmup sends them too; " + fix
+}
+
+// serverName names settings.xml server v, and its file when known, in
+// messages.
+func serverName(v server) string {
+	name := "settings.xml server " + v.ID
+	if v.file != "" {
+		name += " (" + v.file + ")"
+	}
+	return name
 }

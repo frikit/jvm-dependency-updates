@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 const extensionsXML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -26,24 +29,34 @@ func TestCoreExtensions(t *testing.T) {
 		"g:no-version::build:extension has no version:9",
 	}
 	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		dir   string // project root below the temporary directory
-		file  string // extensions.xml the rows point to
-		want  []string
+		name    string
+		files   map[string]string
+		dir     string // project root below the temporary directory
+		file    string // extensions.xml the rows point to
+		version string // the Maven version
+		want    []string
+		warning bool
 	}{
-		{"none", map[string]string{"pom.xml": "<project/>"}, ".", "", nil},
-		{"in the project", map[string]string{".mvn/extensions.xml": extensionsXML}, ".", ".mvn/extensions.xml", all},
-		{"in a directory above", map[string]string{".mvn/extensions.xml": extensionsXML, "app/pom.xml": "<project/>"}, "app", ".mvn/extensions.xml", all},
+		{"none", map[string]string{"pom.xml": "<project/>"}, ".", "", "", nil, false},
+		{"in the project", map[string]string{".mvn/extensions.xml": extensionsXML}, ".", ".mvn/extensions.xml", "", all, false},
+		{"in a directory above", map[string]string{".mvn/extensions.xml": extensionsXML, "app/pom.xml": "<project/>"}, "app", ".mvn/extensions.xml", "", all, false},
 		// Maven stops at the nearest .mvn directory, even without extensions.xml.
-		{"nearest .mvn wins", map[string]string{".mvn/extensions.xml": extensionsXML, "app/.mvn/maven.config": "-B"}, "app", "", nil},
+		{"nearest .mvn wins", map[string]string{".mvn/extensions.xml": extensionsXML, "app/.mvn/maven.config": "-B"}, "app", "", "", nil, false},
+		// Maven 3.3.1 is the first to read the file (checked with 3.2.5,
+		// 3.3.1 and 3.3.9) (#35).
+		{"Maven 3.3.1", map[string]string{".mvn/extensions.xml": extensionsXML}, ".", ".mvn/extensions.xml", "3.3.1", all, false},
+		{"Maven 3.2.5 ignores the file", map[string]string{".mvn/extensions.xml": extensionsXML}, ".", "", "3.2.5", nil, true},
+		{"Maven 3.2.5, no file", map[string]string{"pom.xml": "<project/>"}, ".", "", "3.2.5", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
 			writeTree(t, tmp, tc.files)
-			deps, err := coreExtensions(filepath.Join(tmp, filepath.FromSlash(tc.dir)))
+			deps, warning, err := coreExtensions(filepath.Join(tmp, filepath.FromSlash(tc.dir)), tc.version)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if want := filepath.Join(tmp, ".mvn", "extensions.xml") + " not reported: Maven 3.2.5 does not read it (Maven 3.3.1 and later do)"; tc.warning && warning != want || !tc.warning && warning != "" {
+				t.Errorf("warning %q", warning)
 			}
 			var got []string
 			for _, d := range deps {
@@ -59,7 +72,40 @@ func TestCoreExtensions(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	writeTree(t, tmp, map[string]string{".mvn/extensions.xml": "<extensions><extension>"})
-	if _, err := coreExtensions(tmp); err == nil {
+	if _, _, err := coreExtensions(tmp, ""); err == nil {
 		t.Error("invalid extensions.xml: no error")
+	}
+}
+
+// Neither the effective POM reader nor the POM reader reports the
+// extensions of .mvn/extensions.xml when Maven 3.2.5 runs the build; both
+// say why (#35).
+func TestCoreExtensionsOfOldMaven(t *testing.T) {
+	const pom = `<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></project>`
+	for _, version := range []string{"3.2.5", "3.3.9"} {
+		t.Run(version, func(t *testing.T) {
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{"pom.xml": pom, ".mvn/extensions.xml": extensionsXML})
+			effective, err := readProject(root, version, strings.NewReader(effectiveXML(pom)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			static, err := staticProject(root, testSession(t, root, func(env *sessionEnv) { env.runtime.version = version }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, p := range map[string]*model.Project{"effective POM": effective, "POM files": static} {
+				var rows []string
+				for _, d := range p.Modules[0].Dependencies {
+					rows = append(rows, d.Artifact)
+				}
+				warned := slices.ContainsFunc(p.Warnings, func(w string) bool {
+					return strings.Contains(w, "extensions.xml not reported: Maven 3.2.5 does not read it")
+				})
+				if old := version == "3.2.5"; old != warned || old == slices.Contains(rows, "os-maven-plugin") {
+					t.Errorf("%s: rows %q, warnings %q", name, rows, p.Warnings)
+				}
+			}
+		})
 	}
 }

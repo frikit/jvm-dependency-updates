@@ -204,6 +204,17 @@ func TestMavenCredentialScope(t *testing.T) {
 		{name: "central redefined in an active profile", id: "central", settings: settingsXML(server("central", ""),
 			`<profiles><profile><id>p</id><repositories><repository><id>central</id><url>@URL@/m2</url></repository></repositories></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`),
 			auth: basic},
+		// Maven 4.0.0-rc-7 scopes credentials as 3.10 does, but has no
+		// <repositoryOrigins> (observed) (#35).
+		{name: "Maven 4: <repositoryOrigins> is not read", version: "4.0.0-rc-7", settings: settingsXML(server("corp", origins("https://other.example")), ""), auth: basic},
+		{name: "Maven 4: strict", version: "4.0.0-rc-7", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("corp", origins("HTTP://@HOST@")), ""),
+			err:      "with maven.repository.credentialScope=strict, as no origin is declared for this ID; declare a repository or mirror with this ID in the settings (Maven 4 does not read <repositoryOrigins>)"},
+		{name: "Maven 4: other origin of a mirror", version: "4.0.0", id: "corp",
+			settings: settingsXML(server("corp", ""), `<mirrors><mirror><id>corp</id><mirrorOf>none</mirrorOf><url>https://other.example/m2</url></mirror></mirrors>`),
+			err:      ", as the origins declared for this ID are https://other.example; set maven.repository.credentialScope=id (Maven 4 does not read <repositoryOrigins>)"},
+		{name: "Maven 4.0.0-rc-6 does not scope", version: "4.0.0-rc-6", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"},
+			settings: settingsXML(server("corp", ""), ""), auth: basic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for k, v := range tc.env {
@@ -260,7 +271,8 @@ func TestMavenOrigin(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
-	for v, want := range map[string]bool{"": true, "3.10.0": true, "3.10.3": true, "3.10.0-rc-1": true, "3.9.16": false, "3.8.8": false, "4.0.0": false, "4.0.0-rc-5": false} {
+	for v, want := range map[string]bool{"": true, "3.10.0": true, "3.10.3": true, "3.10.0-rc-1": true, "3.9.16": false, "3.8.8": false,
+		"4.0.0": true, "4.0.0-rc-7": true, "4.0.0-rc-10": true, "4.1.0": true, "4.0.0-rc-6": false, "4.0.0-rc-5": false, "4.0.0-beta-5": false} {
 		if got := originScoped(v); got != want {
 			t.Errorf("originScoped(%q) = %v", v, got)
 		}
@@ -268,6 +280,69 @@ func TestMavenOrigin(t *testing.T) {
 	active, inactive := profileOptions([]string{"-Pa,!b", "--activate-profiles", "+c,-d,?e"})
 	if want := []string{"a", "c", "e"}; !slices.Equal(sortedKeys(active), want) || !slices.Equal(sortedKeys(inactive), []string{"b", "d"}) {
 		t.Errorf("active %v, inactive %v", active, inactive)
+	}
+}
+
+// In its default origin scope, Maven 3.10 sends a server's credentials to
+// a repository with its ID when no origin is declared for the ID, and
+// warns, once per ID and origin; Maven 4.0.0-rc-7 does the same without
+// naming <repositoryOrigins> (observed with 3.10.3 and 4.0.0-rc-7). jvmup
+// sends them too, and warns the same way (#35).
+func TestMavenOriginWarning(t *testing.T) {
+	isolateMaven(t)
+	const corp = `<server><id>corp</id><username>u</username><password>s3cret-p</password>%s</server>`
+	settingsXML := func(server, rest string) string {
+		return "<settings><servers>" + server + "</servers>" + rest + "</settings>"
+	}
+	undeclared := settingsXML(strings.Replace(corp, "%s", "", 1), "")
+	for _, tc := range []struct {
+		name, version, settings string
+		files, env              map[string]string
+		want                    string // the warning, "" for none
+	}{
+		{name: "Maven 3.10", version: "3.10.3", settings: undeclared,
+			want: "settings.xml server corp: Maven sends its username and password to http://@HOST@ and warns, as no repository or mirror with this ID is declared in the settings and the server declares no <repositoryOrigins>; jvmup sends them too; add http://@HOST@ to the server's <repositoryOrigins> to bind them there, or set maven.repository.credentialScope=strict to refuse them"},
+		{name: "unknown version", settings: undeclared, want: "settings.xml server corp: Maven sends its username and password to http://@HOST@ and warns"},
+		{name: "Maven 4", version: "4.0.0-rc-7", settings: undeclared,
+			want: "settings.xml server corp: Maven sends its username and password to http://@HOST@ and warns, as no repository or mirror with this ID is declared in the settings; jvmup sends them too; set maven.repository.credentialScope=strict to refuse them"},
+		{name: "Maven 4 ignores <repositoryOrigins>", version: "4.0.0-rc-7", settings: settingsXML(strings.Replace(corp, "%s", "<repositoryOrigins><repositoryOrigin>http://@HOST@</repositoryOrigin></repositoryOrigins>", 1), ""),
+			want: "settings.xml server corp: Maven sends its username and password to http://@HOST@ and warns, as no repository or mirror with this ID is declared in the settings;"},
+		{name: "declared origin", version: "3.10.3", settings: settingsXML(strings.Replace(corp, "%s", "<repositoryOrigins><repositoryOrigin>http://@HOST@</repositoryOrigin></repositoryOrigins>", 1), "")},
+		{name: "repository of an active profile", version: "3.10.3", settings: settingsXML(strings.Replace(corp, "%s", "", 1),
+			`<profiles><profile><id>p</id><repositories><repository><id>corp</id><url>http://@HOST@/m2</url></repository></repositories></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`)},
+		{name: "id scope", version: "3.10.3", settings: undeclared, files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=id\n"}},
+		{name: "strict scope refuses", version: "3.10.3", settings: undeclared, files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=strict\n"}},
+		{name: "Maven 3.9", version: "3.9.16", settings: undeclared},
+		{name: "JVMUP_REPO_CORP_* replace them", version: "3.10.3", settings: undeclared, env: map[string]string{"JVMUP_REPO_CORP_USERNAME": "e", "JVMUP_REPO_CORP_PASSWORD": "s3cret-e"}},
+		{name: "headers only", version: "3.10.3", settings: settingsXML(`<server><id>corp</id><configuration><httpHeaders><property><name>X-Team</name><value>t</value></property></httpHeaders></configuration></server>`, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			s := newHeaderServer(t, func(http.Header) bool { return true })
+			u, _ := url.Parse(s.URL)
+			home, dir := t.TempDir(), t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": strings.ReplaceAll(tc.settings, "@HOST@", u.Host)})
+			writeFiles(t, dir, tc.files)
+			c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: tc.version, ProjectDir: dir})
+			// Two lookups, one warning.
+			for _, a := range []string{"a", "b"} {
+				if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL + "/m2"}, "g", a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := c.Warnings()
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Errorf("warnings %q", got)
+				}
+				return
+			}
+			if want := strings.ReplaceAll(tc.want, "@HOST@", u.Host); len(got) != 1 || !strings.HasPrefix(got[0], want) || strings.Contains(got[0], "s3cret") {
+				t.Errorf("warnings %q, want one starting with %q", got, want)
+			}
+		})
 	}
 }
 

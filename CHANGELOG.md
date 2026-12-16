@@ -6,6 +6,31 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.11 — 2026-12-16
+
+### Fixed
+
+- Maven: when Maven's effective settings are unavailable, the global
+  settings come from the Maven that ran (also with `--command`, and when
+  jvmup reads the POM files itself), not from the wrapper or the `mvn` on
+  PATH (#35).
+- Maven 3.2.5: `.mvn/extensions.xml` is no longer reported, since Maven
+  before 3.3.1 ignores it; a warning says so (#35).
+- Maven: resolver options (`credentialEncoding`, `preemptiveAuth`,
+  `useSystemProperties`, `maven.resolver.transport`) are also read from
+  the properties of active `settings.xml` profiles (#35).
+- Maven 3.10 with `-Daether.transport.apache.useSystemProperties=true`
+  sends the JVM proxy's `http(s).proxyUser` and `http(s).proxyPassword`
+  after a 407, and so does jvmup; other versions get a 407 hint saying
+  they do not send them (#35).
+
+### Changed
+
+- Maven 3.10 and 4.0.0-rc-7 and later: jvmup warns, as Maven does, when a
+  server's credentials go to an origin not declared for its ID. Maven 4
+  binds credentials to origins as 3.10 does and ignores
+  `<repositoryOrigins>`, and so does jvmup (#35).
+
 ## 0.10.10 — 2026-12-16
 
 ### Fixed

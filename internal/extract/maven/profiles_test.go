@@ -56,7 +56,7 @@ const effectiveProfileRoot = `<project><groupId>demo</groupId><artifactId>root</
 
 func moduleNames(t *testing.T, root, effective string) ([]string, []string) {
 	t.Helper()
-	p, err := readProject(root, strings.NewReader(effective))
+	p, err := readProject(root, "", strings.NewReader(effective))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestUnmatchedReactorProjectsWarn(t *testing.T) {
 func TestUnmatchedRootFails(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{"pom.xml": profileRoot})
-	if _, err := readProject(root, strings.NewReader(effectiveXML(effectiveModule("child")))); err == nil {
+	if _, err := readProject(root, "", strings.NewReader(effectiveXML(effectiveModule("child")))); err == nil {
 		t.Fatal("root POM without an effective project was accepted")
 	}
 }
