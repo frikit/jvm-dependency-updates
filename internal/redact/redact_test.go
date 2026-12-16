@@ -235,6 +235,19 @@ func TestTextProperties(t *testing.T) {
 		{`x -Dp.password='a b' -Da=b`, `x -Dp.password=*** -Da=b`},
 		{`x "-Dp.password=a b" -Da=b`, `x "-Dp.password=***" -Da=b`},
 		{`x '-Dp.password=a "b' -Da=b`, `x '-Dp.password=***' -Da=b`},
+		// Quotes in the name, as the JVM reads them.
+		{`x -D"p.password=a b" -Da=b`, `x -D"p.password=***" -Da=b`},
+		{`x -Dp.pass"word"=v -Da=b`, `x -Dp.pass"word"=*** -Da=b`},
+		{`x -J-Dp.password=v -J-Da=b`, `x -J-Dp.password=*** -J-Da=b`},
+		{`x-J-Dp.password=v`, `x-J-Dp.password=v`},
+		// Where the reading is unsure, more is masked: a quote after a
+		// backslash closes nothing, and an option a quote opened runs to
+		// that quote and whitespace, or the end of the line.
+		{`x -Dp.password="a\" b" -Da=b`, `x -Dp.password=*** -Da=b`},
+		{`x "-Dp.password="a b"c -Da=b` + "\nnext", `x "-Dp.password=***` + "\nnext"},
+		{`"-Dtoken="S3 S3"0`, `"-Dtoken=***`},
+		{`x "-Dp.password=a b"c d`, `x "-Dp.password=***`},
+		{`x "-Dp.password=" -Da=b`, `x "-Dp.password=***" -Da=b`},
 		// An unterminated quote masks to the end of the line.
 		{"x -Dp.password=\"a b\n-Da=b", "x -Dp.password=***\n-Da=b"},
 		{"JAVA_TOOL_OPTIONS=-Dp.token=t;-Da=b", "JAVA_TOOL_OPTIONS=-Dp.token=***"},
@@ -258,17 +271,18 @@ func TestTextProperties(t *testing.T) {
 }
 
 // FuzzProperties checks that the value of a password-like -D option never
-// survives Text, whatever it holds. (An option that a quote opens is in
-// TestTextProperties: there a quoted value ends the option early, as the
-// JVM reads it.)
+// survives Text, whatever it holds, after text without quotes, or after a
+// quote that opens the option.
 func FuzzProperties(f *testing.F) {
 	f.Add("Picked up JAVA_TOOL_OPTIONS: ", "https.proxyPassword", `pa"ss w'd`, " -Da=b")
 	f.Add("", "gpr.token", "x", "")
+	f.Add(`"`, "token", " ", "0")
+	f.Add("'", `p.pass"word"`, `a "b`, " -Da=b")
 	f.Fuzz(func(t *testing.T, before, name, value, after string) {
 		const marker = "S3CR3T"
 		low := strings.ToLower(name)
 		if strings.ContainsAny(value, "\n\r") || strings.ContainsAny(name, " \t\n\r\f\v\"'=") ||
-			strings.Contains(before+name+after, marker) || before != "" && !strings.ContainsAny(before[len(before)-1:], " \t") ||
+			strings.Contains(before+name+after, marker) || before != "" && (!strings.ContainsAny(before[len(before)-1:], " \t\"'") || strings.ContainsAny(before[:len(before)-1], `"'`)) ||
 			!strings.Contains(low, "password") && !strings.Contains(low, "token") && !strings.Contains(low, "secret") {
 			t.Skip()
 		}
@@ -279,9 +293,19 @@ func FuzzProperties(f *testing.F) {
 			}
 			return r
 		}, value)
+		// A quote that opens the option ends it inside the value only at
+		// the value's own ends, as TestTextProperties shows otherwise.
+		var open string
+		if before != "" && strings.ContainsAny(before[len(before)-1:], `"'`) {
+			open = before[len(before)-1:]
+			value = strings.ReplaceAll(value, open, "")
+		}
 		dq, sq := strings.ReplaceAll(value, `"`, ""), strings.ReplaceAll(value, "'", "")
 		for _, v := range []string{marker + bare + marker, `"` + marker + dq + marker + `"`, "'" + marker + sq + marker + "'",
 			marker + `"` + dq + `"` + marker, marker + bare + `'` + sq + `'` + marker} {
+			if open != "" && strings.Contains(v[1:len(v)-1], open) {
+				continue
+			}
 			s := before + "-D" + name + "=" + v + after
 			got := Text(s)
 			if strings.Contains(got, marker) {

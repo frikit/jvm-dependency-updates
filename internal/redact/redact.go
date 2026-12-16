@@ -54,53 +54,81 @@ const Mask = "***"
 // with any - _ . between the words: -Dhttps.proxyPassword=*** and
 // -Dgpr.token=***. An option starts at the beginning of s, after
 // whitespace or after a character that is not part of a word (a quote, =,
-// a bracket). Its value is read as the JVM reads JAVA_TOOL_OPTIONS: up to
-// whitespace outside quotes, where a quote, single or double, runs to its
-// closing quote, or to the end of the line when there is none; a value
-// never runs past the end of a line. An option that a quote opened, as
-// in "-Dp.password=a b", keeps that quote after the mask.
+// a bracket), or as -J-D. The JVM reads quotes anywhere in an option of
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS, so quotes in the
+// name are left out (-Dp.pass"word"=v) and the value runs to whitespace
+// outside quotes, a quote, single or double, running to its closing quote
+// (-Dp.password="a b"). Where that reading is unsure, more is masked: a
+// quote after a backslash does not close a quote, and when the = is inside
+// a quote ("-Dp.password=a b" or -D"p.password=a b"), the value runs to
+// that kind of quote followed by whitespace, which stays after the mask,
+// or else to the end of the line. A value never runs past the end of a
+// line.
 func Properties(s string) string {
 	var b strings.Builder
 	last := 0
 	for i := 0; i+2 < len(s); i++ {
-		if s[i] != '-' || s[i+1] != 'D' || i > 0 && wordByte(s[i-1]) {
+		if s[i] != '-' || s[i+1] != 'D' {
 			continue
 		}
-		var open byte
-		if i > 0 && (s[i-1] == '"' || s[i-1] == '\'') {
-			open = s[i-1]
+		// The option starts at st: at -D, or at -J before it.
+		st := i
+		if i >= 2 && s[i-2] == '-' && s[i-1] == 'J' {
+			st = i - 2
 		}
+		if st > 0 && wordByte(s[st-1]) {
+			continue
+		}
+		var quote byte
+		if st > 0 && (s[st-1] == '"' || s[st-1] == '\'') {
+			quote = s[st-1]
+		}
+		// The name, up to the first =, without its quotes.
+		var name []byte
 		eq := i + 2
-		for eq < len(s) && s[eq] != '=' && !space(s[eq]) && s[eq] != '"' && s[eq] != '\'' {
-			eq++
+		for ; eq < len(s) && s[eq] != '=' && s[eq] != '\n' && s[eq] != '\r' && (quote != 0 || !space(s[eq])); eq++ {
+			switch c := s[eq]; {
+			case quote != 0 && c == quote:
+				quote = 0
+			case quote == 0 && (c == '"' || c == '\''):
+				quote = c
+			default:
+				name = append(name, c)
+			}
 		}
-		if eq == len(s) || s[eq] != '=' || !secretName(s[i+2:eq]) {
+		if eq == len(s) || s[eq] != '=' || !secretName(string(name)) {
 			continue
 		}
 		start, end := eq+1, eq+1
-		quote := open
-	scan:
-		for ; end < len(s) && s[end] != '\n' && s[end] != '\r'; end++ {
-			switch c := s[end]; {
-			case quote != 0:
-				if c == quote {
-					quote = 0
+		closing := false
+		if open := quote; open != 0 {
+			// To the first such quote that whitespace or the end follows.
+			for ; end < len(s) && s[end] != '\n' && s[end] != '\r'; end++ {
+				if s[end] == open && s[end-1] != '\\' && (end+1 == len(s) || space(s[end+1])) {
+					closing = true
+					break
 				}
-			case c == '"' || c == '\'':
-				quote = c
-			case space(c):
-				break scan
+			}
+		} else {
+		scan:
+			for ; end < len(s) && s[end] != '\n' && s[end] != '\r'; end++ {
+				switch c := s[end]; {
+				case quote != 0:
+					if c == quote && s[end-1] != '\\' {
+						quote = 0
+					}
+				case c == '"' || c == '\'':
+					quote = c
+				case space(c):
+					break scan
+				}
 			}
 		}
-		if end == start {
+		if end == start && !closing {
 			continue
 		}
 		b.WriteString(s[last:start])
 		b.WriteString(Mask)
-		// The quote that opened the option, and closes it, stays.
-		if open != 0 && end-1 > start && s[end-1] == open && quote == 0 {
-			b.WriteByte(open)
-		}
 		last, i = end, end-1
 	}
 	if last == 0 {

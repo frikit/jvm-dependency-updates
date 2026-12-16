@@ -2214,10 +2214,14 @@ The same output masks the values of password-like system properties in
 Maven 3.10.3, Gradle 9.9.4, sbt 1.9.9 and Mill 1.4.1):
 `Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`. A name counts
 when it holds `password`, `passwd`, `passphrase`, `secret`, `token` or
-`apikey` in any case, with any `-`, `_` or `.` between the words. The
-value is read as the JVM reads these variables: up to whitespace outside
-quotes, a quoted part (`-Dhttps.proxyPassword="a b"`) running to its
-closing quote, or to the end of the line.
+`apikey` in any case, with any `-`, `_` or `.` between the words, also
+after `-J`. The option is read as the JVM reads these variables (checked
+against the values JDK 21 and 25 report): quotes may stand anywhere in it,
+in the name too (`-D"p.password=a b"`, `-Dp.pass"word"=v`), and the value
+runs to whitespace outside quotes. Where that reading is unsure, more is
+masked: a quote after a backslash closes nothing, and in an option whose
+`=` is inside a quote (`"-Dp.password=a b"`) the value runs to that quote
+followed by whitespace, or else to the end of the line.
 
 ## Mirrors
 
