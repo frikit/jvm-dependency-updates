@@ -6,11 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
+	"time"
 )
 
 func TestMillCommand(t *testing.T) {
@@ -40,11 +39,9 @@ func TestMillCommand(t *testing.T) {
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_MILL") {
 	case "":
-		caches := testcache.Take()
-		daemons := daemonIDs()
+		done := testcache.Use()
 		code := m.Run()
-		stopNewDaemons(daemons)
-		caches.Clean()
+		done()
 		os.Exit(code)
 	case "version":
 		child := exec.Command(os.Args[0])
@@ -96,36 +93,5 @@ func TestVersionProbeWithDaemonHoldingOutput(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("probeMillVersion hung on a held pipe")
-	}
-}
-
-// fixtures are the builds of testdata/ that the integration tests run in
-// place; only this package runs them, so stopping their daemons cannot
-// disturb another package's tests.
-var fixtures = []string{
-	filepath.Join("..", "..", "..", "testdata", "mill-basic"),
-	filepath.Join("..", "..", "..", "testdata", "mill-java"),
-}
-
-// daemonIDs returns the process ID each fixture's Mill daemon recorded.
-func daemonIDs() map[string]string {
-	ids := map[string]string{}
-	for _, dir := range fixtures {
-		b, _ := os.ReadFile(filepath.Join(dir, "out", "mill-daemon", "processId"))
-		ids[dir] = strings.TrimSpace(string(b))
-	}
-	return ids
-}
-
-// stopNewDaemons stops the Mill daemons the tests started (a process ID that
-// was not there before), so an integration run leaves none behind (#47).
-func stopNewDaemons(before map[string]string) {
-	if os.Getenv("JVMUP_INTEGRATION") != "1" {
-		return
-	}
-	for dir, id := range daemonIDs() {
-		if id != "" && id != before[dir] {
-			stopDaemon(dir)
-		}
 	}
 }

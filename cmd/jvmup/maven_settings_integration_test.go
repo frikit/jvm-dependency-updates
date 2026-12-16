@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,17 +18,13 @@ import (
 func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	integrationOnly(t)
 	unsetenv(t, "MAVEN_ARGS")
-	// Maven keeps the parent in the developer's local repository: use a
-	// group of its own and remove it afterwards.
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Maven keeps the parent, and the markers of its failed lookups, in the
+	// local repository: both Maven runs, and jvmup, use one of the test's
+	// own (#47).
 	id := fmt.Sprintf("jvmupfx%d", time.Now().UnixNano())
 	group := "com.example." + id
-	t.Cleanup(func() { os.RemoveAll(filepath.Join(home, ".m2", "repository", "com", "example", id)) })
-
 	tmp := t.TempDir()
+	t.Setenv("MAVEN_OPTS", "-Dmaven.repo.local="+filepath.Join(tmp, "local"))
 	repo := filepath.Join(tmp, "repo")
 	for _, v := range []string{"1.0", "1.1"} {
 		writeHomeFiles(t, repo, map[string]string{

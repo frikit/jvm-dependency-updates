@@ -53,17 +53,18 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
   build tools on `PATH` and download dependencies on first run. The variable
   is for this repository's tests only; the binary does not read it.
-* Integration tests share your dependency caches (coursier, `~/.m2`, Ivy,
-  Gradle), so public dependencies are downloaded once. The JVM takes
-  `user.home` from the system user, not `$HOME`, so the build tools cache
-  responses of the local test servers there. When a package ends,
-  `internal/testcache` removes the coursier entries the run created for
-  loopback test servers (once their port is closed) and for reserved hosts
-  such as `repo.example`, and the empty `com.example`/`org.e2e` folders it
-  created; nothing that existed before, and no folder with files in it, is
-  touched. A package whose tests run a build tool calls `testcache.Take` and
-  `Clean` in its `TestMain`. CI skips this. The Mill package also stops the
-  Mill daemons its tests started in `testdata/mill-*`.
+* Integration tests never write to your coursier cache. sbt, Mill and
+  scala-cli would cache the local test servers' responses there (the JVM
+  takes `user.home` from the system user, not `$HOME`), so the packages that
+  run them call `testcache.Use` in their `TestMain`: it sets
+  `COURSIER_CACHE` to `jvmup-integration-tests/coursier` in your user cache
+  folder (`~/Library/Caches` on macOS, `~/.cache` on Linux) and prunes the
+  test servers' entries there. Public dependencies are downloaded into it
+  once, so the first run is slow (give `go test` a `-timeout` of 60m); delete
+  the folder to reclaim the space. A `COURSIER_CACHE` you set is used as it
+  is. Tests that run Maven against a test repository give it a local
+  repository of their own, and the Mill tests run on copies of
+  `testdata/mill-*` and stop the daemons they start. CI skips the redirect.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

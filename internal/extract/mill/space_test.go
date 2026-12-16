@@ -1,11 +1,13 @@
 package mill
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
@@ -38,7 +40,7 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 			t.Fatalf("command %q, want %q", got, launcher)
 		}
 	}
-	t.Cleanup(func() { stopDaemon(dir) })
+	t.Cleanup(func() { stopDaemon(t, dir) })
 	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: os.Stderr})
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +64,20 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 	}
 }
 
-// stopDaemon asks the Mill daemon of dir to exit, so its files can be removed.
-func stopDaemon(dir string) {
-	cmd := exec.Command(millCommand(dir, "", runtime.GOOS), "shutdown")
-	cmd.Dir = dir
-	cmd.Run()
+// stopDaemon asks the Mill daemon of dir to exit, so no daemon outlives the
+// tests and the folder can be removed.
+func stopDaemon(t *testing.T, dir string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if out, err := extract.Command(ctx, dir, millCommand(dir, "", runtime.GOOS), "shutdown").CombinedOutput(); err != nil {
+		t.Logf("mill shutdown in %s: %v\n%s", dir, err, out)
+	}
+}
+
+// fixture copies a Mill build of testdata to a folder of the test's own and
+// stops the daemon the test starts there.
+func fixture(t *testing.T, name string) string {
+	dir := extracttest.CopyWithSpaces(t, filepath.Join("..", "..", "..", "testdata", name))
+	t.Cleanup(func() { stopDaemon(t, dir) })
+	return dir
 }
