@@ -443,13 +443,14 @@ func TestMavenCredentialScopeOfLauncher(t *testing.T) {
 	settings := "<settings><servers><server><id>corp</id><username>u</username><password>s3cret-p</password></server></servers></settings>"
 	for _, tc := range []struct {
 		name, pathRC, selectedRC string
-		home, wrapper            bool
+		home, wrapper, command   bool
 		auth                     string
 	}{
-		{"the selected installation's rc files", none, strict, true, false, ""},
-		{"not those of the mvn on PATH", strict, none, true, false, basic},
-		{"a wrapper's: Apache Maven's", strict, none, false, true, basic},
-		{"no wrapper: the mvn on PATH", strict, none, false, false, ""},
+		{"the selected installation's rc files", none, strict, true, false, false, ""},
+		{"not those of the mvn on PATH", strict, none, true, false, false, basic},
+		{"a wrapper's: Apache Maven's", strict, none, false, true, false, basic},
+		{"no wrapper: the mvn on PATH", strict, none, false, false, false, ""},
+		{"the command that ran, in a wrapper project", none, strict, false, true, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			launcher(onPath, tc.pathRC)
@@ -460,6 +461,9 @@ func TestMavenCredentialScopeOfLauncher(t *testing.T) {
 			opts := Options{ToolVersion: "3.10.3"}
 			if tc.home {
 				opts.Build = &model.BuildConfig{MavenHome: selected}
+			}
+			if tc.command {
+				opts.Build = &model.BuildConfig{MavenCommand: filepath.Join(selected, "bin", "mvn")}
 			}
 			if tc.wrapper {
 				files[".mvn/wrapper/maven-wrapper.properties"] = "distributionUrl=https://repo.example/apache-maven-3.10.3-bin.zip\n"

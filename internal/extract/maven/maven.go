@@ -185,14 +185,14 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // installation (mavenHome). nil when none is known.
 func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model.BuildConfig {
 	home := mavenHome(rt, root, command)
-	javaHome := metadata.MavenGetenv(root, home, "JAVA_HOME")
+	javaHome := metadata.MavenGetenv(root, metadata.MavenLauncher{Home: home, Command: command}, "JAVA_HOME")
 	if rt != nil && rt.javaHome != "" {
 		javaHome = rt.javaHome
 	}
 	if settings == nil && javaHome == "" && home == "" {
 		return nil
 	}
-	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home}
+	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command}
 	if javaHome != "" {
 		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
 	}
@@ -246,7 +246,7 @@ func mavenHome(rt *mavenRuntime, root, command string) string {
 // findSettings is metadata.FindMavenSettings for the Maven that command
 // (run in root) starts, whose rc files may set MAVEN_ARGS.
 func findSettings(root, home, version string, rt *mavenRuntime, command string) metadata.MavenSettings {
-	return metadata.FindMavenSettings(root, home, version, mavenHome(rt, root, command))
+	return metadata.FindMavenSettings(root, home, version, metadata.MavenLauncher{Home: mavenHome(rt, root, command), Command: command})
 }
 
 // mavenCmd runs Maven in root with -q -B, the settings options that came

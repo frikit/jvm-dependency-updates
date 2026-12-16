@@ -70,6 +70,10 @@ type BuildConfig struct {
 	// unless -gs names another. Empty when not known: the settings file of
 	// the wrapper's distribution or of mvn on PATH is then read.
 	MavenHome string
+	// MavenCommand is the command that ran the Maven build (./mvnw, mvn,
+	// or --command's), "" when not known. With MavenHome it names the
+	// Maven whose rc files set MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME.
+	MavenCommand string
 	// RulesJVMExternal is the rules_jvm_external version a Bazel build
 	// names in MODULE.bazel or WORKSPACE, "" when it is not known. It
 	// decides the proxies and mirrors of the lookups.

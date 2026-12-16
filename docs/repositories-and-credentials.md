@@ -226,14 +226,15 @@ runs the build, for every reader alike (the lookups' proxies, resolver
 options, credential scope, settings files and `settings.security`, the
 `-s` the export passes to Maven, the options and files its static
 fallback reads, and the `JAVA_HOME` it records): `bin/mvn` of the Maven
-home `mvn -v` reported or that `--command` names; else, for a build with
-a Maven wrapper (`mvnw` next to `.mvn/wrapper/maven-wrapper.properties`,
-in the project or a parent up to the repository root), Apache Maven's own
-files, which both wrapper scripts of maven-wrapper 3.3.2 and the
-distribution they start source, also when the distribution is not
-installed; else that of the `mvn` on `PATH`. A `--command` that is not
-`bin/mvn` of an installation counts as not known. The scripts differ only
-for Homebrew on Apple silicon. From each file it takes only lines that do
+home `mvn -v` reported or that `--command` names; else, when the build
+runs its Maven wrapper (`mvnw`, in the project or a parent up to the
+repository root, as the export runs it), `bin/mvn` of the distribution
+`maven-wrapper.properties` names when it is installed, else Apache
+Maven's own files, which both wrapper scripts of maven-wrapper 3.3.2 and
+the distribution they start source; else the script `--command` names;
+else that of the `mvn` on `PATH`. A model checked later has no command,
+so a wrapper in the project counts as the one that runs. The scripts
+differ only for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
 outside any block; in the batch files, `set NAME=value` and

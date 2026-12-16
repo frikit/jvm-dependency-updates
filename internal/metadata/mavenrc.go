@@ -699,11 +699,10 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 	}
 }
 
-// MavenGetenv is the value of the environment variable name as the mvn
-// script of the Maven that runs the build in dir (forBuild: of the
-// installation mavenHome, "" when not known) runs Maven with it:
+// MavenGetenv is the value of the environment variable name as the
+// Maven that runs the build in dir (l; forBuild) runs with it:
 // MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its rc files leave them
 // (readMavenrc), others from the environment.
-func MavenGetenv(dir, mavenHome, name string) string {
-	return defaultMavenEnv.forBuild(dir, mavenHome).getenv(name)
+func MavenGetenv(dir string, l MavenLauncher, name string) string {
+	return defaultMavenEnv.forBuild(dir, l).getenv(name)
 }

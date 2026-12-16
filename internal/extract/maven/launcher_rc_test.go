@@ -64,4 +64,21 @@ func TestLauncherRCFiles(t *testing.T) {
 	if s := newSession(wrapped, "3.9.9", defaultSessionEnv(wrapped, "3.9.9", nil, "./mvnw")); s.system["lib.version"] != "" {
 		t.Errorf("wrapper's static fallback: lib.version %q", s.system["lib.version"])
 	}
+	// --command naming another launcher in a wrapper project: its own rc
+	// files, also when it is not bin/mvn of an installation (#44).
+	shim := filepath.Join(etc, "shim", "mvn")
+	writeTree(t, etc, map[string]string{filepath.Join("shim", "mvn"): "#!/bin/sh\n. " + rc + "\n"})
+	if got := findSettings(wrapped, home, "3.9.9", nil, shim); got.User != other {
+		t.Errorf("settings for --command %s: %+v, want %s", shim, got, other)
+	}
+	// The wrapper's distribution, once installed: its bin/mvn's rc files.
+	userHome := t.TempDir()
+	t.Setenv("MAVEN_USER_HOME", userHome)
+	writeTree(t, userHome, map[string]string{
+		filepath.Join("wrapper", "dists", "apache-maven-3.9.9", "abc", "conf", "settings.xml"): "<settings/>",
+		filepath.Join("wrapper", "dists", "apache-maven-3.9.9", "abc", "bin", "mvn"):           "#!/bin/sh\n. " + selectedRC + "\n",
+	})
+	if s := newSession(wrapped, "3.9.9", defaultSessionEnv(wrapped, "3.9.9", nil, "./mvnw")); s.system["lib.version"] != "1" {
+		t.Errorf("installed wrapper distribution: lib.version %q, want 1", s.system["lib.version"])
+	}
 }
