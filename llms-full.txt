@@ -1007,10 +1007,12 @@ coordinates are checked.
 in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
 `//> using platform` and `//> using repository`. `toolkit` is expanded.
 Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
-turned into the artifact scala-cli resolves. jvmup runs `scala-cli version
---cli-version` (of `--command`, else the `scala-cli` on `PATH`) for the
-version that resolves, which decides how the lookups retry and send
-coursier's credentials.
+turned into the artifact scala-cli resolves. The version of the
+`scala-cli` that resolves (`--command`, else the one on `PATH`), which
+decides how the lookups retry and send coursier's credentials, is read
+without running it: the `SCALA_CLI_VERSION` of a launcher script
+(`scala-cli.sh`), or the Homebrew Cellar folder it resolves to; otherwise
+it is unknown and taken as the latest.
 
 ## Scripts (JBang, Kotlin, Groovy)
 
@@ -1405,12 +1407,14 @@ corp.pass-on-redirect=false
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
-  1.4.0, scala-cli 1.20.0, and for a version jvmup does not know), `false`
+  1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
+  for a version jvmup does not know), `false`
   before
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
-  `true` for builds that do not resolve with coursier.
+  `true` for builds that do not resolve with coursier, Bazel's maven and
+  gradle resolvers included.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
@@ -1481,9 +1485,9 @@ Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
 it names none), then `~/.mavenrc`. The script is `bin/mvn` of the Maven
 home `mvn -v` reported (a wrapper's distribution runs Maven's own) or
 that `--command` names, for the lookups' proxies, resolver options,
-settings files and `settings.security`; elsewhere (the settings files and
-`JAVA_HOME` the export reads before Maven runs), and when the home is not
-known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
+settings files and `settings.security`, and for the `-s` the export passes
+to Maven, the files its fallback reads and the `JAVA_HOME` it records;
+when the home is not known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
 silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
@@ -1491,11 +1495,12 @@ outside any block; in the batch files, `set NAME=value` and
 `set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
 block. Everything else is skipped: conditions and loops, on one line or
 several, with the assignments inside them, subshells and `{ }` groups,
-functions, command substitution, `source` and other commands, and
+functions, command substitution, `source` and other commands, the lines
+of here-documents (`<<WORD`, `<<-WORD`), and
 everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
 file). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
-ends. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
+ends; nested `setlocal` scopes end one at a time. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
 gets a warning, since Maven may then run with options jvmup did not see.
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
@@ -2379,7 +2384,10 @@ redirect to another host, port or scheme they are dropped, headers from
 Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does. Mill's and bleep's credentials are dropped on any
+there, as coursier does. For a tool that resolves with coursier (Mill,
+scala-cli, bleep, Pants, Bazel's coursier resolver) that entry waits for
+the new location to ask for credentials, as coursier's own entries do, and
+the entry for that location and its realm then goes to it. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
 on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
@@ -2702,7 +2710,7 @@ whose coursier reads them:
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
 * scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
-  its configuration, `JAVA_OPTS` and
+  its configuration, `JAVA_OPTS` and then
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
 * sbt: only under lm-coursier's shaded names, such as
@@ -2892,10 +2900,14 @@ jvmup uses the proxy the build tool would use:
     1.4.x when it is older than 2.43; jvmup reads the version from the
     project's `./mill` and glibc's from `ldd --version`, as the script
     does (from the scripts' source; not run on Linux);
-  * scala-cli: `.scala-jvmopts`, the `java.properties` of its
-    configuration (`scala-cli config java.properties …`, in the file
-    `SCALA_CLI_CONFIG` names, else scala-cli's own), `JDK_JAVA_OPTIONS`,
-    `JAVA_OPTS`; its native launcher does not read `JAVA_TOOL_OPTIONS`
+  * scala-cli: the lines of `.scala-jvmopts` that start with `-D`, whole;
+    the `java.properties` of its configuration (`scala-cli config
+    java.properties …`, in the file `SCALA_CLI_CONFIG` names, else
+    scala-cli's own), with or without `-D`; then `JAVA_OPTS` and
+    `JDK_JAVA_OPTIONS`, split on white space, each word with or without
+    `-D`, `JDK_JAVA_OPTIONS` last (`ScalaCli.loadJavaProperties`; the order
+    and both spellings checked with scala-cli 1.19.0 through a logging
+    proxy); its native launcher does not read `JAVA_TOOL_OPTIONS`
     (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
@@ -3201,8 +3213,10 @@ From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
 a changed file ("corrupt installation"), so there is nothing to read
 (`_java_path` in rules_jvm_external's `coursier.bzl`, 6.7, 6.8 and 7.3).
 It finds Bazel's java with the `test` command, so when the repository
-rule's `PATH` holds no `test` (on Windows, no `test.exe` such as Git's),
-it takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
+rule's `PATH` holds no `test` (on Windows, no `test` or `test.exe` such
+as Git's; a `test.cmd` or `test.bat` is not found, and only absolute
+`PATH` entries count, as in Bazel 8.0.0's `repository_ctx.which`), it
+takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
 On Windows the embedded java is `java.exe`, which `test -f …/java` may
 not find even with a `test`; that was not checked (from the source; not
 run on Windows).
@@ -3283,18 +3297,23 @@ uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 (its `coursierDefault` at each release), bleep, Pants and
 rules_jvm_external. For Pants, the version is the one the `pants`
 launcher runs: `PANTS_VERSION` when it is set and not empty, else
-`[GLOBAL].pants_version` of `pants.toml` (the launcher reads no other
-config file; from scie-pants' source). For Bazel, it is the coursier
+`[GLOBAL].pants_version` of the root `pants.toml`, as written (the
+launcher reads no other config file, whatever `PANTS_CONFIG_FILES` says;
+from scie-pants' source). Its coursier is `[coursier].version` (also from
+an rc file or `PANTS_COURSIER_VERSION`), else Pants' default; `jvmup
+export` does not carry it, so `check --model` takes the default. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the
 URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
 version gets a warning and rules_jvm_external's own (from the sources of
 6.7, 6.10 and 7.3; not run). A version jvmup does not know
-(Bazel and bleep builds, a Pants build that pins none, a scala-cli that
-does not run, a model without one) is taken as the latest. For scala-cli,
-it is the version `scala-cli version --cli-version` reports, of
-`--command` or the `scala-cli` on `PATH`.
+(Bazel and bleep builds, a Pants build that pins none, a scala-cli whose
+version its files do not tell, a model without one) is taken as the
+latest. For scala-cli, it is read, without running it, from the
+`scala-cli` of `--command` or on `PATH`: the `SCALA_CLI_VERSION` of a
+launcher script (`scala-cli.sh`), or the Homebrew Cellar folder it
+resolves to.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
@@ -3334,8 +3353,8 @@ again after 1, 2, 4 and 8 s, with the `lmcoursier.internal.shaded.`
 name after 3, 6, 12 and 24 s; Mill 1.4.1 reads `coursier.*`, the same
 check through `JAVA_OPTS`). scala-cli's native launcher reads them from
 `.scala-jvmopts`, then the `java.properties` of its configuration
-(`scala-cli config java.properties …`), then `JDK_JAVA_OPTIONS` and
-`JAVA_OPTS`, and from `-D` before the sub-command, which jvmup cannot
+(`scala-cli config java.properties …`), then `JAVA_OPTS` and
+`JDK_JAVA_OPTIONS`, which wins, and from `-D` before the sub-command, which jvmup cannot
 see; not from `JAVA_TOOL_OPTIONS`, and `--java-prop` is for the program
 it runs (checked with scala-cli 1.19.0, the same check, one source
 against another). The variables are read from the environment, or for
