@@ -387,24 +387,30 @@ func wireProxy(t *testing.T, challenge, want string) (*httptest.Server, func() [
 // Gradle nor Maven follows that.
 func TestProxyCredentialsOnTheWire(t *testing.T) {
 	clearProxyEnv(t)
-	const utf8Challenge = `Basic realm="proxy", charset="UTF-8"`
+	const utf8Challenge, plain = `Basic realm="proxy", charset="UTF-8"`, `Basic realm="proxy"`
 	ascii, latin1, utf8 := wireHex(asciiBytes, wireUser, wirePass), wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
 	for _, tc := range []struct {
 		name, tool, version, scheme string
 		maven                       bool   // a settings.xml proxy, else JVM properties
 		mavenConfig                 string // .mvn/maven.config
 		challenge                   string
+		accept                      string // the credentials the proxy takes; UTF-8 by default
 		want                        []string
 		ok                          bool
 	}{
 		{name: "Gradle", tool: "gradle", version: "9.9.4", want: []string{ascii}, ok: true},
 		{name: "Gradle ignores the charset", tool: "gradle", challenge: utf8Challenge, want: []string{ascii}},
 		{name: "Gradle CONNECT", tool: "gradle", scheme: "https", want: []string{"CONNECT " + ascii}},
-		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", maven: true, want: []string{latin1}, ok: true},
-		{name: "Maven 3.10.3 CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", want: []string{"CONNECT " + latin1}},
-		{name: "Maven 3.10.3 ignores the charset", tool: "maven", version: "3.10.3", maven: true, challenge: utf8Challenge, want: []string{latin1}},
-		{name: "Maven 3.10.3 credentialEncoding", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Daether.transport.http.credentialEncoding=UTF-8", want: []string{utf8}, ok: true},
-		{name: "Maven 3.10.3 credentialEncoding CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", mavenConfig: "-Daether.transport.http.credentialEncoding.corp=UTF-8", want: []string{"CONNECT " + utf8}},
+		// Maven 3.9 and later send settings.xml proxy credentials only
+		// once the proxy asks (observed with 3.9.11 and 3.10.3).
+		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", maven: true, challenge: plain, accept: latin1, want: []string{"", latin1}, ok: true},
+		{name: "Maven 3.10.3: none to a proxy that does not ask", tool: "maven", version: "3.10.3", maven: true, want: []string{""}, ok: true},
+		{name: "Maven 3.9.11", tool: "maven", version: "3.9.11", maven: true, challenge: plain, accept: latin1, want: []string{"", latin1}, ok: true},
+		{name: "Maven 3.10.3 CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", challenge: plain, accept: latin1, want: []string{"CONNECT ", "CONNECT " + latin1}},
+		{name: "Maven 3.10.3 CONNECT: none to a proxy that does not ask", tool: "maven", version: "3.10.3", maven: true, scheme: "https", want: []string{"CONNECT "}},
+		{name: "Maven 3.10.3 ignores the charset", tool: "maven", version: "3.10.3", maven: true, challenge: utf8Challenge, want: []string{"", latin1}},
+		{name: "Maven 3.10.3 credentialEncoding", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Daether.transport.http.credentialEncoding=UTF-8", challenge: plain, accept: utf8, want: []string{"", utf8}, ok: true},
+		{name: "Maven 3.10.3 credentialEncoding CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", mavenConfig: "-Daether.transport.http.credentialEncoding.corp=UTF-8", challenge: plain, accept: utf8, want: []string{"CONNECT ", "CONNECT " + utf8}},
 		{name: "Maven 3.10.3 Wagon", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Dmaven.resolver.transport=wagon", want: []string{ascii}, ok: true},
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", maven: true, want: []string{ascii}, ok: true},
 		{name: "Mill", tool: "mill", want: []string{latin1}, ok: true},
@@ -415,7 +421,7 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ""
 			if tc.challenge != "" {
-				want = utf8
+				want = cmp.Or(tc.accept, utf8)
 			}
 			p, seen := wireProxy(t, tc.challenge, want)
 			pu, _ := url.Parse(p.URL)

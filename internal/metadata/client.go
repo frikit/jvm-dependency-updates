@@ -2,6 +2,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/xml"
@@ -25,7 +26,6 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
-	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type Options struct {
@@ -45,6 +45,9 @@ type Options struct {
 	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
 	// still wins over them.
 	Build *model.BuildConfig
+	// BazelResolver and CoursierVersion are the model's
+	// (model.Project.BazelResolver and CoursierVersion), "" when not known.
+	BazelResolver, CoursierVersion string
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,
@@ -96,12 +99,15 @@ type Client struct {
 	// credentials; h1 the scheme://host of repositories that answered over
 	// HTTP/1.1, where the JDK's HttpClient sends header values as US-ASCII.
 	proxyUTF8, h1 sync.Map
+	// proxyAsked holds the repository ID and proxy host pairs whose proxy
+	// asked for credentials (challengeOnce).
+	proxyAsked sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// retryableAsks makes a 408 and a 429 also release held-back
-	// credentials (heldOnRetryable).
+	// credentials (coursierReleasesOnRetryable).
 	retryableAsks bool
 	// retry repeats requests the build tool's coursier repeats; nil for
 	// none.
@@ -118,8 +124,6 @@ func (c *Client) init() {
 	c.slots = make(chan struct{}, n)
 	c.lookups = make(map[key]*lookup)
 	var wo wireOptions
-	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
-	c.retry = defaultRetrier(c.opts)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -139,13 +143,26 @@ func (c *Client) init() {
 	// The proxy's credentials go as the build tool encodes them, never as
 	// net/http would put the proxy URL's userinfo (UTF-8).
 	t.GetProxyConnectHeader = func(ctx context.Context, _ *url.URL, _ string) (http.Header, error) {
+		if m, _ := ctx.Value(connectKey{}).(connectMode); m == connectWithheld {
+			return nil, nil
+		}
 		if v := c.proxyAuthorization(ctx); v != "" {
 			return http.Header{"Proxy-Authorization": {v}}, nil
 		}
 		return nil, nil
 	}
+	// It runs where the connection is dialled, which may outlive the
+	// request: what it found goes back in the error, never into shared
+	// state.
 	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, _ *http.Request, resp *http.Response) error {
-		c.noteProxyChallenge(ctx, proxyURL.Host, resp)
+		m, tracked := ctx.Value(connectKey{}).(connectMode)
+		if m != connectWithheld {
+			c.noteProxyChallenge(ctx, proxyURL.Host, resp)
+		}
+		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
+			_, text, _ := strings.Cut(resp.Status, " ")
+			return &proxyChallengeError{text: text, challenges: resp.Header.Values("Proxy-Authenticate"), sent: m == connectSent}
+		}
 		return nil
 	}
 	c.http.Transport = routing{c, t}
@@ -193,19 +210,33 @@ func (c *Client) init() {
 				w = rw
 			}
 			scheme := strings.ToLower(req.URL.Scheme)
+			// A tool that resolves with coursier holds that entry back
+			// until the new location asks (optional = true; getOnce).
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
 				return w.authorize(req, sent, c.http2(req.URL))
-			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) {
+			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld {
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 			}
 		}
 		return nil
 	}
 	c.settings, c.initErr = readSettings(c.opts)
+	// The retries follow the tool's version, and for Bazel that of
+	// rules_jvm_external, which the settings read.
+	home := c.opts.HomeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	c.retry = defaultRetrier(c.opts, &c.settings, home)
+	rje, resolver := "", true
+	if c.settings.bazel != nil {
+		rje, resolver = c.settings.bazel.rje, c.settings.bazel.resolver == "coursier"
+	}
+	c.retryableAsks = coursierReleasesOnRetryable(c.opts.Tool, toolCoursierVersion(c.opts, &c.settings), rje, resolver, pinnedCoursier(c.opts))
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
-		env := defaultMavenEnv
+		env := defaultMavenEnv.forBuild(c.opts.ProjectDir, launcherOf(c.opts))
 		env.version = c.opts.ToolVersion
 		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
 		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))
@@ -223,7 +254,8 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	if r.c.settings.proxyEnv {
 		return r.t.RoundTrip(req)
 	}
-	rt, err := r.c.settings.route(req.URL)
+	id, _ := req.Context().Value(repoIDKey{}).(string)
+	rt, err := r.c.settings.route(req.URL, id)
 	if err != nil {
 		if req.Body != nil {
 			req.Body.Close()
@@ -236,32 +268,172 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 		return r.t.RoundTrip(req)
 	}
 	_, utf8 := r.c.proxyUTF8.Load(d.proxy.Host)
+	// Credentials that wait for the proxy to ask (proxyChallenge) are
+	// withheld from the first request, and sent when it answers 407.
+	asked := id + "\x00" + d.proxy.Host
+	withhold := d.challenge == challengeEach
+	if d.challenge == challengeOnce {
+		_, before := r.c.proxyAsked.Load(asked)
+		withhold = !before
+	}
+	// As Apache HttpClient (Maven's native transport) does, credentials
+	// that wait for the proxy to ask go only in answer to a Basic
+	// challenge, and the proxy is taken to want them with every request
+	// once it accepted them, until it rejects them
+	// (AuthenticationStrategyImpl: only a Basic scheme is cached, on
+	// success, and removed on failure; httpclient 4.5.14).
+	settle := func(sent, rejected bool) {
+		if d.challenge != challengeOnce || !sent {
+			return
+		}
+		if rejected {
+			r.c.proxyAsked.Delete(asked)
+		} else {
+			r.c.proxyAsked.Store(asked, true)
+		}
+	}
 	if strings.EqualFold(req.URL.Scheme, "https") {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse notes the challenge of a 407.
-		resp, err := r.t.RoundTrip(req)
-		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
-			return r.t.RoundTrip(req)
+		if d.challenge == preemptive {
+			resp, err := r.t.RoundTrip(req)
+			if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+				return r.t.RoundTrip(req)
+			}
+			return resp, err
 		}
+		with := func(m connectMode) *http.Request {
+			return req.WithContext(context.WithValue(req.Context(), connectKey{}, m))
+		}
+		var pc *proxyChallengeError
+		if withhold {
+			resp, err := r.t.RoundTrip(with(connectWithheld))
+			if !errors.As(err, &pc) {
+				return resp, err
+			}
+			if !offersBasic(pc.challenges) {
+				return nil, pc
+			}
+		}
+		resp, err := r.t.RoundTrip(with(connectSent))
+		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+			resp, err = r.t.RoundTrip(with(connectSent))
+		}
+		settle(err == nil || errors.As(err, &pc), err != nil)
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
 	// so that a redirect does not take them along.
-	send := func() (*http.Response, error) {
+	send := func(auth bool) (*http.Response, error) {
 		out := req.Clone(req.Context())
-		out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context()))
+		if auth {
+			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context()))
+		}
 		return r.t.RoundTrip(out)
 	}
-	resp, err := send()
+	resp, err := send(!withhold)
+	sent := !withhold
+	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && offersBasic(resp.Header.Values("Proxy-Authenticate")) {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		resp, err = send(true)
+		sent = true
+	}
+	if err == nil {
+		settle(sent, resp.StatusCode == http.StatusProxyAuthRequired)
+	}
 	if err == nil && resp.StatusCode == http.StatusProxyAuthRequired && !utf8 {
 		r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
 		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); now {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			return send()
+			return send(true)
 		}
 	}
 	return resp, err
+}
+
+// connectKey holds the connectMode of a CONNECT whose proxy credentials
+// wait for the proxy to ask.
+type connectKey struct{}
+
+type connectMode int
+
+const (
+	// connectWithheld: without the credentials.
+	connectWithheld connectMode = iota + 1
+	// connectSent: with them.
+	connectSent
+)
+
+// proxyChallengeError is a proxy's 407 to a CONNECT, with its challenges.
+// Its message is the one net/http gives.
+type proxyChallengeError struct {
+	text       string
+	challenges []string
+	sent       bool
+}
+
+func (e *proxyChallengeError) Error() string {
+	if !e.sent && !offersBasic(e.challenges) {
+		return e.text + " (" + unsentProxyScheme(e.challenges) + ")"
+	}
+	return e.text
+}
+
+// challengeSchemes are the authentication schemes of challenges, which
+// may hold several each ("Negotiate, Basic realm=\"x\"").
+func challengeSchemes(challenges []string) []string {
+	var out []string
+	for _, ch := range challenges {
+		for _, part := range splitOutsideQuotes(ch) {
+			first, _, _ := strings.Cut(strings.TrimSpace(part), " ")
+			if first != "" && !strings.Contains(first, "=") {
+				out = append(out, first)
+			}
+		}
+	}
+	return out
+}
+
+// splitOutsideQuotes splits a challenge header at the commas outside its
+// quoted strings (RFC 9110 section 11.6.1: a realm may hold a comma).
+func splitOutsideQuotes(h string) []string {
+	var parts []string
+	quoted, escaped, start := false, false, 0
+	for i := 0; i < len(h); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && h[i] == '\\':
+			escaped = true
+		case h[i] == '"':
+			quoted = !quoted
+		case h[i] == ',' && !quoted:
+			parts = append(parts, h[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, h[start:])
+}
+
+// offersBasic reports whether challenges offer Basic authentication.
+func offersBasic(challenges []string) bool {
+	for _, s := range challengeSchemes(challenges) {
+		if strings.EqualFold(s, "Basic") {
+			return true
+		}
+	}
+	return false
+}
+
+// unsentProxyScheme explains why jvmup did not answer a proxy's 407.
+func unsentProxyScheme(challenges []string) string {
+	schemes := challengeSchemes(challenges)
+	if len(schemes) == 0 {
+		return "the proxy names no authentication scheme; jvmup sends only Basic credentials"
+	}
+	return "the proxy asks for " + strings.Join(schemes, " or ") + " authentication, not Basic, the only scheme jvmup answers with; the build tool does not send Basic credentials to it either"
 }
 
 // wireKey holds the encoding of a request's credentials (Client.get) in its
@@ -464,8 +636,37 @@ func sameOrigin(a, b *url.URL) bool {
 // the build tool's coursier would when the answer is one worth trying
 // again (retryPolicy).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
-	return c.retry.do(ctx, u, func() (*http.Response, string, error) { return c.getOnce(ctx, repo, declared, u) })
+	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
+	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
+		resp, hint, err := c.getOnce(ctx, repo, declared, u)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return resp, hint, err
+		}
+		// The body of a 200 is read here, so a read that fails (a
+		// repository that stalls after its headers) is retried as
+		// coursier retries its read timeouts (Downloader.scala v2.1.27
+		// L1117-1125), not decoded half.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBody+1))
+		if err != nil {
+			resp.Body.Close()
+			return nil, "", err
+		}
+		if len(body) > maxBufferedBody {
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
+			return resp, hint, nil
+		}
+		resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return resp, hint, nil
+	})
 }
+
+// maxBufferedBody bounds the answer get reads before it returns: metadata
+// and listings are far smaller; a larger one is read on as it comes.
+const maxBufferedBody = 16 << 20
 
 // getOnce requests u from repository repo with its credentials. declared is
 // false when a settings.xml mirror stands in for the declared repository.
@@ -515,6 +716,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
+	// The URL that answered, after any redirect. A tool that resolves
+	// with coursier drops the request's credentials at a redirect unless
+	// they pass on (CheckRedirect) and takes that URL's own coursier entry
+	// in their place (CacheUrl.scala v2.1.27).
+	asked := u
+	if resp.Request != nil && resp.Request.URL != nil {
+		asked = resp.Request.URL
+	}
+	redirected := asked.String() != u.String()
+	dropped := redirected && c.settings.coursierHeld && cred.sends() && !keptOnRedirect(cred, u, asked)
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -602,7 +813,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			return nil, "", err
 		}
 		u = at
-	case held:
+	case held && !dropped:
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
 		if !c.asksForCredentials(resp.StatusCode) {
 			cred = server{}
@@ -617,6 +828,35 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		resp.Body.Close()
 		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
+		}
+	case (!cred.sends() || dropped) && c.settings.coursierHeld:
+		// coursier's own credentials, held back by a tool that resolves
+		// with coursier. After a redirect, coursier picks them for the
+		// URL that asks, an entry without a realm first (taken at the
+		// redirect), and asks that URL again (CacheUrl.scala v2.1.27).
+		if dropped {
+			cred = server{}
+		}
+		if !c.asksForCredentials(resp.StatusCode) {
+			break
+		}
+		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
+		cc, ok := c.settings.coursierAfter(asked, realm)
+		if redirected {
+			if rc, found := c.settings.coursierFor(asked, ""); found {
+				cc, ok = rc, true
+			}
+		}
+		if ok {
+			if cc.Password != "" {
+				redact.Credentials(cc.Username, cc.Password)
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, asked, cc); err != nil {
+				return nil, "", err
+			}
+			cred = cc
 		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
 		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
@@ -649,9 +889,28 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		hint = c.settings.proxyHint(u)
+		hint = c.settings.proxyHint(u, repo.ID)
+		if ch := resp.Header.Values("Proxy-Authenticate"); !offersBasic(ch) && c.settings.withholdsProxyAuth(u, repo.ID) {
+			if hint == "" {
+				hint = " ()"
+			}
+			hint = strings.TrimSuffix(hint, ")") + "; " + unsentProxyScheme(ch) + ")"
+			hint = strings.Replace(hint, "(; ", "(", 1)
+		}
 	}
 	return resp, hint, nil
+}
+
+// keptOnRedirect reports whether a redirect from u to to keeps cred, as
+// CheckRedirect decides: to the same host, port and scheme unless coursier
+// drops them on every redirect, or when they pass on, to HTTPS (or HTTP
+// when not HTTPS-only).
+func keptOnRedirect(cred server, u, to *url.URL) bool {
+	if strings.EqualFold(u.Host, to.Host) && strings.EqualFold(u.Scheme, to.Scheme) && !cred.coursierRedirects {
+		return true
+	}
+	scheme := strings.ToLower(to.Scheme)
+	return cred.passOnRedirect && (scheme == "https" || scheme == "http" && !cred.httpsOnly)
 }
 
 // send requests u with cred encoded as w says. A repository that answers
@@ -705,21 +964,11 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 // asksForCredentials reports whether coursier answers a status by sending
 // held-back credentials: any 4xx but 408 (timeout) and 429 (rate limit),
 // so also the 403 or 404 of a repository that hides what it holds; the
-// coursier of an older Mill also sends them after a 408 or 429
-// (heldOnRetryable).
+// coursier before 2.1.26 also sends them after a 408 or 429
+// (coursierReleasesOnRetryable).
 func (c *Client) asksForCredentials(status int) bool {
 	retryable := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 	return status/100 == 4 && (!retryable || c.retryableAsks)
-}
-
-// heldOnRetryable reports whether the tool's coursier sends held-back
-// credentials after a 408 or 429 as well: coursier before 2.1.26, which
-// Mill before 1.3.0 uses (observed with Mill 1.0.0, 1.0.5 and 1.1.0; Mill
-// 1.3.1 and 1.4.1 do not). An unknown Mill version is taken to be a
-// current one.
-func heldOnRetryable(tool, toolVersion string) bool {
-	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
-	return tool == "mill" && v != "" && version.Compare(v, "1.3.0") < 0
 }
 
 // heldNote explains realm-bound credentials that were not sent; realms are
@@ -805,9 +1054,9 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	u = w.under(u, query, false, append(parts, "maven-metadata.xml")...)
 	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
-		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u)
+		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u, repo.ID)
 		if errors.Is(err, context.DeadlineExceeded) {
-			message = "metadata request timed out" + c.settings.proxyHint(u)
+			message = "metadata request timed out" + c.settings.proxyHint(u, repo.ID)
 		}
 		if errors.Is(err, context.Canceled) {
 			message = "metadata request canceled"
@@ -897,7 +1146,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 	listing := *dir
 	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
-		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing), cause: err}
+		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing, repo.ID), cause: err}
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

@@ -304,7 +304,7 @@ func TestUndecryptablePasswords(t *testing.T) {
 			if p := proxyFor(s.proxies, u, true); p != nil {
 				t.Errorf("proxy used: %s", p.source)
 			}
-			proxyHint := s.proxyHint(u)
+			proxyHint := s.proxyHint(u, "")
 			if !strings.Contains(proxyHint, "settings.xml proxy p ignored: its password is encrypted and cannot be decrypted") {
 				t.Errorf("proxy hint %q", proxyHint)
 			}

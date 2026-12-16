@@ -3,9 +3,13 @@ package metadata
 import (
 	"bufio"
 	"bytes"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"os"
+	osuser "os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,8 +25,10 @@ type bazelSetup struct {
 	// rje is the rules_jvm_external version, "" when not known (taken to be
 	// the latest).
 	rje string
-	// resolver is coursier, maven or gradle.
-	resolver string
+	// resolver is coursier, maven or gradle; coursier when not known, and
+	// resolverKnown false (a model written before it was recorded).
+	resolver      string
+	resolverKnown bool
 	// major is Bazel's major version, 0 when not known (taken to be the
 	// latest).
 	major int
@@ -32,6 +38,36 @@ type bazelSetup struct {
 	lookupEnv func(string) (string, bool)
 	// warnings are .bazelrc problems.
 	warnings []string
+	// coursier is the version of the coursier launcher COURSIER_URL and
+	// COURSIER_SHA256 put in place of rules_jvm_external's own, "" when
+	// they do not.
+	coursier string
+	// outputBase is Bazel's output base for the workspace
+	// (bazelOutputBase), "" when not known.
+	outputBase string
+}
+
+// coursierURLVersion finds a coursier version in the URL of a coursier
+// launcher: .../download/v2.1.26/coursier.jar, .../2.1.25-M19/... or
+// coursier-2.1.24.jar.
+var coursierURLVersion = regexp.MustCompile(`(?:^|[/_-])v?(2\.\d+\.\d+(?:-M\d+|-RC\d+)?)(?:[/._-]|$)`)
+
+// overrideCoursier reads the coursier launcher COURSIER_URL names, which
+// rules_jvm_external downloads first, checked against COURSIER_SHA256
+// from 6.10 (get_coursier_sha256; before, against its own launcher's
+// checksum, so only a copy of that launcher can be used). From the
+// sources of 6.7, 6.10 and 7.3; not run.
+func (b *bazelSetup) overrideCoursier() {
+	u, set := b.lookupEnv("COURSIER_URL")
+	sum, summed := b.lookupEnv("COURSIER_SHA256")
+	if !set || !summed || strings.TrimSpace(sum) == "" || b.before("6.10") {
+		return
+	}
+	if m := coursierURLVersion.FindStringSubmatch(u); m != nil {
+		b.coursier = m[1]
+		return
+	}
+	b.warnings = append(b.warnings, "COURSIER_URL names no coursier version jvmup can read; its lookups retry as rules_jvm_external's own coursier does")
 }
 
 // newBazelSetup reads the Bazel version and the .bazelrc files of a build.
@@ -39,9 +75,10 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	b := &bazelSetup{rje: "", resolver: "coursier"}
 	if opts.Build != nil {
 		b.rje = strings.TrimSpace(opts.Build.RulesJVMExternal)
-		if r := opts.Build.BazelResolver; r == "maven" || r == "gradle" {
-			b.resolver = r
-		}
+	}
+	switch r := opts.BazelResolver; r {
+	case "maven", "gradle", "coursier":
+		b.resolver, b.resolverKnown = r, true
 	}
 	b.major = bazelMajor(bazelVersion(opts.ProjectDir, home, os.LookupEnv))
 	var files []string
@@ -60,11 +97,13 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	}
 	rc := readBazelrc(files, opts.ProjectDir)
 	b.warnings = rc.warnings
+	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
 	env := rc.repoEnv(b.major, os.LookupEnv)
 	if b.major > 0 && b.major < 8 {
 		env = bazelLatin1Env(env)
 	}
 	b.lookupEnv = env
+	b.overrideCoursier()
 	return b
 }
 
@@ -554,6 +593,9 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 	if err := rjeProxyProperties(props, b.lookupEnv, b.rje); err != nil {
 		return err
 	}
+	if javaHome := b.coursierJavaHome(); javaHome != "" {
+		addNetProperties(props, javaHome)
+	}
 	if b.before("5.0") {
 		if coursierAuthenticator(props) {
 			allowBasicTunnelling(props, "coursier")
@@ -568,6 +610,187 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 	}
 	s.proxies = jvmProxies(props, "bazel")
 	return nil
+}
+
+// coursierJavaHome is the JDK whose java runs rules_jvm_external's
+// coursier, when it is not Bazel's own (its _java_path): before 6.8, and
+// from 6.8 with RJE_COURSIER_USE_JAVA_HOME set to anything, JAVA_HOME,
+// else the java on PATH; from 6.8 otherwise Bazel's embedded JDK, whose
+// net.properties is the JDK's default, as Bazel refuses an install base
+// with a changed file ("corrupt installation"), so "" here. A java on PATH
+// that is not a link into a JDK (as macOS's /usr/bin/java) gives "".
+// rules_jvm_external finds the embedded java with the test command
+// (_is_file: which("test"), then test -f; 6.8 to 7.3), so without a test
+// on the repository rule's PATH, or without the embedded java in the
+// output base (bazel_nojdk; hasEmbeddedJava), it takes JAVA_HOME or PATH
+// too, as on
+// Windows without one such as Git's (from the source; not run on
+// Windows, and whether Git's test then finds java.exe as java is not
+// checked).
+func (b *bazelSetup) coursierJavaHome() string {
+	if _, legacy := b.lookupEnv("RJE_COURSIER_USE_JAVA_HOME"); !legacy && !b.before("6.8") && b.hasTest() && b.hasEmbeddedJava() {
+		return ""
+	}
+	if javaHome, ok := b.lookupEnv("JAVA_HOME"); ok {
+		return javaHome
+	}
+	name := "java"
+	if runtime.GOOS == "windows" {
+		name = "java.exe"
+	}
+	for _, dir := range filepath.SplitList(b.getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		java := filepath.Join(dir, name)
+		if fi, err := os.Stat(java); err != nil || fi.IsDir() {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(java); err == nil {
+			java = real
+		}
+		return filepath.Dir(filepath.Dir(java))
+	}
+	return ""
+}
+
+// hasEmbeddedJava reports whether Bazel's embedded java is there, as
+// rules_jvm_external looks for it (test -f ../bazel_tools/jdk/bin/java
+// from its repository, in the output base's external folder; 6.8 to 7.3):
+// a Bazel without one (bazel_nojdk) gives JAVA_HOME's java. When the
+// output base holds no bazel_tools (Bazel has not run in the workspace,
+// or it is not where bazelOutputBase finds it), Bazel's own release is
+// taken, which embeds a JDK.
+func (b *bazelSetup) hasEmbeddedJava() bool {
+	if b.outputBase == "" {
+		return true
+	}
+	tools := filepath.Join(b.outputBase, "external", "bazel_tools")
+	if fi, err := os.Stat(tools); err != nil || !fi.IsDir() {
+		return true
+	}
+	java := filepath.Join(tools, "jdk", "bin", "java")
+	for _, f := range []string{java, java + ".exe"} {
+		if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// bazelOutputBase is the output base Bazel 8.0.0 takes for the workspace
+// (blaze.cc, startup_options.cc): the last startup --output_base of the
+// rc files, else in the output user root (startup --output_user_root,
+// else _bazel_$USER in the output root: $TEST_TMPDIR, else
+// $XDG_CACHE_HOME/bazel or ~/.cache/bazel on Linux, /var/tmp on macOS)
+// the MD5 of the workspace's path, in hex (GetHashedBaseDir). "" when not
+// known, as on Windows without --output_base (Bazel hashes the working
+// folder as Windows spells it there, which is not checked).
+func bazelOutputBase(workspace string, rc *bazelrc, getenv func(string) string, goos string) string {
+	if workspace == "" {
+		return ""
+	}
+	abs := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(workspace, p)
+		}
+		return filepath.Clean(p)
+	}
+	var outputBase, userRoot string
+	for _, l := range rc.lines {
+		if l.command != "startup" || l.config != "" {
+			continue
+		}
+		for i := 0; i < len(l.args); i++ {
+			for _, name := range []string{"--output_base", "--output_user_root"} {
+				v, ok := strings.CutPrefix(l.args[i], name+"=")
+				if !ok && l.args[i] == name && i+1 < len(l.args) {
+					v, ok = l.args[i+1], true
+					i++
+				}
+				if !ok {
+					continue
+				}
+				if name == "--output_base" {
+					outputBase = abs(v)
+				} else {
+					userRoot = abs(v)
+				}
+				break
+			}
+		}
+	}
+	if outputBase != "" {
+		return outputBase
+	}
+	if goos == "windows" {
+		return ""
+	}
+	if userRoot == "" {
+		user := getenv("USER")
+		if user == "" {
+			if u, err := osuser.Current(); err == nil {
+				user = u.Username
+			}
+		}
+		var root string
+		switch {
+		case getenv("TEST_TMPDIR") != "":
+			root = getenv("TEST_TMPDIR")
+		case goos == "darwin":
+			root = "/var/tmp"
+		default:
+			root = getenv("XDG_CACHE_HOME")
+			if root == "" && getenv("HOME") != "" {
+				root = filepath.Join(getenv("HOME"), ".cache")
+			}
+			if root != "" {
+				root = filepath.Join(root, "bazel")
+			}
+		}
+		if user == "" || root == "" {
+			return ""
+		}
+		userRoot = filepath.Join(root, "_bazel_"+user)
+	}
+	// Bazel runs in the workspace, whose path it takes from getcwd: links
+	// resolved.
+	ws := workspace
+	if real, err := filepath.EvalSymlinks(workspace); err == nil {
+		ws = real
+	}
+	sum := md5.Sum([]byte(ws))
+	return filepath.Join(userRoot, hex.EncodeToString(sum[:]))
+}
+
+// hasTest reports whether the repository rule's PATH holds a test
+// command, as repository_ctx.which finds it (bazelWhich).
+func (b *bazelSetup) hasTest() bool {
+	return bazelWhich(b.getenv("PATH"), "test", runtime.GOOS)
+}
+
+// bazelWhich reports whether repository_ctx.which finds program on path,
+// as Bazel 8.0.0 does (StarlarkBaseExternalContext.which): in the
+// absolute entries of PATH only, an executable file of that name, then of
+// that name with the executable extension, ".exe" on Windows (a test.cmd
+// or test.bat is not found).
+func bazelWhich(path, program, goos string) bool {
+	names := []string{program}
+	if goos == "windows" {
+		names = append(names, program+".exe")
+	}
+	for _, n := range names {
+		for _, dir := range strings.Split(path, string(filepath.ListSeparator)) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			fi, err := os.Stat(filepath.Join(dir, n))
+			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o111 != 0) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pinProperties are the Java properties of the JVM that

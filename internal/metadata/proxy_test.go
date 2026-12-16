@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -131,8 +134,10 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("scala-cli", "https.proxyHost"); p.value != "jdk.example" {
 		t.Errorf("scala-cli JDK_JAVA_OPTIONS: %v", p)
 	}
+	// JDK_JAVA_OPTIONS is applied after JAVA_OPTS (scala-cli 1.19.0,
+	// through a logging proxy).
 	env["JAVA_OPTS"] = "-Dhttps.proxyHost=opts.example"
-	if p := get("scala-cli", "https.proxyHost"); p.value != "opts.example" || get("scala-cli", "https.proxyPort").value != "3333" {
+	if p := get("scala-cli", "https.proxyHost"); p.value != "jdk.example" || get("scala-cli", "https.proxyPort").value != "3333" {
 		t.Errorf("scala-cli JAVA_OPTS: %v", p)
 	}
 	delete(env, "JDK_JAVA_OPTIONS")
@@ -393,7 +398,7 @@ func routeOf(props map[string]string, tool string, u *url.URL) string {
 		p[k] = jvmProperty{v, "X"}
 	}
 	s := settings{proxies: jvmProxies(p, tool), socksForProxy: tool == "gradle"}
-	r, err := s.route(u)
+	r, err := s.route(u, "")
 	switch {
 	case err != nil:
 		return "error: " + err.Error()
@@ -605,13 +610,13 @@ func TestBuildProxyProperties(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := s.proxyHint(u); got != tc.want || strings.Contains(got, "pw-secret") {
+			if got := s.proxyHint(u, ""); got != tc.want || strings.Contains(got, "pw-secret") {
 				t.Errorf("hint %q, want %q", got, tc.want)
 			}
 			if tc.name == "Gradle's JVM" {
 				// The credentials stay with the route; net/http gets the
 				// proxy without them, so that it does not encode them.
-				rt, _ := s.route(u)
+				rt, _ := s.route(u, "")
 				if rt.http == nil || rt.http.proxy.User.Username() != "u" {
 					t.Errorf("route %v", rt)
 				}
@@ -672,7 +677,7 @@ func TestGradleProxyAuthHint(t *testing.T) {
 	s := settings{proxies: jvmProxies(props, "gradle"), socksForProxy: true}
 	u, _ := url.Parse("https://repo.example.com/m2/x")
 	want := " (through proxy p.example:3128 from -Dhttps.proxyHost (the project's gradle.properties); Gradle sends -Dhttps.proxyUser (the project's gradle.properties) only to p.example:443, as it reads -Dhttps.proxyPort as a decimal number)"
-	if got := s.proxyHint(u); got != want {
+	if got := s.proxyHint(u, ""); got != want {
 		t.Errorf("hint %q\nwant %q", got, want)
 	}
 }
@@ -700,7 +705,7 @@ func TestMavenProxies(t *testing.T) {
 	// A Maven proxy never becomes the JVM's socket SOCKS proxy.
 	socket := settings{Proxies: []mavenProxy{{ID: "s", Protocol: "socket", Host: "s.example"}}}
 	socket.proxies = socket.mavenProxies()
-	if r, err := socket.route(&url.URL{Scheme: "https", Host: "repo.example.com"}); err != nil || r.http != nil || r.socks != nil {
+	if r, err := socket.route(&url.URL{Scheme: "https", Host: "repo.example.com"}, ""); err != nil || r.http != nil || r.socks != nil {
 		t.Errorf("protocol socket: %+v, %v", r, err)
 	}
 	notes := strings.Join(s.proxyNotes, "\n")
@@ -714,20 +719,20 @@ func TestProxyHint(t *testing.T) {
 	s := settings{proxies: []proxyDef{def("https", "p.example:3128", "")}}
 	s.proxies[0].proxy.User = url.UserPassword("u", "s3cret")
 	s.proxies[0].source = "settings.xml proxy corp"
-	if got := s.proxyHint(u); got != " (through proxy p.example:3128 from settings.xml proxy corp)" {
+	if got := s.proxyHint(u, ""); got != " (through proxy p.example:3128 from settings.xml proxy corp)" {
 		t.Errorf("hint %q", got)
 	}
 	s = settings{proxyNotes: []string{"settings.xml proxy x ignored: why"}}
-	if got := s.proxyHint(u); got != " (no proxy: settings.xml proxy x ignored: why)" {
+	if got := s.proxyHint(u, ""); got != " (no proxy: settings.xml proxy x ignored: why)" {
 		t.Errorf("notes hint %q", got)
 	}
-	if got := (&settings{}).proxyHint(u); got != "" {
+	if got := (&settings{}).proxyHint(u, ""); got != "" {
 		t.Errorf("none: %q", got)
 	}
 	// Go reads the environment's proxy once per process; this test only
 	// checks that the environment branch never names a build proxy.
 	s = settings{proxyEnv: true, proxies: []proxyDef{def("https", "p.example:3128", "")}}
-	if got := s.proxyHint(u); strings.Contains(got, "p.example") {
+	if got := s.proxyHint(u, ""); strings.Contains(got, "p.example") {
 		t.Errorf("env hint %q", got)
 	}
 	if !proxyFromEnvironment(func(k string) (string, bool) { return "http://x:1", k == "https_proxy" }) {
@@ -759,6 +764,32 @@ func proxyServer(t *testing.T, status int) (*httptest.Server, *[]string) {
 	return s, &seen
 }
 
+// challengingProxy is proxyServer that answers 407 to a request without
+// proxy credentials.
+func challengingProxy(t *testing.T) (*httptest.Server, *[]string) {
+	var mu sync.Mutex
+	var seen []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := ""
+		a := r.Header.Get("Proxy-Authorization")
+		if a != "" {
+			b, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a, "Basic "))
+			auth = " " + string(b)
+		}
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.String()+auth)
+		mu.Unlock()
+		if a == "" {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="proxy"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		w.Write([]byte(`<metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>`))
+	}))
+	t.Cleanup(s.Close)
+	return s, &seen
+}
+
 func clearProxyEnv(t *testing.T) {
 	for _, k := range proxyEnvVars {
 		t.Setenv(k, "")
@@ -773,7 +804,8 @@ func TestClientUsesBuildProxy(t *testing.T) {
 		pu, _ := url.Parse(p.URL)
 		home, dir := t.TempDir(), t.TempDir()
 		writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>corp</id><host>` + pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>pu</username><password>ps</password></proxy></proxies></settings>`})
-		c := NewClient(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+		// Wagon sends them at once.
+		c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.8.8", ProjectDir: dir})
 		vs, err := c.Versions(context.Background(), repo, "g", "a")
 		if err != nil || len(vs) != 2 {
 			t.Fatalf("versions %v, %v", vs, err)
@@ -872,7 +904,7 @@ func TestMavenSOCKS(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := ""
-			r, err := s.route(central)
+			r, err := s.route(central, "")
 			switch {
 			case err != nil:
 				got = "error: " + err.Error()
@@ -966,7 +998,7 @@ func TestMavenJVMProxyCredentials(t *testing.T) {
 			}
 			for _, c := range []struct{ repo, want string }{{"http://repo.example/m2/", tc.http}, {"https://repo.example/m2/", tc.https}} {
 				u, _ := url.Parse(c.repo)
-				r, err := s.route(u)
+				r, err := s.route(u, "")
 				got := ""
 				if err != nil {
 					got = "error: " + err.Error()
@@ -989,14 +1021,15 @@ func TestMavenJVMProxyCredentials(t *testing.T) {
 		{"sent to the proxy with credentialEncoding", " -Daether.transport.http.credentialEncoding=UTF-8", "hu:hä€"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, seen := proxyServer(t, http.StatusOK)
+			p, seen := challengingProxy(t)
 			pu, _ := url.Parse(p.URL)
 			t.Setenv("MAVEN_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=none -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hä€"+apache+tc.args)
 			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
 			if _, err := c.Versions(context.Background(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}, "g", "a"); err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml " + tc.want}; !reflect.DeepEqual(*seen, want) {
+			const get = "GET http://repo.example.invalid/maven/g/a/maven-metadata.xml"
+			if want := []string{get, get + " " + tc.want}; !reflect.DeepEqual(*seen, want) {
 				t.Errorf("proxy saw %q, want %q", *seen, want)
 			}
 		})
@@ -1018,7 +1051,7 @@ func TestNetProperties(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := s.route(central)
+		r, err := s.route(central, "")
 		switch {
 		case err != nil:
 			return "error: " + err.Error()
@@ -1076,5 +1109,214 @@ func TestNetPropertiesTunneling(t *testing.T) {
 	allowBasicTunnelling(props, "coursier's proxy setup")
 	if p := props["jdk.http.auth.tunneling.disabledSchemes"]; p.value != "Basic" {
 		t.Errorf("%v", p)
+	}
+}
+
+// maven-resolver reads useSystemProperties for the repository asked
+// before the key itself: <key>.<repository ID>, the mirror's ID behind a
+// settings.xml mirror (checked with Maven 3.9.11 and 3.10.3 through a
+// logging proxy) (#44).
+func TestMavenUseSystemPropertiesPerRepository(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	const proxy = "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hp "
+	const apache, connector = "aether.transport.apache.useSystemProperties", "aether.connector.http.useSystemProperties"
+	for _, tc := range []struct {
+		name, version, mavenOpts, mavenConfig, mavenArgs, settings string
+		corp, other                                                string // the route of each repository
+	}{
+		{name: "for corp only", version: "3.10.3", mavenOpts: proxy + "-D" + apache + ".corp=true", corp: "http://hu:hp@p.example:3128"},
+		{name: "corp off, the others on", version: "3.10.3", mavenOpts: proxy + "-D" + apache + ".corp=false -D" + apache + "=true", other: "http://hu:hp@p.example:3128"},
+		{name: "only true is true", version: "3.10.3", mavenOpts: proxy + "-D" + apache + ".corp=yes -D" + apache + "=true", other: "http://hu:hp@p.example:3128"},
+		{name: "from .mvn/maven.config", version: "3.10.3", mavenOpts: proxy, mavenConfig: "-D" + apache + ".corp=true", corp: "http://hu:hp@p.example:3128"},
+		{name: ".mvn/maven.config wins over MAVEN_OPTS", version: "3.10.3", mavenOpts: proxy + "-D" + apache + ".corp=true", mavenConfig: "-D" + apache + ".corp=false"},
+		{name: "MAVEN_ARGS wins over .mvn/maven.config", version: "3.10.3", mavenOpts: proxy, mavenConfig: "-D" + apache + ".corp=false", mavenArgs: "-D" + apache + ".corp=true", corp: "http://hu:hp@p.example:3128"},
+		{name: "from a settings profile", version: "3.10.3", mavenOpts: proxy,
+			settings: `<profiles><profile><id>p</id><properties><` + apache + `.corp>true</` + apache + `.corp></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`,
+			corp:     "http://hu:hp@p.example:3128"},
+		{name: "Maven 3.9's key", version: "3.9.11", mavenOpts: proxy + "-D" + connector + ".corp=true", corp: "http://p.example:3128"},
+		{name: "Maven 3.9 ignores the apache key", version: "3.9.11", mavenOpts: proxy + "-D" + apache + ".corp=true"},
+		{name: "behind a mirror, the mirror's ID", version: "3.10.3", mavenOpts: proxy + "-D" + apache + ".mir=true",
+			settings: `<mirrors><mirror><id>mir</id><mirrorOf>corp</mirrorOf><url>http://mirror.example/m2/</url></mirror></mirrors>`, corp: "http://hu:hp@p.example:3128"},
+		{name: "behind a mirror, not the repository's", version: "3.10.3", mavenOpts: proxy + "-D" + apache + ".corp=true",
+			settings: `<mirrors><mirror><id>mir</id><mirrorOf>corp</mirrorOf><url>http://mirror.example/m2/</url></mirror></mirrors>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("MAVEN_OPTS", tc.mavenOpts)
+			t.Setenv("MAVEN_ARGS", tc.mavenArgs)
+			if tc.mavenConfig != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
+			}
+			writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings>" + tc.settings + "</settings>"})
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: tc.version, ProjectDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct{ id, want string }{{"corp", tc.corp}, {"other", tc.other}} {
+				repo, err := s.effective(model.Repository{ID: c.id, URL: "http://repo.example/m2/"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				u, _ := url.Parse(repo.URL)
+				r, err := s.route(u, repo.ID)
+				got := ""
+				if err != nil {
+					got = "error: " + err.Error()
+				} else if r.http != nil {
+					got = r.http.proxy.String()
+				}
+				if got != c.want {
+					t.Errorf("%s: route %q, want %q", c.id, got, c.want)
+				}
+			}
+		})
+	}
+}
+
+// Maven 3.10 answers a 407 from a settings.xml proxy that has no
+// credentials of its own with the JVM's for that host and port, when it
+// uses system properties for the repository (observed with Maven 3.10.3
+// through a logging proxy) (#44).
+func TestMavenSettingsProxyJVMCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("MAVEN_ARGS", "")
+	for _, tc := range []struct {
+		name, version, props, port string
+		want                       string
+	}{
+		{name: "Maven 3.10.3", version: "3.10.3", props: " -Daether.transport.apache.useSystemProperties=true", want: "http://hu:hp@p.example:3128"},
+		{name: "for the repository", version: "3.10.3", props: " -Daether.transport.apache.useSystemProperties.corp=true", want: "http://hu:hp@p.example:3128"},
+		{name: "without useSystemProperties", version: "3.10.3", want: "http://p.example:3128"},
+		{name: "another port", version: "3.10.3", props: " -Daether.transport.apache.useSystemProperties=true", port: "8080", want: "http://p.example:8080"},
+		{name: "Maven 3.9", version: "3.9.11", props: " -Daether.connector.http.useSystemProperties=true", want: "http://p.example:3128"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("MAVEN_OPTS", "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hp"+tc.props)
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>sp</id><host>p.example</host><port>` + cmp.Or(tc.port, "3128") + `</port></proxy></proxies></settings>`})
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: tc.version, ProjectDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, _ := url.Parse("http://repo.example/m2/")
+			r, err := s.route(u, "corp")
+			if err != nil || r.http == nil {
+				t.Fatalf("route %v, %v", r, err)
+			}
+			if got := r.http.proxy.String(); got != tc.want {
+				t.Errorf("route %q, want %q", got, tc.want)
+			}
+			if r.http.proxy.User != nil && r.http.challenge != challengeEach {
+				t.Errorf("challenge %v, want challengeEach", r.http.challenge)
+			}
+		})
+	}
+}
+
+// Maven 3.10's JVM proxy credentials answer every 407 anew and are never
+// sent first; settings.xml proxy credentials answer the first 407 of a
+// repository and then go with each of its requests (observed with Maven
+// 3.10.3 through a logging proxy) (#44).
+func TestMavenProxyChallenges(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("MAVEN_ARGS", "")
+	const meta = "GET http://repo.example.invalid/maven/g/"
+	for _, tc := range []struct {
+		name     string
+		settings bool
+		want     []string
+	}{
+		{name: "JVM credentials, each time", want: []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml hu:hp", meta + "b/maven-metadata.xml", meta + "b/maven-metadata.xml hu:hp"}},
+		{name: "settings.xml credentials, once", settings: true, want: []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, seen := challengingProxy(t)
+			pu, _ := url.Parse(p.URL)
+			home := t.TempDir()
+			if tc.settings {
+				t.Setenv("MAVEN_OPTS", "")
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>sp</id><host>` + pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>su</username><password>sp</password></proxy></proxies></settings>`})
+			} else {
+				t.Setenv("MAVEN_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=none -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hp -Daether.transport.apache.useSystemProperties=true")
+			}
+			c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: t.TempDir(), Concurrency: 1})
+			for _, a := range []string{"a", "b"} {
+				if _, err := c.Versions(context.Background(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}, "g", a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(*seen, tc.want) {
+				t.Errorf("proxy saw %q, want %q", *seen, tc.want)
+			}
+		})
+	}
+}
+
+// scala-cli's native launcher sets on itself .scala-jvmopts, then the
+// java.properties of its configuration, then JDK_JAVA_OPTIONS and
+// JAVA_OPTS; it does not read JAVA_TOOL_OPTIONS (checked with scala-cli
+// 1.19.0 and coursier's retry delay through a logging repository) (#44).
+func TestScalaCliJVMProperties(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	config := filepath.Join(t.TempDir(), "config.json")
+	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["coursier.http-retry-backoff-initial-delay=3s","https.proxyHost=config.example"]}}`})
+	env := map[string]string{"SCALA_CLI_CONFIG": config, "JAVA_TOOL_OPTIONS": "-Dcoursier.max-throttle-wait=1s"}
+	getenv := func(k string) string { return env[k] }
+	get := func(key string) jvmProperty { return jvmProxyProperties("scala-cli", dir, home, getenv)[key] }
+	if p := get("coursier.http-retry-backoff-initial-delay"); p.value != "3s" || p.source != "java.properties in "+config {
+		t.Errorf("config: %v", p)
+	}
+	if p := get("coursier.max-throttle-wait"); p.value != "" {
+		t.Errorf("JAVA_TOOL_OPTIONS read: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{".scala-jvmopts": "-Dcoursier.http-retry-backoff-initial-delay=2s\n"})
+	if p := get("coursier.http-retry-backoff-initial-delay"); p.value != "3s" {
+		t.Errorf("config wins over .scala-jvmopts: %v", p)
+	}
+	env["JAVA_OPTS"] = "-Dcoursier.http-retry-backoff-initial-delay=2s"
+	if p := get("coursier.http-retry-backoff-initial-delay"); p.value != "2s" || p.source != "JAVA_OPTS" {
+		t.Errorf("JAVA_OPTS wins over config: %v", p)
+	}
+	// The retry policy and coursier's mirrors read the same.
+	p := retryPolicyFor("scala-cli", "1.19.0", func(string) (string, bool) { return "", false },
+		map[string]string{"coursier.http-retry-backoff-initial-delay": get("coursier.http-retry-backoff-initial-delay").value}, "", true, "")
+	if p.delay != 2*time.Second {
+		t.Errorf("delay %v", p.delay)
+	}
+	if v := coursierEnv("scala-cli", dir, home, getenv)("COURSIER_MIRRORS"); v != "" {
+		t.Errorf("mirrors %q", v)
+	}
+	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["coursier.mirrors=/m.properties"]}}`})
+	if v := coursierEnv("scala-cli", dir, home, getenv)("COURSIER_MIRRORS"); v != "/m.properties" {
+		t.Errorf("mirrors from config %q", v)
+	}
+}
+
+// scala-cli 1.19.0 reads its own JVM options as ScalaCli.loadJavaProperties
+// does: .scala-jvmopts lines that start with -D, whole; the configuration's
+// java.properties with or without -D; then JAVA_OPTS and JDK_JAVA_OPTIONS,
+// split on white space, each word with or without -D, JDK_JAVA_OPTIONS
+// last (#44).
+func TestScalaCliJVMPropertiesAsLoaded(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	config := filepath.Join(t.TempDir(), "config.json")
+	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["-Dhttps.proxyHost=config.example","https.proxyPort=8443"]}}`})
+	writeFiles(t, dir, map[string]string{".scala-jvmopts": "-Dhttp.nonProxyHosts=a.example b.example\n  -Dhttp.proxyHost=indented.example\n"})
+	env := map[string]string{"SCALA_CLI_CONFIG": config, "JAVA_OPTS": "-Dhttp.proxyPort=1 socksProxyHost=s.example", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=2"}
+	got := jvmProxyProperties("scala-cli", dir, home, func(k string) string { return env[k] })
+	for key, want := range map[string]jvmProperty{
+		"https.proxyHost":    {"config.example", "java.properties in " + config},
+		"https.proxyPort":    {"8443", "java.properties in " + config},
+		"http.nonProxyHosts": {"a.example b.example", ".scala-jvmopts"},
+		"http.proxyHost":     {},
+		"http.proxyPort":     {"2", "JDK_JAVA_OPTIONS"},
+		"socksProxyHost":     {"s.example", "JAVA_OPTS"},
+	} {
+		if got[key] != want {
+			t.Errorf("%s: %v, want %v", key, got[key], want)
+		}
 	}
 }

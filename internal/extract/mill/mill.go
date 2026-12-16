@@ -77,9 +77,22 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// Check the Mill version before running anything: Mill 0.x rejects the
 	// flags used below, and a Mill that does not read the build file
 	// reports its own internals instead of the build.
+	// The Mill that runs: the project's ./mill and mill.bat take
+	// MILL_VERSION over the files that pin a version (Mill 1.4.1's
+	// scripts); a mill on PATH or a given command may not read the pin at
+	// all (Homebrew's launcher runs its own version whatever the build
+	// pins), so it is asked, and the pin stands only when it cannot say.
+	// The lookups follow this version too; the mill-dist row keeps the pin.
 	version, where := millVersion, "pinned in "+relPath(dir, versionFile)
-	if version == "" {
-		version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
+	if opts.Command == "" && bin != "mill" {
+		if env := strings.TrimSpace(os.Getenv("MILL_VERSION")); env != "" {
+			version, where = env, "set by MILL_VERSION"
+		}
+		if version == "" {
+			version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
+		}
+	} else if v := probeMillVersion(ctx, bin, dir); v != "" {
+		version, where = v, "reported by "+bin+" --version"
 	}
 	if version != "" {
 		if err := checkSupported(version, where); err != nil {
@@ -137,8 +150,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	p := &model.Project{
 		SchemaVersion: model.SchemaVersion,
 		Tool:          "mill",
-		// The pinned version, else the one the Mill command reported: how
-		// the build's coursier sends credentials depends on it.
+		// The version of the Mill that runs: how the build's coursier sends
+		// credentials and retries requests depends on it. The mill-dist row
+		// keeps the pinned one.
 		ToolVersion: version,
 		Root:        dir,
 		Warnings:    warnings,
@@ -166,9 +180,13 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	var metaRepos []string
 	plugins := false
 	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
-	if metaErr != nil {
-		// Mill 1.0.x fails to show the tasks a build header sets: read it.
-		if header, ok := headerMetaBuild(dir, buildFile, millVersion); ok {
+	if metaErr != nil && (version == "" || strings.HasPrefix(version, "1.0.")) {
+		// Mill 1.0.x fails to show the tasks a build header sets: read it,
+		// with $MILL_VERSION the version of the Mill that runs, as Mill
+		// puts it in, without the -jvm or -native the launcher takes off
+		// (mill script 1.4.1).
+		running := strings.TrimSuffix(strings.TrimSuffix(version, "-native"), "-jvm")
+		if header, ok := headerMetaBuild(dir, buildFile, running); ok {
 			metaValues, metaErr = header, nil
 		}
 	}
@@ -346,10 +364,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 // proxy settings (extract.ProxyKeys), and what coursier's proxy setup and
 // the JDK's proxy authentication also read from them: where settings.xml
 // is (cs.maven.home, maven.home), the proxy protocols coursier sets, and
-// the schemes the JDK does not send to a proxy.
-var propertyKeys = append(slices.Clip(extract.ProxyKeys),
+// the schemes the JDK does not send to a proxy; and coursier's retry
+// settings (extract.CoursierRetryKeys).
+var propertyKeys = slices.Concat(extract.ProxyKeys, []string{
 	"cs.maven.home", "maven.home", "http.proxyProtocol", "https.proxyProtocol",
-	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes")
+	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes"}, extract.CoursierRetryKeys)
 
 // proxyProperties keeps the propertyKeys of the properties the plugin
 // wrote; nil when it wrote none.

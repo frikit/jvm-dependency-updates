@@ -209,17 +209,17 @@ func TestSessionGlobalSettingsFollowTheRunningMaven(t *testing.T) {
 	mavenHome := t.TempDir()
 	conf := filepath.Join(mavenHome, "conf", "settings.xml")
 	writeTree(t, mavenHome, map[string]string{filepath.Join("conf", "settings.xml"): "<settings/>"})
-	env := defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome})
+	env := defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome}, "mvn")
 	if env.settingsFiles[0] != conf {
 		t.Errorf("global settings %q, want %q", env.settingsFiles[0], conf)
 	}
-	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: t.TempDir()})
+	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: t.TempDir()}, "mvn")
 	if env.settingsFiles[0] != "" {
 		t.Errorf("global settings %q of a Maven home without one", env.settingsFiles[0])
 	}
 	gs := filepath.Join(root, "g.xml")
 	writeTree(t, root, map[string]string{"g.xml": "<settings/>", filepath.Join(".mvn", "maven.config"): "-gs\ng.xml\n"})
-	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome})
+	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome}, "mvn")
 	if env.settingsFiles[0] != gs {
 		t.Errorf("global settings %q, want %q", env.settingsFiles[0], gs)
 	}

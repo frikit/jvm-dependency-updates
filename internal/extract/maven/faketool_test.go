@@ -21,6 +21,8 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_TOOL") {
 	case "":
+		// The developer's ~/.mavenrc stays out of the tests.
+		os.Setenv("MAVEN_SKIP_RC", "1")
 		os.Exit(m.Run())
 	case "fail":
 		fmt.Println("early-message")

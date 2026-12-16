@@ -76,6 +76,9 @@ type sessionEnv struct {
 	settingsFiles []string
 	// runtime is what mvn -v said; nil when it did not run.
 	runtime *mavenRuntime
+	// launcher is the Maven that runs (metadata.MavenLauncher): its rc
+	// files set MAVEN_OPTS and MAVEN_ARGS.
+	launcher metadata.MavenLauncher
 }
 
 // mavenRuntime is what mvn -v prints about Maven and its JVM.
@@ -140,19 +143,20 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 
 // defaultSessionEnv is the environment of this process, with rt (what mvn -v
 // said, nil if it did not run or failed) and the settings files Maven reads
-// for root. mavenVersion is the version of the Maven that runs, "" if not
+// for root, as the rc files of the Maven that command starts leave them. mavenVersion is the version of the Maven that runs, "" if not
 // known.
-func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime) sessionEnv {
+func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command string) sessionEnv {
 	home, _ := os.UserHomeDir()
+	launcher := metadata.MavenLauncher{Home: mavenHome(rt, root, command), Command: command}
 	env := sessionEnv{
 		home: home, environ: os.Environ(), goos: runtime.GOOS, goarch: runtime.GOARCH,
-		javaHome: os.Getenv("JAVA_HOME"), runtime: rt,
+		javaHome: metadata.MavenGetenv(root, launcher, "JAVA_HOME"), runtime: rt, launcher: launcher,
 	}
 	// The Maven that runs decides how .mvn/maven.config is read.
 	if rt != nil && rt.version != "" {
 		mavenVersion = rt.version
 	}
-	files := metadata.FindMavenSettings(root, home, mavenVersion)
+	files := findSettings(root, home, mavenVersion, rt, command)
 	// The global settings are those of the Maven that ran mvn -v, which
 	// --command may name, unless -gs names a file.
 	if rt != nil && rt.home != "" && files.GlobalFrom == "" {
@@ -215,7 +219,7 @@ func newSession(root, known string, env sessionEnv) *session {
 	}
 	// Maven 3.9 and later read maven.config one option per line and take
 	// MAVEN_ARGS; earlier ones split it at white space and ignore MAVEN_ARGS.
-	inv := metadata.ReadMavenInvocation(root, s.mavenVersion)
+	inv := metadata.ReadMavenInvocation(root, s.mavenVersion, env.launcher)
 	for k, v := range inv.JVMProperties {
 		s.system[k] = v
 	}

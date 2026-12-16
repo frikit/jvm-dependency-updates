@@ -127,7 +127,7 @@ func TestCoursierProxySetup(t *testing.T) {
 			}
 			s := settings{proxies: jvmProxies(props, "mill")}
 			got := ""
-			if r, err := s.route(central); err != nil {
+			if r, err := s.route(central, ""); err != nil {
 				got = "error: " + err.Error()
 			} else if r.http != nil {
 				got = r.http.proxy.String()
@@ -139,7 +139,7 @@ func TestCoursierProxySetup(t *testing.T) {
 			if tc.noteOf != "" && !strings.Contains(joined, tc.noteOf) {
 				t.Errorf("notes %q, want %q", notes, tc.noteOf)
 			}
-			if strings.Contains(joined, "s3cret") || strings.Contains(s.proxyHint(central), "s3cret") {
+			if strings.Contains(joined, "s3cret") || strings.Contains(s.proxyHint(central, ""), "s3cret") {
 				t.Errorf("secret in notes %q or hint", notes)
 			}
 		})
@@ -168,7 +168,7 @@ func TestCoursierProxySetupTools(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := s.proxyHint(u); got != tc.want {
+		if got := s.proxyHint(u, ""); got != tc.want {
 			t.Errorf("%s: hint %q, want %q", tc.tool, got, tc.want)
 		}
 	}
@@ -257,7 +257,7 @@ func TestProxySetupPerTool(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := ""
-			if r, err := s.route(tc.u); err != nil {
+			if r, err := s.route(tc.u, ""); err != nil {
 				got = "error: " + err.Error()
 			} else if r.http != nil {
 				got = r.http.proxy.String() + " from " + r.http.source
@@ -265,7 +265,7 @@ func TestProxySetupPerTool(t *testing.T) {
 			if want := fix(tc.want); got != want {
 				t.Errorf("route %q, want %q", got, want)
 			}
-			if strings.Contains(s.proxyHint(tc.u), "s3cret") {
+			if strings.Contains(s.proxyHint(tc.u, ""), "s3cret") {
 				t.Error("password in the hint")
 			}
 		})
@@ -328,11 +328,11 @@ func TestTunnellingHint(t *testing.T) {
 	}
 	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
 	want := " (through proxy 127.0.0.1:3128 from -Dhttps.proxyHost (coursier, from proxy corp in " + filepath.Join(home, ".m2", "settings.xml") + "); its credentials are not sent, as -Djdk.http.auth.tunneling.disabledSchemes (.mill-jvm-opts) disables Basic authentication)"
-	if got := s.proxyHint(central); got != want {
+	if got := s.proxyHint(central, ""); got != want {
 		t.Errorf("hint %q, want %q", got, want)
 	}
 	plain, _ := url.Parse("http://repo.example.com/x")
-	if r, _ := s.route(plain); r.http == nil || r.http.proxy.User == nil {
+	if r, _ := s.route(plain, ""); r.http == nil || r.http.proxy.User == nil {
 		t.Errorf("an http repository gets no credentials: %v", r.http)
 	}
 	// The native scala-cli 1.19.0 sends them anyway (S2 and S3, checked
@@ -343,7 +343,7 @@ func TestTunnellingHint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := s.route(central); r.http == nil || r.http.proxy.User == nil {
+	if r, _ := s.route(central, ""); r.http == nil || r.http.proxy.User == nil {
 		t.Errorf("scala-cli sends no credentials: %v", r.http)
 	}
 }

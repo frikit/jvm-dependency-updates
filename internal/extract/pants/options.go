@@ -26,6 +26,7 @@ type optionSource struct {
 // (PANTS_<SCOPE>_<OPTION>).
 var envOptions = map[string]string{
 	"PANTS_COURSIER_REPOS":            "coursier.repos",
+	"PANTS_COURSIER_VERSION":          "coursier.version",
 	"PANTS_COURSIER_JVM_OPTIONS":      "coursier.jvm_options",
 	"PANTS_JVM_DEFAULT_RESOLVE":       "jvm.default_resolve",
 	"PANTS_SCALA_VERSION_FOR_RESOLVE": "scala.version_for_resolve",

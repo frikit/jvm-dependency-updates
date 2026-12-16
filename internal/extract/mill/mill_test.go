@@ -318,19 +318,25 @@ func TestRefusesMillBelow1(t *testing.T) {
 		mill    string // version the command reports
 		wantErr string
 	}{
-		{"0.11 in .mill-version", map[string]string{".mill-version": "0.11.13\n", "build.mill": "//| mill-version: 1.4.1\n"}, "1.4.1",
+		// A command that cannot say its version: the pin stands.
+		{"0.11 in .mill-version", map[string]string{".mill-version": "0.11.13\n", "build.mill": "//| mill-version: 1.4.1\n"}, "",
 			"Mill 0.11.13 is not supported; jvmup needs Mill 1.0 or later (pinned in .mill-version)"},
-		{"0.12 in .config/mill-version", map[string]string{".config/mill-version": "0.12.17", "build.mill": "package build\n"}, "1.4.1",
+		{"0.12 in .config/mill-version", map[string]string{".config/mill-version": "0.12.17", "build.mill": "package build\n"}, "",
 			"Mill 0.12.17 is not supported; jvmup needs Mill 1.0 or later (pinned in .config/mill-version)"},
-		{"0.12 in build header", map[string]string{"build.mill": "//| mill-version: 0.12.17\npackage build\n"}, "1.4.1",
+		{"0.12 in build header", map[string]string{"build.mill": "//| mill-version: 0.12.17\npackage build\n"}, "",
 			"Mill 0.12.17 is not supported; jvmup needs Mill 1.0 or later (pinned in build.mill)"},
-		{"0.11 in build.sc header", map[string]string{"build.sc": "//| mill-version: 0.11.13\n"}, "1.4.1",
+		{"0.11 in build.sc header", map[string]string{"build.sc": "//| mill-version: 0.11.13\n"}, "",
 			"Mill 0.11.13 is not supported; jvmup needs Mill 1.0 or later (pinned in build.sc)"},
 		{"unpinned build.sc, command is 1.4", map[string]string{"build.sc": "import mill._\n"}, "1.4.1",
 			"Mill 1.4.1 does not read build.sc (reported by "},
-		{"build.sc pinned to 1.4", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.4.1"}, "1.0.6",
+		{"build.sc pinned to 1.4", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.4.1"}, "",
 			"Mill 1.4.1 does not read build.sc (pinned in .mill-version); rename it to build.mill"},
-		{"build.mill.scala pinned to 1.1", map[string]string{"build.mill.scala": "//| mill-version: 1.1.0\n"}, "1.4.1",
+		// The command runs its own version, whatever the pin (#44).
+		{"pinned 1.0, command is 1.4", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.0.6"}, "1.4.1",
+			"Mill 1.4.1 does not read build.sc (reported by "},
+		{"pinned 1.4, command is 0.12", map[string]string{"build.mill": "package build\n", ".mill-version": "1.4.1"}, "0.12.17",
+			"Mill 0.12.17 is not supported; jvmup needs Mill 1.0 or later (reported by "},
+		{"build.mill.scala pinned to 1.1", map[string]string{"build.mill.scala": "//| mill-version: 1.1.0\n"}, "",
 			"Mill 1.1.0 does not read build.mill.scala (pinned in build.mill.scala)"},
 		{"unpinned, command is 0.11", map[string]string{"build.mill": "package build\n"}, "0.11.13",
 			"Mill 0.11.13 is not supported; jvmup needs Mill 1.0 or later (reported by "},
@@ -361,7 +367,9 @@ func TestMill1IsRun(t *testing.T) {
 		{"pinned 1.x native", map[string]string{".mill-version": "1.4.1-native", "build.mill": "package build\n"}, "1.4.1"},
 		{"unpinned, 1.x mill", map[string]string{"build.mill": "package build\n"}, "1.4.1"},
 		// Mill 1.0 still reads the older build file names.
-		{"build.sc pinned to 1.0", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.0.6"}, "1.4.1"},
+		{"build.sc pinned to 1.0", map[string]string{"build.sc": "import mill._\n", ".mill-version": "1.0.6"}, ""},
+		// The command runs its own version, whatever the pin (#44).
+		{"pinned 0.11, command is 1.4", map[string]string{".mill-version": "0.11.13", "build.mill": "package build\n"}, "1.4.1"},
 		{"unpinned build.mill.scala, 1.0 mill", map[string]string{"build.mill.scala": "package build\n"}, "1.0.6"},
 	}
 	for _, c := range cases {

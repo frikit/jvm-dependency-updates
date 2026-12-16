@@ -280,7 +280,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	tool := c.tool
 	if c.modelFile != "" {
 		if p, err = readModel(c.modelFile); err == nil {
-			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root})
+			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: secretsBuild(p.Tool, c.command)})
 		}
 	} else {
 		p, tool, err = exportBuild(ctx, dir, &c, stderr)
@@ -312,6 +312,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// build's credentials, for the lookups, whether an exporter wrote the
 	// model or --model read it.
 	extract.MoveUserinfo(p)
+	// A Maven model read with --model has no Maven run behind it: the
+	// global settings come from the installation --command names, and
+	// net.properties from JAVA_HOME, as for a Maven that cannot start.
+	if c.modelFile != "" && p.Tool == "maven" && p.Build == nil {
+		p.Build = maven.StaticBuildConfig(p.Root, c.command)
+	}
 	// A partial model is reported with its errors, and the run still exits
 	// 2, so a script never takes it for a full check. Text and markdown
 	// reports print the errors and warnings themselves; JSON keeps them in
@@ -339,7 +345,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build})
+	client := metadata.NewClient(lookupOptions(p, c.concurrency, c.timeout))
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
@@ -445,7 +451,7 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	}
 	// The secrets of the settings and option files the build reads are
 	// masked in its output too.
-	metadata.RegisterSecrets(metadata.Options{Tool: chosen.Name(), ProjectDir: dir})
+	metadata.RegisterSecrets(metadata.Options{Tool: chosen.Name(), ProjectDir: dir, Build: secretsBuild(chosen.Name(), c.command)})
 	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
 	var log *redact.Writer
 	if c.verbose {
@@ -533,6 +539,14 @@ func detectByFiles(dir string) string {
 	return ""
 }
 
+// lookupOptions are the options of the lookups for model p: its tool and
+// build root, the build config of a check that ran the build, and the
+// non-secret selectors a model keeps (bazelResolver, coursierVersion).
+func lookupOptions(p *model.Project, concurrency int, timeout time.Duration) metadata.Options {
+	return metadata.Options{Concurrency: concurrency, Timeout: timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build,
+		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion}
+}
+
 func readModel(path string) (*model.Project, error) {
 	var data []byte
 	var err error
@@ -561,4 +575,14 @@ func isTerminal(w io.Writer) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// secretsBuild is what the secrets of a build's settings need to know of
+// the Maven that runs it: the command (--command), whose rc files may
+// select other settings (#44). nil for other tools.
+func secretsBuild(tool, command string) *model.BuildConfig {
+	if tool != "maven" || command == "" {
+		return nil
+	}
+	return &model.BuildConfig{MavenCommand: command}
 }

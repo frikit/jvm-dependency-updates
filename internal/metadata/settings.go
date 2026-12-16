@@ -225,6 +225,12 @@ type settings struct {
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
 	hosts             map[string]server
+	// coursierHeld: the tool's coursier sends coursier's credentials only
+	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
+	coursierHeld bool
+	// sbtCoursier are coursier's credentials an sbt build has, which sbt
+	// does not send: only for the hint of a 401 or 403.
+	sbtCoursier []coursierCredential
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -248,8 +254,10 @@ type settings struct {
 	proxyEnv bool
 	proxies  []proxyDef
 	// jvmProxies are Maven's JVM proxies, for repositories that no
-	// settings.xml proxy serves (mavenUsesJVMProxies).
+	// settings.xml proxy serves (mavenUsesJVMProxies); mavenJVM decides
+	// for which, and whether they get credentials.
 	jvmProxies []proxyDef
+	mavenJVM   *mavenJVM
 	// proxyNotes explain proxies that were skipped, for connection errors.
 	proxyNotes []string
 	// httpForHTTPS lets an http proxy serve https repositories, as Maven
@@ -293,6 +301,31 @@ func readSettings(opts Options) (s settings, err error) {
 		return v
 	}
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, lookupEnv)
+	// An entry that does not say https-only takes the default of the
+	// tool's coursier: HTTPS only from 2.1.27, any scheme before
+	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
+	// which sends them over HTTP, and Mill 1.4.1, which does not).
+	// Builds that do not resolve with coursier (Bazel's maven and gradle
+	// resolvers, Gradle, Maven, ...) keep jvmup's rule: HTTPS only.
+	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
+	httpsOnly := true
+	// A Bazel model that does not say which resolver keeps HTTPS only.
+	if s.coursierHeld && (s.bazel == nil || s.bazel.resolverKnown) {
+		httpsOnly = coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s), pinnedCoursier(opts))
+	}
+	for i := range s.coursier {
+		if !s.coursier[i].httpsOnlySet {
+			s.coursier[i].httpsOnly = httpsOnly
+		}
+	}
+	if opts.Tool == "sbt" {
+		// sbt sends none of coursier's own credentials (sbt 1.11.7 and
+		// 2.1.3: COURSIER_CREDENTIALS inline or as a file, and
+		// credentials.properties in COURSIER_CONFIG_DIR, observed against
+		// a local repository), so jvmup does not either; a 401 names them
+		// (authHint).
+		s.sbtCoursier, s.coursier, s.notes = s.coursier, nil, nil
+	}
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
 	// and, from coursier 2.1 (rules_jvm_external 5.0), scala-cli's
@@ -324,7 +357,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
 		s.notes = append(s.notes, notes...)
 	}
-	mavenEnv := defaultMavenEnv
+	mavenEnv := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
 	mavenEnv.version = opts.ToolVersion
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
 	// The global settings are those of the Maven that ran the build, which
@@ -348,7 +381,14 @@ func readSettings(opts Options) (s settings, err error) {
 		return s, err
 	}
 	if opts.Tool == "maven" {
-		s.mavenSession(opts.ProjectDir, opts.ToolVersion)
+		s.mavenSession(opts.ProjectDir, mavenEnv)
+		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
+		s.warnings = append(s.warnings, rc.warnings...)
+		// An rc file jvmup cannot follow may set any credential scope:
+		// the safe side for credentials is strict (markUnknown).
+		if rc.unknown != "" && s.credentialScope != "" {
+			s.credentialScope = scopeStrict
+		}
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
@@ -779,8 +819,10 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly && !scalafmt {
 		c = hc
 	}
-	// Realm-bound coursier entries wait for a challenge naming the realm.
-	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly {
+	// Realm-bound coursier entries wait for a challenge naming the realm;
+	// a tool that resolves with coursier holds them all back
+	// (coursierAfter).
+	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly && !s.coursierHeld {
 		c = cc
 	}
 	var note string
@@ -984,6 +1026,20 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 	return cred, ok, realms
 }
 
+// coursierAfter returns the coursier credential a tool that resolves with
+// coursier sends after a 4xx that may ask for them: the first entry for u
+// without a realm or with the realm of the Basic challenge
+// (DirectCredentials.autoMatches).
+func (s *settings) coursierAfter(u *url.URL, realm string) (server, bool) {
+	for _, cc := range s.coursier {
+		if (cc.realm == "" || cc.realm == realm) && cc.matches(u) {
+			return server{Username: cc.username, Password: cc.password, source: cc.source,
+				passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
+		}
+	}
+	return server{}, false
+}
+
 // coursierFor returns the first coursier credential for u with this realm
 // ("" for entries without a realm).
 func (s *settings) coursierFor(u *url.URL, realm string) (server, bool) {
@@ -1022,7 +1078,19 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		return " (credentials from " + sent.source + " were rejected)"
 	}
 	parts := slices.Clone(s.notes)
-	if id != "" {
+	if s.tool == "sbt" {
+		hint := "no credentials found; add them to sbt's `credentials` (credentials += Credentials(realm, host, user, password))"
+		if id != "" {
+			hint += ", or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+		}
+		parts = append(parts, hint)
+		for _, cc := range s.sbtCoursier {
+			if u != nil && cc.matches(u) {
+				parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: sbt does not send coursier's credentials")
+				break
+			}
+		}
+	} else if id != "" {
 		hint := "no credentials found; set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		if s.gradle != nil && gradleIdentity(id) {
 			hint += ", or the Gradle properties " + id + "Username and " + id + "Password"
@@ -1051,33 +1119,45 @@ func (s *settings) interpolateProxies(home string) {
 func (s *settings) readProxies(opts Options, home string) error {
 	if opts.Tool == "maven" {
 		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
-		env := defaultMavenEnv
+		env := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
 		env.version = opts.ToolVersion
 		props := mavenJVMProperties(opts.ProjectDir, env)
 		if opts.Build != nil {
 			addNetProperties(props, opts.Build.ProxyProperties["java.home"])
 		}
 		// The transport settings of the requested settings profiles come
-		// below the system properties and -D options.
-		for k, v := range s.resolverProfileProperties(opts.ProjectDir, env) {
+		// below the system properties and -D options. Those for one
+		// repository (mavenRepoTransportKey) are taken in the order
+		// maven-resolver reads its configuration.
+		profile := s.resolverProfileProperties(opts.ProjectDir, env)
+		for k, v := range profile {
 			if _, set := props[k]; !set && slices.Contains(mavenTransportKeys, k) {
 				props[k] = jvmProperty{v, "settings.xml profile"}
 			}
 		}
-		if mavenUsesJVMProxies(opts.ToolVersion, props) {
-			// Only for repositories no settings.xml proxy serves; SOCKS is
-			// left to the socket.
-			auth := mavenSendsJVMProxyAuth(opts.ToolVersion, props)
-			for _, d := range jvmProxies(props, "") {
-				if d.scheme == "socket" || d.socks() {
-					continue
-				}
-				if auth {
-					d.proxy.User = mavenJVMProxyAuth(props, d.scheme, d.proxy)
-				} else if user, ok := props[d.scheme+".proxyUser"]; ok && !isNetProperty(user) {
-					d.noAuth = "this Maven does not send -D" + d.scheme + ".proxyUser (" + user.source + ") to it; Maven 3.10 does, with -Daether.transport.apache.useSystemProperties=true"
-				}
-				s.jvmProxies = append(s.jvmProxies, d)
+		maps.Copy(profile, mavenResolverProperties(opts.ProjectDir, env))
+		for k, v := range profile {
+			if mavenRepoTransportKey(k) {
+				props[k] = jvmProperty{v, "resolver configuration"}
+			}
+		}
+		// Maven's JVM proxies serve the repositories no settings.xml proxy
+		// serves, when it uses system properties for them (mavenJVM);
+		// SOCKS is left to the socket.
+		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, props: props}
+		for _, d := range jvmProxies(props, "") {
+			if d.scheme == "socket" || d.socks() {
+				continue
+			}
+			d.proxy.User, d.challenge = mavenJVMProxyAuth(props, d.scheme, d.proxy), challengeEach
+			s.jvmProxies = append(s.jvmProxies, d)
+		}
+		// The native transport answers a 407 with settings.xml proxy
+		// credentials and keeps sending them; Wagon sends them at once
+		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3).
+		if !mavenWagon(opts.ToolVersion, props) {
+			for i := range s.proxies {
+				s.proxies[i].challenge = challengeOnce
 			}
 		}
 		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)

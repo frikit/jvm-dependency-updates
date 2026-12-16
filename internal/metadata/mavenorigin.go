@@ -60,9 +60,11 @@ const (
 // which then also sends the <httpConfiguration> headers of all and GET
 // requests, and, for Maven 3.10, how server credentials are scoped to
 // the origins declared for their ID. version is the Maven version, "" if
-// not known (taken as a current Maven).
-func (s *settings) mavenSession(dir, version string) {
-	props := s.mavenProperties(dir, version)
+// not known (taken as a current Maven); env is the environment of the
+// Maven that runs the build (forBuild), with that version.
+func (s *settings) mavenSession(dir string, env mavenEnv) {
+	version := env.version
+	props := s.mavenProperties(dir, env)
 	if wagonTransport(version, props["maven.resolver.transport"]) {
 		for i := range s.Servers {
 			v := &s.Servers[i]
@@ -137,11 +139,9 @@ func readsRepositoryOrigins(mavenVersion string) bool {
 // active by default and not turned off with -P), the -D options of
 // .mvn/jvm.config and MAVEN_OPTS, then those of .mvn/maven.config and
 // MAVEN_ARGS.
-func (s *settings) mavenProperties(dir, mavenVersion string) map[string]string {
+func (s *settings) mavenProperties(dir string, env mavenEnv) map[string]string {
 	inv := MavenInvocation{JVMProperties: map[string]string{}}
 	if dir != "" {
-		env := defaultMavenEnv
-		env.version = mavenVersion
 		inv = readMavenInvocation(dir, env)
 	}
 	args := append(slices.Clone(inv.Config), inv.Args...)

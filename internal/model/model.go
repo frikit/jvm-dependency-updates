@@ -30,7 +30,17 @@ type Project struct {
 	ToolVersion   string   `json:"toolVersion,omitempty"` // e.g. 1.9.9
 	Root          string   `json:"root,omitempty"`        // absolute project directory
 	Modules       []Module `json:"modules"`
-	Warnings      []string `json:"warnings,omitempty"`
+	// BazelResolver is the resolver of a Bazel build's maven.install tags
+	// (coursier, maven or gradle), "" when not known (a model written
+	// before it was recorded): it decides how the lookups send coursier's
+	// credentials, and their proxies and mirrors.
+	BazelResolver string `json:"bazelResolver,omitempty"`
+	// CoursierVersion is the coursier a Pants build runs ([coursier].version
+	// without its "v", else the default of its Pants version), "" when not
+	// known: it decides how the lookups retry and send coursier's
+	// credentials. Neither holds a secret.
+	CoursierVersion string   `json:"coursierVersion,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
 	// Errors say the model is partial: the exporter could not read the
 	// whole build (Maven failed, and the POM files were read instead). A
 	// check reports them with its own errors and exits 2, so a model saved
@@ -60,12 +70,14 @@ type BuildConfig struct {
 	// unless -gs names another. Empty when not known: the settings file of
 	// the wrapper's distribution or of mvn on PATH is then read.
 	MavenHome string
+	// MavenCommand is the command that ran the Maven build (./mvnw, mvn,
+	// or --command's), "" when not known. With MavenHome it names the
+	// Maven whose rc files set MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME.
+	MavenCommand string
 	// RulesJVMExternal is the rules_jvm_external version a Bazel build
-	// names in MODULE.bazel or WORKSPACE, "" when it is not known, and
-	// BazelResolver the resolver of its maven.install tags (coursier,
-	// maven or gradle). They decide the proxies and mirrors of the lookups.
+	// names in MODULE.bazel or WORKSPACE, "" when it is not known. It
+	// decides the proxies and mirrors of the lookups.
 	RulesJVMExternal string
-	BazelResolver    string
 }
 
 // JVMProperties are JVM system properties by name. They may hold a

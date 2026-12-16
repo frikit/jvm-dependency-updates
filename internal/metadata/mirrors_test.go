@@ -358,7 +358,9 @@ func TestCoursierEnvProperties(t *testing.T) {
 		{"sbt", "COURSIER_EXTRA_MIRRORS", nil, "/shaded.properties"},
 		{"sbt", "SCALA_CLI_CONFIG", map[string]string{"SBT_OPTS": "-Dscala-cli.config=/x.json"}, ""},
 		{"scala-cli", "SCALA_CLI_CONFIG", nil, "/cfg.json"},
-		{"scala-cli", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties", "JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/b.properties"}, "/a.properties"},
+		// JDK_JAVA_OPTIONS after JAVA_OPTS (scala-cli 1.19.0, through a
+		// logging proxy).
+		{"scala-cli", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties", "JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/b.properties"}, "/b.properties"},
 		{"bleep", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties"}, ""},
 		{"mill", "OTHER", nil, ""},
 		// Without ./mill, Mill's JVM launcher passes its JDK_JAVA_OPTIONS
@@ -549,21 +551,21 @@ func TestPantsCoursierEnvironment(t *testing.T) {
 	if len(s.coursier) != 0 {
 		t.Errorf("pants: COURSIER_CREDENTIALS read: %v", len(s.coursier))
 	}
-	if r, _ := s.route(central); r.http != nil {
+	if r, _ := s.route(central, ""); r.http != nil {
 		t.Errorf("pants: SCALA_CLI_CONFIG proxy used: %v", r.http.proxy)
 	}
 	s = read("pants", model.JVMProperties{"coursier.mirrors": propMirrors, "scala-cli.config": filepath.Join(dir, "cli.json")})
 	if got := mirrorOf(s); got != "https://prop-mirror.example.com/m2" {
 		t.Errorf("pants mirrors from jvm_options: %q", got)
 	}
-	if r, _ := s.route(central); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
+	if r, _ := s.route(central, ""); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
 		t.Errorf("pants: -Dscala-cli.config proxy not used: %+v", r)
 	}
 	// rules_jvm_external: -Dscala-cli.config in COURSIER_OPTS.
 	t.Setenv("SCALA_CLI_CONFIG", "")
 	t.Setenv("COURSIER_OPTS", "-Dscala-cli.config="+filepath.Join(dir, "cli.json"))
 	s = read("bazel", nil)
-	if r, _ := s.route(central); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
+	if r, _ := s.route(central, ""); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
 		t.Errorf("bazel: -Dscala-cli.config in COURSIER_OPTS not used: %+v", r)
 	}
 }

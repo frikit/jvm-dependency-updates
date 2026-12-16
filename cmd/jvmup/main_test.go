@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // repoServer serves maven-metadata.xml for a few coordinates.
@@ -361,5 +364,96 @@ func TestHelp(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--no-such-flag"}, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no-such-flag") || !strings.Contains(errOut.String(), "Usage:") {
 		t.Errorf("bad flag: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+// check --model has no Maven run behind it: the global settings of a
+// Maven model come from the installation --command names (#44).
+func TestCheckMavenModelCommand(t *testing.T) {
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "MAVEN_ARGS", "MAVEN_OPTS"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("PATH", t.TempDir())
+	s := repoServer(t)
+	mvnHome, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for name, text := range map[string]string{
+		"bin/mvn": "#!/bin/sh\n",
+		// The mirror stands in for a repository that does not answer.
+		"conf/settings.xml": `<settings><mirrors><mirror><id>m</id><mirrorOf>*</mirrorOf><url>` + s.URL + `/</url></mirror></mirrors></settings>`,
+	} {
+		path := filepath.Join(mvnHome, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := `{"schemaVersion":1,"tool":"maven","root":"` + filepath.ToSlash(t.TempDir()) + `","modules":[{"name":"core",
+	  "repositories":[{"id":"down","url":"http://127.0.0.1:1/"}],
+	  "dependencies":[{"group":"org.slf4j","artifact":"slf4j-api","version":"1.7.36"}]}]}`
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"the installation --command names", []string{"--command", filepath.Join(mvnHome, "bin", "mvn")}, 0},
+		{"no --command: no global settings here", nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := run(append([]string{"check", "--model", path, "--format", "json", "--strict"}, tc.args...), &out, &errOut)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d: %s %s", code, tc.code, errOut.String(), out.String())
+			}
+		})
+	}
+}
+
+// A model keeps the Bazel resolver and the Pants coursier version, which
+// decide how coursier's credentials go and the lookups retry: jvmup export
+// writes them, and check --model passes them to the lookups; a model
+// without them leaves both unknown (#44).
+func TestModelSelectorsReachLookups(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "model.json")
+	if err := os.WriteFile(file, []byte(`{"schemaVersion":1,"tool":"bazel","bazelResolver":"maven","coursierVersion":"2.1.24","modules":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := readModel(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := lookupOptions(p, 1, time.Second); o.BazelResolver != "maven" || o.CoursierVersion != "2.1.24" {
+		t.Errorf("options %+v", o)
+	}
+	data, err := json.Marshal(p)
+	if err != nil || !strings.Contains(string(data), `"bazelResolver":"maven"`) || !strings.Contains(string(data), `"coursierVersion":"2.1.24"`) {
+		t.Errorf("export %s %v", data, err)
+	}
+	data, _ = json.Marshal(&model.Project{SchemaVersion: 1, Tool: "bazel"})
+	if strings.Contains(string(data), "bazelResolver") || strings.Contains(string(data), "coursierVersion") {
+		t.Errorf("unknown selectors written: %s", data)
+	}
+}
+
+// The secrets registered before a Maven build runs are those of the
+// settings that --command's Maven reads (#44).
+func TestSecretsBuild(t *testing.T) {
+	if b := secretsBuild("maven", "/opt/bin/mvn-corp"); b == nil || b.MavenCommand != "/opt/bin/mvn-corp" {
+		t.Errorf("maven: %+v", b)
+	}
+	if b := secretsBuild("maven", ""); b != nil {
+		t.Errorf("no command: %+v", b)
+	}
+	if b := secretsBuild("gradle", "./gradlew"); b != nil {
+		t.Errorf("gradle: %+v", b)
 	}
 }

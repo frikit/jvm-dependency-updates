@@ -364,7 +364,13 @@ coordinates are checked.
 in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
 `//> using platform` and `//> using repository`. `toolkit` is expanded.
 Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
-turned into the artifact scala-cli resolves.
+turned into the artifact scala-cli resolves. The version of the
+`scala-cli` that resolves (`--command`, else the one on `PATH`), which
+decides how the lookups retry and send coursier's credentials, is read
+without running it: the `SCALA_CLI_VERSION` of a launcher script
+(`scala-cli.sh`, or `scala-cli.bat` on Windows), or the Homebrew Cellar
+folder it resolves to; otherwise
+it is unknown and taken as the latest.
 
 ## Scripts (JBang, Kotlin, Groovy)
 

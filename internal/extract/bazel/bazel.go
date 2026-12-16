@@ -102,9 +102,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			"bazel_dep modules come from the Bazel Central Registry and are not checked", root)
 	}
 	resolver := r.resolver()
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, Warnings: r.warnings}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, Warnings: r.warnings, BazelResolver: resolver}
 	if !opts.SkipBuildConfig {
-		p.Build = &model.BuildConfig{Credentials: r.credentials, RulesJVMExternal: r.rje, BazelResolver: resolver}
+		p.Build = &model.BuildConfig{Credentials: r.credentials, RulesJVMExternal: r.rje}
 	}
 	for _, in := range r.installs {
 		p.Modules = append(p.Modules, in.finish())

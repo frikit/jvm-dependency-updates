@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
+| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -95,9 +95,18 @@ password=secret
 
 ### 3. Coursier credentials
 
-sbt 1.3 and later, Mill and scala-cli download through
+Mill and scala-cli download through
 [coursier](https://get-coursier.io/docs/other-credentials), so the
-credentials coursier reads are used for every build, matched by host.
+credentials coursier reads are used for every build, matched by host,
+except sbt builds. sbt 1.3 and later download through coursier too, but
+send none of these credentials: with sbt 1.11.7 and 2.1.3, entries given
+by `COURSIER_CREDENTIALS`, inline or as a file, or in
+`credentials.properties` of `COURSIER_CONFIG_DIR`, were not sent, over
+HTTP or HTTPS, even after a 404 or 401 (checked against a local server).
+So jvmup does not use them for sbt builds either; give sbt the credentials
+as its `credentials` (see [credentials Gradle and sbt
+resolved](#credentials-gradle-and-sbt-resolved)). A 401 or 403 then says
+so, and names the coursier entry for that host that was not used.
 
 If the environment variable `COURSIER_CREDENTIALS` is set (even to an
 empty value), it is the only coursier source; otherwise these files are
@@ -130,11 +139,33 @@ corp.pass-on-redirect=false
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
   (`http://nexus.internal:8081`, that scheme and port only).
-* `https-only` (default `true`): a bare host is used for HTTPS only; set it
-  to `false`, or write the host with `http://`, for a plain HTTP repository.
+* `https-only`: a bare host is used for HTTPS only; set it to `false`, or
+  write the host with `http://`, for a plain HTTP repository. The default
+  is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
+  1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
+  for a version jvmup does not know), `false`
+  before, Pants' defaults (2.1.24 from Pants 2.31, older ones before)
+  included
+  (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
+  but does for the host written `http://127.0.0.1:<port>`; checked against
+  a local server);
+  `true` for builds that do not resolve with coursier, Bazel's maven and
+  gradle resolvers included. A model records the Pants build's coursier
+  version (`coursierVersion`) and the Bazel build's resolver
+  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
+  a model written without them keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
-  Basic challenge for that realm (one retry, as coursier does). Entries
-  without a realm are sent with the first request.
+  Basic challenge for that realm (one retry, as coursier does).
+* When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
+  resolve with coursier, an entry goes as coursier sends it: not with the
+  first request, but again after a 4xx that may ask for credentials, for
+  a realm-bound entry only after a Basic challenge for that realm. A 408
+  or 429 is one with coursier before 2.1.26 (Mill before 1.3.0, scala-cli
+  before 1.18.0, sbt 1.x, rules_jvm_external), and is retried without them
+  from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
+  or 401 is asked again with them, a 408 five times without). For other
+  builds, entries without a realm go with the first request; sbt builds
+  use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -147,7 +178,8 @@ export COURSIER_CREDENTIALS="repo.example.com reader:secret
 http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
-Inline entries are HTTPS-only unless the host starts with `http://`. As in
+Inline entries follow the same `https-only` default unless the host starts
+with `http://`. As in
 coursier, one malformed line makes the whole value ignored. An entry or
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
@@ -169,12 +201,67 @@ files, as Maven reads them:
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
   `--command` names `bin/mvn` of an installation that cannot start, that
-  installation. Otherwise (`mvnw` runs the build, or `jvmup check --model`)
-  it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
+  installation. `jvmup check --model` with `--command` takes the
+  installation that `--command` names, when it is `bin/mvn` of one.
+  Otherwise (`mvnw` runs the build, or `jvmup check --model` without
+  `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
   `MAVEN_USER_HOME`) when the build has `mvnw`, otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
+
+**Maven's rc files.** Before Maven starts, the `mvn` script sources
+`/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
+instead), `/etc/mavenrc` and `~/.mavenrc`; `mvn.cmd` calls
+`%USERPROFILE%\mavenrc_pre.bat` and then `mavenrc_pre.cmd`; `MAVEN_SKIP_RC`
+turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
+3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` they
+set wherever it reads those variables for a Maven build (proxies, resolver
+options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
+`net.properties` applies). It does not run them. It reads the system
+files the `mvn` script sources, read from that script (following
+Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
+it names none), then `~/.mavenrc`. The script is that of the Maven that
+runs the build, for every reader alike (the lookups' proxies, resolver
+options, credential scope, settings files and `settings.security`, the
+`-s` the export passes to Maven, the options and files its static
+fallback reads, and the `JAVA_HOME` it records): `bin/mvn` of the Maven
+home `mvn -v` reported or that `--command` names; else, when the build
+runs its Maven wrapper (`mvnw`, in the project or a parent up to the
+repository root, as the export runs it), `bin/mvn` of the distribution
+`maven-wrapper.properties` names when it is installed, else Apache
+Maven's own files, which both wrapper scripts of maven-wrapper 3.3.2 and
+the distribution they start source; else the script `--command` names;
+else that of the `mvn` on `PATH`. A model checked later has no command,
+so a wrapper in the project counts as the one that runs. The scripts
+differ only for Homebrew on Apple silicon. From each file it takes only lines that do
+nothing but assign variables (`NAME=value`, `export NAME=value`, several
+on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
+outside any block; in the batch files, `set NAME=value` and
+`set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
+block. Everything else is skipped: conditions and loops, on one line or
+several, with the assignments inside them, subshells and `{ }` groups,
+functions, command substitution, `source` and other commands, the lines
+of here-documents (`<<WORD`, `<<-WORD`), and
+everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
+file). In a batch file, what `set` changes after `setlocal` (until
+`endlocal`) is used only within that file, as cmd drops it when the file
+ends; nested `setlocal` scopes end one at a time. Function bodies are
+skipped, not run: a `return` or `exit` in one does not end the file. A
+skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME` gets a
+warning, since Maven may then run with options jvmup did not see.
+
+When jvmup cannot tell what a file sets (it calls a function it defines,
+uses `eval`, `source` or `.`, `set`, `read`, `declare` and the like,
+assigns inside a condition, loop or subshell, or has a `return`, `exit`
+or `exec` that may not run; in a batch file `call`, `goto`, `set /a` or
+`set /p`, or a `set` inside an `if` or `for`), it takes the safe side for
+credentials: for Maven 3.10 and later it assumes
+`maven.repository.credentialScope=strict`, so settings.xml credentials go
+only to repositories they declare an origin for, and warns once, naming
+the file and line.
+The shell cases were checked against `/bin/sh`; the batch rules come from
+cmd's documented behaviour and were not run on Windows.
 
 **Maven's effective settings.** When jvmup exports a Maven build itself, it
 also asks Maven for its effective settings (`help:effective-settings` with
@@ -509,9 +596,14 @@ each project, including entries added in build code, `Credentials(file)`
 files (a missing or unreadable file is skipped, with sbt's own warning),
 `SBT_CREDENTIALS`, global settings in `~/.sbt/<version>/` and the
 meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
-files. The realm is shown in messages only: jvmup sends the credentials
-with the first request to the host. When a host has several, the one without a
-realm, else the first realm in alphabetical order, is used. sbt also
+files, and held back as sbt's coursier does: the first request goes
+without them, and they are sent when the repository answers with a 4xx
+that may ask for them; with a realm, only when that answer is a Basic
+challenge for exactly that realm. sbt 1.x (coursier before 2.1.26) also
+sends them after a 408 or 429; sbt 2 retries those without them (checked
+against a local server with sbt 1.11.7 and 2.1.3, which sent them over
+HTTP as well). When a host has several, the one without a realm, else the
+first realm in alphabetical order, is used. sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
@@ -576,10 +668,18 @@ Your build files are not changed.
   not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
-  or 429; so does jvmup for those versions (checked with Mill 1.0.0,
-  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is the one the build pins,
-  else the one `mill --version` reports; when neither is known, jvmup
-  sends them as Mill 1.3.0 and later do.
+  or 429; so does jvmup for those versions, and for every tool whose
+  coursier is older than 2.1.26 (checked with Mill 1.0.0, 1.0.5, 1.1.0,
+  1.3.1 and 1.4.1, sbt 1.11.7 and 2.1.3 and scala-cli 1.19.0; the
+  coursier milestones in sbt 2.0 and scala-cli 1.11 to 1.17 from source). The version is that of the Mill that
+  runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION` when it
+  is set (the script takes it over the pin), else the one the build pins,
+  else the one `mill --version` reports; with a `mill` on `PATH` or
+  `--command`, the one that command's `--version` reports, else the pin,
+  since Homebrew's launcher runs its own version whatever the build pins
+  (the same version decides whether jvmup supports the Mill). When none
+  is known, jvmup sends them as Mill 1.3.0 and later do. The `mill-dist`
+  row always shows the pinned version.
 * **Redirects.** As coursier does, a redirect drops the credentials of an
   `Authentication`, to the same host too, unless it has
   `passOnRedirect = true` and the new location is `https://`, or
@@ -1042,7 +1142,11 @@ redirect to another host, port or scheme they are dropped, headers from
 Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does. Mill's and bleep's credentials are dropped on any
+there, as coursier does. For a tool that resolves with coursier (Mill,
+scala-cli, bleep, Pants, Bazel's coursier resolver) that entry waits for
+the new location to ask for credentials, as coursier's own entries do, and
+the entry for that location and its realm then goes to it, also in place
+of build credentials the redirect drops. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
 on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
@@ -1364,7 +1468,8 @@ whose coursier reads them:
   `COURSIER_OPTS`, as rules_jvm_external's repository rule sees them (see
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
-* scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
+* scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
+  its configuration, `JAVA_OPTS` and then
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
 * sbt: only under lm-coursier's shaded names, such as
@@ -1430,7 +1535,17 @@ jvmup uses the proxy the build tool would use:
   `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
   skipped for the next. Its `username` and `password` are sent to the
   proxy, decrypted if it is encrypted (see [encrypted
-  passwords](#4-maven-settingsxml-servers)). A proxy with an undefined
+  passwords](#4-maven-settingsxml-servers)): by Wagon (Maven 3.8, and
+  later with `maven.resolver.transport=wagon`) with every request; by the
+  native transport of Maven 3.9 and later only once the proxy answered a
+  request of that repository with 407, and from then on with each of its
+  requests, so a proxy that never asks never sees them (observed with
+  Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy). jvmup does the
+  same, as Apache HttpClient 4.5.14 (that transport) does: it answers only
+  a 407 that offers Basic, sends them from then on only once the proxy
+  accepted them, and again only after a 407 once it rejected them. A
+  proxy that asks for Digest or Negotiate only gets no credentials from
+  jvmup, and the error says so. A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
   Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
   and so does jvmup. A repository that no `settings.xml` proxy serves goes
@@ -1442,13 +1557,29 @@ jvmup uses the proxy the build tool would use:
   * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
   * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
 
+  Either key can also be given for one repository, with its ID after it
+  (`-Daether.transport.apache.useSystemProperties.corp=true`); that value
+  wins over the key without an ID, also when it is `false`, and only
+  `true` (any case) counts as true. Behind a `settings.xml` mirror the
+  mirror's ID counts, not the repository's (as in maven-resolver 1.9.24,
+  2.0.23 and 2.0.27; checked with Maven 3.9.11 and 3.10.3 through a
+  logging proxy).
+
   Of these, only Maven 3.10's native transport (maven-resolver 2.0.24 and
   later) answers the proxy's 407 with the JVM's credentials, for `http://`
   and `https://` repositories alike: `http.proxyUser` and
   `http.proxyPassword` for an `http://` repository (`https.*` for an
   `https://` one) when `http.proxyHost` and `http.proxyPort` (read as a
   decimal number, 80 or 443 when not set) name that proxy, else the other
-  prefix's under the same rule; the password defaults to empty. They are
+  prefix's under the same rule; the password defaults to empty. Maven
+  sends them only in answer to a 407, for each request again: a proxy that
+  does not ask never sees them, and neither does it from jvmup (observed
+  with Maven 3.10.3, for plain requests and `CONNECT`). The same
+  credentials answer a 407 from a `settings.xml` proxy that has no
+  `username` of its own, when that proxy is at the host and port the
+  properties name (`-Dhttp.proxyHost` and `-Dhttp.proxyPort`, under the
+  same rule) and the transport uses system properties for the repository
+  (observed with Maven 3.10.3). They are
   read from the same places as the proxy properties below, and encoded with
   the resolver's `credentialEncoding` (ISO-8859-1 unless set; see [Maven's
   resolver options](#non-ascii-characters-on-the-wire)). jvmup sends them
@@ -1494,10 +1625,15 @@ jvmup uses the proxy the build tool would use:
   `JAVA_OPTS` changes, but not for `JAVA_TOOL_OPTIONS`; Mill 1.0.6 keeps
   it for a change of either (checked). By Mill's source, a change of
   `mill-jvm-opts` also starts a new daemon. jvmup reads the current
-  settings.
+  settings, and cannot see what a running daemon started with: Mill
+  1.4.1's `out/mill-daemon/daemonLaunchFingerprint.json` records only the
+  Mill version, the JDK, `mill-jvm-opts` and Mill's repositories, not
+  `JAVA_TOOL_OPTIONS` or the environment, and Mill 1.0.6 writes no such
+  file. After changing `JAVA_TOOL_OPTIONS`, run `mill shutdown` so that
+  the build resolves with what jvmup reads.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
-  `JAVA_TOOL_OPTIONS`, and in:
+  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
@@ -1523,7 +1659,15 @@ jvmup uses the proxy the build tool would use:
     1.4.x when it is older than 2.43; jvmup reads the version from the
     project's `./mill` and glibc's from `ldd --version`, as the script
     does (from the scripts' source; not run on Linux);
-  * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
+  * scala-cli: the lines of `.scala-jvmopts` that start with `-D`, whole;
+    the `java.properties` of its configuration (`scala-cli config
+    java.properties …`, in the file `SCALA_CLI_CONFIG` names, else
+    scala-cli's own), with or without `-D`; then `JAVA_OPTS` and
+    `JDK_JAVA_OPTIONS`, split on white space, each word with or without
+    `-D`, `JDK_JAVA_OPTIONS` last (`ScalaCli.loadJavaProperties`; the order
+    and both spellings checked with scala-cli 1.19.0 through a logging
+    proxy); its native launcher does not read `JAVA_TOOL_OPTIONS`
+    (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
     `gradle.properties` (the user home wins);
@@ -1818,9 +1962,34 @@ no credentials from them. For the other tools, and with `--model`,
 `net.properties` is not read. scala-cli's native launcher (Homebrew's)
 reads none: a proxy in the `net.properties` of `JAVA_HOME` or of the
 `java` on `PATH` is not used (checked with scala-cli 1.19.0). Bazel's
-rules_jvm_external runs coursier on Bazel's own JDK from 6.8 (unless
-`RJE_COURSIER_USE_JAVA_HOME` is set), before that on `JAVA_HOME` or the
-`java` on `PATH`; jvmup does not read either one's.
+rules_jvm_external runs coursier on `JAVA_HOME`, else the `java` on
+`PATH`, before 6.8, and from 6.8 when `RJE_COURSIER_USE_JAVA_HOME` is
+set to anything (in the environment or a `--repo_env`); jvmup reads that
+JDK's `net.properties`, following a `java` on `PATH` through its links to
+the JDK (macOS's `/usr/bin/java` is not a link, so there none is read).
+From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
+`net.properties` is the JDK's default: Bazel refuses an install base with
+a changed file ("corrupt installation"), so there is nothing to read
+(`_java_path` in rules_jvm_external's `coursier.bzl`, 6.7, 6.8 and 7.3).
+It finds Bazel's java with the `test` command, so when the repository
+rule's `PATH` holds no `test` (on Windows, no `test` or `test.exe` such
+as Git's; a `test.cmd` or `test.bat` is not found, and only absolute
+`PATH` entries count, as in Bazel 8.0.0's `repository_ctx.which`), it
+takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
+The same holds when Bazel has no java of its own (`bazel_nojdk`): `test
+-f` looks for `external/bazel_tools/jdk/bin/java` in Bazel's output base,
+and jvmup looks there too: the last `startup --output_base` of the
+`.bazelrc` files, else the MD5 of the workspace's path in the output user
+root (`startup --output_user_root`, else `_bazel_$USER` in
+`$TEST_TMPDIR`, `$XDG_CACHE_HOME/bazel` or `~/.cache/bazel` on Linux,
+`/var/tmp` on macOS; from Bazel 8.0.0's source). When that output base
+holds no `external/bazel_tools` (Bazel has not run in the workspace
+yet), or on Windows without
+`--output_base` (where Bazel hashes the folder as Windows spells it,
+not checked), jvmup takes Bazel's own release, which has the java.
+On Windows the embedded java is `java.exe`, which `test -f …/java` may
+not find even with a `test`; that was not checked (from the source; not
+run on Windows).
 
 Not used: `java.net.useSystemProxies` outside macOS.
 
@@ -1867,31 +2036,119 @@ to exit 3 when any repository failed. See
 
 ### Retries
 
-For a Mill build, jvmup asks again where the coursier of that Mill version
-does (checked with Mill 1.0.6, 1.1.0, 1.1.10, 1.3.1 and 1.4.1 against a
-server that logs each request):
+For builds that resolve with coursier (sbt, Mill, scala-cli, bleep, Pants,
+and Bazel with rules_jvm_external's coursier resolver), jvmup asks again
+where the coursier of that tool's version does. What coursier repeats
+changed between its versions:
 
-| Mill | Asked again | Waits |
-|---|---|---|
-| 1.0.x | never | |
-| 1.1.0 to 1.1.6 | HTTP 5xx | 10 ms, doubling; Mill without end, jvmup 5 attempts |
-| 1.1.7 to 1.1.10 | HTTP 429, 5xx | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
-| 1.3.0 and later, or not known | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
-| 1.3.0 and later, or not known | HTTP 429 | the host's pause (see below) |
+| coursier | Tools | Asked again | Waits |
+|---|---|---|---|
+| 2.0.15 to 2.1.10 | sbt 1.5 to 1.10.4 (earlier sbt taken as the same), scala-cli up to 1.5.0, Pants up to 2.30, rules_jvm_external before 6.7 | a TLS failure, 3 more times | none |
+| 2.1.13 to 2.1.24, 2.1.25-M13 to M19 | sbt 1.10.5 to 1.12, Mill 1.0.x, scala-cli 1.5.1 to 1.10, Pants 2.31 and later, rules_jvm_external 6.7 and later | nothing | |
+| 2.1.25-M20 to M24 | Mill 1.1.0 to 1.1.6, scala-cli 1.11 to 1.13 | HTTP 5xx | 10 ms, doubling; coursier without end, jvmup 5 attempts |
+| 2.1.25-M25 | sbt 2.0.0, scala-cli 1.14 | HTTP 5xx; a refused or reset connection, a TLS failure | 5 attempts: 10, 20, 40, 80 ms |
+| 2.1.25-M26 | sbt 2.0.1 to 2.0.9, Mill 1.1.7 to 1.1.10, scala-cli 1.15 to 1.17 | as M25, and HTTP 429 | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
+| 2.1.26 and later | sbt 2.0.10 and later, Mill 1.3.0 and later, scala-cli 1.18.0 and later, bleep | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
+| 2.1.26 and later | the same | a refused or reset connection, a timeout, an unknown host, a TLS failure | 5 attempts (with the HTTP ones): 10, 20, 40, 80 ms |
+| 2.1.26 and later | the same | HTTP 429 | the host's pause (see below) |
 
-A `Retry-After` is followed up to 5 s (1 minute when `CI` is set, or
-`COURSIER_MAX_HTTP_RETRY_AFTER`, as a Go duration such as `30s`). On Mill
-1.3.0 and later a 429 pauses every request to that host: for its
-`Retry-After`, or for coursier's own pause (1 s, doubled by each 429 that
-starts a pause, back to 1 s after any other answer), whichever is longer;
-these waits do not count as attempts, and a `Retry-After` over the limit
-is not waited for at all. coursier adds up to a second at random to such a
-pause; jvmup does not. To stay fast, jvmup waits at most 15 s for one
-request (Mill waits up to a minute for a 429, `COURSIER_MAX_THROTTLE_WAIT`),
-and once a host used up a request's retries, the next requests to it are
-asked once, until it answers without an error. The error says why it
-stopped, for example `metadata request returned HTTP 503 (after 5
-attempts, as Mill 1.4.1 makes)`. Other build tools are asked once.
+On top of that, the JDK's `HttpURLConnection`, which coursier uses, sends a
+request once more at once when the connection fails after the request
+went out and before an answer (a reset, a closed connection; not a
+timeout), for every coursier version, and so does jvmup.
+
+This was checked against a server that logs each request: sbt 1.11.7
+gives up after a 503 but survives a reset connection (sent again at
+once); sbt 2.1.3 and scala-cli 1.19.0 repeat a 503 after a second, and a
+connection that is always reset 10 times (5 attempts of 2 requests), a
+read that always times out 5 times; Mill as in the table (1.0.6, 1.1.0,
+1.1.10, 1.3.1, 1.4.1). The other rows, and which coursier each tool
+uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
+(its `coursierDefault` at each release), bleep, Pants and
+rules_jvm_external. For Pants, the version is the one the `pants`
+launcher runs: `PANTS_VERSION` when it is set and not empty, else
+`[GLOBAL].pants_version` of the file `PANTS_TOML` names (relative to
+the build root), else of the root `pants.toml`, as written (the launcher
+reads no other config file, whatever `PANTS_CONFIG_FILES` says; from
+scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
+an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 from
+Pants 2.18, 2.1.24 from 2.31, older 2.0 and 2.1.0 milestones before 2.18;
+from each release's source up to 2.34); `jvmup export` records it as
+`coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
+that `COURSIER_URL` names in place of rules_jvm_external's own, with
+`COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
+download is checked against its own launcher's checksum), read from the
+URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
+version gets a warning and rules_jvm_external's own (from the sources of
+6.7, 6.10 and 7.3; not run). A version jvmup does not know
+(Bazel and bleep builds, a Pants build that pins none, a scala-cli whose
+version its files do not tell, a model without one) is taken as the
+latest. For scala-cli, it is read, without running it, from the
+`scala-cli` of `--command` or on `PATH`: the `SCALA_CLI_VERSION` of a
+launcher script (`scala-cli.sh`, or `scala-cli.bat` on Windows), or the
+Homebrew Cellar folder it resolves to.
+
+A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
+anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
+property `coursier.max-http-retry-after`. On coursier 2.1.26 and later a
+429 pauses every request to that host: for its `Retry-After`, or for
+coursier's own pause (1 s, doubled by each 429 that starts a pause, up to
+1 minute, back to 1 s after any other answer), whichever is longer, plus
+up to the smaller of that and a second at random, as coursier adds; these
+waits do not count as attempts. A request that waits for the pause looks
+at it again when it wakes, since another answer may have made it longer.
+A `Retry-After` over the limit is not waited for: that request fails, and
+so does every later one to that host, without being sent, until the time
+it asked for has passed, as in coursier. A host stays rate limited for up
+to 1 minute (5 with `CI`; `COURSIER_MAX_THROTTLE_WAIT`, else
+`coursier.max-throttle-wait`).
+
+These durations are read as coursier reads them: Scala's syntax, a number
+and a unit (`30s`, `500ms`, `2 minutes`, `1.5 h`; `m` is not a unit), or
+only zeros; a value it cannot read, or an infinite one, is skipped for the
+next source. On coursier 2.1.25-M25 and later, jvmup also follows the
+system properties `coursier.exception-retry` (attempts),
+`coursier.exception-retry-backoff-initial-delay` and
+`coursier.exception-retry-backoff-multiplier`, and on 2.1.26 and later
+`coursier.exception-retry-backoff-max-delay`,
+`coursier.http-retry-backoff-initial-delay`,
+`coursier.http-retry-backoff-max-delay`,
+`coursier.retry-throttle-initial-delay` and
+`coursier.retry-throttle-max-delay`. The properties come from the JVM
+the tool resolves in: for sbt and Mill, what jvmup's plugin read there
+(their options files, `JAVA_OPTS`, `JAVA_TOOL_OPTIONS`, and so on), else
+from the same files and variables as the [proxy
+properties](#proxies). sbt shades coursier, and its property names with
+it: sbt reads `lmcoursier.internal.shaded.coursier.*` and ignores
+`coursier.*`, and so does jvmup (observed with sbt 2.1.3: with
+`-Dcoursier.http-retry-backoff-initial-delay=3s` a 503 is still asked
+again after 1, 2, 4 and 8 s, with the `lmcoursier.internal.shaded.`
+name after 3, 6, 12 and 24 s; Mill 1.4.1 reads `coursier.*`, the same
+check through `JAVA_OPTS`). scala-cli's native launcher reads them from
+`.scala-jvmopts`, then the `java.properties` of its configuration
+(`scala-cli config java.properties …`), then `JAVA_OPTS` and
+`JDK_JAVA_OPTIONS`, which wins, and from `-D` before the sub-command, which jvmup cannot
+see; not from `JAVA_TOOL_OPTIONS`, and `--java-prop` is for the program
+it runs (checked with scala-cli 1.19.0, the same check, one source
+against another). The variables are read from the environment, or for
+Bazel from the `--repo_env` of its `.bazelrc`; Pants runs coursier
+without them. sbt reads them under their own names
+(`COURSIER_MAX_HTTP_RETRY_AFTER=20s` makes sbt 2.1.3 wait out a
+`Retry-After` of 10 s that it otherwise fails at once on, and
+`COURSIER_MAX_THROTTLE_WAIT=3s` makes it give up on a host that answers
+429 after 2 requests instead of 6; checked against a local server, and
+jvmup does the same).
+
+To stay fast, jvmup is bounded where coursier is not: it waits at most
+15 s in all for one request (Mill waits up to a minute for a 429), starts
+no attempt after 30 s (so at the default `--timeout` of 20 s a request
+that times out is tried twice, not 5 times), and once a host used up a
+request's retries, the next requests to it are asked once, until it
+answers without an error. As in coursier, no request goes to a host while
+its pause runs: one whose pause is longer than jvmup waits fails without
+being sent, saying so. The error says why it stopped, for example
+`metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
+makes)`. Maven and Gradle builds are asked once.
 
 ## Timeouts and concurrency
 

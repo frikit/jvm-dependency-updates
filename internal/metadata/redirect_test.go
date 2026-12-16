@@ -162,16 +162,23 @@ func TestIvyRedirectIgnoresCoursierCredentials(t *testing.T) {
 	}{
 		{"ant", model.ClientIvy, [][]string{nil}},
 		{"scripts", model.ClientIvy, [][]string{nil}},
-		// coursier sends its entry for the new host (coursier's
-		// redirect handling).
-		{"sbt", "", [][]string{{hexOf("cu:cp")}}},
+		// sbt sends none of coursier's own credentials (#44).
+		{"sbt", "", [][]string{nil}},
+		// scala-cli's coursier sends its entry for the new host once that
+		// host asks (coursier's redirect handling, entries held back)
+		// (#44).
+		{"scala-cli", "", [][]string{nil, {hexOf("cu:cp")}}},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			target, seen := ivyRepo(t, 401, `Basic realm="R"`)
 			origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: "1.11.7"})
+			version := "1.11.7"
+			if tc.tool == "scala-cli" {
+				version = "1.19.0"
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: version})
 			c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/", Client: tc.client}, "g", "a")
-			if got := seen(); len(got) == 0 || !reflect.DeepEqual(got[:1], tc.want) {
+			if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
 				t.Errorf("the target got Authorization %q, want %q first", got, tc.want)
 			}
 		})

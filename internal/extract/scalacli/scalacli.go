@@ -6,9 +6,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -202,10 +205,80 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if m.Dependencies == nil {
 		m.Dependencies = []model.Dependency{}
 	}
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
+	bin := opts.Command
+	if bin == "" {
+		bin = "scala-cli"
+	}
+	// The version of the scala-cli that runs: how its coursier sends
+	// credentials and retries requests depends on it.
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), ToolVersion: launcherVersion(bin, root), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
 	if !opts.SkipBuildConfig {
 		extract.AddCredentials(p, b.credentials...)
 	}
 	extract.AddScalafmt(p, root, m.Name, m.Repositories)
 	return p, nil
+}
+
+// launcherVersion is the version of the scala-cli that bin (run in root)
+// starts, "" when its files do not tell. Tests replace it.
+var launcherVersion = staticVersion
+
+// scalaCliVersionLine is the line of scala-cli's launcher script
+// (scala-cli.sh) that names the version it downloads and runs.
+var scalaCliVersionLine = regexp.MustCompile(`(?m)^SCALA_CLI_VERSION="?([0-9][^"\s]*)"?\s*$`)
+
+// scalaCliBatchVersionLine is the line of the Windows launcher
+// (scala-cli.bat: set "SCALA_CLI_VERSION=1.20.0") that names its version;
+// cmd takes the name case-insensitively.
+var scalaCliBatchVersionLine = regexp.MustCompile(`(?mi)^[ \t]*@?set[ \t]+"?SCALA_CLI_VERSION=([0-9][^"\s]*)"?[ \t]*\r?$`)
+
+// homebrewCellar is the path of a scala-cli Homebrew installed: its
+// version, then an optional revision.
+var homebrewCellar = regexp.MustCompile(`/Cellar/scala-cli/([0-9][^/_]*)(?:_[0-9]+)?/`)
+
+// staticVersion reads the version of the scala-cli that bin starts from
+// its files, without running it, as for every file-based build: the
+// launcher script's SCALA_CLI_VERSION (scala-cli.sh, or scala-cli.bat on
+// Windows), or the Homebrew Cellar folder the
+// command resolves to. "" otherwise (a native binary elsewhere), which the
+// lookups take as the latest scala-cli.
+func staticVersion(bin, root string) string {
+	path := bin
+	switch {
+	case filepath.IsAbs(path):
+	case strings.ContainsAny(path, `/\`):
+		path = filepath.Join(root, path)
+	default:
+		var err error
+		if path, err = exec.LookPath(bin); err != nil {
+			return ""
+		}
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	if m := homebrewCellar.FindStringSubmatch(filepath.ToSlash(path)); m != nil {
+		return m[1]
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	head := make([]byte, 16<<10)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	re := scalaCliVersionLine
+	switch ext := strings.ToLower(filepath.Ext(path)); {
+	case bytes.HasPrefix(head, []byte("#!")):
+	case ext == ".bat" || ext == ".cmd":
+		// The Windows launcher, read as cmd runs it, not run.
+		re = scalaCliBatchVersionLine
+	default:
+		return ""
+	}
+	if m := re.FindSubmatch(head); m != nil {
+		return string(m[1])
+	}
+	return ""
 }

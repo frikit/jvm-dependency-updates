@@ -194,13 +194,22 @@ object JvmupCredentials {
 // The proxy system properties of sbt's JVM, which coursier uses, wherever
 // the launcher took them from (.jvmopts, .sbtopts, the global sbtopts,
 // JAVA_OPTS, SBT_OPTS), written to a file jvmup created for them: they may
-// hold a proxy password. jvmup reads the same keys (extract.ProxyKeys).
+// hold a proxy password. jvmup reads the same keys (extract.ProxyKeys and
+// extract.CoursierRetryKeys).
 object JvmupProxy {
   private val keys = Seq(
     "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
     "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
     "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
-    "user.name", "java.home")
+    "user.name", "java.home"
+  ) ++ Seq(
+    // coursier's retry settings, under the names sbt's shaded coursier
+    // reads (extract.CoursierRetryKeys).
+    "max-http-retry-after", "max-throttle-wait", "exception-retry",
+    "exception-retry-backoff-initial-delay", "exception-retry-backoff-multiplier",
+    "exception-retry-backoff-max-delay", "http-retry-backoff-initial-delay",
+    "http-retry-backoff-max-delay", "retry-throttle-initial-delay", "retry-throttle-max-delay"
+  ).map("lmcoursier.internal.shaded.coursier." + _)
 
   def write(file: File): Unit =
     if (file.isFile) {

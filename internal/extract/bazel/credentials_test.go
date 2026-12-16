@@ -175,8 +175,8 @@ http_archive(
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := run(t, map[string]string{tc.file: tc.content})
-			if p.Build.RulesJVMExternal != tc.version || p.Build.BazelResolver != tc.resolver {
-				t.Errorf("version %q resolver %q, want %q %q", p.Build.RulesJVMExternal, p.Build.BazelResolver, tc.version, tc.resolver)
+			if p.Build.RulesJVMExternal != tc.version || p.BazelResolver != tc.resolver {
+				t.Errorf("version %q resolver %q, want %q %q", p.Build.RulesJVMExternal, p.BazelResolver, tc.version, tc.resolver)
 			}
 			got := strings.Join(p.Warnings, "\n")
 			if tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {

@@ -15,6 +15,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type Extractor struct{}
@@ -54,7 +55,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "pants", Root: root, Warnings: cfg.warnings}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "pants", ToolVersion: cfg.version, Root: root, Warnings: cfg.warnings,
+		CoursierVersion: coursierVersion(cfg.coursier, cfg.version)}
 	index := map[string]int{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
@@ -101,6 +103,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 }
 
 type config struct {
+	// version is the Pants that runs, as the pants launcher picks it:
+	// PANTS_VERSION when set and not empty, else [GLOBAL].pants_version
+	// of pants.toml, which alone it reads (scie-pants, src/main.rs and
+	// src/config.rs).
+	version        string
 	repos          []model.Repository
 	defaultResolve string
 	scala          map[string]string // resolve -> Scala version
@@ -108,6 +115,9 @@ type config struct {
 	// jvmProperties are the -D options of [coursier].jvm_options: they may
 	// set a proxy, and hold its password.
 	jvmProperties model.JVMProperties
+	// coursier is the coursier version [coursier].version selects, "" for
+	// Pants' default.
+	coursier string
 }
 
 func readConfig(file string) (*config, error) {
@@ -116,6 +126,12 @@ func readConfig(file string) (*config, error) {
 		return nil, err
 	}
 	cfg := &config{defaultResolve: defaultResolve, warnings: warnings}
+	cfg.version = pantsVersion(file)
+	// [coursier].version: the coursier Pants downloads and runs, such as
+	// "v2.1.24"; Pants' default otherwise.
+	cv, _, w := scalarOption(srcs, "coursier.version")
+	cfg.warnings = append(cfg.warnings, w...)
+	cfg.coursier = strings.TrimPrefix(strings.TrimSpace(cv), "v")
 	v, ok, w := scalarOption(srcs, "jvm.default_resolve")
 	cfg.warnings = append(cfg.warnings, w...)
 	if ok {
@@ -139,6 +155,59 @@ func readConfig(file string) (*config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// pantsVersion is the Pants version the launcher runs (config.version):
+// PANTS_VERSION, else [GLOBAL].pants_version of the file PANTS_TOML names
+// (relative to the build root, where the launcher runs), else of the root
+// pants.toml, which it parses itself, as written, whatever
+// PANTS_CONFIG_FILES says (scie-pants 0.13.4 src/main.rs and
+// src/config.rs L62-81).
+func pantsVersion(file string) string {
+	if v := strings.TrimSpace(os.Getenv("PANTS_VERSION")); v != "" {
+		return v
+	}
+	if f, ok := os.LookupEnv("PANTS_TOML"); ok {
+		if f != "" && !filepath.IsAbs(f) {
+			f = filepath.Join(filepath.Dir(file), f)
+		}
+		file = f
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	m, err := readTOML(file, string(data))
+	if err != nil {
+		return ""
+	}
+	if v, ok := m["GLOBAL.pants_version"]; ok && !v.isList && !v.isTable {
+		return strings.TrimSpace(v.str)
+	}
+	return ""
+}
+
+// coursierVersion is the coursier Pants runs: [coursier].version
+// (selected), else the default_version of the Pants version's
+// CoursierSubsystem (checked at each release from 2.6 to 2.34: 2.0.13,
+// 2.0.16-169 from 2.9, 2.1.0-M5-18 from 2.12, 2.1.6 from 2.18, 2.1.24 from
+// 2.31), "" when neither is known.
+func coursierVersion(selected, pants string) string {
+	switch {
+	case selected != "":
+		return selected
+	case pants == "" || version.Compare(pants, "2.6.0") < 0:
+		return ""
+	case version.Compare(pants, "2.9.0") < 0:
+		return "2.0.13"
+	case version.Compare(pants, "2.12.0") < 0:
+		return "2.0.16-169-g194ebc55c"
+	case version.Compare(pants, "2.18.0") < 0:
+		return "2.1.0-M5-18-gfebf9838c"
+	case version.Compare(pants, "2.31.0") < 0:
+		return "2.1.6"
+	}
+	return "2.1.24"
 }
 
 // jvmOptions reads the system properties of [coursier].jvm_options (Pants

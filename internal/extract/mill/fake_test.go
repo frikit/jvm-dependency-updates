@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -245,6 +246,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
 	bin, calls := scripted(t, map[string]string{
+		"version": "Mill Build Tool version 1.4.1\n",
 		"resolve": resolved,
 		"show":    shown,
 		"meta":    `{"mvnDeps":["com.goyeau::mill-scalafix::0.5.0","bad"],"repositories":["https://u:meta-pw@plugins.example/m2/"]}`,
@@ -283,6 +285,8 @@ func TestExtractWithFakeMill(t *testing.T) {
 		t.Errorf("core: %+v", core)
 	}
 	if got := callsOf(t, calls); !reflect.DeepEqual(got, []string{
+		// The command may not read the pin: it is asked which Mill it is.
+		"--version",
 		"--ticker false resolve __",
 		"--ticker false showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
 		"--ticker false --meta-level 1 showNamed {mvnDeps,repositories}",
@@ -464,5 +468,62 @@ func TestSmallHelpers(t *testing.T) {
 		if got := scalaBinary(v); got != want {
 			t.Errorf("scalaBinary(%q) = %q", v, got)
 		}
+	}
+}
+
+// The lookups follow the Mill that runs; the mill-dist row keeps the pinned
+// version (#44). The project's ./mill takes MILL_VERSION over the pin, as
+// Mill 1.4.1's script and mill.bat do; a mill on PATH or a given command is
+// asked, since Homebrew's launcher runs its own version whatever the build
+// pins.
+func TestMillVersionThatRuns(t *testing.T) {
+	answers := map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": resolved, "show": shown, "meta": `{}`}
+	for _, tc := range []struct {
+		name, env  string
+		launcher   bool
+		ran, where string
+		probes     int
+	}{
+		{"./mill with MILL_VERSION", "1.4.1", true, "1.4.1", "", 0},
+		{"./mill without MILL_VERSION", "", true, "1.0.6", "", 0},
+		{"a command that reports another version", "1.3.1", false, "1.4.1", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.launcher && runtime.GOOS == "windows" {
+				t.Skip("./mill is a shell script")
+			}
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mill-version": "1.0.6\n", "build.mill": "package build\n"})
+			bin, calls := scripted(t, answers)
+			t.Setenv("MILL_VERSION", tc.env)
+			opts := extract.Options{Command: bin}
+			if tc.launcher {
+				if err := os.WriteFile(filepath.Join(dir, "mill"), []byte("#!/bin/sh\nexec '"+bin+"' \"$@\"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				opts.Command = ""
+			}
+			p, err := Extractor{}.Extract(context.Background(), dir, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolVersion != tc.ran {
+				t.Errorf("tool version %q, want %q", p.ToolVersion, tc.ran)
+			}
+			var dist string
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if d.Artifact == "mill-dist" {
+						dist = d.Version
+					}
+				}
+			}
+			if dist != "1.0.6" {
+				t.Errorf("mill-dist row %q, want the pinned 1.0.6", dist)
+			}
+			if n := slices.Index(callsOf(t, calls), "--version"); (n >= 0) != (tc.probes > 0) {
+				t.Errorf("calls %q", callsOf(t, calls))
+			}
+		})
 	}
 }

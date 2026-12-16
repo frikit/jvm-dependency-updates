@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 		os.Setenv(name, empty)
 	}
 	os.Unsetenv("COURSIER_CREDENTIALS")
+	// The developer's ~/.mavenrc and system mavenrc files stay out too.
+	os.Setenv("MAVEN_SKIP_RC", "1")
+	mavenrcSystemFiles = func(string) []string { return nil }
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ORG_GRADLE_PROJECT_") || strings.HasPrefix(k, "JVMUP_REPO_") {
 			os.Unsetenv(k)
@@ -106,7 +109,7 @@ func TestParseCoursierProperties(t *testing.T) {
 		{"defaults", "r.host=repo.example.com\nr.username=u\nr.password=p",
 			[]coursierCredential{{host: "repo.example.com", username: "u", password: "p", httpsOnly: true, auto: true, source: "f"}}, nil},
 		{"options", "r.host=http://Repo.Example.com:8080/\nr.username=u\nr.password=p\nr.realm=Corp\nr.https-only=false\nr.auto=FALSE\nr.pass-on-redirect=true",
-			[]coursierCredential{{scheme: "http", host: "repo.example.com", port: "8080", username: "u", password: "p", realm: "Corp", auto: false, passOnRedirect: true, source: "f"}}, nil},
+			[]coursierCredential{{scheme: "http", host: "repo.example.com", port: "8080", username: "u", password: "p", realm: "Corp", httpsOnlySet: true, auto: false, passOnRedirect: true, source: "f"}}, nil},
 		{"sorted by prefix", "b.host=b\nb.username=u\nb.password=p\na.host=a\na.username=u\na.password=p",
 			[]coursierCredential{
 				{host: "a", username: "u", password: "p", httpsOnly: true, auto: true, source: "f"},

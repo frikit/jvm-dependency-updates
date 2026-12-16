@@ -2,6 +2,8 @@ package metadata
 
 import (
 	"encoding/base64"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -90,4 +92,38 @@ func TestRegisterSecretsMavenConfigReadings(t *testing.T) {
 		}
 	}
 	redact.ForgetSecrets()
+}
+
+// The settings that the rc files of the Maven --command names select
+// (MAVEN_ARGS=-s ...) are those whose secrets are masked (#44).
+func TestRegisterSecretsOfLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix mvn script")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	t.Setenv("MAVEN_SKIP_RC", "")
+	t.Setenv("MAVEN_ARGS", "")
+	home, dir, selected := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	ci := filepath.Join(selected, "ci.xml")
+	writeFiles(t, selected, map[string]string{
+		"bin/mvn":           "#!/bin/sh\n. " + filepath.Join(selected, "mavenrc") + "\n",
+		"conf/settings.xml": "<settings/>",
+		"mavenrc":           "MAVEN_ARGS=\"-s " + ci + "\"\n",
+		"ci.xml":            `<settings><servers><server><id>corp</id><username>ci</username><password>LauncherPw1</password></server></servers></settings>`,
+	})
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(script string) []string {
+		if script == filepath.Join(selected, "bin", "mvn") {
+			return []string{filepath.Join(selected, "mavenrc")}
+		}
+		return nil
+	}
+	RegisterSecrets(Options{Tool: "maven", ToolVersion: "3.9.11", HomeDir: home, ProjectDir: dir,
+		Build: &model.BuildConfig{MavenCommand: filepath.Join(selected, "bin", "mvn")}})
+	if got := redact.Text("x LauncherPw1 y"); got != "x *** y" {
+		t.Errorf("%q", got)
+	}
 }

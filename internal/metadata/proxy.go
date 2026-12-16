@@ -42,7 +42,28 @@ type proxyDef struct {
 	// noAuth, when set, says why the proxy's credentials are not sent,
 	// for HTTP 407 errors.
 	noAuth string
+	// challenge says when the proxy's credentials go with a request.
+	challenge proxyChallenge
 }
+
+// proxyChallenge says when a proxy's credentials go with a request.
+type proxyChallenge int
+
+const (
+	// preemptive: with every request (coursier, Gradle, sbt, Wagon).
+	preemptive proxyChallenge = iota
+	// challengeOnce: after the proxy answered a request without them with
+	// HTTP 407, then with every later request of that repository through
+	// it (Apache HttpClient's auth cache: the native transport of Maven
+	// 3.9 and later for settings.xml proxy credentials; observed with
+	// Maven 3.9.11 and 3.10.3 through a logging proxy).
+	challengeOnce
+	// challengeEach: only in answer to an HTTP 407, for each request
+	// again (Maven 3.10's SystemProxyAuthenticationStrategy for the JVM's
+	// -Dhttp(s).proxyUser; observed with Maven 3.10.3: a proxy that does
+	// not ask never sees them).
+	challengeEach
+)
 
 // socks reports whether d is a SOCKS proxy.
 func (d *proxyDef) socks() bool { return strings.HasPrefix(d.proxy.Scheme, "socks") }
@@ -312,7 +333,10 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			path(filepath.Join(projectDir, name), name)
 		}
 	}
-	if tool != "pants" && tool != "bleep" {
+	// Native images (bleep, scala-cli's launcher) do not read
+	// JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
+	// property in it is ignored, in JAVA_OPTS read).
+	if tool != "pants" && tool != "bleep" && tool != "scala-cli" {
 		env("JAVA_TOOL_OPTIONS")
 	}
 	switch tool {
@@ -366,11 +390,39 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			}
 		}
 	case "scala-cli":
-		// The options scala-cli applies to its own JVM, as for mirrors
-		// (coursierEnv).
-		file(".scala-jvmopts")
-		env("JDK_JAVA_OPTIONS")
-		env("JAVA_OPTS")
+		// The options scala-cli's native launcher applies to itself, also
+		// for mirrors (coursierEnv), as ScalaCli.loadJavaProperties
+		// (1.19.0) reads them: the lines of .scala-jvmopts that start
+		// with -D, whole; the java.properties of its configuration, with
+		// or without -D; then JAVA_OPTS and JDK_JAVA_OPTIONS split on
+		// white space, each word with or without -D, JDK_JAVA_OPTIONS
+		// last (the order of sources also checked with scala-cli 1.19.0
+		// and coursier's retry delay). -D before the sub-command wins
+		// too, but jvmup cannot see it.
+		set := func(opts []string, source string) {
+			for _, o := range opts {
+				if k, v, ok := strings.Cut(strings.TrimPrefix(o, "-D"), "="); ok && k != "" {
+					props[k] = jvmProperty{v, source}
+				}
+			}
+		}
+		if projectDir != "" {
+			if data, err := os.ReadFile(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
+				var opts []string
+				for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+					if strings.HasPrefix(line, "-D") {
+						opts = append(opts, line)
+					}
+				}
+				set(opts, ".scala-jvmopts")
+			}
+		}
+		if opts, source := scalaCliJavaProperties(scalaCliConfigFile(runtime.GOOS, home, getenv)); len(opts) > 0 {
+			set(opts, source)
+		}
+		for _, name := range []string{"JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
+			set(strings.Fields(getenv(name)), name)
+		}
 	case "gradle":
 		// Gradle's daemon takes -Duser.name from org.gradle.jvmargs as a
 		// system property it sets, not a JVM option, so the JDK's SOCKS user
@@ -507,6 +559,31 @@ var mavenProxyAuthKeys = []string{"http.proxyUser", "http.proxyPassword", "https
 // uses the JVM's HTTP proxy properties (mavenUsesJVMProxies).
 var mavenTransportKeys = []string{"maven.resolver.transport", "aether.connector.http.useSystemProperties", "aether.transport.apache.useSystemProperties"}
 
+// mavenRepoTransportKey reports whether name is the form of a
+// useSystemProperties key for one repository, <key>.<repository ID>,
+// which maven-resolver reads before the key itself (ConfigUtils.getBoolean
+// in HttpTransporter 1.9.24 and ApacheTransporter 2.0.23 and 2.0.27;
+// checked with Maven 3.9.11 and 3.10.3: behind a settings.xml mirror the
+// mirror's ID counts).
+func mavenRepoTransportKey(name string) bool {
+	for _, k := range mavenTransportKeys[1:] {
+		if id, ok := strings.CutPrefix(name, k+"."); ok && id != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolverFlag is a boolean resolver setting for the repository id: the
+// value of key.<id> when it is set, else that of key, true only for "true"
+// in any case (Boolean.parseBoolean).
+func resolverFlag(props map[string]jvmProperty, key, id string) bool {
+	if p, ok := props[key+"."+id]; ok && id != "" {
+		return strings.EqualFold(p.value, "true")
+	}
+	return strings.EqualFold(props[key].value, "true")
+}
+
 // mavenUsesJVMProxies reports whether the Maven of that version, with the
 // resolver settings of props, routes a repository that no settings.xml
 // proxy serves through the JVM's http(s).proxyHost, as the JDK's
@@ -517,10 +594,11 @@ var mavenTransportKeys = []string{"maven.resolver.transport", "aether.connector.
 // transport of Maven 3.9 with -Daether.connector.http.useSystemProperties=true,
 // and that of Maven 3.10 and 4 (Apache HttpClient too; Maven 4.0.0-rc-7
 // ships no JDK HttpClient transport) with
-// -Daether.transport.apache.useSystemProperties=true. Checked with Maven
-// 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies. An
-// unknown version is taken as a current one.
-func mavenUsesJVMProxies(version string, props map[string]jvmProperty) bool {
+// -Daether.transport.apache.useSystemProperties=true, or the key for the
+// repository id (mavenRepoTransportKey). Checked with Maven 3.8.8, 3.9.11,
+// 3.10.3 and 4.0.0-rc-7 through logging proxies. An unknown version is
+// taken as a current one.
+func mavenUsesJVMProxies(version string, props map[string]jvmProperty, id string) bool {
 	major, minor := mavenMajorMinor(version)
 	if major == 3 && minor < 9 {
 		return true
@@ -532,7 +610,7 @@ func mavenUsesJVMProxies(version string, props map[string]jvmProperty) bool {
 	if major == 3 && minor == 9 {
 		key = "aether.connector.http.useSystemProperties"
 	}
-	return strings.EqualFold(props[key].value, "true")
+	return resolverFlag(props, key, id)
 }
 
 // mavenSendsJVMProxyAuth reports whether the Maven of that version, which
@@ -543,16 +621,70 @@ func mavenUsesJVMProxies(version string, props map[string]jvmProperty) bool {
 // -Daether.transport.apache.useSystemProperties=true. Wagon, Maven 3.9
 // and Maven 4.0.0-rc-7 (resolver 2.0.23) do not. Observed with Maven
 // 3.8.8, 3.9.11, 3.10.2, 3.10.3 and 4.0.0-rc-7 through a logging proxy,
-// for http and https repositories. An unknown version is taken as a
-// current one.
-func mavenSendsJVMProxyAuth(version string, props map[string]jvmProperty) bool {
+// for http and https repositories. It sends them only in answer to a 407
+// (challengeEach), also to a settings.xml proxy without credentials of its
+// own at that host and port. An unknown version is taken as a current one.
+func mavenSendsJVMProxyAuth(version string, props map[string]jvmProperty, id string) bool {
 	if major, minor := mavenMajorMinor(version); version != "" && (major != 3 || minor < 10) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon") {
+	if mavenWagon(version, props) {
 		return false
 	}
-	return strings.EqualFold(props["aether.transport.apache.useSystemProperties"].value, "true")
+	return resolverFlag(props, "aether.transport.apache.useSystemProperties", id)
+}
+
+// mavenWagon reports whether the Maven of that version resolves with
+// Wagon: before 3.9, or with -Dmaven.resolver.transport=wagon.
+func mavenWagon(version string, props map[string]jvmProperty) bool {
+	if major, minor := mavenMajorMinor(version); major == 3 && minor < 9 {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon")
+}
+
+// mavenJVM is what decides, per repository, whether Maven routes through
+// the JVM's proxies and sends their credentials.
+type mavenJVM struct {
+	version string
+	props   map[string]jvmProperty
+}
+
+// settingsProxy is d, a settings.xml proxy for u, as Maven 3.10 uses it
+// for repository id: one without credentials of its own gets the JVM's,
+// in answer to a 407, when they are for its host and port (observed with
+// Maven 3.10.3 through a logging proxy).
+func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
+	if d.socks() || d.proxy.User != nil || !mavenSendsJVMProxyAuth(m.version, m.props, id) {
+		return d
+	}
+	auth := mavenJVMProxyAuth(m.props, strings.ToLower(u.Scheme), d.proxy)
+	if auth == nil {
+		return d
+	}
+	c, p := *d, *d.proxy
+	p.User, c.proxy, c.challenge = auth, &p, challengeEach
+	return &c
+}
+
+// jvmProxy is the JVM's proxy for u among defs (with the credentials
+// mavenJVMProxyAuth found) as Maven uses it for repository id: none
+// unless it uses the JVM's proxies for it, and without credentials unless
+// it sends them, with a note when there were some.
+func (m *mavenJVM) jvmProxy(defs []proxyDef, u *url.URL, id string) *proxyDef {
+	if !mavenUsesJVMProxies(m.version, m.props, id) {
+		return nil
+	}
+	d := proxyFor(defs, u, false)
+	if d == nil || mavenSendsJVMProxyAuth(m.version, m.props, id) {
+		return d
+	}
+	c, p := *d, *d.proxy
+	p.User, c.proxy = nil, &p
+	if user, ok := m.props[d.scheme+".proxyUser"]; ok && !isNetProperty(user) {
+		c.noAuth = "this Maven does not send -D" + d.scheme + ".proxyUser (" + user.source + ") to it; Maven 3.10 does, with -Daether.transport.apache.useSystemProperties=true"
+	}
+	return &c
 }
 
 // mavenJVMProxyAuth is what Maven 3.10 sends to the JVM's proxy p when it
@@ -1111,15 +1243,27 @@ type route struct{ http, socks *proxyDef }
 // Proxy and DialContext functions.
 type routeKey struct{}
 
+// repoIDKey holds the ID of the repository a request is for in its context
+// (Client.get), for route.
+type repoIDKey struct{}
+
 // route picks the proxies for u as the build tool's JVM would. Without an
 // HTTP proxy, or under Gradle (whose HTTP client opens plain sockets) also
 // with one, the connection goes through the socket's SOCKS proxy unless
 // socksNonProxyHosts names its host. coursier's URLConnection connects to
 // an HTTP proxy without SOCKS (checked with sbt 1.13 and a plain JVM).
-func (s *settings) route(u *url.URL) (route, error) {
+//
+// repoID is the ID of the repository asked (a mirror's when one stands in),
+// whose resolver settings Maven reads.
+func (s *settings) route(u *url.URL, repoID string) (route, error) {
 	var r route
 	d := proxyFor(s.proxies, u, s.httpForHTTPS)
-	if d == nil {
+	switch {
+	case d != nil && s.mavenJVM != nil:
+		d = s.mavenJVM.settingsProxy(d, u, repoID)
+	case d == nil && s.mavenJVM != nil:
+		d = s.mavenJVM.jvmProxy(s.jvmProxies, u, repoID)
+	case d == nil:
 		d = proxyFor(s.jvmProxies, u, false)
 	}
 	if d != nil && d.err != "" {
@@ -1160,7 +1304,8 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 	r, ok := req.Context().Value(routeKey{}).(route)
 	if !ok {
 		var err error
-		if r, err = s.route(req.URL); err != nil {
+		id, _ := req.Context().Value(repoIDKey{}).(string)
+		if r, err = s.route(req.URL, id); err != nil {
 			return nil, err
 		}
 	}
@@ -1217,7 +1362,7 @@ func (s *settings) mavenProxies() []proxyDef {
 
 // proxyHint says which proxy a request to u went through, or why none
 // did, for connection errors and HTTP 407. It never holds a password.
-func (s *settings) proxyHint(u *url.URL) string {
+func (s *settings) proxyHint(u *url.URL, repoID string) string {
 	if s.proxyEnv {
 		if p, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && p != nil {
 			return " (through proxy " + p.Host + " from HTTPS_PROXY / HTTP_PROXY)"
@@ -1225,7 +1370,7 @@ func (s *settings) proxyHint(u *url.URL) string {
 		return ""
 	}
 	// A route that cannot be used fails with its own message.
-	r, err := s.route(u)
+	r, err := s.route(u, repoID)
 	switch {
 	case err != nil:
 		return ""
@@ -1245,6 +1390,16 @@ func (s *settings) proxyHint(u *url.URL) string {
 		return " (no proxy: " + strings.Join(s.proxyNotes, "; ") + ")"
 	}
 	return ""
+}
+
+// withholdsProxyAuth reports whether the HTTP proxy of u's route has
+// credentials that wait for it to ask.
+func (s *settings) withholdsProxyAuth(u *url.URL, repoID string) bool {
+	if s.proxyEnv {
+		return false
+	}
+	r, err := s.route(u, repoID)
+	return err == nil && r.http != nil && r.http.proxy.User != nil && r.http.challenge != preemptive
 }
 
 // proxyName names a SOCKS proxy and where it was set.

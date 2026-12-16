@@ -1,0 +1,841 @@
+package metadata
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// mavenrcSystemFiles are the system-wide files the mvn script sources
+// before ~/.mavenrc; tests replace it.
+// script is the mvn script that runs, "" for the mvn on PATH, or
+// wrapperLauncher for a Maven wrapper (Apache Maven's own files).
+var mavenrcSystemFiles = func(script string) []string {
+	if script == wrapperLauncher {
+		return slices.Clone(mavenrcDefaultFiles)
+	}
+	if script == "" {
+		script, _ = exec.LookPath("mvn")
+	}
+	return mavenrcFilesOf(script)
+}
+
+// mavenrcDefaultFiles are the system files Maven's own script sources
+// (checked with Maven 3.8.8, 3.9.11 and 3.10.3), which a wrapper's
+// distribution runs too.
+var mavenrcDefaultFiles = []string{"/usr/local/etc/mavenrc", "/etc/mavenrc"}
+
+// mavenrcSourceLine is a line of the mvn script that sources a system rc
+// file: Homebrew's names $HOMEBREW_PREFIX/etc/mavenrc in place of
+// /usr/local/etc/mavenrc (checked with Homebrew's 3.10.3).
+var mavenrcSourceLine = regexp.MustCompile(`^\s*\.\s+("?)(/[^"\s]*mavenrc)("?)\s*$`)
+
+// mavenExecLine is the line of a launcher that runs another mvn script, as
+// Homebrew's bin/mvn runs libexec/bin/mvn.
+var mavenExecLine = regexp.MustCompile(`\bexec\s+"(/[^"]+/bin/mvn)"`)
+
+// mavenrcFilesOf returns the system rc files the mvn script at path
+// sources, following one launcher that execs another; Maven's own when the
+// script names none or cannot be read.
+func mavenrcFilesOf(path string) []string {
+	for range 2 {
+		if path == "" {
+			break
+		}
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			break
+		}
+		var files []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if m := mavenrcSourceLine.FindStringSubmatch(line); m != nil && m[1] == m[3] {
+				files = append(files, m[2])
+			}
+		}
+		if len(files) > 0 {
+			return files
+		}
+		m := mavenExecLine.FindSubmatch(data)
+		if m == nil {
+			break
+		}
+		path = string(m[1])
+	}
+	return slices.Clone(mavenrcDefaultFiles)
+}
+
+// mavenrc is what the rc files of the mvn script set: variables that hold
+// what jvmup reads (MAVEN_OPTS, MAVEN_ARGS, JAVA_HOME) are taken from vars
+// over the environment, and warnings name what could not be read.
+type mavenrc struct {
+	vars     map[string]string
+	warnings []string
+	// unknown names the first rc file whose effect jvmup cannot tell
+	// (file, line and why), "" when every file was read through.
+	unknown string
+}
+
+// markUnknown records that what an rc file sets is not known (where says
+// which file, line and why): for credentials jvmup takes the safe side,
+// maven.repository.credentialScope=strict, and warns once.
+func (rc *mavenrc) markUnknown(where string) {
+	if rc.unknown != "" {
+		return
+	}
+	rc.unknown = where
+	rc.warnings = append(rc.warnings, "jvmup cannot tell what "+where+" sets; for Maven 3.10 and later it takes maven.repository.credentialScope=strict, so settings.xml credentials go only to the repositories they declare an origin for")
+}
+
+// readMavenrc reads the rc files the mvn script runs before Maven starts,
+// unless MAVEN_SKIP_RC is set: on Unix it sources the system files its
+// script names (mavenrcSystemFiles: those of the mvn on PATH) and
+// $HOME/.mavenrc (shell files), on Windows mvn.cmd calls
+// %USERPROFILE%\mavenrc_pre.bat and then mavenrc_pre.cmd (batch files;
+// checked with the scripts of Maven 3.8.8, 3.9.11 and 3.10.3). jvmup does
+// not run them: it reads the lines that only assign variables, in the
+// order the shell would (NAME=value, export NAME=value, several on a
+// line; '...', "..." and bare words with $NAME and ${NAME} replaced; in a
+// batch file set NAME=value and set "NAME=value" with %NAME% replaced).
+// Anything else (conditions, commands, command substitution, functions)
+// is skipped, and a skipped line that names MAVEN_OPTS or MAVEN_ARGS gets
+// a warning, as does an assignment inside a block.
+func readMavenrc(getenv func(string) string, goos string) mavenrc {
+	return readMavenrcOf(getenv, goos, "")
+}
+
+// readMavenrcOf is readMavenrc for the mvn script at script ("" for the
+// mvn on PATH), whose system rc files it reads.
+func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
+	rc := mavenrc{vars: map[string]string{}}
+	if getenv("MAVEN_SKIP_RC") != "" {
+		return rc
+	}
+	lookup := func(name string) string {
+		if v, ok := rc.vars[name]; ok {
+			return v
+		}
+		return getenv(name)
+	}
+	if goos == "windows" {
+		profile := getenv("USERPROFILE")
+		if profile == "" {
+			return rc
+		}
+		for _, name := range []string{"mavenrc_pre.bat", "mavenrc_pre.cmd"} {
+			file := filepath.Join(profile, name)
+			if data, err := os.ReadFile(file); err == nil {
+				readBatchRC(&rc, "%USERPROFILE%\\"+name, string(data), lookup)
+			}
+		}
+		return rc
+	}
+	files := mavenrcSystemFiles(script)
+	if home := getenv("HOME"); home != "" {
+		files = append(files, filepath.Join(home, ".mavenrc"))
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		name := file
+		if home := getenv("HOME"); home != "" && file == filepath.Join(home, ".mavenrc") {
+			name = "~/.mavenrc"
+		}
+		readShellRC(&rc, name, string(data), lookup)
+	}
+	return rc
+}
+
+// mavenrcNames are the variables whose skipped lines get a warning.
+var mavenrcNames = []string{"MAVEN_OPTS", "MAVEN_ARGS", "JAVA_HOME"}
+
+func mentionsMavenrcName(line string) bool {
+	for _, n := range mavenrcNames {
+		if strings.Contains(line, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellBlockWords open and close the blocks whose assignments may not run.
+var shellBlockWords = map[string]int{"if": 1, "case": 1, "for": 1, "while": 1, "until": 1, "select": 1, "{": 1, "(": 1, "fi": -1, "esac": -1, "done": -1, "}": -1, ")": -1}
+
+// shellOpeners are the words that open the block each closing word ends.
+var shellOpeners = map[string][]string{"fi": {"if"}, "esac": {"case"}, "done": {"for", "while", "until", "select"}, "}": {"{"}, ")": {"("}}
+
+// closeShellBlock ends the innermost block that w closes, in blocks, the
+// opening words of the blocks still open. Within a case, a ) ends an arm's
+// pattern (corp) or (corp)), not a block: the case stays open up to esac.
+func closeShellBlock(blocks []string, w string) []string {
+	if w == ")" && len(blocks) > 0 && blocks[len(blocks)-1] == "case" {
+		return blocks
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if slices.Contains(shellOpeners[w], blocks[i]) {
+			return blocks[:i]
+		}
+	}
+	return blocks
+}
+
+// shellPrefixWords are reserved words after which a command starts.
+var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true, "do": true, "!": true, "if": true, "while": true, "until": true, "{": true, "(": true}
+
+// shellCommandWords returns the first word of each command on a line, as
+// the shell finds reserved words there: at the start, after ;, &, |, (
+// and ), and after a reserved word that starts a command (then, do, ...).
+// Quotes and escapes are skipped over; a # starting a word ends the line.
+// A function definition (name() or function name) gives "()".
+func shellCommandWords(line string) []string {
+	var out []string
+	atStart, inWord, name := true, false, false
+	var word strings.Builder
+	endWord := func() {
+		if !inWord {
+			return
+		}
+		w := word.String()
+		word.Reset()
+		inWord = false
+		if !atStart {
+			return
+		}
+		switch {
+		case name:
+			// The name after function.
+			name = false
+			return
+		case strings.HasSuffix(w, "()") || w == "function":
+			out = append(out, "()")
+			atStart, name = true, w == "function"
+			return
+		}
+		out = append(out, w)
+		atStart = shellPrefixWords[w]
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == ' ' || c == '\t':
+			endWord()
+		case c == ';' || c == '&' || c == '|':
+			endWord()
+			atStart = true
+		case c == '(' || c == ')':
+			if inWord && c == '(' && i+1 < len(line) && line[i+1] == ')' {
+				word.WriteString("()")
+				i++
+				continue
+			}
+			endWord()
+			if atStart || c == ')' {
+				out = append(out, string(c))
+			}
+			atStart = true
+		case c == '#' && !inWord:
+			return out
+		case c == '\\' && i+1 < len(line):
+			word.WriteByte(c)
+			word.WriteByte(line[i+1])
+			inWord = true
+			i++
+		case c == '\'' || c == '"':
+			end := i + 1
+			for end < len(line) && line[end] != c {
+				if c == '"' && line[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			if end >= len(line) {
+				// An unbalanced quote: the line is not read.
+				return append(out, "\x00")
+			}
+			word.WriteString(line[i : end+1])
+			inWord = true
+			i = end
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	endWord()
+	return out
+}
+
+// shellStop are commands after which the rest of the file may not run.
+var shellStop = map[string]bool{"return": true, "exit": true, "exec": true}
+
+// shellUnknown are the builtins that may set the shell's variables in
+// ways jvmup does not follow: the file's effect is then not known
+// (mavenrc.unknown). Other commands run apart from the shell, or set
+// nothing, and leave its variables as they are.
+var shellUnknown = map[string]bool{"eval": true, "source": true, ".": true, "read": true, "set": true, "declare": true, "typeset": true,
+	"local": true, "readonly": true, "unset": true, "getopts": true, "mapfile": true, "readarray": true, "command": true, "builtin": true,
+	"trap": true, "let": true, "export": true}
+
+// shellFunctionName finds the functions a line defines: name() or
+// function name.
+var shellFunctionName = regexp.MustCompile(`(?:^|[;&|{(]\s*)(?:function\s+([A-Za-z_][A-Za-z0-9_.:-]*)|([A-Za-z_][A-Za-z0-9_.:-]*)\s*\(\s*\))`)
+
+// shellAssignmentWord matches a command word that assigns a variable.
+var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=`)
+
+// readShellRC reads the assignments of a shell rc file into rc: lines of
+// only assignments outside any block. A line that opens, closes or holds
+// a block or a function, and every line inside one, is not read; one that
+// names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning. After a
+// return, exit or exec on a line of its own outside any block the rest is
+// not read either. Function bodies are skipped: a function runs only when
+// called, and a call, like any command that may set variables in a way
+// jvmup does not follow (eval, source, read, set, an assignment in a
+// condition or loop, a return or exit that may not run, ...), leaves what
+// the file sets unknown (rc.unknown), with one warning for the file.
+func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
+	// The opening words of the blocks still open, and whether each is a
+	// function's body.
+	var blocks []string
+	var bodies []bool
+	inBody := func() bool { return slices.Contains(bodies, true) }
+	stopped, unknown := false, ""
+	// The lines that name MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME and are not
+	// read: warned about one by one unless the whole file is unknown.
+	var unread []int
+	// The functions the file defines: a call runs a body jvmup skipped.
+	functions := map[string]bool{}
+	// The here-documents still open: their lines are input to a command,
+	// not commands, up to their delimiter.
+	var heredocs []heredoc
+	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if len(heredocs) > 0 {
+			end := raw
+			if heredocs[0].tabs {
+				end = strings.TrimLeft(end, "\t")
+			}
+			if end == heredocs[0].delim {
+				heredocs = heredocs[1:]
+			}
+			continue
+		}
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		heredocs = shellHeredocs(line)
+		block := len(blocks) > 0 || stopped
+		words := shellCommandWords(line)
+		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
+			functions[m[1]+m[2]] = true
+		}
+		function := false
+		var doubts []string
+		for k, w := range words {
+			body := inBody()
+			if w == "(" && k+1 < len(words) && words[k+1] == "(" && !body && !stopped {
+				doubts = append(doubts, "arithmetic")
+			}
+			switch d, opens := shellBlockWords[w]; {
+			case opens && d > 0:
+				blocks = append(blocks, w)
+				bodies = append(bodies, function && (w == "{" || w == "("))
+				function = function && w != "{" && w != "("
+				block = true
+				continue
+			case opens:
+				blocks = closeShellBlock(blocks, w)
+				bodies = bodies[:len(blocks)]
+				block = true
+				continue
+			case w == "()":
+				function, block = true, true
+				continue
+			case shellPrefixWords[w] || w == "esac":
+				block = true
+				continue
+			}
+			if body || stopped {
+				continue
+			}
+			switch {
+			case w == "\x00":
+				doubts = append(doubts, "an unbalanced quote")
+			case shellStop[w]:
+				if len(blocks) > 0 || len(words) > 1 {
+					doubts = append(doubts, "a "+w+" that may not run")
+				} else {
+					stopped = true
+				}
+			case w == "export" && len(blocks) == 0:
+				// export NAME[=value]: shellAssignments reads it.
+			case shellUnknown[w]:
+				doubts = append(doubts, w)
+			case len(blocks) > 0 && shellAssignmentWord.MatchString(w):
+				doubts = append(doubts, "an assignment in a condition, loop or subshell")
+			case functions[w]:
+				doubts = append(doubts, "a call of the function "+w)
+			}
+		}
+		var assigns [][2]string
+		ok := false
+		if !block {
+			assigns, ok = shellAssignments(line, lookup)
+		}
+		if !ok && len(doubts) == 0 && !block && !stopped && slices.ContainsFunc(words, func(w string) bool {
+			return w == "export" || shellAssignmentWord.MatchString(w)
+		}) {
+			doubts = append(doubts, "an assignment jvmup cannot read")
+		}
+		if len(doubts) > 0 && unknown == "" {
+			unknown = fmt.Sprintf("%s line %d (%s)", name, i+1, doubts[0])
+		}
+		if !ok {
+			if mentionsMavenrcName(line) {
+				unread = append(unread, i+1)
+			}
+			continue
+		}
+		for _, a := range assigns {
+			rc.vars[a[0]] = a[1]
+		}
+	}
+	if unknown != "" {
+		rc.markUnknown(unknown)
+		return
+	}
+	for _, n := range unread {
+		rc.warn(name, n)
+	}
+}
+
+// heredoc is a here-document a line opens: its delimiter, and whether
+// leading tabs are taken off its lines (<<-).
+type heredoc struct {
+	delim string
+	tabs  bool
+}
+
+// shellHeredocs returns the here-documents line opens (<<WORD or <<-WORD
+// outside quotes and comments; not <<<), in order, with the quotes of
+// their delimiters removed.
+func shellHeredocs(line string) []heredoc {
+	var out []heredoc
+	inWord := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == '\\':
+			i++
+			inWord = true
+		case c == '\'' || c == '"':
+			end := i + 1
+			for end < len(line) && line[end] != c {
+				if c == '"' && line[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			i, inWord = end, true
+		case c == '#' && !inWord:
+			return out
+		case strings.HasPrefix(line[i:], "$((") || strings.HasPrefix(line[i:], "((") && !inWord:
+			// Arithmetic, where << is a shift.
+			end := strings.Index(line[i:], "))")
+			if end < 0 {
+				return out
+			}
+			i += end + 1
+			inWord = true
+		case c == '<' && strings.HasPrefix(line[i:], "<<") && !strings.HasPrefix(line[i:], "<<<"):
+			i += 2
+			h := heredoc{}
+			if i < len(line) && line[i] == '-' {
+				h.tabs = true
+				i++
+			}
+			for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+				i++
+			}
+			var delim strings.Builder
+			// A quoted empty word ('' or "") is a delimiter too: the
+			// here-document ends at an empty line.
+			word := false
+			for i < len(line) && !strings.ContainsRune(" \t;&|<>()", rune(line[i])) {
+				word = true
+				switch q := line[i]; q {
+				case '\'', '"':
+					end := strings.IndexByte(line[i+1:], q)
+					if end < 0 {
+						return out
+					}
+					delim.WriteString(line[i+1 : i+1+end])
+					i += end + 2
+				case '\\':
+					if i+1 < len(line) {
+						delim.WriteByte(line[i+1])
+					}
+					i += 2
+				default:
+					delim.WriteByte(q)
+					i++
+				}
+			}
+			if word {
+				h.delim = delim.String()
+				out = append(out, h)
+			}
+			i--
+			inWord = false
+		case c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')':
+			inWord = false
+		default:
+			inWord = true
+		}
+	}
+	return out
+}
+
+func (rc *mavenrc) warn(file string, line int) {
+	rc.warnings = append(rc.warnings, fmt.Sprintf("%s line %d sets MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME in a way jvmup does not read (only plain assignments outside conditions and blocks are read); jvmup's lookups may differ from Maven's", file, line))
+}
+
+// shellAssignments parses a line of only assignments ([export] NAME=value
+// ...), expanding $NAME and ${NAME} with lookup and the line's earlier
+// assignments. ok is false for any other line.
+func shellAssignments(line string, lookup func(string) string) (out [][2]string, ok bool) {
+	rest := line
+	local := map[string]string{}
+	get := func(n string) string {
+		if v, ok := local[n]; ok {
+			return v
+		}
+		return lookup(n)
+	}
+	exported := false
+	for rest != "" {
+		if r, found := strings.CutPrefix(rest, "export "); found {
+			rest, exported = strings.TrimLeft(r, " \t"), true
+		}
+		eq := strings.IndexByte(rest, '=')
+		if eq <= 0 || !shellName(rest[:eq]) {
+			// export NAME [NAME...]: no assignment.
+			word, after, _ := strings.Cut(rest, ";")
+			names := strings.Fields(word)
+			if !exported || len(names) == 0 || slices.ContainsFunc(names, func(n string) bool { return !shellName(n) }) {
+				return nil, false
+			}
+			rest, exported = strings.TrimLeft(after, " \t"), false
+			continue
+		}
+		name := rest[:eq]
+		value, n, ok := shellWord(rest[eq+1:], get)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, [2]string{name, value})
+		local[name] = value
+		rest = strings.TrimLeft(rest[eq+1+n:], " \t")
+		if strings.HasPrefix(rest, ";") {
+			rest, exported = strings.TrimLeft(rest[1:], " \t"), false
+		}
+		if strings.HasPrefix(rest, "#") {
+			break
+		}
+	}
+	return out, true
+}
+
+func shellName(s string) bool {
+	if s == "" || s[0] >= '0' && s[0] <= '9' {
+		return false
+	}
+	for _, c := range s {
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// shellWord reads one shell word from s up to unquoted white space or ;,
+// returning its value and the bytes read; ok is false for what jvmup does
+// not evaluate (command substitution, unbalanced quotes, other
+// expansions).
+func shellWord(s string, get func(string) string) (string, int, bool) {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t' || c == ';':
+			return b.String(), i, true
+		case c == '\'':
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				return "", 0, false
+			}
+			b.WriteString(s[i+1 : i+1+end])
+			i += end + 2
+		case c == '"':
+			i++
+			for {
+				if i >= len(s) {
+					return "", 0, false
+				}
+				d := s[i]
+				if d == '"' {
+					i++
+					break
+				}
+				if d == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\", s[i+1]) >= 0 {
+					b.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
+				if d == '`' {
+					return "", 0, false
+				}
+				if d == '$' {
+					v, n, ok := shellExpand(s[i:], get)
+					if !ok {
+						return "", 0, false
+					}
+					b.WriteString(v)
+					i += n
+					continue
+				}
+				b.WriteByte(d)
+				i++
+			}
+		case c == '\\' && i+1 < len(s):
+			b.WriteByte(s[i+1])
+			i += 2
+		case c == '`' || c == '(' || c == ')' || c == '|' || c == '&' || c == '<' || c == '>':
+			return "", 0, false
+		case c == '$':
+			v, n, ok := shellExpand(s[i:], get)
+			if !ok {
+				return "", 0, false
+			}
+			b.WriteString(v)
+			i += n
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String(), i, true
+}
+
+// shellExpand expands $NAME or ${NAME} at the start of s.
+func shellExpand(s string, get func(string) string) (string, int, bool) {
+	if strings.HasPrefix(s, "${") {
+		end := strings.IndexByte(s, '}')
+		if end < 0 || !shellName(s[2:end]) {
+			return "", 0, false
+		}
+		return get(s[2:end]), end + 1, true
+	}
+	n := 1
+	for n < len(s) && (s[n] == '_' || s[n] >= 'a' && s[n] <= 'z' || s[n] >= 'A' && s[n] <= 'Z' || s[n] >= '0' && s[n] <= '9') {
+		n++
+	}
+	if n == 1 || s[1] >= '0' && s[1] <= '9' {
+		return "", 0, false
+	}
+	return get(s[1:n]), n, true
+}
+
+// readBatchRC reads the set commands of a batch rc file into rc: those
+// outside any if, for or parenthesised block, before any goto or exit.
+// Those after setlocal (until endlocal) are read for the file's own
+// expansions only: cmd drops them when the called file ends. A set that is
+// not read and names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning.
+// From the batch language's rules; not run on Windows.
+func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
+	// The scopes setlocal opens, innermost last: endlocal ends the
+	// innermost, and those still open end with the file.
+	var locals []map[string]string
+	get := func(n string) string {
+		for i := len(locals) - 1; i >= -1; i-- {
+			vars := rc.vars
+			if i >= 0 {
+				vars = locals[i]
+			}
+			for k, v := range vars {
+				if strings.EqualFold(k, n) {
+					return v
+				}
+			}
+		}
+		return lookup(strings.ToUpper(n))
+	}
+	depth := 0
+	stopped := false
+	// unknown says where the file does what jvmup cannot follow (a call,
+	// a goto, a set in a condition or loop, ...); unread are the lines
+	// warned about one by one when it is known.
+	unknown := ""
+	var unread []int
+	doubt := func(line int, why string) {
+		if unknown == "" {
+			unknown = fmt.Sprintf("%s line %d (%s)", name, line, why)
+		}
+	}
+	defer func() {
+		if unknown != "" {
+			rc.markUnknown(unknown)
+			return
+		}
+		for _, n := range unread {
+			rc.warn(name, n)
+		}
+	}()
+	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		lower := strings.ToLower(line)
+		if line == "" || strings.HasPrefix(line, "::") || lower == "rem" || strings.HasPrefix(lower, "rem ") || strings.HasPrefix(lower, "echo ") {
+			continue
+		}
+		first := strings.ToLower(strings.Fields(line)[0])
+		block := depth > 0 || stopped
+		depth = max(depth+batchParens(line), 0)
+		switch {
+		case first == "setlocal" || strings.HasPrefix(first, "setlocal"):
+			if !block {
+				locals = append(locals, map[string]string{})
+			}
+			continue
+		case first == "endlocal":
+			if !block && len(locals) > 0 {
+				locals = locals[:len(locals)-1]
+			}
+			continue
+		case first == "goto" || first == "exit" || strings.HasPrefix(first, "goto:") || first == "if" || first == "for" || strings.HasPrefix(line, "("):
+			if !stopped {
+				switch {
+				case first == "goto" || strings.HasPrefix(first, "goto:"):
+					doubt(i+1, "goto")
+				case first == "exit" && block:
+					doubt(i+1, "an exit that may not run")
+				case first != "exit" && strings.Contains(lower, "set "):
+					doubt(i+1, "a set in a condition or loop")
+				}
+			}
+			stopped = stopped || first == "goto" || first == "exit" || strings.HasPrefix(first, "goto:")
+			block = true
+		case !stopped && (first == "call" || block && strings.Contains(lower, "set ")):
+			doubt(i+1, first)
+		}
+		rest, ok := cutFold(line, "set ")
+		if !block && !stopped && ok && strings.HasPrefix(strings.TrimSpace(rest), "/") {
+			doubt(i+1, "set "+strings.Fields(strings.TrimSpace(rest))[0])
+		}
+		if block || !ok || strings.HasPrefix(strings.TrimSpace(rest), "/") {
+			if mentionsMavenrcName(strings.ToUpper(line)) {
+				unread = append(unread, i+1)
+			}
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if strings.HasPrefix(rest, `"`) {
+			end := strings.LastIndexByte(rest, '"')
+			if end <= 0 {
+				continue
+			}
+			rest = rest[1:end]
+		}
+		k, v, found := strings.Cut(rest, "=")
+		if !found || k == "" || strings.ContainsAny(k, " %") {
+			continue
+		}
+		vars := rc.vars
+		if len(locals) > 0 {
+			vars = locals[len(locals)-1]
+		}
+		vars[strings.ToUpper(k)] = batchExpand(v, get)
+	}
+}
+
+// batchParens is the change in parenthesis depth a batch line makes: (
+// and ) outside double quotes and not escaped with ^.
+func batchParens(line string) int {
+	d, quoted := 0, false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '"':
+			quoted = !quoted
+		case c == '^' && !quoted:
+			i++
+		case c == '(' && !quoted:
+			d++
+		case c == ')' && !quoted:
+			d--
+		}
+	}
+	return d
+}
+
+func cutFold(s, prefix string) (string, bool) {
+	if len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+		return s[len(prefix):], true
+	}
+	return "", false
+}
+
+// batchExpand replaces %NAME% with get(NAME); %% stays as it is.
+func batchExpand(s string, get func(string) string) string {
+	var b strings.Builder
+	for {
+		start := strings.IndexByte(s, '%')
+		if start < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		end := strings.IndexByte(s[start+1:], '%')
+		if end < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:start])
+		if end == 0 {
+			b.WriteString("%")
+		} else {
+			b.WriteString(get(s[start+1 : start+1+end]))
+		}
+		s = s[start+2+end:]
+	}
+}
+
+// mavenrcGetenv is getenv with the variables the rc files set, as the
+// mvn script sees them.
+func mavenrcGetenv(getenv func(string) string, goos string) func(string) string {
+	return mavenrcGetenvOf(getenv, goos, "")
+}
+
+// mavenrcGetenvOf is mavenrcGetenv for the mvn script at script.
+func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(string) string {
+	return func(name string) string {
+		rc := readMavenrcOf(getenv, goos, script)
+		if v, ok := rc.vars[name]; ok && (name == "MAVEN_OPTS" || name == "MAVEN_ARGS" || name == "JAVA_HOME") {
+			return v
+		}
+		return getenv(name)
+	}
+}
+
+// MavenGetenv is the value of the environment variable name as the
+// Maven that runs the build in dir (l; forBuild) runs with it:
+// MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its rc files leave them
+// (readMavenrc), others from the environment.
+func MavenGetenv(dir string, l MavenLauncher, name string) string {
+	return defaultMavenEnv.forBuild(dir, l).getenv(name)
+}

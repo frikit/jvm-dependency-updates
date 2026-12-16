@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -43,9 +44,104 @@ type mavenEnv struct {
 	// version is the version of the Maven that runs the build, "" if not
 	// known: it decides how .mvn/maven.config is split.
 	version string
+	// base is the process environment under getenv's rc files, nil when
+	// getenv is not read through them (tests).
+	base func(string) string
 }
 
-var defaultMavenEnv = mavenEnv{getenv: os.Getenv, lookPath: exec.LookPath, goos: runtime.GOOS}
+// wrapperLauncher stands for the launcher of a build that runs its Maven
+// wrapper: both mvnw scripts of maven-wrapper 3.3.2 (the one that sources
+// them itself, and only-mvnw, which runs the distribution's bin/mvn) and
+// Apache Maven's bin/mvn source Apache Maven's own system rc files.
+const wrapperLauncher = "\x00mvnw"
+
+// MavenLauncher is the Maven that runs a build: Home, its installation
+// (from mvn -v, or of the mvn that --command names), and Command, the
+// command the export runs (./mvnw, mvn, or --command's); each "" when not
+// known, as for a model checked later.
+type MavenLauncher struct{ Home, Command string }
+
+// mavenLauncher is the mvn script whose system rc files the Maven that
+// runs the build in dir sources (mavenrcFilesOf): bin/mvn of l.Home when
+// known; else that of a Maven wrapper (l.Command mvnw or mvnw.cmd, or with
+// no command, an mvnw in dir or a parent up to the repository root, which
+// the export runs: mavenCommand): bin/mvn of the distribution its
+// maven-wrapper.properties names when installed, else wrapperLauncher,
+// Apache Maven's own files, which both wrapper scripts and the
+// distribution source; else the script l.Command names; else "", the mvn
+// on PATH.
+func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
+	if l.Home != "" {
+		return filepath.Join(l.Home, "bin", "mvn")
+	}
+	wrapper := ""
+	if l.Command != "" {
+		path := l.Command
+		if !filepath.IsAbs(path) && strings.ContainsAny(path, `/\`) {
+			path = filepath.Join(dir, path)
+		}
+		name := strings.ToLower(filepath.Base(path))
+		if name != "mvnw" && name != "mvnw.cmd" {
+			if !strings.ContainsAny(l.Command, `/\`) {
+				if p, err := e.lookPath(l.Command); err == nil {
+					return p
+				}
+				return ""
+			}
+			return path
+		}
+		wrapper = filepath.Dir(path)
+	} else if dir != "" && e.goos != "windows" {
+		wrapper = extract.WrapperDir(dir, "mvnw")
+	}
+	if wrapper == "" {
+		return ""
+	}
+	home := e.base("HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	env := e
+	env.getenv = e.base
+	if conf := wrapperGlobalSettings(wrapper, home, env); conf != "" {
+		if mvn := filepath.Join(filepath.Dir(filepath.Dir(conf)), "bin", "mvn"); isFile(mvn) {
+			return mvn
+		}
+	}
+	return wrapperLauncher
+}
+
+// forBuild is e for the Maven that runs the build in dir (l): its
+// launcher (mavenLauncher) decides which system rc files getenv reads.
+// Every reader of MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME for a Maven build
+// takes its environment from here.
+func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
+	if e.base != nil && e.goos != "windows" {
+		e.getenv = mavenrcGetenvOf(e.base, e.goos, mavenLauncher(dir, l, e))
+	}
+	return e
+}
+
+// defaultMavenEnv is the environment of the Maven that runs: its rc files
+// (readMavenrc) over the process environment.
+var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv}
+
+// mavenHomeOf is the Maven installation of the build that opts describe,
+// "" when not known.
+func mavenHomeOf(opts Options) string {
+	if opts.Build == nil {
+		return ""
+	}
+	return opts.Build.MavenHome
+}
+
+// launcherOf is the Maven that runs the build opts describe.
+func launcherOf(opts Options) MavenLauncher {
+	if opts.Build == nil {
+		return MavenLauncher{}
+	}
+	return MavenLauncher{Home: opts.Build.MavenHome, Command: opts.Build.MavenCommand}
+}
 
 // MavenSettings says which settings files Maven uses for a build and how
 // they were named. jvmup reads the same files for its own lookups.
@@ -73,9 +169,11 @@ type MavenSettings struct {
 
 // FindMavenSettings returns the settings files of the Maven build in dir,
 // as mavenSettingsFiles finds them for jvmup's lookups. mavenVersion is the
-// version of the Maven that runs the build, "" if not known.
-func FindMavenSettings(dir, home, mavenVersion string) MavenSettings {
-	env := defaultMavenEnv
+// version of the Maven that runs the build, "" if not known; mavenHome is
+// its installation, whose mvn script decides which rc files set
+// MAVEN_ARGS, "" for the mvn on PATH.
+func FindMavenSettings(dir, home, mavenVersion string, l MavenLauncher) MavenSettings {
+	env := defaultMavenEnv.forBuild(dir, l)
 	env.version = mavenVersion
 	f := mavenSettingsFiles(true, dir, home, env)
 	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest}
@@ -532,11 +630,11 @@ type MavenInvocation struct {
 }
 
 // ReadMavenInvocation reads the options the Maven of version mavenVersion
-// ("" if not known) takes for the build in dir. .mvn/maven.config is split
+// ("" if not known), run as l says (forBuild), takes for the build in dir. .mvn/maven.config is split
 // as mavenConfigArgs splits it (checked with Maven 3.10.3: the line
 // "-Da=1 -Db=2" sets a to "1 -Db=2"); Maven before 3.9 ignores MAVEN_ARGS.
-func ReadMavenInvocation(dir, mavenVersion string) MavenInvocation {
-	env := defaultMavenEnv
+func ReadMavenInvocation(dir, mavenVersion string, l MavenLauncher) MavenInvocation {
+	env := defaultMavenEnv.forBuild(dir, l)
 	env.version = mavenVersion
 	return readMavenInvocation(dir, env)
 }
