@@ -18,6 +18,7 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_TOOL") {
 	case "":
+		noDaemon = os.Getenv("JVMUP_INTEGRATION") == "1"
 		os.Exit(testcache.Run(m))
 	case "fail":
 		fmt.Println("early-message")
@@ -31,6 +32,10 @@ func TestMain(m *testing.M) {
 	case "print":
 		// Prints JVMUP_FAKE_CONTENT and fails.
 		os.Stdout.WriteString(os.Getenv("JVMUP_FAKE_CONTENT"))
+		os.Exit(1)
+	case "args":
+		// Prints its arguments, one a line, and fails.
+		fmt.Println(strings.Join(os.Args[1:], "\n"))
 		os.Exit(1)
 	case "sleep":
 		time.Sleep(5 * time.Minute)

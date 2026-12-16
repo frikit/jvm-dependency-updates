@@ -25,6 +25,13 @@ type Extractor struct{}
 
 var _ extract.Extractor = Extractor{}
 
+// noDaemon adds --no-daemon to the Gradle command. Only the integration
+// tests set it (TestMain): a daemon would outlive them, and the wrapper
+// lets systemProp.org.gradle.daemon=true in the developer's
+// gradle.properties win over the -Dorg.gradle.daemon=false the tests put in
+// GRADLE_OPTS, while the command line wins over both (#55).
+var noDaemon bool
+
 func (Extractor) Name() string { return "gradle" }
 
 func regularFile(path string) bool {
@@ -60,6 +67,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out=" + output}
+	if noDaemon {
+		args = append(args, "--no-daemon")
+	}
 	// The init script writes the credentials Gradle resolved for jvmup
 	// export too, which keeps none: they are masked in Gradle's output.
 	cmd := extract.Command(ctx, root, command, append(args, ":help")...)

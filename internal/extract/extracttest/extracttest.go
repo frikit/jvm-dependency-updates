@@ -88,7 +88,9 @@ func CopyWithSpaces(t *testing.T, src string) string {
 // daemon's state stays in dir/out (a MILL_OUTPUT_DIR of the developer's
 // would share it with other builds), and the daemon is stopped when the test
 // ends, before the folder is removed. The stop is bounded: a child of
-// mill.bat that keeps the output open does not hold the suite.
+// mill.bat that keeps the output open does not hold the suite. A go test
+// -timeout panic skips the stop; that daemon stops itself once idle
+// (testcache sets MILL_SERVER_TIMEOUT_MILLIS).
 func RealMill(t *testing.T, dir, bin string) {
 	t.Setenv("MILL_OUTPUT_DIR", "")
 	os.Unsetenv("MILL_OUTPUT_DIR")

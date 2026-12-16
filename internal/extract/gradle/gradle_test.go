@@ -60,6 +60,26 @@ func TestBuildFailureCutsTokenFromTail(t *testing.T) {
 	}
 }
 
+// The integration tests run Gradle with --no-daemon (#55): the wrapper
+// takes systemProp.org.gradle.daemon=true of the developer's
+// gradle.properties over GRADLE_OPTS, and a daemon would outlive the tests.
+// Gradle runs as before otherwise.
+func TestNoDaemon(t *testing.T) {
+	saved := noDaemon
+	t.Cleanup(func() { noDaemon = saved })
+	for _, on := range []bool{false, true} {
+		noDaemon = on
+		command := fakeTool(t, "args", "", "")
+		_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command})
+		if err == nil || !strings.Contains(err.Error(), "\n:help") {
+			t.Fatalf("error: %v", err)
+		}
+		if got := strings.Contains(err.Error(), "\n--no-daemon\n"); got != on {
+			t.Errorf("noDaemon %v: --no-daemon passed %v:\n%v", on, got, err)
+		}
+	}
+}
+
 // A JVM startup line whose quoted password goes on across lines longer
 // than the tail keeps, and a build that ends inside userinfo with no @ yet,
 // leave the secret out of the error and the log (#46).
