@@ -1,0 +1,119 @@
+package scripts
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// Tests never read the real ~/.groovy or JAVA_OPTS.
+func TestMain(m *testing.M) {
+	noGrapeConfig()
+	os.Exit(m.Run())
+}
+
+func noGrapeConfig() {
+	lookupEnv = func(string) (string, bool) { return "", false }
+	userHome = func() (string, error) { return "", errors.New("no home") }
+}
+
+const grapeSecret = "s3cret-grape-5e1"
+
+// Grape reads ~/.groovy/grapeConfig.xml (or grapeConfig.xml in grape.root
+// or groovy.root, or the file grape.config names) in place of Groovy's
+// default settings: its resolvers replace Maven Central, and its
+// <credentials> go to its host after a 401 for exactly their realm (#43;
+// observed with Groovy 6.0.1).
+func TestGrapeConfig(t *testing.T) {
+	t.Cleanup(noGrapeConfig)
+	const script = "@GrabResolver(name='corp', root='https://corp.example.com/m2/')\n@Grab('com.example:lib:1.0.0')\nimport x\n"
+	config := `<ivysettings>
+  <settings defaultResolver="downloadGrapes"/>
+  <credentials host="repo.example.com" realm="r" username="u" passwd="` + grapeSecret + `"/>
+  <resolvers>
+    <chain name="downloadGrapes" returnFirst="true">
+      <ibiblio name="localm2" root="${user.home.url}/.m2/repository/" m2compatible="true"/>
+      <ibiblio name="mine" m2compatible="true" root="https://repo.example.com/m2/"/>
+    </chain>
+  </resolvers>
+</ivysettings>`
+	mine := []string{"https://repo.example.com/m2/", "https://corp.example.com/m2/"}
+	central := []string{"https://repo1.maven.org/maven2/", "https://corp.example.com/m2/"}
+	cred := model.Credential{Host: "repo.example.com", Realm: "r", Username: "u", Password: grapeSecret, Ivy: true,
+		Source: `grapeConfig.xml credentials for host repo.example.com and realm "r"`}
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string // under the temporary folder: home/, other/, project/
+		env        map[string]string // %s is the temporary folder
+		repos      []string
+		creds      bool
+		incomplete bool
+		warning    string
+	}{
+		{"none", nil, nil, central, false, false, ""},
+		{"~/.groovy", map[string]string{"home/.groovy/grapeConfig.xml": config}, nil, mine, true, false, ""},
+		{"user.home in JAVA_OPTS", map[string]string{"other/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Xmx1g -Duser.home=%s/other"}, mine, true, false, ""},
+		{"grape.root", map[string]string{"home/.groovy/grapeConfig.xml": "<ivysettings/>", "other/grapeConfig.xml": config},
+			map[string]string{"JAVA_OPTS": "-Dgrape.root=%s/other"}, mine, true, false, ""},
+		{"groovy.root", map[string]string{"other/grapeConfig.xml": config}, map[string]string{"JAVA_TOOL_OPTIONS": "-Dgroovy.root=%s/other"}, mine, true, false, ""},
+		{"grape.config", map[string]string{"other/g/grapeConfig.xml": config}, map[string]string{"JDK_JAVA_OPTIONS": "-Dgrape.config=%s/other/g/grapeConfig.xml"}, mine, true, false, ""},
+		{"grape.config relative to the scripts", map[string]string{"project/conf/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=conf/grapeConfig.xml"}, mine, true, false, ""},
+		{"JAVA_OPTS wins", map[string]string{"other/g/grapeConfig.xml": config}, map[string]string{"JAVA_TOOL_OPTIONS": "-Dgrape.config=%s/none.xml", "JAVA_OPTS": "-Dgrape.config=%s/other/g/grapeConfig.xml"}, mine, true, false, ""},
+		// A grape.config Groovy cannot find gives its default settings, not ~/.groovy's.
+		{"a missing grape.config", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=%s/none.xml"}, central, false, false, ""},
+		{"grape.config=default", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=default"}, central, false, false, ""},
+		{"grape.config on the class path", nil, map[string]string{"JAVA_OPTS": "-Dgrape.config=classpath:corp/grape.xml"}, central, false, true, "which jvmup cannot read"},
+		{"a corrupt file", map[string]string{"home/.groovy/grapeConfig.xml": "<ivysettings>"}, nil, central, false, false, "so Groovy's default settings are used"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			files := map[string]string{"project/app.groovy": script}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			write(t, tmp, files)
+			lookupEnv = func(name string) (string, bool) {
+				v, ok := tc.env[name]
+				return strings.ReplaceAll(v, "%s", tmp), ok
+			}
+			userHome = func() (string, error) { return filepath.Join(tmp, "home"), nil }
+			dir := filepath.Join(tmp, "project")
+			for _, skip := range []bool{false, true} {
+				p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: skip})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := module(t, p, "app.groovy")
+				equal(t, "repositories", urls(m.Repositories), tc.repos)
+				for _, r := range m.Repositories {
+					if r.Client != model.ClientIvy {
+						t.Errorf("%s: client %q", r.URL, r.Client)
+					}
+				}
+				var got []model.Credential
+				if p.Build != nil {
+					got = p.Build.Credentials
+				}
+				if want := map[bool][]model.Credential{true: {cred}}[tc.creds && !skip]; !reflect.DeepEqual(got, want) {
+					t.Errorf("skip %v: credentials %+v, want %+v", skip, got, want)
+				}
+				if (m.RepositoriesIncomplete != "") != tc.incomplete {
+					t.Errorf("repositoriesIncomplete %q", m.RepositoriesIncomplete)
+				}
+				warnings := strings.Join(p.Warnings, "\n")
+				if tc.warning != "" && !strings.Contains(warnings, tc.warning) || tc.warning == "" && warnings != "" {
+					t.Errorf("warnings %q", p.Warnings)
+				}
+				if strings.Contains(warnings+m.RepositoriesIncomplete, grapeSecret) {
+					t.Errorf("the password is in a warning")
+				}
+			}
+		})
+	}
+}

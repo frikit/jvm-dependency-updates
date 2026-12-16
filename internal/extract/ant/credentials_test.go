@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,7 +17,11 @@ const ivySecret = "s3cret-ivy-91c4"
 func TestIvyCredentials(t *testing.T) {
 	ivy := `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="1"/></dependencies></ivy-module>`
 	cred := func(host, user, pass, file string) model.Credential {
-		return model.Credential{Host: host, Username: user, Password: pass, ChallengeCharset: true, Source: file + " credentials for host " + host}
+		return model.Credential{Host: host, Username: user, Password: pass, Ivy: true, Source: file + " credentials for host " + host}
+	}
+	inRealm := func(c model.Credential, realm string) model.Credential {
+		c.Realm, c.Source = realm, c.Source+" and realm "+strconv.Quote(realm)
+		return c
 	}
 	for _, tc := range []struct {
 		name     string
@@ -26,19 +31,25 @@ func TestIvyCredentials(t *testing.T) {
 	}{
 		{"none", map[string]string{"ivysettings.xml": `<ivysettings><resolvers><ibiblio name="c" m2compatible="true"/></resolvers></ivysettings>`}, nil, nil},
 		{"no settings file", map[string]string{}, nil, nil},
-		{"literal and properties, last per host", map[string]string{
+		// One per realm and host, the last; Ivy picks one by the
+		// challenge's realm (#43).
+		{"literal and properties, last per realm and host", map[string]string{
 			"ivy.properties": "corp.pass=" + ivySecret + "\n",
 			"ivysettings.xml": `<ivysettings>
   <property name="corp.host" value="Repo.Example.com"/>
   <property name="corp.user" value="reader"/>
   <properties file="ivy.properties"/>
   <credentials host="repo.example.com" realm="Old" username="old" passwd="old"/>
+  <credentials host="repo.example.com" realm="Artifactory Realm" username="first" passwd="first"/>
   <credentials host="${corp.host}" realm="Artifactory Realm" username="${corp.user}" passwd="${corp.pass}"/>
+  <credentials host="repo.example.com" username="any" passwd="any"/>
   <credentials host="other.example.com" username="nopass"/>
   <credentials host="nouser.example.com" passwd="x"/>
   <credentials username="nohost" passwd="x"/>
 </ivysettings>`}, []model.Credential{
-			cred("repo.example.com", "reader", ivySecret, "ivysettings.xml"),
+			inRealm(cred("repo.example.com", "old", "old", "ivysettings.xml"), "Old"),
+			inRealm(cred("repo.example.com", "reader", ivySecret, "ivysettings.xml"), "Artifactory Realm"),
+			cred("repo.example.com", "any", "any", "ivysettings.xml"),
 			cred("other.example.com", "nopass", "", "ivysettings.xml"),
 		}, nil},
 		// As java.util.Properties reads them (#10).

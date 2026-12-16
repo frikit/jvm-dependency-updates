@@ -42,7 +42,7 @@ var centralURLs = map[string]bool{
 // errUnrecognised is repository's error for local or unknown locations.
 var errUnrecognised = errors.New("unrecognised repository")
 
-// repository builds a Maven repository without credentials. It fails with
+// repository builds a Maven repository without user information. It fails with
 // errUnrecognised for local or unknown locations, and with a
 // *redact.RefusedError for a URL whose host a password would give.
 func repository(id, raw string) (model.Repository, error) {
@@ -213,6 +213,15 @@ func (s *script) jbangRepo(tok string, line int) {
 		s.warn(line, "unrecognised repository %s", redact.URL(ref))
 		return
 	}
+	// JBang sends the user and password written into the URL, unless a
+	// settings.xml server gives the repository's (observed with JBang
+	// 0.145.0); extract.MoveUserinfo takes them out of the model.
+	if withInfo := extract.WithUserinfo(r.URL, ref); withInfo != r.URL {
+		if r == model.MavenCentral {
+			r = model.Repository{ID: r.ID}
+		}
+		r.URL = withInfo
+	}
 	s.addRepo(r)
 }
 
@@ -314,7 +323,7 @@ func resolverOf(a annotation) (name, root string, ok bool) {
 
 // --- Groovy Grape ---
 
-func (s *script) grape() error {
+func (s *script) grape(g *grapeState) error {
 	anns, err := newScanner(s.src, true).annotations("Grab", "GrabResolver")
 	if err != nil {
 		return err
@@ -348,14 +357,21 @@ func (s *script) grape() error {
 		c, tmpl := grabOf(a, "*")
 		s.coordinate(c, tmpl, a.line)
 	}
-	// Grape's default chain ends in Maven Central (defaultGrapeConfig.xml);
-	// @GrabResolver adds to it.
-	s.repos = append([]model.Repository{model.MavenCentral}, without(s.repos, model.MavenCentral)...)
+	// @GrabResolver adds to the resolvers of Grape's settings: Maven
+	// Central with Groovy's defaults (defaultGrapeConfig.xml), else those
+	// of the user's settings file.
+	base := g.repositories()
+	for _, r := range base {
+		s.repos = without(s.repos, r)
+	}
+	s.repos = append(base, s.repos...)
+	s.incomplete = g.incomplete
 	// Grape reads them through Ivy and the JDK's Basic authentication,
 	// which follows the challenge's charset and sends no userinfo (observed
-	// with Groovy 6.0.1); JBang and Kotlin scripts do neither.
+	// with Groovy 6.0.1, also with Apache HttpClient on its class path);
+	// JBang and Kotlin scripts do neither.
 	for i := range s.repos {
-		s.repos[i].ChallengeCharset = true
+		s.repos[i].Client = model.ClientIvy
 	}
 	return nil
 }

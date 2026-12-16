@@ -429,6 +429,11 @@ func TestEndToEnd(t *testing.T) {
 		"build.xml": `<project xmlns:r="antlib:org.apache.maven.resolver.ant"><r:dependencies><r:dependency coords="junit:junit:4.13.2:test"/></r:dependencies></project>`,
 	})
 	client := fakeClient(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
+		// Ivy's repositories are read through Ivy.
+		if want := map[bool]string{true: model.ClientIvy, false: ""}[g != "junit"]; r.Client != want {
+			t.Errorf("%s:%s: repository %+v, want client %q", g, a, r, want)
+		}
+		r.Client = ""
 		if r != model.MavenCentral {
 			t.Errorf("unexpected repository %+v", r)
 		}

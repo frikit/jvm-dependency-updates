@@ -194,13 +194,23 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		p.Build.ProxyProperties = props
 	}
-	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
-	// sbt-scalafmt downloads it with coursier whatever useCoursier says
-	// (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6); the row
-	// joins the meta-build's module, and so its repositories, when there is
-	// one.
-	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories, false))
+	addScalafmt(p, dir, &raw)
 	return p, nil
+}
+
+// addScalafmt adds the scalafmt of dir's .scalafmt.conf to p. scalafmt is
+// fetched like a plugin, from the meta-build's resolvers. sbt-scalafmt
+// downloads it with coursier whatever useCoursier says
+// (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6): the row
+// joins the meta-build's module when the meta-build resolves with coursier
+// too, and goes to a module of its own, with the same repositories read by
+// coursier, when it resolves with Ivy.
+func addScalafmt(p *model.Project, dir string, raw *rawExport) {
+	module := metaModule
+	if ivy(raw.Meta.UseCoursier) {
+		module = scalafmtModule
+	}
+	extract.AddScalafmt(p, dir, module, repos(raw.Meta.Repositories, false))
 }
 
 // ivy reports whether a project resolves with Ivy (useCoursier := false),
@@ -212,6 +222,11 @@ func ivy(useCoursier *bool) bool { return useCoursier != nil && !*useCoursier }
 
 // metaModule names the module of sbt itself and its plugins.
 const metaModule = "project (sbt build)"
+
+// scalafmtModule names the module of scalafmt when the meta-build
+// resolves with Ivy: sbt-scalafmt fetches it with coursier all the same.
+// No sbt project can have this name.
+const scalafmtModule = "scalafmt (sbt-scalafmt)"
 
 func toModel(dir string, raw *rawExport) *model.Project {
 	p := &model.Project{
@@ -358,8 +373,12 @@ func crossVersion(c string) string {
 }
 
 // repos returns the repositories of a project; ivy marks them as read
-// through Ivy (model.Repository's ChallengeCharset).
+// through Ivy (model.Repository's Client).
 func repos(rs []rawRepo, ivy bool) []model.Repository {
+	client := ""
+	if ivy {
+		client = model.ClientIvy
+	}
 	var out []model.Repository
 	seen := map[string]bool{}
 	for _, r := range rs {
@@ -371,7 +390,7 @@ func repos(rs []rawRepo, ivy bool) []model.Repository {
 		if r.ID == "public" && strings.Contains(u, "repo1.maven.org") {
 			r.ID = "central"
 		}
-		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout, ChallengeCharset: ivy})
+		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout, Client: client})
 	}
 	return out
 }

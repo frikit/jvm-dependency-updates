@@ -72,8 +72,10 @@ type server struct {
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
 	optional bool
-	// challenge is model.Credential's ChallengeCharset.
-	challenge bool
+	// ivy marks Ivy's <credentials> (model.Credential's Ivy): held back
+	// until a 401 whose Basic challenge names a realm that one of the
+	// host's entries has (settings.ivyFor).
+	ivy bool
 }
 
 // String and GoString leave the secrets out of %v.
@@ -145,7 +147,7 @@ func javaSpace(r rune) bool { return r <= ' ' }
 func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
 
 // held reports whether the credentials wait for the repository to ask.
-func (c server) held() bool { return c.sends() && (c.realm != "" || c.optional) }
+func (c server) held() bool { return c.sends() && (c.realm != "" || c.optional || c.ivy) }
 
 // mavenProxy is a settings.xml <proxy>.
 type mavenProxy struct {
@@ -614,14 +616,17 @@ func mirrorMatches(pattern string, repo model.Repository) bool {
 // effective returns the repository that serves r: its mirror, if any. A
 // mirror whose settings could not be expanded is an error; looking in r
 // instead would bypass the mirror. The tool reads a mirror as it reads r
-// (model.Repository's ChallengeCharset).
+// (model.Repository's Client).
 func (s *settings) effective(r model.Repository) (model.Repository, error) {
 	m, err := s.mirrored(r)
-	m.ChallengeCharset = r.ChallengeCharset
+	m.Client = r.Client
 	return m, err
 }
 
 func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
+	if s.noMavenSettings(r) {
+		return r, nil
+	}
 	for _, m := range s.coursierMirrors {
 		if mr, ok := m.replace(r, s.writtenURL(r)); ok {
 			return mr, nil
@@ -697,15 +702,37 @@ func (s *settings) coursierSettingsMirrors(home string) {
 // to r when the build tool does not use settings.xml mirrors, for errors:
 // people who relied on it learn why the repository itself was asked.
 func (s *settings) unusedMirror(r model.Repository) string {
-	if s.mirrorMode != noMirrors || r.Ivy() || wrapperCheck(r) {
+	ivy := s.noMavenSettings(r)
+	if s.mirrorMode != noMirrors && !ivy || r.Ivy() || wrapperCheck(r) {
 		return ""
+	}
+	who := toolName(s.tool)
+	if ivy {
+		who = ivyName(s.tool)
 	}
 	for _, m := range s.Mirrors {
 		if m.unresolved == "" && (r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID || mirrorMatches(m.MirrorOf, r)) {
-			return "settings.xml mirror " + m.ID + " not used: " + toolName(s.tool) + " does not read settings.xml mirrors"
+			return "settings.xml mirror " + m.ID + " not used: " + who + " does not read settings.xml mirrors"
 		}
 	}
 	return ""
+}
+
+// noMavenSettings reports whether the build tool reads repository r
+// without Maven's settings.xml, which jvmup reads for the tool's other
+// repositories: Ivy in Ant and Groovy Grape scripts reads neither its
+// mirrors nor its servers (observed with Ant 1.10.18 and Ivy 2.5.3 and
+// 2.6.0, and Groovy 6.0.1), while the Resolver Ant tasks and JBang do.
+func (s *settings) noMavenSettings(r model.Repository) bool {
+	return r.ReadByIvy() && (s.tool == "ant" || s.tool == "scripts")
+}
+
+// ivyName names the Ivy of a tool in messages.
+func ivyName(tool string) string {
+	if tool == "scripts" {
+		return "Groovy Grape"
+	}
+	return "Ivy"
 }
 
 // credentials returns the credentials for repository id at u; a later
@@ -714,6 +741,15 @@ func (s *settings) unusedMirror(r model.Repository) string {
 // ID, for repositories a Gradle build declared) and JVMUP_REPO_<ID>_*. The
 // note explains a settings.xml server entry that was ignored.
 func (s *settings) credentials(id string, u *url.URL, declared bool) (server, string) {
+	return s.repoCredentials(model.Repository{ID: id}, u, declared)
+}
+
+// repoCredentials is credentials for repository repo: Ivy's <credentials>
+// go only to repositories read through Ivy, and a repository that Ivy
+// reads in an Ant or script build gets no settings.xml server
+// (noMavenSettings).
+func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared bool) (server, string) {
+	id := repo.ID
 	var c server
 	// ~/.netrc (Bazel), matched by host name as Bazel does, comes first:
 	// every other source overrides it.
@@ -737,7 +773,7 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	// password are held back (note says why).
 	withheld := false
 	for _, v := range s.Servers {
-		if v.ID == id {
+		if v.ID == id && !s.noMavenSettings(repo) {
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
@@ -767,7 +803,7 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 			break
 		}
 	}
-	if bc, ok := s.buildCredential(id, u, declared); ok {
+	if bc, ok := s.buildCredential(id, u, declared, repo.ReadByIvy()); ok {
 		c = bc
 	} else if s.gradle != nil && declared && gradleIdentity(id) {
 		user, hasUser := s.gradle[id+"Username"]
@@ -787,7 +823,7 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional, c.coursierRedirects = "", false, false
+		c.realm, c.optional, c.coursierRedirects, c.ivy = "", false, false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
@@ -810,14 +846,16 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 
 // buildCredential returns the credentials the build tool resolved for the
 // repository: by its ID when it was declared (not a mirror) and, if the entry
-// names a host, is on that host; else by host.
+// names a host, is on that host; else by host. Ivy's entries count only for
+// a repository read through Ivy (ivy); which of a host's entries is sent is
+// decided by the challenge (ivyFor).
 // Entries without a username or a header are ignored.
-func (s *settings) buildCredential(id string, u *url.URL, declared bool) (server, bool) {
+func (s *settings) buildCredential(id string, u *url.URL, declared, ivy bool) (server, bool) {
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
 		// (urlUserinfo), never as the build's credentials.
-		if bc.Empty() || bc.FromURL != "" {
+		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy {
 			continue
 		}
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())
@@ -899,8 +937,27 @@ func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
 
 func fromBuild(bc model.Credential) server {
 	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
-		source: bc.Source, realm: bc.Realm, optional: bc.Optional, challenge: bc.ChallengeCharset,
+		source: bc.Source, realm: bc.Realm, optional: bc.Optional, ivy: bc.Ivy,
 		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly}
+}
+
+// ivyFor returns the Ivy entry for u's host (on any port) whose realm is
+// exactly realm, "" for a challenge that names none, as Ivy's
+// CredentialsStore looks up realm@host; the last of equal entries wins.
+// The realms of the host's entries are returned for messages.
+func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realms []string) {
+	for _, bc := range s.build {
+		if !bc.Ivy || bc.Empty() || !strings.EqualFold(bc.Host, u.Hostname()) {
+			continue
+		}
+		if !slices.Contains(realms, bc.Realm) {
+			realms = append(realms, bc.Realm)
+		}
+		if bc.Realm == realm {
+			cred, ok = fromBuild(bc), true
+		}
+	}
+	return cred, ok, realms
 }
 
 // coursierFor returns the first coursier credential for u with this realm

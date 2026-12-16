@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -321,10 +322,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 			}
 		}
 	}
-	// The ID is part of the key: two IDs on one URL may carry different credentials.
-	// So is the way the tool reads it: Ivy and coursier may share a
-	// repository and send its credentials differently.
-	k := key{fmt.Sprint(repo.ChallengeCharset) + ":" + repoKey(repo), group, artifact}
+	k := key{repoKey(repo), group, artifact}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -375,6 +373,18 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	}
 }
 
+// repoKey identifies repository repo in the per-run caches of lookups and
+// POMs. The ID is part of it: two IDs on one URL may carry different
+// credentials. So is the client the tool reads it with: Ivy and coursier
+// may share a repository and send its credentials differently, and a
+// failure of one must not stand for the other. So is whether this
+// declaration had credentials in its URL or query (another of the same
+// repository may not, model.Repository's URLUserinfo and
+// QueryCredentials).
+func repoKey(repo model.Repository) string {
+	return repo.Client + ":" + fmt.Sprint(repo.URLUserinfo) + ":" + repo.QueryCredentials + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/")
+}
+
 // sentKey marks a request with the credentials sent with it.
 type sentKey struct{}
 
@@ -410,7 +420,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	} else if user, pass, ok := c.settings.urlUserinfo(repo, declared); ok {
 		userinfo, hasUserinfo = w.userinfoCredentials(user, pass)
 	}
-	cred, note := c.settings.credentials(repo.ID, u, declared)
+	cred, note := c.settings.repoCredentials(repo, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
 	}
@@ -432,6 +442,32 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		return nil, "", err
 	}
 	switch {
+	case held && cred.ivy:
+		// Ivy answers only a 401, through its Authenticator (the JDK) or
+		// credentials provider (HttpClient), with the entry for exactly the
+		// challenge's realm, in the charset the challenge asks for when the
+		// JDK sends it.
+		challenges := resp.Header.Values("WWW-Authenticate")
+		realm, basic := basicChallenge(challenges)
+		if resp.StatusCode != http.StatusUnauthorized {
+			cred = server{}
+			break
+		}
+		ic, ok, realms := c.settings.ivyFor(u, realm)
+		if !basic || !ok {
+			note = ivyNote(cred, realms, realm, basic)
+			cred = server{}
+			break
+		}
+		cred = ic
+		if utf, changed := w.followChallenge(cred, challenges); changed {
+			w = utf
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp, err = c.send(ctx, w, u, cred); err != nil {
+			return nil, "", err
+		}
 	case held:
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
 		if !c.asksForCredentials(resp.StatusCode) {
@@ -462,9 +498,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	// The JDK and sbt's Ivy answer a challenge for UTF-8 with UTF-8.
 	if resp.StatusCode == http.StatusUnauthorized && cred.sends() {
-		wc := w
-		wc.challenge = wc.challenge || cred.challenge
-		if utf, changed := wc.followChallenge(cred, resp.Header.Values("WWW-Authenticate")); changed {
+		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate")); changed {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if resp, err = c.send(ctx, utf, u, cred); err != nil {
@@ -562,6 +596,42 @@ func heldNote(cred server, realm string) string {
 		asked = fmt.Sprintf("asked for realm %q", realm)
 	}
 	return fmt.Sprintf("credentials from %s not sent: they are for realm %q and the repository %s", cred.source, cred.realm, asked)
+}
+
+// ivyNote explains Ivy credentials that were not sent: no entry of the
+// host has the challenge's realm. Realms are not secrets.
+func ivyNote(cred server, realms []string, realm string, basic bool) string {
+	quoted := make([]string, len(realms))
+	for i, r := range realms {
+		quoted[i] = strconv.Quote(r)
+		if r == "" {
+			quoted[i] = "no realm"
+		}
+	}
+	asked := "asked for no Basic authentication"
+	switch {
+	case basic && realm == "":
+		asked = "named no realm"
+	case basic:
+		asked = fmt.Sprintf("asked for realm %q", realm)
+	}
+	return fmt.Sprintf("credentials from %s not sent: Ivy sends an entry only for exactly the realm of the challenge; the entries for this host are for %s and the repository %s", cred.source, strings.Join(quoted, ", "), asked)
+}
+
+// basicChallenge returns the realm of the first Basic challenge, "" when it
+// names none, and whether there is one.
+func basicChallenge(challenges []string) (realm string, ok bool) {
+	for _, ch := range challenges {
+		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
+		if !strings.EqualFold(scheme, "Basic") {
+			continue
+		}
+		if m := realmParam.FindStringSubmatch(params); m != nil {
+			return m[1], true
+		}
+		return "", true
+	}
+	return "", false
 }
 
 // basicRealm returns the realm of a Basic challenge.
@@ -792,12 +862,4 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		return nil, nil
 	}
 	return rel, nil
-}
-
-// repoKey names what a lookup in repo is sent with: the ID (two IDs on one
-// URL may carry different credentials), the layout, the URL, and whether
-// this declaration had credentials in its URL (another of the same
-// repository may not, model.Repository.URLUserinfo).
-func repoKey(repo model.Repository) string {
-	return fmt.Sprint(repo.URLUserinfo) + ":" + repo.QueryCredentials + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/")
 }

@@ -178,7 +178,10 @@ func Defaults() []model.Repository {
 }
 
 // AddRepository appends a repository, or replaces the URL of the one with the
-// same ID in place. Credentials in the URL are removed.
+// same ID in place. The user and password written into the URL stay, as
+// written: Leiningen and the Clojure CLI send them (observed with
+// Leiningen 2.13.1 and Clojure CLI 1.12.8.1686), and extract.MoveUserinfo
+// takes them out of the model for the lookups.
 func AddRepository(repos []model.Repository, id, raw string) ([]model.Repository, error) {
 	u, err := redact.Repository(raw)
 	if redact.Refused(err) {
@@ -187,7 +190,7 @@ func AddRepository(repos []model.Repository, id, raw string) ([]model.Repository
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return repos, fmt.Errorf("repository %q: unsupported URL", id)
 	}
-	r := model.Repository{ID: id, URL: u.String()}
+	r := model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), raw)}
 	for i := range repos {
 		if repos[i].ID == id {
 			repos[i] = r

@@ -81,17 +81,23 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 	e2eHome(t, nil)
 	var mu sync.Mutex
 	seen := map[string][]string{}
+	// Every request is recorded, "" for one without Authorization, so that
+	// "not sent" is told apart from "not asked" (#43).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Basic ")
-		if !ok {
+		header := r.Header.Get("Authorization")
+		got := header
+		if auth, ok := strings.CutPrefix(header, "Basic "); ok {
+			b, _ := base64.StdEncoding.DecodeString(auth)
+			got = hex.EncodeToString(b)
+		}
+		mu.Lock()
+		seen[r.URL.Path] = append(seen[r.URL.Path], got)
+		mu.Unlock()
+		if header == "" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		b, _ := base64.StdEncoding.DecodeString(auth)
-		mu.Lock()
-		seen[r.URL.Path] = append(seen[r.URL.Path], hex.EncodeToString(b))
-		mu.Unlock()
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -115,12 +121,14 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			var want []string
-			if tc.want != "" {
-				want = []string{tc.want}
+			// One request for the metadata; for sbt, which sends no
+			// userinfo, one without Authorization.
+			got, asked := seen["/m2/org/e2e/lib/maven-metadata.xml"]
+			if !asked {
+				t.Fatalf("the metadata was not asked for; requests %q", seen)
 			}
-			if got := seen["/m2/org/e2e/lib/maven-metadata.xml"]; !slices.Equal(got, want) {
-				t.Errorf("Authorization %q, want %q", got, want)
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("Authorization %q, want %q", got, []string{tc.want})
 			}
 		})
 	}

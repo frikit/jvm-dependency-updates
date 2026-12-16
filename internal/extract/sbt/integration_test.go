@@ -220,7 +220,7 @@ func TestIntegrationIvy(t *testing.T) {
 		got := map[string]bool{}
 		for _, m := range p.Modules {
 			for _, r := range m.Repositories {
-				got[m.Name] = got[m.Name] || r.ChallengeCharset
+				got[m.Name] = got[m.Name] || r.Client == model.ClientIvy
 			}
 		}
 		return got

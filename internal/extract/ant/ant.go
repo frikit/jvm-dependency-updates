@@ -38,7 +38,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if err != nil {
 		return nil, err
 	}
-	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}, repoDefs: map[string]located{}}
+	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}, repoDefs: map[string]located{}, paths: map[string]located{}}
 	buildFile := filepath.Join(root, "build.xml")
 	b.props.define("basedir", root)
 	b.props.define("ant.file", buildFile)
@@ -74,6 +74,12 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		deps = append(deps, b.ivyDeps...)
 		p.Warnings = append(p.Warnings, settings.warnings...)
+		// Ivy reads its repositories with the JDK's HTTP client or with
+		// Apache HttpClient, as its class path decides.
+		client := b.ivyClient()
+		for i := range settings.repos {
+			settings.repos[i].Client = client
+		}
 		if len(settings.credentials) > 0 {
 			p.Build = &model.BuildConfig{Credentials: settings.credentials}
 		}
@@ -111,6 +117,10 @@ type build struct {
 	tasks       []located          // resolve tasks
 	ivySettings string
 	warnings    []string
+	// taskdefs are the <taskdef> and <typedef> elements, paths the <path>
+	// elements by id: they give Ivy's class path (ivyClient).
+	taskdefs []located
+	paths    map[string]located
 }
 
 type located struct {
@@ -209,6 +219,12 @@ func (b *build) walk(file string, n *node) error {
 				}
 			}
 			continue
+		case "taskdef", "typedef":
+			b.taskdefs = append(b.taskdefs, located{file, c})
+		case "path":
+			if id := c.attr("id"); id != "" {
+				b.paths[id] = located{file, c}
+			}
 		case "pom":
 			if c.attr("file") != "" {
 				b.warn(file, c.line, "dependencies in %s are not read here; check it with jvmup --tool maven", c.attr("file"))

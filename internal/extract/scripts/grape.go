@@ -1,0 +1,139 @@
+package scripts
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/ant"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// What the Grape settings are found with; tests replace them.
+var (
+	lookupEnv = os.LookupEnv
+	userHome  = os.UserHomeDir
+)
+
+// grapeState holds the Ivy settings that Groovy's Grape reads for every
+// script of a run, read once.
+type grapeState struct {
+	root            string
+	skipCredentials bool
+	read            bool
+	repos           []model.Repository
+	credentials     []model.Credential
+	warnings        []string
+	// incomplete says why Grape may read repositories jvmup does not know
+	// (model.Module's RepositoriesIncomplete).
+	incomplete string
+}
+
+// repositories returns the repositories of Grape's settings: Maven Central
+// for Groovy's packaged settings (defaultGrapeConfig.xml, whose chain ends
+// in it), else the Maven-layout resolvers of the user's settings file,
+// which replaces them, with its <credentials>.
+func (g *grapeState) repositories() []model.Repository {
+	if !g.read {
+		g.read = true
+		g.load()
+	}
+	return append([]model.Repository(nil), g.repos...)
+}
+
+func (g *grapeState) load() {
+	g.repos = []model.Repository{model.MavenCentral}
+	file, vars, unseen := grapeConfig(g.root)
+	if unseen != "" {
+		g.incomplete = unseen
+		g.warnings = append(g.warnings, unseen)
+	}
+	if file == "" {
+		return
+	}
+	s, err := ant.ReadIvySettings(file, vars, g.skipCredentials)
+	if err != nil {
+		// Groovy loads its packaged settings instead.
+		g.warnings = append(g.warnings, fmt.Sprintf("Grape settings %s cannot be read, so Groovy's default settings are used: %v", file, err))
+		return
+	}
+	g.repos, g.credentials = s.Repositories, s.Credentials
+	g.warnings = append(g.warnings, s.Warnings...)
+}
+
+// grapeConfig returns the Ivy settings file Grape reads, "" for Groovy's
+// packaged settings, the Ivy variables it is read with (user.home and
+// user.home.url), and why jvmup cannot read the settings Grape reads, as
+// GrapeIvy in Groovy 6.0.1 finds it: the system
+// property grape.config (a file, relative to the scripts' folder here;
+// "default" and "relaxed" name packaged settings; a missing file gives the
+// packaged default), else grapeConfig.xml in grape.root, else in
+// groovy.root, else in ~/.groovy. The system properties are those of
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS, which the groovy
+// launcher passes on; -D options on its command line are not seen.
+func grapeConfig(root string) (file string, vars map[string]string, unseen string) {
+	props, _ := extract.LauncherProperties(lookupEnv)
+	opts, _ := lookupEnv("JAVA_OPTS")
+	// The launcher splits JAVA_OPTS at white space, without quotes.
+	extract.SystemProperties(props, strings.Fields(opts))
+	home := props["user.home"]
+	if home == "" {
+		home, _ = userHome()
+	}
+	vars = map[string]string{"user.home": home}
+	if u := fileURL(home); u != "" {
+		vars["user.home.url"] = u
+	}
+	resolve := func(p string) string {
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(root, p)
+	}
+	if gc, ok := props["grape.config"]; ok && gc != "" {
+		switch {
+		case gc == "default" || gc == "relaxed":
+			return "", vars, ""
+		case strings.HasPrefix(gc, "classpath:"):
+			return "", vars, "Grape reads its settings from Groovy's class path (grape.config=" + gc + "), which jvmup cannot read; it looks in Maven Central only"
+		}
+		if f := resolve(gc); isFile(f) {
+			return f, vars, ""
+		}
+		return "", vars, ""
+	}
+	dir := props["grape.root"]
+	if dir == "" {
+		dir = props["groovy.root"]
+	}
+	if dir == "" {
+		if home == "" {
+			return "", vars, ""
+		}
+		dir = filepath.Join(home, ".groovy")
+	}
+	if f := filepath.Join(resolve(dir), "grapeConfig.xml"); isFile(f) {
+		return f, vars, ""
+	}
+	return "", vars, ""
+}
+
+func isFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// fileURL is Java's File.toURI() of an absolute folder, without the
+// trailing slash, as GrapeIvy sets user.home.url.
+func fileURL(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	p := filepath.ToSlash(dir)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file:" + strings.TrimSuffix(p, "/")
+}

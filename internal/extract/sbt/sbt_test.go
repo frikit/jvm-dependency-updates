@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 const sample = `{"sbtVersion":"1.9.9","modules":[{"name":"core","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13",
@@ -217,14 +218,55 @@ func TestIvy(t *testing.T) {
 	}
 	got := map[string]bool{}
 	for _, m := range toModel("/build", &raw).Modules {
-		got[m.Name] = m.Repositories[0].ChallengeCharset
+		got[m.Name] = m.Repositories[0].Client == model.ClientIvy
 	}
 	if want := map[string]bool{"a": true, "b": false, "c": false, metaModule: false}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Ivy repositories %v, want %v", got, want)
 	}
 	f := false
 	raw.Meta.UseCoursier = &f
-	if m := toModel("/build", &raw).Modules[3]; m.Name != metaModule || !m.Repositories[0].ChallengeCharset {
+	if m := toModel("/build", &raw).Modules[3]; m.Name != metaModule || m.Repositories[0].Client != model.ClientIvy {
 		t.Errorf("a meta-build with useCoursier := false: %+v", m)
+	}
+}
+
+// sbt-scalafmt fetches scalafmt with coursier whatever useCoursier says:
+// when the meta-build resolves with Ivy, scalafmt goes to a module of its
+// own whose repositories coursier reads (#43).
+func TestScalafmtWithIvyMetaBuild(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.8.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, useCoursier := range []bool{true, false} {
+		var raw rawExport
+		if err := json.Unmarshal([]byte(`{"sbtVersion":"1.11.7",
+			"meta":{"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],
+				"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]}}`), &raw); err != nil {
+			t.Fatal(err)
+		}
+		raw.Meta.UseCoursier = &useCoursier
+		p := toModel(dir, &raw)
+		addScalafmt(p, dir, &raw)
+		found := false
+		for _, m := range p.Modules {
+			for _, d := range m.Dependencies {
+				if d.Name != "scalafmt" {
+					continue
+				}
+				found = true
+				if want := map[bool]string{true: metaModule, false: scalafmtModule}[useCoursier]; m.Name != want {
+					t.Errorf("useCoursier %v: scalafmt in module %q, want %q", useCoursier, m.Name, want)
+				}
+				for _, r := range m.Repositories {
+					if r.Client != "" {
+						t.Errorf("useCoursier %v: scalafmt looked up through %s in %s", useCoursier, r.Client, r.URL)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Errorf("useCoursier %v: no scalafmt row", useCoursier)
+		}
 	}
 }

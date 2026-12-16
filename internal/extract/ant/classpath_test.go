@@ -1,0 +1,143 @@
+package ant
+
+import (
+	"archive/zip"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// Tests never read the real ANT_HOME, ~/.ant/lib or the ant on PATH.
+func TestMain(m *testing.M) {
+	noClasspath()
+	os.Exit(m.Run())
+}
+
+func noClasspath() {
+	lookupEnv = func(string) (string, bool) { return "", false }
+	userHome = func() (string, error) { return "", errors.New("no home") }
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+}
+
+// writeJar writes a jar holding the classes.
+func writeJar(t *testing.T, path string, classes ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	for _, c := range classes {
+		if _, err := w.Create(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+}
+
+var (
+	ivy26      = []string{ivyClass, ivy25Class}
+	ivy24      = []string{ivyClass}
+	httpClient = []string{httpClientClass}
+)
+
+// Ivy 2.5 and later read the repositories with Apache HttpClient 4 when
+// its class loader finds HttpClient: on Ant's own class path ($ANT_HOME/lib,
+// ~/.ant/lib, -lib, CLASSPATH), or on the <taskdef> class path when Ivy is
+// loaded from there too (#43; observed with Ant 1.10.18, Ivy 2.5.3 and
+// 2.6.0 and HttpClient 4.5.14).
+func TestIvyClient(t *testing.T) {
+	t.Cleanup(noClasspath)
+	const ivyXML = `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="1"/></dependencies></ivy-module>`
+	taskdef := func(cp string) string {
+		return `<project xmlns:ivy="antlib:org.apache.ivy.ant">` + cp + `<target name="r"><ivy:resolve/></target></project>`
+	}
+	byRef := taskdef(`<path id="ivy.lib.path"><fileset dir="lib" includes="*.jar"/></path>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="ivy.lib.path"/>`)
+	byAttr := taskdef(`<property name="ivy.jar" value="lib/ivy.jar"/>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${ivy.jar}"/>`)
+	nested := taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant">
+<classpath><pathelement location="lib/ivy.jar"/><fileset dir="hc"><include name="**/*.jar"/></fileset></classpath></taskdef>`)
+	for _, tc := range []struct {
+		name    string
+		build   string
+		jars    map[string][]string // relative to the build, or under "home/", "anthome/", "extra/"
+		env     map[string]string
+		antPath bool // ant on PATH, a Homebrew-style link to anthome/libexec
+		want    string
+	}{
+		{"no HttpClient", byRef, map[string][]string{"lib/ivy.jar": ivy26}, nil, false, model.ClientIvy},
+		{"the taskdef class path", byRef, map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"a nested class path", nested, map[string][]string{"lib/ivy.jar": ivy26, "hc/sub/httpclient-4.5.14.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"ANT_HOME/lib", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "anthome/lib/httpclient.jar": httpClient}, map[string]string{"ANT_HOME": "anthome"}, false, model.ClientIvyHTTPClient},
+		{"the ant on PATH", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "anthome/libexec/lib/ant-launcher.jar": nil, "anthome/libexec/lib/httpclient.jar": httpClient}, nil, true, model.ClientIvyHTTPClient},
+		{"~/.ant/lib", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "home/.ant/lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"-nouserlib", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "home/.ant/lib/httpclient.jar": httpClient}, map[string]string{"ANT_ARGS": "-nouserlib"}, false, model.ClientIvy},
+		{"-lib in ANT_ARGS", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "extra/httpclient.jar": httpClient}, map[string]string{"ANT_ARGS": "-lib extra"}, false, model.ClientIvyHTTPClient},
+		{"CLASSPATH", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "extra/httpclient.jar": httpClient}, map[string]string{"CLASSPATH": "extra/httpclient.jar"}, false, model.ClientIvyHTTPClient},
+		{"-noclasspath", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "extra/httpclient.jar": httpClient}, map[string]string{"CLASSPATH": "extra/httpclient.jar", "ANT_ARGS": "-noclasspath"}, false, model.ClientIvy},
+		// Ant's class loaders ask their parent first: Ivy on Ant's class
+		// path does not see the taskdef's jars.
+		{"Ivy on Ant's class path", byRef, map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient, "extra/ivy.jar": ivy26}, map[string]string{"ANT_ARGS": "-lib extra"}, false, model.ClientIvy},
+		{"Ivy before 2.5", byRef, map[string][]string{"lib/ivy.jar": ivy24, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		{"another taskdef", taskdef(`<taskdef name="x" classname="com.example.X" classpath="lib/httpclient.jar"/>`), map[string][]string{"lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, map[string]string{"ivy.xml": ivyXML, "build.xml": tc.build})
+			for jar, classes := range tc.jars {
+				writeJar(t, filepath.Join(dir, filepath.FromSlash(jar)), classes...)
+			}
+			lookupEnv = func(name string) (string, bool) {
+				v, ok := tc.env[name]
+				switch name {
+				case "ANT_HOME", "CLASSPATH":
+					if ok {
+						v = filepath.Join(dir, v)
+					}
+				case "ANT_ARGS":
+					if v == "-lib extra" {
+						v = "-lib " + filepath.Join(dir, "extra")
+					}
+				}
+				return v, ok
+			}
+			userHome = func() (string, error) { return filepath.Join(dir, "home"), nil }
+			lookPath = func(string) (string, error) { return "", errors.New("not found") }
+			if tc.antPath {
+				if runtime.GOOS == "windows" {
+					t.Skip("symbolic links")
+				}
+				// Homebrew links bin/ant to a script beside libexec, which
+				// holds the installation.
+				os.MkdirAll(filepath.Join(dir, "anthome", "bin"), 0o755)
+				os.WriteFile(filepath.Join(dir, "anthome", "bin", "ant"), []byte("#!/bin/sh\nexec libexec/bin/ant\n"), 0o755)
+				os.MkdirAll(filepath.Join(dir, "path"), 0o755)
+				link := filepath.Join(dir, "path", "ant")
+				if err := os.Symlink(filepath.Join(dir, "anthome", "bin", "ant"), link); err != nil {
+					t.Fatal(err)
+				}
+				lookPath = func(string) (string, error) { return link, nil }
+			}
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repos := module(t, got, "ivy").Repositories
+			if len(repos) != 1 || repos[0].Client != tc.want {
+				t.Errorf("repositories %+v, want client %q", repos, tc.want)
+			}
+		})
+	}
+}

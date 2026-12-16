@@ -552,6 +552,13 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{name: "sbt", tool: "sbt", want: nil},
 		{name: "sbt with Ivy", tool: "sbt", ivy: true, want: nil},
 		{name: "Groovy Grape (observed with Groovy 6.0.1)", tool: "scripts", ivy: true, want: nil},
+		// #43: observed with Leiningen 2.13.1, Clojure CLI 1.12.8.1686 and
+		// JBang 0.145.0.
+		{name: "Leiningen: userinfo wins over :username and :password", tool: "leiningen", build: build, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{name: "Clojure CLI: userinfo wins over the settings.xml server", tool: "clojure", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{name: "JBang: decoded, ISO-8859-1", tool: "scripts", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{name: "JBang: the settings.xml server wins", tool: "scripts", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
+		{name: "Ant's Ivy", tool: "ant", ivy: true, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
 	} {
 		for _, moved := range []bool{false, true} {
@@ -571,7 +578,7 @@ func TestUserinfoOnTheWire(t *testing.T) {
 					t.Setenv("JVMUP_REPO_CORP_PASSWORD", "v")
 				}
 				p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
-					{ID: "corp", URL: strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/", ChallengeCharset: tc.ivy}}}}}
+					{ID: "corp", URL: strings.Replace(srv.URL, "://", "://"+userinfo+"@", 1) + "/m2/", Client: ivyClient(tc.ivy)}}}}}
 				if tc.build != nil {
 					p.Build = tc.build()
 				}
@@ -662,7 +669,7 @@ func TestChallengeCharset(t *testing.T) {
 	latin1, utf8 := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
 	cred := model.Credential{RepositoryID: "corp", Username: wireUser, Password: wirePass, Source: "src"}
 	ivyCred := cred
-	ivyCred.ChallengeCharset = true
+	ivyCred.RepositoryID, ivyCred.Ivy, ivyCred.Realm = "", true, "r"
 	for _, tc := range []struct {
 		name, tool, version, challenge string
 		build                          *model.BuildConfig
@@ -682,8 +689,10 @@ func TestChallengeCharset(t *testing.T) {
 			want: [][]string{{latin1}}},
 		{name: "sbt with coursier", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{utf8}}, ok: true},
-		{name: "Ant: Ivy's credentials", tool: "ant", challenge: `Basic charset=UTF-8 , realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{ivyCred}},
-			want: [][]string{{latin1}, {utf8}}, ok: true},
+		{name: "Ant: Ivy's credentials, after the challenge", tool: "ant", challenge: `Basic charset=UTF-8 , realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{ivyCred}}, ivy: true,
+			want: [][]string{nil, {utf8}}, ok: true},
+		{name: "Ant: Ivy's credentials, no charset", tool: "ant", challenge: `Basic realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{ivyCred}}, ivy: true,
+			want: [][]string{nil, {latin1}}},
 		{name: "Ant: other credentials", tool: "ant", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{latin1}}},
 		{name: "Maven", tool: "maven", version: "3.10.3", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
@@ -697,8 +706,15 @@ func TestChallengeCharset(t *testing.T) {
 				t.Setenv("JVMUP_REPO_CORP_USERNAME", wireUser)
 				t.Setenv("JVMUP_REPO_CORP_PASSWORD", wirePass)
 			}
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Build: tc.build})
-			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", ChallengeCharset: tc.ivy}, "g", "a")
+			build := tc.build
+			if build != nil && build.Credentials[0].Ivy {
+				// Ivy's entries are keyed by host.
+				ic := build.Credentials[0]
+				ic.Host = "127.0.0.1"
+				build = &model.BuildConfig{Credentials: []model.Credential{ic}}
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Build: build})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: ivyClient(tc.ivy)}, "g", "a")
 			if (err == nil) != tc.ok {
 				t.Errorf("error %v", err)
 			}
@@ -718,29 +734,31 @@ func TestChallengeCharsetPerRepository(t *testing.T) {
 	srv, seen := wireRepo(t, `Basic realm="r", charset="UTF-8"`, utf8)
 	cred := model.Credential{Host: strings.TrimPrefix(srv.URL, "http://"), Username: wireUser, Password: wirePass, Source: "src"}
 	home := t.TempDir()
-	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>` + srv.URL + `/m2/</url></mirror></mirrors></settings>`})
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors><mirror><id>m</id><mirrorOf>https://elsewhere.invalid/m2</mirrorOf><url>` + srv.URL + `/m2/</url></mirror></mirrors></settings>`})
+	t.Setenv("COURSIER_MAVEN_SETTINGS", "")
+	t.Setenv("CS_MAVEN_HOME", "")
+	t.Setenv("MAVEN_HOME", "")
 	for _, tc := range []struct {
-		name string
-		tool string
-		want [][]string
+		name, version string
+		mirrored      bool
+		want          [][]string
 	}{
-		{"sbt", "sbt", [][]string{{latin1}, {utf8}, {utf8}}},
-		{"a mirror", "scripts", [][]string{{latin1}, {utf8}, {latin1}}},
+		{"sbt", "1.11.7", false, [][]string{{latin1}, {utf8}, {utf8}}},
+		{"a mirror", "1.13.2", true, [][]string{{latin1}, {utf8}, {utf8}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := len(seen())
-			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
-			ivy := model.Repository{ID: "corp", URL: "https://elsewhere.invalid/m2/", ChallengeCharset: true}
-			if tc.tool == "sbt" {
-				ivy.URL = srv.URL + "/m2/"
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version, Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+			ivy := model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}
+			if tc.mirrored {
+				ivy.URL = "https://elsewhere.invalid/m2/"
 			}
 			other := ivy
-			other.ChallengeCharset = false
+			other.Client = ""
 			if _, err := c.Versions(t.Context(), ivy, "g", "a"); err != nil {
 				t.Fatal(err)
 			}
-			_, err := c.Versions(t.Context(), other, "g", "a")
-			if (err == nil) != (tc.tool == "sbt") {
+			if _, err := c.Versions(t.Context(), other, "g", "a"); err != nil {
 				t.Errorf("error %v", err)
 			}
 			if got := seen()[before:]; !reflect.DeepEqual(got, tc.want) {
@@ -846,4 +864,12 @@ func TestMirrorUserinfoWithQuery(t *testing.T) {
 	if got := seen(); len(got) == 0 || !slices.Equal(got[0], []string{hex.EncodeToString([]byte("u:p"))}) {
 		t.Errorf("Authorization %q, want u:p", got)
 	}
+}
+
+// ivyClient is model.ClientIvy when ivy is set.
+func ivyClient(ivy bool) string {
+	if ivy {
+		return model.ClientIvy
+	}
+	return ""
 }

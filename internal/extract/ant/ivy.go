@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -144,15 +145,16 @@ func (s *ivySettings) ibiblio(file string, n *node) {
 }
 
 // credential reads <credentials host="h" realm="r" username="u" passwd="p"/>.
-// Ivy matches the host on any port and picks the realm from the server's
-// challenge; jvmup sends credentials up front without a realm, so it keeps
-// the last entry for each host.
+// Ivy keeps one entry per realm and host, the last one read, and sends it,
+// on any port of that host, only after a 401 whose challenge names exactly
+// that realm (an entry without a realm answers a challenge that names none;
+// observed with Ivy 2.5.3 and 2.6.0, and with Groovy 6.0.1's Grape).
 func (s *ivySettings) credential(file string, n *node) {
 	if n.attr("host") == "" || n.attr("username") == "" {
 		return
 	}
 	values := map[string]string{}
-	for _, attr := range []string{"host", "username", "passwd"} {
+	for _, attr := range []string{"host", "realm", "username", "passwd"} {
 		v, unresolved := s.props.expandExact(n.attr(attr))
 		if unresolved != "" {
 			// The partly expanded value may hold a secret: name the property only.
@@ -166,12 +168,14 @@ func (s *ivySettings) credential(file string, n *node) {
 	if host == "" || values["username"] == "" {
 		return
 	}
-	s.credentials = slices.DeleteFunc(s.credentials, func(c model.Credential) bool { return c.Host == host })
-	// Ivy answers a challenge through the JDK's Authenticator, which sends
-	// UTF-8 when the challenge asks for it (observed with Ivy 2.6.0 in
-	// Groovy's Grape on JDK 21).
-	s.credentials = append(s.credentials, model.Credential{Host: host, Username: values["username"], Password: values["passwd"],
-		ChallengeCharset: true, Source: filepath.Base(file) + " credentials for host " + host})
+	realm := values["realm"]
+	s.credentials = slices.DeleteFunc(s.credentials, func(c model.Credential) bool { return c.Host == host && c.Realm == realm })
+	source := filepath.Base(file) + " credentials for host " + host
+	if realm != "" {
+		source += " and realm " + strconv.Quote(realm)
+	}
+	s.credentials = append(s.credentials, model.Credential{Host: host, Realm: realm, Username: values["username"], Password: values["passwd"],
+		Ivy: true, Source: source})
 }
 
 // readIvy returns the dependencies of an ivy.xml file.

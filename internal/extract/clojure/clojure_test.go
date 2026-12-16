@@ -116,7 +116,7 @@ func TestRepositories(t *testing.T) {
 	}{
 		{"defaults", ``, []model.Repository{model.MavenCentral, model.Clojars}, 0},
 		{"added and redacted", `:mvn/repos {"corp" {:url "https://user:secret@repo.example.com/maven"}}`,
-			[]model.Repository{model.MavenCentral, model.Clojars, {ID: "corp", URL: "https://repo.example.com/maven"}}, 0},
+			[]model.Repository{model.MavenCentral, model.Clojars, {ID: "corp", URL: "https://repo.example.com/maven", URLUserinfo: true}}, 0},
 		{"override by name", `:mvn/repos {"central" {:url "https://mirror.example.com/central/"}}`,
 			[]model.Repository{{ID: "central", URL: "https://mirror.example.com/central/"}, model.Clojars}, 0},
 		{"removed with nil", `:mvn/repos {"clojars" nil}`, []model.Repository{model.MavenCentral}, 0},
@@ -124,6 +124,14 @@ func TestRepositories(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+tc.repos+`}`)
+			// The Clojure CLI sends a URL's userinfo (#43): the export keeps
+			// it, and the rule every model goes through moves it to the
+			// build's credentials.
+			extract.MoveUserinfo(p)
+			if strings.Contains(tc.repos, "user:secret@") && (p.Build == nil || len(p.Build.Credentials) != 1 ||
+				!p.Build.Credentials[0].Equal(model.Credential{RepositoryID: "corp", Username: "user", Password: "secret", FromURL: "https://repo.example.com/maven", Source: "the repository URL"})) {
+				t.Errorf("build %+v", p.Build)
+			}
 			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %+v", got)
 			}
