@@ -10,8 +10,6 @@ import (
 // The integration tests run real build tools against local test servers;
 // their entries in the user's dependency caches are removed afterwards (#47).
 func TestMain(m *testing.M) {
-	done := testcache.Use()
-	code := m.Run()
-	done()
+	code := testcache.Run(m)
 	os.Exit(code)
 }

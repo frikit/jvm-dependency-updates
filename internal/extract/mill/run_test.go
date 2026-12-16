@@ -39,9 +39,7 @@ func TestMillCommand(t *testing.T) {
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_MILL") {
 	case "":
-		done := testcache.Use()
-		code := m.Run()
-		done()
+		code := testcache.Run(m)
 		os.Exit(code)
 	case "version":
 		child := exec.Command(os.Args[0])

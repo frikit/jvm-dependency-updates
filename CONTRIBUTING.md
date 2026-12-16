@@ -62,8 +62,12 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   user cache folder (`~/Library/Caches` on macOS, `~/.cache` on Linux). The
   test servers' entries there are pruned when no other test process is
   using the folder (a file lock; not on Windows). If that folder is reached
-  through a link, has a space in its path or cannot be locked, each test
-  process uses a private cache in the temp folder instead. Public dependencies are downloaded into it
+  through a link or junction, has a space in its path or cannot be locked,
+  each test process uses a private cache in the temp folder instead; if
+  that cannot be made either (a temp folder with a space: set `TMPDIR`), the
+  integration tests stop rather than use your cache. `-Dsbt.coursier.home`
+  and `-Dcoursier.cache` in your `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `JAVA_OPTS` and `SBT_OPTS` are left out of the test run. Public dependencies are downloaded into it
   once, so the first run is slow (give `go test` a `-timeout` of 60m); delete
   the folder to reclaim the space. A `COURSIER_CACHE` you set is used as it
   is. Tests that run Maven against a test repository give it a local

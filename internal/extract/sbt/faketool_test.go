@@ -18,9 +18,7 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_TOOL") {
 	case "":
-		done := testcache.Use()
-		code := m.Run()
-		done()
+		code := testcache.Run(m)
 		os.Exit(code)
 	case "fail":
 		fmt.Println("early-message")

@@ -53,10 +53,13 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 		`<parent><groupId>` + group + `</groupId><artifactId>corp-parent</artifactId><version>1.0</version><relativePath/></parent>` +
 		`<artifactId>app</artifactId></project>`})
 
-	// Maven before 3.3.1 reads no maven.config: MAVEN_ARGS too, which jvmup
-	// passes itself to a Maven older than 3.9.
+	// Maven before 3.3.1 reads no maven.config: MAVEN_ARGS too (Maven 3.9),
+	// and MAVEN_OPTS, which every Maven reads, with ~/.mavenrc skipped so
+	// it cannot replace them.
 	local := "-Dmaven.repo.local=.m2-local"
 	t.Setenv("MAVEN_ARGS", local)
+	t.Setenv("MAVEN_OPTS", local)
+	t.Setenv("MAVEN_SKIP_RC", "1")
 
 	// Without the settings file: Maven's line first, then the way out.
 	r := cli(t, "export", "--tool", "maven", dir)

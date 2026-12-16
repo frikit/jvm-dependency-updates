@@ -34,9 +34,7 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(k)
 		}
 	}
-	done := testcache.Use()
-	code := m.Run()
-	done()
+	code := testcache.Run(m)
 	os.RemoveAll(empty)
 	os.Exit(code)
 }

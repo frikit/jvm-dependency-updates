@@ -16,9 +16,12 @@
 // it: every test process holds a file lock on it, shared, and prunes under
 // the exclusive lock. Without file locks (Windows) it is never pruned. When
 // the folder cannot be locked, has a space in its path (the sbt script would
-// split the pin) or is reached through a link (which could lead into a cache
-// of the developer's), the process uses a private cache in the temp folder
-// instead and removes it at the end. A COURSIER_CACHE the developer set is
+// split the pin) or is reached through a link or junction (which could lead
+// into a cache of the developer's), the process uses a private cache in the
+// temp folder instead and removes it at the end; when that cannot be made
+// either, Use fails and the integration tests do not run. JVM options of the
+// developer's that choose another cache are left out of the test process's
+// environment. A COURSIER_CACHE the developer set is
 // used as it is and never pruned. Nothing happens unless JVMUP_INTEGRATION=1,
 // the setting that runs the integration tests, or on CI, which sets up its
 // own caches.
@@ -31,6 +34,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,33 +42,73 @@ import (
 // userCacheDir is os.UserCacheDir; tests replace it.
 var userCacheDir = os.UserCacheDir
 
+// tempBases are the folders a private cache may go in, in order.
+var tempBases = func() []string {
+	bases := []string{os.TempDir()}
+	if runtime.GOOS != "windows" {
+		bases = append(bases, "/tmp")
+	}
+	return bases
+}
+
+// cacheProperties are the JVM properties that choose a coursier cache.
+var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache="}
+
 // Use points the coursier-based tools at the tests' own cache and returns a
-// function to call when the package's tests have run. Call it in TestMain.
-func Use() (done func()) {
+// function to call when the package's tests have run. Call it in TestMain,
+// and stop when it returns an error: then no cache of the tests' own can be
+// set up, and the tools would write to the developer's.
+func Use() (done func(), err error) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" || os.Getenv("CI") != "" || os.Getenv("COURSIER_CACHE") != "" {
-		return func() {}
+		return func() {}, nil
 	}
 	base, err := userCacheDir()
 	if err != nil {
-		return func() {}
+		return nil, fmt.Errorf("testcache: no user cache folder for the integration tests' coursier cache: %w", err)
 	}
 	return use(filepath.Join(base, "jvmup-integration-tests"), runtime.GOOS, os.Getenv, os.Setenv, exec.LookPath)
 }
 
-func use(root, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) func() {
+func use(root, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) (func(), error) {
 	if getenv("COURSIER_CACHE") != "" {
-		return func() {}
+		return func() {}, nil
 	}
-	home, release := choose(root)
+	home, release, err := choose(root)
+	if err != nil {
+		return nil, err
+	}
 	setenv("COURSIER_CACHE", filepath.Join(home, "cache"))
+	// JVM options of the developer's that choose another cache: the sbt
+	// launcher passes JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS after SBT_OPTS,
+	// and Mill and scala-cli read them too.
+	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS"} {
+		if opts, ok := withoutCacheProperties(getenv(name)); ok {
+			setenv(name, opts)
+		}
+	}
 	pinSbt(home, goos, getenv, setenv, lookPath)
-	return release
+	return release, nil
+}
+
+// withoutCacheProperties drops the cache properties from JVM options; ok
+// reports whether there were any.
+func withoutCacheProperties(opts string) (string, bool) {
+	var kept []string
+	dropped := false
+	for _, opt := range strings.Fields(opts) {
+		if slices.ContainsFunc(cacheProperties, func(p string) bool { return strings.HasPrefix(strings.Trim(opt, `"'`), p) }) {
+			dropped = true
+			continue
+		}
+		kept = append(kept, opt)
+	}
+	return strings.Join(kept, " "), dropped
 }
 
 // choose returns the coursier home folder this process uses (its cache is
 // home/cache), locked before anything points at it, and the function that
 // releases it.
-func choose(root string) (home string, release func()) {
+func choose(root string) (home string, release func(), err error) {
 	home = filepath.Join(root, "coursier")
 	cache := filepath.Join(home, "cache")
 	if !strings.ContainsAny(root, " \t") && os.MkdirAll(root, 0o755) == nil &&
@@ -81,36 +125,44 @@ func choose(root string) (home string, release func()) {
 						prune(root, cache)
 					}
 					unlock(f)
-				}
+				}, nil
 			}
 			unlock(f)
 		}
 	}
-	dir, err := os.MkdirTemp("", "jvmup-coursier-")
-	if err != nil {
-		return home, func() {}
-	}
-	return dir, func() { os.RemoveAll(dir) }
-}
-
-// pinSbt puts -Dsbt.coursier.home in SBT_OPTS: sbt takes it over
-// COURSIER_CACHE, also from an SBT_ETC_FILE or sbtopts file, and SBT_OPTS
-// over those (sbt 1.11 and 2.1). On Windows, sbt.bat reads its
-// conf/sbtconfig.txt (proxies, say) only when SBT_OPTS is not set, so that
-// file's options go in front, as sbt.bat would read them (one or more a
-// line, # lines skipped).
-func pinSbt(home, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) {
-	if strings.ContainsAny(home, " \t") {
-		fmt.Fprintf(os.Stderr, "testcache: %s has a space, which the sbt script would split: sbt's own cache settings are not overridden\n", home)
-		return
-	}
-	opts := getenv("SBT_OPTS")
-	if opts == "" && goos == "windows" {
-		if bin, err := lookPath("sbt.bat"); err == nil {
-			opts = sbtConfig(filepath.Join(filepath.Dir(filepath.Dir(bin)), "conf", "sbtconfig.txt"))
+	// A private cache, in a folder whose path the sbt script passes whole.
+	for _, base := range tempBases() {
+		if strings.ContainsAny(base, " \t") {
+			continue
+		}
+		if dir, err := os.MkdirTemp(base, "jvmup-coursier-"); err == nil {
+			return dir, func() { os.RemoveAll(dir) }, nil
 		}
 	}
-	setenv("SBT_OPTS", strings.TrimSpace(opts+" -Dsbt.coursier.home="+home))
+	return "", nil, fmt.Errorf("testcache: %s cannot be used (a link, a space in its path, or no lock) and no private cache could be made in %s: set TMPDIR to a folder without a space", root, strings.Join(tempBases(), " or "))
+}
+
+// pinSbt puts -Dsbt.coursier.home and -Dcoursier.cache in SBT_OPTS: sbt
+// takes them over COURSIER_CACHE, also from an SBT_ETC_FILE or sbtopts file,
+// and SBT_OPTS over those (sbt 1.11 and 2.1). On Windows, sbt.bat reads
+// conf/sbtconfig.txt of SBT_HOME, else of its own folder, (proxies, say) only
+// when SBT_OPTS is not set, so that file's options go in front, as sbt.bat
+// would read them (one or more a line, # lines skipped). home has no space
+// (choose).
+func pinSbt(home, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) {
+	opts, _ := withoutCacheProperties(getenv("SBT_OPTS"))
+	if getenv("SBT_OPTS") == "" && goos == "windows" {
+		sbtHome := getenv("SBT_HOME")
+		if sbtHome == "" {
+			if bin, err := lookPath("sbt.bat"); err == nil {
+				sbtHome = filepath.Dir(filepath.Dir(bin))
+			}
+		}
+		if sbtHome != "" {
+			opts = sbtConfig(filepath.Join(sbtHome, "conf", "sbtconfig.txt"))
+		}
+	}
+	setenv("SBT_OPTS", strings.TrimSpace(opts+" -Dsbt.coursier.home="+home+" -Dcoursier.cache="+filepath.Join(home, "cache")))
 }
 
 // sbtConfig returns the options of an sbtconfig.txt file, joined as sbt.bat
@@ -149,12 +201,13 @@ func prune(root, cache string) {
 	}
 }
 
-// linked reports whether dir, or a folder between root and dir, is a link
-// (or cannot be checked).
+// linked reports whether dir, or a folder between root and dir, is not a
+// plain folder (or cannot be checked).
 func linked(root, dir string) bool {
 	for d := dir; ; d = filepath.Dir(d) {
 		fi, err := os.Lstat(d)
-		if err != nil && !os.IsNotExist(err) || err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// A link, a junction (Windows: not a folder) or anything else.
+		if err != nil && !os.IsNotExist(err) || err == nil && (fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir()) {
 			return true
 		}
 		if d == root || d == filepath.Dir(d) {
@@ -214,4 +267,17 @@ func listening(name string) bool {
 	}
 	c.Close()
 	return true
+}
+
+// Run runs a package's tests with the tests' own cache (Use) and returns the
+// exit code: 1 without running them when that cache cannot be set up.
+func Run(m interface{ Run() int }) int {
+	done, err := Use()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	code := m.Run()
+	done()
+	return code
 }

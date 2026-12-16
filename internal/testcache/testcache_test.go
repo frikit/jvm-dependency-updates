@@ -15,6 +15,15 @@ func fakeEnv(env map[string]string) (func(string) string, func(string, string) e
 		func(k, v string) error { env[k] = v; return nil }
 }
 
+// ok returns use's done function; a test that expects an error calls use
+// itself.
+func ok(done func(), err error) func() {
+	if err != nil {
+		panic(err)
+	}
+	return done
+}
+
 func noSbt(string) (string, error) { return "", errors.New("no sbt") }
 
 func mkdirs(t *testing.T, paths ...string) {
@@ -42,8 +51,8 @@ func TestUse(t *testing.T) {
 	mkdirs(t, stale)
 	env := map[string]string{"SBT_OPTS": "-Xmx1g"}
 	get, set := fakeEnv(env)
-	done := use(root, runtime.GOOS, get, set, noSbt)
-	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home {
+	done := ok(use(root, runtime.GOOS, get, set, noSbt))
+	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache {
 		t.Fatalf("env %v", env)
 	}
 	prunes := runtime.GOOS != "windows"
@@ -80,7 +89,7 @@ func TestUseKeepsTheDevelopersChoice(t *testing.T) {
 	env := map[string]string{"COURSIER_CACHE": mine}
 	get, set := fakeEnv(env)
 	mkdirs(t, filepath.Join(mine, "http", "127.0.0.1%3A2"))
-	use(t.TempDir(), runtime.GOOS, get, set, noSbt)()
+	ok(use(t.TempDir(), runtime.GOOS, get, set, noSbt))()
 	if env["COURSIER_CACHE"] != mine || env["SBT_OPTS"] != "" || !exists(filepath.Join(mine, "http", "127.0.0.1%3A2")) {
 		t.Fatalf("env %v", env)
 	}
@@ -97,20 +106,20 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	os.Unsetenv("CI")
 	for _, v := range []string{"", "0", "true"} {
 		t.Setenv("JVMUP_INTEGRATION", v)
-		Use()()
+		ok(Use())()
 		if os.Getenv("COURSIER_CACHE") != "" {
 			t.Errorf("JVMUP_INTEGRATION=%q set COURSIER_CACHE", v)
 		}
 	}
 	t.Setenv("JVMUP_INTEGRATION", "1")
 	t.Setenv("CI", "true")
-	Use()()
+	ok(Use())()
 	if os.Getenv("COURSIER_CACHE") != "" {
 		t.Error("CI set COURSIER_CACHE")
 	}
 	t.Setenv("CI", "")
 	os.Unsetenv("CI")
-	Use()()
+	ok(Use())()
 	if os.Getenv("COURSIER_CACHE") != filepath.Join(base, "jvmup-integration-tests", "coursier", "cache") {
 		t.Errorf("COURSIER_CACHE %q", os.Getenv("COURSIER_CACHE"))
 	}
@@ -128,10 +137,17 @@ func TestPrivateCache(t *testing.T) {
 	}
 	unlockable := t.TempDir()
 	mkdirs(t, filepath.Join(unlockable, "lock"))
+	// A junction is not a folder to Lstat on Windows: neither is a file.
+	notFolder := t.TempDir()
+	mkdirs(t, filepath.Join(notFolder, "coursier"))
+	if err := os.WriteFile(filepath.Join(notFolder, "coursier", "cache"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for name, root := range map[string]string{
-		"link":   linkedRoot,
-		"space":  filepath.Join(t.TempDir(), "with space"),
-		"locked": unlockable,
+		"not a folder": notFolder,
+		"link":         linkedRoot,
+		"space":        filepath.Join(t.TempDir(), "with space"),
+		"locked":       unlockable,
 	} {
 		if name == "locked" && runtime.GOOS == "windows" {
 			continue
@@ -139,7 +155,7 @@ func TestPrivateCache(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{}
 			get, set := fakeEnv(env)
-			done := use(root, runtime.GOOS, get, set, noSbt)
+			done := ok(use(root, runtime.GOOS, get, set, noSbt))
 			cache := env["COURSIER_CACHE"]
 			if strings.HasPrefix(cache, root) || !strings.HasPrefix(env["SBT_OPTS"], "-Dsbt.coursier.home=") {
 				t.Fatalf("env %v", env)
@@ -171,13 +187,13 @@ func TestPruneOnlyAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	get, set := fakeEnv(map[string]string{})
-	use(root, runtime.GOOS, get, set, noSbt)()
+	ok(use(root, runtime.GOOS, get, set, noSbt))()
 	if !exists(entry) {
 		t.Fatal("pruned while another process used the cache")
 	}
 	unlock(other)
 	get, set = fakeEnv(map[string]string{})
-	use(root, runtime.GOOS, get, set, noSbt)()
+	ok(use(root, runtime.GOOS, get, set, noSbt))()
 	if exists(entry) {
 		t.Fatal("kept the entry when alone")
 	}
@@ -192,23 +208,25 @@ func TestPinSbtWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := func(name string) (string, error) { return filepath.Join(sbtHome, "bin", name), nil }
-	for _, tc := range []struct{ goos, opts, want string }{
-		{"windows", "", "-Dhttp.proxyHost=p.example -Xmx1g -Xss4m -Dsbt.coursier.home=/h"},
-		{"windows", "-Dx=1", "-Dx=1 -Dsbt.coursier.home=/h"},
-		{"linux", "", "-Dsbt.coursier.home=/h"},
+	pin := " -Dsbt.coursier.home=/h -Dcoursier.cache=" + filepath.Join("/h", "cache")
+	otherHome := t.TempDir()
+	mkdirs(t, filepath.Join(otherHome, "conf"))
+	if err := os.WriteFile(filepath.Join(otherHome, "conf", "sbtconfig.txt"), []byte("-Dfrom=sbt_home\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ goos, opts, sbtHome, want string }{
+		{"windows", "", "", "-Dhttp.proxyHost=p.example -Xmx1g -Xss4m" + pin},
+		{"windows", "", otherHome, "-Dfrom=sbt_home" + pin},
+		{"windows", "-Dx=1", "", "-Dx=1" + pin},
+		{"linux", "", "", pin[1:]},
+		{"linux", "-Dsbt.coursier.home=/mine -Xmx1g", "", "-Xmx1g" + pin},
 	} {
-		env := map[string]string{"SBT_OPTS": tc.opts}
+		env := map[string]string{"SBT_OPTS": tc.opts, "SBT_HOME": tc.sbtHome}
 		get, set := fakeEnv(env)
 		pinSbt("/h", tc.goos, get, set, look)
 		if env["SBT_OPTS"] != tc.want {
 			t.Errorf("%s %q: SBT_OPTS %q, want %q", tc.goos, tc.opts, env["SBT_OPTS"], tc.want)
 		}
-	}
-	env := map[string]string{}
-	get, set := fakeEnv(env)
-	pinSbt("/with space", "linux", get, set, look)
-	if _, ok := env["SBT_OPTS"]; ok {
-		t.Error("pinned a path with a space")
 	}
 	if sbtConfig(filepath.Join(sbtHome, "missing")) != "" {
 		t.Error("options from a missing file")
@@ -227,5 +245,60 @@ func TestTestHost(t *testing.T) {
 	}
 	if listening("repo.example") || listening("127.0.0.1") {
 		t.Error("listening without a loopback port")
+	}
+}
+
+// JVM options of the developer's that choose another cache are left out.
+func TestUseDropsCacheOptions(t *testing.T) {
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-Xmx1g -Dsbt.coursier.home=/mine", "JDK_JAVA_OPTIONS": `"-Dcoursier.cache=/mine"`,
+		"JAVA_OPTS": "-Dhttp.proxyHost=p",
+	}
+	get, set := fakeEnv(env)
+	ok(use(t.TempDir(), runtime.GOOS, get, set, noSbt))()
+	if env["JAVA_TOOL_OPTIONS"] != "-Xmx1g" || env["JDK_JAVA_OPTIONS"] != "" || env["JAVA_OPTS"] != "-Dhttp.proxyHost=p" {
+		t.Errorf("env %v", env)
+	}
+}
+
+// With no folder for a cache of the tests' own, Use fails: the tools would
+// write to the developer's.
+func TestUseFailsWithoutASafeCache(t *testing.T) {
+	spaced := filepath.Join(t.TempDir(), "with space")
+	mkdirs(t, spaced)
+	tempBases = func() []string { return []string{spaced} }
+	defer func() { tempBases = func() []string { return []string{os.TempDir()} } }()
+	env := map[string]string{}
+	get, set := fakeEnv(env)
+	if _, err := use(filepath.Join(spaced, "root"), runtime.GOOS, get, set, noSbt); err == nil || env["COURSIER_CACHE"] != "" {
+		t.Errorf("err %v, env %v", err, env)
+	}
+}
+
+type fakeM struct{ ran bool }
+
+func (m *fakeM) Run() int { m.ran = true; return 3 }
+
+func TestRun(t *testing.T) {
+	t.Setenv("JVMUP_INTEGRATION", "")
+	m := &fakeM{}
+	if Run(m) != 3 || !m.ran {
+		t.Error("did not run the tests")
+	}
+	base := filepath.Join(t.TempDir(), "with space")
+	userCacheDir = func() (string, error) { return base, nil }
+	tempBases = func() []string { return []string{base} }
+	defer func() {
+		userCacheDir = os.UserCacheDir
+		tempBases = func() []string { return []string{os.TempDir()} }
+	}()
+	t.Setenv("JVMUP_INTEGRATION", "1")
+	t.Setenv("COURSIER_CACHE", "")
+	t.Setenv("SBT_OPTS", "")
+	t.Setenv("CI", "")
+	os.Unsetenv("CI")
+	m = &fakeM{}
+	if Run(m) != 1 || m.ran {
+		t.Error("ran the tests without a safe cache")
 	}
 }
