@@ -1416,7 +1416,8 @@ whose coursier reads them:
   `COURSIER_OPTS`, as rules_jvm_external's repository rule sees them (see
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
-* scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
+* scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
+  its configuration, `JAVA_OPTS` and
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
 * sbt: only under lm-coursier's shaded names, such as
@@ -1576,7 +1577,7 @@ jvmup uses the proxy the build tool would use:
   the build resolves with what jvmup reads.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
-  `JAVA_TOOL_OPTIONS`, and in:
+  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
@@ -1602,7 +1603,11 @@ jvmup uses the proxy the build tool would use:
     1.4.x when it is older than 2.43; jvmup reads the version from the
     project's `./mill` and glibc's from `ldd --version`, as the script
     does (from the scripts' source; not run on Linux);
-  * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
+  * scala-cli: `.scala-jvmopts`, the `java.properties` of its
+    configuration (`scala-cli config java.properties …`, in the file
+    `SCALA_CLI_CONFIG` names, else scala-cli's own), `JDK_JAVA_OPTIONS`,
+    `JAVA_OPTS`; its native launcher does not read `JAVA_TOOL_OPTIONS`
+    (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
     `gradle.properties` (the user home wins);
@@ -2020,9 +2025,20 @@ it: sbt reads `lmcoursier.internal.shaded.coursier.*` and ignores
 `-Dcoursier.http-retry-backoff-initial-delay=3s` a 503 is still asked
 again after 1, 2, 4 and 8 s, with the `lmcoursier.internal.shaded.`
 name after 3, 6, 12 and 24 s; Mill 1.4.1 reads `coursier.*`, the same
-check through `JAVA_OPTS`). The variables are read from the environment,
-or for Bazel from the `--repo_env` of its `.bazelrc`; Pants runs
-coursier without them.
+check through `JAVA_OPTS`). scala-cli's native launcher reads them from
+`.scala-jvmopts`, then the `java.properties` of its configuration
+(`scala-cli config java.properties …`), then `JDK_JAVA_OPTIONS` and
+`JAVA_OPTS`, and from `-D` before the sub-command, which jvmup cannot
+see; not from `JAVA_TOOL_OPTIONS`, and `--java-prop` is for the program
+it runs (checked with scala-cli 1.19.0, the same check, one source
+against another). The variables are read from the environment, or for
+Bazel from the `--repo_env` of its `.bazelrc`; Pants runs coursier
+without them. sbt reads them under their own names
+(`COURSIER_MAX_HTTP_RETRY_AFTER=20s` makes sbt 2.1.3 wait out a
+`Retry-After` of 10 s that it otherwise fails at once on, and
+`COURSIER_MAX_THROTTLE_WAIT=3s` makes it give up on a host that answers
+429 after 2 requests instead of 6; checked against a local server, and
+jvmup does the same).
 
 To stay fast, jvmup is bounded where coursier is not: it waits at most
 15 s in all for one request (Mill waits up to a minute for a 429), starts

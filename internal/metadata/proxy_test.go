@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -1249,5 +1250,45 @@ func TestMavenProxyChallenges(t *testing.T) {
 				t.Errorf("proxy saw %q, want %q", *seen, tc.want)
 			}
 		})
+	}
+}
+
+// scala-cli's native launcher sets on itself .scala-jvmopts, then the
+// java.properties of its configuration, then JDK_JAVA_OPTIONS and
+// JAVA_OPTS; it does not read JAVA_TOOL_OPTIONS (checked with scala-cli
+// 1.19.0 and coursier's retry delay through a logging repository) (#44).
+func TestScalaCliJVMProperties(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	config := filepath.Join(t.TempDir(), "config.json")
+	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["coursier.http-retry-backoff-initial-delay=3s","https.proxyHost=config.example"]}}`})
+	env := map[string]string{"SCALA_CLI_CONFIG": config, "JAVA_TOOL_OPTIONS": "-Dcoursier.max-throttle-wait=1s"}
+	getenv := func(k string) string { return env[k] }
+	get := func(key string) jvmProperty { return jvmProxyProperties("scala-cli", dir, home, getenv)[key] }
+	if p := get("coursier.http-retry-backoff-initial-delay"); p.value != "3s" || p.source != "java.properties in "+config {
+		t.Errorf("config: %v", p)
+	}
+	if p := get("coursier.max-throttle-wait"); p.value != "" {
+		t.Errorf("JAVA_TOOL_OPTIONS read: %v", p)
+	}
+	writeFiles(t, dir, map[string]string{".scala-jvmopts": "-Dcoursier.http-retry-backoff-initial-delay=2s\n"})
+	if p := get("coursier.http-retry-backoff-initial-delay"); p.value != "3s" {
+		t.Errorf("config wins over .scala-jvmopts: %v", p)
+	}
+	env["JAVA_OPTS"] = "-Dcoursier.http-retry-backoff-initial-delay=2s"
+	if p := get("coursier.http-retry-backoff-initial-delay"); p.value != "2s" || p.source != "JAVA_OPTS" {
+		t.Errorf("JAVA_OPTS wins over config: %v", p)
+	}
+	// The retry policy and coursier's mirrors read the same.
+	p := retryPolicyFor("scala-cli", "1.19.0", func(string) (string, bool) { return "", false },
+		map[string]string{"coursier.http-retry-backoff-initial-delay": get("coursier.http-retry-backoff-initial-delay").value}, "", true)
+	if p.delay != 2*time.Second {
+		t.Errorf("delay %v", p.delay)
+	}
+	if v := coursierEnv("scala-cli", dir, home, getenv)("COURSIER_MIRRORS"); v != "" {
+		t.Errorf("mirrors %q", v)
+	}
+	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["coursier.mirrors=/m.properties"]}}`})
+	if v := coursierEnv("scala-cli", dir, home, getenv)("COURSIER_MIRRORS"); v != "/m.properties" {
+		t.Errorf("mirrors from config %q", v)
 	}
 }

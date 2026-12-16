@@ -582,7 +582,7 @@ func (r *retrier) holdOff(ctx context.Context, h *hostState, gaveUp bool, b *bud
 		case wait > deadline.Sub(now):
 			return fmt.Errorf("not sent: the repository is rate limited for %v more, longer than the %v %s waits", left.Round(time.Second), p.maxThrottle, p.tool)
 		case !b.fits(wait):
-			return fmt.Errorf("not sent: the repository is rate limited for %v more; jvmup waits at most %v, %s would wait", left.Round(time.Second), maxRetryWait, p.tool)
+			return fmt.Errorf("not sent: the repository is rate limited for %v more; jvmup waits at most %v in all for a request, %s would wait", left.Round(time.Second), maxRetryWait, p.tool)
 		}
 		if err := r.sleep(ctx, wait); err != nil {
 			return err

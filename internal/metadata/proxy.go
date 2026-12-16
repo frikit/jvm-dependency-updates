@@ -333,7 +333,10 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			path(filepath.Join(projectDir, name), name)
 		}
 	}
-	if tool != "pants" && tool != "bleep" {
+	// Native images (bleep, scala-cli's launcher) do not read
+	// JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
+	// property in it is ignored, in JAVA_OPTS read).
+	if tool != "pants" && tool != "bleep" && tool != "scala-cli" {
 		env("JAVA_TOOL_OPTIONS")
 	}
 	switch tool {
@@ -387,9 +390,16 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			}
 		}
 	case "scala-cli":
-		// The options scala-cli applies to its own JVM, as for mirrors
-		// (coursierEnv).
+		// The options scala-cli's native launcher applies to itself, also
+		// for mirrors (coursierEnv): .scala-jvmopts, then the
+		// java.properties of its configuration, then JDK_JAVA_OPTIONS and
+		// JAVA_OPTS (checked with scala-cli 1.19.0 and coursier's retry
+		// delay, one source against another). -D before the sub-command
+		// wins too, but jvmup cannot see it.
 		file(".scala-jvmopts")
+		if args, source := scalaCliJavaProperties(scalaCliConfigFile(runtime.GOOS, home, getenv)); len(args) > 0 {
+			addJVMProperties(props, args, source)
+		}
 		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
 	case "gradle":

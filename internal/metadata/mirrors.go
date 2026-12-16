@@ -77,8 +77,10 @@ var coursierProperties = map[string]string{
 
 // coursierEnv returns getenv, falling back to the Java properties coursier
 // reads in the build tool's JVM: -D options in mill-jvm-opts
-// (millJVMOptions), JDK_JAVA_OPTIONS and JAVA_OPTS for Mill; in .scala-jvmopts, JAVA_OPTS and JDK_JAVA_OPTIONS, or before
-// the sub-command, for scala-cli (which applies them to its own coursier);
+// (millJVMOptions), JDK_JAVA_OPTIONS and JAVA_OPTS for Mill; in .scala-jvmopts, the
+// java.properties of its configuration, JAVA_OPTS and JDK_JAVA_OPTIONS, or
+// before the sub-command, for scala-cli (which applies them to its own
+// coursier);
 // and for sbt only under lm-coursier's shaded names
 // (-Dlmcoursier.internal.shaded.coursier.mirrors), as shading renamed
 // them (checked with Mill 1.4.1, scala-cli 1.19.0 and sbt 1.9.9, 1.13.2
@@ -100,14 +102,7 @@ func coursierEnv(tool, projectDir, home string, getenv func(string) string) func
 		props = jvmProxyProperties(tool, projectDir, home, getenv)
 		prefix = "lmcoursier.internal.shaded."
 	case "scala-cli":
-		if projectDir != "" {
-			if data, err := os.ReadFile(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
-				addJVMProperties(props, jvmArgs(string(data)), ".scala-jvmopts")
-			}
-		}
-		for _, v := range []string{"JDK_JAVA_OPTIONS", "JAVA_OPTS"} {
-			addJVMProperties(props, jvmArgs(getenv(v)), v)
-		}
+		props = jvmProxyProperties(tool, projectDir, home, getenv)
 	}
 	return func(name string) string {
 		if v := getenv(name); v != "" {
@@ -145,6 +140,31 @@ func scalaCliConfigFile(goos, home string, getenv func(string) string) string {
 		dir = filepath.Join(base, "scalacli")
 	}
 	return filepath.Join(dir, "secrets", "config.json")
+}
+
+// scalaCliJavaProperties returns the java.properties of scala-cli's
+// configuration as -D options, which scala-cli sets on itself: entries
+// key=value (scala-cli config java.properties).
+func scalaCliJavaProperties(file string) ([]string, string) {
+	data, err := os.ReadFile(file)
+	if file == "" || err != nil {
+		return nil, ""
+	}
+	var doc struct {
+		Java struct {
+			Properties []string `json:"properties"`
+		} `json:"java"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return nil, ""
+	}
+	var args []string
+	for _, p := range doc.Java.Properties {
+		if k, _, ok := strings.Cut(p, "="); ok && k != "" {
+			args = append(args, "-D"+p)
+		}
+	}
+	return args, "java.properties in " + file
 }
 
 // readScalaCliMirrors reads repositories.mirrors of scala-cli's
