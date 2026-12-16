@@ -164,14 +164,16 @@ func TestRetriesRefused(t *testing.T) {
 		err           string
 	}{
 		{"scala-cli", "1.19.0", 4, "(after 5 attempts, as scala-cli 1.19.0 makes)"},
-		{"sbt", "1.11.7", 0, "connection refused"},
+		// One attempt: the refused dial itself ("connection refused",
+		// "actively refused" on Windows), found as an error, not a text.
+		{"sbt", "1.11.7", 0, ""},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			slept := fakeRetryClock(t)
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
 			_, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib")
-			if err == nil || !strings.Contains(err.Error(), tc.err) {
-				t.Errorf("error %v, want %q", err, tc.err)
+			if err == nil || !strings.Contains(err.Error(), tc.err) || classifyFailure(err) != connectFail {
+				t.Errorf("error %v, want %q and a refused dial", err, tc.err)
 			}
 			if n := len(slept()); n != tc.slept {
 				t.Errorf("%d waits, want %d", n, tc.slept)

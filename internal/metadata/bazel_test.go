@@ -385,7 +385,9 @@ func TestBazelRoutes(t *testing.T) {
 				return strings.NewReplacer("OTHER/", other+string(filepath.Separator), "OTHER", other).Replace(v)
 			}
 			for name, content := range tc.files {
-				content = fix(content)
+				// Bazel reads a backslash in an rc file as an escape, so
+				// a Windows .bazelrc names paths with forward slashes.
+				content = strings.ReplaceAll(content, "OTHER", filepath.ToSlash(other))
 				if rest, ok := strings.CutPrefix(name, "OTHER/"); ok {
 					writeFiles(t, other, map[string]string{rest: content})
 					if strings.HasPrefix(rest, "tbin/") {

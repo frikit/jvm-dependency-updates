@@ -157,11 +157,17 @@ func TestMavenrcProxy(t *testing.T) {
 	clearProxyEnv(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("MAVEN_SKIP_RC", "")
 	t.Setenv("MAVEN_OPTS", "")
 	t.Setenv("MAVEN_ARGS", "")
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
-	writeFiles(t, home, map[string]string{".mavenrc": "export MAVEN_OPTS=\"-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128\"\nif true; then MAVEN_OPTS=x; fi\n"})
+	// mvn sources ~/.mavenrc, mvn.cmd calls %USERPROFILE%\mavenrc_pre.bat.
+	rc, warning := map[string]string{".mavenrc": "export MAVEN_OPTS=\"-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128\"\nif true; then MAVEN_OPTS=x; fi\n"}, "~/.mavenrc line 2"
+	if runtime.GOOS == "windows" {
+		rc, warning = map[string]string{"mavenrc_pre.bat": "set \"MAVEN_OPTS=-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128\"\r\nif exist %USERPROFILE%\\x.txt echo MAVEN_OPTS\r\n"}, "mavenrc_pre.bat line 2"
+	}
+	writeFiles(t, home, rc)
 	s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.8.8", ProjectDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +180,7 @@ func TestMavenrcProxy(t *testing.T) {
 	if !strings.Contains(r.http.source, "MAVEN_OPTS") {
 		t.Errorf("source %q", r.http.source)
 	}
-	if len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "~/.mavenrc line 2") {
+	if len(s.warnings) != 1 || !strings.Contains(s.warnings[0], warning) {
 		t.Errorf("warnings %q", s.warnings)
 	}
 }
@@ -184,6 +190,10 @@ func TestMavenrcProxy(t *testing.T) {
 // $HOMEBREW_PREFIX/etc/mavenrc and /etc/mavenrc, through its bin/mvn that
 // execs libexec/bin/mvn (checked with Homebrew's 3.10.3) (#44).
 func TestMavenrcFilesOf(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// mvn.cmd reads none: readMavenrcOf reads the batch files there.
+		t.Skip("the Unix mvn script")
+	}
 	dir := t.TempDir()
 	rcBlock := "if [ -z \"$MAVEN_SKIP_RC\" ] ; then\n  if [ -f %[1]s ] ; then\n    . %[1]s\n  fi\n  if [ -f /etc/mavenrc ] ; then\n    . /etc/mavenrc\n  fi\n  if [ -f \"$HOME/.mavenrc\" ] ; then\n    . \"$HOME/.mavenrc\"\n  fi\nfi\n"
 	libexec := filepath.Join(dir, "Cellar", "maven", "3.10.3", "libexec", "bin", "mvn")

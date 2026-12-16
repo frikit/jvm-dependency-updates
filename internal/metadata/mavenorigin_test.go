@@ -485,18 +485,26 @@ func TestMavenCredentialScopeUnknownRC(t *testing.T) {
 	isolateMaven(t)
 	const basic = "Basic dTpzM2NyZXQtcA=="
 	settings := "<settings><servers><server><id>corp</id><username>u</username><password>s3cret-p</password></server></servers></settings>"
-	for _, tc := range []struct{ name, rc, version, auth string }{
-		{"a strict scope after a function's return", "f() {\n  return 0\n}\nMAVEN_OPTS=-Dmaven.repository.credentialScope=strict\n", "3.10.3", ""},
-		{"a scope set in a condition", "[ -n \"$CORP\" ] && MAVEN_OPTS=-Dmaven.repository.credentialScope=id\nMAVEN_ARGS=-q\n", "3.10.3", ""},
-		{"source", ". ~/.corp-maven\n", "3.10.3", ""},
-		{"plain assignments", "MAVEN_ARGS=-q\n", "3.10.3", basic},
-		{"Maven 3.9 has no credential scope", ". ~/.corp-maven\n", "3.9.11", basic},
+	// mvn sources ~/.mavenrc (shell); mvn.cmd calls
+	// %USERPROFILE%\mavenrc_pre.bat (batch), so each case has both.
+	for _, tc := range []struct{ name, rc, bat, version, auth string }{
+		{"a strict scope after a function's return", "f() {\n  return 0\n}\nMAVEN_OPTS=-Dmaven.repository.credentialScope=strict\n",
+			"call :corp\r\nset MAVEN_OPTS=-Dmaven.repository.credentialScope=strict\r\n", "3.10.3", ""},
+		{"a scope set in a condition", "[ -n \"$CORP\" ] && MAVEN_OPTS=-Dmaven.repository.credentialScope=id\nMAVEN_ARGS=-q\n",
+			"if defined CORP set MAVEN_OPTS=-Dmaven.repository.credentialScope=id\r\nset MAVEN_ARGS=-q\r\n", "3.10.3", ""},
+		{"source", ". ~/.corp-maven\n", "call %USERPROFILE%\\corp-maven.bat\r\n", "3.10.3", ""},
+		{"plain assignments", "MAVEN_ARGS=-q\n", "set MAVEN_ARGS=-q\r\n", "3.10.3", basic},
+		{"Maven 3.9 has no credential scope", ". ~/.corp-maven\n", "call %USERPROFILE%\\corp-maven.bat\r\n", "3.9.11", basic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			t.Setenv("MAVEN_SKIP_RC", "")
-			writeFiles(t, home, map[string]string{".mavenrc": tc.rc})
+			writeFiles(t, home, map[string]string{".mavenrc": tc.rc, "mavenrc_pre.bat": tc.bat})
+			if rc := readMavenrcOf(os.Getenv, "windows", ""); (rc.unknown != "") != (tc.auth == "") && tc.version != "3.9.11" {
+				t.Errorf("mavenrc_pre.bat unknown %q", rc.unknown)
+			}
 			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
 			got, _ := mavenRequest(t, s, "corp", map[string]string{".m2/settings.xml": settings}, Options{ToolVersion: tc.version})
 			if got.Get("Authorization") != tc.auth {
