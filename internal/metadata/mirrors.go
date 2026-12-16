@@ -143,8 +143,8 @@ func scalaCliConfigFile(goos, home string, getenv func(string) string) string {
 }
 
 // scalaCliJavaProperties returns the java.properties of scala-cli's
-// configuration as -D options, which scala-cli sets on itself: entries
-// key=value (scala-cli config java.properties).
+// configuration, which scala-cli sets on itself: entries key=value or
+// -Dkey=value (scala-cli config java.properties).
 func scalaCliJavaProperties(file string) ([]string, string) {
 	data, err := os.ReadFile(file)
 	if file == "" || err != nil {
@@ -158,13 +158,7 @@ func scalaCliJavaProperties(file string) ([]string, string) {
 	if json.Unmarshal(data, &doc) != nil {
 		return nil, ""
 	}
-	var args []string
-	for _, p := range doc.Java.Properties {
-		if k, _, ok := strings.Cut(p, "="); ok && k != "" {
-			args = append(args, "-D"+p)
-		}
-	}
-	return args, "java.properties in " + file
+	return doc.Java.Properties, "java.properties in " + file
 }
 
 // readScalaCliMirrors reads repositories.mirrors of scala-cli's

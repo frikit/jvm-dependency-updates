@@ -1444,7 +1444,7 @@ whose coursier reads them:
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
 * scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
-  its configuration, `JAVA_OPTS` and
+  its configuration, `JAVA_OPTS` and then
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
 * sbt: only under lm-coursier's shaded names, such as
@@ -1634,10 +1634,14 @@ jvmup uses the proxy the build tool would use:
     1.4.x when it is older than 2.43; jvmup reads the version from the
     project's `./mill` and glibc's from `ldd --version`, as the script
     does (from the scripts' source; not run on Linux);
-  * scala-cli: `.scala-jvmopts`, the `java.properties` of its
-    configuration (`scala-cli config java.properties …`, in the file
-    `SCALA_CLI_CONFIG` names, else scala-cli's own), `JDK_JAVA_OPTIONS`,
-    `JAVA_OPTS`; its native launcher does not read `JAVA_TOOL_OPTIONS`
+  * scala-cli: the lines of `.scala-jvmopts` that start with `-D`, whole;
+    the `java.properties` of its configuration (`scala-cli config
+    java.properties …`, in the file `SCALA_CLI_CONFIG` names, else
+    scala-cli's own), with or without `-D`; then `JAVA_OPTS` and
+    `JDK_JAVA_OPTIONS`, split on white space, each word with or without
+    `-D`, `JDK_JAVA_OPTIONS` last (`ScalaCli.loadJavaProperties`; the order
+    and both spellings checked with scala-cli 1.19.0 through a logging
+    proxy); its native launcher does not read `JAVA_TOOL_OPTIONS`
     (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
@@ -2078,8 +2082,8 @@ again after 1, 2, 4 and 8 s, with the `lmcoursier.internal.shaded.`
 name after 3, 6, 12 and 24 s; Mill 1.4.1 reads `coursier.*`, the same
 check through `JAVA_OPTS`). scala-cli's native launcher reads them from
 `.scala-jvmopts`, then the `java.properties` of its configuration
-(`scala-cli config java.properties …`), then `JDK_JAVA_OPTIONS` and
-`JAVA_OPTS`, and from `-D` before the sub-command, which jvmup cannot
+(`scala-cli config java.properties …`), then `JAVA_OPTS` and
+`JDK_JAVA_OPTIONS`, which wins, and from `-D` before the sub-command, which jvmup cannot
 see; not from `JAVA_TOOL_OPTIONS`, and `--java-prop` is for the program
 it runs (checked with scala-cli 1.19.0, the same check, one source
 against another). The variables are read from the environment, or for

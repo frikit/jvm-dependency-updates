@@ -134,8 +134,10 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("scala-cli", "https.proxyHost"); p.value != "jdk.example" {
 		t.Errorf("scala-cli JDK_JAVA_OPTIONS: %v", p)
 	}
+	// JDK_JAVA_OPTIONS is applied after JAVA_OPTS (scala-cli 1.19.0,
+	// through a logging proxy).
 	env["JAVA_OPTS"] = "-Dhttps.proxyHost=opts.example"
-	if p := get("scala-cli", "https.proxyHost"); p.value != "opts.example" || get("scala-cli", "https.proxyPort").value != "3333" {
+	if p := get("scala-cli", "https.proxyHost"); p.value != "jdk.example" || get("scala-cli", "https.proxyPort").value != "3333" {
 		t.Errorf("scala-cli JAVA_OPTS: %v", p)
 	}
 	delete(env, "JDK_JAVA_OPTIONS")
@@ -1290,5 +1292,31 @@ func TestScalaCliJVMProperties(t *testing.T) {
 	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["coursier.mirrors=/m.properties"]}}`})
 	if v := coursierEnv("scala-cli", dir, home, getenv)("COURSIER_MIRRORS"); v != "/m.properties" {
 		t.Errorf("mirrors from config %q", v)
+	}
+}
+
+// scala-cli 1.19.0 reads its own JVM options as ScalaCli.loadJavaProperties
+// does: .scala-jvmopts lines that start with -D, whole; the configuration's
+// java.properties with or without -D; then JAVA_OPTS and JDK_JAVA_OPTIONS,
+// split on white space, each word with or without -D, JDK_JAVA_OPTIONS
+// last (#44).
+func TestScalaCliJVMPropertiesAsLoaded(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	config := filepath.Join(t.TempDir(), "config.json")
+	writeFiles(t, filepath.Dir(config), map[string]string{"config.json": `{"java":{"properties":["-Dhttps.proxyHost=config.example","https.proxyPort=8443"]}}`})
+	writeFiles(t, dir, map[string]string{".scala-jvmopts": "-Dhttp.nonProxyHosts=a.example b.example\n  -Dhttp.proxyHost=indented.example\n"})
+	env := map[string]string{"SCALA_CLI_CONFIG": config, "JAVA_OPTS": "-Dhttp.proxyPort=1 socksProxyHost=s.example", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=2"}
+	got := jvmProxyProperties("scala-cli", dir, home, func(k string) string { return env[k] })
+	for key, want := range map[string]jvmProperty{
+		"https.proxyHost":    {"config.example", "java.properties in " + config},
+		"https.proxyPort":    {"8443", "java.properties in " + config},
+		"http.nonProxyHosts": {"a.example b.example", ".scala-jvmopts"},
+		"http.proxyHost":     {},
+		"http.proxyPort":     {"2", "JDK_JAVA_OPTIONS"},
+		"socksProxyHost":     {"s.example", "JAVA_OPTS"},
+	} {
+		if got[key] != want {
+			t.Errorf("%s: %v, want %v", key, got[key], want)
+		}
 	}
 }

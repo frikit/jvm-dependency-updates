@@ -358,7 +358,9 @@ func TestCoursierEnvProperties(t *testing.T) {
 		{"sbt", "COURSIER_EXTRA_MIRRORS", nil, "/shaded.properties"},
 		{"sbt", "SCALA_CLI_CONFIG", map[string]string{"SBT_OPTS": "-Dscala-cli.config=/x.json"}, ""},
 		{"scala-cli", "SCALA_CLI_CONFIG", nil, "/cfg.json"},
-		{"scala-cli", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties", "JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/b.properties"}, "/a.properties"},
+		// JDK_JAVA_OPTIONS after JAVA_OPTS (scala-cli 1.19.0, through a
+		// logging proxy).
+		{"scala-cli", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties", "JDK_JAVA_OPTIONS": "-Dcoursier.mirrors=/b.properties"}, "/b.properties"},
 		{"bleep", "COURSIER_MIRRORS", map[string]string{"JAVA_OPTS": "-Dcoursier.mirrors=/a.properties"}, ""},
 		{"mill", "OTHER", nil, ""},
 		// Without ./mill, Mill's JVM launcher passes its JDK_JAVA_OPTIONS

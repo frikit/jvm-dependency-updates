@@ -391,17 +391,38 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		}
 	case "scala-cli":
 		// The options scala-cli's native launcher applies to itself, also
-		// for mirrors (coursierEnv): .scala-jvmopts, then the
-		// java.properties of its configuration, then JDK_JAVA_OPTIONS and
-		// JAVA_OPTS (checked with scala-cli 1.19.0 and coursier's retry
-		// delay, one source against another). -D before the sub-command
-		// wins too, but jvmup cannot see it.
-		file(".scala-jvmopts")
-		if args, source := scalaCliJavaProperties(scalaCliConfigFile(runtime.GOOS, home, getenv)); len(args) > 0 {
-			addJVMProperties(props, args, source)
+		// for mirrors (coursierEnv), as ScalaCli.loadJavaProperties
+		// (1.19.0) reads them: the lines of .scala-jvmopts that start
+		// with -D, whole; the java.properties of its configuration, with
+		// or without -D; then JAVA_OPTS and JDK_JAVA_OPTIONS split on
+		// white space, each word with or without -D, JDK_JAVA_OPTIONS
+		// last (the order of sources also checked with scala-cli 1.19.0
+		// and coursier's retry delay). -D before the sub-command wins
+		// too, but jvmup cannot see it.
+		set := func(opts []string, source string) {
+			for _, o := range opts {
+				if k, v, ok := strings.Cut(strings.TrimPrefix(o, "-D"), "="); ok && k != "" {
+					props[k] = jvmProperty{v, source}
+				}
+			}
 		}
-		env("JDK_JAVA_OPTIONS")
-		env("JAVA_OPTS")
+		if projectDir != "" {
+			if data, err := os.ReadFile(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
+				var opts []string
+				for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+					if strings.HasPrefix(line, "-D") {
+						opts = append(opts, line)
+					}
+				}
+				set(opts, ".scala-jvmopts")
+			}
+		}
+		if opts, source := scalaCliJavaProperties(scalaCliConfigFile(runtime.GOOS, home, getenv)); len(opts) > 0 {
+			set(opts, source)
+		}
+		for _, name := range []string{"JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
+			set(strings.Fields(getenv(name)), name)
+		}
 	case "gradle":
 		// Gradle's daemon takes -Duser.name from org.gradle.jvmargs as a
 		// system property it sets, not a JVM option, so the JDK's SOCKS user
