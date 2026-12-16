@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.11
+VERSION=0.11.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.12-0.20261216120000-abcdef123456`.
+`0.11.1-0.20261216120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -3346,7 +3346,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.11
+          VERSION: 0.11.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3411,8 +3411,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.11/jvmup_0.10.11_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.11_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.11_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.11.0/jvmup_0.11.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.11.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.11.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -5075,6 +5075,28 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.11.0 — 2026-12-16
+
+### Fixed
+
+- Mill: proxy settings come from the JVM Mill resolves in, so that JDK's
+  `net.properties` is followed, and so are `.config/mill-jvm-opts` and the
+  `mill-jvm-opts` build header; without the plugin, jvmup reads them as
+  the launcher does (#34).
+- Mill on Linux: `./mill` falling back to the JVM launcher on an older
+  glibc (2.39 or 2.43, as the script requires) is detected, and the
+  launcher's option order follows (#34).
+- Mill: build modules named `mill` or `mill-build` no longer merge with
+  jvmup's own modules for Mill and its meta-build, which become `(mill)`
+  and `(mill-build)` (#34).
+
+### Changed
+
+- Mill: a 408, 429 or 5xx is tried again as that Mill version's coursier
+  does (none on 1.0.x; up to 5 attempts with backoff later, and 429 pauses
+  that follow `Retry-After`), waiting at most 15 s per request. A failing
+  Mill repository can cost up to about 15 s, once per host (#34).
 
 ## 0.10.11 — 2026-12-16
 
