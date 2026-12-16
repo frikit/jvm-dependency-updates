@@ -107,18 +107,6 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: repository %q has no literal :url; not used", path, id.Line, id.Str))
 				continue
 			}
-			// tools.deps refuses an http: repository unless
-			// CLOJURE_CLI_ALLOW_HTTP_REPO is set, and the CLI fails before it
-			// asks any repository (remote-repo in tools.deps' maven.clj).
-			if _, allowed := os.LookupEnv("CLOJURE_CLI_ALLOW_HTTP_REPO"); strings.HasPrefix(strings.TrimSpace(u.Str), "http:") && !allowed {
-				why := fmt.Sprintf("repository %q: the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set, and fails; jvmup does not search it", id.Str)
-				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %s", path, u.Line, why))
-				m.Repositories = RemoveRepository(m.Repositories, id.Str)
-				if m.RepositoriesIncomplete == "" {
-					m.RepositoriesIncomplete = why
-				}
-				continue
-			}
 			if m.Repositories, err = AddRepository(m.Repositories, id.Str, u.Str); err != nil {
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %v", path, u.Line, err))
 			}
@@ -128,7 +116,41 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 		return nil, fmt.Errorf("%s: no dependencies declared in :deps or :aliases", path)
 	}
 	p.Modules = []model.Module{m}
+	RefuseHTTP(p)
 	return p, nil
+}
+
+// RefuseHTTP applies the Clojure CLI's refusal of http: repositories to a
+// Clojure CLI model, exported or read with --model: tools.deps throws
+// "Invalid repo url (http not supported)" for one unless
+// CLOJURE_CLI_ALLOW_HTTP_REPO is set (remote-repo in tools.deps'
+// maven.clj), and the CLI fails before it asks any repository. So jvmup asks
+// none of the module's repositories, with a warning per refused one, and
+// what it would have looked up is unchecked.
+func RefuseHTTP(p *model.Project) {
+	if p.Tool != "clojure" {
+		return
+	}
+	if _, allowed := os.LookupEnv("CLOJURE_CLI_ALLOW_HTTP_REPO"); allowed {
+		return
+	}
+	for i := range p.Modules {
+		m := &p.Modules[i]
+		var refused []string
+		for _, r := range m.Repositories {
+			if strings.HasPrefix(r.URL, "http:") {
+				refused = append(refused, fmt.Sprintf("%q (%s)", r.ID, redact.URL(r.URL)))
+			}
+		}
+		if len(refused) == 0 {
+			continue
+		}
+		for _, r := range refused {
+			p.Warnings = append(p.Warnings, "repository "+r+": the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set, and fails before it asks any repository; jvmup asks none")
+		}
+		m.Repositories = nil
+		m.RepositoriesIncomplete = "the Clojure CLI refuses the http repository " + refused[0] + " unless CLOJURE_CLI_ALLOW_HTTP_REPO is set, and asks no repository"
+	}
 }
 
 func dependency(path string, lib, coord edn.Value) (model.Dependency, error) {

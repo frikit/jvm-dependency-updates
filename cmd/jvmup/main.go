@@ -305,6 +305,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	// What the build tool refuses to read is refused for a model --model
+	// reads too, before its user information moves.
+	clojure.RefuseHTTP(p)
 	// The model never carries URL user information: it moves to the
 	// build's credentials, for the lookups, whether an exporter wrote the
 	// model or --model read it.

@@ -109,8 +109,9 @@ func TestDependencies(t *testing.T) {
 }
 
 // tools.deps refuses an http: repository unless CLOJURE_CLI_ALLOW_HTTP_REPO
-// is set (remote-repo in tools.deps' maven.clj): the Clojure CLI asks it
-// nothing, so jvmup leaves it out, with its credentials, and says why (#43).
+// is set (remote-repo in tools.deps' maven.clj), and the Clojure CLI then
+// fails before it asks any repository: jvmup asks none either, with or
+// without the user information, and says why (#43).
 func TestHTTPRepository(t *testing.T) {
 	const repos = `:mvn/repos {"corp" {:url "http://u:s3cret@repo.example.com/m2"}}`
 	t.Run("refused", func(t *testing.T) {
@@ -119,15 +120,21 @@ func TestHTTPRepository(t *testing.T) {
 		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+repos+`}`)
 		extract.MoveUserinfo(p)
 		m := p.Modules[0]
-		if !reflect.DeepEqual(m.Repositories, []model.Repository{model.MavenCentral, model.Clojars}) || p.Build != nil {
+		if len(m.Repositories) != 0 || p.Build != nil {
 			t.Errorf("repositories %+v, build %+v", m.Repositories, p.Build)
 		}
-		if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `repository "corp": the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set`) ||
+		if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `repository "corp" (http://repo.example.com/m2): the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set`) ||
 			strings.Contains(p.Warnings[0], "s3cret") {
 			t.Errorf("warnings %q", p.Warnings)
 		}
 		if !strings.Contains(m.RepositoriesIncomplete, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
 			t.Errorf("incomplete %q", m.RepositoriesIncomplete)
+		}
+		// The same model read again (check --model) is left as it is.
+		again := *p
+		RefuseHTTP(&again)
+		if len(again.Warnings) != 1 {
+			t.Errorf("warnings again %q", again.Warnings)
 		}
 	})
 	t.Run("allowed", func(t *testing.T) {
@@ -138,6 +145,14 @@ func TestHTTPRepository(t *testing.T) {
 			t.Errorf("repositories %+v, build %+v", got, p.Build)
 		}
 	})
+	// Only Clojure CLI models.
+	p := &model.Project{Tool: "leiningen", Modules: []model.Module{{Name: "m", Repositories: []model.Repository{{ID: "corp", URL: "http://repo.example.com/m2"}}}}}
+	t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+	os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+	RefuseHTTP(p)
+	if len(p.Modules[0].Repositories) != 1 {
+		t.Errorf("leiningen repositories %+v", p.Modules[0].Repositories)
+	}
 }
 
 func TestRepositories(t *testing.T) {
