@@ -584,3 +584,32 @@ func TestCoursierMirrorOfURLWithQueryCredential(t *testing.T) {
 		}
 	}
 }
+
+// A mirror of the bare URL does not mirror a declaration that adds
+// credential parameters to it: coursier compares the URL as written (#46).
+// The same holds for the settings.xml mirrors coursier reads.
+func TestCoursierMirrorOfBareURLLeavesQueryDeclaration(t *testing.T) {
+	p := model.Project{Modules: []model.Module{{Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example/m2?token=SECRETTOK"}}}}}
+	extract.MoveUserinfo(&p)
+	r := p.Modules[0].Repositories[0]
+	for _, s := range []settings{
+		{coursierMirrors: []coursierMirror{{from: []string{"https://repo.example/m2"}, to: "https://mirror.example/m2"}}, build: p.Build.Credentials},
+		{coursierMirrors: []coursierMirror{{from: []string{"https://repo.example/m2"}, to: "https://mirror.example/m2", tree: true}}, build: p.Build.Credentials},
+		{mirrorMode: coursierMirrors, Mirrors: []mirror{{ID: "m", URL: "https://mirror.example/m2", MirrorOf: "https://repo.example/m2"}}, build: p.Build.Credentials},
+	} {
+		if got, err := s.mirrored(r); err != nil || got.URL != r.URL {
+			t.Errorf("%+v: got %+v, %v; want the repository itself", s.coursierMirrors, got, err)
+		}
+	}
+	// The settings.xml mirror of the URL as written replaces it.
+	s := settings{mirrorMode: coursierMirrors, Mirrors: []mirror{{ID: "m", URL: "https://mirror.example/m2", MirrorOf: "https://repo.example/m2?token=SECRETTOK"}}, build: p.Build.Credentials}
+	if got, err := s.mirrored(r); err != nil || got.URL != "https://mirror.example/m2" {
+		t.Errorf("settings.xml mirror of the written URL: got %+v, %v", got, err)
+	}
+	// A declaration without a query is mirrored as before.
+	bare := model.Repository{ID: "corp", URL: "https://repo.example/m2"}
+	s = settings{coursierMirrors: []coursierMirror{{from: []string{"https://repo.example/m2"}, to: "https://mirror.example/m2"}}, build: p.Build.Credentials}
+	if got, _ := s.mirrored(bare); got.URL != "https://mirror.example/m2" {
+		t.Errorf("bare declaration: %+v", got)
+	}
+}

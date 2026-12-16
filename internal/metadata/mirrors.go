@@ -246,12 +246,17 @@ func parseCoursierMirrors(text, file string) ([]coursierMirror, []string) {
 // named by its host, like other repositories the build does not name.
 //
 // written is r's URL as the build wrote it, when its query held credential
-// parameters that the model's URL lost (extract.MoveUserinfo), or "": a
-// from that is exactly that URL matches too, and the mirror gets none of
-// its query.
+// parameters that the model's URL lost (extract.MoveUserinfo), or "": then
+// coursier compares that URL, so only a from that is exactly it matches,
+// not the bare URL; the mirror gets none of its query.
 func (m coursierMirror) replace(r model.Repository, written string) (model.Repository, bool) {
 	root := strings.TrimSuffix(r.URL, "/")
-	exact := func(f string) bool { return root == f || written != "" && strings.TrimSuffix(written, "/") == f }
+	exact := func(f string) bool {
+		if written != "" {
+			return strings.TrimSuffix(written, "/") == f
+		}
+		return root == f
+	}
 	for _, f := range m.from {
 		var to string
 		switch {

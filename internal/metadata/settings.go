@@ -638,8 +638,13 @@ func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 		return model.Repository{ID: m.ID, URL: m.URL}, nil
 	}
 	if s.mirrorMode == coursierMirrors && !wrapperCheck(r) {
+		// Coursier compares the URL as written, its query included.
+		root := r.URL
+		if written := s.writtenURL(r); written != "" {
+			root = written
+		}
 		for _, m := range s.Mirrors {
-			if coursierMirrorOf(m.MirrorOf, r.URL) {
+			if coursierMirrorOf(m.MirrorOf, root) {
 				return use(m)
 			}
 		}
