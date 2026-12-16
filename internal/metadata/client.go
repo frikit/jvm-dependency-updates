@@ -528,6 +528,13 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// Ivy 2.5.3), which held && cred.ivy says.
 		challenges := resp.Header.Values("WWW-Authenticate")
 		realm, basic := basicChallenge(challenges)
+		hc := repo.Client == model.ClientIvyHTTPClient
+		var hcChallenges map[string]Challenge
+		if hc {
+			hcChallenges = httpClientChallenges(challenges)
+			b, ok := hcChallenges["basic"]
+			realm, basic = b.Params["realm"], ok && !b.Malformed
+		}
 		if resp.StatusCode != http.StatusUnauthorized {
 			cred = server{}
 			break
@@ -541,17 +548,23 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if !cred.sends() {
 			cred.source = "Ivy's credentials for " + at.Hostname()
 		}
-		if digest, isDigest := firstScheme(challenges, "digest"); isDigest && basic {
-			// The JDK picks Digest whatever its entries, and sent nothing
-			// (observed with Ivy 2.6.0); HttpClient takes the first scheme
-			// in Digest, Basic order that has an entry
-			// (AuthenticationStrategyImpl.select in HttpClient 4.5).
-			_, digestEntry, _ := c.settings.ivyFor(at, digest.params["realm"])
-			if c.ivyJDK(repo) || digestEntry && httpClientDigest(digest) {
-				note = fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
-				cred = server{}
+		digestNote := fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
+		if digest, isDigest := hcChallenges["digest"]; hc && isDigest {
+			// HttpClient takes the first scheme in Digest, Basic order that
+			// has an entry (AuthenticationStrategyImpl.select in HttpClient
+			// 4.5) and falls back to Basic when it cannot answer Digest; a
+			// Digest challenge it cannot read at all (no parameters,
+			// DigestScheme.processChallenge) ends the authentication.
+			_, digestEntry, _ := c.settings.ivyFor(at, digest.Params["realm"])
+			if !basic || digest.Malformed || len(digest.Params) == 0 || digestEntry && httpClientDigest(digest) {
+				note, cred = digestNote, server{}
 				break
 			}
+		} else if _, isDigest := firstScheme(challenges, "digest"); !hc && isDigest && basic {
+			// The JDK picks Digest whatever its entries, and sent nothing
+			// (observed with Ivy 2.6.0).
+			note, cred = digestNote, server{}
+			break
 		}
 		if !basic || !ok {
 			note = ivyNote(cred, realms, realm, basic)
@@ -739,11 +752,11 @@ func ivyNote(cred server, realms []string, realm string, basic bool) string {
 	return fmt.Sprintf("credentials from %s not sent: Ivy sends an entry only for exactly the realm of the challenge; the entries for this host are for %s and the repository %s", cred.source, strings.Join(quoted, ", "), asked)
 }
 
-// basicChallenge returns the realm of the first Basic challenge, "" when it
+// basicChallenge returns the realm of the first Basic Challenge, "" when it
 // names none, and whether there is one.
 func basicChallenge(challenges []string) (realm string, ok bool) {
 	c, ok := firstBasic(challenges)
-	return c.params["realm"], ok
+	return c.Params["realm"], ok
 }
 
 // basicRealm returns the realm of a Basic challenge.

@@ -28,8 +28,11 @@ func ivyRepo(t *testing.T, status int, challenge string) (*httptest.Server, func
 		seen = append(seen, got)
 		mu.Unlock()
 		if len(got) == 0 {
-			if challenge != "" {
-				w.Header().Set("WWW-Authenticate", challenge)
+			// A newline separates header fields.
+			for c := range strings.SplitSeq(challenge, "\n") {
+				if c != "" {
+					w.Header().Add("WWW-Authenticate", c)
+				}
 			}
 			w.WriteHeader(status)
 			return

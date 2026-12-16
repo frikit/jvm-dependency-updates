@@ -208,24 +208,38 @@ func TestIvyAnonymousRedirector(t *testing.T) {
 // HttpClient takes the first scheme, in Ivy's order Digest, Basic, for
 // which its credentials provider has an entry
 // (AuthenticationStrategyImpl.select in HttpClient 4.5): a Digest challenge
-// for a realm without an entry leaves Basic. The JDK picks Digest whatever
-// the entries, and sends nothing without one (#43).
+// for a realm without an entry leaves Basic, in a header field of its own
+// (httpClientChallenges). The JDK picks Digest whatever the entries, and
+// sends nothing without one (#43).
 func TestIvyDigestOtherRealm(t *testing.T) {
 	unsetRepoEnv(t, "corp")
 	creds := []model.Credential{{Host: "127.0.0.1", Realm: "corp", Username: "u", Password: "p", Ivy: true, Source: "ivysettings.xml"}}
 	// HttpClient falls back to Basic, also with an entry for Digest's realm,
 	// when it cannot answer the Digest challenge: a qop without auth for a
-	// GET, or an algorithm Java has no digest for (DigestScheme.createDigest
-	// and HttpAuthenticator.generateAuthResponse in HttpClient 4.5) (#43).
+	// GET, an algorithm Java has no digest for, no realm or nonce
+	// (DigestScheme.authenticate and createDigest, HttpAuthenticator.
+	// generateAuthResponse in HttpClient 4.5). It reads only the challenge
+	// that starts each header field, the last field per scheme winning, so
+	// a Basic after Digest in one field is not there to fall back to
+	// (AuthenticationStrategyImpl.getChallenges); a Digest field without
+	// parameters fails the whole challenge (#43). A newline separates the
+	// fields.
 	both := append(slices.Clone(creds), model.Credential{Host: "127.0.0.1", Realm: "d", Username: "du", Password: "dp", Ivy: true, Source: "ivysettings.xml"})
 	for _, tc := range []struct {
 		challenge string
 		basic     bool
 	}{
-		{`Digest realm="d", nonce="n", qop="auth-int", Basic realm="corp"`, true},
-		{`Digest realm="d", nonce="n", algorithm=SHA-512-256, Basic realm="corp"`, true},
-		{`Digest realm="d", nonce="n", qop="auth-int,auth", Basic realm="corp"`, false},
-		{`Digest realm="d", nonce="n", algorithm=MD5-sess, Basic realm="corp"`, false},
+		{`Digest realm="d", nonce="n", qop="auth-int", Basic realm="corp"`, false},
+		{"Digest realm=\"d\", nonce=\"n\", qop=\"auth-int\"\nBasic realm=\"corp\"", true},
+		{"Digest realm=\"d\", nonce=\"n\", algorithm=SHA-512-256\nBasic realm=\"corp\"", true},
+		{"Digest realm=\"d\"\nBasic realm=\"corp\"", true},
+		{"Digest nonce=\"n\"\nBasic realm=\"corp\"", true},
+		{"Digest realm=\"d\", nonce=\"n\"\nBasic realm=\"corp\"", false},
+		{"Digest realm=\"d\", nonce=\"n\", qop=\"auth-int,auth\"\nBasic realm=\"corp\"", false},
+		{"Digest realm=\"d\", nonce=\"n\", algorithm=MD5-sess\nBasic realm=\"corp\"", false},
+		{"Digest\nBasic realm=\"corp\"", false},
+		{"Basic realm=\"nope\"\nBasic realm=\"corp\"", true},
+		{`Basic realm="corp", Digest realm="d", nonce="n"`, true},
 	} {
 		t.Run(tc.challenge, func(t *testing.T) {
 			srv, seen := ivyRepo(t, 401, tc.challenge)
@@ -245,7 +259,7 @@ func TestIvyDigestOtherRealm(t *testing.T) {
 		{model.ClientIvyHTTPClient, [][]string{nil, {hexOf("u:p")}}},
 	} {
 		t.Run(tc.client, func(t *testing.T) {
-			srv, seen := ivyRepo(t, 401, `Digest realm="other", nonce="n", Basic realm="corp"`)
+			srv, seen := ivyRepo(t, 401, "Digest realm=\"other\", nonce=\"n\"\nBasic realm=\"corp\"")
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
 			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
 			if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) || len(tc.want) == 1 && len(got) > 1 && got[1] != nil {
@@ -264,7 +278,7 @@ func TestMalformedChallenge(t *testing.T) {
 		return model.Credential{Host: "127.0.0.1", Realm: realm, Username: user, Password: "p", Ivy: true, Source: "ivysettings.xml"}
 	}
 	creds := []model.Credential{entry("public", "pub"), entry("private", "priv"), entry("unterminated", "un"), entry("corp", "corp")}
-	for _, challenge := range []string{`Basic realm="public", REALM="private"`, `Basic realm="unterminated`, `Basic realm="corp", charset=`} {
+	for _, challenge := range []string{`Basic realm="public", REALM="private"`, `Basic realm="unterminated`, `Basic realm="corp", charset=`, `Basic realm="corp"junk`, `Basic realm="corp", "junk"`} {
 		t.Run(challenge, func(t *testing.T) {
 			srv, seen := ivyRepo(t, 401, challenge)
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})

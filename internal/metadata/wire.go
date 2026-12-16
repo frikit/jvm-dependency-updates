@@ -436,7 +436,7 @@ func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
 // challenge's own parameter counts.
 func basicUTF8(challenges []string) bool {
 	c, ok := firstBasic(challenges)
-	return ok && strings.EqualFold(c.params["charset"], "UTF-8")
+	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")
 }
 
 func (w wire) unsendable(name string, cred server) error {

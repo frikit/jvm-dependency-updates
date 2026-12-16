@@ -29,32 +29,47 @@ func hexOf(s string) string { return hex.EncodeToString([]byte(s)) }
 // A WWW-Authenticate header can carry several challenges, each with its own
 // parameters as tokens or quoted strings (RFC 9110, section 11.3).
 func TestParseChallenges(t *testing.T) {
+	type pm = map[string]string
+	ch := func(scheme string, params pm, lead bool) Challenge {
+		if params == nil {
+			params = pm{}
+		}
+		return Challenge{Scheme: scheme, Params: params, Lead: lead}
+	}
+	bad := func(c Challenge) Challenge { c.Malformed = true; return c }
 	for _, tc := range []struct {
 		in   []string
-		want []challenge
+		want []Challenge
 	}{
-		{[]string{`Basic realm="R"`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "R"}}}},
+		{[]string{`Basic realm="R"`}, []Challenge{ch("basic", pm{"realm": "R"}, true)}},
 		{[]string{`Basic realm=public, Bearer realm="private"`},
-			[]challenge{{scheme: "basic", params: map[string]string{"realm": "public"}}, {scheme: "bearer", params: map[string]string{"realm": "private"}}}},
+			[]Challenge{ch("basic", pm{"realm": "public"}, true), ch("bearer", pm{"realm": "private"}, false)}},
 		{[]string{`Newauth realm="apps", type=1, title="Login to \"apps\"", Basic realm="simple"`},
-			[]challenge{{scheme: "newauth", params: map[string]string{"realm": "apps", "type": "1", "title": `Login to "apps"`}}, {scheme: "basic", params: map[string]string{"realm": "simple"}}}},
+			[]Challenge{ch("newauth", pm{"realm": "apps", "type": "1", "title": `Login to "apps"`}, true), ch("basic", pm{"realm": "simple"}, false)}},
 		{[]string{`Basic`, `Negotiate abc+/12==, Basic REALM = "R" , CharSet=UTF-8`},
-			[]challenge{{scheme: "basic", params: map[string]string{}}, {scheme: "negotiate", token68: "abc+/12==", params: map[string]string{}},
-				{scheme: "basic", params: map[string]string{"realm": "R", "charset": "UTF-8"}}}},
+			[]Challenge{ch("basic", nil, true), {Scheme: "negotiate", Token68: "abc+/12==", Params: pm{}, Lead: true},
+				ch("basic", pm{"realm": "R", "charset": "UTF-8"}, false)}},
 		{[]string{`Digest realm="R", nonce="n", qop="auth", Basic realm="R"`},
-			[]challenge{{scheme: "digest", params: map[string]string{"realm": "R", "nonce": "n", "qop": "auth"}}, {scheme: "basic", params: map[string]string{"realm": "R"}}}},
-		// Malformed: a quoted string without its end, a parameter twice.
-		{[]string{``, `,`, `Basic realm="unterminated`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "unterminated"}, malformed: true}}},
+			[]Challenge{ch("digest", pm{"realm": "R", "nonce": "n", "qop": "auth"}, true), ch("basic", pm{"realm": "R"}, false)}},
+		{[]string{`Basic, , Bearer`}, []Challenge{ch("basic", nil, true), ch("bearer", nil, false)}},
+		// Malformed: a quoted string without its end, a parameter twice, a
+		// parameter without its value, bytes after a value; the rest of
+		// the field is not read (#43).
+		{[]string{``, `,`, `Basic realm="unterminated`}, []Challenge{bad(ch("basic", nil, true))}},
 		{[]string{`Basic realm="public", REALM="private", Bearer realm=x`},
-			[]challenge{{scheme: "basic", params: map[string]string{"realm": "private"}, malformed: true}, {scheme: "bearer", params: map[string]string{"realm": "x"}}}},
-		// A parameter without its value is not the start of another
-		// challenge: a scheme is followed by a space, a comma or the end
-		// (#43).
-		{[]string{`Basic realm="corp", charset=`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "corp"}, malformed: true}}},
-		{[]string{`Basic realm="corp", charset = , Bearer realm=x`},
-			[]challenge{{scheme: "basic", params: map[string]string{"realm": "corp"}, malformed: true}, {scheme: "bearer", params: map[string]string{"realm": "x"}}}},
+			[]Challenge{bad(ch("basic", pm{"realm": "private"}, true)), ch("bearer", pm{"realm": "x"}, false)}},
+		{[]string{`Basic realm="corp", charset=`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
+		{[]string{`Basic realm="corp", charset = , Basic realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
+		{[]string{`Basic realm="corp"junk`, `Bearer realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true)), ch("bearer", pm{"realm": "x"}, true)}},
+		{[]string{`Basic realm="corp" junk, Basic realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
+		{[]string{`Basic realm=corp;x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
+		{[]string{`Basic	realm=corp`}, []Challenge{bad(ch("basic", nil, true))}},
+		// After a comma, neither a parameter nor a challenge.
+		{[]string{`Basic realm="corp", "junk"`, `Bearer realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true)), ch("bearer", pm{"realm": "x"}, true)}},
+		{[]string{`Basic realm="corp", =x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
+		{[]string{`Basic, "junk"`}, []Challenge{bad(ch("basic", nil, true))}},
 	} {
-		if got := parseChallenges(tc.in); !reflect.DeepEqual(got, tc.want) {
+		if got := ParseChallenges(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q:\n got %+v\nwant %+v", tc.in, got, tc.want)
 		}
 	}
@@ -189,7 +204,7 @@ func TestIvyIgnoresOtherHostCredentials(t *testing.T) {
 }
 
 // Leiningen, the Clojure CLI and JBang send the user and password of a
-// repository URL only after a 401 with a Basic challenge, never to a
+// repository URL only after a 401 with a Basic Challenge, never to a
 // repository that serves the file without (#43; observed with Leiningen
 // 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0).
 func TestUserinfoAfterChallenge(t *testing.T) {
