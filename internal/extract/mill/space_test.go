@@ -1,13 +1,11 @@
 package mill
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
-	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
@@ -64,16 +62,6 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 	}
 }
 
-// stopDaemon asks the Mill daemon of dir to exit, so no daemon outlives the
-// tests and the folder can be removed.
-func stopDaemon(t *testing.T, dir string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if out, err := extract.Command(ctx, dir, millCommand(dir, "", runtime.GOOS), "shutdown").CombinedOutput(); err != nil {
-		t.Logf("mill shutdown in %s: %v\n%s", dir, err, out)
-	}
-}
-
 // fixture copies a Mill build of testdata to a folder of the test's own and
 // stops the daemon the test starts there.
 func fixture(t *testing.T, name string) string {
@@ -82,11 +70,7 @@ func fixture(t *testing.T, name string) string {
 	return dir
 }
 
-// realMill prepares a test that runs the installed Mill in dir: the daemon's
-// state stays in dir/out (a MILL_OUTPUT_DIR of the developer's would share it
-// with other builds), and the daemon is stopped when the test ends.
+// realMill prepares a test that runs the installed Mill in dir.
 func realMill(t *testing.T, dir string) {
-	t.Setenv("MILL_OUTPUT_DIR", "")
-	os.Unsetenv("MILL_OUTPUT_DIR")
-	t.Cleanup(func() { stopDaemon(t, dir) })
+	extracttest.RealMill(t, dir, millCommand(dir, "", runtime.GOOS))
 }

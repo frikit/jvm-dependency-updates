@@ -61,11 +61,13 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   wins over an sbtopts file), to `jvmup-integration-tests/coursier` in your
   user cache folder (`~/Library/Caches` on macOS, `~/.cache` on Linux). The
   test servers' entries there are pruned when no other test process is
-  using the folder (a file lock; not on Windows). Public dependencies are downloaded into it
+  using the folder (a file lock; not on Windows). If that folder is reached
+  through a link, has a space in its path or cannot be locked, each test
+  process uses a private cache in the temp folder instead. Public dependencies are downloaded into it
   once, so the first run is slow (give `go test` a `-timeout` of 60m); delete
   the folder to reclaim the space. A `COURSIER_CACHE` you set is used as it
   is. Tests that run Maven against a test repository give it a local
-  repository of their own in the build's `.mvn/maven.config`, and the tests
+  repository of their own (`.mvn/maven.config` and `MAVEN_ARGS`), and the tests
   that run Mill keep its daemon in the build's own `out` folder and stop it. CI skips the redirect.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same

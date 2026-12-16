@@ -21,3 +21,5 @@ func tryExclusive(f *os.File) bool {
 func shared(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
 }
+
+func unlock(f *os.File) { f.Close() }

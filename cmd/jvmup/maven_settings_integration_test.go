@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -52,6 +53,11 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 		`<parent><groupId>` + group + `</groupId><artifactId>corp-parent</artifactId><version>1.0</version><relativePath/></parent>` +
 		`<artifactId>app</artifactId></project>`})
 
+	// Maven before 3.3.1 reads no maven.config: MAVEN_ARGS too, which jvmup
+	// passes itself to a Maven older than 3.9.
+	local := "-Dmaven.repo.local=.m2-local"
+	t.Setenv("MAVEN_ARGS", local)
+
 	// Without the settings file: Maven's line first, then the way out.
 	r := cli(t, "export", "--tool", "maven", dir)
 	for _, want := range []string{"maven build: Maven effective-pom in " + dir + " failed: Non-resolvable parent POM", group + ":corp-parent", `MAVEN_ARGS="-s <file>"`, "Last lines of Maven's output"} {
@@ -64,7 +70,7 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	if strings.Contains(arg, " ") {
 		arg = `"` + arg + `"`
 	}
-	t.Setenv("MAVEN_ARGS", "-B -s "+arg)
+	t.Setenv("MAVEN_ARGS", "-B "+local+" -s "+arg)
 	r = cli(t, "--format", "json", "--include", group+":*", "--show-current", "--no-color", dir)
 	if r.code != 0 {
 		t.Fatalf("check: exit %d\n%s%s", r.code, r.stdout, r.stderr)
@@ -79,6 +85,9 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	if len(report.Results) != 1 || report.Results[0].Dependency.Artifact != "corp-parent" || report.Results[0].Dependency.Version != "1.0" ||
 		report.Results[0].Status != "outdated" || report.Results[0].Latest != "1.1" || report.Results[0].RepositoryID != "corp" || len(report.Errors) != 0 {
 		t.Fatalf("want corp-parent 1.0 -> 1.1 from corp, got %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".m2-local", "com", "example", id, "corp-parent", "1.0", "corp-parent-1.0.pom")); err != nil {
+		t.Errorf("the parent is not in the test's local repository: %v", err)
 	}
 }
 
