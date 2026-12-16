@@ -15,12 +15,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 //go:embed assets/JvmupExportPlugin.scala
@@ -200,23 +202,94 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
-// addScalafmt adds the scalafmt of dir's .scalafmt.conf to p, in a module
+// addScalafmt adds the scalafmt of dir's .scalafmt.conf to p, in modules
 // of its own. sbt-scalafmt downloads it with coursier whatever useCoursier
 // says (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6), from
 // the resolvers and credentials of the project it formats, not the
 // meta-build's: a resolver only in build.sbt was asked for scalafmt-core,
-// one only in project/plugins.sbt was not (observed with sbt 1.12.15 and
-// sbt-scalafmt 2.6.2). The root project's repositories stand for every
-// project's; an export without the root project uses the meta-build's.
+// one only in project/plugins.sbt was not, and one only in a subproject
+// was asked when sbt formatted that subproject (observed with sbt 1.12.15
+// and sbt-scalafmt 2.6.2). So there is one lookup per set of repositories
+// among the projects: the root project's first, in scalafmtModule, and
+// each other set in a module named after its first project. An export
+// without projects uses the meta-build's repositories.
 func addScalafmt(p *model.Project, dir string, raw *rawExport) {
-	repositories := raw.Meta.Repositories
+	d, warning := extract.Scalafmt(dir)
+	if warning != "" {
+		p.Warnings = append(p.Warnings, warning)
+	}
+	if d == nil {
+		return
+	}
+	d.Group, d.Artifact = scalafmtArtifact(raw, d.Version)
+	type set struct {
+		project string
+		repos   []model.Repository
+	}
+	var sets []set
+	add := func(project string, rs []rawRepo) {
+		r := repos(rs, false)
+		for _, s := range sets {
+			if slices.Equal(s.repos, r) {
+				return
+			}
+		}
+		sets = append(sets, set{project, r})
+	}
 	for _, m := range raw.Modules {
 		if m.Root {
-			repositories = m.Repositories
-			break
+			add(m.Name, m.Repositories)
 		}
 	}
-	extract.AddScalafmt(p, dir, scalafmtModule, repos(repositories, false))
+	for _, m := range raw.Modules {
+		add(m.Name, m.Repositories)
+	}
+	if len(sets) == 0 {
+		add("", raw.Meta.Repositories)
+	}
+	for i, s := range sets {
+		name := scalafmtModule
+		if i > 0 {
+			name = strings.TrimSuffix(scalafmtModule, ")") + ", " + s.project + ")"
+		}
+		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: s.repos})
+	}
+}
+
+// scalafmtArtifact returns the scalafmt-core that sbt-scalafmt fetches for
+// scalafmt version v: the one its scalafmt-dynamic picks (Dependency in
+// scalafmt-dynamic 3.5.9, 3.10.0 and 3.11.4), which is built for Scala 2.12
+// in sbt-scalafmt for sbt 1, for 2.13 in sbt-scalafmt 2.5 for sbt 2, and for
+// Scala 3 from sbt-scalafmt 2.6 for sbt 2, where scalafmt before 3.11.1 is
+// fetched for 2.13 (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6, sbt
+// 1.12.15 and 2.6.2, sbt 2.1.2 and 2.5.6 and 2.6.2).
+func scalafmtArtifact(raw *rawExport, v string) (group, artifact string) {
+	group = "org.scalameta"
+	known := v != "" && !strings.Contains(v, "${")
+	before := func(o string) bool { return known && version.Compare(v, o) < 0 }
+	if before("2.0.0-RC2") {
+		group = "com.geirsson"
+	}
+	scala := "2.12"
+	switch {
+	case before("0.7.0"):
+		scala = "2.11"
+	case before("2.1.2"):
+	case strings.HasPrefix(raw.SbtVersion, "2."):
+		plugin := ""
+		for _, d := range raw.Meta.Dependencies {
+			if d.Group == "org.scalameta" && d.Name == "sbt-scalafmt" {
+				plugin = d.Version
+			}
+		}
+		switch {
+		case plugin != "" && version.Compare(plugin, "2.6.0") < 0, before("3.11.1"):
+			scala = "2.13"
+		default:
+			scala = "3"
+		}
+	}
+	return group, "scalafmt-core_" + scala
 }
 
 // ivy reports whether a project resolves with Ivy (useCoursier := false),
@@ -229,8 +302,9 @@ func ivy(useCoursier *bool) bool { return useCoursier != nil && !*useCoursier }
 // metaModule names the module of sbt itself and its plugins.
 const metaModule = "project (sbt build)"
 
-// scalafmtModule names the module of scalafmt (addScalafmt). No sbt
-// project can have this name.
+// scalafmtModule names the module of scalafmt (addScalafmt); another set of
+// repositories adds ", <project>" inside the parentheses. No sbt project
+// can have these names.
 const scalafmtModule = "scalafmt (sbt-scalafmt)"
 
 func toModel(dir string, raw *rawExport) *model.Project {

@@ -331,7 +331,8 @@ project (sbt build)
 
 * One section per module. Build plugins and the build tool itself are in
   their own section: `project (sbt build)` for sbt (and
-  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`),
+  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`, one per
+  set of project resolvers),
   `mill-build` (plugins)
   and `mill` (Mill itself and scalafmt) for Mill,
   and a `Plugins` group inside each Maven or Gradle module.
@@ -793,15 +794,26 @@ they need.
 For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
 build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
-`org.scalameta:scalafmt`), with the file and line as its source. sbt looks
-it up in a module of its own, `scalafmt (sbt-scalafmt)`, in the root
-project's resolvers, as coursier does: sbt-scalafmt downloads it with
-coursier, whatever `useCoursier` says, from the resolvers and credentials
-of the project it formats, not the meta-build's (observed with sbt 1.12.15
-and sbt-scalafmt 2.6.2; credentials set in `project/plugins.sbt` were sent
-too, and the build's own won over them); Mill in coursier's
-default repositories, which Mill downloads it from (module `mill`, with
-`mill-dist`, or `(mill)` when the build has a module named `mill`); scala-cli in the project's
+`org.scalameta:scalafmt`), with the file and line as its source; for sbt,
+as the scalafmt-core that sbt-scalafmt fetches (below). sbt looks it up in
+a module of its own, `scalafmt (sbt-scalafmt)`, in the root project's
+resolvers, as coursier does: sbt-scalafmt downloads it with coursier,
+whatever `useCoursier` says, from the resolvers and credentials of the
+project it formats, not the meta-build's (observed with sbt 1.12.15 and
+sbt-scalafmt 2.6.2; credentials set in `project/plugins.sbt` were sent
+too, and the build's own won over them). A subproject whose resolvers
+differ from the root project's gets a lookup of its own, in the module
+`scalafmt (sbt-scalafmt, <project>)`, one per set of resolvers. The
+artifact is the one sbt-scalafmt's scalafmt-dynamic picks:
+`scalafmt-core_2.12` on sbt 1; on sbt 2 `scalafmt-core_2.13` with
+sbt-scalafmt 2.5, and from sbt-scalafmt 2.6 `scalafmt-core_3` for
+scalafmt 3.11.1 and later and `scalafmt-core_2.13` before (observed with
+sbt 1.11.7, 1.12.15 and 2.1.2; by scalafmt-dynamic's source, scalafmt
+before 2.1.2 is `_2.12`, before 0.7.0 `_2.11`, and before 2.0.0-RC2 under
+`com.geirsson`). Mill looks it
+up in coursier's default repositories, which Mill downloads it from (module
+`mill`, with `mill-dist`, or `(mill)` when the build has a module named
+`mill`); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
 `version` gives a warning; a `${?VAR}` substitution is reported as
 unchecked. Only the root file is read: `version` keys inside objects such

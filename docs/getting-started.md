@@ -126,7 +126,8 @@ project (sbt build)
 
 * One section per module. Build plugins and the build tool itself are in
   their own section: `project (sbt build)` for sbt (and
-  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`),
+  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`, one per
+  set of project resolvers),
   `mill-build` (plugins)
   and `mill` (Mill itself and scalafmt) for Mill,
   and a `Plugins` group inside each Maven or Gradle module.
