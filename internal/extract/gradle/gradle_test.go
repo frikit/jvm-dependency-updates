@@ -65,6 +65,9 @@ func TestBuildFailureCutsTokenFromTail(t *testing.T) {
 // gradle.properties over GRADLE_OPTS, and a daemon would outlive the tests.
 // Gradle runs as before otherwise.
 func TestNoDaemon(t *testing.T) {
+	if integration := os.Getenv("JVMUP_INTEGRATION") == "1"; noDaemon != integration {
+		t.Errorf("TestMain: noDaemon %v with JVMUP_INTEGRATION=%q", noDaemon, os.Getenv("JVMUP_INTEGRATION"))
+	}
 	saved := noDaemon
 	t.Cleanup(func() { noDaemon = saved })
 	for _, on := range []bool{false, true} {

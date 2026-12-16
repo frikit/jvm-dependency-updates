@@ -5158,9 +5158,9 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   against a test repository give it a local repository of their own (a
   `mvnw` in the build passes it to your Maven on its command line), and the
   tests that run Mill keep its daemon in the build's own `out` folder and
-  stop it; a daemon a test could not stop (a `go test -timeout` panic or a
-  signal skips the cleanups) stops itself after a minute without a client
-  (`MILL_SERVER_TIMEOUT_MILLIS=60000`). Gradle runs without a daemon
+  stop it, also just before the `go test -timeout` deadline (the timeout's
+  panic skips the cleanups); a daemon left by a signal stops itself after a
+  minute without a client (`MILL_SERVER_TIMEOUT_MILLIS=60000`). Gradle runs without a daemon
   (`-Dorg.gradle.daemon=false` in `GRADLE_OPTS`; the Gradle exporter's
   tests also pass `--no-daemon`, since a Gradle wrapper takes
   `systemProp.org.gradle.daemon=true` from your `gradle.properties` over
