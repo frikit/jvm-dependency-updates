@@ -117,6 +117,8 @@ func TestRepository(t *testing.T) {
 		{"https://first.last/tok@host.example", "https://first.last/tok@host.example"},
 		{"file:///home/me/.m2/repository", "file:///home/me/.m2/repository"},
 		{"ivy2Local", "ivy2Local"},
+		// A quoted URL in the query, and an @ later in it.
+		{"https://repo.example/m2?next='https://download.example/m2'&contact=ops@example.com", "https://repo.example/m2?next='https://download.example/m2'&contact=ops@example.com"},
 	} {
 		u, err := Repository(tc.in)
 		if err != nil || u.String() != tc.want {
@@ -144,6 +146,10 @@ func TestRepository(t *testing.T) {
 		"https://a.example/m2#see:https://u:Zq9@host.example",
 		"file:///home/me/.m2@x/repository",
 		"https://u:@nexus.example.com#Zq9@host.example",
+		// A quoted URL with userinfo after the host.
+		"https://repo.example/m2?next=https://u:pa'Zq9@host.example",
+		"https://repo.example/m2?next=https://u:12/Zq9@host.example",
+		"https://repo.example/m2?next='https://u:Zq9@host.example/m2'",
 	} {
 		u, err := Repository(in)
 		if !Refused(err) || u != nil || strings.Contains(err.Error(), "Zq9") ||
@@ -246,8 +252,8 @@ func TestTextProperties(t *testing.T) {
 		{`x -Dp.password="a\" b" -Da=b`, `x -Dp.password=*** -Da=b`},
 		{`x "-Dp.password="a b"c -Da=b` + "\nnext", `x "-Dp.password=***` + "\nnext"},
 		{`"-Dtoken="S3 S3"0`, `"-Dtoken=***`},
-		{`x "-Dp.password=a b"c d`, `x "-Dp.password=***`},
-		{`x "-Dp.password=" -Da=b`, `x "-Dp.password=***" -Da=b`},
+		{`x "-Dp.password=a b"c d`, `x "-Dp.password=***" d`},
+		{`x "-Dp.password=" -Da=b`, `x "-Dp.password=" -Da=b`},
 		// An unterminated quote masks to the end of the line.
 		{"x -Dp.password=\"a b\n-Da=b", "x -Dp.password=***\n-Da=b"},
 		{"JAVA_TOOL_OPTIONS=-Dp.token=t;-Da=b", "JAVA_TOOL_OPTIONS=-Dp.token=***"},
@@ -259,6 +265,32 @@ func TestTextProperties(t *testing.T) {
 		{"https.proxyPassword=v", "https.proxyPassword=v"},
 		// URLs lose their userinfo too.
 		{"-Drepo.url=https://u:p@h/m2 -Drepo.password=https://u:p@h", "-Drepo.url=https://h/m2 -Drepo.password=***"},
+		// Both are found in the text as written: the quote that the
+		// userinfo removal would take still ends the value.
+		{`x -Drepo.password=https://'user@host SECRET' -Da=b`, `x -Drepo.password=*** -Da=b`},
+		{`x -Drepo.url=https://'u:p@h/m2' -Dq.token="https://u:p@h a" -Da=b`, `x -Drepo.url=https://h/m2' -Dq.token=*** -Da=b`},
+		// In a JVM startup line a quoted value goes on across lines, as
+		// the JVM reads it (JDK 21 and 25: p.password = first\nSECOND).
+		{"Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=\"first\nSECOND\" -Da=b\nnext", "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=*** -Da=b\nnext"},
+		{"Picked up JDK_JAVA_OPTIONS: '-Dp.password=first\r\nSECOND' -Da=b", "Picked up JDK_JAVA_OPTIONS: '-Dp.password=***' -Da=b"},
+		{"Picked up _JAVA_OPTIONS: -Dp.password=\"first\nSECOND", "Picked up _JAVA_OPTIONS: -Dp.password=***"},
+		// Quotes in the -D itself, which the JVM also reads (JDK 21 and 25).
+		{`x -"D"p.password=SECRET -Da=b`, `x -"D"p.password=*** -Da=b`},
+		{`x '-D'p.password=SECRET -Da=b`, `x '-D'p.password=*** -Da=b`},
+		{`x "-J"-Dp.password=SECRET`, `x "-J"-Dp.password=***`},
+		{`x -"X"p.password=v`, `x -"X"p.password=v`},
+		{"x -\n-Dp.password=v", "x -\n-Dp.password=***"},
+		{`x -""""""""""""""""Dp.password=v`, `x -""""""""""""""""Dp.password=v`},
+		// An element of a list ends at its closing quote; the JVM reads
+		// "-Dp.password=a","-Dq=b" as one value, which is masked whole in
+		// a startup line.
+		{`["-Dhttps.proxyPassword=SECRET","-Dhttps.proxyHost=proxy.example"]`, `["-Dhttps.proxyPassword=***","-Dhttps.proxyHost=proxy.example"]`},
+		{`args = ('-Dp.token=SECRET', '-Da=b')`, `args = ('-Dp.token=***', '-Da=b')`},
+		{`Picked up JAVA_TOOL_OPTIONS: "-Dp.password=a","-Dq=b" -Dr=c`, `Picked up JAVA_TOOL_OPTIONS: "-Dp.password=***" -Dr=c`},
+		// Credentials in a URL's query.
+		{"GET https://repo.example/m2?access_token=SECRET&x=1/com/example/lib/maven-metadata.xml failed", "GET https://repo.example/m2?access_token=***&x=1/com/example/lib/maven-metadata.xml failed"},
+		{"https://repo.example/m2?x=1&Private_Token=SECRET#f https://h/?sig=S&X-Amz-Signature=T", "https://repo.example/m2?x=1&Private_Token=***#f https://h/?sig=***&X-Amz-Signature=***"},
+		{"https://repo.example/m2?monkey=x&tokens=y", "https://repo.example/m2?monkey=x&tokens=y"},
 	} {
 		got := Text(tc.in)
 		if got != tc.want {
@@ -270,6 +302,14 @@ func TestTextProperties(t *testing.T) {
 	}
 }
 
+func TestQueryCredential(t *testing.T) {
+	for name, want := range map[string]bool{"access_token": true, "Private_Token": true, "X-Amz-Signature": true, "sig": true, "tokens": false, "x": false} {
+		if QueryCredential(name) != want {
+			t.Errorf("QueryCredential(%q) != %v", name, want)
+		}
+	}
+}
+
 // FuzzProperties checks that the value of a password-like -D option never
 // survives Text, whatever it holds, after text without quotes, or after a
 // quote that opens the option.
@@ -277,12 +317,13 @@ func FuzzProperties(f *testing.F) {
 	f.Add("Picked up JAVA_TOOL_OPTIONS: ", "https.proxyPassword", `pa"ss w'd`, " -Da=b")
 	f.Add("", "gpr.token", "x", "")
 	f.Add(`"`, "token", " ", "0")
+	f.Add(`"-D `, "token", " ", "0")
 	f.Add("'", `p.pass"word"`, `a "b`, " -Da=b")
 	f.Fuzz(func(t *testing.T, before, name, value, after string) {
 		const marker = "S3CR3T"
 		low := strings.ToLower(name)
 		if strings.ContainsAny(value, "\n\r") || strings.ContainsAny(name, " \t\n\r\f\v\"'=") ||
-			strings.Contains(before+name+after, marker) || before != "" && (!strings.ContainsAny(before[len(before)-1:], " \t\"'") || strings.ContainsAny(before[:len(before)-1], `"'`)) ||
+			strings.Contains(before+name+after, marker) || before != "" && !strings.ContainsAny(before[len(before)-1:], " \t\"'") ||
 			!strings.Contains(low, "password") && !strings.Contains(low, "token") && !strings.Contains(low, "secret") {
 			t.Skip()
 		}
@@ -293,26 +334,36 @@ func FuzzProperties(f *testing.F) {
 			}
 			return r
 		}, value)
-		// A quote that opens the option ends it inside the value only at
-		// the value's own ends, as TestTextProperties shows otherwise.
-		var open string
-		if before != "" && strings.ContainsAny(before[len(before)-1:], `"'`) {
-			open = before[len(before)-1:]
-			value = strings.ReplaceAll(value, open, "")
-		}
 		dq, sq := strings.ReplaceAll(value, `"`, ""), strings.ReplaceAll(value, "'", "")
-		for _, v := range []string{marker + bare + marker, `"` + marker + dq + marker + `"`, "'" + marker + sq + marker + "'",
-			marker + `"` + dq + `"` + marker, marker + bare + `'` + sq + `'` + marker} {
-			if open != "" && strings.Contains(v[1:len(v)-1], open) {
-				continue
+		forms := []string{marker + bare + marker, `"` + marker + dq + marker + `"`, "'" + marker + sq + marker + "'",
+			marker + `"` + dq + `"` + marker, marker + bare + `'` + sq + `'` + marker}
+		for _, jvm := range []bool{false, true} {
+			prefix := ""
+			if jvm {
+				// A startup line, whose quoted values go on across lines: a
+				// quote the value opens, or the quote before the option. (A
+				// quote before the option that the value closes leaves its
+				// own quote open: the JVM refuses that, and reads no value
+				// on the next line; so does a quote earlier in before.)
+				prefix = "Picked up JAVA_TOOL_OPTIONS: "
+				switch open := before[max(len(before)-1, 0):]; {
+				case strings.ContainsAny(before[:max(len(before)-1, 0)], `"'`):
+				case open == `"` || open == "'":
+					v := strings.ReplaceAll(value, open, "")
+					forms = append(forms, marker+v+"\n"+v+marker)
+				default:
+					forms = append(forms, `"`+marker+dq+"\n"+dq+marker+`"`, marker+"'"+sq+"\r\n"+marker+"'")
+				}
 			}
-			s := before + "-D" + name + "=" + v + after
-			got := Text(s)
-			if strings.Contains(got, marker) {
-				t.Fatalf("Text(%q) = %q keeps the value", s, got)
-			}
-			if again := Text(got); again != got {
-				t.Fatalf("Text(%q) = %q, but Text of that is %q", s, got, again)
+			for _, v := range forms {
+				s := prefix + before + "-D" + name + "=" + v + after
+				got := Text(s)
+				if strings.Contains(got, marker) {
+					t.Fatalf("Text(%q) = %q keeps the value", s, got)
+				}
+				if again := Text(got); again != got {
+					t.Fatalf("Text(%q) = %q, but Text of that is %q", s, got, again)
+				}
 			}
 		}
 	})

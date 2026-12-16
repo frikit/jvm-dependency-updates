@@ -9,9 +9,11 @@
 // An @ in a path or query is therefore read as the end of userinfo too, in
 // text shown to the user: hiding too much is safe there.
 //
-// Text also masks the values of password-like system properties in -D
-// options (-Dhttps.proxyPassword=...), which the JVM prints when it picks
-// up JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS.
+// Text also masks credential parameters of a URL's query
+// (?access_token=...) and the values of password-like system properties in
+// -D options (-Dhttps.proxyPassword=...), which the JVM prints when it
+// picks up JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS. Writer
+// does it to a build tool's output as it is written.
 //
 // Repository, for URLs that are looked up, keeps the host net/url reads
 // and refuses a URL whose host a password would give.
@@ -40,126 +42,6 @@ var userinfo = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*://)[^\\s\"`<>]*@")
 // applied to text: there // also starts Bazel labels such as
 // //app:lib,@maven//:guava.
 var whole = regexp.MustCompile(`(?s)^((?:[A-Za-z][A-Za-z0-9+.-]*:)*//).*@`)
-
-// Text removes user information from every URL in s, for messages that
-// quote build file text or a build tool's output, and masks the values of
-// password-like -D options (Properties).
-func Text(s string) string { return Properties(userinfo.ReplaceAllString(s, "$1")) }
-
-// Mask replaces the value of a password-like -D option.
-const Mask = "***"
-
-// Properties masks the value of every -D option in s whose name holds
-// password, passwd, passphrase, secret, token or apikey, in any case and
-// with any - _ . between the words: -Dhttps.proxyPassword=*** and
-// -Dgpr.token=***. An option starts at the beginning of s, after
-// whitespace or after a character that is not part of a word (a quote, =,
-// a bracket), or as -J-D. The JVM reads quotes anywhere in an option of
-// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS, so quotes in the
-// name are left out (-Dp.pass"word"=v) and the value runs to whitespace
-// outside quotes, a quote, single or double, running to its closing quote
-// (-Dp.password="a b"). Where that reading is unsure, more is masked: a
-// quote after a backslash does not close a quote, and when the = is inside
-// a quote ("-Dp.password=a b" or -D"p.password=a b"), the value runs to
-// that kind of quote followed by whitespace, which stays after the mask,
-// or else to the end of the line. A value never runs past the end of a
-// line.
-func Properties(s string) string {
-	var b strings.Builder
-	last := 0
-	for i := 0; i+2 < len(s); i++ {
-		if s[i] != '-' || s[i+1] != 'D' {
-			continue
-		}
-		// The option starts at st: at -D, or at -J before it.
-		st := i
-		if i >= 2 && s[i-2] == '-' && s[i-1] == 'J' {
-			st = i - 2
-		}
-		if st > 0 && wordByte(s[st-1]) {
-			continue
-		}
-		var quote byte
-		if st > 0 && (s[st-1] == '"' || s[st-1] == '\'') {
-			quote = s[st-1]
-		}
-		// The name, up to the first =, without its quotes.
-		var name []byte
-		eq := i + 2
-		for ; eq < len(s) && s[eq] != '=' && s[eq] != '\n' && s[eq] != '\r' && (quote != 0 || !space(s[eq])); eq++ {
-			switch c := s[eq]; {
-			case quote != 0 && c == quote:
-				quote = 0
-			case quote == 0 && (c == '"' || c == '\''):
-				quote = c
-			default:
-				name = append(name, c)
-			}
-		}
-		if eq == len(s) || s[eq] != '=' || !secretName(string(name)) {
-			continue
-		}
-		start, end := eq+1, eq+1
-		closing := false
-		if open := quote; open != 0 {
-			// To the first such quote that whitespace or the end follows.
-			for ; end < len(s) && s[end] != '\n' && s[end] != '\r'; end++ {
-				if s[end] == open && s[end-1] != '\\' && (end+1 == len(s) || space(s[end+1])) {
-					closing = true
-					break
-				}
-			}
-		} else {
-		scan:
-			for ; end < len(s) && s[end] != '\n' && s[end] != '\r'; end++ {
-				switch c := s[end]; {
-				case quote != 0:
-					if c == quote && s[end-1] != '\\' {
-						quote = 0
-					}
-				case c == '"' || c == '\'':
-					quote = c
-				case space(c):
-					break scan
-				}
-			}
-		}
-		if end == start && !closing {
-			continue
-		}
-		b.WriteString(s[last:start])
-		b.WriteString(Mask)
-		last, i = end, end-1
-	}
-	if last == 0 {
-		return s
-	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-// secretName reports whether the system property name looks like it holds
-// a password or a token.
-func secretName(name string) bool {
-	n := strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.ToLower(name))
-	for _, w := range []string{"password", "passwd", "passphrase", "secret", "token", "apikey"} {
-		if strings.Contains(n, w) {
-			return true
-		}
-	}
-	return false
-}
-
-// wordByte reports whether c can be part of a word or option name, so
-// that a -D after it does not start an option.
-func wordByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c >= 0x80
-}
-
-// space reports whether c is ASCII whitespace.
-func space(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
-}
 
 // HasUserinfo reports whether text s holds a URL with user information, as
 // Text reads it.
@@ -253,12 +135,41 @@ func Repository(raw string) (*url.URL, error) {
 		return nil, errors.New("invalid URL")
 	}
 	after := afterAuthority(raw)
-	if strings.Contains(raw, "@") && (u.Host == "" || strings.Contains(after, "@") && movedHost(u) || HasUserinfo(after)) {
+	if strings.Contains(raw, "@") && (u.Host == "" || strings.Contains(after, "@") && movedHost(u) || nestedUserinfo(after)) {
 		return nil, &RefusedError{URL: URL(raw)}
 	}
 	u.User = nil
 	return u, nil
 }
+
+// nestedUserinfo reports whether s, the path, query or fragment of a
+// repository URL, quotes a URL that may have userinfo: one whose authority
+// (up to /, ?, #, whitespace, a double quote, a backquote or an angle
+// bracket) holds an @, or that runs to an @ without a single quote on the
+// way, as such URLs were read before single quotes counted as userinfo.
+// It is not Text's display pattern, which runs over single quotes to any
+// later @: https://h/m2?next='https://download.example/m2'&to=ops@example.com
+// is searched.
+func nestedUserinfo(s string) bool {
+	if quotedUserinfo.MatchString(s) {
+		return true
+	}
+	for _, m := range scheme.FindAllStringIndex(s, -1) {
+		authority := s[m[1]:]
+		if i := strings.IndexAny(authority, "/?#\"<>` \t\r\n\f\v"); i >= 0 {
+			authority = authority[:i]
+		}
+		if strings.Contains(authority, "@") {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	quotedUserinfo = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'`<>]*@")
+	scheme         = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://")
+)
 
 // movedHost reports whether the host of u, whose path, query or fragment
 // holds an @, may have come from a password: net/url found userinfo before
