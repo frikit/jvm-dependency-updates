@@ -73,7 +73,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		for _, c := range f.Calls {
 			switch c.Func {
 			case "jvm_artifact", "scala_artifact":
-				deps = append(deps, cfg.artifact(file, c))
+				d := cfg.artifact(file, c)
+				if d.UncheckedReason == "" {
+					d.UncheckedReason = cfg.stop
+				}
+				deps = append(deps, d)
 			case "jvm_artifacts":
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: jvm_artifacts(...) generates targets from another file and was not read", rel, c.Line))
 			}
@@ -110,8 +114,15 @@ type config struct {
 	version        string
 	repos          []model.Repository
 	defaultResolve string
+	// resolveUnknown says why [jvm].default_resolve is not known ("" when
+	// it is): the Scala version of a scala_artifact in it is not known
+	// either.
+	resolveUnknown string
 	scala          map[string]string // resolve -> Scala version
 	warnings       []string
+	// stop is why Pants stops before it resolves ("" when it does not):
+	// every dependency is then unchecked with it.
+	stop string
 	// jvmProperties are the -D options of [coursier].jvm_options: they may
 	// set a proxy, and hold its password.
 	jvmProperties model.JVMProperties
@@ -129,20 +140,23 @@ func readConfig(file string) (*config, error) {
 	cfg.version = pantsVersion(file)
 	// [coursier].version: the coursier Pants downloads and runs, such as
 	// "v2.1.24"; Pants' default otherwise.
-	cv, _, w := scalarOption(srcs, "coursier.version")
+	cv, _, _, w := scalarOption(srcs, "coursier.version", true)
 	cfg.warnings = append(cfg.warnings, w...)
 	cfg.coursier = strings.TrimPrefix(strings.TrimSpace(cv), "v")
-	v, ok, w := scalarOption(srcs, "jvm.default_resolve")
+	v, ok, unknown, w := scalarOption(srcs, "jvm.default_resolve", true)
 	cfg.warnings = append(cfg.warnings, w...)
 	if ok {
 		cfg.defaultResolve = v
 	}
+	cfg.resolveUnknown = unknown
 	cfg.scala, w = dictOption(srcs, "scala.version_for_resolve")
 	cfg.warnings = append(cfg.warnings, w...)
-	opts, w := listOption(srcs, "coursier.jvm_options", nil)
+	// A wrong proxy or repository list would send private coordinates
+	// elsewhere: when jvmup cannot read them it stops the lookups.
+	opts, w := listOption(srcs, "coursier.jvm_options", nil, true)
 	cfg.warnings = append(cfg.warnings, w...)
 	cfg.jvmProperties = jvmOptions(opts)
-	repos, w := listOption(srcs, "coursier.repos", defaultRepos)
+	repos, w := listOption(srcs, "coursier.repos", defaultRepos, true)
 	cfg.warnings = append(cfg.warnings, w...)
 	for _, r := range repos {
 		repo, err := buildfiles.Repository(r)
@@ -154,6 +168,16 @@ func readConfig(file string) (*config, error) {
 			cfg.repos = append(cfg.repos, repo)
 		}
 	}
+	// Pants stops at the first; the others are left out with it.
+	cfg.warnings = slices.DeleteFunc(cfg.warnings, func(w string) bool {
+		if strings.HasPrefix(w, stopPrefix) || strings.HasPrefix(w, jvmupStopPrefix) {
+			if cfg.stop == "" {
+				cfg.stop = w
+			}
+			return true
+		}
+		return false
+	})
 	return cfg, nil
 }
 
@@ -277,6 +301,9 @@ func (cfg *config) scalaSuffix(c *starlark.Call, d *model.Dependency) {
 			return
 		}
 		resolve = s
+	} else if cfg.resolveUnknown != "" {
+		d.UncheckedReason = "the default resolve, and so the Scala version, is not known: " + cfg.resolveUnknown
+		return
 	}
 	scala := cfg.scala[resolve]
 	if scala == "" {

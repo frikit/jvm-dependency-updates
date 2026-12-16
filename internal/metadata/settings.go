@@ -79,6 +79,9 @@ type server struct {
 	// afterBasic holds credentials back until a 401 with a Basic
 	// challenge, on any realm: the userinfo of maven-resolver's tools.
 	afterBasic bool
+	// basic401 holds the credentials back until a 401 asks for Basic
+	// authentication, as the JDK's HttpClient and Gradle do.
+	basic401 bool
 }
 
 // String and GoString leave the secrets out of %v.
@@ -151,7 +154,7 @@ func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
 
 // held reports whether the credentials wait for the repository to ask.
 func (c server) held() bool {
-	return c.sends() && (c.realm != "" || c.optional || c.ivy || c.afterBasic)
+	return c.sends() && (c.realm != "" || c.optional || c.ivy || c.afterBasic || c.basic401)
 }
 
 // mavenProxy is a settings.xml <proxy>.
@@ -245,10 +248,30 @@ type settings struct {
 	coursierMirrors []coursierMirror
 	// warnings are configuration problems worth a report warning.
 	warnings []string
-	// netrc holds the machine entries of ~/.netrc, for Bazel builds only;
-	// useNetrc is true for those.
-	netrc    []model.Credential
-	useNetrc bool
+	// bazelNetrc says which repositories of a Bazel build read ~/.netrc,
+	// and how (model.BuildConfig.BazelNetrc); netrcCoursier are the
+	// credentials rules_jvm_external's coursier resolver makes of it,
+	// netrcResolver the machine entries its maven and gradle resolvers
+	// read, and netrcAccount says that the user is the entry's account when
+	// it has one (the maven resolver from 7.1).
+	bazelNetrc    map[string]string
+	netrcCoursier []coursierCredential
+	// netrcStop says why rules_jvm_external's coursier stops at ~/.netrc:
+	// the lookups of the repositories that read it fail.
+	netrcStop string
+	// bazelNetrcModules are the modules whose coursier reads ~/.netrc
+	// (model.BuildConfig), which netrcStop leaves unchecked; bazelMixed
+	// the repositories whose installs use different resolvers, which get
+	// no resolver's own credentials.
+	bazelNetrcModules []string
+	bazelMixed        map[string]bool
+	netrcResolver     map[string]netrc.Entry
+	netrcAccount      bool
+	// withheld says why jvmup cannot tell the repository environment of
+	// a Bazel build, withheldResolver the user.home of its maven and
+	// gradle resolvers: credentials from there are not sent, and a miss
+	// is unchecked (withheldFor).
+	withheld, withheldResolver string
 	// proxyEnv is true when HTTPS_PROXY or HTTP_PROXY is set: Go's
 	// environment proxy is used instead of proxies, the build tool's.
 	proxyEnv bool
@@ -288,12 +311,18 @@ func readSettings(opts Options) (s settings, err error) {
 	// Unusable coursier or Gradle credentials never fail a lookup by
 	// themselves: they are skipped, and a 401 or 403 says why.
 	if opts.Build != nil {
+		if opts.Build.Stop != "" {
+			return s, errors.New(opts.Build.Stop)
+		}
 		s.build = opts.Build.Credentials
 	}
 	lookupEnv := toolEnv(opts)
 	if opts.Tool == "bazel" {
 		s.bazel = newBazelSetup(opts, home)
 		s.warnings = append(s.warnings, s.bazel.warnings...)
+		if s.bazel.stop != "" {
+			return s, errors.New(s.bazel.stop)
+		}
 		lookupEnv = s.bazel.lookupEnv
 	}
 	getenv := func(name string) string {
@@ -345,11 +374,22 @@ func readSettings(opts Options) (s settings, err error) {
 			s.warnings = append(s.warnings, w...)
 		}
 	}
-	if opts.Tool == "bazel" {
-		s.useNetrc = true
-		var err error
-		if s.netrc, err = netrc.Read(netrc.Path(home), "~/.netrc"); err != nil {
-			s.notes = append(s.notes, "~/.netrc cannot be read")
+	if s.bazel != nil && s.bazel.resolver != "coursier" {
+		// The maven and gradle resolvers read no coursier credentials;
+		// rules_jvm_external's coursier sends them over http too before
+		// 2.1.27 (above; observed with 6.7: COURSIER_CREDENTIALS after an
+		// http repository's 401).
+		s.coursier = nil
+	}
+	if s.bazel != nil {
+		s.readBazelNetrc(opts, home)
+		if len(s.bazel.uncertain) > 0 {
+			s.withheld = strings.Join(s.bazel.uncertain, "; ") +
+				"; jvmup sends no ~/.netrc or coursier credentials for this build, and a dependency not found is unchecked"
+			s.registerHeldSecrets()
+			s.coursier, s.netrcCoursier, s.netrcResolver = nil, nil, nil
+			s.warnings = append(s.warnings, s.withheld)
+			s.notes = append(s.notes, s.withheld)
 		}
 	}
 	if opts.Tool == "gradle" {
@@ -786,15 +826,30 @@ func ivyName(tool string) string {
 // ID, for repositories a Gradle build declared) and JVMUP_REPO_<ID>_*. The
 // note explains a settings.xml server entry that was ignored.
 func (s *settings) credentials(id string, u *url.URL, declared bool) (server, string) {
-	return s.repoCredentials(model.Repository{ID: id}, u, declared)
+	return s.repoCredentials(model.Repository{ID: id}, s.scope(id), u, declared)
 }
 
-// repoCredentials is credentials for repository repo: Ivy's <credentials>
-// go only to repositories read through Ivy, and a repository that Ivy
-// reads in an Ant or script build gets no settings.xml server
+// credScope is what a Bazel repository's installs read besides the
+// repository's own credentials: how they read ~/.netrc ("coursier",
+// "resolver" or ""), and whether their resolvers differ (mixed), when no
+// resolver's own credentials apply. A mirror keeps the scope of the
+// repository it replaces.
+type credScope struct {
+	netrc string
+	mixed bool
+}
+
+func (s *settings) scope(id string) credScope {
+	return credScope{netrc: s.bazelNetrc[id], mixed: s.bazelMixed[id]}
+}
+
+// repoCredentials is credentials for repository repo with scope sc: Ivy's
+// <credentials> go only to repositories read through Ivy, and a repository
+// that Ivy reads in an Ant or script build gets no settings.xml server
 // (noMavenSettings).
-func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared bool) (server, string) {
+func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.URL, declared bool) (server, string) {
 	id := repo.ID
+	netrcMode := sc.netrc
 	var c server
 	// Ivy in Ant and Groovy Grape reads none of the host credentials jvmup
 	// reads for other tools (sbt's and coursier's) nor settings.xml: only
@@ -803,15 +858,11 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	// sbt-scalafmt's scalafmt-dynamic reads coursier's credentials and the
 	// project's own (model.ClientScalafmtDynamic), none of the others.
 	scalafmt := repo.Client == model.ClientScalafmtDynamic
-	// ~/.netrc (Bazel), matched by host name as Bazel does, comes first:
-	// every other source overrides it.
-	for _, n := range s.netrc {
-		if ivyOnly || scalafmt {
-			break
-		}
-		if strings.EqualFold(n.Host, u.Hostname()) {
-			c = server{Username: n.Username, Password: n.Password, source: n.Source}
-			break
+	// ~/.netrc (Bazel's maven and gradle resolvers), matched by host name,
+	// comes first: every other source overrides it.
+	if netrcMode == "resolver" && !ivyOnly && !scalafmt {
+		if e, ok := s.netrcResolver[u.Hostname()]; ok {
+			c = server{Username: s.netrcUser(e), Password: e.Password, source: "~/.netrc", basic401: true}
 		}
 	}
 	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly && !scalafmt {
@@ -821,9 +872,17 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	}
 	// Realm-bound coursier entries wait for a challenge naming the realm;
 	// a tool that resolves with coursier holds them all back
-	// (coursierAfter).
-	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly && !s.coursierHeld {
+	// (coursierAfter), and so the ~/.netrc entries rules_jvm_external's
+	// coursier takes after coursier's own (observed with 6.7).
+	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly && !s.coursierHeld && !sc.mixed {
 		c = cc
+	} else if netrcMode == "coursier" && !s.coursierHeld {
+		for _, cc := range s.netrcCoursier {
+			if cc.matches(u) {
+				c = server{Username: cc.username, Password: cc.password, source: cc.source}
+				break
+			}
+		}
 	}
 	var note string
 	// withheld is true when the settings.xml server's username and
@@ -880,7 +939,7 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional, c.coursierRedirects, c.ivy = "", false, false, false
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.basic401 = "", false, false, false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
@@ -1030,8 +1089,17 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 // coursier sends after a 4xx that may ask for them: the first entry for u
 // without a realm or with the realm of the Basic challenge
 // (DirectCredentials.autoMatches).
-func (s *settings) coursierAfter(u *url.URL, realm string) (server, bool) {
-	for _, cc := range s.coursier {
+func (s *settings) coursierAfter(u *url.URL, realm string, sc credScope) (server, bool) {
+	var entries []coursierCredential
+	if !sc.mixed {
+		entries = s.coursier
+	}
+	if sc.netrc == "coursier" {
+		// rules_jvm_external's coursier takes the ~/.netrc entries after
+		// coursier's own (observed with 6.7).
+		entries = append(slices.Clip(entries), s.netrcCoursier...)
+	}
+	for _, cc := range entries {
 		if (cc.realm == "" || cc.realm == realm) && cc.matches(u) {
 			return server{Username: cc.username, Password: cc.password, source: cc.source,
 				passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
@@ -1095,8 +1163,13 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		if s.gradle != nil && gradleIdentity(id) {
 			hint += ", or the Gradle properties " + id + "Username and " + id + "Password"
 		}
-		if s.useNetrc && u != nil {
-			hint += ", or a machine " + u.Hostname() + " entry in ~/.netrc"
+		if s.bazel != nil && u != nil {
+			switch {
+			case s.bazelNetrc[id] != "":
+				hint += ", or a machine " + u.Hostname() + " entry in ~/.netrc"
+			case !s.bazel.before("4.5"):
+				hint += ", or a machine " + u.Hostname() + " entry in ~/.netrc with use_credentials_from_home_netrc_file = True"
+			}
 		}
 		parts = append(parts, hint)
 	}
@@ -1268,4 +1341,26 @@ func setupToolName(tool string) string {
 		return "rules_jvm_external's coursier"
 	}
 	return tool
+}
+
+// withheldFor says why a miss in repository id is unchecked: jvmup held
+// back credentials the build may send there. "" when it did not.
+func (s *settings) withheldFor(id string) string {
+	switch {
+	case s.withheld != "":
+		return s.withheld
+	case s.withheldResolver != "" && s.bazelNetrc[id] == "resolver":
+		return s.withheldResolver
+	}
+	return ""
+}
+
+// stopFor returns why the lookups of repository id fail before they start,
+// nil when they do not: ~/.netrc stops rules_jvm_external's coursier for
+// the installs that read it.
+func (s *settings) stopFor(id string) error {
+	if s.netrcStop != "" && s.bazelNetrc[id] == "coursier" {
+		return errors.New(s.netrcStop)
+	}
+	return nil
 }

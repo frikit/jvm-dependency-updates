@@ -38,6 +38,13 @@ type MavenRequirementClient interface {
 	MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error)
 }
 
+// ModuleStopClient is implemented by metadata clients that know the build
+// tool stops before it resolves one module: every dependency of that
+// module is then unchecked with the reason.
+type ModuleStopClient interface {
+	ModuleStop(model.Module) string
+}
+
 // WarningClient is a MetadataClient with configuration warnings for the
 // report.
 type WarningClient interface {
@@ -192,6 +199,18 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	var contents [][]*model.RepositoryContent
 	var crossContents [][][]*model.RepositoryContent
 	for _, m := range p.Modules {
+		if sc, ok := opts.MetadataClient.(ModuleStopClient); ok {
+			if reason := sc.ModuleStop(m); reason != "" {
+				m.Dependencies = slices.Clone(m.Dependencies)
+				for i := range m.Dependencies {
+					if m.Dependencies[i].UncheckedReason == "" {
+						m.Dependencies[i].UncheckedReason = reason
+					}
+					// Nothing of the module resolves, its BOMs included.
+					m.Dependencies[i].ManagedBy = ""
+				}
+			}
+		}
 		for _, row := range rows(m) {
 			d := row.dep
 			// Filters match the physical coordinate and the reported name

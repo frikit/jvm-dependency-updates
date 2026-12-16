@@ -215,7 +215,7 @@ func TestEndToEnd(t *testing.T) {
 
 func TestExtractEdgeCases(t *testing.T) {
 	p := extractDir(t, map[string]string{
-		"pants.toml": "\r\n[coursier]\r\nrepos = \"['https://a.example.com/m2'], +['https://b.example.com/m2']\"\r\n",
+		"pants.toml": "\r\n[coursier]\r\nrepos = \"['https://a.example.com/m2', 'https://b.example.com/m2']\"\r\n",
 		"BUILD": `jvm_artifacts(name = "lock", file = "lock.txt")
 def macro():
     jvm_artifact(group = "g", artifact = "hidden", version = "1")
@@ -254,7 +254,11 @@ func TestEditList(t *testing.T) {
 		{"['x']", "x", true},
 		{"  +['x'] ", "a,b,x", true},
 		{"-['a']", "b", true},
-		{"-['a'],+['c'],['d']", "d", true},
+		// Each edit after the first needs + or -, and nothing follows a
+		// replace (Pants' grammar, options/src/parse.rs).
+		{"-['a'],+['c'],['d']", "a,b", false},
+		{"['d'],+['c']", "a,b", false},
+		{"-['a'] , +['c'] ", "b,c", true},
 		{"+['c'],-['c']", "a,b", true},
 		{"('x', 'y')", "x,y", true},
 		{"[]", "", true},
@@ -265,7 +269,27 @@ func TestEditList(t *testing.T) {
 		{"{'a': 1}", "a,b,{'a': 1}", true},
 		{"['x'] , bogus", "a,b", false},
 		{"[unclosed('x']", "a,b", false},
+		// A bracket inside a string does not end the list.
+		{`["https://[::1]:8443/m2"]`, "https://[::1]:8443/m2", true},
+		{`+['a]b', "c\"]"]`, `a,b,a]b,c"]`, true},
+		{`["c\\"]`, `c\`, true},
+		{`[')']`, ")", true},
+		{`-('a)b', 'c'),+["d]"]`, "a,b,d]", true},
+		{`["x]`, "a,b", false},
 		{"[1]", "a,b", false},
+		{"[,]", "", true},
+		{"['x',]", "x", true},
+		{"\r['x']", "x", true},
+		{"['x')", "a,b", false},
+		// Python escapes, in an implicit add too; another backslash stays,
+		// and \x needs two hex digits.
+		{`['\x41\101\d']`, `AA\d`, true},
+		{`['\xg1']`, `a,b`, false},
+		{`['\x41\101\\d']`, `AA\d`, true},
+		{`['a\d']`, `a\d`, true},
+		{`a\tb`, "a,b,a\tb", true},
+		{`C:\xyz`, "a,b", false},
+		{`C:\yz`, `a,b,C:\yz`, true},
 		// Placeholders are replaced in config files only, before this.
 		{"%(env.X)s", "a,b,%(env.X)s", true},
 	} {
@@ -292,20 +316,22 @@ func TestConfigWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.warnings) != 2 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
-		!slices.Contains(cfg.warnings, "pants.toml: [coursier].repos: no value for the placeholder %(env.REPO)s, so Pants stops; the value was skipped") ||
+	if len(cfg.warnings) != 1 || strings.Contains(strings.Join(cfg.warnings, " ")+cfg.stop, "secret") ||
+		cfg.stop != "Pants stops: Unknown value for placeholder `env.REPO` in config file pants.toml, section coursier, key repos" ||
 		!slices.Contains(cfg.warnings, "pants.toml: the value of [scala].version_for_resolve was not understood and was skipped") {
-		t.Errorf("warnings %q", cfg.warnings)
+		t.Errorf("warnings %q, stop %q", cfg.warnings, cfg.stop)
 	}
-	// A JVM option the warning would quote is left out of it.
+	// A JVM option the reason would quote is left out of it; a list Pants
+	// cannot parse stops it.
+	write(t, dir, map[string]string{"pants.toml": "[scala]\nversion_for_resolve = \"not a dict\"\n"})
 	t.Setenv("PANTS_COURSIER_JVM_OPTIONS", "+[-Dhttps.proxyPassword=pw-secret")
 	cfg, err = readConfig(filepath.Join(dir, "pants.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.warnings) != 3 || strings.Contains(strings.Join(cfg.warnings, " "), "secret") ||
-		!slices.Contains(cfg.warnings, "PANTS_COURSIER_JVM_OPTIONS: the value of [coursier].jvm_options was not understood and was skipped") {
-		t.Errorf("warnings %q", cfg.warnings)
+	if len(cfg.warnings) != 1 || strings.Contains(strings.Join(cfg.warnings, " ")+cfg.stop, "secret") ||
+		cfg.stop != "Pants stops: PANTS_COURSIER_JVM_OPTIONS: [coursier].jvm_options: not a valid string list" {
+		t.Errorf("warnings %q, stop %q", cfg.warnings, cfg.stop)
 	}
 	if repoIDs(model.Module{Repositories: cfg.repos}) != "https://maven-central.storage-download.googleapis.com/maven2,central" {
 		t.Errorf("repos %+v", cfg.repos)
@@ -463,5 +489,43 @@ func TestOptionLayers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A placeholder without a value stops Pants before it resolves anything
+// (Pants 2.33.2), as a rules_jvm_external rule that stops does: every
+// dependency is unchecked with the reason.
+func TestPlaceholderStops(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"pants.toml": "[GLOBAL]\npants_version = '2.33.2'\n[unrelated_section]\nx = '%(nope)s'\n",
+		"BUILD":      "jvm_artifact(group='com.example', artifact='a', version='1.0')\njvm_artifact(group='com.example', artifact='b', version='1.0', jar='b.jar')\n",
+	})
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := p.Modules[0].Dependencies
+	want := "Pants stops: Unknown value for placeholder `nope` in config file pants.toml, section unrelated_section, key x"
+	if len(deps) != 2 || deps[0].UncheckedReason != want || deps[1].UncheckedReason != "provided by a local jar file" {
+		t.Errorf("dependencies %+v", deps)
+	}
+}
+
+// A [jvm].default_resolve jvmup drops past its limits is not known: a
+// lower source ([DEFAULT] here) must not stand in for it, and the Scala
+// version of a scala_artifact without its own resolve is not known either.
+func TestUnknownDefaultResolve(t *testing.T) {
+	p := extractDir(t, map[string]string{
+		"pants.toml": "[DEFAULT]\ndefault_resolve = 'scala3'\nbig = '" + strings.Repeat("x", 1000) + "'\n" +
+			"[jvm]\ndefault_resolve = '" + strings.Repeat("%(big)s", 2000) + "'\n" +
+			"[scala]\nversion_for_resolve = { scala3 = '3.3.4' }\n",
+		"BUILD": `scala_artifact(group = "org.typelevel", artifact = "cats-core", version = "2.9.0")
+scala_artifact(group = "org.typelevel", artifact = "cats-free", version = "2.9.0", resolve = "scala3")`,
+	})
+	deps := p.Modules[0].Dependencies
+	if len(deps) != 2 || !strings.HasPrefix(deps[0].UncheckedReason, "the default resolve, and so the Scala version, is not known: ") ||
+		deps[1].UncheckedReason != "" || deps[1].Artifact != "cats-free_3" {
+		t.Errorf("dependencies %+v", deps)
 	}
 }

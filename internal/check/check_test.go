@@ -645,3 +645,43 @@ func TestStaleCountAndMirrorInErrorLine(t *testing.T) {
 		}
 	}
 }
+
+// stopSource stops before one module resolves.
+type stopSource struct{ source }
+
+func (stopSource) ModuleStop(m model.Module) string {
+	if m.Name == "stops" {
+		return "the tool stops"
+	}
+	return ""
+}
+
+// A module the build tool stops at has every dependency unchecked with the
+// reason; the others are checked, also where they share a coordinate.
+func TestModuleStop(t *testing.T) {
+	repo := []model.Repository{model.MavenCentral}
+	p := &model.Project{Modules: []model.Module{
+		{Name: "stops", Dependencies: []model.Dependency{{Group: "g", Artifact: "private", Version: "1.0"},
+			{Group: "g", Artifact: "managed", ManagedBy: "bom g:bom"}}, Repositories: repo},
+		{Name: "goes", Dependencies: []model.Dependency{{Group: "g", Artifact: "public", Version: "1.0"}}, Repositories: repo},
+	}}
+	var mu sync.Mutex
+	var asked []string
+	client := stopSource{func(_ context.Context, _ model.Repository, g, a string) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, g+":"+a)
+		return []string{"1.0", "1.1"}, nil
+	}}
+	r := Run(t.Context(), p, Options{MetadataClient: client})
+	if len(r.Results) != 3 || r.Results[0].Status != "unchecked" || r.Results[0].Reason != "the tool stops" ||
+		r.Results[1].Status != "unchecked" || r.Results[1].Reason != "the tool stops" || r.Results[2].Status != "outdated" {
+		t.Errorf("results %+v", r.Results)
+	}
+	if !slices.Equal(asked, []string{"g:public"}) {
+		t.Errorf("looked up %v", asked)
+	}
+	if p.Modules[0].Dependencies[0].UncheckedReason != "" {
+		t.Errorf("the project changed")
+	}
+}

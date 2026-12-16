@@ -3,9 +3,10 @@ package metadata
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
-	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -60,11 +61,7 @@ func (s *settings) registerSecrets() {
 			redact.Credentials(p.Username, p.Password)
 		}
 	}
-	for _, c := range s.coursier {
-		if c.password != "" {
-			redact.Credentials(c.username, c.password)
-		}
-	}
+	s.registerHeldSecrets()
 	for _, h := range s.hosts {
 		if h.Password != "" {
 			redact.Credentials(h.Username, h.Password)
@@ -76,7 +73,7 @@ func (s *settings) registerSecrets() {
 			redact.JVMOptions(p.value)
 		}
 	}
-	for _, c := range append(append([]model.Credential{}, s.build...), s.netrc...) {
+	for _, c := range s.build {
 		redact.Credential(c)
 	}
 	for _, p := range append(append([]proxyDef{}, s.proxies...), s.jvmProxies...) {
@@ -110,6 +107,55 @@ func projectSecrets(dir string) {
 	for _, f := range []string{".mvn/jvm.config", ".mvn/maven.config", ".jvmopts", ".sbtopts", ".mill-jvm-opts", ".mill-opts"} {
 		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f))); err == nil {
 			redact.JVMOptions(string(data))
+		}
+	}
+}
+
+// registerHeldSecrets takes coursier's credentials and those a Bazel build
+// reads from ~/.netrc, also when jvmup withholds them (readSettings): the
+// build tool may still send them, and print them.
+func (s *settings) registerHeldSecrets() {
+	for _, c := range append(slices.Clip(s.coursier), s.netrcCoursier...) {
+		if c.password != "" {
+			redact.Credentials(c.username, c.password)
+		}
+	}
+	for _, e := range s.netrcResolver {
+		if e.Password != "" {
+			redact.Credentials(e.Login, e.Password)
+			if e.Account != "" {
+				redact.Credentials(e.Account, e.Password)
+			}
+		}
+	}
+}
+
+// registerNetrcSecrets takes the logins and passwords of a .netrc file,
+// also one that its readers would reject.
+func registerNetrcSecrets(path string) {
+	text, err := netrc.Read(path)
+	if err != nil {
+		return
+	}
+	entries, _ := netrc.ParseStarlark(text)
+	for _, e := range entries {
+		if e.Password != "" {
+			redact.Credentials(e.Login, e.Password)
+		}
+	}
+	machines, _, _ := netrc.ParseJava(text)
+	for _, e := range machines {
+		if e.Password != "" {
+			redact.Credentials(e.Login, e.Password)
+			if e.Account != "" {
+				redact.Credentials(e.Account, e.Password)
+			}
+		}
+	}
+	words := strings.Fields(text)
+	for i, w := range words {
+		if (w == "password" || w == "account") && i+1 < len(words) {
+			redact.Secret(words[i+1])
 		}
 	}
 }

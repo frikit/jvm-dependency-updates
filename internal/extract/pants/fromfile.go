@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	stdmaps "maps"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -23,9 +24,20 @@ import (
 // placeholder is a %(name)s interpolation.
 var placeholder = regexp.MustCompile(`%\(([a-zA-Z0-9_.]+)\)s`)
 
-// maxInterpolation limits nested placeholders: Pants itself recurses
-// without end when a value refers to itself.
-const maxInterpolation = 32
+// maxInterpolation, maxInterpolated and maxInterpolatedFile limit what
+// jvmup expands: the rounds of replacement, the length of a value, which
+// grows with each round, and the bytes written for all the values of a
+// config file (array items included), each round counting. Pants has no
+// limit (and recurses without end when a value refers to itself).
+const (
+	maxInterpolation    = 64
+	maxInterpolated     = 1 << 20
+	maxInterpolatedFile = 8 << 20
+)
+
+// errInterpolationLimit is for a value past jvmup's limits: not a reason
+// Pants stops.
+var errInterpolationLimit = errors.New("placeholders that expand past what jvmup reads")
 
 // interpolationSeeds are the values every config file can interpolate:
 // env.NAME for each environment variable, buildroot, homedir, user,
@@ -71,84 +83,177 @@ func userName() string {
 // interpolate replaces the %(name)s placeholders in the strings of a
 // config file, in arrays and tables too, as Pants does when it reads the
 // file: with the seeds, the string values of the [DEFAULT] section, and
-// those of the value's own section, recursively. A placeholder without a
-// value stops Pants; jvmup drops the value and warns.
-func interpolate(file string, values map[string]tomlValue, seeds map[string]string) []string {
-	section := func(name string, m map[string]string) {
-		for _, v := range values {
-			if len(v.path) == 2 && v.path[0] == name && v.isString() {
-				m[v.path[1]] = v.str
+// those of the value's own section, recursively. Pants interpolates every
+// section when it loads the file, so a placeholder without a value
+// anywhere stops it (a ParseError; placeholders that refer to each other
+// overflow its stack; checked with Pants 2.33.2): jvmup drops the value
+// and returns why Pants stops. A value past jvmup's limits is dropped too,
+// and named in unread with the warning.
+func interpolate(file string, values map[string]tomlValue, seeds map[string]string) (warnings []string, unread map[string]string) {
+	// The string values of each section, read once.
+	strs := map[string]map[string]string{}
+	for _, v := range values {
+		if len(v.path) == 2 && v.isString() {
+			if strs[v.path[0]] == nil {
+				strs[v.path[0]] = map[string]string{}
 			}
+			strs[v.path[0]][v.path[1]] = v.str
 		}
+	}
+	section := func(name string, m map[string]string) {
+		stdmaps.Copy(m, strs[name])
 	}
 	defaults := map[string]string{}
 	for k, v := range seeds {
 		defaults[k] = v
 	}
 	section("DEFAULT", defaults)
-	maps := map[string]map[string]string{}
-	var warnings []string
-	for k, v := range values {
+	maps := map[string]*sectionVars{}
+	unread = map[string]string{}
+	budget := maxInterpolatedFile
+	// In order: which value the budget runs out at does not change.
+	for _, k := range slices.Sorted(stdmaps.Keys(values)) {
+		v := values[k]
 		if v.isTable || v.raw || len(v.path) == 0 {
 			continue
 		}
 		m := maps[v.path[0]]
 		if m == nil {
-			m = map[string]string{}
-			for k, v := range defaults {
-				m[k] = v
-			}
+			vars := stdmaps.Clone(defaults)
 			if v.path[0] != "DEFAULT" {
-				section(v.path[0], m)
+				section(v.path[0], vars)
 			}
+			m = &sectionVars{vars: vars, cycles: map[string]int{}}
 			maps[v.path[0]] = m
 		}
 		var err error
 		if v.isList {
 			list := make([]string, len(v.list))
 			for i, s := range v.list {
-				if list[i], err = interpolateString(s, m); err != nil {
+				if list[i], err = interpolateString(s, m, &budget); err != nil {
 					break
 				}
 			}
 			v.list = list
+			for _, s := range v.nested {
+				if err != nil {
+					break
+				}
+				_, err = interpolateString(s, m, &budget)
+			}
 		} else {
-			v.str, err = interpolateString(v.str, m)
+			v.str, err = interpolateString(v.str, m, &budget)
 		}
 		if err != nil {
 			delete(values, k)
-			warnings = append(warnings, fmt.Sprintf("%s: [%s].%s: %v, so Pants stops; the value was skipped", file, v.path[0], strings.Join(v.path[1:], "."), err))
+			prefix := stopPrefix
+			if errors.Is(err, errInterpolationLimit) {
+				prefix = "jvmup skips a value: "
+			}
+			w := fmt.Sprintf(prefix+"%v in config file %s, section %s, key %s", err, file, v.path[0], strings.Join(v.path[1:], "."))
+			if prefix != stopPrefix {
+				unread[k] = w
+			}
+			warnings = append(warnings, w)
 			continue
 		}
 		values[k] = v
 	}
 	slices.Sort(warnings)
-	return warnings
+	return warnings, unread
 }
 
-func interpolateString(s string, m map[string]string) (string, error) {
+// interpolateString replaces the placeholders of s as Pants'
+// interpolate_string does: each round replaces every placeholder with its
+// value, and the result is interpolated again until none is left. A
+// placeholder without a value stops Pants, and so do values that refer to
+// each other (it recurses without end). The length, and the file's budget
+// of bytes written, are checked while the value is built.
+func interpolateString(s string, sv *sectionVars, budget *int) (string, error) {
+	m := sv.vars
 	for range maxInterpolation {
-		if !placeholder.MatchString(s) {
+		matches := placeholder.FindAllStringSubmatchIndex(s, -1)
+		if len(matches) == 0 {
 			return s, nil
 		}
-		var missing string
-		s = placeholder.ReplaceAllStringFunc(s, func(p string) string {
-			name := placeholder.FindStringSubmatch(p)[1]
-			v, ok := m[name]
-			if !ok && missing == "" {
-				missing = name
+		var b strings.Builder
+		last := 0
+		add := func(piece string) bool {
+			if b.Len()+len(piece) > maxInterpolated || len(piece) > *budget {
+				return false
 			}
-			return v
-		})
-		if missing != "" {
-			return "", fmt.Errorf("no value for the placeholder %%(%s)s", missing)
+			*budget -= len(piece)
+			b.WriteString(piece)
+			return true
 		}
-		if len(s) > 1<<20 {
-			break
+		for _, mt := range matches {
+			name := s[mt[2]:mt[3]]
+			v, ok := m[name]
+			if !ok {
+				return "", fmt.Errorf("Unknown value for placeholder `%s`", name)
+			}
+			if !add(s[last:mt[0]]) || !add(v) {
+				return "", sv.limit(s)
+			}
+			last = mt[1]
 		}
+		if !add(s[last:]) {
+			return "", sv.limit(s)
+		}
+		s = b.String()
 	}
-	return "", errors.New("the placeholders refer to each other")
+	return "", sv.limit(s)
 }
+
+// sectionVars are the values a section's placeholders take, and what
+// limit learned of them: 1 while a name is being followed, 2 when its
+// placeholders lead to no cycle, 3 when they do. Each name is followed
+// once per section, however many values fail.
+type sectionVars struct {
+	vars   map[string]string
+	cycles map[string]int
+}
+
+// limit is the error for s past jvmup's limits: Pants stops when its
+// placeholders lead back to one another, else it would expand it.
+func (sv *sectionVars) limit(s string) error {
+	state := sv.cycles
+	var cycle func(text string) bool
+	cycle = func(text string) bool {
+		for _, mt := range placeholder.FindAllStringSubmatch(text, -1) {
+			name := mt[1]
+			switch state[name] {
+			case 1, 3:
+				return true
+			case 2:
+				continue
+			}
+			v, ok := sv.vars[name]
+			if !ok {
+				continue
+			}
+			state[name] = 1
+			if cycle(v) {
+				state[name] = 3
+				return true
+			}
+			state[name] = 2
+		}
+		return false
+	}
+	if cycle(s) {
+		return errors.New("placeholders that refer to each other")
+	}
+	return errInterpolationLimit
+}
+
+// stopPrefix starts the reasons Pants stops for. readConfig takes them out
+// of the warnings: every dependency is then unchecked with the first.
+const stopPrefix = "Pants stops: "
+
+// jvmupStopPrefix starts the reasons jvmup stops the lookups for: a value
+// it cannot read that could send them elsewhere.
+const jvmupStopPrefix = "jvmup stops: "
 
 // fromfileRequest is an @file option value: @path, @?path (optional) or
 // @path:trail, the trail naming a value inside a JSON, YAML or TOML file.
@@ -210,7 +315,7 @@ func (r *fromfileRequest) read(root string) (string, bool, error) {
 		if r.optional && errors.Is(err, fs.ErrNotExist) {
 			return "", false, nil
 		}
-		return "", false, fmt.Errorf("Pants stops: @%s cannot be read", r.path)
+		return "", false, fmt.Errorf(stopPrefix+"@%s cannot be read", r.path)
 	}
 	return string(data), true, nil
 }
@@ -218,7 +323,7 @@ func (r *fromfileRequest) read(root string) (string, bool, error) {
 // deserialize parses a JSON, YAML or TOML file.
 func deserialize(path, content string) (fileValue, error) {
 	bad := func() (fileValue, error) {
-		return fileValue{}, fmt.Errorf("Pants stops: @%s is not valid %s", path, strings.ToUpper(fileType(path)))
+		return fileValue{}, fmt.Errorf(stopPrefix+"@%s is not valid %s", path, strings.ToUpper(fileType(path)))
 	}
 	switch fileType(path) {
 	case "json":
@@ -229,6 +334,13 @@ func deserialize(path, content string) (fileValue, error) {
 		return jsonValue(v), nil
 	case "yaml":
 		n, err := yamlite.Parse([]byte(content))
+		var ye *yamlite.Error
+		if errors.As(err, &ye) && ye.Unsupported() && !strings.HasPrefix(ye.Msg, "multiple documents") {
+			// serde_yaml reads these (anchors, aliases, tags, ...); jvmup
+			// does not, which is no reason Pants stops for. serde_yaml
+			// refuses more than one document too.
+			return fileValue{}, fmt.Errorf("@%s uses YAML that jvmup does not read (%v)", path, err)
+		}
 		if err != nil {
 			return bad()
 		}
@@ -323,15 +435,15 @@ func tomlTree(m map[string]tomlValue) fileValue {
 // follow returns the value at a trail in a file's top-level dict.
 func (r *fromfileRequest) follow(v fileValue) (fileValue, error) {
 	if v.kind != 'd' {
-		return fileValue{}, fmt.Errorf("Pants stops: @%s does not hold a dict", r.path)
+		return fileValue{}, fmt.Errorf(stopPrefix+"@%s does not hold a dict", r.path)
 	}
 	for _, k := range r.trail {
 		if v.kind != 'd' {
-			return fileValue{}, fmt.Errorf("Pants stops: @%s has no dict at %s", r.path, strings.Join(r.trail, "."))
+			return fileValue{}, fmt.Errorf(stopPrefix+"@%s has no dict at %s", r.path, strings.Join(r.trail, "."))
 		}
 		next, ok := v.dict[k]
 		if !ok {
-			return fileValue{}, fmt.Errorf("Pants stops: @%s has no value for %s", r.path, k)
+			return fileValue{}, fmt.Errorf(stopPrefix+"@%s has no value for %s", r.path, k)
 		}
 		v = next
 	}
@@ -368,7 +480,7 @@ func expandScalar(root, v string) (string, bool, error) {
 		return "", found, err
 	}
 	if fv.kind != 's' {
-		return "", false, fmt.Errorf("Pants stops: @%s does not hold a string", r.path)
+		return "", false, fmt.Errorf(stopPrefix+"@%s does not hold a string", r.path)
 	}
 	return fv.str, true, nil
 }
@@ -404,7 +516,7 @@ func expandList(root, v string) ([]listEdit, error) {
 					return nil, err
 				}
 				if fv.kind != 'l' {
-					return nil, fmt.Errorf("Pants stops: @%s does not hold a list of strings", r.path)
+					return nil, fmt.Errorf(stopPrefix+"@%s does not hold a list of strings", r.path)
 				}
 			}
 		}
@@ -413,7 +525,7 @@ func expandList(root, v string) ([]listEdit, error) {
 			e := listEdit{action: '=', items: []string{}}
 			for _, it := range fv.list {
 				if it.kind != 's' {
-					return nil, fmt.Errorf("Pants stops: @%s does not hold a list of strings", r.path)
+					return nil, fmt.Errorf(stopPrefix+"@%s does not hold a list of strings", r.path)
 				}
 				e.items = append(e.items, it.str)
 			}
@@ -421,12 +533,17 @@ func expandList(root, v string) ([]listEdit, error) {
 		case 's':
 			text = fv.str
 		default:
-			return nil, fmt.Errorf("Pants stops: @%s does not hold a list", r.path)
+			return nil, fmt.Errorf(stopPrefix+"@%s does not hold a list", r.path)
 		}
 	}
 	edits, ok := parseListEdits(text)
 	if !ok {
-		return nil, errNotUnderstood
+		// Pants' "Problem parsing ... string list value". The value is
+		// left out: it may hold a password.
+		if r != nil {
+			return nil, fmt.Errorf(stopPrefix+"@%s is not a valid string list", r.path)
+		}
+		return nil, errors.New(stopPrefix + "not a valid string list")
 	}
 	return edits, nil
 }
@@ -456,7 +573,7 @@ func expandDict(root, v string) ([]dictEdit, error) {
 		case 's':
 			text = fv.str
 		default:
-			return nil, fmt.Errorf("Pants stops: @%s does not hold a dict", r.path)
+			return nil, fmt.Errorf(stopPrefix+"@%s does not hold a dict", r.path)
 		}
 	}
 	e, ok := parseDictEdit(text)

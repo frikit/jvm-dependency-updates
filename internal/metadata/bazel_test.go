@@ -1,8 +1,10 @@
 package metadata
 
 import (
+	"cmp"
 	"crypto/md5"
 	"encoding/hex"
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -168,7 +171,7 @@ func TestRJEProxyProperties(t *testing.T) {
 
 func TestBazelrcRepoEnv(t *testing.T) {
 	ws, home := t.TempDir(), t.TempDir()
-	client := map[string]string{"FOO": "client", "BAR": "clientbar"}
+	client := map[string]string{"FOO": "client", "BAR": "clientbar", "PATH": "/bin"}
 	lookup := func(k string) (string, bool) { v, ok := client[k]; return v, ok }
 	for _, tc := range []struct {
 		name      string
@@ -193,6 +196,11 @@ func TestBazelrcRepoEnv(t *testing.T) {
 			want: map[string]string{"QUX": "1", "FOO": "client", "BAR": ""}},
 		{name: "quotes, separate value, continuation, comments", workspace: "build --repo_env=FOO=x # comment\nbuild --repo_env BAR=sep \"--repo_env=QUX=a b\" \\\n  --repo_env=ZED=cont\nbuild \"--repo_env=HASH=a#b\" --repo_env=CUT=a#b\n",
 			want: map[string]string{"FOO": "x", "BAR": "sep", "QUX": "a b", "ZED": "cont", "HASH": "a#b", "CUT": "a"}},
+		// rc_file.cc and Tokenize: a continuation joins the lines with
+		// nothing in between, a backslash takes the next character in
+		// quotes too, "" is no word, # ends the line even inside a word.
+		{name: "Bazel's tokenizer", workspace: "build --repo_env=FOO=ab\\\ncd\nbuild '--repo_env=BAR=x\\y' \"--repo_env=QUX=p\\\"q\"\nbuild --repo_env=D=a\"\"b --repo_env=E=a#b\nbuild --repo_env=F=x\\ y \"\" ''\n",
+			want: map[string]string{"FOO": "abcd", "BAR": "xy", "QUX": `p"q`, "D": "ab", "E": "a", "F": "x y"}},
 		{name: "imports", workspace: "try-import %workspace%/missing.bazelrc\nimport %workspace%/sub/more.bazelrc\nbuild --repo_env=BAR=after\n",
 			other: map[string]string{"sub/more.bazelrc": "common --repo_env=FOO=imported\nbuild --repo_env=BAR=imported\nimport rc/inner.bazelrc\n", "rc/inner.bazelrc": "build --repo_env=QUX=workspace-relative\n",
 				"sub/rc/inner.bazelrc": "build --repo_env=QUX=file-relative\n"},
@@ -208,6 +216,17 @@ func TestBazelrcRepoEnv(t *testing.T) {
 			want: map[string]string{"FOO": "action9"}},
 		{name: "action_env with the opt-in in Bazel 8", major: 8, workspace: "build --action_env=FOO=action1\nbuild --incompatible_repo_env_ignores_action_env\n",
 			want: map[string]string{"FOO": "client"}},
+		// --experimental_strict_repo_env (Bazel 8.6 and 9): only PATH
+		// (and PATHEXT on Windows) and what --repo_env names, and
+		// --action_env=NAME=VALUE unless it is ignored.
+		{name: "strict repository environment", major: 9, workspace: "common --experimental_strict_repo_env\n",
+			want: map[string]string{"FOO": "", "BAR": "", "PATH": "/bin"}},
+		{name: "strict, with --repo_env", major: 9, workspace: "common --experimental_strict_repo_env=yes\ncommon --repo_env=FOO --repo_env=QUX=q --action_env=BAR=a\n",
+			want: map[string]string{"FOO": "client", "QUX": "q", "BAR": ""}},
+		{name: "strict, with --action_env honoured", major: 9, workspace: "common --experimental_strict_repo_env --noincompatible_repo_env_ignores_action_env\ncommon --action_env=QUX=a --action_env=FOO\n",
+			want: map[string]string{"QUX": "a", "FOO": ""}},
+		{name: "strict turned off again", major: 9, workspace: "common --experimental_strict_repo_env\ncommon --noexperimental_strict_repo_env\n",
+			want: map[string]string{"FOO": "client"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws, home := filepath.Join(ws, tc.name), filepath.Join(home, tc.name)
@@ -217,7 +236,7 @@ func TestBazelrcRepoEnv(t *testing.T) {
 			}
 			writeFiles(t, ws, files)
 			writeFiles(t, home, map[string]string{".bazelrc": tc.home})
-			rc := readBazelrc([]string{filepath.Join(ws, "missing-system.bazelrc"), filepath.Join(ws, ".bazelrc"), filepath.Join(home, ".bazelrc")}, ws)
+			rc := readBazelrc([]string{filepath.Join(ws, "missing-system.bazelrc"), filepath.Join(ws, ".bazelrc"), filepath.Join(home, ".bazelrc")}, ws, "")
 			if len(rc.warnings) > 0 {
 				t.Errorf("warnings %q", rc.warnings)
 			}
@@ -230,16 +249,118 @@ func TestBazelrcRepoEnv(t *testing.T) {
 			}
 		})
 	}
-	t.Run("missing import and cycles", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{".bazelrc": "import %workspace%/nope.bazelrc\nimport %workspace%/.bazelrc\nbuild --config=a\nbuild:a --config=a\n"})
-		rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir)
-		rc.repoEnv(9, lookup)
-		got := strings.Join(rc.warnings, "\n")
-		for _, want := range []string{"nope.bazelrc cannot be read", "imports itself", "--config=a expands itself"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("warnings %q, want %q", got, want)
+}
+
+// How Bazel expands configs and the platform's config, and where it stops
+// (checked with a repository rule that prints its environment on Bazel
+// 7.7.3, 8.9.0 and 9.3.3; the messages are Bazel's).
+func TestBazelrcConfigs(t *testing.T) {
+	lookup := func(string) (string, bool) { return "", false }
+	for _, tc := range []struct {
+		name, rc, platform string
+		version            string // the Bazel version, "" when not known
+		want               string // X, "" when unset
+		stop, warning      string
+	}{
+		{name: "no platform config by default", rc: "build:macos --repo_env=X=mac\n"},
+		{name: "platform config where the flag stands: before a later line", rc: "build:macos --repo_env=X=mac\nbuild --enable_platform_specific_config\nbuild --repo_env=X=plain\n", want: "plain"},
+		{name: "platform config where the flag stands: after an earlier line", rc: "build --repo_env=X=plain\nbuild --enable_platform_specific_config\nbuild:macos --repo_env=X=mac\n", want: "mac"},
+		{name: "common lines come first", rc: "common --enable_platform_specific_config\nbuild --repo_env=X=plain\ncommon:macos --repo_env=X=cmac\n", want: "plain"},
+		{name: "common:macos alone", rc: "common --enable_platform_specific_config\ncommon:macos --repo_env=X=cmac\n", want: "cmac"},
+		{name: "common:macos, then build:macos", rc: "common --enable_platform_specific_config\ncommon:macos --repo_env=X=cmac\nbuild:macos --repo_env=X=bmac\n", want: "bmac"},
+		{name: "after the common line that enables it", rc: "build:macos --repo_env=X=bm\ncommon --repo_env=X=common --enable_platform_specific_config\n", want: "bm"},
+		{name: "another OS's lines", rc: "build --enable_platform_specific_config\nbuild:linux --repo_env=X=lin\n"},
+		{name: "on Linux", platform: "linux", rc: "build --enable_platform_specific_config\nbuild:linux --repo_env=X=lin\n", want: "lin"},
+		{name: "turned off again", rc: "build --enable_platform_specific_config\nbuild --enable_platform_specific_config=false\nbuild:macos --repo_env=X=mac\n"},
+		{name: "and on", rc: "build --noenable_platform_specific_config\nbuild --enable_platform_specific_config=yes\nbuild:macos --repo_env=X=mac\n", want: "mac"},
+		{name: "an explicit --config=macos", rc: "build --enable_platform_specific_config --config=macos\nbuild:macos --repo_env=X=mac\nbuild --repo_env=X=plain\n", want: "plain"},
+		{name: "nested config in the platform's", rc: "build --enable_platform_specific_config\nbuild:macos --config=inner\nbuild:inner --repo_env=X=inner\n", want: "inner"},
+		{name: "a config named twice", rc: "build --config=a --config=a\nbuild:a --repo_env=X=dup\n", want: "dup"},
+		{name: "--config name at the top level", rc: "build --config b\nbuild:b --repo_env=X=topb\n", want: "topb"},
+		{name: "a cycle", rc: "build --config=a\nbuild:a --config=a --config=a\n",
+			stop: "Bazel stops: Config expansion has a cycle: config value a expands to itself, see inheritance chain [a]"},
+		{name: "a longer cycle", rc: "build --config=a\nbuild:a --config=b\nbuild:b --config=a\n",
+			stop: "config value a expands to itself, see inheritance chain [a, b]"},
+		{name: "an undefined config", rc: "build --config=nope\n", stop: "Bazel stops: Config value 'nope' is not defined in any .rc file"},
+		{name: "an undefined config in the platform's", rc: "build --enable_platform_specific_config\nbuild:macos --config=nope\n",
+			stop: "Config value 'nope' is not defined in any .rc file"},
+		{name: "--config name inside a definition", rc: "build --config=a\nbuild:a --config b\nbuild:b --repo_env=X=b\n",
+			stop: "the definition of config a expands to another config that either has no value or is not in the form --config=value"},
+		{name: "a missing import", rc: "import %workspace%/nope.bazelrc\nbuild --repo_env=X=mi\n", stop: "Bazel stops: the .bazelrc import"},
+		{name: "an import loop", rc: "import %workspace%/.bazelrc\nbuild --repo_env=X=si\n", stop: "Bazel stops: import loop detected"},
+		// rc_file.cc: import and try-import take one path,
+		// try-import-if-bazel-version a condition and a path.
+		{name: "an import with two paths", rc: "import a b\n", stop: "Bazel stops: Invalid import declaration in config file"},
+		{name: "a try-import without a path", rc: "try-import\n", stop: "Bazel stops: Invalid import declaration in config file"},
+		{name: "a conditional import without a condition", rc: "try-import-if-bazel-version %workspace%/x.rc\n", stop: "Bazel stops: Invalid import declaration in config file"},
+		{name: "a condition without an operator", rc: "try-import-if-bazel-version =9.0.0 x.rc\n", stop: "Bazel stops: Invalid version condition in config file"},
+		{name: "a condition that is not a semantic version", rc: "try-import-if-bazel-version >=9 x.rc\n", stop: "Bazel stops: Invalid import declaration (not a semantic version)"},
+		{name: "before Bazel 8.7.0 a line like any other", rc: "try-import-if-bazel-version >=9 x.rc\n", version: "7.1.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".bazelrc": tc.rc})
+			rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, tc.version)
+			rc.platform = cmp.Or(tc.platform, "macos")
+			got, _ := rc.repoEnv(9, lookup)("X")
+			if tc.stop == "" && got != tc.want {
+				t.Errorf("X = %q, want %q", got, tc.want)
 			}
+			if !strings.Contains(rc.stop, tc.stop) || tc.stop == "" && rc.stop != "" {
+				t.Errorf("stop %q, want %q", rc.stop, tc.stop)
+			}
+		})
+	}
+	t.Run("exponential expansion", func(t *testing.T) {
+		// 40 configs, each naming the next twice: 2^40 expansions.
+		expandsTooMuch(t, "build:c40 --repo_env=X=deep\n")
+	})
+	// A line without options records nothing (rc_file.cc; checked with
+	// Bazel 9.3.3: build:corp alone leaves corp undefined), so bare lines
+	// cost nothing either, however often their config is named.
+	t.Run("bare config lines", func(t *testing.T) {
+		dir := t.TempDir()
+		var b strings.Builder
+		b.WriteString("build --config=c0\n")
+		for i := range 40 {
+			fmt.Fprintf(&b, "build:c%d --config=c%d --config=c%d\n", i, i+1, i+1)
+		}
+		b.WriteString(strings.Repeat("build:c40\n", 10000))
+		writeFiles(t, dir, map[string]string{".bazelrc": b.String()})
+		rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "")
+		rc.repoEnv(9, lookup)
+		if rc.stop != "Bazel stops: Config value 'c40' is not defined in any .rc file" {
+			t.Errorf("stop %q", rc.stop)
+		}
+	})
+	t.Run("a config naming another three times", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{".bazelrc": "build --config=a\nbuild:a --config=a --config=a --config=a\n"})
+		rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "")
+		rc.repoEnv(9, lookup)
+		if !strings.Contains(rc.stop, "Config expansion has a cycle: config value a expands to itself, see inheritance chain [a]") {
+			t.Errorf("stop %q", rc.stop)
+		}
+	})
+	t.Run("the limit fails the lookups", func(t *testing.T) {
+		dir := t.TempDir()
+		var b strings.Builder
+		b.WriteString("build --config=c0\n")
+		for i := range 20 {
+			fmt.Fprintf(&b, "build:c%d --config=c%d --config=c%d\n", i, i+1, i+1)
+		}
+		b.WriteString("build:c20 --repo_env=X=deep\n")
+		writeFiles(t, dir, map[string]string{".bazelrc": b.String()})
+		// Part of the options could hold other credentials or proxies than
+		// all of them: no lookups.
+		if _, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: dir, Build: &model.BuildConfig{}}); err == nil ||
+			!strings.Contains(err.Error(), "jvmup stops: the .bazelrc configs expand to more than") {
+			t.Errorf("error %v", err)
+		}
+		writeFiles(t, dir, map[string]string{".bazelrc": "build --config=a\nbuild:a --config=a\n"})
+		if _, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: dir, Build: &model.BuildConfig{}}); err == nil ||
+			!strings.Contains(err.Error(), "Config expansion has a cycle") {
+			t.Errorf("error %v", err)
 		}
 	})
 }
@@ -263,11 +384,22 @@ func TestBazelVersion(t *testing.T) {
 	if v := bazelVersion(dir, home, lookup); v != "6.5.0" {
 		t.Errorf("workspace .bazeliskrc: %q", v)
 	}
+	for v, want := range map[string]string{"warn:7.4.1": "7.4.1", "silent:8.x": "8.x", "error:set a version": "error"} {
+		fallback := t.TempDir()
+		env["USE_BAZEL_FALLBACK_VERSION"] = v
+		if got := bazelVersion(fallback, fallback, lookup); got != want {
+			t.Errorf("USE_BAZEL_FALLBACK_VERSION=%s: %q", v, got)
+		}
+	}
+	delete(env, "USE_BAZEL_FALLBACK_VERSION")
 	env["USE_BAZEL_VERSION"] = "fork/9.1.0"
 	if v := bazelVersion(dir, home, lookup); v != "fork/9.1.0" {
 		t.Errorf("USE_BAZEL_VERSION: %q", v)
 	}
-	for v, want := range map[string]int{"7.4.1": 7, "8.x": 8, "fork/7.1.0rc1": 7, "latest": 0, "": 0, "latest-1": 0, "10.0.0-pre.1": 10} {
+	// Only Bazelisk's version selectors tell the major version: a commit
+	// that starts with a digit does not (-1), nor latest-N.
+	for v, want := range map[string]int{"7.4.1": 7, "8.x": 8, "8.*": 8, "fork/7.1.0rc1": 7, "8.0.0rc3": 8, "latest": 0, "": 0, "last_green": 0, "rolling": 0,
+		"latest-1": -1, "10.0.0-pre.20210317.1": 10, "7a3f0c1d2e4b5a6978897a6b5c4d3e2f1a0b9c8d": -1, "7": -1, "7.1": -1, "nightly": -1} {
 		if got := bazelMajor(v); got != want {
 			t.Errorf("bazelMajor(%q) = %d, want %d", v, got, want)
 		}
@@ -365,6 +497,16 @@ func TestBazelRoutes(t *testing.T) {
 			want: "http://t.example:1 from -Dhttps.proxyHost (JAVA_TOOL_OPTIONS)"},
 		{name: "maven 7.2: no proxy credentials", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyHost=t.example -Dhttp.proxyPort=1 -Dhttp.proxyUser=u -Dhttp.proxyPassword=p"}, u: plain,
 			want: "http://t.example:1 from -Dhttp.proxyHost (JAVA_TOOL_OPTIONS)"},
+		{name: "maven 7.2: proxy credentials from ~/.netrc", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyHost=t.example -Dhttp.proxyPort=1"},
+			files: map[string]string{"HOME/.netrc": "machine t.example login pu password pé\n"}, u: plain,
+			want: "http://pu:p%C3%A9@t.example:1 from -Dhttp.proxyHost (JAVA_TOOL_OPTIONS)"},
+		{name: "maven 7.2: none through a tunnel", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=t.example -Dhttps.proxyPort=1"},
+			files: map[string]string{"HOME/.netrc": "machine t.example login pu password p\n"}, u: central,
+			want: "http://t.example:1 from -Dhttps.proxyHost (JAVA_TOOL_OPTIONS)"},
+		{name: "maven 7.2: through a tunnel when Basic is allowed", rje: "7.2", resolver: "maven",
+			env:   map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=t.example -Dhttps.proxyPort=1 -Djdk.http.auth.tunneling.disabledSchemes="},
+			files: map[string]string{"HOME/.netrc": "machine t.example login pu password p account pa\n"}, u: central,
+			want: "http://pa:p@t.example:1 from -Dhttps.proxyHost (JAVA_TOOL_OPTIONS)"},
 		{name: "maven 7.2: no SOCKS", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-DsocksProxyHost=s.example"}, u: central, want: ""},
 		{name: "maven 7.2: the repository rule's JDK_JAVA_OPTIONS, first word", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyPort=1"},
 			files: map[string]string{".bazelrc": "build \"--repo_env=JDK_JAVA_OPTIONS=-Dhttps.proxyHost=r.example -Dhttps.proxyPort=2\"\n"}, u: central,
@@ -393,6 +535,8 @@ func TestBazelRoutes(t *testing.T) {
 					if strings.HasPrefix(rest, "tbin/") {
 						os.Chmod(filepath.Join(other, rest), 0o755)
 					}
+				} else if rest, ok := strings.CutPrefix(name, "HOME/"); ok {
+					writeFiles(t, home, map[string]string{rest: content})
 				} else {
 					writeFiles(t, dir, map[string]string{name: content})
 				}
@@ -606,5 +750,190 @@ func TestBazelOutputBase(t *testing.T) {
 				t.Errorf("%q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func expandsTooMuch(t *testing.T, last string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("build --config=c0\n")
+	for i := range 40 {
+		fmt.Fprintf(&b, "build:c%d --config=c%d --config=c%d\n", i, i+1, i+1)
+	}
+	b.WriteString(last)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelrc": b.String()})
+	rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "")
+	done := make(chan struct{})
+	go func() {
+		rc.repoEnv(9, func(string) (string, bool) { return "", false })
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the expansion does not end")
+	}
+	if !strings.Contains(rc.stop, "jvmup stops: the .bazelrc configs expand to more than 65536 options") {
+		t.Errorf("stop %q", rc.stop)
+	}
+}
+
+// try-import-if-bazel-version imports where it stands when the Bazel
+// version meets the condition (checked with a repository rule that prints
+// its environment on Bazel 9.3.3: >=9.0.0 and ~9.3 import, ~8, !=9.3.3
+// and <9.3.3-rc1 do not; Bazel 8.9.0 has it too, 7.0.2 and 7.1.2 ignore
+// the line, even with a condition they cannot read).
+func TestBazelrcConditionalImport(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".bazelrc": "build --config=corp\nbuild:corp --repo_env=K=k\n" +
+			"try-import-if-bazel-version >=9.0.0 %workspace%/sub/ge9.rc\n" +
+			"try-import-if-bazel-version ~8 %workspace%/sub/eq8.rc\n" +
+			"try-import-if-bazel-version ~9.3 %workspace%/sub/t93.rc\n" +
+			"try-import-if-bazel-version !=9.3.3 %workspace%/sub/ne.rc\n" +
+			"try-import-if-bazel-version <9.3.3-rc1 %workspace%/sub/pre.rc\n" +
+			"try-import-if-bazel-version >=9.0.0 %workspace%/sub/missing.rc\n",
+		"sub/ge9.rc": "build:corp --repo_env=G=ge9\n",
+		"sub/eq8.rc": "build --repo_env=H=eq8\n",
+		"sub/t93.rc": "build --repo_env=I=t93\n",
+		"sub/ne.rc":  "build --repo_env=J=ne\n",
+		"sub/pre.rc": "build --repo_env=J=pre\n",
+	})
+	lookup := func(string) (string, bool) { return "", false }
+	for version, want := range map[string]map[string]string{
+		"9.3.3": {"G": "ge9", "I": "t93"},
+		"8.9.0": {"H": "eq8", "J": "pre"},
+		// Before 8.7.0 Bazel ignores the lines (checked with 7.1.2).
+		"8.6.0": {},
+		"7.1.2": {},
+	} {
+		rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, version)
+		env := rc.repoEnv(9, lookup)
+		if rc.stop != "" {
+			t.Errorf("%s: stop %q", version, rc.stop)
+		}
+		for _, k := range []string{"G", "H", "I", "J"} {
+			if got, _ := env(k); got != want[k] {
+				t.Errorf("%s: %s = %q, want %q", version, k, got, want[k])
+			}
+		}
+	}
+	// Not exact (Bazelisk's 8.x, latest, or none set): the imported file
+	// could set HOME, a proxy or credentials, so jvmup stops when it
+	// exists, and goes on when it does not (a try-import).
+	// A commit (whose first digit is no major version) too.
+	for _, version := range []string{"", "8.x", "latest", "7a3f0c1d2e4b5a6978897a6b5c4d3e2f1a0b9c8d", "fork/8.x"} {
+		rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, version)
+		rc.repoEnv(9, lookup)
+		if !strings.HasPrefix(rc.stop, "jvmup stops: ") || !strings.Contains(rc.stop, "try-import-if-bazel-version >=9.0.0 %workspace%/sub/ge9.rc may apply, and the exact Bazel version is not known") {
+			t.Errorf("%q: stop %q", version, rc.stop)
+		}
+	}
+	writeFiles(t, dir, map[string]string{".bazelrc": "build --repo_env=K=k\ntry-import-if-bazel-version >=9.0.0 %workspace%/sub/missing.rc\n"})
+	rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "8.x")
+	if got, _ := rc.repoEnv(9, lookup)("K"); got != "k" || rc.stop != "" || len(rc.warnings) > 0 {
+		t.Errorf("missing file: K = %q, stop %q, warnings %q", got, rc.stop, rc.warnings)
+	}
+	// A Bazel 7 series has no conditional import at all (checked with
+	// 7.0.2, 7.1.2 and 7.7.3, the latest 7).
+	writeFiles(t, dir, map[string]string{".bazelrc": "build --config=corp\ntry-import-if-bazel-version >=9.0.0 %workspace%/sub/ge9.rc\n"})
+	rc = readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "7.x")
+	rc.repoEnv(9, lookup)
+	if rc.stop != "Bazel stops: Config value 'corp' is not defined in any .rc file" {
+		t.Errorf("7.x: stop %q", rc.stop)
+	}
+	rc = readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "9.3.3")
+	if got, _ := rc.repoEnv(9, lookup)("G"); got != "ge9" || rc.stop != "" {
+		t.Errorf("9.3.3: G = %q, stop %q", got, rc.stop)
+	}
+}
+
+// Bazel reads a file each time an import names it; jvmup reads at most
+// maxBazelrcFiles files and maxBazelrcBytes bytes, and a long chain of
+// configs takes linear time (40,000 configs took 27 s when each step
+// copied its ancestors and scanned every line).
+func TestBazelrcBudgets(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	for range 2000 {
+		b.WriteString("import %workspace%/big.rc\n")
+	}
+	writeFiles(t, dir, map[string]string{".bazelrc": b.String(), "big.rc": "build --repo_env=X=1\n"})
+	rc := readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "")
+	if !strings.Contains(rc.stop, "jvmup stops: the .bazelrc files import more than 1000 files") {
+		t.Errorf("stop %q", rc.stop)
+	}
+	writeFiles(t, dir, map[string]string{".bazelrc": strings.Repeat("import %workspace%/big.rc\n", 100), "big.rc": "# " + strings.Repeat("x", 1<<20) + "\n"})
+	rc = readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "")
+	if !strings.Contains(rc.stop, "jvmup stops: the .bazelrc files hold more than 64 MiB") {
+		t.Errorf("stop %q", rc.stop)
+	}
+	b.Reset()
+	b.WriteString("build --config=c0\n")
+	const n = 40000
+	for i := range n {
+		fmt.Fprintf(&b, "build:c%d --config=c%d\n", i, i+1)
+	}
+	fmt.Fprintf(&b, "build:c%d --repo_env=X=deep\n", n)
+	writeFiles(t, dir, map[string]string{".bazelrc": b.String()})
+	start := time.Now()
+	rc = readBazelrc([]string{filepath.Join(dir, ".bazelrc")}, dir, "")
+	got, _ := rc.repoEnv(9, func(string) (string, bool) { return "", false })("X")
+	if got != "deep" || rc.stop != "" {
+		t.Errorf("X = %q, stop %q", got, rc.stop)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("a chain of %d configs took %v", n, d)
+	}
+}
+
+// A Bazelisk commit (or latest-N) does not tell the Bazel major version,
+// which decides whether --action_env reaches the repository rule (before
+// 9) and how non-ASCII values and ~/.netrc pass (before 8): jvmup stops
+// where that changes what the lookups would read.
+func TestBazelUnknownVersion(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC", "COURSIER_OPTS")
+	const commit = "7a3f0c1d2e4b5a6978897a6b5c4d3e2f1a0b9c8d"
+	for _, tc := range []struct {
+		name, version, rc, netrc, proxy, stop string
+	}{
+		{name: "--action_env and a commit", version: commit, rc: "build --action_env=HOME=/legacy\n",
+			stop: "jvmup stops: --action_env sets the repository environment before Bazel 9 only, and the Bazel version \"" + commit + "\" is not known"},
+		{name: "--action_env and latest-1", version: "latest-1", rc: "build --action_env=HOME=/legacy\n", stop: "jvmup stops: --action_env"},
+		{name: "--action_env with the flag that decides it", version: commit, rc: "build --action_env=HOME=/legacy --incompatible_repo_env_ignores_action_env\n"},
+		{name: "--action_env and 8.x", version: "8.x", rc: "build --action_env=HOME=/legacy\n"},
+		{name: "no --action_env", version: commit, rc: "build --repo_env=X=1\n"},
+		{name: "a non-ASCII proxy", version: commit, proxy: "http://usér:p@proxy.example:3128",
+			stop: "jvmup stops: http_proxy is not ASCII"},
+		{name: "a non-ASCII proxy on 8.x", version: "8.x", proxy: "http://usér:p@proxy.example:3128"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			if tc.proxy != "" {
+				t.Setenv("http_proxy", tc.proxy)
+			} else {
+				unsetEnv(t, "http_proxy")
+			}
+			writeFiles(t, dir, map[string]string{".bazelversion": tc.version + "\n", ".bazelrc": tc.rc})
+			b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+			if !strings.HasPrefix(b.stop, tc.stop) || tc.stop == "" && b.stop != "" {
+				t.Errorf("stop %q, want %q", b.stop, tc.stop)
+			}
+		})
+	}
+	// A non-ASCII ~/.netrc: Bazel 7 reads it as ISO-8859-1.
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	unsetEnv(t, "http_proxy")
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password pé\n"})
+	writeFiles(t, dir, map[string]string{".bazelversion": commit + "\n"})
+	b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+	if _, stop := b.coursierNetrc(); !strings.HasPrefix(stop, "jvmup stops: ~/.netrc is not ASCII") {
+		t.Errorf("netrc stop %q", stop)
 	}
 }

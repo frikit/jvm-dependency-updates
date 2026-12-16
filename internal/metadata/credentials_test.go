@@ -32,6 +32,8 @@ func TestMain(m *testing.M) {
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }
+	// The tests give the pin's JVM the home they set up.
+	accountHome = func(home string) (string, bool) { return home, true }
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ORG_GRADLE_PROJECT_") || strings.HasPrefix(k, "JVMUP_REPO_") {
 			os.Unsetenv(k)
@@ -498,5 +500,38 @@ func TestGradleCredentialsInClient(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// Challenges are split where RFC 9110 splits them: a comma inside a
+// quoted parameter belongs to it, so a Digest realm naming Basic is no
+// Basic challenge. As in the JDK's HttpClient, Basic counts when it starts
+// a header value, and its own parameters give the realm and charset.
+func TestJDKBasicChallenge(t *testing.T) {
+	for _, tc := range []struct {
+		headers     []string
+		basic, utf8 bool
+		realm       string
+	}{
+		{headers: []string{`Digest realm="corp, Basic realm=x", nonce="n"`}},
+		{headers: []string{`Digest realm="a\", Basic charset=UTF-8 x", qop="auth"`}},
+		{headers: []string{`Digest realm="d", nonce="n", Basic realm="b", charset="UTF-8"`}},
+		{headers: []string{`Negotiate abc==, Basic realm="b"`}},
+		{headers: []string{`Digest realm="d"`, `Basic realm="b", charset="UTF-8"`}, basic: true, utf8: true, realm: "b"},
+		{headers: []string{`Bearer realm="token"`, `basic charset="utf-8", realm="Corp, Inc"`}, basic: true, utf8: true, realm: "Corp, Inc"},
+		{headers: []string{`Basic realm="r" , charset = UTF-8`}, basic: true, utf8: true, realm: "r"},
+		{headers: []string{`Basic`}, basic: true},
+		{headers: []string{`Basicx realm="r"`}},
+	} {
+		if got := jdkBasicChallenge(tc.headers); got != tc.basic {
+			t.Errorf("%q: basic %v", tc.headers, got)
+		}
+		c, _ := jdkBasic(tc.headers)
+		if got := strings.EqualFold(c.params["charset"], "UTF-8"); got != tc.utf8 {
+			t.Errorf("%q: UTF-8 %v", tc.headers, got)
+		}
+		if got := c.params["realm"]; got != tc.realm {
+			t.Errorf("%q: realm %q", tc.headers, got)
+		}
 	}
 }

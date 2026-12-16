@@ -1,6 +1,7 @@
 package yamlite
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -117,5 +118,25 @@ func TestAccessors(t *testing.T) {
 	}
 	if _, ok := n.Text(); ok || n.Get("a").Get("x") != nil {
 		t.Fatal("kind checks")
+	}
+}
+
+// Unsupported tells YAML this package does not read from text that is
+// not YAML.
+func TestUnsupported(t *testing.T) {
+	for text, want := range map[string]bool{
+		"a: &x 1\n":         true,
+		"a: *x\n":           true,
+		"a: !!str 1\n":      true,
+		"%YAML 1.2\n---\n":  true,
+		"a: 1\n---\nb: 2\n": true,
+		"a: \"open\n":       false,
+		"a:\n\t- b\n":       false,
+	} {
+		_, err := Parse([]byte(text))
+		var e *Error
+		if !errors.As(err, &e) || e.Unsupported() != want {
+			t.Errorf("%q: %v, unsupported %v", text, err, want)
+		}
 	}
 }

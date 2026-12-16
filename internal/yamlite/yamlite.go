@@ -71,6 +71,13 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("line %d: %s", e.Line, e.Msg) }
 
+// Unsupported reports whether the error is for YAML this package does not
+// read (anchors, aliases, tags, directives, more than one document, complex
+// keys, deep nesting) rather than for text that is not YAML.
+func (e *Error) Unsupported() bool {
+	return strings.HasSuffix(e.Msg, "not supported") || strings.HasPrefix(e.Msg, "nested deeper than")
+}
+
 type line struct {
 	num    int
 	indent int

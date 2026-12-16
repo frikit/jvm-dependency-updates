@@ -1,0 +1,240 @@
+package bazel
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// Module resolution can raise rules_jvm_external above the root's
+// bazel_dep when another module asks for a later version; MODULE.bazel.lock
+// records the version Bazel selected (checked with bazel mod graph on Bazel
+// 7.1.2, 7.7.3, 8.9.0 and 9.3.3, the root asking for 6.7 and a
+// local_path_override module for 7.1).
+func TestLockedVersion(t *testing.T) {
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+bazel_dep(name = "dep", version = "1.0")
+local_path_override(module_name = "dep", path = "dep")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	// The shapes of real lock files, trimmed.
+	registry := func(selected ...string) string {
+		var b strings.Builder
+		b.WriteString(`{"lockFileVersion": 28, "registryFileHashes": {`)
+		for _, v := range []string{"4.4.2", "6.7", "7.1"} {
+			b.WriteString(`"https://bcr.bazel.build/modules/rules_jvm_external/` + v + `/MODULE.bazel": "aa", `)
+		}
+		for _, v := range selected {
+			b.WriteString(`"https://registry.example/modules/rules_jvm_external/` + v + `/source.json": "bb", `)
+		}
+		b.WriteString(`"https://bcr.bazel.build/modules/bazel_skylib/1.8.1/source.json": "cc"}, "moduleExtensions": {}}`)
+		return b.String()
+	}
+	const graph = `{"lockFileVersion": 6, "moduleDepGraph": {"<root>": {"name": "", "version": "", "deps": {"rules_jvm_external": "rules_jvm_external@7.1", "dep": "dep@_"}},
+"rules_jvm_external@7.1": {"name": "rules_jvm_external", "version": "7.1"}, "rules_jvm_external@6.7": {"version": "6.7"}}}`
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	const depModule = "module(name = \"dep\", version = \"1.0\")\nbazel_dep(name = \"rules_jvm_external\", version = \"7.1\")\n"
+	// Bazel 7.0 and 7.1 write the hashes of the MODULE.bazel files the
+	// graph comes from (lock files 3 and 6, from Bazel 7.0.2 and 7.1.2).
+	hashed := func(module, dep string) string {
+		return strings.Replace(graph, `{"lockFileVersion": 6,`, `{"lockFileVersion": 6, "moduleFileHash": "`+sum(module)+`", "localOverrideHashes": {"bazel_tools": "1ae6", "dep": "`+sum(dep)+`"},`, 1)
+	}
+	for _, tc := range []struct {
+		name, module, lock string
+		want, warning      string
+	}{
+		{"no lock file", module, "", "6.7", ""},
+		// A 7.2 or later lock records no module hashes, so jvmup cannot
+		// tell a raise from another module from a stale selection: it
+		// keeps the lock's version and says so.
+		{"Bazel 7.2 and later: source.json", module, registry("7.1"), "7.1",
+			"rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7: another module may ask for it, or the lock may predate a MODULE.bazel change; `bazel mod deps` refreshes the lock file after MODULE.bazel changes"},
+		{"Bazel 7.2 and later: source.json of the bazel_dep's version", module, registry("6.7"), "6.7", ""},
+		{"Bazel 7.0 and 7.1: moduleDepGraph", module, graph, "7.1", ""},
+		{"Bazel 7.0 and 7.1: moduleDepGraph, up to date", module, hashed(module, depModule), "7.1", ""},
+		// The dependency that raised it is gone: Bazel 7.1.2 resolves
+		// again ("the root MODULE.bazel has been modified").
+		{"Bazel 7.0 and 7.1: MODULE.bazel changed", strings.Replace(module, "bazel_dep(name = \"dep\"", "# bazel_dep(name = \"dep\"", 1), hashed(module, depModule), "6.7",
+			"MODULE.bazel.lock is out of date (the root MODULE.bazel has been modified)"},
+		{"Bazel 7.0 and 7.1: the override's MODULE.bazel changed", module, hashed(module, "module(name = \"dep\", version = \"1.0\")\n"), "6.7",
+			"MODULE.bazel.lock is out of date (The MODULE.bazel file has changed for the overriden module: dep)"},
+		// Other modules pull rules_jvm_external in: an empty MODULE.bazel
+		// locks 4.4.2 on Bazel 7.7.3 and 6.3 on 8.9.0.
+		{"a WORKSPACE build: no bazel_dep in the root", "", registry("6.3"), "5.3", ""},
+		{"multiple_version_override: the lowest not below the root's", module, registry("6.2", "6.7", "7.1"), "6.7", ""},
+		{"out of date", strings.Replace(module, `"6.7"`, `"7.2"`, 1), registry("7.1"), "7.2", "MODULE.bazel.lock selects rules_jvm_external 7.1, older than the bazel_dep's 7.2"},
+		{"single_version_override wins", `single_version_override(module_name = "rules_jvm_external", version = "6.9")
+` + module, registry("7.1"), "6.9", ""},
+		{"archive_override: unknown", module + `archive_override(module_name = "rules_jvm_external", urls = ["https://example.com/rje.zip"])
+`, registry("7.1"), "", ""},
+		{"not JSON", module, "{", "6.7", "MODULE.bazel.lock cannot be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"MODULE.bazel": tc.module, "dep/MODULE.bazel": depModule}
+			if tc.want == "5.3" {
+				files["WORKSPACE"] = `http_archive(name = "rules_jvm_external", strip_prefix = "rules_jvm_external-5.3", url = "https://example.com/rje-5.3.tar.gz")
+load("@rules_jvm_external//:defs.bzl", "maven_install")
+maven_install(artifacts = ["a:b:1"])
+`
+			}
+			if tc.lock != "" {
+				files["MODULE.bazel.lock"] = tc.lock
+			}
+			p, _ := run(t, files)
+			if p.Build.Stop != "" {
+				t.Errorf("stop %q", p.Build.Stop)
+			}
+			if p.Build.RulesJVMExternal != tc.want {
+				t.Errorf("version %q, want %q", p.Build.RulesJVMExternal, tc.want)
+			}
+			got := strings.Join(p.Warnings, "\n")
+			if tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
+	}
+}
+
+// Bazel 7.0 and 7.1 also resolve again when a resolution flag differs from
+// the one the lock file records (checked with Bazel 7.1.2: common
+// --ignore_dev_dependency in .bazelrc makes it "no longer up-to-date
+// because: the value of --ignore_dev_dependency flag has been modified").
+func TestLockedVersionFlags(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	t.Setenv("USE_BAZEL_VERSION", "7.1.2")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	// The flags of a lock file Bazel 7.1.2 wrote with no flags set.
+	const defaults = `{"cmdRegistries":["https://bcr.bazel.build/"],"cmdModuleOverrides":{},"allowedYankedVersions":[],"envVarAllowedYankedVersions":"","ignoreDevDependency":false,"directDependenciesMode":"WARNING","compatibilityMode":"ERROR"}`
+	lock := `{"lockFileVersion": 6, "flags": ` + defaults + `, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`
+	for _, tc := range []struct {
+		name, rc, env string
+		want, warning string
+	}{
+		{name: "the flags the lock file records", want: "7.1"},
+		{name: "--ignore_dev_dependency", rc: "common --ignore_dev_dependency\n", want: "6.7",
+			warning: "MODULE.bazel.lock is out of date (the value of --ignore_dev_dependency flag has been modified)"},
+		{name: "another registry", rc: "build --registry=https://registry.example/\n", want: "6.7", warning: "--registry flag has been modified"},
+		{name: "a config", rc: "build --config=strict\nbuild:strict --check_direct_dependencies=error\n", want: "6.7", warning: "--check_direct_dependencies flag"},
+		{name: "the same values written out", rc: "common --registry https://bcr.bazel.build/ --check_bazel_compatibility=error --noignore_dev_dependency\n", want: "7.1"},
+		{name: "BZLMOD_ALLOW_YANKED_VERSIONS", env: "all", want: "6.7", warning: "BZLMOD_ALLOW_YANKED_VERSIONS environment variable has been modified"},
+		// Bazel's BooleanConverter (Converters.java in 7.1.2).
+		{name: "--ignore_dev_dependency=Y", rc: "common --ignore_dev_dependency=Y\n", want: "6.7", warning: "--ignore_dev_dependency flag"},
+		{name: "--ignore_dev_dependency=t", rc: "common --ignore_dev_dependency=t\n", want: "6.7", warning: "--ignore_dev_dependency flag"},
+		{name: "--ignore_dev_dependency=N", rc: "common --ignore_dev_dependency=N\n", want: "7.1"},
+		// --lockfile_mode=off: Bazel does not read the file.
+		{name: "--lockfile_mode=off", rc: "common --lockfile_mode=off\n", want: "6.7", warning: "--lockfile_mode=off: MODULE.bazel.lock is not used"},
+		{name: "--lockfile_mode=error and the recorded flags", rc: "common --lockfile_mode=error\n", want: "7.1"},
+		{name: "--override_module", rc: "common --override_module=dep=/tmp/dep\n", want: "6.7", warning: "--override_module flag"},
+		{name: "--allow_yanked_versions", rc: "common --allow_yanked_versions=a@1,b@2\n", want: "6.7", warning: "--allow_yanked_versions flag"},
+		{name: "--check_bazel_compatibility", rc: "common --check_bazel_compatibility=warning\n", want: "6.7", warning: "--check_bazel_compatibility flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", tc.env)
+			p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": lock, ".bazelrc": tc.rc})
+			if p.Build.RulesJVMExternal != tc.want {
+				t.Errorf("version %q, want %q", p.Build.RulesJVMExternal, tc.want)
+			}
+			got := strings.Join(p.Warnings, "\n")
+			if tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
+	}
+}
+
+// With --lockfile_mode=error Bazel 7.0 and 7.1 stop at an out-of-date
+// lock file (BazelDepGraphFunction in 7.1.2; observed with 7.1.2), and so
+// does every lookup.
+func TestLockedVersionErrorMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	t.Setenv("USE_BAZEL_VERSION", "7.1.2")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	lock := `{"lockFileVersion": 6, "flags": {"cmdRegistries":["https://bcr.bazel.build/"],"cmdModuleOverrides":{},"allowedYankedVersions":[],"envVarAllowedYankedVersions":"","ignoreDevDependency":false,"directDependenciesMode":"WARNING","compatibilityMode":"ERROR"}, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`
+	p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": lock, ".bazelrc": "common --lockfile_mode=error --ignore_dev_dependency\n"})
+	want := "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: the value of --ignore_dev_dependency flag has been modified. " +
+		"Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+	if p.Build.Stop != want {
+		t.Errorf("stop %q, want %q", p.Build.Stop, want)
+	}
+	// A graph from before the root's first rules_jvm_external dependency
+	// has no entry for it, and is out of date all the same.
+	old := `{"lockFileVersion": 6, "moduleFileHash": "0000", "moduleDepGraph": {"<root>": {"deps": {"dep": "dep@1.0"}}}}`
+	p, _ = run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": old, ".bazelrc": "common --lockfile_mode=error\n"})
+	want = "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: the root MODULE.bazel has been modified. " +
+		"Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+	if p.Build.Stop != want {
+		t.Errorf("no rules_jvm_external in the graph: stop %q, want %q", p.Build.Stop, want)
+	}
+	p, _ = run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": old})
+	if got := strings.Join(p.Warnings, "\n"); p.Build.Stop != "" || p.Build.RulesJVMExternal != "6.7" ||
+		!strings.Contains(got, "MODULE.bazel.lock is out of date (the root MODULE.bazel has been modified)") {
+		t.Errorf("no rules_jvm_external in the graph: stop %q, version %q, warnings %q", p.Build.Stop, p.Build.RulesJVMExternal, got)
+	}
+}
+
+// --lockfile_mode=error also stops Bazel at a lock file of another schema
+// (lockFileVersion; BazelLockFileValue.LOCK_FILE_VERSION of each release),
+// and at an out-of-date one whatever overrides rules_jvm_external.
+func TestLockedVersionErrorModeSchema(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	const flags = `"flags": {"cmdRegistries":["https://bcr.bazel.build/"],"cmdModuleOverrides":{},"allowedYankedVersions":[],"envVarAllowedYankedVersions":"","ignoreDevDependency":false,"directDependenciesMode":"WARNING","compatibilityMode":"ERROR"}`
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	graph := func(version int, module string) string {
+		return fmt.Sprintf(`{"lockFileVersion": %d, "moduleFileHash": "%s", %s, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`, version, sum(module), flags)
+	}
+	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/6.7/source.json": "bb"}}`
+	const update = "Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+	override := `single_version_override(module_name = "rules_jvm_external", version = "6.9")
+` + module
+	for _, tc := range []struct {
+		name, bazel, module, lock, rc string
+		stop, version, warning        string
+	}{
+		{name: "Bazel 7.1 and a Bazel 7.0 lock", bazel: "7.1.2", module: module, lock: graph(3, module), rc: "common --lockfile_mode=error\n",
+			stop: "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: the version of the lockfile is not compatible with the current Bazel. " + update},
+		{name: "Bazel 7.1 and its own lock", bazel: "7.1.2", module: module, lock: graph(6, module), rc: "common --lockfile_mode=error\n", version: "7.1"},
+		{name: "Bazel 8.4 and a Bazel 8.9 lock", bazel: "8.4.2", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
+			stop: "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel. " + update},
+		{name: "Bazel 8.9 and its own lock", bazel: "8.9.0", module: module, lock: registry, rc: "common --lockfile_mode=error\n", version: "6.7"},
+		{name: "an unknown Bazel version", bazel: "8.x", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
+			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (8.x); set an exact version in .bazelversion or USE_BAZEL_VERSION"},
+		{name: "another schema without error mode", bazel: "7.1.2", module: module, lock: graph(3, module), version: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 7.1.2 reads (lockFileVersion 3, not 6), so Bazel does not use it; the rules_jvm_external version is the root module's bazel_dep"},
+		{name: "an override and an out-of-date lock", bazel: "7.1.2", module: override, lock: graph(6, module), rc: "common --lockfile_mode=error\n",
+			stop: "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: the root MODULE.bazel has been modified. " + update},
+		{name: "an override and its own lock", bazel: "7.1.2", module: override, lock: graph(6, override), rc: "common --lockfile_mode=error\n", version: "6.9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			p, _ := run(t, map[string]string{"MODULE.bazel": tc.module, "MODULE.bazel.lock": tc.lock, ".bazelrc": tc.rc})
+			if p.Build.Stop != tc.stop {
+				t.Errorf("stop %q, want %q", p.Build.Stop, tc.stop)
+			}
+			if tc.stop == "" && p.Build.RulesJVMExternal != tc.version {
+				t.Errorf("version %q, want %q", p.Build.RulesJVMExternal, tc.version)
+			}
+			if got := strings.Join(p.Warnings, "\n"); !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
+	}
+}

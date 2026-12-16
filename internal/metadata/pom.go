@@ -42,8 +42,14 @@ type pomCall struct {
 // read and its error. It returns nil, nil when the repository has no such POM.
 func (c *Client) pom(ctx context.Context, repo model.Repository, group, artifact, version string) (*pomDoc, error) {
 	c.once.Do(c.init)
+	if sub := c.forRepository(repo); sub != c {
+		return sub.pom(ctx, repo, group, artifact, version)
+	}
 	if c.initErr != nil {
 		return nil, c.initErr
+	}
+	if err := c.settings.stopFor(repo.ID); err != nil {
+		return nil, err
 	}
 	parts := append(strings.Split(group, "."), artifact, version, artifact+"-"+version+".pom")
 	for _, p := range parts {
@@ -93,6 +99,7 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 	if err != nil {
 		return nil, err
 	}
+	ctx = context.WithValue(ctx, scopeKey{}, c.settings.scope(configured.ID))
 	var body io.Reader
 	var u *url.URL
 	if !isFileURL(repo.URL) {
@@ -133,6 +140,9 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusNotFound {
+			if why := c.settings.withheldFor(configured.ID); why != "" {
+				return nil, errors.New("POM not found, perhaps for want of credentials: " + why)
+			}
 			return nil, nil
 		}
 		if resp.StatusCode != http.StatusOK {

@@ -2,6 +2,8 @@ package pants
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -15,12 +17,39 @@ type tomlValue struct {
 	isList  bool
 	isTable bool
 	raw     bool
+	// nonString is set for an array with an item that is not a string
+	// (left out of list).
+	nonString bool
+	// nested are the strings inside an array's nested arrays and tables,
+	// which jvmup does not read but Pants interpolates.
+	nested []string
 	// path is the key's parts, which may contain dots when quoted.
 	path []string
 }
 
 // isString reports whether v is a TOML string.
 func (v tomlValue) isString() bool { return !v.isList && !v.isTable && !v.raw }
+
+// tomlDateTime matches the start of a TOML date or time.
+var tomlDateTime = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}|\d{2}:\d{2})`)
+
+// kind names v's TOML type for a message, which never quotes the value: a
+// value may hold a secret, such as a -D password in jvm_options.
+func (v tomlValue) kind() string {
+	switch {
+	case v.isTable:
+		return "a table"
+	case v.isList:
+		return "an array"
+	case !v.raw:
+		return "a string"
+	case v.str == "true" || v.str == "false":
+		return "a boolean"
+	case tomlDateTime.MatchString(v.str):
+		return "a date or time"
+	}
+	return "a number"
+}
 
 // readTOML reads the part of TOML that pants.toml uses for the options
 // jvmup needs: tables, dotted and quoted keys, strings, arrays and inline
@@ -207,11 +236,17 @@ func (t *tomlReader) value(path []string) error {
 				return t.errorf("unterminated array")
 			default:
 				// Nested arrays, tables or numbers: not needed, skip them.
+				v.nonString = true
 				if err := t.value(append(slices.Clone(path), "[]")); err != nil {
 					return err
 				}
-				for k := range t.out {
+				for _, k := range slices.Sorted(maps.Keys(t.out)) {
 					if k == key+".[]" || strings.HasPrefix(k, key+".[].") {
+						c := t.out[k]
+						if c.isString() {
+							v.nested = append(v.nested, c.str)
+						}
+						v.nested = append(append(v.nested, c.list...), c.nested...)
 						delete(t.out, k)
 					}
 				}

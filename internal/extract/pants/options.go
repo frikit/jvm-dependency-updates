@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/frikit/jvm-dependency-updates/internal/starlark"
+	"strconv"
 )
 
 // optionSource is one layer of Pants options: a config file, or the
@@ -20,6 +20,9 @@ type optionSource struct {
 	env    map[string]string // the variable each key came from, for env
 	// root is the build root, which @file paths are relative to.
 	root string
+	// unread are the keys whose value jvmup dropped as past its limits,
+	// with the warning.
+	unread map[string]string
 }
 
 // envOptions are the options jvmup reads, by the variable that sets them
@@ -71,10 +74,13 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 			return optionSource{}, err
 		}
 		m, err := readTOML(path, string(data))
+		var unread map[string]string
 		if err == nil {
-			warnings = append(warnings, interpolate(name, m, seeds)...)
+			var w []string
+			w, unread = interpolate(name, m, seeds)
+			warnings = append(warnings, w...)
 		}
-		return optionSource{name: name, values: m, root: root}, err
+		return optionSource{name: name, values: m, root: root, unread: unread}, err
 	}
 	env := optionSource{name: "the environment", values: map[string]tomlValue{}, env: map[string]string{}, root: root}
 	for name, key := range envOptions {
@@ -85,9 +91,7 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 	files := []string{file}
 	if v, ok := lookupEnv("PANTS_CONFIG_FILES"); ok {
 		edits, err := expandList(root, v)
-		if errors.Is(err, errNotUnderstood) {
-			return nil, nil, fmt.Errorf("PANTS_CONFIG_FILES value %q is not a Pants list", v)
-		} else if err != nil {
+		if err != nil {
 			return nil, nil, fmt.Errorf("PANTS_CONFIG_FILES: %v", err)
 		}
 		files = applyListEdits(files, edits)
@@ -117,10 +121,15 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 			bootstrap[len(bootstrap)-1].env[key] = name
 		}
 	}
-	pantsrc, ok, w := scalarOption(bootstrap, "GLOBAL.pantsrc")
+	pantsrc, ok, unknown, w := scalarOption(bootstrap, "GLOBAL.pantsrc", false)
 	warnings = append(warnings, w...)
+	if unknown != "" {
+		warnings = append(warnings, jvmupStopPrefix+strings.TrimPrefix(unknown, "jvmup skips a value: ")+"; jvmup does not know which rc files apply")
+	}
 	if !ok || !strings.EqualFold(strings.TrimSpace(pantsrc), "false") {
-		rcFiles, w := listOption(bootstrap, "GLOBAL.pantsrc_files", defaultPantsrcFiles)
+		// Which rc files apply decides the repositories: when jvmup cannot
+		// read the list, it stops the lookups.
+		rcFiles, w := listOption(bootstrap, "GLOBAL.pantsrc_files", defaultPantsrcFiles, true)
 		warnings = append(warnings, w...)
 		for _, f := range rcFiles {
 			path := resolve(f)
@@ -152,6 +161,9 @@ func skipped(src optionSource, key string, err error) string {
 	if errors.Is(err, errNotUnderstood) {
 		return fmt.Sprintf("%s: the value of [%s].%s was not understood and was skipped", src.where(key), section, option)
 	}
+	if rest, ok := strings.CutPrefix(err.Error(), stopPrefix); ok {
+		return fmt.Sprintf(stopPrefix+"%s: [%s].%s: %s", src.where(key), section, option, rest)
+	}
 	return fmt.Sprintf("%s: the value of [%s].%s was skipped: %v", src.where(key), section, option, err)
 }
 
@@ -165,29 +177,55 @@ func (src optionSource) keys(key string) []string {
 	return []string{"DEFAULT." + option, key}
 }
 
-// scalarOption is the value of a string option: the last source's, a
-// config file's own section winning over its [DEFAULT].
-func scalarOption(srcs []optionSource, key string) (string, bool, []string) {
-	value, found := "", false
-	var warnings []string
-	for _, src := range srcs {
-		for _, k := range src.keys(key) {
-			v, ok := src.values[k]
-			if !ok || v.isList || v.isTable {
-				continue
+// scalarOption is the value of a string option, as Pants takes it
+// (options/src/lib.rs parse_scalar, config.rs get_value): the last source
+// that has one wins, a config file's own section hiding its [DEFAULT].
+// Only that value is expanded, so an @file elsewhere is never read; a
+// missing @?file gives none, and the source before it counts. A value
+// Pants stops at stops the lookups (the warning says so); one jvmup cannot
+// read is skipped with a warning. For a string option (str) Pants also
+// stops at a value of another TOML type (config.rs FromValue: "Expected
+// [jvm] default_resolve to be a string but given 7").
+//
+// unknown says why the value is not known, "" when it is: the winning
+// value is one jvmup dropped past its limits or could not read, which a
+// lower source must not stand in for.
+func scalarOption(srcs []optionSource, key string, str bool) (value string, ok bool, unknown string, warnings []string) {
+	for i := len(srcs) - 1; i >= 0; i-- {
+		src := srcs[i]
+		keys := src.keys(key)
+		var v tomlValue
+		found := false
+		for j := len(keys) - 1; j >= 0 && !found; j-- {
+			if w, dropped := src.unread[keys[j]]; dropped {
+				return "", false, w, warnings
 			}
-			s, ok, err := v.str, true, error(nil)
-			if !v.raw {
-				s, ok, err = expandScalar(src.root, v.str)
+			v, found = src.values[keys[j]]
+		}
+		if found && str && !v.isString() {
+			section, option, _ := strings.Cut(key, ".")
+			return "", false, "", append(warnings, fmt.Sprintf(stopPrefix+"%s: Expected [%s] %s to be a string but given %s", src.where(key), section, option, v.kind()))
+		}
+		if !found || v.isList || v.isTable {
+			continue
+		}
+		if v.raw {
+			return v.str, true, "", warnings
+		}
+		s, ok, err := expandScalar(src.root, v.str)
+		if err != nil {
+			w := skipped(src, key, err)
+			warnings = append(warnings, w)
+			if strings.HasPrefix(err.Error(), stopPrefix) {
+				return "", false, "", warnings
 			}
-			if err != nil {
-				warnings = append(warnings, skipped(src, key, err))
-			} else if ok {
-				value, found = s, true
-			}
+			return "", false, w, warnings
+		}
+		if ok {
+			return s, true, "", warnings
 		}
 	}
-	return value, found, warnings
+	return "", false, "", warnings
 }
 
 // listEdit is one edit of a Pants list option.
@@ -205,12 +243,31 @@ type listEdit struct {
 // add; @file reads it from a file (expandList). A config file's [DEFAULT]
 // edits come before those of the option's section. Removals apply after
 // the adds of every source, unless a later replacement drops them. A
-// value jvmup cannot read is skipped with a warning.
-func listOption(srcs []optionSource, key string, def []string) ([]string, []string) {
-	var warnings []string
+// value jvmup cannot read is skipped with a warning; for a strict option,
+// whose wrong value would send the lookups elsewhere, it stops them
+// instead ("jvmup stops: ").
+func listOption(srcs []optionSource, key string, def []string, strict bool) (list []string, warnings []string) {
+	if strict {
+		defer func() {
+			for i, w := range warnings {
+				if !strings.HasPrefix(w, stopPrefix) {
+					warnings[i] = jvmupStopPrefix + strings.TrimPrefix(w, "jvmup skips a value: ") + "; jvmup does not know the option's value"
+				}
+			}
+		}()
+	}
 	edits := []listEdit{{'=', slices.Clone(def)}}
 	for _, src := range srcs {
 		for _, k := range src.keys(key) {
+			for _, uk := range []string{k, k + ".add", k + ".remove"} {
+				if w, ok := src.unread[uk]; ok {
+					warnings = append(warnings, w)
+				}
+			}
+			if w := src.listShape(k); w != "" {
+				warnings = append(warnings, w)
+				continue
+			}
 			if v, ok := src.values[k]; ok && !v.isTable {
 				switch {
 				case v.isList:
@@ -234,6 +291,53 @@ func listOption(srcs []optionSource, key string, def []string) ([]string, []stri
 		}
 	}
 	return applyListEdits(nil, edits), warnings
+}
+
+// listShape says why Pants stops at the TOML value of list option key in a
+// config file (config.rs get_list_from_section, extract_list): a table
+// with other keys than add and remove, an add or remove that is not an
+// array, or an array with an item that is not a string. "" when it does
+// not.
+func (src optionSource) listShape(key string) string {
+	v, ok := src.values[key]
+	if !ok || src.env != nil {
+		return ""
+	}
+	_, option, _ := strings.Cut(key, ".")
+	stop := func(format string, args ...any) string {
+		return fmt.Sprintf(stopPrefix+"%s: "+format, append([]any{src.where(key)}, args...)...)
+	}
+	array := func(name string, v tomlValue) string {
+		switch {
+		case v.isList && v.nonString:
+			return stop("Expected %s to be an array of strings but given an array containing a non-string item", name)
+		case !v.isList:
+			// Pants quotes the value; jvmup names its type only.
+			return stop("Expected %s to be a toml array or Python sequence, but given %s.", name, v.kind())
+		}
+		return ""
+	}
+	switch {
+	case v.isTable:
+		var children []string
+		for _, c := range src.values {
+			if len(c.path) == len(v.path)+1 && slices.Equal(c.path[:len(v.path)], v.path) {
+				children = append(children, c.path[len(v.path)])
+			}
+		}
+		slices.Sort(children)
+		if len(children) == 0 || slices.ContainsFunc(children, func(c string) bool { return c != "add" && c != "remove" }) {
+			return stop("Expected %s to contain an 'add' element, a 'remove' element or both but found: %s", option, strings.Join(children, ", "))
+		}
+		for _, c := range children {
+			if w := array(option+"."+c, src.values[key+"."+c]); w != "" {
+				return w
+			}
+		}
+	case v.isList || v.raw:
+		return array(option, v)
+	}
+	return ""
 }
 
 // dictOption is the value of a dict option of strings, as Pants builds
@@ -305,56 +409,225 @@ func applyListEdits(list []string, edits []listEdit) []string {
 	return slices.DeleteFunc(list, func(s string) bool { return slices.Contains(removals, s) })
 }
 
-// parseListEdits reads a string list option value: an implicit add of the
-// whole text, unless it starts with white space, "[", "(", "+[", "+(",
-// "-[" or "-(", when it must be edits joined by commas. ok is false for a
-// value jvmup cannot read. %(...)s is not special here: Pants replaces
-// placeholders in config files only, before this.
+// parseListEdits reads a string list option value as Pants'
+// string_list_edits grammar does (options/src/parse.rs, the same from 2.33
+// to main): "" adds an empty string; a value that does not start with
+// white space, "[", "(", "+[", "+(", "-[" or "-(" is one item to add, with
+// Python escapes; else it is one list or tuple of quoted strings, which
+// replaces, or edits that each start with + or - joined by commas. ok is
+// false where Pants fails with "Problem parsing ... string list value",
+// which stops it. %(...)s is not special here: Pants replaces placeholders
+// in config files only, before this.
 func parseListEdits(s string) ([]listEdit, bool) {
 	if s == "" {
 		return []listEdit{{'+', []string{""}}}, true
 	}
-	if !strings.HasPrefix(s, " ") && !strings.HasPrefix(s, "\t") && !strings.HasPrefix(s, "\n") &&
-		!strings.HasPrefix(s, "[") && !strings.HasPrefix(s, "(") &&
-		!strings.HasPrefix(s, "+[") && !strings.HasPrefix(s, "+(") &&
-		!strings.HasPrefix(s, "-[") && !strings.HasPrefix(s, "-(") {
-		return []listEdit{{'+', []string{s}}}, true
+	p := &listParser{s: s}
+	if !p.startsEdits() {
+		item, ok := p.unquoted()
+		return []listEdit{{'+', []string{item}}}, ok
 	}
-	var edits []listEdit
-	rest := strings.TrimSpace(s)
+	// One list: no edit may follow it (the grammar's choice of a replace
+	// does not go back to try edits).
+	if items, ok := p.items(); ok {
+		return []listEdit{{'=', items}}, p.i == len(s)
+	}
+	p.i = 0
+	e, ok := p.edit()
+	if !ok {
+		return nil, false
+	}
+	edits := []listEdit{e}
 	for {
-		action := byte('=')
-		if strings.HasPrefix(rest, "+") || strings.HasPrefix(rest, "-") {
-			action, rest = rest[0], rest[1:]
+		save := p.i
+		if !p.eat(',') {
+			break
 		}
-		closer := byte(']')
-		if strings.HasPrefix(rest, "(") {
-			closer = ')'
-		}
-		end := strings.IndexByte(rest, closer)
-		if end < 0 || !(strings.HasPrefix(rest, "[") || strings.HasPrefix(rest, "(")) {
-			return nil, false
-		}
-		v, ok := pythonValue(rest[:end+1])
-		if !ok || (v.Kind != starlark.List && v.Kind != starlark.Tuple) {
-			return nil, false
-		}
-		e := listEdit{action: action, items: []string{}}
-		for _, it := range v.Items {
-			if it.Kind != starlark.String {
-				return nil, false
-			}
-			e.items = append(e.items, it.Str)
+		e, ok := p.edit()
+		if !ok {
+			p.i = save
+			break
 		}
 		edits = append(edits, e)
-		rest = strings.TrimSpace(rest[end+1:])
-		if rest == "" {
-			return edits, true
-		}
-		var found bool
-		if rest, found = strings.CutPrefix(rest, ","); !found {
-			return nil, false
-		}
-		rest = strings.TrimSpace(rest)
 	}
+	return edits, p.i == len(s)
+}
+
+// listParser reads a value with Pants' option value grammar.
+type listParser struct {
+	s string
+	i int
+}
+
+func (p *listParser) eat(c byte) bool {
+	if p.i < len(p.s) && p.s[p.i] == c {
+		p.i++
+		return true
+	}
+	return false
+}
+
+func (p *listParser) ws() {
+	for p.i < len(p.s) && strings.IndexByte(" \n\r\t", p.s[p.i]) >= 0 {
+		p.i++
+	}
+}
+
+// startsEdits reports whether the value starts with what keeps it from
+// being an implicit add.
+func (p *listParser) startsEdits() bool {
+	s := p.s
+	if strings.IndexByte(" \n\r\t[(", s[0]) >= 0 {
+		return true
+	}
+	return len(s) > 1 && (s[0] == '+' || s[0] == '-') && (s[1] == '[' || s[1] == '(')
+}
+
+// escape reads a Python escape at p.i (a backslash): \\, \', \", \a,
+// \b, \f, \n, \r, \t, \v, one to three octal digits, or \x and two hex
+// digits. ok is false for none of these.
+func (p *listParser) escape(b *strings.Builder) bool {
+	s, i := p.s, p.i
+	if i+1 >= len(s) || s[i] != '\\' {
+		return false
+	}
+	if r, ok := map[byte]rune{'\\': '\\', '\'': '\'', '"': '"', 'a': 7, 'b': 8, 'f': 12, 'n': 10, 'r': 13, 't': 9, 'v': 11}[s[i+1]]; ok {
+		b.WriteRune(r)
+		p.i += 2
+		return true
+	}
+	if n := octalDigits(s[i+1:]); n > 0 {
+		v, _ := strconv.ParseUint(s[i+1:i+1+n], 8, 32)
+		b.WriteRune(rune(v))
+		p.i += 1 + n
+		return true
+	}
+	if s[i+1] == 'x' && i+4 <= len(s) {
+		// Rust's from_str_radix takes a leading +.
+		if v, err := strconv.ParseUint(strings.TrimPrefix(s[i+2:i+4], "+"), 16, 32); err == nil && s[i+2:i+4] != "++" {
+			b.WriteRune(rune(v))
+			p.i += 4
+			return true
+		}
+	}
+	return false
+}
+
+func octalDigits(s string) int {
+	n := 0
+	for n < 3 && n < len(s) && s[n] >= '0' && s[n] <= '7' {
+		n++
+	}
+	return n
+}
+
+// unquoted reads the rest as one item: escapes are replaced, another
+// backslash stays, and \x without two hex digits fails.
+func (p *listParser) unquoted() (string, bool) {
+	var b strings.Builder
+	for p.i < len(p.s) {
+		if p.escape(&b) {
+			continue
+		}
+		if strings.HasPrefix(p.s[p.i:], "\\x") {
+			return "", false
+		}
+		b.WriteByte(p.s[p.i])
+		p.i++
+	}
+	return b.String(), true
+}
+
+// quoted reads a '...' or "..." string.
+func (p *listParser) quoted() (string, bool) {
+	if p.i == len(p.s) || p.s[p.i] != '"' && p.s[p.i] != '\'' {
+		return "", false
+	}
+	q := p.s[p.i]
+	p.i++
+	var b strings.Builder
+	for p.i < len(p.s) {
+		switch {
+		case p.s[p.i] == q:
+			p.i++
+			return b.String(), true
+		case p.escape(&b):
+		case strings.HasPrefix(p.s[p.i:], "\\x"):
+			return "", false
+		default:
+			b.WriteByte(p.s[p.i])
+			p.i++
+		}
+	}
+	return "", false
+}
+
+// value reads a quoted string with white space around it, or moves
+// nothing.
+func (p *listParser) value() (string, bool) {
+	save := p.i
+	p.ws()
+	v, ok := p.quoted()
+	if !ok {
+		p.i = save
+		return "", false
+	}
+	p.ws()
+	return v, true
+}
+
+// items reads [...] or (...) of quoted strings, with white space around
+// it; a trailing comma is allowed.
+func (p *listParser) items() ([]string, bool) {
+	p.ws()
+	var closer byte
+	switch {
+	case p.eat('['):
+		closer = ']'
+	case p.eat('('):
+		closer = ')'
+	default:
+		return nil, false
+	}
+	items := []string{}
+	if v, ok := p.value(); ok {
+		items = append(items, v)
+		for {
+			save := p.i
+			if !p.eat(',') {
+				break
+			}
+			v, ok := p.value()
+			if !ok {
+				p.i = save
+				break
+			}
+			items = append(items, v)
+		}
+	}
+	p.eat(',')
+	p.ws()
+	if !p.eat(closer) {
+		return nil, false
+	}
+	p.ws()
+	return items, true
+}
+
+// edit reads +[...] or -[...] (or a tuple), with white space around it.
+func (p *listParser) edit() (listEdit, bool) {
+	save := p.i
+	p.ws()
+	if p.i == len(p.s) || p.s[p.i] != '+' && p.s[p.i] != '-' {
+		p.i = save
+		return listEdit{}, false
+	}
+	action := p.s[p.i]
+	p.i++
+	items, ok := p.items()
+	if !ok {
+		p.i = save
+		return listEdit{}, false
+	}
+	return listEdit{action: action, items: items}, true
 }

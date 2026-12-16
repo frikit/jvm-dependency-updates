@@ -226,6 +226,13 @@ as `fileOverride` are skipped.
 * **bzlmod** (`MODULE.bazel` and files it `include`s): `maven.install`
   (`artifacts`, `boms`, `repositories`) and `maven.artifact`, whatever the
   extension variable is called. One module per `maven.install` `name`.
+  The root module's tags of one name merge as rules_jvm_external 7.2
+  merges them (added in 0.17.0): artifacts add up, the last tag sets the `resolver`, and the
+  last one with `repositories` (left out, that is Maven Central; an empty
+  list keeps the earlier ones) sets the repositories (observed with a pin
+  on Bazel 8.9.0). Before rules_jvm_external 6.1 the repositories of all
+  the tags add up instead. A list with only `m2Local` (the local cache,
+  which jvmup does not check) adds no Maven Central.
 * **WORKSPACE**: `maven_install`.
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
@@ -234,8 +241,9 @@ as `fileOverride` are skipped.
   expressions are unchecked, and code inside `def`, `if` and `for` is
   reported as a warning.
 * `bazel_dep` modules (Bazel Central Registry, not Maven) and
-  `maven.from_toml` are not read. The `bazel_dep` of rules_jvm_external
-  (or its `http_archive` or `git_repository` in `WORKSPACE`), the
+  `maven.from_toml` are not read. The rules_jvm_external version
+  (`MODULE.bazel.lock` from 0.17.0, else its `bazel_dep`, or its `http_archive` or
+  `git_repository` in `WORKSPACE`), the
   `resolver` of `maven.install`, `.bazelversion` and the `.bazelrc` files
   decide the proxies and mirrors of the lookups (see
   [Bazel proxies](repositories-and-credentials.md#bazel)).
@@ -253,11 +261,18 @@ names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
 (unless `[GLOBAL] pantsrc = false`; `pantsrc_files` and
 `PANTS_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
 `PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
-`PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `+['…']` or
-`['…']` edits or replaces the list; any other text is one item to add, so
-`PANTS_COURSIER_JVM_OPTIONS='-Da=1 -Db=2'` is one option. A
+`PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `['…']`
+replaces the list, and `+['…'],-['…']` edits it (each edit with its `+`
+or `-`); any other text is one item to add, with Python escapes such as
+`\t` replaced, so `PANTS_COURSIER_JVM_OPTIONS='-Da=1 -Db=2'` is one
+option. From 0.17.0, a list value Pants' grammar does not accept (an unclosed list,
+`['…'],+['…']`, a `\x` without two hex digits) stops Pants. A
 `[DEFAULT]` value stands in for an option its own section does not set,
-and its list edits come first. `[scala].version_for_resolve` is a dict: a
+and its list edits come first. A string option takes the value of the
+last source that sets it, and only that value is read: an `@file` that
+another source or a hidden `[DEFAULT]` names is never opened, and a value
+of another TOML type (`default_resolve = 7`) stops Pants, as in its
+`config.rs`. `[scala].version_for_resolve` is a dict: a
 table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it.
 Command-line flags are not read.
 
@@ -266,13 +281,31 @@ files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
 for an environment variable, `buildroot`, `homedir`, `user`,
 `pants_workdir` and `pants_distdir`, and the string values of `[DEFAULT]`
 and of the value's own section. Environment values are taken literally. A
-placeholder without a value stops Pants; jvmup skips the value with a
-warning. A value `@path` (relative to the build root; `@?path` when the
+placeholder without a value, in any section, also inside nested arrays
+and the tables of an array, stops Pants before it
+resolves anything (checked with Pants 2.33.2), and so jvmup (added in
+0.17.0): every
+dependency is unchecked with Pants' reason; so do placeholders that lead
+back to one another, on which Pants recurses without end. jvmup expands
+at most 64 rounds and 1 MiB per value, and writes at most 8 MiB for all
+the values of a file (array items included), and skips a value past that
+with a warning, as Pants would expand it. A value `@path` (relative to the build root; `@?path` when the
 file may be missing, `@@` for a literal `@`) is read from the file: a
 JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
-`@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file. A file
-Pants cannot use is skipped with a warning.
+`@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file (the
+trail starts at the last `:`, as in Pants). A file Pants cannot use for an
+option jvmup reads stops Pants too, with the same result. YAML that Pants
+reads and jvmup does not (anchors, aliases, tags) is skipped with a
+warning instead. When jvmup cannot read `[coursier].repos`,
+`[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
+way, or skips them past its limits, every dependency is unchecked
+(`jvmup stops: …`): the repositories or proxy it would fall back to
+could receive private coordinates. A list option of another shape in a
+config file (a string `.add`, an array with a number, a table with other
+keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
+the winning `[jvm].default_resolve` cannot be read, a `scala_artifact`
+without its own `resolve` is unchecked: its Scala version is not known.
 
 ## Please
 

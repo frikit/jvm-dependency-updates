@@ -59,7 +59,6 @@ maven_install(artifacts = ["a:b:1"], repositories = [
 			{RepositoryID: "https://c.example.com/r", Host: "c.example.com", Username: "w", Password: bazelSecret, Source: "the repository credentials in WORKSPACE"},
 			// The URL's own come first and win, as in rules_jvm_external.
 			cred("https://d.example.com/r", "d.example.com", "x", bazelSecret, "WORKSPACE"),
-			{RepositoryID: "https://d.example.com/r", Host: "d.example.com", Username: "y", Password: bazelSecret, Source: "the repository credentials in WORKSPACE"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,7 +154,7 @@ maven.install(artifacts = ["a:b:1"], resolver = "maven", lock_file = "//:maven_i
 		{"mixed resolvers", "MODULE.bazel", `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"], resolver = "gradle")
 maven.install(name = "other", artifacts = ["a:c:1"])
-`, "", "coursier", "different resolvers (gradle, coursier)"},
+`, "", "coursier", "repository central is resolved by installs with different resolvers (coursier, gradle); jvmup looks it up once, with the proxies and mirrors of the coursier resolver, and sends it neither coursier's credentials nor ~/.netrc ones"},
 		{"strip_prefix", "WORKSPACE", `load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 RULES_JVM_EXTERNAL_TAG = "4.5"
 http_archive(
