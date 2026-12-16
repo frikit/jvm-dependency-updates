@@ -243,11 +243,25 @@ var shellStop = map[string]bool{"return": true, "exit": true, "exec": true}
 func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	depth := 0
 	stopped := false
+	// The here-documents still open: their lines are input to a command,
+	// not commands, up to their delimiter.
+	var heredocs []heredoc
 	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if len(heredocs) > 0 {
+			end := raw
+			if heredocs[0].tabs {
+				end = strings.TrimLeft(end, "\t")
+			}
+			if end == heredocs[0].delim {
+				heredocs = heredocs[1:]
+			}
+			continue
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		heredocs = shellHeredocs(line)
 		block := depth > 0 || stopped
 		for _, w := range shellCommandWords(line) {
 			if d, ok := shellBlockWords[w]; ok {
@@ -275,6 +289,81 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			rc.vars[a[0]] = a[1]
 		}
 	}
+}
+
+// heredoc is a here-document a line opens: its delimiter, and whether
+// leading tabs are taken off its lines (<<-).
+type heredoc struct {
+	delim string
+	tabs  bool
+}
+
+// shellHeredocs returns the here-documents line opens (<<WORD or <<-WORD
+// outside quotes and comments; not <<<), in order, with the quotes of
+// their delimiters removed.
+func shellHeredocs(line string) []heredoc {
+	var out []heredoc
+	inWord := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == '\\':
+			i++
+			inWord = true
+		case c == '\'' || c == '"':
+			end := i + 1
+			for end < len(line) && line[end] != c {
+				if c == '"' && line[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			i, inWord = end, true
+		case c == '#' && !inWord:
+			return out
+		case c == '<' && strings.HasPrefix(line[i:], "<<") && !strings.HasPrefix(line[i:], "<<<"):
+			i += 2
+			h := heredoc{}
+			if i < len(line) && line[i] == '-' {
+				h.tabs = true
+				i++
+			}
+			for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+				i++
+			}
+			var delim strings.Builder
+			for i < len(line) && !strings.ContainsRune(" \t;&|<>()", rune(line[i])) {
+				switch q := line[i]; q {
+				case '\'', '"':
+					end := strings.IndexByte(line[i+1:], q)
+					if end < 0 {
+						return out
+					}
+					delim.WriteString(line[i+1 : i+1+end])
+					i += end + 2
+				case '\\':
+					if i+1 < len(line) {
+						delim.WriteByte(line[i+1])
+					}
+					i += 2
+				default:
+					delim.WriteByte(q)
+					i++
+				}
+			}
+			if delim.Len() > 0 {
+				h.delim = delim.String()
+				out = append(out, h)
+			}
+			i--
+			inWord = false
+		case c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')':
+			inWord = false
+		default:
+			inWord = true
+		}
+	}
+	return out
 }
 
 func (rc *mavenrc) warn(file string, line int) {
@@ -570,3 +659,9 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 // script runs Maven with it: MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its
 // rc files leave them (readMavenrc), others from the environment.
 func MavenGetenv(name string) string { return defaultMavenEnv.getenv(name) }
+
+// MavenGetenvIn is MavenGetenv for the Maven installation at mavenHome ("" for
+// the mvn on PATH), whose mvn script names its system rc files.
+func MavenGetenvIn(mavenHome, name string) string {
+	return defaultMavenEnv.inHome(mavenHome).getenv(name)
+}

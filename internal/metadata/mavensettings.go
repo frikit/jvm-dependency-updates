@@ -96,9 +96,11 @@ type MavenSettings struct {
 
 // FindMavenSettings returns the settings files of the Maven build in dir,
 // as mavenSettingsFiles finds them for jvmup's lookups. mavenVersion is the
-// version of the Maven that runs the build, "" if not known.
-func FindMavenSettings(dir, home, mavenVersion string) MavenSettings {
-	env := defaultMavenEnv
+// version of the Maven that runs the build, "" if not known; mavenHome is
+// its installation, whose mvn script decides which rc files set
+// MAVEN_ARGS, "" for the mvn on PATH.
+func FindMavenSettings(dir, home, mavenVersion, mavenHome string) MavenSettings {
+	env := defaultMavenEnv.inHome(mavenHome)
 	env.version = mavenVersion
 	f := mavenSettingsFiles(true, dir, home, env)
 	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest}

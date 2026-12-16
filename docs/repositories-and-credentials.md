@@ -219,9 +219,9 @@ Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
 it names none), then `~/.mavenrc`. The script is `bin/mvn` of the Maven
 home `mvn -v` reported (a wrapper's distribution runs Maven's own) or
 that `--command` names, for the lookups' proxies, resolver options,
-settings files and `settings.security`; elsewhere (the settings files and
-`JAVA_HOME` the export reads before Maven runs), and when the home is not
-known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
+settings files and `settings.security`, and for the `-s` the export passes
+to Maven, the files its fallback reads and the `JAVA_HOME` it records;
+when the home is not known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
 silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
@@ -229,7 +229,8 @@ outside any block; in the batch files, `set NAME=value` and
 `set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
 block. Everything else is skipped: conditions and loops, on one line or
 several, with the assignments inside them, subshells and `{ }` groups,
-functions, command substitution, `source` and other commands, and
+functions, command substitution, `source` and other commands, the lines
+of here-documents (`<<WORD`, `<<-WORD`), and
 everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
 file). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file

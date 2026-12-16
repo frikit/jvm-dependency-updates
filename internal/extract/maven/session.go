@@ -140,19 +140,19 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 
 // defaultSessionEnv is the environment of this process, with rt (what mvn -v
 // said, nil if it did not run or failed) and the settings files Maven reads
-// for root. mavenVersion is the version of the Maven that runs, "" if not
+// for root, as the rc files of the Maven that command starts leave them. mavenVersion is the version of the Maven that runs, "" if not
 // known.
-func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime) sessionEnv {
+func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command string) sessionEnv {
 	home, _ := os.UserHomeDir()
 	env := sessionEnv{
 		home: home, environ: os.Environ(), goos: runtime.GOOS, goarch: runtime.GOARCH,
-		javaHome: metadata.MavenGetenv("JAVA_HOME"), runtime: rt,
+		javaHome: metadata.MavenGetenvIn(mavenHome(rt, root, command), "JAVA_HOME"), runtime: rt,
 	}
 	// The Maven that runs decides how .mvn/maven.config is read.
 	if rt != nil && rt.version != "" {
 		mavenVersion = rt.version
 	}
-	files := metadata.FindMavenSettings(root, home, mavenVersion)
+	files := findSettings(root, home, mavenVersion, rt, command)
 	// The global settings are those of the Maven that ran mvn -v, which
 	// --command may name, unless -gs names a file.
 	if rt != nil && rt.home != "" && files.GlobalFrom == "" {

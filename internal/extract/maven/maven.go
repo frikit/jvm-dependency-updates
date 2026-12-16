@@ -89,7 +89,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			known = rt.version
 		}
 	}
-	settings := metadata.FindMavenSettings(root, home, known)
+	settings := findSettings(root, home, known, rt, command)
 	if known != "" {
 		// The secrets of the settings this Maven reads; those of every
 		// reading were taken before the version was known.
@@ -102,7 +102,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if !asked && started {
 			rt = askRuntime(ctx, root, command)
 		}
-		if p, serr := staticProject(root, newSession(root, known, defaultSessionEnv(root, known, rt))); serr == nil {
+		if p, serr := staticProject(root, newSession(root, known, defaultSessionEnv(root, known, rt, command))); serr == nil {
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
 			}
@@ -184,11 +184,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // JAVA_HOME, which the mvn script and the wrapper run), and its
 // installation (mavenHome). nil when none is known.
 func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model.BuildConfig {
-	javaHome := metadata.MavenGetenv("JAVA_HOME")
+	home := mavenHome(rt, root, command)
+	javaHome := metadata.MavenGetenvIn(home, "JAVA_HOME")
 	if rt != nil && rt.javaHome != "" {
 		javaHome = rt.javaHome
 	}
-	home := mavenHome(rt, root, command)
 	if settings == nil && javaHome == "" && home == "" {
 		return nil
 	}
@@ -241,6 +241,12 @@ func mavenHome(rt *mavenRuntime, root, command string) string {
 		return home
 	}
 	return ""
+}
+
+// findSettings is metadata.FindMavenSettings for the Maven that command
+// (run in root) starts, whose rc files may set MAVEN_ARGS.
+func findSettings(root, home, version string, rt *mavenRuntime, command string) metadata.MavenSettings {
+	return metadata.FindMavenSettings(root, home, version, mavenHome(rt, root, command))
 }
 
 // mavenCmd runs Maven in root with -q -B, the settings options that came
