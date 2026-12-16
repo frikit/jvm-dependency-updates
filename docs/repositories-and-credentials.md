@@ -1866,9 +1866,15 @@ no credentials from them. For the other tools, and with `--model`,
 `net.properties` is not read. scala-cli's native launcher (Homebrew's)
 reads none: a proxy in the `net.properties` of `JAVA_HOME` or of the
 `java` on `PATH` is not used (checked with scala-cli 1.19.0). Bazel's
-rules_jvm_external runs coursier on Bazel's own JDK from 6.8 (unless
-`RJE_COURSIER_USE_JAVA_HOME` is set), before that on `JAVA_HOME` or the
-`java` on `PATH`; jvmup does not read either one's.
+rules_jvm_external runs coursier on `JAVA_HOME`, else the `java` on
+`PATH`, before 6.8, and from 6.8 when `RJE_COURSIER_USE_JAVA_HOME` is
+set to anything (in the environment or a `--repo_env`); jvmup reads that
+JDK's `net.properties`, following a `java` on `PATH` through its links to
+the JDK (macOS's `/usr/bin/java` is not a link, so there none is read).
+From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
+`net.properties` is the JDK's default: Bazel refuses an install base with
+a changed file ("corrupt installation"), so there is nothing to read
+(`_java_path` in rules_jvm_external's `coursier.bzl`, 6.7, 6.8 and 7.3).
 
 Not used: `java.net.useSystemProxies` outside macOS.
 

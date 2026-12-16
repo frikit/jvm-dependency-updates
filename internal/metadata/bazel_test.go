@@ -294,9 +294,13 @@ func TestBazelRoutes(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "CS_MAVEN_HOME", "MAVEN_HOME",
 		"SCALA_CLI_CONFIG", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_OPTS", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS",
-		"COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA")
+		"COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "JAVA_HOME", "RJE_COURSIER_USE_JAVA_HOME")
+	t.Setenv("PATH", "")
 	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
 	plain, _ := url.Parse("http://repo.example.com/x")
+	// A JDK whose net.properties names a proxy, and its java.
+	jdk := map[string]string{"OTHER/conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n", "OTHER/bin/java": "", "OTHER/bin/java.exe": ""}
+	fromJDK := "http://n.example:3128 from -Dhttps.proxyHost (OTHER/" + filepath.Join("conf", "net.properties") + ", the net.properties of the JDK)"
 	settingsXML := "<settings><proxies><proxy><id>corp</id><protocol>http</protocol><host>s.example</host><port>3128</port></proxy></proxies></settings>"
 	for _, tc := range []struct {
 		name          string
@@ -330,6 +334,16 @@ func TestBazelRoutes(t *testing.T) {
 			want: "http://us%C3%83%C2%A9r:p%C3%83%C2%A4ss@127.0.0.1:3128 from -Dhttp.proxyHost (http_proxy, through rules_jvm_external)"},
 		{name: "coursier on Bazel 8: unchanged", files: map[string]string{".bazelversion": "8.9.0"}, env: map[string]string{"http_proxy": "http://usér:päss@127.0.0.1:3128"}, u: plain,
 			want: "http://us%C3%A9r:p%C3%A4ss@127.0.0.1:3128 from -Dhttp.proxyHost (http_proxy, through rules_jvm_external)"},
+		// The JDK coursier runs in (_java_path in coursier.bzl of 6.7, 6.8
+		// and 7.3) (#44).
+		{name: "coursier 6.7: JAVA_HOME's net.properties", rje: "6.7", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
+		{name: "coursier 6.7: the java on PATH", rje: "6.7", env: map[string]string{"PATH": "OTHER/bin"}, files: jdk, u: central, want: fromJDK},
+		{name: "coursier 6.8: Bazel's embedded JDK", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: ""},
+		{name: "coursier 7.3: RJE_COURSIER_USE_JAVA_HOME", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "RJE_COURSIER_USE_JAVA_HOME": ""}, files: jdk, u: central, want: fromJDK},
+		{name: "coursier: RJE_COURSIER_USE_JAVA_HOME in --repo_env", env: map[string]string{"JAVA_HOME": "OTHER"},
+			files: map[string]string{".bazelrc": "common --repo_env=RJE_COURSIER_USE_JAVA_HOME=1\n", "OTHER/conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"}, u: central, want: fromJDK},
+		{name: "coursier 6.7: a system property wins over net.properties", rje: "6.7", env: map[string]string{"JAVA_HOME": "OTHER", "https_proxy": "http://127.0.0.1:3128"}, files: jdk, u: central,
+			want: "http://127.0.0.1:3128 from -Dhttps.proxyHost (https_proxy, through rules_jvm_external)"},
 		{name: "maven 6.7: no proxy at all", rje: "6.7", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=t.example", "https_proxy": "http://127.0.0.1:3128"}, u: central, want: ""},
 		{name: "maven 7.2: JAVA_TOOL_OPTIONS, not https_proxy", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=t.example -Dhttps.proxyPort=1", "https_proxy": "http://127.0.0.1:3128"}, u: central,
 			want: "http://t.example:1 from -Dhttps.proxyHost (JAVA_TOOL_OPTIONS)"},
@@ -349,6 +363,8 @@ func TestBazelRoutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
+			// The java on PATH is followed to its JDK through links.
+			other, _ = filepath.EvalSymlinks(other)
 			fix := func(v string) string {
 				return strings.NewReplacer("OTHER/", other+string(filepath.Separator), "OTHER", other).Replace(v)
 			}

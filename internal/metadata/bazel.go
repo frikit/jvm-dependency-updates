@@ -554,6 +554,9 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 	if err := rjeProxyProperties(props, b.lookupEnv, b.rje); err != nil {
 		return err
 	}
+	if javaHome := b.coursierJavaHome(); javaHome != "" {
+		addNetProperties(props, javaHome)
+	}
 	if b.before("5.0") {
 		if coursierAuthenticator(props) {
 			allowBasicTunnelling(props, "coursier")
@@ -568,6 +571,40 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 	}
 	s.proxies = jvmProxies(props, "bazel")
 	return nil
+}
+
+// coursierJavaHome is the JDK whose java runs rules_jvm_external's
+// coursier, when it is not Bazel's own (its _java_path): before 6.8, and
+// from 6.8 with RJE_COURSIER_USE_JAVA_HOME set to anything, JAVA_HOME,
+// else the java on PATH; from 6.8 otherwise Bazel's embedded JDK, whose
+// net.properties is the JDK's default, as Bazel refuses an install base
+// with a changed file ("corrupt installation"), so "" here. A java on PATH
+// that is not a link into a JDK (as macOS's /usr/bin/java) gives "".
+func (b *bazelSetup) coursierJavaHome() string {
+	if _, legacy := b.lookupEnv("RJE_COURSIER_USE_JAVA_HOME"); !legacy && !b.before("6.8") {
+		return ""
+	}
+	if javaHome, ok := b.lookupEnv("JAVA_HOME"); ok {
+		return javaHome
+	}
+	name := "java"
+	if runtime.GOOS == "windows" {
+		name = "java.exe"
+	}
+	for _, dir := range filepath.SplitList(b.getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		java := filepath.Join(dir, name)
+		if fi, err := os.Stat(java); err != nil || fi.IsDir() {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(java); err == nil {
+			java = real
+		}
+		return filepath.Dir(filepath.Dir(java))
+	}
+	return ""
 }
 
 // pinProperties are the Java properties of the JVM that
