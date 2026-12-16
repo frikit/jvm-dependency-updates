@@ -369,8 +369,10 @@ func fileURI(dir string) string {
 
 // moduleNames returns the module name of each project: its name, and for a
 // project of another build (a ProjectRef) whose name another project has,
-// also its build, relative to dir for a folder: "core in ../other". sbt 1
-// allows such projects; sbt 2 refuses them (overlapping output folders).
+// also its build (buildLabel): "core in ../other". sbt 1 allows such
+// projects; sbt 2 only where their output folders differ. Distinct builds
+// with the same label are numbered in the order of their URIs: "core in
+// ../other (2)".
 func moduleNames(dir string, raw *rawExport) []string {
 	count := map[string]int{}
 	for _, m := range raw.Modules {
@@ -388,21 +390,45 @@ func moduleNames(dir string, raw *rawExport) []string {
 		if count[m.Name] < 2 || m.Build == "" || m.Build == root {
 			continue
 		}
-		build := m.Build
-		if u, err := url.Parse(m.Build); err == nil && u.Scheme == "file" {
-			p := u.Path
-			if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-				p = p[1:] // file:/C:/x on Windows
-			}
-			build = filepath.FromSlash(p)
-			if rel, err := filepath.Rel(base, build); err == nil {
-				build = rel
-			}
-			build = filepath.ToSlash(build)
+		names[i] = m.Name + " in " + buildLabel(base, m.Build)
+	}
+	builds := map[string][]string{}
+	for i, m := range raw.Modules {
+		if names[i] != m.Name && !slices.Contains(builds[names[i]], m.Build) {
+			builds[names[i]] = append(builds[names[i]], m.Build)
 		}
-		names[i] = m.Name + " in " + build
+	}
+	for i, m := range raw.Modules {
+		if bs := builds[names[i]]; len(bs) > 1 {
+			slices.Sort(bs)
+			if n := slices.Index(bs, m.Build); n > 0 {
+				names[i] += fmt.Sprintf(" (%d)", n+1)
+			}
+		}
 	}
 	return names
+}
+
+// buildLabel is how a module name shows the build at URI build: a folder
+// relative to base, else the URI without user information, query and
+// fragment, which may hold a token (a git build's URL).
+func buildLabel(base, build string) string {
+	if u, err := url.Parse(build); err == nil && u.Scheme == "file" {
+		p := u.Path
+		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:] // file:/C:/x on Windows
+		}
+		label := filepath.FromSlash(p)
+		if rel, err := filepath.Rel(base, label); err == nil {
+			label = rel
+		}
+		return filepath.ToSlash(label)
+	}
+	label := redact.URL(build)
+	if i := strings.IndexAny(label, "?#"); i >= 0 {
+		label = label[:i]
+	}
+	return label
 }
 
 // scalafmtPlugin returns the version of sbt-scalafmt in the meta-build, or

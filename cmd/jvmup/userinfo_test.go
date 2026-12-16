@@ -21,14 +21,15 @@ import (
 const urlUserinfo = "u%C3%A9:p%40%C3%A9%E2%82%AC"
 
 // userinfoModel writes a model of tool whose repository and plugin
-// repository have userinfo in their URLs, and whose warnings quote one.
+// repository have userinfo in their URLs, and whose warnings and module
+// name quote one (an sbt project of a build at a git URL, #48).
 func userinfoModel(t *testing.T, tool, toolVersion, repoURL string) string {
 	t.Helper()
 	withUser := strings.Replace(repoURL, "://", "://"+urlUserinfo+"@", 1)
 	m := map[string]any{"schemaVersion": 1, "tool": tool, "toolVersion": toolVersion,
 		"warnings": []string{"could not read " + withUser + "/x"},
 		"modules": []any{map[string]any{
-			"name":               "app",
+			"name":               "app in git:" + withUser + "/lib.git",
 			"repositories":       []any{map[string]string{"id": "corp", "url": withUser + "/m2"}},
 			"pluginRepositories": []any{map[string]string{"id": "corp-plugins", "url": strings.Replace(repoURL, "://", "://pu:pp%41ss@", 1) + "/plugins"}},
 			"dependencies":       []any{map[string]string{"group": "org.e2e", "artifact": "lib", "version": "1.0"}},

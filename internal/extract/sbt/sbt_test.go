@@ -543,7 +543,10 @@ func TestScalafmtProjectCredentials(t *testing.T) {
 
 // A project of another build (a ProjectRef) with the name of a project of
 // this build is named after its build too, relative to the root, so every
-// module has a name of its own; the root build's keep theirs (#48).
+// module has a name of its own; the root build's keep theirs. A build URI
+// loses its user information, query and fragment, which may hold a token;
+// distinct builds whose labels are then the same, or whose file URIs name
+// one folder (%6F is o), are numbered in the order of their URIs (#48).
 func TestModuleNamesAcrossBuilds(t *testing.T) {
 	dir := t.TempDir()
 	// sbt gives canonical paths; the folder jvmup was given may be a link.
@@ -558,6 +561,8 @@ func TestModuleNamesAcrossBuilds(t *testing.T) {
 		{Name: "core", Build: root},
 		{Name: "core", Build: sibling("other")},
 		{Name: "core", Build: "git:https://git.example.com/lib.git#main"},
+		{Name: "core", Build: "git:https://user:tok3n@git.example.com/lib.git?access_token=tok4#v2"},
+		{Name: "core", Build: strings.Replace(sibling("other"), "/other/", "/%6Fther/", 1)},
 		{Name: "lib", Build: sibling("other")},
 		{Name: "util", Build: sibling("one")},
 		{Name: "util", Build: sibling("two")},
@@ -572,8 +577,12 @@ func TestModuleNamesAcrossBuilds(t *testing.T) {
 	for _, m := range p.Modules {
 		got = append(got, m.Name)
 	}
-	want := []string{"root", "core", "core in ../other", "core in git:https://git.example.com/lib.git#main", "lib", "util in ../one", "util in ../two", "plain", metaModule}
+	want := []string{"root", "core", "core in ../other (2)", "core in git:https://git.example.com/lib.git", "core in git:https://git.example.com/lib.git (2)",
+		"core in ../other", "lib", "util in ../one", "util in ../two", "plain", metaModule}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("modules %q, want %q", got, want)
+	}
+	if s := strings.Join(got, " "); strings.Contains(s, "tok3n") || strings.Contains(s, "tok4") {
+		t.Errorf("a module name holds the token: %q", got)
 	}
 }
