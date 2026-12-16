@@ -194,6 +194,13 @@ type Module struct {
 	// empty, all of them are unchecked with it, and are never looked up in
 	// Repositories, which the build does not use for them.
 	PluginRepositoriesIncomplete string `json:"pluginRepositoriesIncomplete,omitempty"`
+	// RepositoriesIncompleteLibrariesOnly says that RepositoriesIncomplete
+	// is about the library repositories alone, and PluginRepositoriesIncomplete
+	// speaks for the plugin repositories. jvmup 0.10.10 to 0.12.1 wrote the
+	// reason of a refused plugin repository into RepositoriesIncomplete;
+	// without this, a check reads RepositoriesIncomplete as covering the
+	// plugin repositories too.
+	RepositoriesIncompleteLibrariesOnly bool `json:"repositoriesIncompleteLibrariesOnly,omitempty"`
 }
 
 // CrossBuild is the module evaluated at another crossScalaVersions entry.
@@ -294,6 +301,16 @@ type Repository struct {
 	// Project.Build, it is what the exporter learned for jvmup's own
 	// lookups and is not part of the JSON model.
 	ChallengeCharset bool `json:"-"`
+	// QueryCredentials names, comma-separated, the credential parameters
+	// the build wrote into the query of URL (?access_token=...), which the
+	// model leaves out; their values stay in Project.Build, which is never
+	// encoded. A model read back without them searches the repository
+	// without them, and says so.
+	QueryCredentials string `json:"queryCredentials,omitempty"`
+	// URLUserinfo says that the build wrote user information into URL,
+	// which Project.Build holds: a declaration of the same repository
+	// without it is another lookup, which gets none.
+	URLUserinfo bool `json:"-"`
 }
 
 // Ivy reports whether the repository has an Ivy layout: it lists revisions

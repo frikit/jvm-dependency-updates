@@ -877,8 +877,12 @@ func (s *settings) writtenURL(r model.Repository) string {
 	return written
 }
 
-// fromURL returns the credential taken from the URL of repository r.
+// fromURL returns the credential taken from the URL of repository r, when
+// this declaration of it had one (another of the same repository may not).
 func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
+	if !r.URLUserinfo && r.QueryCredentials == "" {
+		return model.Credential{}, false
+	}
 	for _, bc := range s.build {
 		if bc.FromURL != "" && bc.RepositoryID == r.ID && strings.TrimRight(bc.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/") {
 			return bc, true

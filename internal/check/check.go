@@ -214,6 +214,12 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 					// a library repository left out does not make one
 					// missing from them unchecked.
 					repos, missingFrom = m.PluginRepositories, pluginsLeftOut
+					// A model that does not say its library reason is the
+					// library list's alone may come from jvmup 0.10.10 to
+					// 0.12.1, which wrote a refused plugin repository there.
+					if missingFrom == "" && !m.RepositoriesIncompleteLibrariesOnly {
+						missingFrom = m.RepositoriesIncomplete
+					}
 				}
 			}
 			declaredRepos := len(repos)

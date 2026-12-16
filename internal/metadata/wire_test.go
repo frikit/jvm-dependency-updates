@@ -597,7 +597,8 @@ func TestUserinfoOnTheWire(t *testing.T) {
 
 // The user information moved out of a URL goes to that repository alone:
 // not to another repository on the same host, nor to a settings.xml mirror
-// that stands in for it, nor with another ID on the same URL (#33).
+// that stands in for it, nor with another ID on the same URL (#33), nor to
+// a declaration of it without user information (#46).
 func TestMovedUserinfoStaysWithItsRepository(t *testing.T) {
 	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JVMUP_REPO_OTHER_USERNAME", "JVMUP_REPO_OTHER_PASSWORD"} {
 		t.Setenv(k, "")
@@ -608,13 +609,18 @@ func TestMovedUserinfoStaysWithItsRepository(t *testing.T) {
 		{ID: "corp", URL: strings.Replace(srv.URL, "://", "://u:p@", 1) + "/m2"}}}}}
 	extract.MoveUserinfo(&p)
 	moved := hex.EncodeToString([]byte("u:p"))
+	own := p.Modules[0].Repositories[0]
+	own.URL += "/"
 	for _, tc := range []struct {
 		name     string
 		repo     model.Repository
 		settings string
 		want     []string
 	}{
-		{"its repository", model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "", []string{moved}},
+		{"its repository", own, "", []string{moved}},
+		// The same repository declared without user information is another
+		// declaration, which the build sends none (#46).
+		{"its repository declared without it", model.Repository{ID: "corp", URL: srv.URL + "/m2"}, "", nil},
 		{"another path on the host", model.Repository{ID: "corp", URL: srv.URL + "/other/"}, "", nil},
 		{"another ID", model.Repository{ID: "other", URL: srv.URL + "/m2"}, "", nil},
 		{"a mirror", model.Repository{ID: "corp", URL: srv.URL + "/m2"},

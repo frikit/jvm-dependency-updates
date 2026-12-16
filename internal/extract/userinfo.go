@@ -29,10 +29,16 @@ import (
 // unchecked rather than missing: RepositoriesIncomplete says why, or
 // PluginRepositoriesIncomplete for a plugin repository, which also keeps,
 // when none is left, that the module's plugins do not resolve from its
-// library repositories. Two repositories with the same ID and URL
-// but different user information cannot be told apart once it is gone:
-// neither gets it, with a warning. Repository IDs, warnings, errors and
-// reasons lose the user information of URLs they quote.
+// library repositories. Each repository keeps whether its own URL had
+// credentials (model.Repository's URLUserinfo, and QueryCredentials, which
+// the model keeps): a declaration of it without them gets none. Two
+// repositories with the same ID and URL but different user information
+// cannot be told apart once it is gone: neither gets it, with a warning. A
+// model read back has no credentials (Project.Build is not encoded): a
+// repository whose URL had credential parameters makes what it alone would
+// have unchecked. A reason MoveUserinfo gives RepositoriesIncomplete is
+// marked as the library repositories' alone. Repository IDs, warnings,
+// errors and reasons lose the user information of URLs they quote.
 func MoveUserinfo(p *model.Project) {
 	type key struct{ id, url string }
 	type userPass struct{ user, pass, query string }
@@ -56,8 +62,12 @@ func MoveUserinfo(p *model.Project) {
 				continue
 			}
 			query := ""
-			if bare, query = splitQueryCredentials(bare); query != "" || ok {
-				r.URL = bare
+			var names []string
+			if bare, query, names = splitQueryCredentials(bare); query != "" || ok {
+				// The declaration keeps that it had credentials: one of the
+				// same repository without them is another lookup, which
+				// gets none, as in the build.
+				r.URL, r.URLUserinfo, r.QueryCredentials = bare, ok, strings.Join(names, ",")
 				k := key{r.ID, strings.TrimRight(bare, "/")}
 				switch old, seen := found[k]; {
 				case !seen:
@@ -74,8 +84,8 @@ func MoveUserinfo(p *model.Project) {
 	for i := range p.Modules {
 		m := &p.Modules[i]
 		var refused []string
-		if m.Repositories, refused = move(m.Repositories); len(refused) > 0 && m.RepositoriesIncomplete == "" {
-			m.RepositoriesIncomplete = "jvmup did not search repository " + refused[0] + ": a password in its URL may have changed its host"
+		if m.Repositories, refused = move(m.Repositories); len(refused) > 0 {
+			libraryReason(m, "jvmup did not search repository "+refused[0]+": a password in its URL may have changed its host")
 		}
 		// Plugins resolve from the plugin repositories alone, when the build
 		// declares any: the field keeps that, should none be left.
@@ -84,17 +94,6 @@ func MoveUserinfo(p *model.Project) {
 			if len(refused) > 1 {
 				m.PluginRepositoriesIncomplete = "jvmup did not search plugin repositories " + strings.Join(refused, ", ") +
 					": a password in their URLs may have changed their hosts"
-			}
-		}
-		m.RepositoriesIncomplete = redact.Text(m.RepositoriesIncomplete)
-		m.PluginRepositoriesIncomplete = redact.Text(m.PluginRepositoriesIncomplete)
-		for j := range m.Dependencies {
-			m.Dependencies[j].UncheckedReason = redact.Text(m.Dependencies[j].UncheckedReason)
-		}
-		for j := range m.CrossBuilds {
-			for k := range m.CrossBuilds[j].Dependencies {
-				d := &m.CrossBuilds[j].Dependencies[k]
-				d.UncheckedReason = redact.Text(d.UncheckedReason)
 			}
 		}
 	}
@@ -113,6 +112,35 @@ func MoveUserinfo(p *model.Project) {
 		p.Build.Credentials = append(p.Build.Credentials, model.Credential{
 			RepositoryID: k.id, Username: c.user, Password: c.pass, FromURL: k.url, Query: c.query, Source: "the repository URL"})
 	}
+	// A repository whose URL had credential parameters, in a model read
+	// back without them (Project.Build is not part of it), is searched
+	// without them.
+	for i := range p.Modules {
+		m := &p.Modules[i]
+		for _, r := range m.Repositories {
+			if why := withoutCredentials(p, r); why != "" {
+				libraryReason(m, why)
+				break
+			}
+		}
+		for _, r := range m.PluginRepositories {
+			if why := withoutCredentials(p, r); why != "" && m.PluginRepositoriesIncomplete == "" {
+				m.PluginRepositoriesIncomplete = why
+				break
+			}
+		}
+		m.RepositoriesIncomplete = redact.Text(m.RepositoriesIncomplete)
+		m.PluginRepositoriesIncomplete = redact.Text(m.PluginRepositoriesIncomplete)
+		for j := range m.Dependencies {
+			m.Dependencies[j].UncheckedReason = redact.Text(m.Dependencies[j].UncheckedReason)
+		}
+		for j := range m.CrossBuilds {
+			for k := range m.CrossBuilds[j].Dependencies {
+				d := &m.CrossBuilds[j].Dependencies[k]
+				d.UncheckedReason = redact.Text(d.UncheckedReason)
+			}
+		}
+	}
 	for i, w := range p.Warnings {
 		p.Warnings[i] = redact.Text(w)
 	}
@@ -124,6 +152,31 @@ func MoveUserinfo(p *model.Project) {
 			p.Warnings = append(p.Warnings, w)
 		}
 	}
+}
+
+// libraryReason gives module m the reason why, for its library
+// repositories alone, unless it has one: a model with a reason that does
+// not say so is read as one from jvmup 0.10.10 to 0.12.1, whose reason may
+// be a plugin repository's.
+func libraryReason(m *model.Module, why string) {
+	if m.RepositoriesIncomplete == "" {
+		m.RepositoriesIncomplete, m.RepositoriesIncompleteLibrariesOnly = why, true
+	}
+}
+
+// withoutCredentials is why repository r of p is searched without the
+// credential parameters of its URL, which p no longer holds, or "".
+func withoutCredentials(p *model.Project, r model.Repository) string {
+	if r.QueryCredentials == "" {
+		return ""
+	}
+	if p.Build != nil && slices.ContainsFunc(p.Build.Credentials, func(c model.Credential) bool {
+		return c.Query != "" && c.RepositoryID == r.ID && strings.TrimRight(c.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/")
+	}) {
+		return ""
+	}
+	return "jvmup searched repository " + r.ID + " without the credential parameters of its URL (" + r.QueryCredentials +
+		"), which a saved model does not keep: check the build itself"
 }
 
 // splitRepositoryURL splits the repository URL raw into the URL without
@@ -149,26 +202,31 @@ func splitRepositoryURL(raw string) (bare, user, pass string, ok bool, err error
 // splitQueryCredentials takes the credential parameters (redact.
 // QueryCredential) out of the query of the repository URL raw: it returns
 // raw without them, its other parameters kept in their order, and the
-// query as written, or raw and "" when it has none.
-func splitQueryCredentials(raw string) (bare, query string) {
+// query as written, or raw and "" when it has none; names are the names of
+// the credential parameters, decoded.
+func splitQueryCredentials(raw string) (bare, query string, names []string) {
 	trimmed := strings.TrimSpace(raw)
 	head, rest, ok := strings.Cut(trimmed, "?")
 	if !ok || strings.Contains(head, "#") {
-		return raw, ""
+		return raw, "", nil
 	}
 	q, fragment, hasFragment := strings.Cut(rest, "#")
 	var kept []string
-	found := false
 	for _, p := range strings.Split(q, "&") {
 		name, _, _ := strings.Cut(p, "=")
 		if n, err := url.QueryUnescape(name); err == nil && redact.QueryCredential(n) || redact.QueryCredential(name) {
-			found = true
+			if err != nil {
+				n = name
+			}
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
 			continue
 		}
 		kept = append(kept, p)
 	}
-	if !found {
-		return raw, ""
+	if len(names) == 0 {
+		return raw, "", nil
 	}
 	bare = head
 	if k := strings.Join(kept, "&"); k != "" {
@@ -177,12 +235,12 @@ func splitQueryCredentials(raw string) (bare, query string) {
 	if hasFragment {
 		bare += "#" + fragment
 	}
-	return bare, q
+	return bare, q, names
 }
 
 // queryCredentials reports whether s, a repository ID that may be a URL,
 // has credential parameters in its query.
 func queryCredentials(s string) bool {
-	_, q := splitQueryCredentials(strings.TrimSpace(s))
+	_, q, _ := splitQueryCredentials(strings.TrimSpace(s))
 	return q != ""
 }

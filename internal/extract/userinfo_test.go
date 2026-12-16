@@ -32,8 +32,8 @@ func TestMoveUserinfo(t *testing.T) {
 			CrossBuilds:        []model.CrossBuild{{ScalaVersion: "3.3.0", Dependencies: []model.Dependency{{UncheckedReason: "see https://u:s3cret@host.example/y"}}}},
 		}, {
 			Name: "lib",
-			// The same repository, declared without its userinfo: the
-			// credential is for both, they are one repository now.
+			// The same repository, declared without its userinfo: another
+			// lookup, which gets no credential (#46).
 			Repositories: []model.Repository{{ID: "maven", URL: "https://repo.example.com/maven/"}},
 		}},
 		Warnings: []string{"cannot read https://u:s3cret@w.example/x"},
@@ -222,4 +222,65 @@ func FuzzMoveUserinfo(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A plugin repository and a library repository with the same ID and URL,
+// only one with a token: each declaration keeps whether it had
+// credentials, so they are two lookups and the token goes to its own
+// alone (#46).
+func TestMoveUserinfoCredentialFreeTwin(t *testing.T) {
+	for _, tc := range []struct{ name, with string }{
+		{"query", "https://repo.example.com/m2?token=s3cret"},
+		{"userinfo", "https://u:s3cret@repo.example.com/m2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &model.Project{Modules: []model.Module{{Name: "app",
+				Repositories:       []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2"}},
+				PluginRepositories: []model.Repository{{ID: "corp", URL: tc.with}},
+			}}}
+			MoveUserinfo(p)
+			if p.Build == nil || len(p.Build.Credentials) != 1 {
+				t.Fatalf("credentials %v", p.Build)
+			}
+			m := p.Modules[0]
+			if lib, plugin := m.Repositories[0], m.PluginRepositories[0]; lib.URL != plugin.URL || lib == plugin {
+				t.Errorf("declarations %+v and %+v are one lookup", lib, plugin)
+			}
+		})
+	}
+}
+
+// The model keeps which credential parameters a URL's query had, names
+// only; a saved model read back without them leaves a dependency its
+// repository lacks unchecked, not missing (#46).
+func TestMoveUserinfoQueryCredentialMarker(t *testing.T) {
+	p := &model.Project{Modules: []model.Module{{Name: "app",
+		Repositories:       []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?access_token=s3cret&x=1"}},
+		PluginRepositories: []model.Repository{{ID: "plugins", URL: "https://plugins.example.com/m2?Token=s3cret"}},
+	}}}
+	MoveUserinfo(p)
+	m := p.Modules[0]
+	if got := []string{m.Repositories[0].QueryCredentials, m.PluginRepositories[0].QueryCredentials}; !slices.Equal(got, []string{"access_token", "Token"}) {
+		t.Errorf("markers %q", got)
+	}
+	if m.RepositoriesIncomplete != "" || m.PluginRepositoriesIncomplete != "" {
+		t.Errorf("the export itself has the token: %q, %q", m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete)
+	}
+	data, err := json.Marshal(p)
+	if err != nil || strings.Contains(string(data), "s3cret") {
+		t.Fatalf("%v: %s", err, data)
+	}
+	var saved model.Project
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	MoveUserinfo(&saved)
+	m = saved.Modules[0]
+	if !strings.Contains(m.RepositoriesIncomplete, "repository corp") || !strings.Contains(m.RepositoriesIncomplete, "access_token") ||
+		!strings.Contains(m.PluginRepositoriesIncomplete, "repository plugins") {
+		t.Errorf("reasons %q, %q", m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete)
+	}
+	if !m.RepositoriesIncompleteLibrariesOnly {
+		t.Error("the library reason is not marked as the library list's alone")
+	}
 }

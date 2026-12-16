@@ -144,12 +144,17 @@ func TestRepositoriesIncompleteEachList(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		libIncomplete      string
+		librariesOnly      bool
 		pluginIncomplete   string
 		libStatus, libWhy  string
 		plugStatus, plugWh string
 	}{
-		{"library list incomplete", libWhy, "", "unchecked", "missing from declared repositories; " + libWhy, "missing", "missing from declared repositories"},
-		{"plugin list incomplete", "", pluginWhy, "missing", "missing from declared repositories", "unchecked", "missing from declared repositories; " + pluginWhy},
+		{"library list incomplete", libWhy, true, "", "unchecked", "missing from declared repositories; " + libWhy, "missing", "missing from declared repositories"},
+		{"plugin list incomplete", "", false, pluginWhy, "missing", "missing from declared repositories", "unchecked", "missing from declared repositories; " + pluginWhy},
+		// jvmup 0.10.10 to 0.12.1 wrote a refused plugin repository into
+		// repositoriesIncomplete: a model without the marker is read as
+		// before, the reason covering plugins too.
+		{"a model from before per-list reasons", libWhy, false, "", "unchecked", "missing from declared repositories; " + libWhy, "unchecked", "missing from declared repositories; " + libWhy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := project(library("lib", "1"), library("plugin", "1"))
@@ -157,6 +162,7 @@ func TestRepositoriesIncompleteEachList(t *testing.T) {
 			m.Dependencies[1].Kind = model.KindPlugin
 			m.PluginRepositories = repos("gone")
 			m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete = tc.libIncomplete, tc.pluginIncomplete
+			m.RepositoriesIncompleteLibrariesOnly = tc.librariesOnly
 			r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
 				return nil, nil
 			})})
