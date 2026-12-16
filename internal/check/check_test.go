@@ -136,6 +136,38 @@ func TestPluginRepositoriesIncomplete(t *testing.T) {
 	}
 }
 
+// Each list has its own reason: a library repository left out leaves a
+// library no listed one has unchecked, but not a plugin missing from a
+// complete plugin list, and the reverse (#46).
+func TestRepositoriesIncompleteEachList(t *testing.T) {
+	const libWhy, pluginWhy = "jvmup did not search repository https://lib.example.com/m2", "jvmup did not search plugin repository https://plugins.example.com/m2"
+	for _, tc := range []struct {
+		name               string
+		libIncomplete      string
+		pluginIncomplete   string
+		libStatus, libWhy  string
+		plugStatus, plugWh string
+	}{
+		{"library list incomplete", libWhy, "", "unchecked", "missing from declared repositories; " + libWhy, "missing", "missing from declared repositories"},
+		{"plugin list incomplete", "", pluginWhy, "missing", "missing from declared repositories", "unchecked", "missing from declared repositories; " + pluginWhy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := project(library("lib", "1"), library("plugin", "1"))
+			m := &p.Modules[0]
+			m.Dependencies[1].Kind = model.KindPlugin
+			m.PluginRepositories = repos("gone")
+			m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete = tc.libIncomplete, tc.pluginIncomplete
+			r := Run(t.Context(), p, Options{MetadataClient: source(func(ctx context.Context, r model.Repository, g, a string) ([]string, error) {
+				return nil, nil
+			})})
+			got := []string{r.Results[0].Status, r.Results[0].Reason, r.Results[1].Status, r.Results[1].Reason}
+			if want := []string{tc.libStatus, tc.libWhy, tc.plugStatus, tc.plugWh}; !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestUncheckedAndMissing(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

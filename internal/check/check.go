@@ -210,10 +210,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			var pluginsLeftOut string
 			if d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep {
 				if pluginsLeftOut = m.PluginRepositoriesIncomplete; pluginsLeftOut != "" || len(m.PluginRepositories) > 0 {
-					repos = m.PluginRepositories
-				}
-				if pluginsLeftOut != "" {
-					missingFrom = pluginsLeftOut
+					// The plugin repositories alone, with their own reason:
+					// a library repository left out does not make one
+					// missing from them unchecked.
+					repos, missingFrom = m.PluginRepositories, pluginsLeftOut
 				}
 			}
 			declaredRepos := len(repos)
