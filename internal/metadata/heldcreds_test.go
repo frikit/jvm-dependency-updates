@@ -229,3 +229,47 @@ func TestHeldCredentialsAcrossRedirect(t *testing.T) {
 		})
 	}
 }
+
+// A request with build credentials redirected to another host: coursier
+// drops them there (no pass-on-redirect) and takes the new host's own
+// entry, held back until that host asks (CacheUrl.scala v2.1.27), for
+// credentials sent with the first request and for held-back ones (#44).
+func TestBuildCredentialsAcrossRedirect(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	t.Setenv("COURSIER_CREDENTIALS", "localhost u:p")
+	const auth, build = "Basic dTpw", "Basic YTpi"
+	for _, tc := range []struct {
+		name                 string
+		optional             bool
+		wantFrom, wantTarget []string
+	}{
+		{"sent with the first request", false, []string{build}, []string{"", auth}},
+		{"held back", true, []string{""}, []string{"", auth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			target, seenTarget := heldServer(t, 401)
+			targetURL := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+			var mu sync.Mutex
+			var seenFrom []string
+			from := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seenFrom = append(seenFrom, r.Header.Get("Authorization"))
+				mu.Unlock()
+				http.Redirect(w, r, targetURL+r.URL.Path, http.StatusFound)
+			}))
+			t.Cleanup(from.Close)
+			creds := []model.Credential{{RepositoryID: "corp", Username: "a", Password: "b", Source: "build", Optional: tc.optional}}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "scala-cli", ToolVersion: "1.19.0", Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: creds}})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: from.URL}, "org.example", "lib")
+			mu.Lock()
+			gotFrom := append([]string(nil), seenFrom...)
+			mu.Unlock()
+			if gotTarget := seenTarget(); !reflect.DeepEqual(gotFrom, tc.wantFrom) || !reflect.DeepEqual(gotTarget, tc.wantTarget) {
+				t.Errorf("first host %q, target %q; want %q, %q", gotFrom, gotTarget, tc.wantFrom, tc.wantTarget)
+			}
+		})
+	}
+}

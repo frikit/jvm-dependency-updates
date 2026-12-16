@@ -675,9 +675,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if cred.Password != "" {
 		redact.Credentials(cred.Username, cred.Password)
 	}
-	// Ivy, through the JDK, answers challenges its own way: it is sent
-	// as before.
-	held := cred.held() && !repo.ReadByIvy()
+	held := cred.held()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
 	} else {
@@ -686,6 +684,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
+	// The URL that answered, after any redirect. A tool that resolves
+	// with coursier drops the request's credentials at a redirect unless
+	// they pass on (CheckRedirect) and takes that URL's own coursier entry
+	// in their place (CacheUrl.scala v2.1.27).
+	asked := u
+	if resp.Request != nil && resp.Request.URL != nil {
+		asked = resp.Request.URL
+	}
+	redirected := asked.String() != u.String()
+	dropped := redirected && c.settings.coursierHeld && cred.sends() && !keptOnRedirect(cred, u, asked)
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -773,7 +781,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			return nil, "", err
 		}
 		u = at
-	case held:
+	case held && !dropped:
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
 		if !c.asksForCredentials(resp.StatusCode) {
 			cred = server{}
@@ -789,18 +797,20 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
 		}
-	case !cred.sends() && c.settings.coursierHeld && c.asksForCredentials(resp.StatusCode):
+	case (!cred.sends() || dropped) && c.settings.coursierHeld:
 		// coursier's own credentials, held back by a tool that resolves
 		// with coursier. After a redirect, coursier picks them for the
 		// URL that asks, an entry without a realm first (taken at the
 		// redirect), and asks that URL again (CacheUrl.scala v2.1.27).
-		asked := u
-		if resp.Request != nil && resp.Request.URL != nil {
-			asked = resp.Request.URL
+		if dropped {
+			cred = server{}
+		}
+		if !c.asksForCredentials(resp.StatusCode) {
+			break
 		}
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
 		cc, ok := c.settings.coursierAfter(asked, realm)
-		if asked.String() != u.String() {
+		if redirected {
 			if rc, found := c.settings.coursierFor(asked, ""); found {
 				cc, ok = rc, true
 			}
@@ -857,6 +867,18 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 	}
 	return resp, hint, nil
+}
+
+// keptOnRedirect reports whether a redirect from u to to keeps cred, as
+// CheckRedirect decides: to the same host, port and scheme unless coursier
+// drops them on every redirect, or when they pass on, to HTTPS (or HTTP
+// when not HTTPS-only).
+func keptOnRedirect(cred server, u, to *url.URL) bool {
+	if strings.EqualFold(u.Host, to.Host) && strings.EqualFold(u.Scheme, to.Scheme) && !cred.coursierRedirects {
+		return true
+	}
+	scheme := strings.ToLower(to.Scheme)
+	return cred.passOnRedirect && (scheme == "https" || scheme == "http" && !cred.httpsOnly)
 }
 
 // send requests u with cred encoded as w says. A repository that answers
