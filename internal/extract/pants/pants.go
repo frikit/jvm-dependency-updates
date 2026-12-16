@@ -54,7 +54,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "pants", Root: root, Warnings: cfg.warnings}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "pants", ToolVersion: cfg.version, Root: root, Warnings: cfg.warnings}
 	index := map[string]int{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
@@ -101,6 +101,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 }
 
 type config struct {
+	// version is the Pants that runs, as the pants launcher picks it:
+	// PANTS_VERSION when set and not empty, else [GLOBAL].pants_version
+	// of pants.toml, which alone it reads (scie-pants, src/main.rs and
+	// src/config.rs).
+	version        string
 	repos          []model.Repository
 	defaultResolve string
 	scala          map[string]string // resolve -> Scala version
@@ -116,6 +121,7 @@ func readConfig(file string) (*config, error) {
 		return nil, err
 	}
 	cfg := &config{defaultResolve: defaultResolve, warnings: warnings}
+	cfg.version = pantsVersion(file, srcs)
 	v, ok, w := scalarOption(srcs, "jvm.default_resolve")
 	cfg.warnings = append(cfg.warnings, w...)
 	if ok {
@@ -139,6 +145,24 @@ func readConfig(file string) (*config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// pantsVersion is the Pants version the launcher runs (config.version).
+func pantsVersion(file string, srcs []optionSource) string {
+	if v := strings.TrimSpace(os.Getenv("PANTS_VERSION")); v != "" {
+		return v
+	}
+	for _, src := range srcs {
+		if src.name != "pants.toml" {
+			continue
+		}
+		if tv, ok := src.values["GLOBAL.pants_version"]; ok {
+			only := optionSource{name: src.name, values: map[string]tomlValue{"GLOBAL.pants_version": tv}, root: src.root}
+			v, _, _ := scalarOption([]optionSource{only}, "GLOBAL.pants_version")
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // jvmOptions reads the system properties of [coursier].jvm_options (Pants

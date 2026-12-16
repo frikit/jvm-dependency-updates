@@ -2001,8 +2001,12 @@ read that always times out 5 times; Mill as in the table (1.0.6, 1.1.0,
 1.1.10, 1.3.1, 1.4.1). The other rows, and which coursier each tool
 uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 (its `coursierDefault` at each release), bleep, Pants and
-rules_jvm_external. A version jvmup does not know (Pants, Bazel and bleep
-builds, a model without one) is taken as the latest.
+rules_jvm_external. For Pants, the version is the one the `pants`
+launcher runs: `PANTS_VERSION` when it is set and not empty, else
+`[GLOBAL].pants_version` of `pants.toml` (the launcher reads no other
+config file; from scie-pants' source). A version jvmup does not know
+(Bazel and bleep builds, scala-cli, a Pants build that pins none, a model
+without one) is taken as the latest.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
