@@ -724,8 +724,36 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if gaveUp {
 			return resp, hint + " (not retried: an earlier request to this host was, without success)", nil
 		}
-		// Read what is left of the answer first: it counts against the
-		// time jvmup gives the request, and it is kept for the error.
+		// The pause is the whole host's from the answer's headers on, as
+		// coursier registers it on the response code, before the body.
+		var ra time.Duration
+		if kind == throttled {
+			now := r.now()
+			var hasRA bool
+			ra, hasRA = retryAfter(resp, now)
+			r.mu.Lock()
+			tooLong := hasRA && ra > p.maxRetryAfter
+			if !h.notBefore.After(now) {
+				ours := h.pause
+				h.pause = clampDuration(float64(ours) * p.multiplier)
+				if p.throttleMax > 0 {
+					h.pause = min(h.pause, p.throttleMax)
+				}
+				h.tooLong = tooLong
+				h.notBefore = now.Add(max(ra, ours))
+			} else {
+				h.tooLong = h.tooLong || tooLong
+				if hasRA && now.Add(ra).After(h.notBefore) {
+					h.notBefore = now.Add(ra)
+				}
+			}
+			if tooLong {
+				h.asked = ra
+			}
+			r.mu.Unlock()
+		}
+		// Read what is left of the answer: it counts against the time
+		// jvmup gives the request, and it is kept for the error.
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -748,26 +776,8 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			httpFailures++
 			attempt++
 		case throttled:
-			ra, hasRA := retryAfter(resp, now)
 			r.mu.Lock()
-			tooLong := hasRA && ra > p.maxRetryAfter
-			if !h.notBefore.After(now) {
-				ours := h.pause
-				h.pause = clampDuration(float64(ours) * p.multiplier)
-				if p.throttleMax > 0 {
-					h.pause = min(h.pause, p.throttleMax)
-				}
-				h.tooLong = tooLong
-				h.notBefore = now.Add(max(ra, ours))
-			} else {
-				h.tooLong = h.tooLong || tooLong
-				if hasRA && now.Add(ra).After(h.notBefore) {
-					h.notBefore = now.Add(ra)
-				}
-			}
-			if tooLong {
-				h.asked = ra
-			}
+			var tooLong bool
 			wait, tooLong = h.notBefore.Sub(now), h.tooLong
 			r.mu.Unlock()
 			wait += r.jitter(min(wait, time.Second))

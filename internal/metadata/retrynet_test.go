@@ -446,3 +446,47 @@ func TestRetryNoRequestDuringPause(t *testing.T) {
 		})
 	}
 }
+
+// The pause a 429 asks for holds the host off from the answer's headers
+// on, while its body is still read, as coursier's Downloader registers it
+// on the response code (v2.1.27) (#44).
+func TestRetryPauseBeforeBody(t *testing.T) {
+	u, _ := url.Parse("https://repo.example/m2/x")
+	r, c := testRetrier(t, "mill", "1.4.1", nil)
+	h := r.host(u)
+	var held []bool
+	sent := 0
+	send := func() (*http.Response, string, error) {
+		sent++
+		if sent > 1 {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody}, "", nil
+		}
+		body := &hookBody{read: func() {
+			r.mu.Lock()
+			held = append(held, h.notBefore.After(c.Now()))
+			r.mu.Unlock()
+		}}
+		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"2"}}, Body: body}, "", nil
+	}
+	if resp, _, err := r.do(t.Context(), u, send); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if len(held) == 0 || !held[0] {
+		t.Errorf("host held off while the body was read: %v", held)
+	}
+}
+
+// hookBody runs read on its first Read.
+type hookBody struct {
+	read func()
+	done bool
+}
+
+func (b *hookBody) Read(p []byte) (int, error) {
+	if !b.done {
+		b.done = true
+		b.read()
+	}
+	return 0, io.EOF
+}
+func (b *hookBody) Close() error { return nil }
