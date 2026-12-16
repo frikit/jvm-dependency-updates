@@ -1542,7 +1542,12 @@ jvmup uses the proxy the build tool would use:
   `JAVA_OPTS` changes, but not for `JAVA_TOOL_OPTIONS`; Mill 1.0.6 keeps
   it for a change of either (checked). By Mill's source, a change of
   `mill-jvm-opts` also starts a new daemon. jvmup reads the current
-  settings.
+  settings, and cannot see what a running daemon started with: Mill
+  1.4.1's `out/mill-daemon/daemonLaunchFingerprint.json` records only the
+  Mill version, the JDK, `mill-jvm-opts` and Mill's repositories, not
+  `JAVA_TOOL_OPTIONS` or the environment, and Mill 1.0.6 writes no such
+  file. After changing `JAVA_TOOL_OPTIONS`, run `mill shutdown` so that
+  the build resolves with what jvmup reads.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
   `JAVA_TOOL_OPTIONS`, and in:
