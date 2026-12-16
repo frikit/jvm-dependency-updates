@@ -65,6 +65,10 @@ func (e *Error) Unwrap() error { return e.cause }
 type key struct {
 	repo            repoID
 	group, artifact string
+	// declared is false for a mirror that stands in for the declared
+	// repository: it has none of the declared repository's URL
+	// credentials (settings.urlUserinfo).
+	declared bool
 }
 
 type lookup struct {
@@ -155,6 +159,13 @@ func (c *Client) init() {
 		req.Header.Del("Referer")
 		first := via[0].URL
 		sent, _ := req.Context().Value(sentKey{}).(server)
+		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
+		// Ivy over the JDK: HttpURLConnection follows a redirect only to
+		// the same scheme (followRedirect0 in JDK 21); Ivy then fails on
+		// the 3xx.
+		if c.ivyJDK(repo) && !strings.EqualFold(req.URL.Scheme, via[len(via)-1].URL.Scheme) {
+			return http.ErrUseLastResponse
+		}
 		// A coursier Authentication (coursierRedirects) is dropped on every
 		// redirect, to the same host too; other credentials stay with the
 		// same host, port and scheme.
@@ -177,7 +188,7 @@ func (c *Client) init() {
 			scheme := strings.ToLower(req.URL.Scheme)
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
 				return w.authorize(req, sent, c.http2(req.URL))
-			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok {
+			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) {
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 			}
 		}
@@ -325,7 +336,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 			}
 		}
 	}
-	k := key{repoKey(repo), group, artifact}
+	k := key{repoKey(repo), group, artifact, repo == configured}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -417,6 +428,31 @@ func effectiveURL(resp *http.Response, u *url.URL) *url.URL {
 // sentKey marks a request with the credentials sent with it.
 type sentKey struct{}
 
+// repoCtxKey marks a request with the repository it is for.
+type repoCtxKey struct{}
+
+// ivyJDK reports whether Ant's Ivy or Groovy Grape reads repo over the
+// JDK's HttpURLConnection.
+func (c *Client) ivyJDK(repo model.Repository) bool {
+	return repo.Client == model.ClientIvy && c.settings.noMavenSettings(repo)
+}
+
+// sameOrigin reports whether a and b have the same scheme, host and port,
+// the default port of the scheme included: RFC 9110's protection space of
+// credentials that belong to a URL.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
 // get requests u from repository repo, as getOnce, again for as long as
 // the build tool's coursier would when the answer is one worth trying
 // again (retryPolicy).
@@ -432,6 +468,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 // the repository asks for them, as coursier's CacheUrl does. hint explains a
 // 401 or 403.
 func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
+	ctx = context.WithValue(ctx, repoCtxKey{}, repo)
 	w := c.wire.forRepository(repo)
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none
@@ -472,28 +509,43 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		return nil, "", err
 	}
 	switch {
-	case held && cred.ivy:
+	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
 		// credentials provider (HttpClient), with the entry for exactly the
 		// challenge's realm, in the charset the challenge asks for when the
 		// JDK sends it. After a redirect, the entry is the one for the host
 		// that answered with the 401, and goes there (observed with Ant
-		// 1.10.18 and Ivy 2.6.0).
+		// 1.10.18 and Ivy 2.6.0). The JDK's Authenticator answers any host
+		// (IvyAuthenticator); HttpClient authenticates only a request to a
+		// host with an entry (HttpClientHandler.hasCredentialsConfigured in
+		// Ivy 2.5.3), which held && cred.ivy says.
 		challenges := resp.Header.Values("WWW-Authenticate")
 		realm, basic := basicChallenge(challenges)
 		if resp.StatusCode != http.StatusUnauthorized {
 			cred = server{}
 			break
 		}
-		if basic && offers(challenges, "digest") {
-			// Both of Ivy's clients prefer Digest: HttpClient answers with
-			// it and the JDK sends nothing (observed with Ivy 2.6.0).
-			note = fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
-			cred = server{}
-			break
-		}
 		at := effectiveURL(resp, u)
 		ic, ok, realms := c.settings.ivyFor(at, realm)
+		if !cred.sends() && len(realms) == 0 {
+			// No entry for the host that asks: nothing to send or say.
+			break
+		}
+		if !cred.sends() {
+			cred.source = "Ivy's credentials for " + at.Hostname()
+		}
+		if digest, isDigest := firstScheme(challenges, "digest"); isDigest && basic {
+			// The JDK picks Digest whatever its entries, and sent nothing
+			// (observed with Ivy 2.6.0); HttpClient takes the first scheme
+			// in Digest, Basic order that has an entry
+			// (AuthenticationStrategyImpl.select in HttpClient 4.5).
+			_, digestEntry, _ := c.settings.ivyFor(at, digest.params["realm"])
+			if c.ivyJDK(repo) || digestEntry {
+				note = fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
+				cred = server{}
+				break
+			}
+		}
 		if !basic || !ok {
 			note = ivyNote(cred, realms, realm, basic)
 			cred = server{}
@@ -512,10 +564,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	case held && cred.afterBasic:
 		// URL userinfo for Leiningen, the Clojure CLI and JBang goes after a
 		// 401 with a Basic challenge (wire.userinfoAfterBasic), and only to
-		// the host the repository names: after a redirect to another host,
-		// jvmup sends nothing.
+		// the scheme, host and port the repository names (RFC 9110's
+		// protection space): after a redirect elsewhere, jvmup sends
+		// nothing.
 		at := effectiveURL(resp, u)
-		if resp.StatusCode != http.StatusUnauthorized || !strings.EqualFold(at.Hostname(), u.Hostname()) {
+		if resp.StatusCode != http.StatusUnauthorized || !sameOrigin(at, u) {
 			cred = server{}
 			break
 		}

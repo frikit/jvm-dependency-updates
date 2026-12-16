@@ -43,7 +43,10 @@ func TestParseChallenges(t *testing.T) {
 				{scheme: "basic", params: map[string]string{"realm": "R", "charset": "UTF-8"}}}},
 		{[]string{`Digest realm="R", nonce="n", qop="auth", Basic realm="R"`},
 			[]challenge{{scheme: "digest", params: map[string]string{"realm": "R", "nonce": "n", "qop": "auth"}}, {scheme: "basic", params: map[string]string{"realm": "R"}}}},
-		{[]string{``, `,`, `Basic realm="unterminated`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "unterminated"}}}},
+		// Malformed: a quoted string without its end, a parameter twice.
+		{[]string{``, `,`, `Basic realm="unterminated`}, []challenge{{scheme: "basic", params: map[string]string{"realm": "unterminated"}, malformed: true}}},
+		{[]string{`Basic realm="public", REALM="private", Bearer realm=x`},
+			[]challenge{{scheme: "basic", params: map[string]string{"realm": "private"}, malformed: true}, {scheme: "bearer", params: map[string]string{"realm": "x"}}}},
 	} {
 		if got := parseChallenges(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q:\n got %+v\nwant %+v", tc.in, got, tc.want)

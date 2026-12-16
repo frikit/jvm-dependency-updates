@@ -9,6 +9,9 @@ type challenge struct {
 	scheme  string
 	token68 string
 	params  map[string]string
+	// malformed is set for a parameter given twice or a quoted string
+	// without its end: such a challenge selects no credentials.
+	malformed bool
 }
 
 // parseChallenges reads the challenges of header values as RFC 9110
@@ -35,7 +38,7 @@ func parseChallenges(values []string) []challenge {
 			p.skip(" \t")
 			if p.i < len(p.s) && p.s[p.i] != ',' {
 				if name, value, ok := p.param(); ok {
-					c.params[strings.ToLower(name)] = value
+					c.set(name, value, p.unterminated)
 					for {
 						save := p.i
 						p.skip(" \t")
@@ -49,7 +52,7 @@ func parseChallenges(values []string) []challenge {
 							p.i = save
 							break
 						}
-						c.params[strings.ToLower(name)] = value
+						c.set(name, value, p.unterminated)
 					}
 				} else {
 					c.token68 = strings.TrimSpace(p.until(','))
@@ -61,9 +64,21 @@ func parseChallenges(values []string) []challenge {
 	return out
 }
 
+// set adds a parameter; a name given twice, in any case, or a value
+// without its closing quote makes the challenge malformed.
+func (c *challenge) set(name, value string, unterminated bool) {
+	name = strings.ToLower(name)
+	if _, twice := c.params[name]; twice || unterminated {
+		c.malformed = true
+	}
+	c.params[name] = value
+}
+
 type challengeParser struct {
 	s string
 	i int
+	// unterminated is set when the last quoted string had no end.
+	unterminated bool
 }
 
 func (p *challengeParser) skip(chars string) {
@@ -107,6 +122,7 @@ func (p *challengeParser) param() (name, value string, ok bool) {
 		p.i = start
 		return "", "", false
 	}
+	p.unterminated = false
 	if p.s[p.i] != '"' {
 		return name, p.token(), true
 	}
@@ -119,6 +135,7 @@ func (p *challengeParser) param() (name, value string, ok bool) {
 		b.WriteByte(p.s[p.i])
 		p.i++
 	}
+	p.unterminated = p.i >= len(p.s)
 	p.i++ // the closing quote, if any
 	return name, b.String(), true
 }
@@ -132,10 +149,20 @@ func isTokenChar(c byte) bool {
 }
 
 // firstBasic returns the first Basic challenge of the header values, whose
-// realm and charset parameters are its own.
+// realm and charset parameters are its own; a malformed one counts as
+// none.
 func firstBasic(values []string) (challenge, bool) {
+	return firstScheme(values, "basic")
+}
+
+// firstScheme returns the first well-formed challenge of scheme (lower
+// case).
+func firstScheme(values []string, scheme string) (challenge, bool) {
 	for _, c := range parseChallenges(values) {
-		if c.scheme == "basic" {
+		if c.scheme == scheme {
+			if c.malformed {
+				return challenge{}, false
+			}
 			return c, true
 		}
 	}
