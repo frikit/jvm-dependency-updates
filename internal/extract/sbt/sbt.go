@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -72,6 +73,8 @@ type rawModule struct {
 	UseCoursier *bool `json:"useCoursier"`
 	// Root marks the build's root project.
 	Root bool `json:"root"`
+	// Build is the URI of the project's build.
+	Build string `json:"build"`
 }
 
 // rawCross is a module evaluated at another crossScalaVersions entry.
@@ -211,8 +214,15 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 // was asked when sbt formatted that subproject (observed with sbt 1.12.15
 // and sbt-scalafmt 2.6.2). So there is one lookup per set of repositories
 // among the projects: the root project's first, in scalafmtModule, and
-// each other set in a module named after its first project. An export
+// each other set in a module named after its first project (and its
+// build, when a project of another build has the same name). An export
 // without projects uses the meta-build's repositories.
+//
+// sbt-scalafmt before 2.6 hands scalafmt-dynamic only the Maven resolvers
+// of fullResolvers (FormatSession in sbt-scalafmt 2.5.6), and
+// scalafmt-dynamic's coursier asks them after its own default repositories:
+// Maven Central, or those COURSIER_REPOSITORIES lists, which jvmup does not
+// read (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6).
 func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 	d, warning := extract.Scalafmt(dir)
 	if warning != "" {
@@ -222,6 +232,13 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 		return
 	}
 	d.Group, d.Artifact = scalafmtArtifact(raw, d.Version)
+	plugin := scalafmtPlugin(raw)
+	dynamic := plugin != "" && version.Compare(plugin, "2.6.0") < 0
+	incomplete := ""
+	_, coursierRepos := os.LookupEnv("COURSIER_REPOSITORIES")
+	if dynamic && coursierRepos {
+		incomplete = "sbt-scalafmt " + plugin + " also asks the repositories COURSIER_REPOSITORIES lists, which jvmup does not read"
+	}
 	type set struct {
 		project string
 		repos   []model.Repository
@@ -229,6 +246,13 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 	var sets []set
 	add := func(project string, rs []rawRepo) {
 		r := repos(rs, false)
+		if dynamic {
+			r = slices.DeleteFunc(r, func(r model.Repository) bool { return r.Ivy() })
+			if !coursierRepos {
+				r = slices.DeleteFunc(r, func(r model.Repository) bool { return r == model.MavenCentral })
+				r = append([]model.Repository{model.MavenCentral}, r...)
+			}
+		}
 		for _, s := range sets {
 			if slices.Equal(s.repos, r) {
 				return
@@ -236,13 +260,34 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 		}
 		sets = append(sets, set{project, r})
 	}
+	builds := map[string]int{}
+	for _, m := range raw.Modules {
+		builds[m.Name]++
+	}
+	label := func(m rawModule) string {
+		if builds[m.Name] < 2 || m.Build == "" {
+			return m.Name
+		}
+		u, err := url.Parse(m.Build)
+		if err != nil || u.Scheme != "file" {
+			return m.Name + " in " + m.Build
+		}
+		b := filepath.FromSlash(u.Path)
+		if rel, err := filepath.Rel(dir, b); err == nil {
+			b = rel
+		}
+		if b == "." {
+			return m.Name
+		}
+		return m.Name + " in " + filepath.ToSlash(b)
+	}
 	for _, m := range raw.Modules {
 		if m.Root {
-			add(m.Name, m.Repositories)
+			add(label(m), m.Repositories)
 		}
 	}
 	for _, m := range raw.Modules {
-		add(m.Name, m.Repositories)
+		add(label(m), m.Repositories)
 	}
 	if len(sets) == 0 {
 		add("", raw.Meta.Repositories)
@@ -252,8 +297,20 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 		if i > 0 {
 			name = strings.TrimSuffix(scalafmtModule, ")") + ", " + s.project + ")"
 		}
-		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: s.repos})
+		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: s.repos, RepositoriesIncomplete: incomplete})
 	}
+}
+
+// scalafmtPlugin returns the version of sbt-scalafmt in the meta-build, or
+// "".
+func scalafmtPlugin(raw *rawExport) string {
+	plugin := ""
+	for _, d := range raw.Meta.Dependencies {
+		if d.Group == "org.scalameta" && d.Name == "sbt-scalafmt" {
+			plugin = d.Version
+		}
+	}
+	return plugin
 }
 
 // scalafmtArtifact returns the scalafmt-core that sbt-scalafmt fetches for
@@ -276,12 +333,7 @@ func scalafmtArtifact(raw *rawExport, v string) (group, artifact string) {
 		scala = "2.11"
 	case before("2.1.2"):
 	case strings.HasPrefix(raw.SbtVersion, "2."):
-		plugin := ""
-		for _, d := range raw.Meta.Dependencies {
-			if d.Group == "org.scalameta" && d.Name == "sbt-scalafmt" {
-				plugin = d.Version
-			}
-		}
+		plugin := scalafmtPlugin(raw)
 		switch {
 		case plugin != "" && version.Compare(plugin, "2.6.0") < 0, before("3.11.1"):
 			scala = "2.13"

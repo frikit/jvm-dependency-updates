@@ -353,23 +353,50 @@ func TestScalafmtPerRepositories(t *testing.T) {
 	}
 	central := rawRepo{ID: "central", URL: "https://repo1.maven.org/maven2/"}
 	sub := rawRepo{ID: "sub", URL: "https://sub.example.com/m2/"}
+	ivyRepo := rawRepo{ID: "ivyr", URL: "https://ivy.example.com/repo/", Layout: "ivy"}
+	other := "file:" + filepath.ToSlash(filepath.Join(filepath.Dir(dir), "other")) + "/"
 	for _, tc := range []struct {
 		name    string
+		plugin  string // sbt-scalafmt's version
+		env     string // COURSIER_REPOSITORIES
 		modules []rawModule
 		want    map[string][]string // module name -> repository IDs
 	}{
-		{"one set", []rawModule{{Name: "core", Repositories: []rawRepo{central}}, {Name: "app", Root: true, Repositories: []rawRepo{central}}},
-			map[string][]string{scalafmtModule: {"central"}}},
-		{"a subproject's own", []rawModule{{Name: "core", Repositories: []rawRepo{central, sub}}, {Name: "app", Root: true, Repositories: []rawRepo{central}},
+		// sbt-scalafmt before 2.6 hands scalafmt-dynamic only the Maven
+		// resolvers, which its coursier asks after its own defaults (Maven
+		// Central, or COURSIER_REPOSITORIES): a build without Central still
+		// asks it, and an Ivy resolver is not asked (observed with sbt
+		// 1.11.7 and sbt-scalafmt 2.5.6) (#43).
+		{name: "2.5: Maven resolvers after Central", plugin: "2.5.6", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
+			want: map[string][]string{scalafmtModule: {"central", "sub"}}},
+		{name: "2.5: COURSIER_REPOSITORIES", plugin: "2.5.6", env: "https://cs.example.com/m2", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
+			want: map[string][]string{scalafmtModule: {"sub"}}},
+		{name: "2.6: every resolver", plugin: "2.6.2", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
+			want: map[string][]string{scalafmtModule: {"sub", "ivyr"}}},
+		// Projects of the same name in two builds are told apart (#43).
+		{name: "same name in another build", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central}},
+			{Name: "core", Build: "file:" + filepath.ToSlash(dir) + "/", Repositories: []rawRepo{central, sub}},
+			{Name: "core", Build: other, Repositories: []rawRepo{sub}}},
+			want: map[string][]string{scalafmtModule: {"central"}, "scalafmt (sbt-scalafmt, core)": {"central", "sub"}, "scalafmt (sbt-scalafmt, core in ../other)": {"sub"}}},
+		{name: "one set", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central}}, {Name: "app", Root: true, Repositories: []rawRepo{central}}},
+			want: map[string][]string{scalafmtModule: {"central"}}},
+		{name: "a subproject's own", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central, sub}}, {Name: "app", Root: true, Repositories: []rawRepo{central}},
 			{Name: "api", Repositories: []rawRepo{central, sub}}},
-			map[string][]string{scalafmtModule: {"central"}, scalafmtModule[:len(scalafmtModule)-1] + ", core)": {"central", "sub"}}},
+			want: map[string][]string{scalafmtModule: {"central"}, scalafmtModule[:len(scalafmtModule)-1] + ", core)": {"central", "sub"}}},
 		// The same repositories in another order are another set: coursier
 		// asks them in that order.
-		{"order", []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central, sub}}, {Name: "core", Repositories: []rawRepo{sub, central}}},
-			map[string][]string{scalafmtModule: {"central", "sub"}, "scalafmt (sbt-scalafmt, core)": {"sub", "central"}}},
+		{name: "order", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central, sub}}, {Name: "core", Repositories: []rawRepo{sub, central}}},
+			want: map[string][]string{scalafmtModule: {"central", "sub"}, "scalafmt (sbt-scalafmt, core)": {"sub", "central"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COURSIER_REPOSITORIES", tc.env)
+			if tc.env == "" {
+				os.Unsetenv("COURSIER_REPOSITORIES")
+			}
 			raw := rawExport{SbtVersion: "1.12.15", Modules: tc.modules}
+			if tc.plugin != "" {
+				raw.Meta.Dependencies = []rawDep{{Group: "org.scalameta", Name: "sbt-scalafmt", Version: tc.plugin}}
+			}
 			p := toModel(dir, &raw)
 			addScalafmt(p, dir, &raw)
 			got := map[string][]string{}
@@ -390,6 +417,11 @@ func TestScalafmtPerRepositories(t *testing.T) {
 			}
 			if len(p.Warnings) != 0 {
 				t.Errorf("warnings %q", p.Warnings)
+			}
+			for _, m := range p.Modules {
+				if strings.HasPrefix(m.Name, "scalafmt") && (m.RepositoriesIncomplete != "") != (tc.env != "") {
+					t.Errorf("%s: repositoriesIncomplete %q", m.Name, m.RepositoriesIncomplete)
+				}
 			}
 		})
 	}

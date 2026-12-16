@@ -49,7 +49,9 @@ object JvmupExportPlugin extends AutoPlugin {
           "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" }),
           // The root project of the build jvmup runs in: sbt-scalafmt
           // downloads scalafmt from its resolvers.
-          "root" -> (try { ref.build == e.structure.root && ref.project == e.structure.rootProject(ref.build) } catch { case NonFatal(_) => false }).toString
+          "root" -> (try { ref.build == e.structure.root && ref.project == e.structure.rootProject(ref.build) } catch { case NonFatal(_) => false }).toString,
+          // Tells apart projects of the same name in different builds.
+          "build" -> JvmupJson.q(ref.build.toString)
         ))
       }
       val json = JvmupJson.obj(Seq(
