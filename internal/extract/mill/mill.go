@@ -183,8 +183,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if metaErr != nil && (version == "" || strings.HasPrefix(version, "1.0.")) {
 		// Mill 1.0.x fails to show the tasks a build header sets: read it,
 		// with $MILL_VERSION the version of the Mill that runs, as Mill
-		// puts it in.
-		if header, ok := headerMetaBuild(dir, buildFile, version); ok {
+		// puts it in, without the -jvm or -native the launcher takes off
+		// (mill script 1.4.1).
+		running := strings.TrimSuffix(strings.TrimSuffix(version, "-native"), "-jvm")
+		if header, ok := headerMetaBuild(dir, buildFile, running); ok {
 			metaValues, metaErr = header, nil
 		}
 	}

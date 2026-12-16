@@ -694,14 +694,21 @@ func TestModuleNameClash(t *testing.T) {
 // header's values itself, gets no fallback when that fails (#44).
 func TestBuildHeaderFallbackRunningVersion(t *testing.T) {
 	header := "//| mill-version: 1.0.0\n//| repositories: [\"https://plugins.example/$MILL_VERSION/m2\"]\n//| mvnDeps: [\"com.example::plug::1.0\"]\npackage build\nobject app extends JavaModule\n"
-	for _, tc := range []struct{ name, version, repo string }{
-		{"pinned 1.0.0, runs 1.0.6", "1.0.6", "https://plugins.example/1.0.6/m2"},
-		{"pinned 1.0.0, runs 1.1.0", "1.1.0", ""},
+	for _, tc := range []struct{ name, pin, version, repo string }{
+		{"pinned 1.0.0, runs 1.0.6", "1.0.0", "1.0.6", "https://plugins.example/1.0.6/m2"},
+		{"pinned 1.0.0, runs 1.1.0", "1.0.0", "1.1.0", ""},
+		// The launcher takes -jvm and -native off the version (mill
+		// script 1.4.1), and so does $MILL_VERSION (#44).
+		{"pinned 1.0.6-jvm, not reported", "1.0.6-jvm", "", "https://plugins.example/1.0.6/m2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{".mill-version": "1.0.0\n", "build.mill": header})
-			bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version " + tc.version + "\n", "resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`})
+			writeFiles(t, dir, map[string]string{".mill-version": tc.pin + "\n", "build.mill": header})
+			out := ""
+			if tc.version != "" {
+				out = "Mill Build Tool version " + tc.version + "\n"
+			}
+			bin, _ := scripted(t, map[string]string{"version": out, "resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`})
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
 			if err != nil {
 				t.Fatal(err)
