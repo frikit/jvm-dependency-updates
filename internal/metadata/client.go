@@ -380,7 +380,7 @@ func (e *proxyChallengeError) Error() string {
 func challengeSchemes(challenges []string) []string {
 	var out []string
 	for _, ch := range challenges {
-		for _, part := range strings.Split(ch, ",") {
+		for _, part := range splitOutsideQuotes(ch) {
 			first, _, _ := strings.Cut(strings.TrimSpace(part), " ")
 			if first != "" && !strings.Contains(first, "=") {
 				out = append(out, first)
@@ -388,6 +388,27 @@ func challengeSchemes(challenges []string) []string {
 		}
 	}
 	return out
+}
+
+// splitOutsideQuotes splits a challenge header at the commas outside its
+// quoted strings (RFC 9110 section 11.6.1: a realm may hold a comma).
+func splitOutsideQuotes(h string) []string {
+	var parts []string
+	quoted, escaped, start := false, false, 0
+	for i := 0; i < len(h); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && h[i] == '\\':
+			escaped = true
+		case h[i] == '"':
+			quoted = !quoted
+		case h[i] == ',' && !quoted:
+			parts = append(parts, h[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, h[start:])
 }
 
 // offersBasic reports whether challenges offer Basic authentication.

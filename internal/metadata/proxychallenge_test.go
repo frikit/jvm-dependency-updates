@@ -101,6 +101,8 @@ func TestProxyChallengeSchemes(t *testing.T) {
 		err             string
 	}{
 		{"Digest only", `Digest realm="p", nonce="n", qop="auth"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
+		// A quoted comma does not start a challenge (#44).
+		{"Digest with Basic in its realm", `Digest realm="p, Basic x", nonce="n"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
 		{"Negotiate only", `Negotiate`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Negotiate authentication"},
 		{"Negotiate or Basic", `Negotiate, Basic realm="p"`, false, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}, ""},
 		{"rejected", `Basic realm="p"`, true, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml", meta + "b/maven-metadata.xml su:sp"}, "HTTP 407"},
@@ -138,6 +140,7 @@ func TestProxyChallengeSchemesConnect(t *testing.T) {
 		err             string
 	}{
 		{"Digest only", `Digest realm="p", nonce="n"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
+		{"Digest with Basic in its realm", `Digest realm="p, Basic x", nonce="n"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
 		{"Basic", `Basic realm="p"`, false, []string{"CONNECT tunnel", "CONNECT tunnel su:sp"}, ""},
 		{"rejected", `Basic realm="p"`, true, []string{"CONNECT tunnel", "CONNECT tunnel su:sp", "CONNECT tunnel", "CONNECT tunnel su:sp"}, "Proxy Authentication Required"},
 	} {
@@ -155,7 +158,7 @@ func TestProxyChallengeSchemesConnect(t *testing.T) {
 			if tc.err == "" {
 				// The tunnel stays open for the second lookup.
 				got = got[:min(len(got), 2)]
-			} else if tc.name == "Digest only" {
+			} else if strings.HasPrefix(tc.name, "Digest") {
 				got = got[:min(len(got), 1)]
 			}
 			if !reflect.DeepEqual(got, tc.want) {
@@ -185,5 +188,20 @@ func TestProxyChallengeConnectOutlivesRequest(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if len(seen()) == 0 {
 		t.Error("the proxy saw nothing")
+	}
+}
+
+func TestChallengeSchemesQuoted(t *testing.T) {
+	for _, tc := range []struct {
+		h    string
+		want []string
+	}{
+		{`Digest realm="a, Basic b", nonce="n"`, []string{"Digest"}},
+		{`Digest realm="a \", Basic b", nonce="n", Basic realm="c"`, []string{"Digest", "Basic"}},
+		{`Negotiate, Basic realm="x"`, []string{"Negotiate", "Basic"}},
+	} {
+		if got := challengeSchemes([]string{tc.h}); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.h, got, tc.want)
+		}
 	}
 }
