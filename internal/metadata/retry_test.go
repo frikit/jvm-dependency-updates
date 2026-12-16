@@ -49,7 +49,9 @@ func fakeRetryClock(t *testing.T) func() []time.Duration {
 func TestRetryPolicyFor(t *testing.T) {
 	env := map[string]string{}
 	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
-	policy := func(tool, version string) *retryPolicy { return retryPolicyFor(tool, version, lookup, nil, "", true, "") }
+	policy := func(tool, version string) *retryPolicy {
+		return retryPolicyFor(tool, version, lookup, nil, "", true, "")
+	}
 	kinds := func(p *retryPolicy) string {
 		if p == nil {
 			return "none"
