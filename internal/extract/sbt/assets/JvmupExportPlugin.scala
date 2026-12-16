@@ -8,7 +8,10 @@ import scala.util.control.NonFatal
 
 object JvmupExportPlugin extends AutoPlugin {
   override def trigger = allRequirements
-  override def requires = plugins.JvmPlugin
+  // CorePlugin, not JvmPlugin: a build whose projects all disable
+  // JvmPlugin still gets jvmupMeta, so that its own meta-build is exported
+  // and not that of a build it refers to.
+  override def requires = plugins.CorePlugin
 
   // The meta-build of every build in the run (a ProjectRef to another build
   // brings that build's) compiles its own JvmupMeta, and the command may come
@@ -72,11 +75,15 @@ object JvmupExportPlugin extends AutoPlugin {
           "build" -> JvmupJson.q(ref.build.toString)
         ))
       }
+      val meta = JvmupExportPlugin.rootMeta(e)
+      val metaWarnings =
+        if (meta.isEmpty) Seq("the meta-build of the root build (project/) could not be read, so its plugins are not checked")
+        else Nil
       val json = JvmupJson.obj(Seq(
         "sbtVersion" -> JvmupJson.q(e.get(sbtVersion)),
-        "warnings" -> warnings.map(JvmupJson.q).mkString("[", ",", "]"),
+        "warnings" -> (warnings ++ metaWarnings).map(JvmupJson.q).mkString("[", ",", "]"),
         "modules" -> modules.mkString("[", ",", "]"),
-        "meta" -> JvmupExportPlugin.rootMeta(e)
+        "meta" -> meta.getOrElse("{}")
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
@@ -87,13 +94,13 @@ object JvmupExportPlugin extends AutoPlugin {
   )
 
   // The root build's meta-build, from its jvmupMeta, looked up by name: the
-  // key of another build's plugin is another instance. This plugin's own
-  // JvmupMeta when there is none.
-  def rootMeta(e: Extracted): String =
+  // key of another build's plugin is another instance. None when the root
+  // build has none: this plugin's own JvmupMeta may be another build's.
+  def rootMeta(e: Extracted): Option[String] =
     try e.structure.index.keyMap.get("jvmupMeta").flatMap { k =>
       (BuildRef(e.structure.root) / SettingKey(k.asInstanceOf[AttributeKey[String]])).get(e.structure.data)
-    }.getOrElse(JvmupMeta.json)
-    catch { case NonFatal(_) => JvmupMeta.json }
+    }
+    catch { case NonFatal(_) => None }
 }
 
 // The repository credentials sbt resolved, written to a file jvmup created
