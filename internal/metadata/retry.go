@@ -651,7 +651,7 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	gaveUp := h.gaveUp
 	r.mu.Unlock()
 	b := &budget{start: r.now(), now: r.now}
-	attempt, httpFailures, netFailures := 1, 0, 0
+	attempt, httpFailures, netFailures, sends := 1, 0, 0, 0
 	var deadline time.Time
 	giveUp := func() {
 		r.mu.Lock()
@@ -667,13 +667,15 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if err := r.holdOff(ctx, h, gaveUp, b, &deadline); err != nil {
 			return nil, "", err
 		}
-		if attempt > 1 && b.late() {
+		// Counted apart from the failures: a 429 leaves attempt as it is.
+		if sends > 0 && b.late() {
 			giveUp()
 			if lastErr != nil {
-				return nil, "", &retryError{lastErr, fmt.Sprintf(lateNote, attempt-1)}
+				return nil, "", &retryError{lastErr, fmt.Sprintf(lateNote, sends)}
 			}
-			return lastResp, lastHint + fmt.Sprintf(lateNote, attempt-1), nil
+			return lastResp, lastHint + fmt.Sprintf(lateNote, sends), nil
 		}
+		sends++
 		resp, hint, err := r.sendOnce(ctx, b, send)
 		if err != nil {
 			f := classifyFailure(err)

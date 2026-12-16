@@ -364,6 +364,21 @@ func TestRetryNoAttemptAfterDeadline(t *testing.T) {
 			t.Errorf("%v %q %v after %d requests, slept %v", resp, hint, err, sent, c.slept)
 		}
 	})
+	// A 429 at 26 s that asks for 4 s: the wait ends at 30 s, when jvmup
+	// starts no further attempt, though no failure was counted.
+	t.Run("after a 429", func(t *testing.T) {
+		r, c := testRetrier(t, "mill", "1.4.1", nil)
+		sent := 0
+		throttled := func() (*http.Response, string, error) {
+			sent++
+			c.advance(26 * time.Second)
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"4"}}, Body: http.NoBody}, "", nil
+		}
+		resp, hint, err := r.do(t.Context(), u, throttled)
+		if err != nil || resp == nil || resp.StatusCode != 429 || sent != 1 || !strings.Contains(hint, "after 1 attempts; jvmup starts none after 30s") {
+			t.Errorf("%v %q %v after %d requests, slept %v", resp, hint, err, sent, c.slept)
+		}
+	})
 	t.Run("resend", func(t *testing.T) {
 		r, c := testRetrier(t, "scala-cli", "1.19.0", nil)
 		sent := 0
