@@ -6,6 +6,28 @@ change behaviour.
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-16
+
+### Fixed
+
+- Mill: proxy settings come from the JVM Mill resolves in, so that JDK's
+  `net.properties` is followed, and so are `.config/mill-jvm-opts` and the
+  `mill-jvm-opts` build header; without the plugin, jvmup reads them as
+  the launcher does (#34).
+- Mill on Linux: `./mill` falling back to the JVM launcher on an older
+  glibc (2.39 or 2.43, as the script requires) is detected, and the
+  launcher's option order follows (#34).
+- Mill: build modules named `mill` or `mill-build` no longer merge with
+  jvmup's own modules for Mill and its meta-build, which become `(mill)`
+  and `(mill-build)` (#34).
+
+### Changed
+
+- Mill: a 408, 429 or 5xx is tried again as that Mill version's coursier
+  does (none on 1.0.x; up to 5 attempts with backoff later, and 429 pauses
+  that follow `Retry-After`), waiting at most 15 s per request. A failing
+  Mill repository can cost up to about 15 s, once per host (#34).
+
 ## 0.10.11 — 2026-12-16
 
 ### Fixed

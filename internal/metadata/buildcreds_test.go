@@ -170,8 +170,10 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		{name: "Mill 1.0.5: optional after a 408", optional: true, status: 408, tool: "mill", version: "1.0.5", sent: []bool{false, true}},
 		{name: "Mill 1.1.0: optional after a 429", optional: true, status: 429, tool: "mill", version: "1.1.0-native", sent: []bool{false, true}},
 		{name: "Mill 1.3.0-M1: optional after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0-M1", sent: []bool{false, true}},
-		{name: "Mill 1.3.0: optional not after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0", sent: []bool{false}, err: "HTTP 429"},
-		{name: "Mill of no known version: optional not after a 408", optional: true, status: 408, tool: "mill", sent: []bool{false}, err: "HTTP 408"},
+		// Mill 1.3.0 tries a 408 and a 429 again, without the credentials
+		// (retryPolicy).
+		{name: "Mill 1.3.0: optional not after a 429", optional: true, status: 429, tool: "mill", version: "1.3.0", sent: []bool{false, false, false, false, false}, err: "HTTP 429"},
+		{name: "Mill of no known version: optional not after a 408", optional: true, status: 408, tool: "mill", sent: []bool{false, false, false, false, false}, err: "HTTP 408 (after 5 attempts, as Mill makes)"},
 		{name: "Mill 1.0.0: realm not after a 408 that names none", realm: "Corp", status: 408, tool: "mill", version: "1.0.0", sent: []bool{false}, err: "HTTP 408"},
 		{name: "realm matches", realm: "Corp", status: 401, asked: "Corp", sent: []bool{false, true}},
 		{name: "optional realm matches on a 403", realm: "Corp", optional: true, status: 403, asked: "Corp", sent: []bool{false, true}},
@@ -185,6 +187,7 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		{name: "held entry owns the repository", realm: "Corp", status: 401, asked: "Corp", sbt: true, sent: []bool{false, true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
 			var mu sync.Mutex
 			var sent []bool
 			var other int

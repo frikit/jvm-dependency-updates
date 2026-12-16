@@ -94,6 +94,9 @@ type Client struct {
 	// retryableAsks makes a 408 and a 429 also release held-back
 	// credentials (heldOnRetryable).
 	retryableAsks bool
+	// retry repeats requests the build tool's coursier repeats; nil for
+	// none.
+	retry *retrier
 }
 
 func NewClient(opts Options) *Client { return &Client{opts: opts} }
@@ -110,6 +113,7 @@ func (c *Client) init() {
 		wo.ivy = c.opts.Build.Ivy
 	}
 	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
+	c.retry = defaultRetrier(c.opts)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -370,14 +374,21 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 // sentKey marks a request with the credentials sent with it.
 type sentKey struct{}
 
-// get requests u from repository repo with its credentials. declared is
+// get requests u from repository repo, as getOnce, again for as long as
+// the build tool's coursier would when the answer is one worth trying
+// again (retryPolicy).
+func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
+	return c.retry.do(ctx, u, func() (*http.Response, string, error) { return c.getOnce(ctx, repo, declared, u) })
+}
+
+// getOnce requests u from repository repo with its credentials. declared is
 // false when a settings.xml mirror stands in for the declared repository.
 // A 401 that names a Basic realm is retried once with a coursier entry for
 // that realm, as coursier does. Build credentials with a realm or marked
 // optional are held back from the first request and sent on a retry when
 // the repository asks for them, as coursier's CacheUrl does. hint explains a
 // 401 or 403.
-func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
+func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
 	w := c.wire.forRepo(repo.ID)
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none

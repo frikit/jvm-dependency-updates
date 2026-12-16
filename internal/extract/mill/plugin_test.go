@@ -220,7 +220,8 @@ func TestExtractWithPlugin(t *testing.T) {
 	    {"type":"maven","root":"https://tok.example/m2","auth":{"user":"","password":"","headers":[["Private-Token","tok-9c1d"]],"realm":""}}]},
 	  {"name":"app.test","exact":true,"repositories":[{"type":"maven","root":"https://repo1.maven.org/maven2"},
 	    {"type":"maven","root":"https://corp.example/m2","auth":{"user":"reader","password":"pw-7f3e","headers":[],"realm":""}}]},
-	  {"name":"lib","exact":false,"repositories":[{"type":"maven","root":"https://lib.example/m2","auth":{"user":"u","password":"lib-pw","headers":[],"realm":""}}]}]}`
+	  {"name":"lib","exact":false,"repositories":[{"type":"maven","root":"https://lib.example/m2","auth":{"user":"u","password":"lib-pw","headers":[],"realm":""}}]}],
+	  "properties":{"https.proxyHost":"proxy.example","https.proxyPassword":"proxy-pw","java.home":"/jdk","jdk.http.auth.tunneling.disabledSchemes":"","file.encoding":"UTF-8"}}`
 	answers := map[string]string{
 		"resolve": "app.mvnDeps\napp.repositories\napp.test.mvnDeps\nlib.mvnDeps\nlib.repositories\n",
 		"show":    `{"app.mvnDeps":["g:a:1"],"app.repositories":["https://u:url-pw@corp.example/m2/"],"app.test.mvnDeps":["g:t:1"],"lib.mvnDeps":["g:l:1"],"lib.repositories":["https://u:lib-pw@lib.example/m2/"]}`,
@@ -266,6 +267,10 @@ func TestExtractWithPlugin(t *testing.T) {
 		}
 		t.Errorf("credentials %v", p.Build)
 	}
+	// The proxy settings of Mill's JVM, java.home for its net.properties.
+	if want := (model.JVMProperties{"https.proxyHost": "proxy.example", "https.proxyPassword": "proxy-pw", "java.home": "/jdk", "jdk.http.auth.tunneling.disabledSchemes": ""}); p.Build == nil || !reflect.DeepEqual(p.Build.ProxyProperties, want) {
+		t.Errorf("proxy properties %#v", p.Build)
+	}
 	wantWarnings := []string{"could not read exactly the repositories of Mill modules lib (their repositoriesTask changes coursier's default repositories), so their repositories task is used: repositories added in repositoriesTask are not searched"}
 	if !reflect.DeepEqual(p.Warnings, wantWarnings) {
 		t.Errorf("warnings %q", p.Warnings)
@@ -275,14 +280,15 @@ func TestExtractWithPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(exported) + log.String() + fmt.Sprintf("%v %+v %#v", p, p, p.Build) + strings.Join(p.Warnings, "\n")
-	for _, secret := range []string{"pw-7f3e", "tok-9c1d", "url-pw", "lib-pw"} {
+	for _, secret := range []string{"pw-7f3e", "tok-9c1d", "url-pw", "lib-pw", "proxy-pw"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("%s is in the output", secret)
 		}
 	}
 	env := readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
 	if !strings.Contains(env, "COURSIER_REPOSITORIES=file:///") || !strings.Contains(env, "|ivy2Local|central\n") ||
-		!strings.Contains(env, envOriginal+"=\n") || !strings.Contains(env, envCredentials+"=1") {
+		!strings.Contains(env, envOriginal+"=\n") || !strings.Contains(env, envCredentials+"=1") ||
+		!strings.Contains(env, envProperties+"="+strings.Join(propertyKeys, ",")) {
 		t.Errorf("plugin environment %s", env)
 	}
 
@@ -297,7 +303,7 @@ func TestExtractWithPlugin(t *testing.T) {
 	}
 	env = readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
 	if !strings.Contains(env, " central https://env.example/m2\n") || !strings.Contains(env, envOriginal+"=central https://env.example/m2\n") ||
-		!strings.Contains(env, envCredentials+"=0") {
+		!strings.Contains(env, envCredentials+"=0") || !strings.HasSuffix(env, envProperties+"=\n") {
 		t.Errorf("plugin environment %s", env)
 	}
 }
@@ -632,5 +638,53 @@ func TestToolModuleRepositories(t *testing.T) {
 				t.Error("no credentials")
 			}
 		})
+	}
+}
+
+// A build may have modules named mill and mill-build (with _root_ imports,
+// as Mill 1.4.1 compiles): Mill's own module and the meta-build's then take
+// other names, and neither is joined with the build's.
+func TestModuleNameClash(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"resolve": "mill.mvnDeps\nmill.repositories\nmill-build.mvnDeps\n",
+		"show":    `{"mill.mvnDeps":["org.example:own:1.0"],"mill.repositories":["https://own.example/m2"],"mill-build.mvnDeps":["org.example:other:1.0"]}`,
+		"meta":    `{"mvnDeps":["com.example::plug::1.0"],"repositories":["https://plugins.example/m2"]}`,
+		"plugin": `{"modules":[
+		  {"name":"mill","exact":true,"repositories":[{"type":"maven","root":"https://own.example/m2"}]},
+		  {"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://other.example/m2"}]}],
+		  "meta":{"name":"mill-build","exact":true,"repositories":[{"type":"maven","root":"https://plugins.example/m2"}]},
+		  "defaults":{"name":"defaults","exact":true,"repositories":[{"type":"maven","root":"https://repo1.maven.org/maven2"}]}}`,
+	})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		var s []string
+		for _, d := range m.Dependencies {
+			s = append(s, d.Artifact)
+		}
+		for _, r := range m.Repositories {
+			s = append(s, r.URL)
+		}
+		if _, dup := got[m.Name]; dup {
+			t.Errorf("two modules named %s", m.Name)
+		}
+		got[m.Name] = strings.Join(s, " ")
+	}
+	want := map[string]string{
+		"mill":         "own https://own.example/m2",
+		"mill-build":   "other https://other.example/m2",
+		"(mill-build)": "plug_mill1_3 https://plugins.example/m2",
+		"(mill)":       "mill-dist https://repo1.maven.org/maven2/",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("modules\n got %q\nwant %q", got, want)
+	}
+	if freeName("mill", map[string]bool{"app": true}) != "mill" {
+		t.Error("no clash")
 	}
 }

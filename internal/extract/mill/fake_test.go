@@ -80,7 +80,7 @@ func scriptedMill(args []string) int {
 // writes "plugin" (with "ERROR" it fails instead) to the output file.
 func fakePlugin(dir string) int {
 	var env []string
-	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials, envMeta, envMetaRepos} {
+	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials, envMeta, envMetaRepos, envProperties} {
 		env = append(env, k+"="+os.Getenv(k))
 	}
 	u, err := url.Parse(os.Getenv(envRepository))

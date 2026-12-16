@@ -210,6 +210,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// repositories task, read above, is the fallback; dependencies missing
 	// from it are unchecked, since the module may resolve them elsewhere.
 	var resolved map[string]resolvedModule
+	// The meta-build's and Mill's own modules take names no module of the
+	// build has (a build may have a module named mill), so that neither the
+	// model nor the plugin's output joins them with one.
+	taken := map[string]bool{}
+	for _, m := range p.Modules {
+		taken[m.Name] = true
+	}
+	metaName, toolName := freeName(metaModule, taken), freeName(toolModule, taken)
 	if len(p.Modules) > 0 || plugins || len(tool.Dependencies) > 0 {
 		out, err := resolvedRepositories(ctx, dir, bin, opts.Log, !opts.SkipBuildConfig, metaErr == nil, metaRepos)
 		if err != nil {
@@ -223,15 +231,28 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			meta.RepositoriesIncomplete = reasonNotRead
 			tool.RepositoriesIncomplete = reasonNotRead
 		} else {
+			// The proxy settings coursier follows in Mill's JVM: whatever
+			// set them (.mill-jvm-opts, the environment, the launcher) and
+			// java.home, whose net.properties holds the JDK's defaults.
+			if props := proxyProperties(out.Properties); props != nil && !opts.SkipBuildConfig {
+				if p.Build == nil {
+					p.Build = &model.BuildConfig{}
+				}
+				p.Build.ProxyProperties = props
+			}
+			for _, m := range out.Modules {
+				taken[cmp.Or(m.Name, rootModule)] = true
+			}
+			metaName, toolName = freeName(metaModule, taken), freeName(toolModule, taken)
 			modules := out.Modules
 			if out.Meta != nil {
 				m := *out.Meta
-				m.Name = metaModule
+				m.Name = metaName
 				modules = append(slices.Clip(modules), m)
 			}
 			if out.Defaults != nil {
 				m := *out.Defaults
-				m.Name = toolModule
+				m.Name = toolName
 				modules = append(slices.Clip(modules), m)
 			}
 			var w []string
@@ -263,7 +284,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 				p.Warnings = append(p.Warnings, "jvmup's Mill plugin did not report the repositories of modules "+strings.Join(missed, ", ")+", so their repositories task is used: repositories added in repositoriesTask are not searched")
 			}
 			if metaErr == nil {
-				r, ok := resolved[metaModule]
+				r, ok := resolved[metaName]
 				files := metaBuildOverrides(dir)
 				switch {
 				case ok && r.exact && len(files) > 0:
@@ -274,19 +295,19 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 					meta.RepositoriesIncomplete = r.incomplete()
 				case ok:
 					meta.RepositoriesIncomplete = reasonInexact
-				case reported[metaModule]:
+				case reported[metaName]:
 					meta.RepositoriesIncomplete = reasonFailed
 				default:
 					meta.RepositoriesIncomplete = reasonNotReported
 				}
 			}
-			switch r, ok := resolved[toolModule]; {
+			switch r, ok := resolved[toolName]; {
 			case ok && r.exact:
 				tool.Repositories = r.repos
 				tool.RepositoriesIncomplete = r.incomplete()
 			case ok:
 				tool.RepositoriesIncomplete = reasonInexact
-			case reported[toolModule]:
+			case reported[toolName]:
 				tool.RepositoriesIncomplete = reasonFailed
 			default:
 				tool.RepositoriesIncomplete = reasonNotReported
@@ -302,12 +323,13 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		entries = append(entries, repositoryCredentials(values, skip)...)
 		if raw, err := json.Marshal(metaRepos); err == nil && metaRepos != nil {
-			entries = append(entries, repositoryCredentials(map[string]json.RawMessage{metaModule + ".repositories": raw}, skip)...)
+			entries = append(entries, repositoryCredentials(map[string]json.RawMessage{metaName + ".repositories": raw}, skip)...)
 		}
 		creds, w := agreeingCredentials(entries)
 		extract.AddCredentials(p, creds...)
 		p.Warnings = append(p.Warnings, w...)
 	}
+	meta.Name, tool.Name = metaName, toolName
 	if len(meta.Dependencies) > 0 {
 		p.Modules = append(p.Modules, meta)
 	}
@@ -318,6 +340,30 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		p.Warnings = append(p.Warnings, scalafmtWarning)
 	}
 	return p, nil
+}
+
+// propertyKeys are the properties of Mill's JVM the plugin writes: the
+// proxy settings (extract.ProxyKeys), and what coursier's proxy setup and
+// the JDK's proxy authentication also read from them: where settings.xml
+// is (cs.maven.home, maven.home), the proxy protocols coursier sets, and
+// the schemes the JDK does not send to a proxy.
+var propertyKeys = append(slices.Clip(extract.ProxyKeys),
+	"cs.maven.home", "maven.home", "http.proxyProtocol", "https.proxyProtocol",
+	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes")
+
+// proxyProperties keeps the propertyKeys of the properties the plugin
+// wrote; nil when it wrote none.
+func proxyProperties(values map[string]string) model.JVMProperties {
+	if values == nil {
+		return nil
+	}
+	props := model.JVMProperties{}
+	for k, v := range values {
+		if slices.Contains(propertyKeys, k) {
+			props[k] = v
+		}
+	}
+	return props
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
@@ -501,6 +547,15 @@ const metaModule = "mill-build"
 // toolModule names the model's module for Mill itself (mill-dist) and
 // scalafmt, which resolve from Mill's default repositories.
 const toolModule = "mill"
+
+// freeName is name, or "(name)" when a module of the build has that name
+// (as Mill allows with _root_ imports: object mill extends JavaModule).
+func freeName(name string, taken map[string]bool) string {
+	if taken[name] {
+		return "(" + name + ")"
+	}
+	return name
+}
 
 // metaBuildOverrides lists the files under mill-build/ that define
 // repositoriesTask, which may change the meta-build's repositories.

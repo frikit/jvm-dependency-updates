@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -330,18 +332,21 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JAVA_OPTS")
 		env("SBT_OPTS")
 	case "mill":
-		// Mill's launcher (1.4.1) starts the JVM that resolves with
+		// Mill's launcher (1.0.6, 1.4.1) starts the JVM that resolves with
 		// JDK_JAVA_OPTIONS set to JDK_JAVA_OPTIONS and JAVA_OPTS joined, and
-		// .mill-jvm-opts on its command line, which wins (checked with the
-		// native launcher and a logging proxy).
+		// mill-jvm-opts (millJVMOptions) on its command line, which wins
+		// (checked with the native launcher and a logging proxy, with and
+		// without the daemon). When jvmup's plugin ran, the properties of
+		// that JVM are used instead (buildProxyProperties).
 		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
-		file(".mill-jvm-opts")
+		opts, source := millJVMOptions(projectDir, getenv)
+		addJVMProperties(props, opts, source)
 		if !millNativeLauncher(projectDir, runtime.GOOS, getenv) {
 			// The JVM launcher (a mill on PATH, a -jvm version) also passes
 			// the system properties its own JVM got from JAVA_TOOL_OPTIONS,
 			// JDK_JAVA_OPTIONS and JAVA_OPTS (which its script puts on its
-			// command line) as -D options after .mill-jvm-opts, all but
+			// command line) as -D options after mill-jvm-opts, all but
 			// those under java., jdk., user. and a few other prefixes
 			// (ClientUtil.getUserSetProperties; checked with Homebrew's
 			// Mill 1.4.1 and a logging proxy).
@@ -677,15 +682,16 @@ var millLocalProperty = map[string]bool{"path": true, "line": true, "native": tr
 // the bootstrap script ./mill (1.x) downloads it on macOS and Linux unless
 // the version ends in -jvm (MILL_VERSION, else .mill-version,
 // .config/mill-version, build.mill.yaml or the build file's header, as the
-// script reads them). On Linux the script falls back to the JVM launcher
-// when glibc is older than 2.43, which jvmup does not check. Without a
-// ./mill, jvmup runs the mill on PATH, taken to be a JVM launcher, as
-// Homebrew's is.
+// script reads them). On Linux the scripts of Mill 1.1 and later fall back
+// to the JVM launcher when glibc is older than the version they name
+// (millNeedsGlibc). Without a ./mill, jvmup runs the mill on PATH, taken to
+// be a JVM launcher, as Homebrew's is.
 func millNativeLauncher(projectDir, goos string, getenv func(string) string) bool {
 	if projectDir == "" || (goos != "darwin" && goos != "linux") {
 		return false
 	}
-	if info, err := os.Stat(filepath.Join(projectDir, "mill")); err != nil || !info.Mode().IsRegular() {
+	script, err := os.ReadFile(filepath.Join(projectDir, "mill"))
+	if err != nil {
 		return false
 	}
 	v := strings.TrimSpace(getenv("MILL_VERSION"))
@@ -698,8 +704,57 @@ func millNativeLauncher(projectDir, goos string, getenv func(string) string) boo
 	if major, _, _ := strings.Cut(v, "."); major == "0" {
 		return false
 	}
+	if goos == "linux" {
+		if major, minor, ok := millNeedsGlibc(script); ok {
+			return glibcAtLeast(glibcVersion(), major, minor)
+		}
+	}
 	return true
 }
+
+// millGlibcCheck finds the glibc version the bootstrap script's
+// check_glibc_version requires (2.39 in the scripts of Mill 1.1.0 to 1.3.1,
+// 2.43 in those of 1.4.x; those of 1.0.x have no check).
+var millGlibcCheck = regexp.MustCompile(`required_version="([0-9]+)\.([0-9]+)"`)
+
+// millNeedsGlibc returns the glibc version the ./mill script needs for the
+// native launcher on Linux; ok is false when it checks none.
+func millNeedsGlibc(script []byte) (major, minor int, ok bool) {
+	if !bytes.Contains(script, []byte("check_glibc_version")) {
+		return 0, 0, false
+	}
+	m := millGlibcCheck.FindSubmatch(script)
+	if m == nil {
+		return 0, 0, false
+	}
+	major, _ = strconv.Atoi(string(m[1]))
+	minor, _ = strconv.Atoi(string(m[2]))
+	return major, minor, true
+}
+
+// glibcAtLeast compares the version check_glibc_version reads with the one
+// it requires; "" (not found, as with musl) is too old, as for the script.
+func glibcAtLeast(found string, major, minor int) bool {
+	m := lddVersion.FindStringSubmatch(found)
+	if m == nil {
+		return false
+	}
+	maj, _ := strconv.Atoi(m[1])
+	mnr, _ := strconv.Atoi(m[2])
+	return maj > major || maj == major && mnr >= minor
+}
+
+// lddVersion is what check_glibc_version takes from the first line of
+// "ldd --version": the major.minor at its end.
+var lddVersion = regexp.MustCompile(`([0-9]+)\.([0-9]+)$`)
+
+// glibcVersion is the first line of "ldd --version" (its standard output,
+// as the script reads it), read once; tests replace it.
+var glibcVersion = sync.OnceValue(func() string {
+	out, _ := exec.Command("ldd", "--version").Output()
+	first, _, _ := strings.Cut(string(out), "\n")
+	return first
+})
 
 // pinnedMillVersion is the version the bootstrap script reads from the
 // build's files: the first line of .mill-version or .config/mill-version,
@@ -1085,13 +1140,15 @@ func addNetProperties(props map[string]jvmProperty, javaHome string) {
 func isNetProperty(p jvmProperty) bool { return strings.HasSuffix(p.source, netPropertiesSuffix) }
 
 // buildProxyProperties are the proxy properties the exporter read inside
-// the build tool's JVM, with that JVM as their source; for Pants, those of
-// its [coursier].jvm_options.
+// the build tool's JVM (Gradle's, sbt's, the JVM Mill resolves in), with
+// that JVM as their source; for Pants, those of its [coursier].jvm_options.
 func buildProxyProperties(tool string, values model.JVMProperties) map[string]jvmProperty {
 	source := tool + "'s JVM"
 	switch tool {
 	case "gradle":
 		source = "Gradle's JVM"
+	case "mill":
+		source = "Mill's JVM"
 	case "pants":
 		// Pants passes them to coursier's launcher as -J-D options.
 		source = "[coursier].jvm_options in pants.toml"

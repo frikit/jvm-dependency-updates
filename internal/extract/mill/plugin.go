@@ -47,6 +47,7 @@ const (
 	envCoursierRepo = "COURSIER_REPOSITORIES"
 	envMeta         = "JVMUP_MILL_META"
 	envMetaRepos    = "JVMUP_MILL_META_REPOSITORIES"
+	envProperties   = "JVMUP_MILL_PROPERTIES"
 )
 
 // pluginOutput mirrors the JSON the plugin writes.
@@ -58,6 +59,9 @@ type pluginOutput struct {
 	// Defaults is Mill's default repositories, the list of a module that
 	// adds none.
 	Defaults *pluginModule `json:"defaults"`
+	// Properties are the proxy system properties (extract.ProxyKeys) of
+	// the JVM Mill resolves in, java.home included; only with credentials.
+	Properties map[string]string `json:"properties"`
 }
 
 type pluginModule struct {
@@ -93,8 +97,8 @@ type pluginAuth struct {
 }
 
 // resolvedRepositories runs jvmup's plugin in the build and returns the
-// repositories each module resolves with; their credentials only when
-// withAuth is set. With meta, it also returns those of the meta-build,
+// repositories each module resolves with; their credentials and the JVM's
+// proxy properties only when withAuth is set. With meta, it also returns those of the meta-build,
 // whose repositories task (read with --meta-level 1) is metaRepos.
 //
 // --import resolves the plugin from the meta-build's repositories, so a
@@ -131,6 +135,9 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, w
 		envMeta + "=" + flag(meta),
 		// One per line: a repository string holds no line break.
 		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
+	}
+	if withAuth {
+		env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
 	}
 	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, err := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
