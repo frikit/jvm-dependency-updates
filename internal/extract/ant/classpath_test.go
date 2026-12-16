@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 
@@ -98,11 +99,28 @@ func TestIvyClient(t *testing.T) {
 <taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="a"/>`),
 			map[string][]string{"lib/ivy.jar": ivy26, "classes/empty.jar": nil, "classes/" + httpClientClass: nil}, nil, false, model.ClientIvyHTTPClient},
 		{"ant on PATH outside an installation", byAttr, map[string][]string{"lib/ivy.jar": ivy26}, nil, true, model.ClientIvy},
+		// Ant adds a CLASSPATH folder itself, not the jars in it: only -lib
+		// reads a folder's jars (Launcher.addPath in Ant 1.10) (#43).
+		{"a CLASSPATH folder", byAttr, map[string][]string{"lib/ivy.jar": ivy26, "extra/httpclient.jar": httpClient}, map[string]string{"CLASSPATH": "extra"}, false, model.ClientIvy},
+		// A task's class path is relative to the project's basedir, also in
+		// an imported file (#43).
+		{"a taskdef in an imported file", `<project xmlns:ivy="antlib:org.apache.ivy.ant"><import file="build/ivy-tasks.xml"/><target name="r"><ivy:resolve/></target></project>`,
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"the project's basedir", `<project basedir="tools" xmlns:ivy="antlib:org.apache.ivy.ant"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar:lib/httpclient.jar"/><target name="r"><ivy:resolve/></target></project>`,
+			map[string][]string{"tools/lib/ivy.jar": ivy26, "tools/lib/httpclient.jar": httpClient, "lib/ivy.jar": ivy26}, nil, false, model.ClientIvyHTTPClient},
+		// A fileset's patterns match the path below its folder, with Ant's
+		// ** and excludes (#43).
+		{"fileset excludes", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib" includes="runtime/**/*.jar" excludes="**/httpclient*.jar"/></classpath></taskdef>`),
+			map[string][]string{"lib/runtime/ivy.jar": ivy26, "lib/runtime/x/httpclient-4.5.14.jar": httpClient}, nil, false, model.ClientIvy},
+		{"fileset folders", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib"><include name="runtime/*.jar"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/runtime/ivy.jar": ivy26, "lib/other/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
 		{"another taskdef", taskdef(`<taskdef name="x" classname="com.example.X" classpath="lib/httpclient.jar"/>`), map[string][]string{"lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			write(t, dir, map[string]string{"ivy.xml": ivyXML, "build.xml": tc.build})
+			write(t, dir, map[string]string{"ivy.xml": ivyXML, "build.xml": tc.build,
+				"build/ivy-tasks.xml": `<project><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar;lib/httpclient.jar"/></project>`,
+				"tools/ivy.xml":       ivyXML})
 			for jar, classes := range tc.jars {
 				writeJar(t, filepath.Join(dir, filepath.FromSlash(jar)), classes...)
 			}
@@ -146,5 +164,71 @@ func TestIvyClient(t *testing.T) {
 				t.Errorf("repositories %+v, want client %q", repos, tc.want)
 			}
 		})
+	}
+}
+
+// Ant's own patterns: ** is any number of folders, * and ? stay within
+// one, a pattern ending in / is that folder's tree, and a pattern without
+// a folder matches only the fileset's own folder (#43).
+func TestAntPattern(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"*.jar", "a.jar", true},
+		{"*.jar", "sub/a.jar", false},
+		{"**/*.jar", "a.jar", true},
+		{"**/*.jar", "x/y/a.jar", true},
+		{"runtime/**/*.jar", "runtime/a.jar", true},
+		{"runtime/**/*.jar", "runtime/x/y/a.jar", true},
+		{"runtime/**/*.jar", "other/a.jar", false},
+		{"runtime/", "runtime/x/a.jar", true},
+		{"**/httpclient*.jar", "runtime/x/httpclient-4.5.14.jar", true},
+		{"r?ntime/*.jar", "runtime/a.jar", true},
+		{"**", "x/a.jar", true},
+		{`runtime\*.jar`, "runtime/a.jar", true},
+	} {
+		if got := antMatch(tc.pattern, tc.path); got != tc.want {
+			t.Errorf("antMatch(%q, %q) = %v", tc.pattern, tc.path, got)
+		}
+	}
+}
+
+// A task's path is split as Ant's PathTokenizer splits it: at ; and :,
+// keeping a Windows drive letter's colon on Windows (#43).
+func TestAntPathTokens(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		dos  bool
+		want []string
+	}{
+		{"lib/ivy.jar:lib/hc.jar;x", false, []string{"lib/ivy.jar", "lib/hc.jar", "x"}},
+		{`C:\lib\ivy.jar:D:\lib\hc.jar`, true, []string{`C:\lib\ivy.jar`, `D:\lib\hc.jar`}},
+		{`C:\lib\ivy.jar;c:/x`, true, []string{`C:\lib\ivy.jar`, "c:/x"}},
+		{`a:b`, true, []string{"a", "b"}},
+		{`C:\x`, false, []string{"C", `\x`}},
+		{"", false, nil},
+	} {
+		if got := antPathTokens(tc.in, tc.dos); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("antPathTokens(%q, %v) = %q, want %q", tc.in, tc.dos, got, tc.want)
+		}
+	}
+}
+
+// A fileset whose folder has an unresolved property gives nothing; an
+// absolute path is taken as it is (#43).
+func TestTaskPaths(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"lib/a.jar": "x"})
+	b := &build{props: &props{}, basedir: filepath.Join(dir, "elsewhere")}
+	if got := b.fileset(&node{attrs: map[string]string{"dir": "${missing}"}}); got != nil {
+		t.Errorf("fileset %q", got)
+	}
+	abs := filepath.Join(dir, "lib")
+	if got := b.resolve(abs); got != abs {
+		t.Errorf("resolve %q", got)
+	}
+	if got := b.fileset(&node{attrs: map[string]string{"dir": abs}}); len(got) != 1 {
+		t.Errorf("fileset %q", got)
 	}
 }
