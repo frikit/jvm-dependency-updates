@@ -154,6 +154,16 @@ func queryCredentials(s string) []span {
 	var spans []span
 	for _, m := range queryParam.FindAllStringSubmatchIndex(s, -1) {
 		if !CredentialParam(s[m[2]:m[3]]) {
+			// A URL as the value: its own credential parameters, which
+			// this value took in, and one percent-encoded whole.
+			v := s[m[4]:m[5]]
+			if strings.Contains(v, "://") {
+				for _, sp := range queryCredentials(v) {
+					spans = append(spans, span{start: m[4] + sp.start, end: m[4] + sp.end, mask: true})
+				}
+			} else if NestedCredentials(v) {
+				spans = append(spans, span{start: m[4], end: m[5], mask: true})
+			}
 			continue
 		}
 		start, end := m[4], m[5]
@@ -172,6 +182,35 @@ func queryCredentials(s string) []span {
 		}
 	}
 	return spans
+}
+
+// NestedCredentials reports whether query value v is a URL with
+// credentials, as written or percent-decoded (up to three times): user
+// information, or credential parameters in its own query, which may hold
+// another such URL.
+func NestedCredentials(v string) bool {
+	for range 4 {
+		if strings.Contains(v, "://") && (HasUserinfo(v) || nestedQuery(v)) {
+			return true
+		}
+		d, err := url.QueryUnescape(v)
+		if err != nil || d == v {
+			return false
+		}
+		v = d
+	}
+	return false
+}
+
+// nestedQuery reports whether s has a credential parameter, or a value that
+// NestedCredentials finds one in.
+func nestedQuery(s string) bool {
+	for _, m := range queryParam.FindAllStringSubmatchIndex(s, -1) {
+		if CredentialParam(s[m[2]:m[3]]) || NestedCredentials(s[m[4]:m[5]]) {
+			return true
+		}
+	}
+	return false
 }
 
 // quotedURL reports whether an apostrophe that no other closes opens the

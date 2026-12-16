@@ -309,10 +309,47 @@ func Credential(c model.Credential) {
 		Secret(authValue(v)...)
 	}
 	Secret(authValue(c.ExtraAuthorization)...)
-	for _, p := range strings.Split(c.Query, "&") {
-		if name, v, ok := strings.Cut(p, "="); ok && CredentialParam(name) {
+	querySecrets(c.Query, 0)
+}
+
+// querySecrets takes the values of the credential parameters of query q
+// as secrets; for a value that is a URL with credentials (NestedCredentials),
+// the value and the secrets of that URL.
+func querySecrets(q string, depth int) {
+	for _, p := range strings.Split(q, "&") {
+		name, v, ok := strings.Cut(p, "=")
+		switch {
+		case !ok:
+		case CredentialParam(name):
 			Secret(v)
+		case depth < 4 && NestedCredentials(v):
+			Secret(v)
+			nestedSecrets(v, depth+1)
 		}
+	}
+}
+
+// nestedSecrets takes the secrets of the URL in query value v, written or
+// percent-decoded: its user information and its query's credentials.
+func nestedSecrets(v string, depth int) {
+	for range 4 {
+		if i := strings.Index(v, "://"); i >= 0 {
+			if u, err := url.Parse(v[strings.LastIndexAny(v[:i], "=&?/ ")+1:]); err == nil {
+				if u.User != nil {
+					p, _ := u.User.Password()
+					Credentials(u.User.Username(), p)
+					if p == "" {
+						Secret(u.User.Username())
+					}
+				}
+				querySecrets(u.RawQuery, depth)
+			}
+		}
+		d, err := url.QueryUnescape(v)
+		if err != nil || d == v {
+			return
+		}
+		v = d
 	}
 }
 

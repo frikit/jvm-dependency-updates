@@ -353,6 +353,35 @@ func TestQueryCredential(t *testing.T) {
 	}
 }
 
+// A query value that is itself a URL with credentials: its credential
+// parameters are masked as in the URL around it, and one percent-encoded
+// is masked whole (#46).
+func TestNestedURLInQuery(t *testing.T) {
+	for in, want := range map[string]string{
+		"GET https://repo.example/m2?next=https://cdn.example/m2?token=S3CR3T1 failed":                "GET https://repo.example/m2?next=https://cdn.example/m2?token=*** failed",
+		"GET https://repo.example/m2?x=1&next=https://cdn.example/m2?a=b&token=S3CR3T1 failed":        "GET https://repo.example/m2?x=1&next=https://cdn.example/m2?a=b&token=*** failed",
+		"GET https://repo.example/m2?next=https%3A%2F%2Fcdn.example%2Fm2%3Ftoken%3DS3CR3T1 failed":    "GET https://repo.example/m2?next=*** failed",
+		"GET https://repo.example/m2?next=https%3A%2F%2Fu%3AS3CR3T1%40cdn.example%2Fm2 failed":        "GET https://repo.example/m2?next=*** failed",
+		"GET https://repo.example/m2?next=https%3A%2F%2Fcdn.example%2Fm2%3Fx%3D1 failed":              "GET https://repo.example/m2?next=https%3A%2F%2Fcdn.example%2Fm2%3Fx%3D1 failed",
+		"GET https://repo.example/m2?next=https%253A%252F%252Fcdn.example%253Ftoken%253DS3CR3T1 fail": "GET https://repo.example/m2?next=*** fail",
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("Text(%q)\n = %q\nwant %q", in, got, want)
+		}
+	}
+	for v, want := range map[string]bool{
+		"https://cdn.example/m2?token=S3CR3T1":         true,
+		"https%3A%2F%2Fu%3AS3CR3T1%40cdn.example%2Fm2": true,
+		"https://u:S3CR3T1@cdn.example/m2":             true,
+		"https://cdn.example/m2?x=1":                   false,
+		"plain":                                        false,
+	} {
+		if got := NestedCredentials(v); got != want {
+			t.Errorf("NestedCredentials(%q) = %v", v, got)
+		}
+	}
+}
+
 // FuzzProperties checks that the value of a password-like -D option never
 // survives Text, whatever it holds, after text without quotes, or after a
 // quote that opens the option.

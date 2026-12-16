@@ -213,7 +213,8 @@ func splitRepositoryURL(raw string) (bare, user, pass string, ok bool, err error
 }
 
 // splitQueryCredentials takes the credential parameters (redact.
-// QueryCredential) out of the query of the repository URL raw: it returns
+// QueryCredential, and those whose value is a URL with credentials,
+// redact.NestedCredentials) out of the query of the repository URL raw: it returns
 // raw without them, its other parameters kept in their order, and the
 // query as written, or raw and "" when it has none; names are the names of
 // the credential parameters, decoded.
@@ -226,8 +227,9 @@ func splitQueryCredentials(raw string) (bare, query string, names []string) {
 	q, fragment, hasFragment := strings.Cut(rest, "#")
 	var kept []string
 	for _, p := range strings.Split(q, "&") {
-		name, _, _ := strings.Cut(p, "=")
-		if redact.CredentialParam(name) {
+		name, v, _ := strings.Cut(p, "=")
+		// A URL with credentials as the value is one too.
+		if redact.CredentialParam(name) || redact.NestedCredentials(v) {
 			n, err := url.QueryUnescape(name)
 			if err != nil {
 				n = name

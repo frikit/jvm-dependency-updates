@@ -284,3 +284,30 @@ func TestMoveUserinfoQueryCredentialMarker(t *testing.T) {
 		t.Error("the library reason is not marked as the library list's alone")
 	}
 }
+
+// A query parameter whose value is a URL with credentials of its own
+// leaves the model with them, as a credential parameter does, and goes
+// back on the wire (#46).
+func TestMoveUserinfoNestedURLInQuery(t *testing.T) {
+	for _, raw := range []string{
+		"https://repo.example.com/m2?next=https://cdn.example.com/m2?token=S3CR3T1",
+		"https://repo.example.com/m2?x=1&next=https%3A%2F%2Fcdn.example.com%2Fm2%3Ftoken%3DS3CR3T1",
+		"https://repo.example.com/m2?next=https%3A%2F%2Fu%3AS3CR3T1%40cdn.example.com%2Fm2",
+	} {
+		p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: raw}}}}}
+		MoveUserinfo(p)
+		r := p.Modules[0].Repositories[0]
+		data, err := json.Marshal(p)
+		if err != nil || strings.Contains(string(data), "S3CR3T1") || strings.Contains(string(data), "cdn.example") {
+			t.Errorf("%s: %v: %s", raw, err, data)
+		}
+		if !strings.Contains(r.QueryCredentials, "next") || p.Build == nil || len(p.Build.Credentials) != 1 || !strings.Contains(p.Build.Credentials[0].Query, "S3CR3T1") {
+			t.Errorf("%s: repository %+v, build %+v", raw, r, p.Build)
+		}
+	}
+	p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://cdn.example.com/m2?x=1"}}}}}
+	MoveUserinfo(p)
+	if r := p.Modules[0].Repositories[0]; r.QueryCredentials != "" || !strings.Contains(r.URL, "cdn.example.com") {
+		t.Errorf("a nested URL without credentials: %+v", r)
+	}
+}

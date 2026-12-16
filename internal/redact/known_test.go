@@ -44,6 +44,12 @@ func TestSecret(t *testing.T) {
 	if got := Text("x alpha bravo! y"); got != "x *** y" {
 		t.Errorf("decoded query value: %q", got)
 	}
+	// A URL with credentials as the value of a parameter: the value and
+	// the secrets in it (#46).
+	Credential(model.Credential{Query: "next=https%3A%2F%2Fnu%3ANestedPw1%40cdn.example%2Fm2%3Fsig%3DNestedSig1"})
+	if got := Text("a NestedPw1 b NestedSig1 c"); got != "a *** b *** c" {
+		t.Errorf("nested URL in a query: %q", got)
+	}
 	// The start of a value at the end of output cut short.
 	if got := Partial("x p4ss w"); got != "x ***" {
 		t.Errorf("Partial: %q", got)
