@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -561,5 +562,55 @@ func TestRetryPauseOverWhileBodyRead(t *testing.T) {
 	}
 	if resp, hint, err := r.do(t.Context(), u, send); err != nil || resp.StatusCode != 200 {
 		t.Fatalf("%v %q %v", resp, hint, err)
+	}
+}
+
+// A repository that answers 200 and then stalls in the body: coursier's
+// read timeout is retried within its policy (Downloader.scala v2.1.27
+// L1117-1125), so the metadata of the next attempt is read, not the half
+// of the first reported as invalid XML; a directory listing too (#44).
+func TestRetriesBodyStall(t *testing.T) {
+	unsetEnv(t, "CI")
+	clearProxyEnv(t)
+	for _, tc := range []struct {
+		name, path string
+		requests   int
+		ok         bool
+	}{
+		{"metadata, scala-cli 1.19.0", "/org/example/lib/maven-metadata.xml", 2, true},
+		{"directory listing, scala-cli 1.19.0", "/org/example/lib/", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			var n atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					http.NotFound(w, r)
+					return
+				}
+				body := fixture
+				if strings.HasSuffix(tc.path, "/") {
+					body = `<a href="../">../</a><a href="1.0.0/">1.0.0/</a>`
+				}
+				if n.Add(1) == 1 {
+					w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+					w.WriteHeader(http.StatusOK)
+					w.Write([]byte(body[:10]))
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(5 * time.Second):
+					}
+					return
+				}
+				fmt.Fprint(w, body)
+			}))
+			t.Cleanup(s.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "scala-cli", ToolVersion: "1.19.0", Timeout: 300 * time.Millisecond})
+			_, err := c.Versions(t.Context(), repo(s.URL), "org.example", "lib")
+			if (err == nil) != tc.ok || int(n.Load()) != tc.requests {
+				t.Errorf("%d requests, error %v", n.Load(), err)
+			}
+		})
 	}
 }

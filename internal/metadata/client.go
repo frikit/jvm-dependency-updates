@@ -2,6 +2,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/xml"
@@ -636,8 +637,36 @@ func sameOrigin(a, b *url.URL) bool {
 // again (retryPolicy).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
-	return c.retry.do(ctx, u, func() (*http.Response, string, error) { return c.getOnce(ctx, repo, declared, u) })
+	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
+		resp, hint, err := c.getOnce(ctx, repo, declared, u)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return resp, hint, err
+		}
+		// The body of a 200 is read here, so a read that fails (a
+		// repository that stalls after its headers) is retried as
+		// coursier retries its read timeouts (Downloader.scala v2.1.27
+		// L1117-1125), not decoded half.
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBody+1))
+		if err != nil {
+			resp.Body.Close()
+			return nil, "", err
+		}
+		if len(body) > maxBufferedBody {
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
+			return resp, hint, nil
+		}
+		resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return resp, hint, nil
+	})
 }
+
+// maxBufferedBody bounds the answer get reads before it returns: metadata
+// and listings are far smaller; a larger one is read on as it comes.
+const maxBufferedBody = 16 << 20
 
 // getOnce requests u from repository repo with its credentials. declared is
 // false when a settings.xml mirror stands in for the declared repository.
