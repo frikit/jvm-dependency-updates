@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -364,4 +365,22 @@ func TestEndToEnd(t *testing.T) {
 		"s.groovy commons-io current ",
 		"s.groovy b unchecked dynamic version",
 	})
+}
+
+// A JBang repository with userinfo is the one written, under its ID: a URL
+// of Maven Central is not turned into the stock "central" (repo1), whose
+// lookups would carry the password to another host and repository (#43).
+func TestJBangUserinfoOnCentralURL(t *testing.T) {
+	p := extractDir(t, map[string]string{"app.java": "//REPOS corp=https://user:pw@repo.maven.apache.org/maven2/\n//DEPS org.example:lib:1.0\nclass app {}\n"})
+	extract.MoveUserinfo(p)
+	m := module(t, p, "app.java")
+	if want := []model.Repository{{ID: "corp", URL: "https://repo.maven.apache.org/maven2/", URLUserinfo: true}}; !reflect.DeepEqual(m.Repositories, want) {
+		t.Errorf("repositories %+v, want %+v", m.Repositories, want)
+	}
+	if p.Build == nil || len(p.Build.Credentials) != 1 {
+		t.Fatalf("build %+v", p.Build)
+	}
+	if c := p.Build.Credentials[0]; c.RepositoryID != "corp" || c.FromURL != "https://repo.maven.apache.org/maven2" || c.Username != "user" {
+		t.Errorf("credential for %s %s", c.RepositoryID, c.FromURL)
+	}
 }

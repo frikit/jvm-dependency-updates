@@ -107,6 +107,18 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: repository %q has no literal :url; not used", path, id.Line, id.Str))
 				continue
 			}
+			// tools.deps refuses an http: repository unless
+			// CLOJURE_CLI_ALLOW_HTTP_REPO is set, and the CLI fails before it
+			// asks any repository (remote-repo in tools.deps' maven.clj).
+			if _, allowed := os.LookupEnv("CLOJURE_CLI_ALLOW_HTTP_REPO"); strings.HasPrefix(strings.TrimSpace(u.Str), "http:") && !allowed {
+				why := fmt.Sprintf("repository %q: the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set, and fails; jvmup does not search it", id.Str)
+				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %s", path, u.Line, why))
+				m.Repositories = RemoveRepository(m.Repositories, id.Str)
+				if m.RepositoriesIncomplete == "" {
+					m.RepositoriesIncomplete = why
+				}
+				continue
+			}
 			if m.Repositories, err = AddRepository(m.Repositories, id.Str, u.Str); err != nil {
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %v", path, u.Line, err))
 			}

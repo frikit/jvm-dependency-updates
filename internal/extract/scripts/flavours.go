@@ -46,6 +46,12 @@ var errUnrecognised = errors.New("unrecognised repository")
 // errUnrecognised for local or unknown locations, and with a
 // *redact.RefusedError for a URL whose host a password would give.
 func repository(id, raw string) (model.Repository, error) {
+	return repositoryAs(id, raw, true)
+}
+
+// repositoryAs is repository; asCentral false keeps a Maven Central URL as
+// written, under id.
+func repositoryAs(id, raw string, asCentral bool) (model.Repository, error) {
 	u, err := redact.Repository(raw)
 	if redact.Refused(err) {
 		return model.Repository{}, err
@@ -53,7 +59,7 @@ func repository(id, raw string) (model.Repository, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return model.Repository{}, errUnrecognised
 	}
-	if centralURLs[strings.TrimSuffix(u.String(), "/")] {
+	if asCentral && centralURLs[strings.TrimSuffix(u.String(), "/")] {
 		return model.MavenCentral, nil
 	}
 	if id == "" || strings.Contains(id, "@") || strings.Contains(id, "/") {
@@ -204,7 +210,13 @@ func (s *script) jbangRepo(tok string, line int) {
 		s.warn(line, "local repository %s is not checked", ref)
 		return
 	}
-	r, err := repository(id, ref)
+	// JBang sends the user and password written into the URL, unless a
+	// settings.xml server gives the repository's (observed with JBang
+	// 0.145.0), to the URL as written: a repository with them stays as
+	// declared, also on a Maven Central URL, and extract.MoveUserinfo takes
+	// them out of the model.
+	_, _, _, hasUserinfo := redact.SplitUserinfo(strings.TrimSpace(ref))
+	r, err := repositoryAs(id, ref, !hasUserinfo)
 	if redact.Refused(err) {
 		s.warn(line, "%v", err)
 		return
@@ -213,15 +225,7 @@ func (s *script) jbangRepo(tok string, line int) {
 		s.warn(line, "unrecognised repository %s", redact.URL(ref))
 		return
 	}
-	// JBang sends the user and password written into the URL, unless a
-	// settings.xml server gives the repository's (observed with JBang
-	// 0.145.0); extract.MoveUserinfo takes them out of the model.
-	if withInfo := extract.WithUserinfo(r.URL, ref); withInfo != r.URL {
-		if r == model.MavenCentral {
-			r = model.Repository{ID: r.ID}
-		}
-		r.URL = withInfo
-	}
+	r.URL = extract.WithUserinfo(r.URL, ref)
 	s.addRepo(r)
 }
 

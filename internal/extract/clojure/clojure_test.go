@@ -108,6 +108,38 @@ func TestDependencies(t *testing.T) {
 	}
 }
 
+// tools.deps refuses an http: repository unless CLOJURE_CLI_ALLOW_HTTP_REPO
+// is set (remote-repo in tools.deps' maven.clj): the Clojure CLI asks it
+// nothing, so jvmup leaves it out, with its credentials, and says why (#43).
+func TestHTTPRepository(t *testing.T) {
+	const repos = `:mvn/repos {"corp" {:url "http://u:s3cret@repo.example.com/m2"}}`
+	t.Run("refused", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+repos+`}`)
+		extract.MoveUserinfo(p)
+		m := p.Modules[0]
+		if !reflect.DeepEqual(m.Repositories, []model.Repository{model.MavenCentral, model.Clojars}) || p.Build != nil {
+			t.Errorf("repositories %+v, build %+v", m.Repositories, p.Build)
+		}
+		if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `repository "corp": the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set`) ||
+			strings.Contains(p.Warnings[0], "s3cret") {
+			t.Errorf("warnings %q", p.Warnings)
+		}
+		if !strings.Contains(m.RepositoriesIncomplete, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
+			t.Errorf("incomplete %q", m.RepositoriesIncomplete)
+		}
+	})
+	t.Run("allowed", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+repos+`}`)
+		extract.MoveUserinfo(p)
+		if got := p.Modules[0].Repositories; len(got) != 3 || got[2].URL != "http://repo.example.com/m2" || p.Build == nil {
+			t.Errorf("repositories %+v, build %+v", got, p.Build)
+		}
+	})
+}
+
 func TestRepositories(t *testing.T) {
 	for _, tc := range []struct {
 		name, repos string
