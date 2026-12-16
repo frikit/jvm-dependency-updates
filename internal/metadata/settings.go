@@ -248,8 +248,10 @@ type settings struct {
 	proxyEnv bool
 	proxies  []proxyDef
 	// jvmProxies are Maven's JVM proxies, for repositories that no
-	// settings.xml proxy serves (mavenUsesJVMProxies).
+	// settings.xml proxy serves (mavenUsesJVMProxies); mavenJVM decides
+	// for which, and whether they get credentials.
 	jvmProxies []proxyDef
+	mavenJVM   *mavenJVM
 	// proxyNotes explain proxies that were skipped, for connection errors.
 	proxyNotes []string
 	// httpForHTTPS lets an http proxy serve https repositories, as Maven
@@ -1058,26 +1060,38 @@ func (s *settings) readProxies(opts Options, home string) error {
 			addNetProperties(props, opts.Build.ProxyProperties["java.home"])
 		}
 		// The transport settings of the requested settings profiles come
-		// below the system properties and -D options.
-		for k, v := range s.resolverProfileProperties(opts.ProjectDir, env) {
+		// below the system properties and -D options. Those for one
+		// repository (mavenRepoTransportKey) are taken in the order
+		// maven-resolver reads its configuration.
+		profile := s.resolverProfileProperties(opts.ProjectDir, env)
+		for k, v := range profile {
 			if _, set := props[k]; !set && slices.Contains(mavenTransportKeys, k) {
 				props[k] = jvmProperty{v, "settings.xml profile"}
 			}
 		}
-		if mavenUsesJVMProxies(opts.ToolVersion, props) {
-			// Only for repositories no settings.xml proxy serves; SOCKS is
-			// left to the socket.
-			auth := mavenSendsJVMProxyAuth(opts.ToolVersion, props)
-			for _, d := range jvmProxies(props, "") {
-				if d.scheme == "socket" || d.socks() {
-					continue
-				}
-				if auth {
-					d.proxy.User = mavenJVMProxyAuth(props, d.scheme, d.proxy)
-				} else if user, ok := props[d.scheme+".proxyUser"]; ok && !isNetProperty(user) {
-					d.noAuth = "this Maven does not send -D" + d.scheme + ".proxyUser (" + user.source + ") to it; Maven 3.10 does, with -Daether.transport.apache.useSystemProperties=true"
-				}
-				s.jvmProxies = append(s.jvmProxies, d)
+		maps.Copy(profile, mavenResolverProperties(opts.ProjectDir, env))
+		for k, v := range profile {
+			if mavenRepoTransportKey(k) {
+				props[k] = jvmProperty{v, "resolver configuration"}
+			}
+		}
+		// Maven's JVM proxies serve the repositories no settings.xml proxy
+		// serves, when it uses system properties for them (mavenJVM);
+		// SOCKS is left to the socket.
+		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, props: props}
+		for _, d := range jvmProxies(props, "") {
+			if d.scheme == "socket" || d.socks() {
+				continue
+			}
+			d.proxy.User, d.challenge = mavenJVMProxyAuth(props, d.scheme, d.proxy), challengeEach
+			s.jvmProxies = append(s.jvmProxies, d)
+		}
+		// The native transport answers a 407 with settings.xml proxy
+		// credentials and keeps sending them; Wagon sends them at once
+		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3).
+		if !mavenWagon(opts.ToolVersion, props) {
+			for i := range s.proxies {
+				s.proxies[i].challenge = challengeOnce
 			}
 		}
 		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)

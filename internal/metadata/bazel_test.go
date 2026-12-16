@@ -371,7 +371,7 @@ func TestBazelRoutes(t *testing.T) {
 			got := ""
 			if err != nil {
 				got = "error: " + err.Error()
-			} else if r, err := s.route(tc.u); err != nil {
+			} else if r, err := s.route(tc.u, ""); err != nil {
 				got = "error: " + err.Error()
 			} else if r.http != nil {
 				got = r.http.proxy.String() + " from " + r.http.source

@@ -1430,7 +1430,13 @@ jvmup uses the proxy the build tool would use:
   `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
   skipped for the next. Its `username` and `password` are sent to the
   proxy, decrypted if it is encrypted (see [encrypted
-  passwords](#4-maven-settingsxml-servers)). A proxy with an undefined
+  passwords](#4-maven-settingsxml-servers)): by Wagon (Maven 3.8, and
+  later with `maven.resolver.transport=wagon`) with every request; by the
+  native transport of Maven 3.9 and later only once the proxy answered a
+  request of that repository with 407, and from then on with each of its
+  requests, so a proxy that never asks never sees them (observed with
+  Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy). jvmup does the
+  same. A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
   Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
   and so does jvmup. A repository that no `settings.xml` proxy serves goes
@@ -1442,13 +1448,29 @@ jvmup uses the proxy the build tool would use:
   * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
   * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
 
+  Either key can also be given for one repository, with its ID after it
+  (`-Daether.transport.apache.useSystemProperties.corp=true`); that value
+  wins over the key without an ID, also when it is `false`, and only
+  `true` (any case) counts as true. Behind a `settings.xml` mirror the
+  mirror's ID counts, not the repository's (as in maven-resolver 1.9.24,
+  2.0.23 and 2.0.27; checked with Maven 3.9.11 and 3.10.3 through a
+  logging proxy).
+
   Of these, only Maven 3.10's native transport (maven-resolver 2.0.24 and
   later) answers the proxy's 407 with the JVM's credentials, for `http://`
   and `https://` repositories alike: `http.proxyUser` and
   `http.proxyPassword` for an `http://` repository (`https.*` for an
   `https://` one) when `http.proxyHost` and `http.proxyPort` (read as a
   decimal number, 80 or 443 when not set) name that proxy, else the other
-  prefix's under the same rule; the password defaults to empty. They are
+  prefix's under the same rule; the password defaults to empty. Maven
+  sends them only in answer to a 407, for each request again: a proxy that
+  does not ask never sees them, and neither does it from jvmup (observed
+  with Maven 3.10.3, for plain requests and `CONNECT`). The same
+  credentials answer a 407 from a `settings.xml` proxy that has no
+  `username` of its own, when that proxy is at the host and port the
+  properties name (`-Dhttp.proxyHost` and `-Dhttp.proxyPort`, under the
+  same rule) and the transport uses system properties for the repository
+  (observed with Maven 3.10.3). They are
   read from the same places as the proxy properties below, and encoded with
   the resolver's `credentialEncoding` (ISO-8859-1 unless set; see [Maven's
   resolver options](#non-ascii-characters-on-the-wire)). jvmup sends them
