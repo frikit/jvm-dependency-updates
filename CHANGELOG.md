@@ -6,6 +6,23 @@ change behaviour.
 
 ## Unreleased
 
+## 0.15.1 — 2026-12-16
+
+### Fixed
+
+- Integration tests: when `go test -timeout` is about to fire, the Mill
+  fixtures stop their daemon. The timeout's panic skips the cleanup that
+  would stop it, so before this the daemon kept running, together with a
+  launcher still waiting on it (#55).
+- Integration tests: a Mill daemon left behind some other way, such as by a
+  signal, stops itself after a minute without a client
+  (`MILL_SERVER_TIMEOUT_MILLIS=60000`). A `-Dmill.server_timeout` in your
+  JVM options is set aside for the run (#55).
+- Integration tests: the Gradle exporter's tests pass `--no-daemon`. Before
+  this, a Gradle wrapper left a daemon running when your
+  `gradle.properties` set `systemProp.org.gradle.daemon=true`, which the
+  wrapper takes over `GRADLE_OPTS` (#55).
+
 ## 0.15.0 — 2026-12-16
 
 ### Fixed
