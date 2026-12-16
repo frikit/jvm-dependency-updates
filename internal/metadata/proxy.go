@@ -21,6 +21,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // proxyDef is a proxy the build tool would use for repositories of one
@@ -264,6 +265,7 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 		k, v, _ := strings.Cut(kv, "=")
 		if k != "" {
 			props[k] = jvmProperty{v, source}
+			redact.Property(k, v)
 		}
 	}
 }

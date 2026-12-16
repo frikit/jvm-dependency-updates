@@ -15,6 +15,8 @@ const Mask = "***"
 // secrets it finds, for messages that quote build file text or a build
 // tool's output:
 //
+//   - every value jvmup knows to be a secret (see Secret), in the forms it
+//     may be written in;
 //   - the userinfo of a URL (userinfo);
 //   - the value of a credential parameter in a URL's query
 //     (?access_token=***, see QueryCredential);
@@ -24,7 +26,21 @@ const Mask = "***"
 // All of them are found in s as it is before any is replaced, so that
 // removing one cannot change where another ends.
 func Text(s string) string {
-	return render(s, secrets(s, false))
+	return again(render(s, secrets(s, false)))
+}
+
+// again reads s, which Text or Partial returned, until it reads the same:
+// removing userinfo may join a known value, and masking a value with a
+// space in it may join userinfo and its @.
+func again(s string) string {
+	for range 4 {
+		next := render(s, secrets(s, false))
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
 }
 
 // Partial is Text for the end of output that was cut short, such as the
@@ -33,7 +49,7 @@ func Text(s string) string {
 // https://user:first@second), so all that follows its "://" is masked
 // too.
 func Partial(s string) string {
-	return render(s, secrets(s, true))
+	return again(render(s, secrets(s, true)))
 }
 
 // pendingQuote is the quote that s ends inside, when that is in the value
@@ -62,6 +78,7 @@ func secrets(s string, partial bool) []span {
 	spans = append(spans, queryCredentials(s)...)
 	props, _ := properties(s, spans)
 	spans = append(spans, props...)
+	spans = append(spans, values(s, partial)...)
 	if partial {
 		if i := trailingURL(s); i >= 0 {
 			spans = append(spans, span{start: i, end: len(s), mask: true})
@@ -71,21 +88,29 @@ func secrets(s string, partial bool) []span {
 }
 
 // render replaces the spans of s, merging those that overlap: a merged
-// span that holds a mask becomes one Mask.
+// span that holds a mask becomes one Mask, unless the mask lies within
+// what the merged span removes anyway.
 func render(s string, spans []span) string {
 	if len(spans) == 0 {
 		return s
 	}
-	slices.SortFunc(spans, func(a, b span) int { return a.start - b.start })
+	slices.SortFunc(spans, func(a, b span) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return b.end - a.end
+	})
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(spans); {
 		cur := spans[i]
 		for i++; i < len(spans) && spans[i].start < cur.end; i++ {
+			if spans[i].mask && spans[i].end > cur.end {
+				cur.mask = true
+			}
 			if spans[i].end >= cur.end {
 				cur.end, cur.suffix = spans[i].end, spans[i].suffix
 			}
-			cur.mask = cur.mask || spans[i].mask
 		}
 		b.WriteString(s[last:cur.start])
 		if cur.mask {

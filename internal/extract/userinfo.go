@@ -51,6 +51,9 @@ func MoveUserinfo(p *model.Project) {
 	move := func(repos []model.Repository) (out []model.Repository, refused []string) {
 		for _, r := range repos {
 			if redact.URLHasUserinfo(r.ID) || queryCredentials(r.ID) {
+				_, user, pass, _ := redact.SplitUserinfo(strings.TrimSpace(r.ID))
+				_, query, _ := splitQueryCredentials(r.ID)
+				redact.Credential(model.Credential{FromURL: "the ID", Username: user, Password: pass, Query: query})
 				r.ID = redact.URL(r.ID)
 			}
 			bare, user, pass, ok, err := splitRepositoryURL(r.URL)
@@ -64,6 +67,9 @@ func MoveUserinfo(p *model.Project) {
 			query := ""
 			var names []string
 			if bare, query, names = splitQueryCredentials(bare); query != "" || ok {
+				// Masked wherever they appear in output, whatever becomes
+				// of them here.
+				redact.Credential(model.Credential{FromURL: bare, Username: user, Password: pass, Query: query})
 				// The declaration keeps that it had credentials: one of the
 				// same repository without them is another lookup, which
 				// gets none, as in the build.
@@ -111,6 +117,13 @@ func MoveUserinfo(p *model.Project) {
 		}
 		p.Build.Credentials = append(p.Build.Credentials, model.Credential{
 			RepositoryID: k.id, Username: c.user, Password: c.pass, FromURL: k.url, Query: c.query, Source: "the repository URL"})
+	}
+	// The build's credentials, from the exporter too, are masked in all
+	// output, from here on: the reasons, warnings and errors below too.
+	if p.Build != nil {
+		for _, c := range p.Build.Credentials {
+			redact.Credential(c)
+		}
 	}
 	// A repository whose URL had credential parameters, in a model read
 	// back without them (Project.Build is not part of it), is searched

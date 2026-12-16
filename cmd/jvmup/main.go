@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -164,6 +165,7 @@ type config struct {
 	failOnUpdates, strict, pre       bool
 	showCurrent, verbose, noColor    bool
 	export                           bool // jvmup export: nothing is looked up
+	progress                         bool // stderr is a terminal
 	include, exclude                 listFlag
 	concurrency                      int
 	timeout                          time.Duration
@@ -261,6 +263,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// From here on, no output holds a secret jvmup knows the value of
+	// (redact.Secret): not the messages on stderr, nor the report or the
+	// model on stdout.
+	redact.ForgetSecrets()
+	c.progress = isTerminal(stderr)
+	errOut := redact.NewValueWriter(stderr)
+	defer errOut.Close()
+	stderr = errOut
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 
@@ -268,7 +279,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var err error
 	tool := c.tool
 	if c.modelFile != "" {
-		p, err = readModel(c.modelFile)
+		if p, err = readModel(c.modelFile); err == nil {
+			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root})
+		}
 	} else {
 		p, tool, err = exportBuild(ctx, dir, &c, stderr)
 	}
@@ -310,9 +323,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if sub == "export" {
-		enc := json.NewEncoder(stdout)
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(p); err != nil || partialModel {
+		err := enc.Encode(p)
+		if err == nil {
+			_, err = stdout.Write(redact.JSON(b.Bytes()))
+		}
+		if err != nil || partialModel {
 			return 2
 		}
 		return 0
@@ -328,7 +346,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	})
 	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
-	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
+	if err := writeReport(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
 		if err != nil {
 			fmt.Fprintln(stderr, "jvmup:", err)
 		}
@@ -374,7 +392,22 @@ func writeFailure(stdout io.Writer, tool, dir, modelFile string, err error) {
 		}
 	}
 	r := &check.Report{Project: p, Results: []check.Result{}, Errors: []string{redact.Text(err.Error())}}
-	report.Write(stdout, r, "json", report.Options{})
+	writeReport(stdout, r, "json", report.Options{})
+}
+
+// writeReport writes the report r in format to stdout without the secrets
+// jvmup knows the values of: in a JSON report, in its strings.
+func writeReport(stdout io.Writer, r *check.Report, format string, opts report.Options) error {
+	var b bytes.Buffer
+	if err := report.Write(&b, r, format, opts); err != nil {
+		return err
+	}
+	out := []byte(redact.Values(b.String()))
+	if format == "json" {
+		out = redact.JSON(b.Bytes())
+	}
+	_, err := stdout.Write(out)
+	return err
 }
 
 // exportBuild exports the build in dir and returns it with the name of the
@@ -399,6 +432,9 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	if c.tool != "" && !chosen.Detect(dir) {
 		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
 	}
+	// The secrets of the settings and option files the build reads are
+	// masked in its output too.
+	metadata.RegisterSecrets(metadata.Options{Tool: chosen.Name(), ProjectDir: dir})
 	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
 	var log *redact.Writer
 	if c.verbose {
@@ -407,7 +443,7 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		log = redact.NewWriter(stderr)
 		opts.Log = log
 	}
-	if isTerminal(stderr) {
+	if c.progress {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
 	}
 	p, err := chosen.Extract(ctx, dir, opts)

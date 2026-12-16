@@ -259,8 +259,9 @@ type settings struct {
 	bazel *bazelSetup
 }
 
-func readSettings(opts Options) (settings, error) {
-	var s settings
+func readSettings(opts Options) (s settings, err error) {
+	// Whatever was read, its secrets are masked in all output.
+	defer func() { s.registerSecrets() }()
 	home := opts.HomeDir
 	if home == "" {
 		var err error

@@ -220,10 +220,13 @@ func (r *Writer) redact(s string, cut bool) string {
 		return ""
 	}
 	pre := r.prefix()
-	if out := read(pre + s); strings.HasPrefix(out, pre) {
-		return out[len(pre):]
+	if pre == "" {
+		return read(s)
 	}
-	return read(s)
+	// The prefix is a line of its own, which goes, whatever was masked in
+	// it.
+	out := read(pre + s)
+	return out[strings.IndexByte(out, '\n')+1:]
 }
 
 // Close writes what is left: the held lines and a line not ended. cut

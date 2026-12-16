@@ -1,0 +1,366 @@
+package redact
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// MinSecret is the length of the shortest value that Secret takes: a
+// shorter one (a password like "abc") would mask ordinary text wherever it
+// appears.
+const MinSecret = 6
+
+// cutPrefix is the shortest start of a known value that Partial masks at
+// the end of output cut short.
+const cutPrefix = 4
+
+// known holds the secrets jvmup knows the values of, in each form they may
+// be written in (see Secret), longest first.
+var known struct {
+	sync.RWMutex
+	forms []string
+}
+
+// Secret makes Text, Partial, Writer, Values and JSON mask every
+// occurrence of each value, as written and as a build tool or jvmup may
+// write it: percent-encoded (in a query, a path or userinfo, with upper- or
+// lower-case hex), percent-decoded, escaped in JSON, and in base64. A
+// value that goes on across lines is also known by each of its lines.
+// Values shorter than MinSecret are left out, and so are forms shorter
+// than that.
+func Secret(values ...string) {
+	var forms []string
+	for _, v := range values {
+		forms = append(forms, secretForms(v)...)
+		if strings.ContainsAny(v, "\r\n") {
+			for _, line := range strings.FieldsFunc(v, func(r rune) bool { return r == '\n' || r == '\r' }) {
+				forms = append(forms, secretForms(line)...)
+			}
+		}
+	}
+	add(forms)
+}
+
+// Credentials is Secret for a password, or for a user without one (a
+// token written as userinfo), and the Basic authentication of both.
+func Credentials(user, pass string) {
+	if pass == "" {
+		Secret(user)
+		return
+	}
+	Secret(pass)
+	var forms []string
+	for _, u := range []string{user, decoded(user)} {
+		for _, p := range []string{pass, decoded(pass)} {
+			if len(p) >= MinSecret {
+				forms = append(forms, base64.StdEncoding.EncodeToString([]byte(u+":"+p)))
+			}
+		}
+	}
+	add(forms)
+}
+
+// ForgetSecrets forgets the values Secret and Credentials took: a run of
+// jvmup starts with none.
+func ForgetSecrets() {
+	known.Lock()
+	defer known.Unlock()
+	known.forms = nil
+}
+
+func add(forms []string) {
+	known.Lock()
+	defer known.Unlock()
+	for _, f := range forms {
+		if len(f) >= MinSecret && !slices.Contains(known.forms, f) {
+			known.forms = append(known.forms, f)
+		}
+	}
+	slices.SortStableFunc(known.forms, func(a, b string) int { return len(b) - len(a) })
+}
+
+// secretForms are the forms value v may be written in.
+func secretForms(v string) []string {
+	// A placeholder (${env.TOKEN}) is not the secret it stands for.
+	if len(v) < MinSecret || placeholder.MatchString(v) {
+		return nil
+	}
+	forms := []string{v}
+	for _, w := range []string{v, decoded(v)} {
+		if len(w) < MinSecret {
+			continue
+		}
+		forms = append(forms, w)
+		user := url.UserPassword("u", w).String()
+		for _, e := range []string{url.QueryEscape(w), url.PathEscape(w), user[len("u:"):]} {
+			forms = append(forms, e, lowerHex(e))
+		}
+		forms = append(forms, jsonEscaped(w, false), jsonEscaped(w, true), base64.StdEncoding.EncodeToString([]byte(w)))
+	}
+	return forms
+}
+
+var placeholder = regexp.MustCompile(`^\$\{[^{}]*\}$`)
+
+// decoded is v percent-decoded, or v.
+func decoded(v string) string {
+	if d, err := url.PathUnescape(v); err == nil {
+		return d
+	}
+	return v
+}
+
+// lowerHex is s with the hex digits of its percent escapes in lower case.
+func lowerHex(s string) string {
+	b := []byte(s)
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' {
+			for j := i + 1; j <= i+2; j++ {
+				if b[j] >= 'A' && b[j] <= 'F' {
+					b[j] += 'a' - 'A'
+				}
+			}
+		}
+	}
+	return string(b)
+}
+
+// jsonEscaped is v as encoding/json writes it in a string, without the
+// quotes; html escapes <, > and & too, as json.Encoder does by default.
+func jsonEscaped(v string, html bool) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(html)
+	enc.Encode(v)
+	s := strings.TrimSuffix(b.String(), "\n")
+	return s[1 : len(s)-1]
+}
+
+// knownForms returns the known forms, longest first.
+func knownForms() []string {
+	known.RLock()
+	defer known.RUnlock()
+	return known.forms
+}
+
+// values finds the known values in s; partial also masks the start of
+// one at its very end.
+func values(s string, partial bool) []span {
+	forms := knownForms()
+	var spans []span
+	for _, f := range forms {
+		for i := 0; ; {
+			j := strings.Index(s[i:], f)
+			if j < 0 {
+				break
+			}
+			spans = append(spans, span{start: i + j, end: i + j + len(f), mask: true})
+			i += j + len(f)
+		}
+	}
+	if partial {
+		for _, f := range forms {
+			for n := len(f) - 1; n >= cutPrefix; n-- {
+				if strings.HasSuffix(s, f[:n]) {
+					spans = append(spans, span{start: len(s) - n, end: len(s), mask: true})
+					break
+				}
+			}
+		}
+	}
+	return spans
+}
+
+// Values masks the known values in s (see Secret), and nothing else: for
+// text that holds no URL or option of its own, such as a report.
+func Values(s string) string { return render(s, values(s, false)) }
+
+// JSON masks the known values in the strings of the JSON document data,
+// as encoding/json escapes them; object keys and everything outside
+// strings stay as they are.
+func JSON(data []byte) []byte {
+	if len(knownForms()) == 0 {
+		return data
+	}
+	var out []byte
+	last := 0
+	for i := 0; i < len(data); i++ {
+		if data[i] != '"' {
+			continue
+		}
+		end := i + 1
+		for end < len(data) && data[end] != '"' {
+			if data[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		if end >= len(data) {
+			break
+		}
+		next := end + 1
+		for next < len(data) && (data[next] == ' ' || data[next] == '\t' || data[next] == '\n' || data[next] == '\r') {
+			next++
+		}
+		if next == len(data) || data[next] != ':' {
+			body := string(data[i+1 : end])
+			if masked := Values(body); masked != body {
+				// A value that took part of an escape takes the string.
+				if !utf8.ValidString(masked) || !json.Valid([]byte(`"`+masked+`"`)) {
+					masked = Mask
+				}
+				out = append(out, data[last:i+1]...)
+				out = append(out, masked...)
+				last = end
+			}
+		}
+		i = end
+	}
+	return append(out, data[last:]...)
+}
+
+// JVMOptions takes the values of the password-like -D options in s, JVM
+// options as JAVA_TOOL_OPTIONS or .mvn/jvm.config holds them, as Secret
+// values: the JVM splits s at whitespace outside quotes and drops the
+// quotes, wherever they are; -J-D is a launcher's -D.
+func JVMOptions(s string) {
+	var values []string
+	for _, arg := range jvmWords(s) {
+		arg = strings.TrimPrefix(arg, "-J")
+		kv, ok := strings.CutPrefix(arg, "-D")
+		if !ok {
+			continue
+		}
+		if name, v, ok := strings.Cut(kv, "="); ok && secretName(name) {
+			values = append(values, v)
+		}
+	}
+	Secret(values...)
+}
+
+// Property takes the value of a property as a Secret value when its name
+// looks like that of a password or a token (a Gradle property such as
+// corpPassword, systemProp.https.proxyPassword).
+func Property(name, value string) {
+	if secretName(name) {
+		Secret(value)
+	}
+}
+
+// jvmWords splits s as the JVM splits JAVA_TOOL_OPTIONS.
+func jvmWords(s string) []string {
+	var words []string
+	var b strings.Builder
+	in := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0:
+			b.WriteByte(c)
+		case c == '"' || c == '\'':
+			quote, in = c, true
+		case space(c):
+			if in {
+				words = append(words, b.String())
+				b.Reset()
+				in = false
+			}
+		default:
+			b.WriteByte(c)
+			in = true
+		}
+	}
+	if in {
+		words = append(words, b.String())
+	}
+	return words
+}
+
+// Credential takes the secrets of c as Secret values: its password (its
+// user, for one written into a URL without a password: a token), the
+// values of its headers and of the credential parameters of its query,
+// and the Basic authentication of the user and password.
+func Credential(c model.Credential) {
+	switch {
+	case c.FromURL != "" && (c.Username != "" || c.Password != ""):
+		Credentials(c.Username, c.Password)
+	case c.Password != "":
+		Credentials(c.Username, c.Password)
+	}
+	for _, v := range c.Headers {
+		Secret(authValue(v)...)
+	}
+	Secret(authValue(c.ExtraAuthorization)...)
+	for _, p := range strings.Split(c.Query, "&") {
+		if name, v, ok := strings.Cut(p, "="); ok && CredentialParam(name) {
+			Secret(v)
+		}
+	}
+}
+
+// authValue is a header value, and its credentials alone when it names a
+// scheme (Bearer t0ken).
+func authValue(v string) []string {
+	out := []string{v}
+	if scheme, cred, ok := strings.Cut(strings.TrimSpace(v), " "); ok && scheme != "" && !strings.Contains(scheme, "=") {
+		out = append(out, strings.TrimSpace(cred))
+	}
+	return out
+}
+
+// ValueWriter passes output on to w a line at a time through Values: for
+// jvmup's own messages, which hold the secrets of no URL or option.
+type ValueWriter struct {
+	mu   sync.Mutex
+	w    io.Writer
+	line []byte
+}
+
+// NewValueWriter returns a ValueWriter to w.
+func NewValueWriter(w io.Writer) *ValueWriter { return &ValueWriter{w: w} }
+
+// Write takes the output p; it never fails.
+func (v *ValueWriter) Write(p []byte) (int, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.line = append(v.line, p...)
+	if i := bytes.LastIndexByte(v.line, '\n'); i >= 0 {
+		io.WriteString(v.w, Values(string(v.line[:i+1])))
+		v.line = v.line[i+1:]
+	}
+	if len(v.line) > lineLimit {
+		// A line that goes on: what no value can reach into goes.
+		keep := 0
+		if forms := knownForms(); len(forms) > 0 {
+			keep = len(forms[0]) - 1
+		}
+		cut := len(v.line) - keep
+		io.WriteString(v.w, Values(string(v.line[:cut])))
+		v.line = v.line[cut:]
+	}
+	if len(v.line) == 0 {
+		v.line = nil
+	}
+	return len(p), nil
+}
+
+// Close writes a line not ended.
+func (v *ValueWriter) Close() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	io.WriteString(v.w, Values(string(v.line)))
+	v.line = nil
+}

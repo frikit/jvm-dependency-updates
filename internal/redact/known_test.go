@@ -1,0 +1,145 @@
+package redact
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// known resets the values jvmup knows for a test.
+func knownValues(t *testing.T, values ...string) {
+	t.Helper()
+	ForgetSecrets()
+	t.Cleanup(ForgetSecrets)
+	Secret(values...)
+}
+
+// A value jvmup knows is masked wherever it appears, in each form it may be
+// written in; nothing shorter than MinSecret, and no placeholder (#46).
+func TestSecret(t *testing.T) {
+	const v = "p4ss w/rd&<x>"
+	knownValues(t, v, "short", "${env.TOKEN}", "first line\nsecond line")
+	Credentials("deployer", v)
+	for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v), strings.ToLower(url.QueryEscape(v)),
+		url.UserPassword("u", v).String()[2:], base64.StdEncoding.EncodeToString([]byte(v)),
+		base64.StdEncoding.EncodeToString([]byte("deployer:" + v)), "first line", "second line"} {
+		for _, read := range []func(string) string{Text, Values, Partial} {
+			if got := read("x " + form + " y"); got != "x *** y" {
+				t.Errorf("%q gave %q", form, got)
+			}
+		}
+	}
+	for _, s := range []string{"short", "${env.TOKEN}", "a line"} {
+		if got := Text("x " + s); got != "x "+s {
+			t.Errorf("%q gave %q", s, got)
+		}
+	}
+	// The start of a value at the end of output cut short.
+	if got := Partial("x p4ss w"); got != "x ***" {
+		t.Errorf("Partial: %q", got)
+	}
+	if got := Partial("x p4s"); got != "x p4s" {
+		t.Errorf("Partial: %q", got)
+	}
+	// In userinfo that goes anyway, the value adds no mask.
+	if got := Text("https://u:" + url.PathEscape(v) + "@h/x"); got != "https://h/x" {
+		t.Errorf("userinfo: %q", got)
+	}
+}
+
+// JSON masks values in strings, as encoding/json escapes them, and leaves
+// keys and everything else alone.
+func TestJSON(t *testing.T) {
+	knownValues(t, `se"cret<1>`, "status")
+	data, _ := json.Marshal(map[string]any{"status": "ok", "reason": `got se"cret<1> back`, "n": 1, "list": []string{"status", `status`}})
+	got := string(JSON(data))
+	if got != `{"list":["***","***"],"n":1,"reason":"got *** back","status":"ok"}` {
+		t.Errorf("%s", got)
+	}
+	ForgetSecrets()
+	if got := string(JSON(data)); got != string(data) {
+		t.Errorf("none known: %s", got)
+	}
+	// A value that takes part of an escape takes the whole string.
+	knownValues(t, "u00e9xyz")
+	if got := string(JSON([]byte(`{"a":"\u00e9xyz","b":"unterminated`))); got != `{"a":"***","b":"unterminated` {
+		t.Errorf("%s", got)
+	}
+}
+
+// The values of password-like -D options are read as the JVM reads them,
+// and so are the secrets of a credential.
+func TestJVMOptionsAndCredential(t *testing.T) {
+	knownValues(t)
+	JVMOptions(`-Xmx1g -"D"p.password="a b c d" -J-Dq.token=t0ken1 -Duser.name=someone -Dbare`)
+	Property("corpPassword", "gradlePw1")
+	Property("corpUsername", "someone2")
+	Credential(model.Credential{Headers: map[string]string{"Authorization": "Bearer h3ader1"}, Query: "x=1&access_token=qu3ry1&bad"})
+	Credential(model.Credential{FromURL: "https://h/m2", Username: "t0kenUser"})
+	Credential(model.Credential{Username: "notsecret", ExtraAuthorization: "Basic ZXh0cmE6cGFzcw=="})
+	got := Text("a b c d t0ken1 someone gradlePw1 someone2 h3ader1 qu3ry1 t0kenUser notsecret ZXh0cmE6cGFzcw==")
+	if want := "*** *** someone *** someone2 *** *** *** notsecret ***"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// A Writer reads known values too, also where the record it goes on with
+// would hold one; a ValueWriter masks them a line at a time, and in a line
+// that goes on past lineLimit.
+func TestValueWriters(t *testing.T) {
+	knownValues(t, "JAVA_TOOL_OPTIONS")
+	_, after := write(t, false, "Picked up JAVA_TOOL_OPTIONS: -Dnote="+strings.Repeat("x", heldLimit)+"\n", "-Dp.password=\"first\n", "SECRET\"\n", "next\n")
+	if strings.Contains(after, "SECRET") || !strings.HasSuffix(after, "-Dp.password=***\nnext\n") {
+		t.Errorf("%.100q", after[max(0, len(after)-100):])
+	}
+	knownValues(t, "s3cretValue")
+	var out strings.Builder
+	w := NewValueWriter(&out)
+	w.Write([]byte("a s3cret"))
+	w.Write([]byte("Value b\nc " + strings.Repeat("y", lineLimit) + " s3cretVal"))
+	w.Write([]byte("ue"))
+	w.Close()
+	if got := out.String(); strings.Contains(got, "s3cret") || !strings.HasPrefix(got, "a *** b\nc yyy") || !strings.HasSuffix(got, "yyy ***") {
+		t.Errorf("%.100q ... %.100q", got, got[len(got)-100:])
+	}
+}
+
+// FuzzSecret checks that no known value survives Text, Values, Partial or
+// a Writer, in any of its forms, whatever text is around it, and that
+// masking twice gives what masking once does.
+func FuzzSecret(f *testing.F) {
+	f.Add("s3cret value/x", "x https://u:", "@h/m2")
+	f.Add("abcdef", "abcde", "fabcdef")
+	f.Add(`"-Dp.password=`, `Picked up JAVA_TOOL_OPTIONS: `, `" x`)
+	f.Fuzz(func(t *testing.T, v, before, after string) {
+		if len(v) < MinSecret || strings.ContainsAny(v, "*\r\n") || placeholder.MatchString(v) {
+			t.Skip()
+		}
+		ForgetSecrets()
+		defer ForgetSecrets()
+		Secret(v)
+		for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v), base64.StdEncoding.EncodeToString([]byte(v))} {
+			s := before + form + after
+			for name, read := range map[string]func(string) string{"Text": Text, "Values": Values, "Partial": Partial} {
+				got := read(s)
+				if strings.Contains(got, v) || strings.Contains(got, form) {
+					t.Fatalf("%s(%q) = %q holds %q", name, s, got, form)
+				}
+				if name != "Partial" && read(got) != got {
+					t.Fatalf("%s(%q) = %q, then %q", name, s, got, read(got))
+				}
+			}
+			var out strings.Builder
+			w := NewWriter(&out)
+			w.Write([]byte(s))
+			w.Close(false)
+			if strings.Contains(out.String(), v) || strings.Contains(out.String(), form) {
+				t.Fatalf("Writer: %q gave %q", s, out.String())
+			}
+		}
+	})
+}
