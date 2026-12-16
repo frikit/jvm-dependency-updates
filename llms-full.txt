@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.9
+VERSION=0.10.10
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.10-0.20261215120000-abcdef123456`.
+`0.10.11-0.20261216120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -3235,7 +3235,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.9
+          VERSION: 0.10.10
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3300,8 +3300,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.9/jvmup_0.10.9_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.9_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.9_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.10/jvmup_0.10.10_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.10_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.10_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4962,6 +4962,26 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.10 — 2026-12-16
+
+### Fixed
+
+- `jvmup export`, reports, warnings, export errors and `-v` output no
+  longer show the user and password written into a repository URL for
+  Gradle, Maven and sbt builds, or in a `--model` file. The URL is written
+  without them and lookups still send them as each tool does (#33).
+
+### Changed
+
+- A model saved with `jvmup export` no longer carries URL credentials: a
+  later `check --model` takes them from `JVMUP_REPO_<ID>_*` or the other
+  credential sources, as for other credentials the build resolves (#33).
+- A repository URL whose host a password may have given (such as
+  `https://user:12/pass@host`) is left out with a warning, as the build
+  file readers already did; write an `@` in a path as `%40` (#33).
+- If two declarations of the same repository carry different user
+  information, jvmup sends neither and warns (#33).
 
 ## 0.10.9 — 2026-12-15
 
