@@ -7,7 +7,7 @@ implicit defaults that the exporter adds:
 
 | Tool | Libraries | Plugins |
 |---|---|---|
-| sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
+| sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
@@ -710,10 +710,17 @@ own, and jvmup sends it the same way: see
   challenge has none. With several challenges (`Basic realm=public,
   Bearer realm="private"`), the realm is the Basic challenge's. After a
   redirect, the host is the one that answered with the 401, and the
-  credentials go there. When the repository offers Digest as well as
-  Basic, Ivy answers with Digest (the JDK sends nothing, HttpClient sends
-  Digest), never Basic, so jvmup, which cannot send Digest, sends nothing
-  and says so. jvmup does the same, for the repositories Ivy reads in that
+  credentials go there, also when the repository that redirected has no
+  entry (over the JDK; HttpClient authenticates only to a host that has
+  one). Over the JDK, Ivy follows no redirect to another scheme
+  (`HttpURLConnection` follows only to the same protocol), so jvmup stops
+  there too. When the repository offers Digest as well as Basic, the JDK
+  answers with Digest, so nothing; HttpClient answers with Digest when it
+  has an entry for the Digest challenge's realm and with Basic otherwise
+  (`AuthenticationStrategyImpl` in HttpClient 4.5). jvmup, which cannot
+  send Digest, then sends nothing and says so. A challenge that is not
+  well formed (a parameter twice, a quoted string without its end) gets
+  nothing. jvmup does the same, for the repositories Ivy reads in that
   build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
   and HttpClient 4.5.14). When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
@@ -735,17 +742,19 @@ own, and jvmup sends it the same way: see
   can be loaded by the class loader that loads Ivy. It then sends the user
   and password as US-ASCII, every non-ASCII character as `?`, whatever the
   challenge asks for (observed with Ant 1.10.18, Ivy 2.6.0 and 2.5.3,
-  HttpClient 4.5.14). jvmup looks for it where Ant looks: `$ANT_HOME/lib`
-  (`ANT_HOME`, else the folder of the `ant` on `PATH`), `~/.ant/lib`
-  (unless `ANT_ARGS` has `-nouserlib`), each `-lib` in `ANT_ARGS` and
-  `CLASSPATH` (unless `-noclasspath`); a folder in `-lib` stands for the
-  jars in it, a folder in `CLASSPATH` only for itself, as Ant's launcher
-  reads them. When Ivy is in none of them, the
+  HttpClient 4.5.14). jvmup looks for it where Ant looks, in the order of
+  Ant's launcher (`Launcher.getJarArray` in Ant 1.10.15), the first Ivy
+  winning: `CLASSPATH` (unless `ANT_ARGS` has `-noclasspath`), each `-lib`
+  in `ANT_ARGS`, `~/.ant/lib` (unless `-nouserlib`), then `$ANT_HOME/lib`
+  (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
+  stands for the jars in it, a folder in `CLASSPATH` only for itself, as
+  Ant's launcher reads them. When Ivy is in none of them, the
   `classpath`, `classpathref` or nested `<classpath>` of the Ivy
   `<taskdef>` or `<typedef>` in `build.xml` and its imports is read too
   (paths, `<pathelement>` and `<fileset>`s with their includes and
-  excludes, in Ant's pattern syntax), relative to the project's `basedir`
-  also in an imported file, and split as Ant splits paths (at `;` and `:`,
+  excludes, in Ant's pattern syntax, with properties expanded), relative
+  to the project's `basedir` also in an imported file, `${basedir}`
+  included, and split as Ant splits paths (at `;` and `:`,
   keeping a Windows drive letter), since Ant loads Ivy
   and HttpClient from there; HttpClient found only there does not count
   when Ivy comes from Ant's own class path, because Ant's class loaders ask
@@ -1038,7 +1047,10 @@ credentials, which are never encoded. They go to that repository alone
 (the same ID and URL, declared with them), never to another repository on
 its host, to a mirror that stands in for it, or to a declaration of the
 same repository without them (a plugin repository declared with a token
-and a library repository declared without one are two lookups). The model's warnings, errors and reasons,
+and a library repository declared without one are two lookups). Tools that
+send them after a 401 send them only within the URL's protection space: a
+401 from another scheme or port, after a redirect, gets nothing (RFC 9110,
+section 11.5). The model's warnings, errors and reasons,
 the error of a failed export and the build tool's output that `-v` shows
 lose the userinfo of URLs they quote. So a model saved with `jvmup export`
 no longer holds these credentials: `jvmup check --model` then needs them
@@ -1110,8 +1122,9 @@ wire):
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
-repository (tools.deps' `maven.clj`), so jvmup leaves such a repository
-out, with its userinfo, and warns. A JBang repository with userinfo is
+repository (tools.deps' `maven.clj`), so jvmup asks none of that
+module's repositories, also for a model that `jvmup check --model`
+reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
@@ -1383,7 +1396,10 @@ sbt's `[repositories]` file (`~/.sbt/repositories`, or
 repositories come first in each project's resolvers. With
 `-Dsbt.override.build.repos=true` (in `SBT_OPTS`, `.sbtopts` or
 `.jvmopts`), sbt resolves from that file alone, and so does jvmup: the
-build's and the meta-build's resolvers are not searched.
+build's and the meta-build's resolvers are not searched. jvmup takes each
+project's resolvers from its `fullResolvers`, as sbt resolves, so a
+resolver a build adds there (`fullResolvers += …`) is searched too, also
+with that option.
 
 ## Proxies
 

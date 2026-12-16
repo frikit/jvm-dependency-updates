@@ -155,10 +155,11 @@ build root's `.scalafmt.conf` is checked as
 as the scalafmt-core that sbt-scalafmt fetches (below). sbt looks it up in
 a module of its own, `scalafmt (sbt-scalafmt)`, in the root project's
 resolvers, as coursier does: sbt-scalafmt downloads it with coursier,
-whatever `useCoursier` says, from the resolvers and credentials of the
-project it formats, not the meta-build's (observed with sbt 1.12.15 and
-sbt-scalafmt 2.6.2; credentials set in `project/plugins.sbt` were sent
-too, and the build's own won over them). sbt-scalafmt before 2.6 hands
+whatever `useCoursier` says, from the resolvers (`fullResolvers`, so
+also those a build adds there) and credentials of the project it formats,
+not the meta-build's (observed with sbt 1.12.15 and sbt-scalafmt 2.6.2;
+credentials set in `project/plugins.sbt` were sent too, and the build's
+own won over them). sbt-scalafmt before 2.6 hands
 scalafmt only the Maven resolvers, which its coursier asks after its own
 defaults: Maven Central, also when the build leaves it out, or the
 repositories `COURSIER_REPOSITORIES` lists, which jvmup does not read, so
@@ -167,9 +168,16 @@ sbt 1.11.7 and sbt-scalafmt 2.5.6: an Ivy-pattern resolver was not asked).
 A subproject whose resolvers differ from the root project's gets a lookup
 of its own, in the module `scalafmt (sbt-scalafmt, <project>)`, one per
 set of resolvers; a project of another build with the same name as one of
-this build is named `<project> in <build folder>`. The credentials are the
-build's, as for every sbt project
-([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)). The
+this build is named `<project> in <build folder>`. From sbt-scalafmt 2.6
+the credentials are the build's, as for every sbt project
+([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)).
+Before 2.6, each repository gets the first of the formatted project's own
+`credentials` for its host, whatever their realm, with the first request,
+and none of the build's others (`COURSIER_CREDENTIALS` still apply):
+`credentials +=` on the root project is not sent for a subproject
+(observed with sbt 1.12.15 and sbt-scalafmt 2.5.6). So a subproject whose
+credentials differ gets a lookup of its own too, whose repository IDs end
+in ` (<project>)`. The
 artifact is the one sbt-scalafmt's scalafmt-dynamic picks:
 `scalafmt-core_2.12` on sbt 1; on sbt 2 `scalafmt-core_2.13` with
 sbt-scalafmt 2.5, and from sbt-scalafmt 2.6 `scalafmt-core_3` for
@@ -351,11 +359,22 @@ Each script is one module:
   seen. A settings file replaces the packaged settings. Grape asks only
   the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
   jvmup reads the `ibiblio` resolvers of that chain, in order, following
-  `<resolver ref>`, `chain` and `dual`; resolvers outside it are not
-  asked. Without a `downloadGrapes` resolver Groovy fails to grab, and
-  jvmup warns. `<modules>` that send some modules to another resolver are
-  honoured by Grape but not followed by jvmup, so the modules say that
-  Grape may read other repositories (observed with Groovy 6.0.1). The
+  `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
+  descriptors; the second gives only artifacts); resolvers outside it are
+  not asked. Ivy's stock settings included from
+  `${ivy.default.settings.dir}` bring their own resolvers (Ivy 2.5.3):
+  `public` on Maven Central, `shared` and `local` on disk, and the chains
+  `main` and `default`. Folders on disk are not searched. A resolver in
+  the chain that jvmup cannot read (a `url` resolver, an `ibiblio` without
+  the Maven layout) or a reference to a resolver the settings do not
+  define makes the module say that Grape may read other repositories.
+  Without a `downloadGrapes` resolver Groovy fails to grab, and
+  jvmup warns. A grab that `<modules>` sends to another resolver is asked
+  of that resolver alone (GrapeIvy makes `downloadGrapes` only the
+  default resolver), which jvmup does not follow, so it is unchecked; the
+  rules are matched as Ivy matches them (a missing attribute is `*`, the
+  default matcher `exactOrRegexp`, rules of other matchers before `exact`
+  ones), and a pattern jvmup cannot evaluate counts as a match. The
   settings' `<credentials>` are used as for
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
