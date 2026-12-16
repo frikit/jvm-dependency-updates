@@ -60,20 +60,34 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out=" + output}
-	if opts.SkipBuildConfig {
-		args = append(args, "-Djvmup.credentials=false")
-	}
+	// The init script writes the credentials Gradle resolved for jvmup
+	// export too, which keeps none: they are masked in Gradle's output.
 	cmd := extract.Command(ctx, root, command, append(args, ":help")...)
 	var tail extract.Tail
 	var sinks io.Writer = &tail
+	var held *os.File
 	if opts.Log != nil {
-		sinks = io.MultiWriter(&tail, opts.Log)
+		// The log is held until those credentials are known, then passed
+		// on without them.
+		f, err := os.OpenFile(filepath.Join(tmp, "gradle.log"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		held = f
+		sinks = io.MultiWriter(&tail, held)
 	}
 	// Redacted before the tail cuts it (redact.Writer).
 	out := redact.NewWriter(sinks)
 	cmd.Stdout, cmd.Stderr = out, out
 	runErr := run(cmd)
 	out.Close(runErr != nil)
+	registerSecrets(tmp)
+	if held != nil {
+		if err := forward(held, opts.Log); err != nil {
+			return nil, fmt.Errorf("pass on Gradle's output: %w", err)
+		}
+	}
 	if runErr != nil && ctx.Err() != nil {
 		runErr = ctx.Err()
 	}
@@ -146,6 +160,37 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		}
 	}
 	return p, nil
+}
+
+// registerSecrets takes the credentials Gradle resolved for the builds'
+// repositories and the proxy passwords of its JVM, which the init script
+// wrote to dir, as values to mask in all output (redact.Secret).
+func registerSecrets(dir string) {
+	entries, _ := readCredentials(dir)
+	for _, e := range entries {
+		redact.Credentials(e.Username, e.Password)
+		if e.Password == "" {
+			// A token given as the user.
+			redact.Secret(e.Username)
+		}
+	}
+	if props, ok := extract.ReadProxyProperties(filepath.Join(dir, extract.ProxyFile)); ok {
+		for k, v := range props {
+			redact.Property(k, v)
+		}
+	}
+}
+
+// forward passes the log held in f on to w, without the values jvmup
+// knows to be secret (redact.Values).
+func forward(f *os.File, w io.Writer) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	v := redact.NewValueWriter(w)
+	_, err := io.Copy(v, f)
+	v.Close()
+	return err
 }
 
 // gradleCommand returns the command that runs Gradle in root and the

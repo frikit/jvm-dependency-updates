@@ -34,6 +34,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	case "sleep":
 		time.Sleep(5 * time.Minute)
+	case "credentials":
+		os.Exit(fakeCredentials())
 	}
 	os.Exit(0)
 }
@@ -66,6 +68,31 @@ func fakeWrite() int {
 		}
 	}
 	fmt.Fprintln(os.Stderr, "no argument with prefix", prefix)
+	return 1
+}
+
+// fakeCredentials is a build whose script resolves a repository password
+// and prints it: like the init script, it writes JVMUP_FAKE_CONTENT as
+// credentials.json next to -Djvmup.out unless -Djvmup.credentials=false,
+// then prints JVMUP_FAKE_PREFIX and fails.
+func fakeCredentials() int {
+	out := ""
+	for _, arg := range os.Args[1:] {
+		if arg == "-Djvmup.credentials=false" {
+			out = ""
+			break
+		}
+		if v, ok := strings.CutPrefix(arg, "-Djvmup.out="); ok {
+			out = v
+		}
+	}
+	if out != "" {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(out), "credentials.json"), []byte(os.Getenv("JVMUP_FAKE_CONTENT")), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+	}
+	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))
 	return 1
 }
 

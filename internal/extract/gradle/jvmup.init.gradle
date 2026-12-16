@@ -540,7 +540,8 @@ gradle.settingsEvaluated { settings ->
                      buildDirectories: ([settings.settingsDir] + gradle.rootProject.allprojects*.projectDir)*.absolutePath.unique(),
                      includedBuilds: gradle.includedBuilds.collect { [name: it.name, dir: it.projectDir.absolutePath] },
                      forcedBuilds: forced*.name]
-        // -Djvmup.credentials=false: jvmup does not need them (jvmup export).
+        // -Djvmup.credentials=false leaves them out. jvmup asks for them
+        // always, jvmup export too, to mask them in Gradle's output.
         if (System.getProperty('jvmup.credentials') != 'false') {
             def problems = []
             try {

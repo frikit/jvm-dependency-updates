@@ -2,6 +2,7 @@ package gradle
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 func TestDetect(t *testing.T) {
@@ -78,6 +80,29 @@ func TestBuildFailureHidesSecretsTheTailCuts(t *testing.T) {
 				t.Errorf("log: %.2000q", log.String())
 			}
 		})
+	}
+}
+
+// A build script that resolves a repository password and prints it: the
+// verbose log is held until jvmup has read the credentials Gradle
+// resolved, then passed on, all of it, without the password; so is the
+// error. With jvmup export, which keeps no credentials, too (#46).
+func TestVerboseLogWithoutResolvedPassword(t *testing.T) {
+	const pass = "Scr1ptPassw0rd"
+	for _, skip := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		basic := base64.StdEncoding.EncodeToString([]byte("deployer:" + pass))
+		command := fakeTool(t, "credentials", "> Configure project :\nresolved "+pass+" for corp ("+basic+")\nBUILD FAILED\n",
+			`[{"id":"corp","url":"https://repo.example/m2","username":"deployer","password":"`+pass+`"}]`)
+		var log bytes.Buffer
+		_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log, SkipBuildConfig: skip})
+		if err == nil || strings.Contains(err.Error(), pass) || strings.Contains(err.Error(), basic) || !strings.Contains(err.Error(), "BUILD FAILED") {
+			t.Errorf("export %v: error %v", skip, err)
+		}
+		if l := log.String(); strings.Contains(l, pass) || strings.Contains(l, basic) || !strings.Contains(l, "resolved *** for corp") || !strings.Contains(l, "BUILD FAILED") {
+			t.Errorf("export %v: log %q", skip, l)
+		}
 	}
 }
 
