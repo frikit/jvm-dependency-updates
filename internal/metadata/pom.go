@@ -25,7 +25,10 @@ type pomDoc struct {
 	properties   map[string]string
 }
 
-type pomKey struct{ repo, group, artifact, version string }
+type pomKey struct {
+	repo                     repoID
+	group, artifact, version string
+}
 
 type pomCall struct {
 	done     chan struct{}

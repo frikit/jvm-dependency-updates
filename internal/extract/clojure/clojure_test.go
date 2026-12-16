@@ -108,6 +108,75 @@ func TestDependencies(t *testing.T) {
 	}
 }
 
+// tools.deps refuses an http: repository unless CLOJURE_CLI_ALLOW_HTTP_REPO
+// is set (remote-repo in tools.deps' maven.clj), and the Clojure CLI then
+// fails before it asks any repository: jvmup asks none either, with or
+// without the user information, and says why (#43).
+func TestHTTPRepository(t *testing.T) {
+	const repos = `:mvn/repos {"corp" {:url "http://u:s3cret@repo.example.com/m2"}}`
+	t.Run("refused", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+repos+`}`)
+		extract.MoveUserinfo(p)
+		m := p.Modules[0]
+		if len(m.Repositories) != 0 || p.Build != nil {
+			t.Errorf("repositories %+v, build %+v", m.Repositories, p.Build)
+		}
+		if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `repository "corp" (http://repo.example.com/m2): the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set`) ||
+			strings.Contains(p.Warnings[0], "s3cret") {
+			t.Errorf("warnings %q", p.Warnings)
+		}
+		if !strings.Contains(m.RepositoriesIncomplete, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
+			t.Errorf("incomplete %q", m.RepositoriesIncomplete)
+		}
+		// The same model read again (check --model) is left as it is.
+		again := *p
+		RefuseHTTP(&again)
+		if len(again.Warnings) != 1 {
+			t.Errorf("warnings again %q", again.Warnings)
+		}
+	})
+	t.Run("allowed", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+repos+`}`)
+		extract.MoveUserinfo(p)
+		if got := p.Modules[0].Repositories; len(got) != 3 || got[2].URL != "http://repo.example.com/m2" || p.Build == nil {
+			t.Errorf("repositories %+v, build %+v", got, p.Build)
+		}
+	})
+	// tools.deps checks the URL as written, before it parses it: http:/m2
+	// is refused too, and jvmup asks none of the module's repositories.
+	t.Run("not a URL jvmup reads", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} :mvn/repos {"corp" {:url "http:/repo/m2"}}}`)
+		m := p.Modules[0]
+		if len(m.Repositories) != 0 || !strings.Contains(m.RepositoriesIncomplete, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
+			t.Errorf("repositories %+v, incomplete %q", m.Repositories, m.RepositoriesIncomplete)
+		}
+	})
+	// Plugin repositories count too: a model may carry them.
+	t.Run("plugin repositories", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+		p := &model.Project{Tool: "clojure", Modules: []model.Module{{Name: "m", Repositories: []model.Repository{model.MavenCentral},
+			PluginRepositories: []model.Repository{{ID: "corp", URL: "http://repo.example.com/m2"}}}}}
+		RefuseHTTP(p)
+		if m := p.Modules[0]; len(m.Repositories)+len(m.PluginRepositories) != 0 || len(p.Warnings) != 1 {
+			t.Errorf("module %+v, warnings %q", m, p.Warnings)
+		}
+	})
+	// Only Clojure CLI models.
+	p := &model.Project{Tool: "leiningen", Modules: []model.Module{{Name: "m", Repositories: []model.Repository{{ID: "corp", URL: "http://repo.example.com/m2"}}}}}
+	t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+	os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+	RefuseHTTP(p)
+	if len(p.Modules[0].Repositories) != 1 {
+		t.Errorf("leiningen repositories %+v", p.Modules[0].Repositories)
+	}
+}
+
 func TestRepositories(t *testing.T) {
 	for _, tc := range []struct {
 		name, repos string
@@ -116,7 +185,7 @@ func TestRepositories(t *testing.T) {
 	}{
 		{"defaults", ``, []model.Repository{model.MavenCentral, model.Clojars}, 0},
 		{"added and redacted", `:mvn/repos {"corp" {:url "https://user:secret@repo.example.com/maven"}}`,
-			[]model.Repository{model.MavenCentral, model.Clojars, {ID: "corp", URL: "https://repo.example.com/maven"}}, 0},
+			[]model.Repository{model.MavenCentral, model.Clojars, {ID: "corp", URL: "https://repo.example.com/maven", URLUserinfo: true}}, 0},
 		{"override by name", `:mvn/repos {"central" {:url "https://mirror.example.com/central/"}}`,
 			[]model.Repository{{ID: "central", URL: "https://mirror.example.com/central/"}, model.Clojars}, 0},
 		{"removed with nil", `:mvn/repos {"clojars" nil}`, []model.Repository{model.MavenCentral}, 0},
@@ -124,6 +193,14 @@ func TestRepositories(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractString(t, `{:deps {a/a {:mvn/version "1"}} `+tc.repos+`}`)
+			// The Clojure CLI sends a URL's userinfo (#43): the export keeps
+			// it, and the rule every model goes through moves it to the
+			// build's credentials.
+			extract.MoveUserinfo(p)
+			if strings.Contains(tc.repos, "user:secret@") && (p.Build == nil || len(p.Build.Credentials) != 1 ||
+				!p.Build.Credentials[0].Equal(model.Credential{RepositoryID: "corp", Username: "user", Password: "secret", FromURL: "https://repo.example.com/maven", Source: "the repository URL"})) {
+				t.Errorf("build %+v", p.Build)
+			}
 			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %+v", got)
 			}

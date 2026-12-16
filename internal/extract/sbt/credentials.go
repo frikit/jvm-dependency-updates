@@ -15,6 +15,37 @@ import (
 // only by the user) before sbt runs; the plugin only fills it.
 const credentialsFile = "credentials.json"
 
+// projectCredentialsFile is the file, next to the model, that the injected
+// plugin writes each project's own credentials to, in order, as
+// sbt-scalafmt before 2.6 hands them to scalafmt-dynamic. Created as
+// credentialsFile is.
+const projectCredentialsFile = "project-credentials.json"
+
+// readProjectCredentials returns each project's own credentials by
+// projectKey; nil when the file cannot be read or decoded.
+func readProjectCredentials(file string) map[string][]sbtCredential {
+	data, err := os.ReadFile(file)
+	if err != nil || len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+	var list []struct {
+		Build       string          `json:"build"`
+		Project     string          `json:"project"`
+		Credentials []sbtCredential `json:"credentials"`
+	}
+	// The error is not shown: it could quote a secret.
+	if json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	out := map[string][]sbtCredential{}
+	for _, e := range list {
+		out[projectKey(e.Build, e.Project)] = e.Credentials
+	}
+	return out
+}
+
+func projectKey(build, project string) string { return build + "\x00" + project }
+
 // sbtCredential is one entry of the credentials file: a DirectCredentials
 // of sbt's allCredentials.
 type sbtCredential struct {

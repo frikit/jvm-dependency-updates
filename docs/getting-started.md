@@ -20,7 +20,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.13.0
+VERSION=0.14.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -78,7 +78,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.13.1-0.20261216120000-abcdef123456`.
+`0.14.1-0.20261216120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -125,7 +125,10 @@ project (sbt build)
 ```
 
 * One section per module. Build plugins and the build tool itself are in
-  their own section: `project (sbt build)` for sbt, `mill-build` (plugins)
+  their own section: `project (sbt build)` for sbt (and
+  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`, one per
+  set of project resolvers),
+  `mill-build` (plugins)
   and `mill` (Mill itself and scalafmt) for Mill,
   and a `Plugins` group inside each Maven or Gradle module.
 * **Patch / Minor / Major** show the newest version at each level. `-` means

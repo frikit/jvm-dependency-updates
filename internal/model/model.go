@@ -111,10 +111,24 @@ type Credential struct {
 	// that answer is a Basic challenge for exactly this realm.
 	Realm    string
 	Optional bool
-	// ChallengeCharset says that the tool sends the username and password
-	// as ISO-8859-1, or as UTF-8 when the repository's challenge asks for
-	// charset="UTF-8": Ivy's credentials, through the JDK's Authenticator.
-	ChallengeCharset bool
+	// Ivy marks Apache Ivy's <credentials> (Ant's ivysettings.xml, Groovy's
+	// grapeConfig.xml): they go only to repositories the tool reads through
+	// Ivy (Repository.Client), and only after a 401 whose Basic challenge
+	// names exactly Realm, as Ivy's CredentialsStore looks up realm@host;
+	// an empty Realm answers a challenge that names none. A host may have
+	// one entry per realm.
+	Ivy bool
+	// Client, when set, gives the entry only to repositories read with
+	// that client (Repository.Client, ClientScalafmtDynamic).
+	Client string
+	// RepositoryScope, with RepositoryID, gives the entry only to the
+	// repository of that ID and Repository.Scope.
+	RepositoryScope string
+	// RepositoryURL, when set with RepositoryID, gives the entry only to the
+	// repository at that URL, as scalafmt-dynamic attaches it to one
+	// repository object, not to another of the same ID, host and scope
+	// (the Maven Central its coursier asks by default).
+	RepositoryURL string
 	// CoursierRedirects follows a coursier Authentication on a redirect: the
 	// credentials are dropped on every redirect, to the same host too, unless
 	// PassOnRedirect is set and the new location is https://, or http://
@@ -148,7 +162,7 @@ func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
-		c.ChallengeCharset == o.ChallengeCharset &&
+		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope && c.RepositoryURL == o.RepositoryURL &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
 		c.FromURL == o.FromURL && c.Query == o.Query
 }
@@ -293,14 +307,12 @@ type Repository struct {
 	// Gradle's content filters (content { }, mavenContent { },
 	// exclusiveContent { }) do. Nil means every module.
 	Content *RepositoryContent `json:"content,omitempty"`
-	// ChallengeCharset says that the build tool reads this repository
-	// through Ivy and the JDK's Basic authentication (Groovy Grape, an sbt
-	// project with useCoursier := false): it sends the username and
-	// password, from any source, as ISO-8859-1, or as UTF-8 when the
-	// repository's challenge asks for charset="UTF-8". Like
-	// Project.Build, it is what the exporter learned for jvmup's own
-	// lookups and is not part of the JSON model.
-	ChallengeCharset bool `json:"-"`
+	// Client names the HTTP client the build tool reads this repository
+	// with when it is not the tool's usual one (the Client* constants):
+	// Apache Ivy's, in Groovy Grape, Ant's Ivy and an sbt project with
+	// useCoursier := false. It decides how credentials are sent. Empty for
+	// the tool's usual client.
+	Client string `json:"client,omitempty"`
 	// QueryCredentials names, comma-separated, the credential parameters
 	// the build wrote into the query of URL (?access_token=...), which the
 	// model leaves out; their values stay in Project.Build, which is never
@@ -311,7 +323,35 @@ type Repository struct {
 	// which Project.Build holds: a declaration of the same repository
 	// without it is another lookup, which gets none.
 	URLUserinfo bool `json:"-"`
+	// Scope tells apart lookups of one repository ID and URL that send
+	// different credentials (Credential.RepositoryScope): sbt-scalafmt
+	// before 2.6 sends each project's own. It is not part of the model's
+	// JSON, which carries no credentials.
+	Scope string `json:"-"`
 }
+
+// Repository clients (Repository.Client).
+const (
+	// ClientIvy is Apache Ivy over the JDK's HTTP client: the username and
+	// password, from any source, go as ISO-8859-1, or as UTF-8 when the
+	// repository's challenge asks for charset="UTF-8"; a URL's userinfo is
+	// not sent.
+	ClientIvy = "ivy"
+	// ClientIvyHTTPClient is Apache Ivy 2.5 or later over Apache
+	// HttpClient 4, which it uses when HttpClient is on its class path: the
+	// username and password go as US-ASCII, whatever the challenge asks
+	// for; a URL's userinfo is not sent.
+	ClientIvyHTTPClient = "ivy-httpclient"
+	// ClientScalafmtDynamic is the coursier that sbt-scalafmt before 2.6
+	// downloads scalafmt with (scalafmt-dynamic): a repository gets only
+	// the credentials keyed to it with this client (Credential.Client),
+	// on the first request, and coursier's own; not the build's others.
+	ClientScalafmtDynamic = "scalafmt-dynamic"
+)
+
+// ReadByIvy reports whether the build tool reads the repository through
+// Apache Ivy (Client).
+func (r Repository) ReadByIvy() bool { return r.Client == ClientIvy || r.Client == ClientIvyHTTPClient }
 
 // Ivy reports whether the repository has an Ivy layout: it lists revisions
 // as folders and has no maven-metadata.xml or POMs.

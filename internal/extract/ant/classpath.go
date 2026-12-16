@@ -1,0 +1,432 @@
+package ant
+
+import (
+	"archive/zip"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// What the class path is read from; tests replace them.
+var (
+	lookupEnv = os.LookupEnv
+	userHome  = os.UserHomeDir
+	lookPath  = exec.LookPath
+)
+
+// Classes that decide how Ivy sends credentials. Ivy 2.5 and later use
+// Apache HttpClient 4 when Class.forName finds org.apache.http.client.HttpClient
+// from Ivy's own class loader (URLHandlerRegistry.getHttp in Ivy 2.5.3 and
+// 2.6.0), else the JDK's HttpURLConnection. Ivy before 2.5 has no
+// TimeoutConstrainedURLHandler and does not use HttpClient 4.
+const (
+	ivyClass        = "org/apache/ivy/Ivy.class"
+	ivy25Class      = "org/apache/ivy/util/url/TimeoutConstrainedURLHandler.class"
+	httpClientClass = "org/apache/http/client/HttpClient.class"
+)
+
+// ivyClient returns the HTTP client Ivy reads the build's repositories
+// with, as far as jvmup can see Ant's class path (observed with Ant
+// 1.10.18, Ivy 2.5.3 and 2.6.0 and HttpClient 4.5.14):
+//
+//   - Ant's own class path: $ANT_HOME/lib (ANT_HOME, else the installation
+//     of the ant on PATH), ~/.ant/lib unless ANT_ARGS has -nouserlib, the
+//     -lib entries of ANT_ARGS, and CLASSPATH unless ANT_ARGS has
+//     -noclasspath;
+//   - the class path of the <taskdef> that loads Ivy (classpath,
+//     classpathref or a nested <classpath>), which counts only when Ivy is
+//     not on Ant's own class path: Ant's class loaders ask their parent
+//     first, and Ivy looks HttpClient up from the loader that loaded it.
+//
+// -lib on the command line, ~/.antrc and ant.conf, and jars that the build
+// downloads before it resolves, are not seen.
+func (b *build) ivyClient() string {
+	// In the launcher's order (Launcher.getJarArray in Ant 1.10.15):
+	// CLASSPATH, -lib, ~/.ant/lib, then $ANT_HOME/lib; the first Ivy wins.
+	var lib []string
+	args := strings.Fields(env("ANT_ARGS"))
+	userLib, classPath := true, true
+	for i, a := range args {
+		switch a {
+		case "-nouserlib":
+			userLib = false
+		case "-noclasspath":
+			classPath = false
+		case "-lib":
+			if i+1 < len(args) {
+				lib = append(lib, pathEntries(launcherPath(args[i+1]), true)...)
+			}
+		}
+	}
+	var core []string
+	if classPath {
+		core = append(core, pathEntries(launcherPath(env("CLASSPATH")), false)...)
+	}
+	core = append(core, lib...)
+	if h, err := userHome(); userLib && err == nil && h != "" {
+		core = append(core, jarsIn(filepath.Join(h, ".ant", "lib"))...)
+	}
+	if home := antHome(); home != "" {
+		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
+	}
+	task := b.ivyTaskClasspath()
+	loader := core
+	if !hasClass(core, ivyClass) {
+		loader = append(append([]string(nil), core...), task...)
+	}
+	if jar := firstWith(loader, ivyClass); jar != "" && !hasClass([]string{jar}, ivy25Class) {
+		return model.ClientIvy
+	}
+	if hasClass(loader, httpClientClass) {
+		return model.ClientIvyHTTPClient
+	}
+	return model.ClientIvy
+}
+
+func env(name string) string {
+	v, _ := lookupEnv(name)
+	return v
+}
+
+// antHome is ANT_HOME, else the installation of the ant on PATH: the
+// launcher script's parent folder, following links, or its libexec folder
+// (Homebrew installs a script that runs libexec/bin/ant). "" when unknown.
+func antHome() string {
+	if h := strings.TrimSpace(env("ANT_HOME")); h != "" {
+		return h
+	}
+	bin, err := lookPath("ant")
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(bin); err == nil {
+		bin = real
+	}
+	dir := filepath.Dir(filepath.Dir(bin))
+	for _, home := range []string{dir, filepath.Join(dir, "libexec")} {
+		if _, err := os.Stat(filepath.Join(home, "lib", "ant-launcher.jar")); err == nil {
+			return home
+		}
+	}
+	return ""
+}
+
+// launcherPath splits a path list as Ant's launcher splits -lib and the
+// class path: at the system's path separator.
+func launcherPath(list string) []string {
+	return strings.FieldsFunc(list, func(r rune) bool { return r == os.PathListSeparator })
+}
+
+// antPathTokens splits a path list as Ant's PathTokenizer splits a task's
+// path: at ';' and ':', and on Windows (dos) a one-letter part followed by
+// one that starts with \ or / is a drive letter.
+func antPathTokens(list string, dos bool) []string {
+	var parts []string
+	for _, f := range strings.FieldsFunc(list, func(r rune) bool { return r == ';' || r == ':' }) {
+		if f = strings.TrimSpace(f); f != "" {
+			parts = append(parts, f)
+		}
+	}
+	var out []string
+	for i := 0; i < len(parts); i++ {
+		t := parts[i]
+		if dos && len(t) == 1 && isLetter(t[0]) && i+1 < len(parts) && strings.ContainsAny(parts[i+1][:1], `\/`) {
+			t += ":" + parts[i+1]
+			i++
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func isLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+
+// pathEntries returns the jars and class folders of a path list's entries.
+// A folder stands for itself, and with jars for the jars in it too: Ant's
+// launcher reads -lib so, but not the class path (Launcher.addPath in Ant
+// 1.10).
+func pathEntries(entries []string, jars bool) []string {
+	var out []string
+	for _, e := range entries {
+		if fi, err := os.Stat(e); err == nil && fi.IsDir() {
+			out = append(out, e)
+			if jars {
+				out = append(out, jarsIn(e)...)
+			}
+		} else if err == nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func jarsIn(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".jar") {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
+}
+
+func hasClass(entries []string, class string) bool { return firstWith(entries, class) != "" }
+
+// firstWith returns the first jar or class folder that holds class.
+func firstWith(entries []string, class string) string {
+	for _, e := range entries {
+		if fi, err := os.Stat(e); err == nil && fi.IsDir() {
+			if _, err := os.Stat(filepath.Join(e, filepath.FromSlash(class))); err == nil {
+				return e
+			}
+			continue
+		}
+		r, err := zip.OpenReader(e)
+		if err != nil {
+			continue
+		}
+		found := false
+		for _, f := range r.File {
+			if f.Name == class {
+				found = true
+				break
+			}
+		}
+		r.Close()
+		if found {
+			return e
+		}
+	}
+	return ""
+}
+
+// ivyTaskClasspath returns the jars and folders of the class path of the
+// <taskdef> or <typedef> that defines Ivy's resolve task: Ant gives each
+// definition a class loader of its own, and shares one only through
+// loaderref, where the first definition's class path makes the loader
+// (ClasspathUtils.Delegate.getClassLoader in Ant 1.10). Without one that
+// defines resolve, the first that defines an Ivy task counts.
+func (b *build) ivyTaskClasspath() []string {
+	var ivy []*node
+	resolve := -1
+	for _, t := range b.taskdefs {
+		n := t.n
+		if !strings.Contains(n.attr("resource"), "org/apache/ivy") && !strings.Contains(n.attr("uri"), "org.apache.ivy") &&
+			!strings.HasPrefix(n.attr("classname"), "org.apache.ivy") {
+			continue
+		}
+		if resolve < 0 && (n.attr("classname") == "" || n.attr("classname") == "org.apache.ivy.ant.IvyResolve") {
+			resolve = len(ivy)
+		}
+		ivy = append(ivy, n)
+	}
+	if len(ivy) == 0 {
+		return nil
+	}
+	n := ivy[max(resolve, 0)]
+	if ref := n.attr("loaderref"); ref != "" {
+		for _, first := range ivy {
+			if first.attr("loaderref") == ref {
+				n = first
+				break
+			}
+		}
+	}
+	out := b.pathAttr(n.attr("classpath"))
+	if ref := n.attr("classpathref"); ref != "" {
+		out = append(out, b.pathRef(ref, map[string]bool{})...)
+	}
+	for _, c := range n.children {
+		if c.name == "classpath" {
+			out = append(out, b.pathElement(c, map[string]bool{})...)
+		}
+	}
+	return out
+}
+
+// pathAttr reads a path list attribute, relative to the project's basedir.
+func (b *build) pathAttr(list string) []string {
+	if list == "" {
+		return nil
+	}
+	expanded, unresolved := b.props.expand(list)
+	if unresolved != "" {
+		return nil
+	}
+	var entries []string
+	for _, e := range antPathTokens(expanded, runtime.GOOS == "windows") {
+		entries = append(entries, b.resolve(e))
+	}
+	return pathEntries(entries, false)
+}
+
+// resolve resolves a task's file name as Ant does: against the project's
+// basedir, also in an imported file.
+func (b *build) resolve(p string) string {
+	p = filepath.FromSlash(p)
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(b.basedir, p)
+}
+
+func (b *build) pathRef(id string, seen map[string]bool) []string {
+	def, ok := b.paths[id]
+	if !ok || seen[id] {
+		return nil
+	}
+	seen[id] = true
+	return b.pathElement(def.n, seen)
+}
+
+// pathElement reads an Ant path: its path, location and refid attributes,
+// and nested <pathelement>, <path> and <fileset> elements.
+func (b *build) pathElement(n *node, seen map[string]bool) []string {
+	var out []string
+	if ref := n.attr("refid"); ref != "" {
+		out = append(out, b.pathRef(ref, seen)...)
+	}
+	out = append(out, b.pathAttr(n.attr("path"))...)
+	if loc := n.attr("location"); loc != "" {
+		if expanded, unresolved := b.props.expand(loc); unresolved == "" {
+			out = append(out, pathEntries([]string{b.resolve(expanded)}, false)...)
+		}
+	}
+	for _, c := range n.children {
+		switch c.name {
+		case "pathelement", "path", "classpath":
+			out = append(out, b.pathElement(c, seen)...)
+		case "fileset":
+			out = append(out, b.fileset(c)...)
+		}
+	}
+	return out
+}
+
+// holds reports whether the if and unless attributes of a pattern let it
+// count (PatternSet.NameEntry.valid, PropertyHelper.testIfCondition in Ant
+// 1.10): a value of true, on or yes holds, false, off or no does not, and
+// any other value names a property that must be set.
+func (b *build) holds(n *node) bool {
+	test := func(attr string) bool {
+		v, _ := b.props.expand(n.attr(attr))
+		switch strings.ToLower(v) {
+		case "true", "on", "yes":
+			return true
+		case "false", "off", "no":
+			return false
+		}
+		_, set := b.props.lookup(v, true)
+		return set
+	}
+	if v := n.attr("if"); v != "" && !test("if") {
+		return false
+	}
+	if v := n.attr("unless"); v != "" && test("unless") {
+		return false
+	}
+	return true
+}
+
+// fileset returns the files of a <fileset dir="..."> that its includes
+// select and its excludes do not (the includes and excludes attributes and
+// nested <include name> and <exclude name>); with no includes, every file.
+// Patterns are Ant's, matched against the path below dir (antMatch).
+func (b *build) fileset(n *node) []string {
+	dir, unresolved := b.props.expand(n.attr("dir"))
+	if dir == "" || unresolved != "" {
+		return nil
+	}
+	dir = b.resolve(dir)
+	// Properties in the patterns are expanded; one that is not set stays
+	// as written, as in Ant.
+	expand := func(s string) string {
+		v, _ := b.props.expand(s)
+		return v
+	}
+	split := func(list string) []string {
+		return strings.FieldsFunc(expand(list), func(r rune) bool { return r == ',' || r == ' ' })
+	}
+	includes, excludes := split(n.attr("includes")), split(n.attr("excludes"))
+	// Includes that are all switched off select nothing, not everything
+	// (PatternSet.makeArray returns an empty list, not none).
+	declared := len(includes) > 0
+	for _, c := range n.children {
+		declared = declared || c.name == "include"
+		if !b.holds(c) {
+			continue
+		}
+		if name := expand(c.attr("name")); name != "" && c.name == "include" {
+			includes = append(includes, name)
+		} else if name != "" && c.name == "exclude" {
+			excludes = append(excludes, name)
+		}
+	}
+	if len(includes) == 0 && !declared {
+		includes = []string{"**"}
+	}
+	matches := func(patterns []string, rel string) bool {
+		for _, pat := range patterns {
+			if antMatch(pat, rel) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []string
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return nil
+		}
+		if rel = filepath.ToSlash(rel); matches(includes, rel) && !matches(excludes, rel) {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+// antMatch matches a path relative to a fileset's folder against an Ant
+// pattern (SelectorUtils.matchPath): ** is any number of folders, * and ?
+// stay within one name, and a pattern ending in / or \ ends in **.
+func antMatch(pattern, rel string) bool {
+	pattern = strings.ReplaceAll(pattern, `\`, "/")
+	if strings.HasSuffix(pattern, "/") {
+		pattern += "**"
+	}
+	pat := strings.Split(strings.Trim(pattern, "/"), "/")
+	names := strings.Split(rel, "/")
+	var match func(pat, names []string) bool
+	match = func(pat, names []string) bool {
+		if len(pat) == 0 {
+			return len(names) == 0
+		}
+		if pat[0] == "**" {
+			for i := 0; i <= len(names); i++ {
+				if match(pat[1:], names[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(names) == 0 {
+			return false
+		}
+		ok, _ := path.Match(pat[0], names[0])
+		return ok && match(pat[1:], names[1:])
+	}
+	return match(pat, names)
+}

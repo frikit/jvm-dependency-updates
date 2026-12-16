@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/edn"
@@ -88,6 +89,7 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 			}
 		}
 	}
+	var refused []string
 	if repos, ok := doc.Get("mvn/repos"); ok {
 		if repos.Kind != edn.Map {
 			return nil, ErrorAt(path, repos.Line, ":mvn/repos must be a map")
@@ -107,6 +109,11 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: repository %q has no literal :url; not used", path, id.Line, id.Str))
 				continue
 			}
+			// tools.deps checks the URL as written, before it parses it.
+			if refuseHTTP(u.Str) {
+				refused = append(refused, fmt.Sprintf("%q (%s)", id.Str, redact.URL(u.Str)))
+				continue
+			}
 			if m.Repositories, err = AddRepository(m.Repositories, id.Str, u.Str); err != nil {
 				p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %v", path, u.Line, err))
 			}
@@ -116,7 +123,54 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 		return nil, fmt.Errorf("%s: no dependencies declared in :deps or :aliases", path)
 	}
 	p.Modules = []model.Module{m}
+	refuse(p, &p.Modules[0], refused)
+	RefuseHTTP(p)
 	return p, nil
+}
+
+// refuseHTTP reports whether the Clojure CLI refuses the repository URL
+// raw: one that starts with http: while CLOJURE_CLI_ALLOW_HTTP_REPO is not
+// set (remote-repo in tools.deps' maven.clj).
+func refuseHTTP(raw string) bool {
+	_, allowed := os.LookupEnv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+	return !allowed && strings.HasPrefix(raw, "http:")
+}
+
+// refuse makes module m ask no repository, as the Clojure CLI asks none
+// when it refuses the repositories refused, with a warning for each.
+func refuse(p *model.Project, m *model.Module, refused []string) {
+	if len(refused) == 0 {
+		return
+	}
+	for _, r := range refused {
+		p.Warnings = append(p.Warnings, "repository "+r+": the Clojure CLI refuses http repositories unless CLOJURE_CLI_ALLOW_HTTP_REPO is set, and fails before it asks any repository; jvmup asks none")
+	}
+	m.Repositories, m.PluginRepositories = nil, nil
+	m.RepositoriesIncomplete = "the Clojure CLI refuses the http repository " + refused[0] + " unless CLOJURE_CLI_ALLOW_HTTP_REPO is set, and asks no repository"
+}
+
+// RefuseHTTP applies the Clojure CLI's refusal of http: repositories to a
+// Clojure CLI model, exported or read with --model: tools.deps throws
+// "Invalid repo url (http not supported)" for one unless
+// CLOJURE_CLI_ALLOW_HTTP_REPO is set (remote-repo in tools.deps'
+// maven.clj), and the CLI fails before it asks any repository. So jvmup asks
+// none of the module's repositories or plugin repositories, with a warning
+// per refused one, and what it would have looked up is unchecked. It runs
+// before any lookup.
+func RefuseHTTP(p *model.Project) {
+	if p.Tool != "clojure" {
+		return
+	}
+	for i := range p.Modules {
+		m := &p.Modules[i]
+		var refused []string
+		for _, r := range slices.Concat(m.Repositories, m.PluginRepositories) {
+			if refuseHTTP(r.URL) {
+				refused = append(refused, fmt.Sprintf("%q (%s)", r.ID, redact.URL(r.URL)))
+			}
+		}
+		refuse(p, m, refused)
+	}
 }
 
 func dependency(path string, lib, coord edn.Value) (model.Dependency, error) {
@@ -178,7 +232,10 @@ func Defaults() []model.Repository {
 }
 
 // AddRepository appends a repository, or replaces the URL of the one with the
-// same ID in place. Credentials in the URL are removed.
+// same ID in place. The user and password written into the URL stay, as
+// written: Leiningen and the Clojure CLI send them (observed with
+// Leiningen 2.13.1 and Clojure CLI 1.12.8.1686), and extract.MoveUserinfo
+// takes them out of the model for the lookups.
 func AddRepository(repos []model.Repository, id, raw string) ([]model.Repository, error) {
 	u, err := redact.Repository(raw)
 	if redact.Refused(err) {
@@ -187,7 +244,7 @@ func AddRepository(repos []model.Repository, id, raw string) ([]model.Repository
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return repos, fmt.Errorf("repository %q: unsupported URL", id)
 	}
-	r := model.Repository{ID: id, URL: u.String()}
+	r := model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), raw)}
 	for i := range repos {
 		if repos[i].ID == id {
 			repos[i] = r

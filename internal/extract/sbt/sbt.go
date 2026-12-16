@@ -7,20 +7,24 @@ package sbt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 //go:embed assets/JvmupExportPlugin.scala
@@ -68,6 +72,10 @@ type rawModule struct {
 	// UseCoursier is the project's useCoursier; nil where sbt has none
 	// (sbt 2).
 	UseCoursier *bool `json:"useCoursier"`
+	// Root marks the build's root project.
+	Root bool `json:"root"`
+	// Build is the URI of the project's build.
+	Build string `json:"build"`
 }
 
 // rawCross is a module evaluated at another crossScalaVersions entry.
@@ -133,6 +141,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if opts.SkipBuildConfig || os.WriteFile(creds, nil, 0o600) != nil {
 		creds = ""
 	}
+	projectCreds := filepath.Join(tmp, projectCredentialsFile)
+	if creds == "" || os.WriteFile(projectCreds, nil, 0o600) != nil {
+		projectCreds = ""
+	}
 	// The same for the proxy properties of sbt's JVM, which may hold a
 	// proxy password.
 	proxy := filepath.Join(tmp, extract.ProxyFile)
@@ -194,13 +206,223 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		p.Build.ProxyProperties = props
 	}
-	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
-	// sbt-scalafmt downloads it with coursier whatever useCoursier says
-	// (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6); the row
-	// joins the meta-build's module, and so its repositories, when there is
-	// one.
-	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories, false))
+	var own map[string][]sbtCredential
+	if projectCreds != "" {
+		own = readProjectCredentials(projectCreds)
+	}
+	addScalafmt(p, dir, &raw, own)
 	return p, nil
+}
+
+// addScalafmt adds the scalafmt of dir's .scalafmt.conf to p, in modules
+// of its own. sbt-scalafmt downloads it with coursier whatever useCoursier
+// says (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6), from
+// the resolvers and credentials of the project it formats, not the
+// meta-build's: a resolver only in build.sbt was asked for scalafmt-core,
+// one only in project/plugins.sbt was not, and one only in a subproject
+// was asked when sbt formatted that subproject (observed with sbt 1.12.15
+// and sbt-scalafmt 2.6.2). So there is one lookup per set of repositories
+// among the projects: the root project's first, in scalafmtModule, and
+// each other set in a module named after its first project (and its
+// build, when a project of another build has the same name). An export
+// without projects uses the meta-build's repositories.
+//
+// sbt-scalafmt before 2.6 hands scalafmt-dynamic only the Maven resolvers
+// of fullResolvers (FormatSession in sbt-scalafmt 2.5.6), and
+// scalafmt-dynamic's coursier asks them after its own default repositories:
+// Maven Central, or those COURSIER_REPOSITORIES lists, which jvmup does not
+// read (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6).
+func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]sbtCredential) {
+	d, warning := extract.Scalafmt(dir)
+	if warning != "" {
+		p.Warnings = append(p.Warnings, warning)
+	}
+	if d == nil {
+		return
+	}
+	d.Group, d.Artifact = scalafmtArtifact(raw, d.Version)
+	plugin := scalafmtPlugin(raw)
+	dynamic := plugin != "" && version.Compare(plugin, "2.6.0") < 0
+	incomplete := ""
+	_, coursierRepos := os.LookupEnv("COURSIER_REPOSITORIES")
+	if dynamic && coursierRepos {
+		incomplete = "sbt-scalafmt " + plugin + " also asks the repositories COURSIER_REPOSITORIES lists, which jvmup does not read"
+	}
+	// creds[i] is what sbt-scalafmt before 2.6 sends to repos[i]: the
+	// first of the project's own credentials whose host is the
+	// repository's, compared as written (scalafmt-dynamic's
+	// CoursierDependencyDownloader in 3.10.0), on the first request; nil
+	// for none. Observed with sbt 1.12.15 and sbt-scalafmt 2.5.6: a
+	// subproject does not send the root project's; with sbt 1.11.7 and
+	// sbt-scalafmt 2.5.6, credentials for LOCALHOST and then localhost sent
+	// the second. Only the repositories sbt-scalafmt passes from
+	// fullResolvers get them, not the Central coursier asks by default.
+	type set struct {
+		project string
+		repos   []model.Repository
+		creds   []*sbtCredential
+	}
+	var sets []set
+	add := func(project string, rs []rawRepo, cs []sbtCredential) {
+		r := repos(rs, false)
+		defaults := 0
+		if dynamic {
+			r = slices.DeleteFunc(r, func(r model.Repository) bool { return r.Ivy() })
+			if !coursierRepos {
+				// coursier's own Central, which it asks first, answers
+				// for the same URL from fullResolvers.
+				central := strings.TrimRight(model.MavenCentral.URL, "/")
+				r = slices.DeleteFunc(r, func(r model.Repository) bool { return strings.TrimRight(r.URL, "/") == central })
+				r = append([]model.Repository{model.MavenCentral}, r...)
+				defaults = 1
+			}
+		}
+		creds := make([]*sbtCredential, len(r))
+		for i := defaults; i < len(r); i++ {
+			u, err := url.Parse(r[i].URL)
+			if !dynamic || err != nil {
+				continue
+			}
+			for j := range cs {
+				if cs[j].Host == u.Hostname() {
+					creds[i] = &cs[j]
+					break
+				}
+			}
+		}
+		for _, s := range sets {
+			if slices.Equal(s.repos, r) && slices.EqualFunc(s.creds, creds, func(a, b *sbtCredential) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }) {
+				return
+			}
+		}
+		sets = append(sets, set{project, r, creds})
+	}
+	builds := map[string]int{}
+	for _, m := range raw.Modules {
+		builds[m.Name]++
+	}
+	// sbt gives canonical paths.
+	base := dir
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		base = real
+	}
+	label := func(m rawModule) string {
+		if builds[m.Name] < 2 || m.Build == "" {
+			return m.Name
+		}
+		u, err := url.Parse(m.Build)
+		if err != nil || u.Scheme != "file" {
+			return m.Name + " in " + m.Build
+		}
+		p := u.Path
+		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:] // file:/C:/x/ on Windows
+		}
+		b := filepath.FromSlash(p)
+		if rel, err := filepath.Rel(base, b); err == nil {
+			b = rel
+		}
+		if b == "." {
+			return m.Name
+		}
+		return m.Name + " in " + filepath.ToSlash(b)
+	}
+	for _, m := range raw.Modules {
+		if m.Root {
+			add(label(m), m.Repositories, own[projectKey(m.Build, m.Name)])
+		}
+	}
+	for _, m := range raw.Modules {
+		add(label(m), m.Repositories, own[projectKey(m.Build, m.Name)])
+	}
+	if len(sets) == 0 {
+		add("", raw.Meta.Repositories, nil)
+	}
+	withCreds := slices.ContainsFunc(sets, func(s set) bool { return slices.ContainsFunc(s.creds, func(c *sbtCredential) bool { return c != nil }) })
+	for i, s := range sets {
+		name := scalafmtModule
+		if i > 0 {
+			name = strings.TrimSuffix(scalafmtModule, ")") + ", " + s.project + ")"
+		}
+		rs := s.repos
+		if dynamic {
+			// scalafmt-dynamic's own coursier reads them; the credentials
+			// of a set go to its repositories alone, so a repository of
+			// another set has another scope.
+			rs = slices.Clone(rs)
+			for j := range rs {
+				rs[j].Client = model.ClientScalafmtDynamic
+				if i > 0 && withCreds {
+					rs[j].Scope = s.project
+				}
+				c := s.creds[j]
+				if c == nil || c.Username == "" {
+					continue
+				}
+				u, _ := url.Parse(rs[j].URL)
+				if p.Build == nil {
+					p.Build = &model.BuildConfig{}
+				}
+				p.Build.Credentials = append(p.Build.Credentials, model.Credential{RepositoryID: rs[j].ID, RepositoryScope: rs[j].Scope, RepositoryURL: rs[j].URL, Host: strings.ToLower(u.Host),
+					Username: c.Username, Password: c.Password, Client: model.ClientScalafmtDynamic, CoursierRedirects: true,
+					Source: "sbt-scalafmt's credentials for host " + c.Host + " of project " + cmp.Or(s.project, "root")})
+			}
+		}
+		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: rs, RepositoriesIncomplete: incomplete})
+	}
+}
+
+// fileURI is the URI sbt gives the build in folder dir: file:/C:/x/ on
+// Windows.
+func fileURI(dir string) string {
+	p := filepath.ToSlash(dir)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file:" + strings.TrimSuffix(p, "/") + "/"
+}
+
+// scalafmtPlugin returns the version of sbt-scalafmt in the meta-build, or
+// "".
+func scalafmtPlugin(raw *rawExport) string {
+	plugin := ""
+	for _, d := range raw.Meta.Dependencies {
+		if d.Group == "org.scalameta" && d.Name == "sbt-scalafmt" {
+			plugin = d.Version
+		}
+	}
+	return plugin
+}
+
+// scalafmtArtifact returns the scalafmt-core that sbt-scalafmt fetches for
+// scalafmt version v: the one its scalafmt-dynamic picks (Dependency in
+// scalafmt-dynamic 3.5.9, 3.10.0 and 3.11.4), which is built for Scala 2.12
+// in sbt-scalafmt for sbt 1, for 2.13 in sbt-scalafmt 2.5 for sbt 2, and for
+// Scala 3 from sbt-scalafmt 2.6 for sbt 2, where scalafmt before 3.11.1 is
+// fetched for 2.13 (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6, sbt
+// 1.12.15 and 2.6.2, sbt 2.1.2 and 2.5.6 and 2.6.2).
+func scalafmtArtifact(raw *rawExport, v string) (group, artifact string) {
+	group = "org.scalameta"
+	known := v != "" && !strings.Contains(v, "${")
+	before := func(o string) bool { return known && version.Compare(v, o) < 0 }
+	if before("2.0.0-RC2") {
+		group = "com.geirsson"
+	}
+	scala := "2.12"
+	switch {
+	case before("0.7.0"):
+		scala = "2.11"
+	case before("2.1.2"):
+	case strings.HasPrefix(raw.SbtVersion, "2."):
+		plugin := scalafmtPlugin(raw)
+		switch {
+		case plugin != "" && version.Compare(plugin, "2.6.0") < 0, before("3.11.1"):
+			scala = "2.13"
+		default:
+			scala = "3"
+		}
+	}
+	return group, "scalafmt-core_" + scala
 }
 
 // ivy reports whether a project resolves with Ivy (useCoursier := false),
@@ -212,6 +434,11 @@ func ivy(useCoursier *bool) bool { return useCoursier != nil && !*useCoursier }
 
 // metaModule names the module of sbt itself and its plugins.
 const metaModule = "project (sbt build)"
+
+// scalafmtModule names the module of scalafmt (addScalafmt); another set of
+// repositories adds ", <project>" inside the parentheses. No sbt project
+// can have these names.
+const scalafmtModule = "scalafmt (sbt-scalafmt)"
 
 func toModel(dir string, raw *rawExport) *model.Project {
 	p := &model.Project{
@@ -358,8 +585,12 @@ func crossVersion(c string) string {
 }
 
 // repos returns the repositories of a project; ivy marks them as read
-// through Ivy (model.Repository's ChallengeCharset).
+// through Ivy (model.Repository's Client).
 func repos(rs []rawRepo, ivy bool) []model.Repository {
+	client := ""
+	if ivy {
+		client = model.ClientIvy
+	}
 	var out []model.Repository
 	seen := map[string]bool{}
 	for _, r := range rs {
@@ -371,7 +602,7 @@ func repos(rs []rawRepo, ivy bool) []model.Repository {
 		if r.ID == "public" && strings.Contains(u, "repo1.maven.org") {
 			r.ID = "central"
 		}
-		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout, ChallengeCharset: ivy})
+		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout, Client: client})
 	}
 	return out
 }

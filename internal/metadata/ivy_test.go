@@ -1,0 +1,201 @@
+package metadata
+
+import (
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// ivyRepo answers every request without credentials with status and
+// challenge, and records the Authorization of each request (nil for none).
+func ivyRepo(t *testing.T, status int, challenge string) (*httptest.Server, func() [][]string) {
+	var mu sync.Mutex
+	var seen [][]string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got []string
+		for _, v := range r.Header.Values("Authorization") {
+			got = append(got, basicHex(v))
+		}
+		mu.Lock()
+		seen = append(seen, got)
+		mu.Unlock()
+		if len(got) == 0 {
+			// A newline separates header fields.
+			for c := range strings.SplitSeq(challenge, "\n") {
+				if c != "" {
+					w.Header().Add("WWW-Authenticate", c)
+				}
+			}
+			w.WriteHeader(status)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return s, func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([][]string(nil), seen...)
+	}
+}
+
+// Ivy's <credentials> go out only after a 401, and only the entry whose
+// realm is exactly the challenge's; an entry without a realm answers a
+// challenge that names none. A host has one entry per realm (#43;
+// observed with Ant 1.10.18 and Ivy 2.5.3 and 2.6.0, with the JDK and
+// with HttpClient 4.5.14, and with Groovy 6.0.1).
+func TestIvyCredentialsFollowTheRealm(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	entry := func(realm, user, pass string) model.Credential {
+		return model.Credential{Host: "127.0.0.1", Realm: realm, Username: user, Password: pass, Ivy: true, Source: "ivysettings.xml credentials for host 127.0.0.1"}
+	}
+	creds := []model.Credential{entry("R", wireUser, wirePass), entry("S", "v", "q"), entry("", "w", "x"), entry("S", "v2", "q2")}
+	hexOf := func(s string) string { return hex.EncodeToString([]byte(s)) }
+	r := wireHex(latin1Bytes, wireUser, wirePass)
+	for _, tc := range []struct {
+		name, client, challenge string
+		status                  int
+		want                    [][]string
+		note                    string
+	}{
+		{"the realm of an entry", model.ClientIvy, `Basic realm="R"`, 401, [][]string{nil, {r}}, ""},
+		{"the last entry of a realm", model.ClientIvy, `Basic realm="S"`, 401, [][]string{nil, {hexOf("v2:q2")}}, ""},
+		{"no realm", model.ClientIvy, `Basic`, 401, [][]string{nil, {hexOf("w:x")}}, ""},
+		{"an empty realm", model.ClientIvy, `Basic realm=""`, 401, [][]string{nil, {hexOf("w:x")}}, ""},
+		{"another realm", model.ClientIvy, `Basic realm="Other"`, 401, [][]string{nil},
+			`Ivy sends an entry only for exactly the realm of the challenge; the entries for this host are for "R", "S", no realm and the repository asked for realm "Other"`},
+		{"realms are case-sensitive", model.ClientIvy, `Basic realm="r"`, 401, [][]string{nil}, `asked for realm "r"`},
+		{"UTF-8 at once when the challenge asks", model.ClientIvy, `Basic realm="R", charset="UTF-8"`, 401, [][]string{nil, {wireHex(utf8Bytes, wireUser, wirePass)}}, ""},
+		{"HttpClient: US-ASCII", model.ClientIvyHTTPClient, `Basic realm="R", charset="UTF-8"`, 401, [][]string{nil, {wireHex(asciiBytes, wireUser, wirePass)}}, ""},
+		{"not after a 403", model.ClientIvy, `Basic realm="R"`, 403, [][]string{nil}, ""},
+		{"not after a 404", model.ClientIvy, "", 404, [][]string{nil}, ""},
+		{"not to another scheme", model.ClientIvy, `Bearer realm="R"`, 401, [][]string{nil}, "asked for no Basic authentication"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := ivyRepo(t, tc.status, tc.challenge)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
+			// The metadata, then the same for the directory listing when it was found.
+			if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) || len(got) > len(tc.want) && !reflect.DeepEqual(got[len(tc.want):], tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+		})
+	}
+}
+
+// Ivy's entries never go to a repository the build reads otherwise, such as
+// one of the Resolver Ant tasks on the same host, and JVMUP_REPO_<ID>_*
+// still wins, sent at once.
+func TestIvyCredentialsOnlyForIvy(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	srv, seen := ivyRepo(t, 401, `Basic realm="R"`)
+	build := &model.BuildConfig{Credentials: []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "u", Password: "p", Ivy: true, Source: "src"}}}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: build})
+	c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+	if got := seen(); !reflect.DeepEqual(got, [][]string{nil}) {
+		t.Errorf("Authorization %q, want none", got)
+	}
+	// An entry without a realm waits for the challenge too, and does not
+	// answer one that names a realm.
+	noRealm := &model.BuildConfig{Credentials: []model.Credential{{Host: "127.0.0.1", Username: "w", Password: "x", Ivy: true, Source: "src"}}}
+	c = NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: noRealm})
+	c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}, "g", "a")
+	if got := seen()[1:]; !reflect.DeepEqual(got, [][]string{nil}) {
+		t.Errorf("Authorization %q, want none", got)
+	}
+	t.Setenv("JVMUP_REPO_CORP_USERNAME", "e")
+	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "v")
+	c = NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: build})
+	c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}, "g", "a")
+	if got, want := seen()[2:3], [][]string{{hex.EncodeToString([]byte("e:v"))}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Authorization %q, want %q", got, want)
+	}
+}
+
+// Ivy in Ant and Groovy Grape reads no settings.xml: neither its mirrors
+// nor its servers apply to the repositories it reads, while the Resolver
+// Ant tasks and JBang, read by the same tools, use both (#43; observed
+// with Ant 1.10.18 and Ivy 2.5.3, and Groovy 6.0.1).
+func TestIvyReadsNoSettingsXML(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	repo, seenRepo := ivyRepo(t, 401, `Basic realm="r"`)
+	mirror, seenMirror := ivyRepo(t, 401, `Basic realm="r"`)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": fmt.Sprintf(`<settings>
+<servers><server><id>corp</id><username>sx</username><password>sy</password></server></servers>
+<mirrors><mirror><id>mir</id><mirrorOf>*</mirrorOf><url>%s/mirror/</url></mirror></mirrors></settings>`, mirror.URL)})
+	for _, tool := range []string{"ant", "scripts"} {
+		for _, client := range []string{model.ClientIvy, model.ClientIvyHTTPClient, ""} {
+			t.Run(tool+" "+client, func(t *testing.T) {
+				beforeRepo, beforeMirror := len(seenRepo()), len(seenMirror())
+				c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tool})
+				_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repo.URL + "/m2/", Client: client}, "g", "a")
+				gotRepo, gotMirror := seenRepo()[beforeRepo:], seenMirror()[beforeMirror:]
+				if client == "" {
+					// The tool's other resolver: the mirror, with the server's credentials.
+					if len(gotRepo) != 0 || len(gotMirror) == 0 {
+						t.Errorf("repository %q, mirror %q: want the mirror", gotRepo, gotMirror)
+					}
+					return
+				}
+				if len(gotMirror) != 0 || !reflect.DeepEqual(gotRepo, [][]string{nil}) {
+					t.Errorf("repository %q, mirror %q: want the repository, without credentials", gotRepo, gotMirror)
+				}
+				name := map[string]string{"ant": "Ivy", "scripts": "Groovy Grape"}[tool]
+				if err == nil || !strings.Contains(err.Error(), "settings.xml mirror mir not used: "+name+" does not read settings.xml mirrors") {
+					t.Errorf("error %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A POM is read once per client for each way the tool reads the
+// repository: an sbt build's Ivy and coursier send the same credentials as
+// different bytes, so a POM that Ivy cannot read (a 401) is still read for
+// coursier, and its relocation found (#43).
+func TestPOMCachePerClient(t *testing.T) {
+	const pom = `<project><distributionManagement><relocation><groupId>g2</groupId></relocation></distributionManagement></project>`
+	utf8 := wireHex(utf8Bytes, wireUser, wirePass)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if basicHex(r.Header.Get("Authorization")) != utf8 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, pom)
+	}))
+	t.Cleanup(srv.Close)
+	cred := model.Credential{Host: strings.TrimPrefix(srv.URL, "http://"), Username: wireUser, Password: wirePass, Source: "src"}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+	ivy := model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}
+	if _, err := c.Relocation(t.Context(), ivy, "g", "a", "1"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("Ivy: error %v, want a 401", err)
+	}
+	coursier := ivy
+	coursier.Client = ""
+	rel, err := c.Relocation(t.Context(), coursier, "g", "a", "1")
+	if err != nil || rel == nil || rel.Group != "g2" {
+		t.Errorf("coursier: relocation %v, error %v", rel, err)
+	}
+}

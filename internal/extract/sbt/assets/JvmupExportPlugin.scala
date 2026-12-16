@@ -23,21 +23,31 @@ object JvmupExportPlugin extends AutoPlugin {
         val sv = opt(scalaVersion).getOrElse("")
         val sbv = opt(scalaBinaryVersion).getOrElse("")
         val deps = opt(libraryDependencies).getOrElse(Nil).map(m => JvmupJson.module(m, sv, sbv))
+        // sbt resolves with fullResolvers (coursierResolvers and Ivy take
+        // them, less the inter-project resolver, which JvmupJson.repos
+        // leaves out): with sbt.override.build.repos=true the repositories
+        // file (~/.sbt/repositories) replaces the build's, and a build may
+        // add to them. Where that task fails, as sbt defines it.
         val repos: Seq[Resolver] =
-          // As sbt's fullResolvers: with sbt.override.build.repos=true the
-          // repositories file (~/.sbt/repositories) replaces the build's.
-          (if (opt(overrideBuildResolvers).getOrElse(false))
-            try {
-              val (s1, rs) = e.runTask(ref / bootResolvers, s)
-              s = s1
-              rs
-            } catch { case _: Throwable => None }
-          else None).getOrElse {
-            try {
-              val (s1, rs) = e.runTask(ref / externalResolvers, s)
-              s = s1
-              rs
-            } catch { case _: Throwable => opt(resolvers).getOrElse(Nil) }
+          try {
+            val (s1, rs) = e.runTask(ref / fullResolvers, s)
+            s = s1
+            rs
+          } catch {
+            case _: Throwable =>
+              (if (opt(overrideBuildResolvers).getOrElse(false))
+                try {
+                  val (s1, rs) = e.runTask(ref / bootResolvers, s)
+                  s = s1
+                  rs
+                } catch { case _: Throwable => None }
+              else None).getOrElse {
+                try {
+                  val (s1, rs) = e.runTask(ref / externalResolvers, s)
+                  s = s1
+                  rs
+                } catch { case _: Throwable => opt(resolvers).getOrElse(Nil) }
+              }
           }
         JvmupJson.obj(Seq(
           "name" -> JvmupJson.q(ref.project),
@@ -46,7 +56,12 @@ object JvmupExportPlugin extends AutoPlugin {
           "dependencies" -> deps.mkString("[", ",", "]"),
           "repositories" -> JvmupJson.repos(repos),
           "crossBuilds" -> cross.getOrElse(ref, Nil).mkString("[", ",", "]"),
-          "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" })
+          "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" }),
+          // The root project of the build jvmup runs in: sbt-scalafmt
+          // downloads scalafmt from its resolvers.
+          "root" -> (try { ref.build == e.structure.root && ref.project == e.structure.rootProject(ref.build) } catch { case NonFatal(_) => false }).toString,
+          // Tells apart projects of the same name in different builds.
+          "build" -> JvmupJson.q(ref.build.toString)
         ))
       }
       val json = JvmupJson.obj(Seq(
@@ -57,6 +72,7 @@ object JvmupExportPlugin extends AutoPlugin {
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
+      s = JvmupCredentials.writeProjects(e, s, refs, new File(file(out).getParentFile, "project-credentials.json"))
       JvmupProxy.write(new File(file(out).getParentFile, "proxy.json"))
       s
     }
@@ -90,6 +106,45 @@ object JvmupCredentials {
     } catch { case NonFatal(_) => }
     s
   }
+
+  // Each project's own credentials, in order, as sbt-scalafmt before 2.6
+  // hands them to scalafmt-dynamic: credentials files loaded, an unreadable
+  // one skipped (sbt-scalafmt's CredentialsUtils.toDirect in a Try).
+  def writeProjects(e: Extracted, s0: State, refs: Seq[ProjectRef], file: File): State = {
+    var s = s0
+    if (!file.isFile) return s
+    try {
+      val entries = refs.map { ref =>
+        val cs = try {
+          val (s1, cs) = e.runTask(ref / credentials, s)
+          s = s1
+          cs.flatMap(c => toDirect(c).flatMap(direct))
+        } catch { case NonFatal(_) => Nil }
+        JvmupJson.obj(Seq(
+          "build" -> JvmupJson.q(ref.build.toString),
+          "project" -> JvmupJson.q(ref.project),
+          "credentials" -> cs.mkString("[", ",", "]")
+        ))
+      }
+      java.nio.file.Files.write(file.toPath, entries.mkString("[", ",", "]").getBytes("UTF-8"))
+    } catch { case NonFatal(_) => }
+    s
+  }
+
+  // Credentials.toDirect of sbt 1, IvyCredentials.toDirect of sbt 2,
+  // looked up by name so that the plugin compiles for both.
+  private lazy val toDirectMethod: Option[(AnyRef, java.lang.reflect.Method)] =
+    Seq("sbt.librarymanagement.ivy.Credentials$", "sbt.internal.librarymanagement.ivy.IvyCredentials$").iterator.flatMap { name =>
+      try {
+        val c = Class.forName(name, true, getClass.getClassLoader)
+        c.getMethods.find(m => m.getName == "toDirect" && m.getParameterCount == 1).map(m => (c.getField("MODULE$").get(null), m))
+      } catch { case NonFatal(_) => None }
+    }.toSeq.headOption
+
+  private def toDirect(c: AnyRef): Option[AnyRef] =
+    toDirectMethod.flatMap { case (o, m) =>
+      try Option(m.invoke(o, c)) catch { case NonFatal(_) => None }
+    }
 
   // sbt 1 and sbt 2 have different DirectCredentials classes with the same
   // accessors. allCredentials holds only direct credentials.

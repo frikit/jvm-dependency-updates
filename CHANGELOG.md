@@ -6,6 +6,57 @@ change behaviour.
 
 ## Unreleased
 
+## 0.14.0 — 2026-12-16
+
+### Security
+
+- Credentials from a repository URL's userinfo go only to that
+  repository's origin (scheme, host and port). A 401 from elsewhere, after a
+  redirect, gets nothing. Ivy's JDK transport follows redirects only to the
+  same scheme, and stops at a 308, as Ivy does (#43).
+
+### Changed
+
+- New model field `client` on a repository: `ivy`, `ivy-httpclient` or
+  `scalafmt-dynamic`, for a repository the build tool reads with another
+  client than its usual one. It decides how credentials are sent. jvmup
+  0.13.0 and earlier ignore it (#43).
+
+### Fixed
+
+- Leiningen, the Clojure CLI and JBang: the userinfo of a repository URL
+  is sent as these tools send it: percent-decoded, as ISO-8859-1, after the
+  401. Before, their exporters dropped it. tools.deps refuses `http:`
+  repositories. When a Clojure CLI build declares one, its module asks no
+  repository, as the Clojure CLI asks none, and its dependencies are
+  unchecked, with a warning. This also applies in `jvmup check --model`
+  (#43).
+- Ant's Ivy: `<credentials>` are sent only after a 401 whose realm
+  matches, and each realm of a host keeps its own entry, as Ivy's
+  `CredentialsStore` does. When Apache HttpClient is on the Ivy class path
+  (Ant's lib folders and the `<taskdef>` class path, read as Ant reads
+  them), credentials go as US-ASCII. Basic or Digest is chosen as
+  HttpClient 4.5 chooses it (#43).
+- Ivy settings are read as Ivy reads them: properties (with `override`,
+  `ifset` and `unlessset`), includes, Ivy's stock resolvers, `dual`
+  resolvers and `<modules>` rules (#43).
+- Groovy Grape no longer gets `settings.xml` mirrors and servers. It reads
+  the Ivy settings Groovy reads (`grape.config`, or `grapeConfig.xml` in
+  `grape.root`, `groovy.root` or `~/.groovy`) and asks the repositories of
+  the `downloadGrapes` chain. A grab is marked unchecked, not missing, in two
+  cases: Ivy might route it elsewhere, or Groovy uses another Grape engine
+  (#43).
+- `WWW-Authenticate` and `Proxy-Authenticate` are parsed with one strict
+  RFC 9110 parser. A malformed challenge is ignored, as the build tools
+  ignore it (#43).
+- sbt: scalafmt is looked up as sbt-scalafmt fetches it, with coursier.
+  The lookup uses the formatted project's `fullResolvers` and credentials,
+  once for each set of resolvers. It no longer uses the meta-build's Ivy
+  encoding. Before sbt-scalafmt 2.6:
+  - only the project's own credentials are sent;
+  - they are bound to their repository's URL;
+  - hosts are matched as written (#43).
+
 ## 0.13.0 — 2026-12-16
 
 ### Security

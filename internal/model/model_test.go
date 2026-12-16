@@ -195,3 +195,30 @@ func TestRepositoryIvy(t *testing.T) {
 		}
 	}
 }
+
+// The client a build tool reads a repository with is part of the model, so
+// that a model saved by jvmup export and checked later sends credentials
+// as the tool does (#43); it is left out when it is the tool's usual one.
+func TestRepositoryClientJSON(t *testing.T) {
+	for _, tc := range []struct {
+		repo Repository
+		json string
+		ivy  bool
+	}{
+		{Repository{ID: "corp", URL: "https://repo.example.com/m2/"}, `{"id":"corp","url":"https://repo.example.com/m2/"}`, false},
+		{Repository{ID: "corp", URL: "https://repo.example.com/m2/", Client: ClientIvy}, `{"id":"corp","url":"https://repo.example.com/m2/","client":"ivy"}`, true},
+		{Repository{ID: "corp", URL: "https://repo.example.com/m2/", Client: ClientIvyHTTPClient}, `{"id":"corp","url":"https://repo.example.com/m2/","client":"ivy-httpclient"}`, true},
+	} {
+		data, err := json.Marshal(tc.repo)
+		if err != nil || string(data) != tc.json {
+			t.Errorf("%+v: %s %v, want %s", tc.repo, data, err, tc.json)
+		}
+		var back Repository
+		if err := json.Unmarshal(data, &back); err != nil || back != tc.repo {
+			t.Errorf("%s: read back %+v %v", data, back, err)
+		}
+		if back.ReadByIvy() != tc.ivy {
+			t.Errorf("%s: ReadByIvy %v", data, back.ReadByIvy())
+		}
+	}
+}

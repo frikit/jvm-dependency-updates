@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 const sample = `{"sbtVersion":"1.9.9","modules":[{"name":"core","scalaVersion":"2.13.12","scalaBinaryVersion":"2.13",
@@ -118,7 +119,8 @@ func TestExportInTempDirWithSpaces(t *testing.T) {
 	})
 }
 
-// The scalafmt version goes to the meta-build, looked up in its resolvers.
+// The scalafmt version goes to a module of its own, looked up in the
+// project's resolvers, as the scalafmt-core that sbt 1 fetches.
 func TestScalafmtVersion(t *testing.T) {
 	dir := t.TempDir()
 	conf := filepath.Join(dir, ".scalafmt.conf")
@@ -132,7 +134,7 @@ func TestScalafmtVersion(t *testing.T) {
 	}
 	meta := p.Modules[len(p.Modules)-1]
 	d := meta.Dependencies[len(meta.Dependencies)-1]
-	if meta.Name != metaModule || len(meta.Repositories) != 1 || d.Artifact != "scalafmt-core_2.13" || d.Name != "scalafmt" || d.Version != "3.8.3" ||
+	if meta.Name != scalafmtModule || len(meta.Dependencies) != 1 || len(meta.Repositories) != 1 || d.Artifact != "scalafmt-core_2.12" || d.Name != "scalafmt" || d.Version != "3.8.3" ||
 		d.Kind != "build" || d.Source == nil || d.Source.File != conf || d.Source.Line != 2 {
 		t.Fatalf("meta module %+v", meta)
 	}
@@ -217,14 +219,322 @@ func TestIvy(t *testing.T) {
 	}
 	got := map[string]bool{}
 	for _, m := range toModel("/build", &raw).Modules {
-		got[m.Name] = m.Repositories[0].ChallengeCharset
+		got[m.Name] = m.Repositories[0].Client == model.ClientIvy
 	}
 	if want := map[string]bool{"a": true, "b": false, "c": false, metaModule: false}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Ivy repositories %v, want %v", got, want)
 	}
 	f := false
 	raw.Meta.UseCoursier = &f
-	if m := toModel("/build", &raw).Modules[3]; m.Name != metaModule || !m.Repositories[0].ChallengeCharset {
+	if m := toModel("/build", &raw).Modules[3]; m.Name != metaModule || m.Repositories[0].Client != model.ClientIvy {
 		t.Errorf("a meta-build with useCoursier := false: %+v", m)
+	}
+}
+
+// sbt-scalafmt downloads scalafmt with coursier from the resolvers and
+// credentials of the project it formats, not the meta-build's: a resolver
+// only in build.sbt was asked for scalafmt-core, one only in
+// project/plugins.sbt was not, and credentials from either were sent
+// (observed with sbt 1.12.15 and sbt-scalafmt 2.6.2). The row is in a
+// module of its own with the root project's repositories, read by
+// coursier whatever useCoursier says (#43); a subproject with other
+// resolvers has its own (TestScalafmtPerRepositories).
+func TestScalafmtRepositories(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.8.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const export = `{"sbtVersion":"1.12.15",
+		"modules":[{"name":"core","repositories":[{"id":"sub","url":"https://sub.example.com/m2/"}]},
+			{"name":"app","root":true,"repositories":[{"id":"corp","url":"https://repo.example.com/m2/"}]}],
+		"meta":{"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],
+			"repositories":[{"id":"plugins","url":"https://plugins.example.com/m2/"}]}}`
+	for _, tc := range []struct {
+		name        string
+		useCoursier bool
+		noRoot      bool
+		want        string
+	}{
+		{"coursier", true, false, "https://repo.example.com/m2/"},
+		{"Ivy", false, false, "https://repo.example.com/m2/"},
+		// An export without projects: the meta-build's repositories.
+		{"no projects", true, true, "https://plugins.example.com/m2/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw rawExport
+			if err := json.Unmarshal([]byte(export), &raw); err != nil {
+				t.Fatal(err)
+			}
+			raw.Modules[0].Repositories = raw.Modules[1].Repositories
+			raw.Meta.UseCoursier = &tc.useCoursier
+			for i := range raw.Modules {
+				raw.Modules[i].UseCoursier = &tc.useCoursier
+			}
+			if tc.noRoot {
+				raw.Modules = nil
+			}
+			p := toModel(dir, &raw)
+			addScalafmt(p, dir, &raw, nil)
+			var rows []string
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if d.Name != "scalafmt" {
+						continue
+					}
+					rows = append(rows, m.Name)
+					if len(m.Repositories) != 1 || m.Repositories[0].URL != tc.want || m.Repositories[0].Client != "" {
+						t.Errorf("scalafmt looked up in %+v, want %s through coursier", m.Repositories, tc.want)
+					}
+				}
+			}
+			if want := []string{scalafmtModule}; !reflect.DeepEqual(rows, want) {
+				t.Errorf("scalafmt rows in %q, want %q", rows, want)
+			}
+		})
+	}
+}
+
+// sbt-scalafmt fetches the scalafmt-core artifact that its
+// scalafmt-dynamic picks: built for Scala 2.12 on sbt 1, and on sbt 2
+// for Scala 2.13 (sbt-scalafmt 2.5) or, from sbt-scalafmt 2.6, for Scala
+// 3 from scalafmt 3.11.1 and 2.13 before; scalafmt before 2.1.2 for 2.12
+// and before 0.7.0 for 2.11, under com.geirsson before 2.0.0-RC2. Observed
+// with sbt 1.11.7 (sbt-scalafmt 2.5.6), 1.12.15 (2.6.2) and 2.1.2 (2.5.6
+// and 2.6.2); read in scalafmt-dynamic 3.5.9, 3.10.0 and 3.11.4 (#43).
+func TestScalafmtArtifact(t *testing.T) {
+	for _, tc := range []struct {
+		sbt, plugin, scalafmt string
+		group, artifact       string
+	}{
+		{"1.12.15", "2.6.2", "3.11.5", "org.scalameta", "scalafmt-core_2.12"},
+		{"1.11.7", "2.5.6", "3.8.3", "org.scalameta", "scalafmt-core_2.12"},
+		{"1.11.7", "", "3.8.3", "org.scalameta", "scalafmt-core_2.12"},
+		{"2.1.2", "2.6.2", "3.11.1", "org.scalameta", "scalafmt-core_3"},
+		{"2.1.2", "2.6.2", "3.11.0", "org.scalameta", "scalafmt-core_2.13"},
+		{"2.1.2", "2.6.0", "3.12.0-RC1", "org.scalameta", "scalafmt-core_3"},
+		{"2.1.2", "2.5.6", "3.11.5", "org.scalameta", "scalafmt-core_2.13"},
+		{"2.1.2", "", "3.11.5", "org.scalameta", "scalafmt-core_3"},
+		{"2.1.2", "2.6.2", "2.1.1", "org.scalameta", "scalafmt-core_2.12"},
+		{"1.12.15", "2.6.2", "2.0.0-RC1", "com.geirsson", "scalafmt-core_2.12"},
+		{"1.12.15", "2.6.2", "0.6.8", "com.geirsson", "scalafmt-core_2.11"},
+		{"1.12.15", "2.6.2", "${?FMT}", "org.scalameta", "scalafmt-core_2.12"},
+	} {
+		t.Run(tc.sbt+" "+tc.plugin+" "+tc.scalafmt, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = \""+tc.scalafmt+"\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			raw := rawExport{SbtVersion: tc.sbt, Modules: []rawModule{{Name: "app", Root: true}}}
+			if tc.plugin != "" {
+				raw.Meta.Dependencies = []rawDep{{Group: "org.scalameta", Name: "sbt-scalafmt", Version: tc.plugin}}
+			}
+			p := toModel(dir, &raw)
+			addScalafmt(p, dir, &raw, nil)
+			m := p.Modules[len(p.Modules)-1]
+			if m.Name != scalafmtModule || len(m.Dependencies) != 1 {
+				t.Fatalf("module %+v", m)
+			}
+			if d := m.Dependencies[0]; d.Group != tc.group || d.Artifact != tc.artifact || d.Name != "scalafmt" {
+				t.Errorf("%s:%s (%s), want %s:%s", d.Group, d.Artifact, d.Name, tc.group, tc.artifact)
+			}
+		})
+	}
+}
+
+// sbt-scalafmt formats each project with scalafmt fetched from that
+// project's resolvers: a resolver only in a subproject was asked when sbt
+// formatted it (observed with sbt 1.12.15 and sbt-scalafmt 2.6.2). So
+// there is one scalafmt lookup per set of repositories among the projects,
+// the root project's first and named as when it is the only one (#43).
+func TestScalafmtPerRepositories(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	central := rawRepo{ID: "central", URL: "https://repo1.maven.org/maven2/"}
+	sub := rawRepo{ID: "sub", URL: "https://sub.example.com/m2/"}
+	ivyRepo := rawRepo{ID: "ivyr", URL: "https://ivy.example.com/repo/", Layout: "ivy"}
+	// sbt gives canonical paths, file:/C:/x/ on Windows (#43).
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := fileURI(filepath.Join(filepath.Dir(real), "other"))
+	for _, tc := range []struct {
+		name    string
+		plugin  string // sbt-scalafmt's version
+		env     string // COURSIER_REPOSITORIES
+		modules []rawModule
+		want    map[string][]string // module name -> repository IDs
+	}{
+		// sbt-scalafmt before 2.6 hands scalafmt-dynamic only the Maven
+		// resolvers, which its coursier asks after its own defaults (Maven
+		// Central, or COURSIER_REPOSITORIES): a build without Central still
+		// asks it, and an Ivy resolver is not asked (observed with sbt
+		// 1.11.7 and sbt-scalafmt 2.5.6) (#43).
+		{name: "2.5: Maven resolvers after Central", plugin: "2.5.6", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
+			want: map[string][]string{scalafmtModule: {"central", "sub"}}},
+		{name: "2.5: COURSIER_REPOSITORIES", plugin: "2.5.6", env: "https://cs.example.com/m2", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
+			want: map[string][]string{scalafmtModule: {"sub"}}},
+		{name: "2.6: every resolver", plugin: "2.6.2", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
+			want: map[string][]string{scalafmtModule: {"sub", "ivyr"}}},
+		// Projects of the same name in two builds are told apart (#43).
+		{name: "same name in another build", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central}},
+			{Name: "core", Build: fileURI(real), Repositories: []rawRepo{central, sub}},
+			{Name: "core", Build: other, Repositories: []rawRepo{sub}}},
+			want: map[string][]string{scalafmtModule: {"central"}, "scalafmt (sbt-scalafmt, core)": {"central", "sub"}, "scalafmt (sbt-scalafmt, core in ../other)": {"sub"}}},
+		{name: "one set", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central}}, {Name: "app", Root: true, Repositories: []rawRepo{central}}},
+			want: map[string][]string{scalafmtModule: {"central"}}},
+		{name: "a subproject's own", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central, sub}}, {Name: "app", Root: true, Repositories: []rawRepo{central}},
+			{Name: "api", Repositories: []rawRepo{central, sub}}},
+			want: map[string][]string{scalafmtModule: {"central"}, scalafmtModule[:len(scalafmtModule)-1] + ", core)": {"central", "sub"}}},
+		// The same repositories in another order are another set: coursier
+		// asks them in that order.
+		{name: "order", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central, sub}}, {Name: "core", Repositories: []rawRepo{sub, central}}},
+			want: map[string][]string{scalafmtModule: {"central", "sub"}, "scalafmt (sbt-scalafmt, core)": {"sub", "central"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COURSIER_REPOSITORIES", tc.env)
+			if tc.env == "" {
+				os.Unsetenv("COURSIER_REPOSITORIES")
+			}
+			raw := rawExport{SbtVersion: "1.12.15", Modules: tc.modules}
+			if tc.plugin != "" {
+				raw.Meta.Dependencies = []rawDep{{Group: "org.scalameta", Name: "sbt-scalafmt", Version: tc.plugin}}
+			}
+			p := toModel(dir, &raw)
+			addScalafmt(p, dir, &raw, nil)
+			got := map[string][]string{}
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if d.Name != "scalafmt" {
+						continue
+					}
+					var ids []string
+					for _, r := range m.Repositories {
+						ids = append(ids, r.ID)
+					}
+					got[m.Name] = ids
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("scalafmt lookups %v, want %v", got, tc.want)
+			}
+			if len(p.Warnings) != 0 {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+			for _, m := range p.Modules {
+				if strings.HasPrefix(m.Name, "scalafmt") && (m.RepositoriesIncomplete != "") != (tc.env != "") {
+					t.Errorf("%s: repositoriesIncomplete %q", m.Name, m.RepositoriesIncomplete)
+				}
+			}
+		})
+	}
+}
+
+// sbt-scalafmt before 2.6 sends each project's own credentials, the first
+// for the repository's host, with the first request; a subproject without
+// any sends none, also where the root project has some (observed with sbt
+// 1.12.15 and sbt-scalafmt 2.5.6). Such projects get lookups of their own,
+// with credentials keyed to their repositories; sbt-scalafmt 2.6 and later
+// resolve with sbt's credentials (#43).
+// Each project's scalafmt lookups carry its scope, not a name that a
+// resolver could also have: the root's "corp (core)" and core's "corp" on
+// one URL keep their own credentials. The Central that scalafmt-dynamic's
+// coursier asks by default gets none: only the repositories sbt-scalafmt
+// passes from fullResolvers do (CoursierDependencyDownloader in
+// scalafmt-dynamic 3.10.0) (#43).
+func TestScalafmtProjectScope(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const corp = "https://corp.example.com/m2/"
+	central := rawRepo{ID: "public", URL: "https://repo1.maven.org/maven2/"}
+	modules := []rawModule{
+		{Name: "app", Root: true, Build: "file:/b/", Repositories: []rawRepo{{ID: "corp (core)", URL: corp}}},
+		{Name: "core", Build: "file:/b/", Repositories: []rawRepo{{ID: "corp", URL: corp}, central}},
+	}
+	own := map[string][]sbtCredential{
+		projectKey("file:/b/", "app"):  {{Host: "corp.example.com", Username: "root", Password: "p"}},
+		projectKey("file:/b/", "core"): {{Host: "corp.example.com", Username: "core", Password: "q"}, {Host: "repo1.maven.org", Username: "c", Password: "r"}},
+	}
+	raw := rawExport{SbtVersion: "1.12.15", Modules: modules}
+	raw.Meta.Dependencies = []rawDep{{Group: "org.scalameta", Name: "sbt-scalafmt", Version: "2.5.6"}}
+	p := toModel(dir, &raw)
+	addScalafmt(p, dir, &raw, own)
+	var creds []string
+	for _, c := range p.Build.Credentials {
+		creds = append(creds, c.RepositoryID+"/"+c.RepositoryScope+":"+c.Username)
+		if c.RepositoryURL != corp {
+			t.Errorf("%s: repository URL %q, want %q", c.Username, c.RepositoryURL, corp)
+		}
+	}
+	// core's Central from fullResolvers is the Central coursier asks
+	// first, without credentials.
+	if want := []string{"corp (core)/:root", "corp/core:core"}; !reflect.DeepEqual(creds, want) {
+		t.Errorf("credentials %q, want %q", creds, want)
+	}
+	for _, m := range p.Modules {
+		if m.Name == "scalafmt (sbt-scalafmt, core)" && (len(m.Repositories) != 2 || m.Repositories[0].ID != "central" || m.Repositories[1].ID != "corp") {
+			t.Errorf("core's lookups %+v", m.Repositories)
+		}
+	}
+}
+
+func TestScalafmtProjectCredentials(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mine := rawRepo{ID: "mine", URL: "https://corp.example.com:8443/m2/"}
+	modules := []rawModule{{Name: "app", Root: true, Build: "file:/b/", Repositories: []rawRepo{mine}}, {Name: "core", Build: "file:/b/", Repositories: []rawRepo{mine}}}
+	own := map[string][]sbtCredential{
+		projectKey("file:/b/", "app"): {{Host: "other.example.com", Username: "x", Password: "y"}, {Host: "CORP.example.com", Realm: "R", Username: "root", Password: "p"}, {Host: "corp.example.com", Username: "second", Password: "q"}},
+	}
+	for _, plugin := range []string{"2.5.6", "2.6.2"} {
+		t.Run(plugin, func(t *testing.T) {
+			raw := rawExport{SbtVersion: "1.12.15", Modules: modules}
+			raw.Meta.Dependencies = []rawDep{{Group: "org.scalameta", Name: "sbt-scalafmt", Version: plugin}}
+			p := toModel(dir, &raw)
+			addScalafmt(p, dir, &raw, own)
+			got := map[string][]model.Repository{}
+			for _, m := range p.Modules {
+				if strings.HasPrefix(m.Name, "scalafmt") {
+					got[m.Name] = m.Repositories
+				}
+			}
+			var creds []model.Credential
+			if p.Build != nil {
+				creds = p.Build.Credentials
+			}
+			if plugin == "2.6.2" {
+				if len(got) != 1 || creds != nil {
+					t.Errorf("lookups %v, credentials %d, want one set and none", got, len(creds))
+				}
+				return
+			}
+			dyn := func(id, url string) model.Repository {
+				return model.Repository{ID: id, URL: url, Client: model.ClientScalafmtDynamic}
+			}
+			scoped := func(r model.Repository) model.Repository { r.Scope = "core"; return r }
+			want := map[string][]model.Repository{
+				scalafmtModule:                  {dyn("central", "https://repo1.maven.org/maven2/"), dyn("mine", mine.URL)},
+				"scalafmt (sbt-scalafmt, core)": {scoped(dyn("central", "https://repo1.maven.org/maven2/")), scoped(dyn("mine", mine.URL))},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("lookups %+v, want %+v", got, want)
+			}
+			if len(creds) != 1 {
+				t.Fatalf("credentials %d, want 1", len(creds))
+			}
+			// scalafmt-dynamic compares hosts as written: the CORP entry is
+			// not for corp (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6,
+			// which sent the second of LOCALHOST and localhost).
+			c := creds[0]
+			if c.RepositoryID != "mine" || c.RepositoryScope != "" || c.Host != "corp.example.com:8443" || c.Username != "second" || c.Realm != "" || c.Client != model.ClientScalafmtDynamic || !c.CoursierRedirects {
+				t.Errorf("credential %+v", c)
+			}
+		})
 	}
 }

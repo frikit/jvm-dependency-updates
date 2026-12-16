@@ -130,6 +130,13 @@ func TestDependencies(t *testing.T) {
 	}
 }
 
+// withUserinfo is r as MoveUserinfo leaves it when its URL had user
+// information.
+func withUserinfo(r model.Repository) model.Repository {
+	r.URLUserinfo = true
+	return r
+}
+
 func TestRepositories(t *testing.T) {
 	corp := model.Repository{ID: "corp", URL: "https://repo.example.com/maven"}
 	for _, tc := range []struct {
@@ -140,7 +147,7 @@ func TestRepositories(t *testing.T) {
 		{"defaults", ``, []model.Repository{model.MavenCentral, model.Clojars}, nil, 0},
 		{"vector forms, redacted", `:repositories [["corp" "https://u:secret@repo.example.com/maven"]
                  ["sonatype" {:url "https://oss.example.org/releases" :snapshots false}]]`,
-			[]model.Repository{model.MavenCentral, model.Clojars, corp, {ID: "sonatype", URL: "https://oss.example.org/releases"}}, nil, 0},
+			[]model.Repository{model.MavenCentral, model.Clojars, withUserinfo(corp), {ID: "sonatype", URL: "https://oss.example.org/releases"}}, nil, 0},
 		{"map form", `:repositories {"corp" "https://repo.example.com/maven"}`, []model.Repository{model.MavenCentral, model.Clojars, corp}, nil, 0},
 		{"override default by id", `:repositories [["central" {:url "https://mirror.example.com/m2/"}]]`,
 			[]model.Repository{{ID: "central", URL: "https://mirror.example.com/m2/"}, model.Clojars}, nil, 0},
@@ -160,6 +167,13 @@ func TestRepositories(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractString(t, "(defproject app \"1\" :dependencies [[a/a \"1\"]]\n "+tc.repos+")")
+			// Leiningen sends a URL's userinfo (#43): the export keeps it,
+			// and MoveUserinfo moves it to the build's credentials.
+			extract.MoveUserinfo(p)
+			if strings.Contains(tc.repos, `"corp" "https://u:secret@`) && (p.Build == nil || len(p.Build.Credentials) != 1 ||
+				p.Build.Credentials[0].Username != "u" || p.Build.Credentials[0].Password != "secret" || p.Build.Credentials[0].RepositoryID != "corp") {
+				t.Errorf("build %+v", p.Build)
+			}
 			m := p.Modules[0]
 			if !reflect.DeepEqual(m.Repositories, tc.want) || !reflect.DeepEqual(m.PluginRepositories, tc.wantPlugin) {
 				t.Errorf("got %+v / %+v", m.Repositories, m.PluginRepositories)

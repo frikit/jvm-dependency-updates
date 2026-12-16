@@ -92,6 +92,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, err
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
+	g := &grapeState{root: root, skipCredentials: opts.SkipBuildConfig}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -120,7 +121,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		case kotlin:
 			err = s.kotlin()
 		case grape:
-			err = s.grape()
+			err = s.grape(g)
 		}
 		if err != nil {
 			return fmt.Errorf("%s:%v", path, err)
@@ -132,7 +133,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if s.deps == nil {
 			s.deps = []model.Dependency{}
 		}
-		p.Modules = append(p.Modules, model.Module{Name: filepath.ToSlash(rel), Dependencies: s.deps, Repositories: s.repos})
+		p.Modules = append(p.Modules, model.Module{Name: filepath.ToSlash(rel), Dependencies: s.deps, Repositories: s.repos, RepositoriesIncomplete: s.incomplete})
 		p.Warnings = append(p.Warnings, s.warnings...)
 		return nil
 	})
@@ -142,6 +143,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if len(p.Modules) == 0 {
 		return nil, fmt.Errorf("no script with //DEPS, @Grab or @file:DependsOn found in %s", root)
 	}
+	// Grape's settings, read once for every Grape script.
+	p.Warnings = append(p.Warnings, g.warnings...)
+	extract.AddCredentials(p, g.credentials...)
 	return p, nil
 }
 
@@ -153,6 +157,7 @@ type script struct {
 	declaredRepos []string // as written, for the "replaces the default" rule
 	repos         []model.Repository
 	warnings      []string
+	incomplete    string // model.Module's RepositoriesIncomplete
 }
 
 func (s *script) source(line int) *model.Source { return &model.Source{File: s.file, Line: line} }

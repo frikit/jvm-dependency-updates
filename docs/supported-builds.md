@@ -151,10 +151,49 @@ they need.
 For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
 build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
-`org.scalameta:scalafmt`), with the file and line as its source. sbt looks
-it up in the meta-build's resolvers, like plugins; Mill in coursier's
-default repositories, which Mill downloads it from (module `mill`, with
-`mill-dist`, or `(mill)` when the build has a module named `mill`); scala-cli in the project's
+`org.scalameta:scalafmt`), with the file and line as its source; for sbt,
+as the scalafmt-core that sbt-scalafmt fetches (below). sbt looks it up in
+a module of its own, `scalafmt (sbt-scalafmt)`, in the root project's
+resolvers, as coursier does: sbt-scalafmt downloads it with coursier,
+whatever `useCoursier` says, from the resolvers (`fullResolvers`, so
+also those a build adds there) and credentials of the project it formats,
+not the meta-build's (observed with sbt 1.12.15 and sbt-scalafmt 2.6.2;
+credentials set in `project/plugins.sbt` were sent too, and the build's
+own won over them). sbt-scalafmt before 2.6 hands
+scalafmt only the Maven resolvers, which its coursier asks after its own
+defaults: Maven Central, also when the build leaves it out, or the
+repositories `COURSIER_REPOSITORIES` lists, which jvmup does not read, so
+the module then says that more repositories may be asked (observed with
+sbt 1.11.7 and sbt-scalafmt 2.5.6: an Ivy-pattern resolver was not asked).
+A subproject whose resolvers differ from the root project's gets a lookup
+of its own, in the module `scalafmt (sbt-scalafmt, <project>)`, one per
+set of resolvers; a project of another build with the same name as one of
+this build is named `<project> in <build folder>`. From sbt-scalafmt 2.6
+the credentials are the build's, as for every sbt project
+([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)).
+Before 2.6, each repository from `fullResolvers`, and no other at its
+host or with its name, gets the first of the formatted project's own
+`credentials` whose host is the repository's,
+compared as written (`CORP.example.com` is not `corp.example.com`),
+whatever their realm, with the first request, and none of the build's
+others (`COURSIER_CREDENTIALS` still apply); the Maven Central that
+coursier asks by default gets none, also when `fullResolvers` lists it
+with credentials. `credentials +=` on the root project is not sent for a
+subproject (observed with sbt 1.12.15 and sbt-scalafmt 2.5.6; with sbt
+1.11.7, credentials for `LOCALHOST` and then `localhost` sent the
+second). So a subproject whose credentials differ gets a lookup of its
+own too, kept apart from the root project's even where a repository ID
+and URL are the same. The
+artifact is the one sbt-scalafmt's scalafmt-dynamic picks:
+`scalafmt-core_2.12` on sbt 1; on sbt 2 `scalafmt-core_2.13` with
+sbt-scalafmt 2.5, and from sbt-scalafmt 2.6 `scalafmt-core_3` for
+scalafmt 3.11.1 and later and `scalafmt-core_2.13` before (observed with
+sbt 1.11.7, 1.12.15 and 2.1.2; by scalafmt-dynamic's source, scalafmt
+before 2.1.2 is `_2.12`, before 0.7.0 `_2.11`, and before 2.0.0-RC2 under
+`com.geirsson`). Mill looks it
+up in coursier's default repositories, which Mill downloads it from (module
+`mill`, with `mill-dist`, or `(mill)` when the build has a module named
+`mill`); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
 `version` gives a warning; a `${?VAR}` substitution is reported as
 unchecked. Only the root file is read: `version` keys inside objects such
@@ -290,7 +329,10 @@ coordinates are checked.
 * **Ivy**: `ivy.xml` dependencies (`conf` is the scope), `ivysettings.xml`
   `ibiblio` resolvers, properties from `build.xml` and settings. Ivy dynamic
   revisions (`latest.release`, `1.+`, ranges) are unchecked. Resolvers that
-  are not Maven-compatible are reported as warnings.
+  are not Maven-compatible are reported as warnings. The `<credentials>` of
+  the settings, and whether Ivy uses Apache HttpClient (from Ant's lib
+  folders and the Ivy `<taskdef>` class path), decide how credentials are
+  sent ([Ivy credentials](repositories-and-credentials.md#credentials-in-build-files)).
 * **Maven Resolver Ant Tasks**:
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
@@ -313,6 +355,52 @@ Each script is one module:
 * **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
   `@file:Repository`.
 * **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.
+  Grape's own repositories come from the Ivy settings Groovy reads, found
+  as Groovy 6.0.1 finds them: the file the system property `grape.config`
+  names (relative to the scripts' folder; `default`, `relaxed` and a missing
+  file mean Groovy's packaged settings), else `grapeConfig.xml` in
+  `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
+  are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
+  which the `groovy` launcher passes on; `-D` on the command line is not
+  seen. A settings file replaces the packaged settings. Grape asks only
+  the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
+  jvmup reads the `ibiblio` resolvers of that chain, in order, following
+  `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
+  descriptors; the second gives only artifacts); resolvers outside it are
+  not asked. Ivy's stock settings included from
+  `${ivy.default.settings.dir}` bring their own resolvers (Ivy 2.5.3):
+  `public` on Maven Central, `shared` and `local` on disk, and the chains
+  `main` and `default`. Folders on disk are not searched. A resolver in
+  the chain that jvmup cannot read (a `url` resolver, an `ibiblio` without
+  the Maven layout) or a reference to a resolver the settings do not
+  define makes the module say that Grape may read other repositories.
+  Without a `downloadGrapes` resolver Groovy fails to grab, and
+  jvmup warns. A grab that `<modules>` sends to another resolver is asked
+  of that resolver alone (GrapeIvy makes `downloadGrapes` only the
+  default resolver), which jvmup does not follow, so it is unchecked; the
+  rules are matched as Ivy matches them (a missing attribute is `*`, the
+  default matcher `exactOrRegexp`, rules of other matchers before `exact`
+  ones, with Ivy properties expanded), and a pattern jvmup cannot
+  evaluate counts as a match; the first rule that matches decides, also
+  one that names `downloadGrapes`. The settings' `<property>` and
+  `<properties>` follow Ivy: a later value replaces an earlier one unless
+  `override="false"`, and `ifset` and `unlessset` are honoured. A rule
+  with a property jvmup cannot resolve or be sure of (Ivy also reads
+  Java's system properties, so an `ifset` or `unlessset` on a variable
+  the settings do not define leaves the value open), or an included
+  settings file jvmup cannot read or parse, may send any grab elsewhere,
+  so every grab is then unchecked and says why. So is every grab when
+  `groovy.grape.impl` (in `JAVA_OPTS`, `JAVA_TOOL_OPTIONS` or
+  `JDK_JAVA_OPTIONS`) names an engine other than GrapeIvy, or
+  `groovy.grape.enable` is not `true`, and no Ivy settings are read. The
+  settings' `<credentials>` are used as for
+  [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
+  the packaged settings, Grape looks in Maven Central. A
+  `grape.config=classpath:…` cannot be read and replaces Maven Central
+  too, so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
+  modules say that Grape may read other repositories, and what is found
+  nowhere else is unchecked. Grape reads neither `settings.xml` mirrors nor its
+  servers ([mirrors](repositories-and-credentials.md#mirrors)).
 
 Versions with unresolved placeholders, `@Grab` without a version, and URL
 or local-file dependencies are unchecked.

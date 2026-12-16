@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Repositories whose password net/url cannot parse (a bad % escape) or
@@ -151,7 +152,7 @@ func FuzzScripts(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, src string) {
 		lines := strings.Count(src, "\n") + 1
-		for _, run := range []func(*script) error{(*script).jbang, (*script).grape, (*script).kotlin} {
+		for _, run := range []func(*script) error{(*script).jbang, grapeDefault, (*script).kotlin} {
 			s := &script{file: "S", src: src}
 			if err := run(s); err != nil {
 				continue
@@ -163,4 +164,9 @@ func FuzzScripts(f *testing.F) {
 			}
 		}
 	})
+}
+
+// grapeDefault reads a Grape script with Groovy's default settings.
+func grapeDefault(s *script) error {
+	return s.grape(&grapeState{read: true, repos: []model.Repository{model.MavenCentral}})
 }

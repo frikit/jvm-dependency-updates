@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -231,6 +232,15 @@ println("ok")
 			if len(p.Modules) != 1 || p.Tool != "scripts" {
 				t.Fatalf("project %+v", p)
 			}
+			// JBang sends a URL's userinfo (#43): the export keeps it, and
+			// the rule every model goes through moves it to the build's
+			// credentials.
+			extract.MoveUserinfo(p)
+			if strings.Contains(tc.src, "user:pw@") {
+				if p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Username != "user" || p.Build.Credentials[0].Password != "pw" {
+					t.Errorf("build %+v", p.Build)
+				}
+			}
 			m := module(t, p, tc.file)
 			equal(t, "dependencies", summaries(m), tc.deps)
 			equal(t, "repositories", urls(m.Repositories), tc.repos)
@@ -244,8 +254,8 @@ println("ok")
 				if strings.Contains(r.URL+r.ID, "pw@") {
 					t.Errorf("credentials in %+v", r)
 				}
-				if r.ChallengeCharset != grape {
-					t.Errorf("%s: ChallengeCharset %v, want %v", r.URL, r.ChallengeCharset, grape)
+				if r.ReadByIvy() != grape {
+					t.Errorf("%s: client %q, want Ivy %v", r.URL, r.Client, grape)
 				}
 			}
 		})
@@ -330,10 +340,10 @@ func TestEndToEnd(t *testing.T) {
 	})
 	client := fakeClient(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
 		// Only the Grape script's lookups go through Ivy.
-		if r.ChallengeCharset != (g == "commons-io") {
-			t.Errorf("%s:%s: ChallengeCharset %v", g, a, r.ChallengeCharset)
+		if r.ReadByIvy() != (g == "commons-io") {
+			t.Errorf("%s:%s: client %q", g, a, r.Client)
 		}
-		r.ChallengeCharset = false
+		r.Client = ""
 		if r != model.MavenCentral {
 			t.Errorf("unexpected repository %+v", r)
 		}
@@ -355,4 +365,22 @@ func TestEndToEnd(t *testing.T) {
 		"s.groovy commons-io current ",
 		"s.groovy b unchecked dynamic version",
 	})
+}
+
+// A JBang repository with userinfo is the one written, under its ID: a URL
+// of Maven Central is not turned into the stock "central" (repo1), whose
+// lookups would carry the password to another host and repository (#43).
+func TestJBangUserinfoOnCentralURL(t *testing.T) {
+	p := extractDir(t, map[string]string{"app.java": "//REPOS corp=https://user:pw@repo.maven.apache.org/maven2/\n//DEPS org.example:lib:1.0\nclass app {}\n"})
+	extract.MoveUserinfo(p)
+	m := module(t, p, "app.java")
+	if want := []model.Repository{{ID: "corp", URL: "https://repo.maven.apache.org/maven2/", URLUserinfo: true}}; !reflect.DeepEqual(m.Repositories, want) {
+		t.Errorf("repositories %+v, want %+v", m.Repositories, want)
+	}
+	if p.Build == nil || len(p.Build.Credentials) != 1 {
+		t.Fatalf("build %+v", p.Build)
+	}
+	if c := p.Build.Credentials[0]; c.RepositoryID != "corp" || c.FromURL != "https://repo.maven.apache.org/maven2" || c.Username != "user" {
+		t.Errorf("credential for %s %s", c.RepositoryID, c.FromURL)
+	}
 }

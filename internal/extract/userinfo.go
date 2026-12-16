@@ -260,3 +260,19 @@ func queryCredentials(s string) bool {
 	_, q, _ := splitQueryCredentials(strings.TrimSpace(s))
 	return q != ""
 }
+
+// WithUserinfo returns the URL bare, which has no user information, with
+// the user information of the URL raw put back, as written; bare when raw
+// has none.
+func WithUserinfo(bare, raw string) string {
+	_, user, pass, ok := redact.SplitUserinfo(strings.TrimSpace(raw))
+	i := strings.Index(bare, "://")
+	if !ok || i < 0 {
+		return bare
+	}
+	info := user
+	if pass != "" {
+		info += ":" + pass
+	}
+	return bare[:i+3] + info + "@" + bare[i+3:]
+}

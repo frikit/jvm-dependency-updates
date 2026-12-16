@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.13.0
+VERSION=0.14.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.13.1-0.20261216120000-abcdef123456`.
+`0.14.1-0.20261216120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -330,7 +330,10 @@ project (sbt build)
 ```
 
 * One section per module. Build plugins and the build tool itself are in
-  their own section: `project (sbt build)` for sbt, `mill-build` (plugins)
+  their own section: `project (sbt build)` for sbt (and
+  `scalafmt (sbt-scalafmt)` for the scalafmt of `.scalafmt.conf`, one per
+  set of project resolvers),
+  `mill-build` (plugins)
   and `mill` (Mill itself and scalafmt) for Mill,
   and a `Plugins` group inside each Maven or Gradle module.
 * **Patch / Minor / Major** show the newest version at each level. `-` means
@@ -791,10 +794,49 @@ they need.
 For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
 build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
-`org.scalameta:scalafmt`), with the file and line as its source. sbt looks
-it up in the meta-build's resolvers, like plugins; Mill in coursier's
-default repositories, which Mill downloads it from (module `mill`, with
-`mill-dist`, or `(mill)` when the build has a module named `mill`); scala-cli in the project's
+`org.scalameta:scalafmt`), with the file and line as its source; for sbt,
+as the scalafmt-core that sbt-scalafmt fetches (below). sbt looks it up in
+a module of its own, `scalafmt (sbt-scalafmt)`, in the root project's
+resolvers, as coursier does: sbt-scalafmt downloads it with coursier,
+whatever `useCoursier` says, from the resolvers (`fullResolvers`, so
+also those a build adds there) and credentials of the project it formats,
+not the meta-build's (observed with sbt 1.12.15 and sbt-scalafmt 2.6.2;
+credentials set in `project/plugins.sbt` were sent too, and the build's
+own won over them). sbt-scalafmt before 2.6 hands
+scalafmt only the Maven resolvers, which its coursier asks after its own
+defaults: Maven Central, also when the build leaves it out, or the
+repositories `COURSIER_REPOSITORIES` lists, which jvmup does not read, so
+the module then says that more repositories may be asked (observed with
+sbt 1.11.7 and sbt-scalafmt 2.5.6: an Ivy-pattern resolver was not asked).
+A subproject whose resolvers differ from the root project's gets a lookup
+of its own, in the module `scalafmt (sbt-scalafmt, <project>)`, one per
+set of resolvers; a project of another build with the same name as one of
+this build is named `<project> in <build folder>`. From sbt-scalafmt 2.6
+the credentials are the build's, as for every sbt project
+([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)).
+Before 2.6, each repository from `fullResolvers`, and no other at its
+host or with its name, gets the first of the formatted project's own
+`credentials` whose host is the repository's,
+compared as written (`CORP.example.com` is not `corp.example.com`),
+whatever their realm, with the first request, and none of the build's
+others (`COURSIER_CREDENTIALS` still apply); the Maven Central that
+coursier asks by default gets none, also when `fullResolvers` lists it
+with credentials. `credentials +=` on the root project is not sent for a
+subproject (observed with sbt 1.12.15 and sbt-scalafmt 2.5.6; with sbt
+1.11.7, credentials for `LOCALHOST` and then `localhost` sent the
+second). So a subproject whose credentials differ gets a lookup of its
+own too, kept apart from the root project's even where a repository ID
+and URL are the same. The
+artifact is the one sbt-scalafmt's scalafmt-dynamic picks:
+`scalafmt-core_2.12` on sbt 1; on sbt 2 `scalafmt-core_2.13` with
+sbt-scalafmt 2.5, and from sbt-scalafmt 2.6 `scalafmt-core_3` for
+scalafmt 3.11.1 and later and `scalafmt-core_2.13` before (observed with
+sbt 1.11.7, 1.12.15 and 2.1.2; by scalafmt-dynamic's source, scalafmt
+before 2.1.2 is `_2.12`, before 0.7.0 `_2.11`, and before 2.0.0-RC2 under
+`com.geirsson`). Mill looks it
+up in coursier's default repositories, which Mill downloads it from (module
+`mill`, with `mill-dist`, or `(mill)` when the build has a module named
+`mill`); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
 `version` gives a warning; a `${?VAR}` substitution is reported as
 unchecked. Only the root file is read: `version` keys inside objects such
@@ -930,7 +972,10 @@ coordinates are checked.
 * **Ivy**: `ivy.xml` dependencies (`conf` is the scope), `ivysettings.xml`
   `ibiblio` resolvers, properties from `build.xml` and settings. Ivy dynamic
   revisions (`latest.release`, `1.+`, ranges) are unchecked. Resolvers that
-  are not Maven-compatible are reported as warnings.
+  are not Maven-compatible are reported as warnings. The `<credentials>` of
+  the settings, and whether Ivy uses Apache HttpClient (from Ant's lib
+  folders and the Ivy `<taskdef>` class path), decide how credentials are
+  sent ([Ivy credentials](repositories-and-credentials.md#credentials-in-build-files)).
 * **Maven Resolver Ant Tasks**:
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
@@ -953,6 +998,52 @@ Each script is one module:
 * **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
   `@file:Repository`.
 * **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.
+  Grape's own repositories come from the Ivy settings Groovy reads, found
+  as Groovy 6.0.1 finds them: the file the system property `grape.config`
+  names (relative to the scripts' folder; `default`, `relaxed` and a missing
+  file mean Groovy's packaged settings), else `grapeConfig.xml` in
+  `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
+  are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
+  which the `groovy` launcher passes on; `-D` on the command line is not
+  seen. A settings file replaces the packaged settings. Grape asks only
+  the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
+  jvmup reads the `ibiblio` resolvers of that chain, in order, following
+  `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
+  descriptors; the second gives only artifacts); resolvers outside it are
+  not asked. Ivy's stock settings included from
+  `${ivy.default.settings.dir}` bring their own resolvers (Ivy 2.5.3):
+  `public` on Maven Central, `shared` and `local` on disk, and the chains
+  `main` and `default`. Folders on disk are not searched. A resolver in
+  the chain that jvmup cannot read (a `url` resolver, an `ibiblio` without
+  the Maven layout) or a reference to a resolver the settings do not
+  define makes the module say that Grape may read other repositories.
+  Without a `downloadGrapes` resolver Groovy fails to grab, and
+  jvmup warns. A grab that `<modules>` sends to another resolver is asked
+  of that resolver alone (GrapeIvy makes `downloadGrapes` only the
+  default resolver), which jvmup does not follow, so it is unchecked; the
+  rules are matched as Ivy matches them (a missing attribute is `*`, the
+  default matcher `exactOrRegexp`, rules of other matchers before `exact`
+  ones, with Ivy properties expanded), and a pattern jvmup cannot
+  evaluate counts as a match; the first rule that matches decides, also
+  one that names `downloadGrapes`. The settings' `<property>` and
+  `<properties>` follow Ivy: a later value replaces an earlier one unless
+  `override="false"`, and `ifset` and `unlessset` are honoured. A rule
+  with a property jvmup cannot resolve or be sure of (Ivy also reads
+  Java's system properties, so an `ifset` or `unlessset` on a variable
+  the settings do not define leaves the value open), or an included
+  settings file jvmup cannot read or parse, may send any grab elsewhere,
+  so every grab is then unchecked and says why. So is every grab when
+  `groovy.grape.impl` (in `JAVA_OPTS`, `JAVA_TOOL_OPTIONS` or
+  `JDK_JAVA_OPTIONS`) names an engine other than GrapeIvy, or
+  `groovy.grape.enable` is not `true`, and no Ivy settings are read. The
+  settings' `<credentials>` are used as for
+  [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
+  the packaged settings, Grape looks in Maven Central. A
+  `grape.config=classpath:…` cannot be read and replaces Maven Central
+  too, so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
+  modules say that Grape may read other repositories, and what is found
+  nowhere else is unchecked. Grape reads neither `settings.xml` mirrors nor its
+  servers ([mirrors](repositories-and-credentials.md#mirrors)).
 
 Versions with unresolved placeholders, `@Grab` without a version, and URL
 or local-file dependencies are unchecked.
@@ -1156,7 +1247,7 @@ implicit defaults that the exporter adds:
 
 | Tool | Libraries | Plugins |
 |---|---|---|
-| sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
+| sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
@@ -1849,26 +1940,84 @@ own, and jvmup sends it the same way: see
   output). `:mirrors` are applied as Leiningen applies them: a mirror
   keyed by a repository ID or a `#"regex"` takes the place of every
   repository it matches, under its `:name`, with its own credentials.
-* **Ivy.** `<credentials host="…" username="…" passwd="…"/>` in
-  `ivysettings.xml` and the files it includes, with `${…}` properties
-  expanded. They go to that host on any port, sent with the first request,
-  so the realm is not used; with several entries for a host, the last wins.
-  (Ivy itself waits for the 401 and sends an entry only when its `realm`
-  is exactly the challenge's, or both have none.)
-  An entry with a property jvmup cannot resolve is skipped with a warning.
-  They are sent as ISO-8859-1, and once more as UTF-8 when the repository's
-  challenge asks for it, as Ivy does through the JDK (observed with Ant
-  1.10.18 and Ivy 2.6.0 and 2.5.3).
+* **Ivy.** `<credentials host="…" realm="…" username="…" passwd="…"/>`
+  in `ivysettings.xml` (Ant) or Groovy Grape's `grapeConfig.xml` and the
+  files they include, with `${…}` properties expanded. Ivy keeps one entry
+  per realm and host, the last, and sends none with the first request: it
+  waits for the repository's 401 and sends the entry for that host whose
+  `realm` is exactly the one the `WWW-Authenticate: Basic` challenge
+  names (in the same case), or the entry without a realm when the
+  challenge has none. With several challenges (`Basic realm=public,
+  Bearer realm="private"`), the realm is the Basic challenge's. After a
+  redirect, the host is the one that answered with the 401, and the
+  credentials go there, also when the repository that redirected has no
+  entry (over the JDK; HttpClient authenticates only to a host that has
+  one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
+  the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
+  a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
+  observed with sbt 1.11.7: a 302 was followed, a 308 was not). When the
+  repository offers Digest as well as Basic, the JDK answers with Digest,
+  so nothing. HttpClient reads only the challenge that starts each
+  `WWW-Authenticate` field, the last field of a scheme winning, so a
+  Basic challenge after Digest in the same field is not offered to it; it
+  answers with Digest when it has an entry for the Digest challenge's
+  realm and can answer that challenge (a `realm` and a `nonce`, a `qop`,
+  if any, that lists `auth`, and an algorithm Java has), with Basic
+  otherwise, and with nothing when the Digest field has no parameters
+  (`AuthenticationStrategyImpl`, `DigestScheme` and `HttpAuthenticator`
+  in HttpClient 4.5). jvmup, which cannot send Digest, then sends nothing
+  and says so. jvmup reads challenges strictly as RFC 9110 writes them: a
+  challenge that is not well formed (a parameter twice, a parameter
+  without its value, a quoted string without its end, bytes after a value
+  other than a comma, or a comma followed by neither a parameter nor a
+  challenge) gets nothing, and the rest of its field is not read. jvmup does the same, for the repositories Ivy reads in that
+  build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
+  and HttpClient 4.5.14). When no entry matches, nothing
+  is sent and the 401 says why: `(credentials from ivysettings.xml
+  credentials for host repo.example.com and realm "Nexus" not sent: Ivy
+  sends an entry only for exactly the realm of the challenge; the entries
+  for this host are for "Nexus" and the repository asked for realm
+  "Sonatype Nexus Repository Manager")`. A 403, or a challenge for another
+  scheme, gets no credentials. `JVMUP_REPO_<ID>_*` for the repository is
+  sent as before; credentials matched by host from other tools
+  (`~/.sbt/.credentials`, `SBT_CREDENTIALS`, coursier's credentials,
+  `settings.xml` servers) are not sent to the repositories Ant's Ivy and
+  Grape read, which use only their own `<credentials>`. An entry with a
+  property jvmup cannot resolve is skipped with a warning. The user and
+  password go as ISO-8859-1, or UTF-8 when the challenge asks for it, as
+  Ivy does through the JDK (observed with Ant 1.10.18, Ivy 2.6.0 and 2.5.3,
+  and Groovy 6.0.1).
 
-  Ivy uses Apache HttpClient instead when HttpClient 4 is on its class
-  path: `-lib`, `~/.ant/lib`, `$ANT_HOME/lib` or the `classpath` of the
-  Ivy `<taskdef>`. It then sends the user and password as US-ASCII, every
-  non-ASCII character as `?`, whatever the challenge asks for (observed
-  with Ant 1.10.18, Ivy 2.6.0 and 2.5.3, HttpClient 4.5.14). jvmup does not
-  read Ant's class path, much of which it cannot see (`-lib` on the command
-  line, `ANT_ARGS`, jars a build downloads first), so it sends as the JDK
-  does; a password with a non-ASCII character can then work in jvmup and
-  fail in the build.
+  In Ant, Ivy 2.5 and later use Apache HttpClient instead when HttpClient 4
+  can be loaded by the class loader that loads Ivy. It then sends the user
+  and password as US-ASCII, every non-ASCII character as `?`, whatever the
+  challenge asks for (observed with Ant 1.10.18, Ivy 2.6.0 and 2.5.3,
+  HttpClient 4.5.14). jvmup looks for it where Ant looks, in the order of
+  Ant's launcher (`Launcher.getJarArray` in Ant 1.10.15), the first Ivy
+  winning: `CLASSPATH` (unless `ANT_ARGS` has `-noclasspath`), each `-lib`
+  in `ANT_ARGS`, `~/.ant/lib` (unless `-nouserlib`), then `$ANT_HOME/lib`
+  (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
+  stands for the jars in it, a folder in `CLASSPATH` only for itself, as
+  Ant's launcher reads them. When Ivy is in none of them, the
+  `classpath`, `classpathref` or nested `<classpath>` of the
+  `<taskdef>` or `<typedef>` in `build.xml` and its imports that defines
+  Ivy's resolve task is read too (each definition has a class loader of
+  its own unless they share a `loaderref`; paths, `<pathelement>` and
+  `<fileset>`s with their includes and excludes, in Ant's pattern syntax,
+  with properties expanded and nested patterns counted only when their
+  `if` and `unless` hold), relative
+  to the project's `basedir` also in an imported file, `${basedir}`
+  included, and split as Ant splits paths (at `;` and `:`,
+  keeping a Windows drive letter), since Ant loads Ivy
+  and HttpClient from there; HttpClient found only there does not count
+  when Ivy comes from Ant's own class path, because Ant's class loaders ask
+  their parent first. jvmup cannot see `-lib` given on the command line,
+  a `<path>` built by a task (`<ivy:cachepath>`), or jars a build
+  downloads before it defines Ivy; with HttpClient only there, jvmup
+  sends as the JDK does, and a password with a non-ASCII character can
+  work in jvmup and fail in the build. Groovy Grape uses the JDK whatever
+  is on Groovy's class path (observed with HttpClient 4.5.14 in
+  `~/.groovy/lib` and in Groovy's own `lib`).
 * **scala-cli.** The user and password written into a `//> using
   repository` URL (`https://user:pass@host/m2`), sent as written, percent
   escapes kept, as scala-cli 1.19.0 sends them; the URL in the model has
@@ -2037,7 +2186,7 @@ too, and one that works works.
 | sbt projects with `useCoursier := false` (Ivy) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with sbt 1.11.7; the plugins follow the meta-build's own `useCoursier` |
 | Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1, whatever the challenge asks for | as Gradle | observed on the wire (Basic) with Leiningen 2.13.1, Clojure CLI 1.12.8 (tools.deps 0.33, over HTTPS: it refuses `http://`) and JBang 0.145.0; Kotlin scripts: source |
 | Groovy Grape, Ant with Ivy (the JDK's Basic authentication) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with Groovy 6.0.1 (Ivy 2.6.0) and Ant 1.10.18 (Ivy 2.6.0, 2.5.3) on JDK 21; source (JDK 21) |
-| Ant with Ivy and Apache HttpClient on its class path | US-ASCII, whatever the challenge asks for | — | observed on the wire (HttpClient 4.5.14); jvmup does not follow it (see [Ivy](#credentials-in-build-files)) |
+| Ant with Ivy and Apache HttpClient on its class path | US-ASCII, whatever the challenge asks for | — | observed on the wire (HttpClient 4.5.14); jvmup follows it when it finds HttpClient where Ant loads Ivy from (see [Ivy](#credentials-in-build-files)) |
 | bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
 | Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
 
@@ -2057,14 +2206,21 @@ in Ant and Groovy Grape) and sbt's Ivy wait for the repository's 401 and
 send UTF-8 when its `WWW-Authenticate: Basic` challenge has
 `charset="UTF-8"` (RFC 7617; name and value in any case). jvmup sends the
 credentials with the first request, as ISO-8859-1, and when such a
-challenge comes back, sends them once more as UTF-8. That applies, from
-every source (also `JVMUP_REPO_<ID>_*`), to the repositories of sbt
-projects with `useCoursier := false` (of the meta-build when
-`project/*.sbt` sets it) and of Groovy Grape scripts, and to the
-`<credentials>` of Ant's Ivy settings. Gradle, Maven, coursier, JeKa and
-maven-resolver in JBang, Kotlin scripts, Leiningen and the Clojure CLI
-ignore the charset, and so does jvmup for them. A repository that a Grape
-script and a JBang script both declare is looked up once for each.
+challenge comes back, sends them once more as UTF-8; Ivy's own
+`<credentials>` wait for the challenge (above) and go in its charset at
+once. That applies, from every source (also `JVMUP_REPO_<ID>_*`), to the
+repositories that Ivy reads: those of sbt projects with `useCoursier :=
+false` (of the meta-build when `project/*.sbt` sets it), of Groovy Grape
+scripts and of Ant's Ivy settings, unless Ant's Ivy uses HttpClient
+(above). sbt-scalafmt downloads scalafmt with coursier whatever
+`useCoursier` says, so the scalafmt row, in a module of its own,
+`scalafmt (sbt-scalafmt)`, is looked up as coursier does
+([scalafmt](supported-builds.md#scalafmt)). Gradle, Maven, coursier, JeKa and maven-resolver in JBang, Kotlin
+scripts, Leiningen and the Clojure CLI ignore the charset, and so does
+jvmup for them. A model keeps how each repository is read in its
+`client` field ([model](integration/model.md#repository)). A repository
+that two clients read, such as a Grape script and a JBang script, is
+looked up once for each.
 
 **JeKa over HTTPS.** JeKa's client asks for HTTP/2 and uses it when the
 repository offers it. jvmup does the same over `https://`; when the
@@ -2144,7 +2300,10 @@ credentials, which are never encoded. They go to that repository alone
 (the same ID and URL, declared with them), never to another repository on
 its host, to a mirror that stands in for it, or to a declaration of the
 same repository without them (a plugin repository declared with a token
-and a library repository declared without one are two lookups). The model's warnings, errors and reasons,
+and a library repository declared without one are two lookups). Tools that
+send them after a 401 send them only within the URL's protection space: a
+401 from another scheme or port, after a redirect, gets nothing (RFC 9110,
+section 11.5). The model's warnings, errors and reasons,
 the error of a failed export and the build tool's output that `-v` shows
 lose the userinfo of URLs they quote. So a model saved with `jvmup export`
 no longer holds these credentials: `jvmup check --model` then needs them
@@ -2152,7 +2311,9 @@ from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
 `_PASSWORD`, as for the other credentials the build tool resolved. Two
 repositories with the same ID and URL but different userinfo are one
 repository once it is gone, so jvmup sends neither and warns; give them
-IDs of their own.
+IDs of their own. The same holds when one declaration has userinfo and
+another with the same ID and URL has none, as two JBang scripts may: the
+tool sends it for the first only, so jvmup sends it for neither.
 
 Credentials in a URL's query leave the model the same way: the parameters
 `access_token`, `token`, `private_token`, `auth`, `password`, `passwd`,
@@ -2208,13 +2369,25 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8), JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; jvmup does not send it (below) |
+| Leiningen (2.13.1), Clojure CLI (1.12.8) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
-So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
-and as `p%40ss` from Maven 3.8, Mill, scala-cli and Bazel. `JVMUP_REPO_<ID>_*`
-always wins over userinfo. The readers of the other tools take userinfo
-out of the URL themselves; give those credentials through the sources
+The Clojure CLI refuses an `http://` repository unless
+`CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
+repository (tools.deps' `maven.clj`, which checks the URL as written,
+so also `http:/repo`), so jvmup asks none of that module's repositories
+or plugin repositories, also for a model that `jvmup check --model`
+reads, and warns. A JBang repository with userinfo is
+looked up at the URL written, under its ID, also when the URL is Maven
+Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
+password never goes to the stock `central` repository.
+
+So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
+Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,
+scala-cli and Bazel. `JVMUP_REPO_<ID>_*` always wins over userinfo. For
+the tools that do not send it (sbt, Groovy Grape, Ant's Ivy, JeKa), jvmup
+does not send it either; give those credentials through the sources
 above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
@@ -2355,7 +2528,7 @@ applies to it (see [troubleshooting](troubleshooting.md#the-gradle-wrapper-row-f
 |---|---|---|---|
 | Maven | yes (also `-s`, global settings, or Maven's effective settings) | repository ID | Maven 3.10.3 |
 | Clojure CLI, JBang | yes | repository ID | source (tools.deps, JBang use Maven Resolver) |
-| Ant, scripts | yes | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape do not, but jvmup still applies them to Ivy's and Grape's repositories |
+| Ant, scripts | yes, except for the repositories Ivy and Groovy Grape read | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape read neither the mirrors nor the servers of `settings.xml` (observed with Ant 1.10.18 and Ivy 2.6.0, with and without HttpClient, and Groovy 6.0.1), and jvmup does not apply them there |
 | sbt 1.13.2 and later 1.x | yes | root URL or `central` | sbt 1.13.2 (coursier 2.1.27) |
 | sbt before 1.13.2 | no | | sbt 1.9.9 and 1.13.0 (coursier 2.1.7 and 2.1.23) |
 | sbt 2 | only with `COURSIER_MAVEN_SETTINGS` set | root URL or `central` | sbt 2.1.2 ([sbt/sbt#9821](https://github.com/sbt/sbt/issues/9821)) |
@@ -2477,7 +2650,10 @@ sbt's `[repositories]` file (`~/.sbt/repositories`, or
 repositories come first in each project's resolvers. With
 `-Dsbt.override.build.repos=true` (in `SBT_OPTS`, `.sbtopts` or
 `.jvmopts`), sbt resolves from that file alone, and so does jvmup: the
-build's and the meta-build's resolvers are not searched.
+build's and the meta-build's resolvers are not searched. jvmup takes each
+project's resolvers from its `fullResolvers`, as sbt resolves, so a
+resolver a build adds there (`fullResolvers += …`) is searched too, also
+with that option.
 
 ## Proxies
 
@@ -3605,7 +3781,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.13.0
+          VERSION: 0.14.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3670,8 +3846,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.13.0/jvmup_0.13.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.13.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.13.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.14.0/jvmup_0.14.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.14.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.14.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -3838,6 +4014,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | `queryCredentials` | no | the names, comma-separated, of the credential parameters jvmup took out of the query of `url` (never their values). A model read back without them asks the repository without them, and a dependency that only this repository could have is **unchecked**, not missing. Added in 0.13.0. |
 | `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
+| `client` | no | how the build tool reads this repository, when it is not the `tool`'s usual way: `ivy` (Apache Ivy through the JDK: credentials go as ISO-8859-1, or UTF-8 when the challenge asks for it, and Ivy's own `<credentials>` only after a 401 for their realm) `ivy-httpclient` (Ivy with Apache HttpClient: US-ASCII) or `scalafmt-dynamic` (the coursier with which sbt-scalafmt before 2.6 downloads scalafmt: only coursier's credentials and those jvmup's sbt export keys to the repository for it, none of the build's others). jvmup's exporters set it for sbt projects that resolve with Ivy, sbt-scalafmt's scalafmt lookups, Groovy Grape and Ant's Ivy; absent means the tool's usual client. Other values are ignored. See [non-ASCII characters on the wire](../repositories-and-credentials.md#non-ascii-characters-on-the-wire). Added in 0.14.0. |
 
 `content` has `include` and `exclude` lists of rules and two flags. A
 dependency is looked up in the repository only when its `group` and
@@ -3910,6 +4087,9 @@ field: a later jvmup reads their reason as covering the plugins too, as
 they did, so a plugin no listed plugin repository has stays unchecked.
 `queryCredentials` was added in 0.13.0 the same way; jvmup 0.12.1 and
 earlier ignore it.
+The repository's `client` was added in 0.14.0 the same way. jvmup 0.13.0
+and earlier ignore it and send credentials for that repository as the
+`tool`'s usual client does.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From
@@ -4013,7 +4193,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 
 | Tool | How it reads the build |
 |---|---|
-| sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. The command also runs `allCredentials` for each project and writes the host, realm, user and password of each entry to `credentials.json`, which jvmup creates empty with mode 0600 next to the model; jvmup puts them in the project's `Build` (never encoded), matched by host. The JVM's proxy system properties go the same way to `proxy.json`; see [proxies](repositories-and-credentials.md#proxies). |
+| sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. The command also runs `allCredentials` for each project and writes the host, realm, user and password of each entry to `credentials.json`, which jvmup creates empty with mode 0600 next to the model; jvmup puts them in the project's `Build` (never encoded), matched by host. Each project's own `credentials`, in order, go the same way to `project-credentials.json`, for the scalafmt lookups of sbt-scalafmt before 2.6. The JVM's proxy system properties go the same way to `proxy.json`; see [proxies](repositories-and-credentials.md#proxies). |
 | Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so the `//|` header of `build.mill` is read instead. Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded), and are not asked for by `jvmup export`. If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). The plugin also writes Mill's default repositories alone, which Mill resolves its own jars and scalafmt from: Mill itself, checked as `com.lihaoyi:mill-dist`, and scalafmt go to a module `mill` with those (`(mill)`, and `(mill-build)` for the meta-build, when the build has a module of that name). With the credentials it also writes the proxy system properties of the JVM it runs in, `java.home` included, which jvmup uses as for Gradle and sbt. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `mill --version`. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
 | Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2 on Maven 3.6.3 to 3.8; 3.3.0, the last release for older Maven, on Maven 3.2.5 to 3.6.2; the version is the wrapper's when `mvnw` runs, else (also with `--command`) what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.2.5 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows, unless the Maven that runs is older than 3.3.1, which ignores the file (a warning says so). `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version `mvn -v` gave, else the one the super POM's origin comments in the verbose effective POM name (`org.apache.maven:maven-model-builder:3.9.11:super-pom`; Maven 3.6.0 and older write none). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before, the global one from the Maven home `mvn -v` named (`Project.Build.MavenHome`, also set when the model comes from the POM reader), so that `--command` decides it. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. Each build also writes the username and password configured for each of its Maven repositories (project, settings, plugin and buildscript repositories) to its own `credentials*.json`, created with mode 0600 where the file system has POSIX permissions; jvmup matches them to the merged model's repositories by name, or by host where names collide, and puts them in the project's `Build` (never encoded). See [credentials Gradle and sbt resolved](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved). A repository whose credentials the script cannot read on this Gradle version is written, by name and class name only, to `problems*.json` and becomes a warning. The main build writes the JVM's proxy system properties to `proxy.json` (0600); see [proxies](repositories-and-credentials.md#proxies). |
@@ -5376,6 +5556,57 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.14.0 — 2026-12-16
+
+### Security
+
+- Credentials from a repository URL's userinfo go only to that
+  repository's origin (scheme, host and port). A 401 from elsewhere, after a
+  redirect, gets nothing. Ivy's JDK transport follows redirects only to the
+  same scheme, and stops at a 308, as Ivy does (#43).
+
+### Changed
+
+- New model field `client` on a repository: `ivy`, `ivy-httpclient` or
+  `scalafmt-dynamic`, for a repository the build tool reads with another
+  client than its usual one. It decides how credentials are sent. jvmup
+  0.13.0 and earlier ignore it (#43).
+
+### Fixed
+
+- Leiningen, the Clojure CLI and JBang: the userinfo of a repository URL
+  is sent as these tools send it: percent-decoded, as ISO-8859-1, after the
+  401. Before, their exporters dropped it. tools.deps refuses `http:`
+  repositories. When a Clojure CLI build declares one, its module asks no
+  repository, as the Clojure CLI asks none, and its dependencies are
+  unchecked, with a warning. This also applies in `jvmup check --model`
+  (#43).
+- Ant's Ivy: `<credentials>` are sent only after a 401 whose realm
+  matches, and each realm of a host keeps its own entry, as Ivy's
+  `CredentialsStore` does. When Apache HttpClient is on the Ivy class path
+  (Ant's lib folders and the `<taskdef>` class path, read as Ant reads
+  them), credentials go as US-ASCII. Basic or Digest is chosen as
+  HttpClient 4.5 chooses it (#43).
+- Ivy settings are read as Ivy reads them: properties (with `override`,
+  `ifset` and `unlessset`), includes, Ivy's stock resolvers, `dual`
+  resolvers and `<modules>` rules (#43).
+- Groovy Grape no longer gets `settings.xml` mirrors and servers. It reads
+  the Ivy settings Groovy reads (`grape.config`, or `grapeConfig.xml` in
+  `grape.root`, `groovy.root` or `~/.groovy`) and asks the repositories of
+  the `downloadGrapes` chain. A grab is marked unchecked, not missing, in two
+  cases: Ivy might route it elsewhere, or Groovy uses another Grape engine
+  (#43).
+- `WWW-Authenticate` and `Proxy-Authenticate` are parsed with one strict
+  RFC 9110 parser. A malformed challenge is ignored, as the build tools
+  ignore it (#43).
+- sbt: scalafmt is looked up as sbt-scalafmt fetches it, with coursier.
+  The lookup uses the formatted project's `fullResolvers` and credentials,
+  once for each set of resolvers. It no longer uses the meta-build's Ivy
+  encoding. Before sbt-scalafmt 2.6:
+  - only the project's own credentials are sent;
+  - they are bound to their repository's URL;
+  - hosts are matched as written (#43).
 
 ## 0.13.0 — 2026-12-16
 

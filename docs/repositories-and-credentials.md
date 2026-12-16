@@ -7,7 +7,7 @@ implicit defaults that the exporter adds:
 
 | Tool | Libraries | Plugins |
 |---|---|---|
-| sbt | `resolvers` / `externalResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
+| sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
@@ -700,26 +700,84 @@ own, and jvmup sends it the same way: see
   output). `:mirrors` are applied as Leiningen applies them: a mirror
   keyed by a repository ID or a `#"regex"` takes the place of every
   repository it matches, under its `:name`, with its own credentials.
-* **Ivy.** `<credentials host="…" username="…" passwd="…"/>` in
-  `ivysettings.xml` and the files it includes, with `${…}` properties
-  expanded. They go to that host on any port, sent with the first request,
-  so the realm is not used; with several entries for a host, the last wins.
-  (Ivy itself waits for the 401 and sends an entry only when its `realm`
-  is exactly the challenge's, or both have none.)
-  An entry with a property jvmup cannot resolve is skipped with a warning.
-  They are sent as ISO-8859-1, and once more as UTF-8 when the repository's
-  challenge asks for it, as Ivy does through the JDK (observed with Ant
-  1.10.18 and Ivy 2.6.0 and 2.5.3).
+* **Ivy.** `<credentials host="…" realm="…" username="…" passwd="…"/>`
+  in `ivysettings.xml` (Ant) or Groovy Grape's `grapeConfig.xml` and the
+  files they include, with `${…}` properties expanded. Ivy keeps one entry
+  per realm and host, the last, and sends none with the first request: it
+  waits for the repository's 401 and sends the entry for that host whose
+  `realm` is exactly the one the `WWW-Authenticate: Basic` challenge
+  names (in the same case), or the entry without a realm when the
+  challenge has none. With several challenges (`Basic realm=public,
+  Bearer realm="private"`), the realm is the Basic challenge's. After a
+  redirect, the host is the one that answered with the 401, and the
+  credentials go there, also when the repository that redirected has no
+  entry (over the JDK; HttpClient authenticates only to a host that has
+  one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
+  the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
+  a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
+  observed with sbt 1.11.7: a 302 was followed, a 308 was not). When the
+  repository offers Digest as well as Basic, the JDK answers with Digest,
+  so nothing. HttpClient reads only the challenge that starts each
+  `WWW-Authenticate` field, the last field of a scheme winning, so a
+  Basic challenge after Digest in the same field is not offered to it; it
+  answers with Digest when it has an entry for the Digest challenge's
+  realm and can answer that challenge (a `realm` and a `nonce`, a `qop`,
+  if any, that lists `auth`, and an algorithm Java has), with Basic
+  otherwise, and with nothing when the Digest field has no parameters
+  (`AuthenticationStrategyImpl`, `DigestScheme` and `HttpAuthenticator`
+  in HttpClient 4.5). jvmup, which cannot send Digest, then sends nothing
+  and says so. jvmup reads challenges strictly as RFC 9110 writes them: a
+  challenge that is not well formed (a parameter twice, a parameter
+  without its value, a quoted string without its end, bytes after a value
+  other than a comma, or a comma followed by neither a parameter nor a
+  challenge) gets nothing, and the rest of its field is not read. jvmup does the same, for the repositories Ivy reads in that
+  build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
+  and HttpClient 4.5.14). When no entry matches, nothing
+  is sent and the 401 says why: `(credentials from ivysettings.xml
+  credentials for host repo.example.com and realm "Nexus" not sent: Ivy
+  sends an entry only for exactly the realm of the challenge; the entries
+  for this host are for "Nexus" and the repository asked for realm
+  "Sonatype Nexus Repository Manager")`. A 403, or a challenge for another
+  scheme, gets no credentials. `JVMUP_REPO_<ID>_*` for the repository is
+  sent as before; credentials matched by host from other tools
+  (`~/.sbt/.credentials`, `SBT_CREDENTIALS`, coursier's credentials,
+  `settings.xml` servers) are not sent to the repositories Ant's Ivy and
+  Grape read, which use only their own `<credentials>`. An entry with a
+  property jvmup cannot resolve is skipped with a warning. The user and
+  password go as ISO-8859-1, or UTF-8 when the challenge asks for it, as
+  Ivy does through the JDK (observed with Ant 1.10.18, Ivy 2.6.0 and 2.5.3,
+  and Groovy 6.0.1).
 
-  Ivy uses Apache HttpClient instead when HttpClient 4 is on its class
-  path: `-lib`, `~/.ant/lib`, `$ANT_HOME/lib` or the `classpath` of the
-  Ivy `<taskdef>`. It then sends the user and password as US-ASCII, every
-  non-ASCII character as `?`, whatever the challenge asks for (observed
-  with Ant 1.10.18, Ivy 2.6.0 and 2.5.3, HttpClient 4.5.14). jvmup does not
-  read Ant's class path, much of which it cannot see (`-lib` on the command
-  line, `ANT_ARGS`, jars a build downloads first), so it sends as the JDK
-  does; a password with a non-ASCII character can then work in jvmup and
-  fail in the build.
+  In Ant, Ivy 2.5 and later use Apache HttpClient instead when HttpClient 4
+  can be loaded by the class loader that loads Ivy. It then sends the user
+  and password as US-ASCII, every non-ASCII character as `?`, whatever the
+  challenge asks for (observed with Ant 1.10.18, Ivy 2.6.0 and 2.5.3,
+  HttpClient 4.5.14). jvmup looks for it where Ant looks, in the order of
+  Ant's launcher (`Launcher.getJarArray` in Ant 1.10.15), the first Ivy
+  winning: `CLASSPATH` (unless `ANT_ARGS` has `-noclasspath`), each `-lib`
+  in `ANT_ARGS`, `~/.ant/lib` (unless `-nouserlib`), then `$ANT_HOME/lib`
+  (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
+  stands for the jars in it, a folder in `CLASSPATH` only for itself, as
+  Ant's launcher reads them. When Ivy is in none of them, the
+  `classpath`, `classpathref` or nested `<classpath>` of the
+  `<taskdef>` or `<typedef>` in `build.xml` and its imports that defines
+  Ivy's resolve task is read too (each definition has a class loader of
+  its own unless they share a `loaderref`; paths, `<pathelement>` and
+  `<fileset>`s with their includes and excludes, in Ant's pattern syntax,
+  with properties expanded and nested patterns counted only when their
+  `if` and `unless` hold), relative
+  to the project's `basedir` also in an imported file, `${basedir}`
+  included, and split as Ant splits paths (at `;` and `:`,
+  keeping a Windows drive letter), since Ant loads Ivy
+  and HttpClient from there; HttpClient found only there does not count
+  when Ivy comes from Ant's own class path, because Ant's class loaders ask
+  their parent first. jvmup cannot see `-lib` given on the command line,
+  a `<path>` built by a task (`<ivy:cachepath>`), or jars a build
+  downloads before it defines Ivy; with HttpClient only there, jvmup
+  sends as the JDK does, and a password with a non-ASCII character can
+  work in jvmup and fail in the build. Groovy Grape uses the JDK whatever
+  is on Groovy's class path (observed with HttpClient 4.5.14 in
+  `~/.groovy/lib` and in Groovy's own `lib`).
 * **scala-cli.** The user and password written into a `//> using
   repository` URL (`https://user:pass@host/m2`), sent as written, percent
   escapes kept, as scala-cli 1.19.0 sends them; the URL in the model has
@@ -888,7 +946,7 @@ too, and one that works works.
 | sbt projects with `useCoursier := false` (Ivy) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with sbt 1.11.7; the plugins follow the meta-build's own `useCoursier` |
 | Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1, whatever the challenge asks for | as Gradle | observed on the wire (Basic) with Leiningen 2.13.1, Clojure CLI 1.12.8 (tools.deps 0.33, over HTTPS: it refuses `http://`) and JBang 0.145.0; Kotlin scripts: source |
 | Groovy Grape, Ant with Ivy (the JDK's Basic authentication) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with Groovy 6.0.1 (Ivy 2.6.0) and Ant 1.10.18 (Ivy 2.6.0, 2.5.3) on JDK 21; source (JDK 21) |
-| Ant with Ivy and Apache HttpClient on its class path | US-ASCII, whatever the challenge asks for | — | observed on the wire (HttpClient 4.5.14); jvmup does not follow it (see [Ivy](#credentials-in-build-files)) |
+| Ant with Ivy and Apache HttpClient on its class path | US-ASCII, whatever the challenge asks for | — | observed on the wire (HttpClient 4.5.14); jvmup follows it when it finds HttpClient where Ant loads Ivy from (see [Ivy](#credentials-in-build-files)) |
 | bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
 | Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
 
@@ -908,14 +966,21 @@ in Ant and Groovy Grape) and sbt's Ivy wait for the repository's 401 and
 send UTF-8 when its `WWW-Authenticate: Basic` challenge has
 `charset="UTF-8"` (RFC 7617; name and value in any case). jvmup sends the
 credentials with the first request, as ISO-8859-1, and when such a
-challenge comes back, sends them once more as UTF-8. That applies, from
-every source (also `JVMUP_REPO_<ID>_*`), to the repositories of sbt
-projects with `useCoursier := false` (of the meta-build when
-`project/*.sbt` sets it) and of Groovy Grape scripts, and to the
-`<credentials>` of Ant's Ivy settings. Gradle, Maven, coursier, JeKa and
-maven-resolver in JBang, Kotlin scripts, Leiningen and the Clojure CLI
-ignore the charset, and so does jvmup for them. A repository that a Grape
-script and a JBang script both declare is looked up once for each.
+challenge comes back, sends them once more as UTF-8; Ivy's own
+`<credentials>` wait for the challenge (above) and go in its charset at
+once. That applies, from every source (also `JVMUP_REPO_<ID>_*`), to the
+repositories that Ivy reads: those of sbt projects with `useCoursier :=
+false` (of the meta-build when `project/*.sbt` sets it), of Groovy Grape
+scripts and of Ant's Ivy settings, unless Ant's Ivy uses HttpClient
+(above). sbt-scalafmt downloads scalafmt with coursier whatever
+`useCoursier` says, so the scalafmt row, in a module of its own,
+`scalafmt (sbt-scalafmt)`, is looked up as coursier does
+([scalafmt](supported-builds.md#scalafmt)). Gradle, Maven, coursier, JeKa and maven-resolver in JBang, Kotlin
+scripts, Leiningen and the Clojure CLI ignore the charset, and so does
+jvmup for them. A model keeps how each repository is read in its
+`client` field ([model](integration/model.md#repository)). A repository
+that two clients read, such as a Grape script and a JBang script, is
+looked up once for each.
 
 **JeKa over HTTPS.** JeKa's client asks for HTTP/2 and uses it when the
 repository offers it. jvmup does the same over `https://`; when the
@@ -995,7 +1060,10 @@ credentials, which are never encoded. They go to that repository alone
 (the same ID and URL, declared with them), never to another repository on
 its host, to a mirror that stands in for it, or to a declaration of the
 same repository without them (a plugin repository declared with a token
-and a library repository declared without one are two lookups). The model's warnings, errors and reasons,
+and a library repository declared without one are two lookups). Tools that
+send them after a 401 send them only within the URL's protection space: a
+401 from another scheme or port, after a redirect, gets nothing (RFC 9110,
+section 11.5). The model's warnings, errors and reasons,
 the error of a failed export and the build tool's output that `-v` shows
 lose the userinfo of URLs they quote. So a model saved with `jvmup export`
 no longer holds these credentials: `jvmup check --model` then needs them
@@ -1003,7 +1071,9 @@ from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
 `_PASSWORD`, as for the other credentials the build tool resolved. Two
 repositories with the same ID and URL but different userinfo are one
 repository once it is gone, so jvmup sends neither and warns; give them
-IDs of their own.
+IDs of their own. The same holds when one declaration has userinfo and
+another with the same ID and URL has none, as two JBang scripts may: the
+tool sends it for the first only, so jvmup sends it for neither.
 
 Credentials in a URL's query leave the model the same way: the parameters
 `access_token`, `token`, `private_token`, `auth`, `password`, `passwd`,
@@ -1059,13 +1129,25 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8), JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; jvmup does not send it (below) |
+| Leiningen (2.13.1), Clojure CLI (1.12.8) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
-So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
-and as `p%40ss` from Maven 3.8, Mill, scala-cli and Bazel. `JVMUP_REPO_<ID>_*`
-always wins over userinfo. The readers of the other tools take userinfo
-out of the URL themselves; give those credentials through the sources
+The Clojure CLI refuses an `http://` repository unless
+`CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
+repository (tools.deps' `maven.clj`, which checks the URL as written,
+so also `http:/repo`), so jvmup asks none of that module's repositories
+or plugin repositories, also for a model that `jvmup check --model`
+reads, and warns. A JBang repository with userinfo is
+looked up at the URL written, under its ID, also when the URL is Maven
+Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
+password never goes to the stock `central` repository.
+
+So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
+Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,
+scala-cli and Bazel. `JVMUP_REPO_<ID>_*` always wins over userinfo. For
+the tools that do not send it (sbt, Groovy Grape, Ant's Ivy, JeKa), jvmup
+does not send it either; give those credentials through the sources
 above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
@@ -1206,7 +1288,7 @@ applies to it (see [troubleshooting](troubleshooting.md#the-gradle-wrapper-row-f
 |---|---|---|---|
 | Maven | yes (also `-s`, global settings, or Maven's effective settings) | repository ID | Maven 3.10.3 |
 | Clojure CLI, JBang | yes | repository ID | source (tools.deps, JBang use Maven Resolver) |
-| Ant, scripts | yes | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape do not, but jvmup still applies them to Ivy's and Grape's repositories |
+| Ant, scripts | yes, except for the repositories Ivy and Groovy Grape read | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape read neither the mirrors nor the servers of `settings.xml` (observed with Ant 1.10.18 and Ivy 2.6.0, with and without HttpClient, and Groovy 6.0.1), and jvmup does not apply them there |
 | sbt 1.13.2 and later 1.x | yes | root URL or `central` | sbt 1.13.2 (coursier 2.1.27) |
 | sbt before 1.13.2 | no | | sbt 1.9.9 and 1.13.0 (coursier 2.1.7 and 2.1.23) |
 | sbt 2 | only with `COURSIER_MAVEN_SETTINGS` set | root URL or `central` | sbt 2.1.2 ([sbt/sbt#9821](https://github.com/sbt/sbt/issues/9821)) |
@@ -1328,7 +1410,10 @@ sbt's `[repositories]` file (`~/.sbt/repositories`, or
 repositories come first in each project's resolvers. With
 `-Dsbt.override.build.repos=true` (in `SBT_OPTS`, `.sbtopts` or
 `.jvmopts`), sbt resolves from that file alone, and so does jvmup: the
-build's and the meta-build's resolvers are not searched.
+build's and the meta-build's resolvers are not searched. jvmup takes each
+project's resolvers from its `fullResolvers`, as sbt resolves, so a
+resolver a build adds there (`fullResolvers += …`) is searched too, also
+with that option.
 
 ## Proxies
 

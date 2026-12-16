@@ -23,7 +23,7 @@ func TestMirrors(t *testing.T) {
 			[]model.Repository{nexus, model.Clojars}, nil, nil},
 		{"regex, deduped, plugins too", `:plugin-repositories [["plug" "https://plugins.example.com/"]]
  :mirrors {#"central|clojars" {:name "corp-mirror" :url "https://u:secret@nexus.example/repo"}}`,
-			[]model.Repository{nexus}, []model.Repository{nexus, {ID: "plug", URL: "https://plugins.example.com/"}}, nil},
+			[]model.Repository{withUserinfo(nexus)}, []model.Repository{withUserinfo(nexus), {ID: "plug", URL: "https://plugins.example.com/"}}, nil},
 		{"regex finds unanchored, no name", `:mirrors {#"jar" {:url "https://nexus.example/repo"}}`,
 			[]model.Repository{model.MavenCentral, {ID: "jar", URL: "https://nexus.example/repo"}}, nil, nil},
 		{"first match wins", `:mirrors {#"c.*" {:name "a" :url "https://a.example/"} "central" {:name "b" :url "https://b.example/"}}`,
@@ -41,6 +41,9 @@ func TestMirrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractString(t, "(defproject app \"1\" :dependencies [[a/a \"1\"]]\n "+tc.in+")")
+			// Leiningen sends a URL's userinfo (#43); MoveUserinfo takes it
+			// out of the model.
+			extract.MoveUserinfo(p)
 			m := p.Modules[0]
 			if !reflect.DeepEqual(m.Repositories, tc.want) || !reflect.DeepEqual(m.PluginRepositories, tc.wantPlugin) {
 				t.Errorf("got %+v / %+v", m.Repositories, m.PluginRepositories)

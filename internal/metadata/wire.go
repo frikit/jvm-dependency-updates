@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -60,6 +59,9 @@ type wire struct {
 	// credentials configured for the repository.
 	userinfo      userinfoMode
 	userinfoFirst bool
+	// userinfoAfterBasic holds the userinfo back until a 401 with a Basic
+	// challenge.
+	userinfoAfterBasic bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -204,16 +206,20 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// maven-resolver's Apache transport (Leiningen 2.13.1, tools.deps
 		// 0.33, JBang 0.145.0, Kotlin scripts): ISO-8859-1 after the 401,
 		// whatever the challenge's charset (observed); userinfo decoded.
-		// Ivy through the JDK (Groovy Grape) also follows the challenge:
-		// the exporter marks those repositories (forRepository).
+		// Leiningen's userinfo wins over the repository's :username and
+		// :password, and the Clojure CLI's over a settings.xml server,
+		// while JBang sends the server's (observed with Leiningen 2.13.1,
+		// Clojure CLI 1.12.8.1686 and JBang 0.145.0).
+		// Ivy (Groovy Grape) is the exporter's to mark (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
+		w.userinfoFirst = tool != "scripts"
+		// The userinfo goes only after a 401 with a Basic challenge
+		// (observed with the same versions): Apache HttpClient answers a
+		// challenge, and the repository is asked without first.
+		w.userinfoAfterBasic = true
 	case "ant":
-		// Ivy's BasicURLHandler (the JDK's Basic authentication) and the
-		// Maven Resolver Ant Tasks: ISO-8859-1. Ivy's own credentials
-		// follow the challenge (model.Credential.ChallengeCharset). With
-		// Apache HttpClient on its class path Ivy sends US-ASCII instead
-		// (observed with Ivy 2.6.0 and HttpClient 4.5.14); jvmup does not
-		// read Ant's class path.
+		// The Maven Resolver Ant Tasks: ISO-8859-1. Ivy's repositories are
+		// marked by the exporter (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
@@ -276,14 +282,19 @@ func (w wire) forRepo(id string) wire {
 }
 
 // forRepository returns the encoding for repo: forRepo, and Ivy's when the
-// exporter marked the repository as read through Ivy: the JDK's Basic
-// authentication, ISO-8859-1 or UTF-8 when the challenge asks for it, and no
-// userinfo (observed with sbt 1.11.7, Groovy 6.0.1 and Ant 1.10.18 with Ivy
-// 2.6.0).
+// exporter marked the repository as read through Ivy (model.Repository's
+// Client), which sends no userinfo: over the JDK's Basic authentication
+// ISO-8859-1, or UTF-8 when the challenge asks for it (observed with sbt
+// 1.11.7, Groovy 6.0.1 and Ant 1.10.18 with Ivy 2.5.3 and 2.6.0); over
+// Apache HttpClient 4 US-ASCII, whatever the challenge asks for (observed
+// with Ant 1.10.18, Ivy 2.5.3 and 2.6.0 and HttpClient 4.5.14).
 func (w wire) forRepository(repo model.Repository) wire {
 	w = w.forRepo(repo.ID)
-	if repo.ChallengeCharset {
+	switch repo.Client {
+	case model.ClientIvy:
 		w.basic, w.challenge, w.userinfo = latin1Bytes, true, userinfoNone
+	case model.ClientIvyHTTPClient:
+		w.basic, w.challenge, w.userinfo = asciiBytes, false, userinfoNone
 	}
 	return w
 }
@@ -419,23 +430,14 @@ func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
 	return u, u.basicAuth(cred.Username, cred.Password) != w.basicAuth(cred.Username, cred.Password)
 }
 
-// basicUTF8 reports whether a Basic challenge asks for UTF-8 credentials
+// basicUTF8 reports whether the Basic challenge asks for UTF-8 credentials
 // (charset="UTF-8", RFC 7617), as the JDK reads it: the parameter name and
-// value ignore case, the value may be quoted.
+// value ignore case, the value may be quoted, and only the Basic
+// challenge's own parameter counts.
 func basicUTF8(challenges []string) bool {
-	for _, ch := range challenges {
-		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
-		if !strings.EqualFold(scheme, "Basic") {
-			continue
-		}
-		if m := charsetParam.FindStringSubmatch(params); m != nil {
-			return strings.EqualFold(m[1], "UTF-8")
-		}
-	}
-	return false
+	c, ok := firstBasic(challenges)
+	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")
 }
-
-var charsetParam = regexp.MustCompile(`(?i)(?:^|[\s,])charset\s*=\s*"?([^",\s]*)"?`)
 
 func (w wire) unsendable(name string, cred server) error {
 	return fmt.Errorf("header %s from %s has a character above U+00FF, which %s cannot send: the build fails on it too", name, cred.source, w.tool)
