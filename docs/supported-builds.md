@@ -171,8 +171,9 @@ set of resolvers; a project of another build with the same name as one of
 this build is named `<project> in <build folder>`. From sbt-scalafmt 2.6
 the credentials are the build's, as for every sbt project
 ([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)).
-Before 2.6, each repository from `fullResolvers` gets the first of the
-formatted project's own `credentials` whose host is the repository's,
+Before 2.6, each repository from `fullResolvers`, and no other at its
+host or with its name, gets the first of the formatted project's own
+`credentials` whose host is the repository's,
 compared as written (`CORP.example.com` is not `corp.example.com`),
 whatever their realm, with the first request, and none of the build's
 others (`COURSIER_CREDENTIALS` still apply); the Maven Central that
@@ -380,10 +381,18 @@ Each script is one module:
   rules are matched as Ivy matches them (a missing attribute is `*`, the
   default matcher `exactOrRegexp`, rules of other matchers before `exact`
   ones, with Ivy properties expanded), and a pattern jvmup cannot
-  evaluate counts as a match. A rule with a property jvmup cannot
-  resolve (Ivy also reads Java's system properties), or an included
-  settings file jvmup cannot read, may send any grab elsewhere, so every
-  grab is then unchecked and says why. The
+  evaluate counts as a match; the first rule that matches decides, also
+  one that names `downloadGrapes`. The settings' `<property>` and
+  `<properties>` follow Ivy: a later value replaces an earlier one unless
+  `override="false"`, and `ifset` and `unlessset` are honoured. A rule
+  with a property jvmup cannot resolve or be sure of (Ivy also reads
+  Java's system properties, so an `ifset` or `unlessset` on a variable
+  the settings do not define leaves the value open), or an included
+  settings file jvmup cannot read or parse, may send any grab elsewhere,
+  so every grab is then unchecked and says why. So is every grab when
+  `groovy.grape.impl` (in `JAVA_OPTS`, `JAVA_TOOL_OPTIONS` or
+  `JDK_JAVA_OPTIONS`) names an engine other than GrapeIvy, or
+  `groovy.grape.enable` is not `true`, and no Ivy settings are read. The
   settings' `<credentials>` are used as for
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
