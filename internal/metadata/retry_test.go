@@ -21,8 +21,9 @@ func fakeRetryClock(t *testing.T) func() []time.Duration {
 	var mu sync.Mutex
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	var slept []time.Duration
-	oldSleep, oldNow := retrySleep, retryNow
-	t.Cleanup(func() { retrySleep, retryNow = oldSleep, oldNow })
+	oldSleep, oldNow, oldJitter := retrySleep, retryNow, retryJitter
+	t.Cleanup(func() { retrySleep, retryNow, retryJitter = oldSleep, oldNow, oldJitter })
+	retryJitter = func(time.Duration) time.Duration { return 0 }
 	retrySleep = func(ctx context.Context, d time.Duration) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -47,7 +48,8 @@ func fakeRetryClock(t *testing.T) func() []time.Duration {
 
 func TestRetryPolicyFor(t *testing.T) {
 	env := map[string]string{}
-	getenv := func(k string) string { return env[k] }
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	policy := func(tool, version string) *retryPolicy { return retryPolicyFor(tool, version, lookup, nil, "", true) }
 	kinds := func(p *retryPolicy) string {
 		if p == nil {
 			return "none"
@@ -61,8 +63,8 @@ func TestRetryPolicyFor(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	for _, tc := range []struct{ tool, version, want string }{
-		{"mill", "1.0.6", "none"},
-		{"mill", "1.0.0-native", "none"},
+		{"mill", "1.0.6", ""},
+		{"mill", "1.0.0-native", ""},
 		{"mill", "1.1.0", "500:1 501:1 503:1 522:1"},
 		{"mill", "1.1.6", "500:1 501:1 503:1 522:1"},
 		{"mill", "1.1.7", "429:1 500:1 501:1 503:1 522:1"},
@@ -70,34 +72,112 @@ func TestRetryPolicyFor(t *testing.T) {
 		{"mill", "1.3.0", "408:1 429:2 500:1 503:1 522:1"},
 		{"mill", "1.4.1", "408:1 429:2 500:1 503:1 522:1"},
 		{"mill", "", "408:1 429:2 500:1 503:1 522:1"},
-		{"sbt", "1.10.0", "none"},
-		{"scala-cli", "", "none"},
+		{"sbt", "1.10.0", ""},
+		{"sbt", "1.11.7", ""},
+		{"sbt", "2.0.0", "500:1 501:1 503:1 522:1"},
+		{"sbt", "2.0.9", "429:1 500:1 501:1 503:1 522:1"},
+		{"sbt", "2.1.3", "408:1 429:2 500:1 503:1 522:1"},
+		{"scala-cli", "", "408:1 429:2 500:1 503:1 522:1"},
+		{"scala-cli", "1.18.0", ""},
+		{"bleep", "", "408:1 429:2 500:1 503:1 522:1"},
+		{"pants", "", ""},
+		{"bazel", "", ""},
+		{"gradle", "9.9.4", "none"},
+		{"maven", "3.10.3", "none"},
 	} {
-		if got := kinds(retryPolicyFor(tc.tool, tc.version, getenv)); got != tc.want {
+		if got := kinds(policy(tc.tool, tc.version)); got != tc.want {
 			t.Errorf("%s %s: %s, want %s", tc.tool, tc.version, got, tc.want)
 		}
 	}
-	p := retryPolicyFor("mill", "1.4.1", getenv)
+	p := policy("mill", "1.4.1")
 	if p.delay != time.Second || p.attempts != 5 || p.maxRetryAfter != 5*time.Second || p.maxThrottle != time.Minute || p.endless {
 		t.Errorf("Mill 1.4.1: %+v", p)
 	}
-	if p := retryPolicyFor("mill", "1.1.10", getenv); p.delay != 10*time.Millisecond || !p.retryAfter {
+	if p := policy("mill", "1.1.10"); p.delay != 10*time.Millisecond || !p.retryAfter {
 		t.Errorf("Mill 1.1.10: %+v", p)
 	}
-	if p := retryPolicyFor("mill", "1.1.0", getenv); p.delay != 10*time.Millisecond || p.retryAfter || !p.endless {
+	if p := policy("mill", "1.1.0"); p.delay != 10*time.Millisecond || p.retryAfter || !p.endless {
 		t.Errorf("Mill 1.1.0: %+v", p)
 	}
 	env["CI"] = "true"
-	if p := retryPolicyFor("mill", "1.4.1", getenv); p.maxRetryAfter != time.Minute || p.maxThrottle != 5*time.Minute {
+	if p := policy("mill", "1.4.1"); p.maxRetryAfter != time.Minute || p.maxThrottle != 5*time.Minute {
 		t.Errorf("CI: %+v", p)
 	}
-	env["COURSIER_MAX_HTTP_RETRY_AFTER"], env["COURSIER_MAX_THROTTLE_WAIT"] = "10s", "2m"
-	if p := retryPolicyFor("mill", "1.4.1", getenv); p.maxRetryAfter != 10*time.Second || p.maxThrottle != 2*time.Minute {
+	env["COURSIER_MAX_HTTP_RETRY_AFTER"], env["COURSIER_MAX_THROTTLE_WAIT"] = "10s", "2min"
+	if p := policy("mill", "1.4.1"); p.maxRetryAfter != 10*time.Second || p.maxThrottle != 2*time.Minute {
 		t.Errorf("variables: %+v", p)
 	}
+	// Scala's Duration syntax (#44).
 	env["COURSIER_MAX_HTTP_RETRY_AFTER"] = "10 seconds"
-	if p := retryPolicyFor("mill", "1.4.1", getenv); p.maxRetryAfter != time.Minute {
-		t.Errorf("a duration Go does not read: %+v", p)
+	if p := policy("mill", "1.4.1"); p.maxRetryAfter != 10*time.Second {
+		t.Errorf("10 seconds: %+v", p)
+	}
+	env["COURSIER_MAX_HTTP_RETRY_AFTER"] = "10"
+	if p := policy("mill", "1.4.1"); p.maxRetryAfter != time.Minute {
+		t.Errorf("a number without a unit is skipped: %+v", p)
+	}
+	// CI set to anything, even empty, counts.
+	env = map[string]string{"CI": ""}
+	if p := policy("mill", "1.4.1"); p.maxRetryAfter != time.Minute {
+		t.Errorf("CI empty: %+v", p)
+	}
+}
+
+// coursier reads its retry settings from the environment, then its JVM's
+// system properties (CacheDefaults, CacheEnv; coursier 2.1.27 sources)
+// (#44).
+func TestRetryPolicyProperties(t *testing.T) {
+	env := map[string]string{}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	props := map[string]string{
+		"coursier.max-http-retry-after":                  "20s",
+		"coursier.max-throttle-wait":                     "Inf",
+		"coursier.exception-retry":                       "3",
+		"coursier.exception-retry-backoff-initial-delay": "100ms",
+		"coursier.exception-retry-backoff-multiplier":    "3",
+		"coursier.exception-retry-backoff-max-delay":     "1 second",
+		"coursier.http-retry-backoff-initial-delay":      "2s",
+		"coursier.http-retry-backoff-max-delay":          "PlusInf",
+		"coursier.retry-throttle-initial-delay":          "500 millis",
+		"coursier.retry-throttle-max-delay":              "1min",
+	}
+	p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true)
+	type tuning struct {
+		attempts                                               int
+		delay, maxDelay, errDelay, errMaxDelay                 time.Duration
+		multiplier                                             float64
+		maxRetryAfter, maxThrottle, throttleDelay, throttleMax time.Duration
+	}
+	want := tuning{attempts: 3, delay: 2 * time.Second, maxDelay: 0, errDelay: 100 * time.Millisecond, errMaxDelay: time.Second, multiplier: 3,
+		maxRetryAfter: 20 * time.Second, maxThrottle: time.Minute, throttleDelay: 500 * time.Millisecond, throttleMax: time.Minute}
+	got := tuning{attempts: p.attempts, delay: p.delay, maxDelay: p.maxDelay, errDelay: p.errDelay, errMaxDelay: p.errMaxDelay, multiplier: p.multiplier,
+		maxRetryAfter: p.maxRetryAfter, maxThrottle: p.maxThrottle, throttleDelay: p.throttleDelay, throttleMax: p.throttleMax}
+	if got != want {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	// The variable wins over the property.
+	env["COURSIER_MAX_HTTP_RETRY_AFTER"] = "7s"
+	if p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true); p.maxRetryAfter != 7*time.Second {
+		t.Errorf("variable: %v", p.maxRetryAfter)
+	}
+	// Coursier before 2.1.25-M25 has no such settings.
+	if p := retryPolicyFor("sbt", "1.11.7", lookup, props, "", true); p.attempts != 1 || p.errKind != nil {
+		t.Errorf("sbt 1.11.7: %+v", p)
+	}
+	for _, tc := range []struct {
+		in   string
+		want time.Duration
+		ok   bool
+		inf  bool
+	}{
+		{"30s", 30 * time.Second, true, false}, {"1.5 minutes", 90 * time.Second, true, false}, {"000", 0, true, false},
+		{"2 h", 2 * time.Hour, true, false}, {"250ms", 250 * time.Millisecond, true, false}, {"Inf", 0, true, true},
+		{"-Inf", 0, true, true}, {"30", 0, false, false}, {"-1s", 0, false, false}, {"soon", 0, false, false}, {"", 0, false, false},
+	} {
+		d, ok, inf := scalaDuration(tc.in)
+		if d != tc.want || ok != tc.ok || inf != tc.inf {
+			t.Errorf("%q: %v %v %v", tc.in, d, ok, inf)
+		}
 	}
 }
 
@@ -135,7 +215,7 @@ func retryServer(t *testing.T, answers []int, retryAfter map[int]string) (*httpt
 // 1.0.x fails (checked with Mill 1.0.6, 1.1.0, 1.1.10, 1.3.1 and 1.4.1
 // against a server that logs each request).
 func TestRetries(t *testing.T) {
-	t.Setenv("CI", "")
+	unsetEnv(t, "CI")
 	t.Setenv("COURSIER_MAX_HTTP_RETRY_AFTER", "")
 	t.Setenv("COURSIER_MAX_THROTTLE_WAIT", "")
 	const path = "/org/example/lib/maven-metadata.xml"
@@ -196,7 +276,7 @@ func TestRetries(t *testing.T) {
 // Once a host used up a request's retries, the next request to it is sent
 // once, until the host answers again.
 func TestRetriesGiveUpOnAHost(t *testing.T) {
-	t.Setenv("CI", "")
+	unsetEnv(t, "CI")
 	slept := fakeRetryClock(t)
 	var mu sync.Mutex
 	status := 503
@@ -240,7 +320,7 @@ func TestRetriesGiveUpOnAHost(t *testing.T) {
 // a pause too long to wait for gets the request at once.
 func TestRetryHoldOff(t *testing.T) {
 	slept := fakeRetryClock(t)
-	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) string { return "" }), sleep: retrySleep, now: retryNow}
+	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	u, _ := url.Parse("https://repo.example/m2/x")
 	h := r.host(u)
 	h.notBefore = retryNow().Add(3 * time.Second)
@@ -253,9 +333,18 @@ func TestRetryHoldOff(t *testing.T) {
 	if got := slept(); !reflect.DeepEqual(got, []time.Duration{3 * time.Second}) {
 		t.Errorf("waited %v", got)
 	}
-	h.notBefore, h.tooLong = retryNow().Add(30*time.Second), true
-	if _, _, err := r.do(t.Context(), u, ok); err != nil || len(slept()) != 1 {
-		t.Errorf("too long: %v, waited %v", err, slept())
+	// coursier fails a request to a host that asked for too long a pause
+	// without sending it, until the pause is over (#44).
+	h.notBefore, h.tooLong, h.asked = retryNow().Add(30*time.Second), true, 30*time.Second
+	sent := 0
+	counted := func() (*http.Response, string, error) { sent++; return ok() }
+	if _, _, err := r.do(t.Context(), u, counted); err == nil || sent != 0 || len(slept()) != 1 ||
+		!strings.Contains(err.Error(), "not sent: the repository asked to wait 30s, longer than the 5s Mill 1.4.1 waits") {
+		t.Errorf("too long: %v, sent %d, waited %v", err, sent, slept())
+	}
+	h.notBefore = retryNow()
+	if _, _, err := r.do(t.Context(), u, counted); err != nil || sent != 1 {
+		t.Errorf("after the pause: %v, sent %d", err, sent)
 	}
 	// A later 429 joins the pause, extending it to its own Retry-After.
 	h.notBefore, h.tooLong = retryNow().Add(time.Second), false

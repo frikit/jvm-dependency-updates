@@ -346,10 +346,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 // proxy settings (extract.ProxyKeys), and what coursier's proxy setup and
 // the JDK's proxy authentication also read from them: where settings.xml
 // is (cs.maven.home, maven.home), the proxy protocols coursier sets, and
-// the schemes the JDK does not send to a proxy.
-var propertyKeys = append(slices.Clip(extract.ProxyKeys),
+// the schemes the JDK does not send to a proxy; and coursier's retry
+// settings (extract.CoursierRetryKeys).
+var propertyKeys = slices.Concat(extract.ProxyKeys, []string{
 	"cs.maven.home", "maven.home", "http.proxyProtocol", "https.proxyProtocol",
-	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes")
+	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes"}, extract.CoursierRetryKeys)
 
 // proxyProperties keeps the propertyKeys of the properties the plugin
 // wrote; nil when it wrote none.

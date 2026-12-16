@@ -17,6 +17,8 @@ func TestReadProxyProperties(t *testing.T) {
 		{"none reported", `{}`, true, "JVMProperties[]"},
 		{"proxy with password, other keys dropped", `{"https.proxyHost":"p","https.proxyPassword":"pw-secret","java.version":"21","java.home":"/x","socksProxyHost":"s"}`, true,
 			"JVMProperties[https.proxyHost https.proxyPassword java.home socksProxyHost]"},
+		{"coursier's retry settings are kept", `{"coursier.max-http-retry-after":"30s","coursier.exception-retry":"2","coursier.ttl":"1h"}`, true,
+			"JVMProperties[coursier.exception-retry coursier.max-http-retry-after]"},
 		{"empty file: the exporter wrote nothing", "", false, "JVMProperties[]"},
 		{"broken", `{"https.proxyPassword":"pw-secret"`, false, "JVMProperties[]"},
 		{"not an object", `null`, false, "JVMProperties[]"},

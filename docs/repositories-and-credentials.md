@@ -1910,31 +1910,81 @@ to exit 3 when any repository failed. See
 
 ### Retries
 
-For a Mill build, jvmup asks again where the coursier of that Mill version
-does (checked with Mill 1.0.6, 1.1.0, 1.1.10, 1.3.1 and 1.4.1 against a
-server that logs each request):
+For builds that resolve with coursier (sbt, Mill, scala-cli, bleep, Pants,
+and Bazel with rules_jvm_external's coursier resolver), jvmup asks again
+where the coursier of that tool's version does. What coursier repeats
+changed between its versions:
 
-| Mill | Asked again | Waits |
-|---|---|---|
-| 1.0.x | never | |
-| 1.1.0 to 1.1.6 | HTTP 5xx | 10 ms, doubling; Mill without end, jvmup 5 attempts |
-| 1.1.7 to 1.1.10 | HTTP 429, 5xx | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
-| 1.3.0 and later, or not known | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
-| 1.3.0 and later, or not known | HTTP 429 | the host's pause (see below) |
+| coursier | Tools | Asked again | Waits |
+|---|---|---|---|
+| 2.1.2 to 2.1.9 | sbt 1.9 to 1.10.4, Pants up to 2.30, rules_jvm_external before 6.7 | a TLS failure, 3 more times | none |
+| 2.1.13 to 2.1.24, 2.1.25-M13 to M18 | sbt 1.10.5 to 1.12, Mill 1.0.x, Pants 2.31 and later, rules_jvm_external 6.7 and later, scala-cli before 1.19 | nothing | |
+| 2.1.25-M23, M24 | Mill 1.1.0 to 1.1.6 | HTTP 5xx | 10 ms, doubling; Mill without end, jvmup 5 attempts |
+| 2.1.25-M25 | sbt 2.0.0 | HTTP 5xx; a refused or reset connection, a TLS failure | 5 attempts: 10, 20, 40, 80 ms |
+| 2.1.25-M26 | sbt 2.0.1 to 2.0.9, Mill 1.1.7 to 1.1.10 | as M25, and HTTP 429 | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
+| 2.1.26 and later | sbt 2.0.10 and later, Mill 1.3.0 and later, scala-cli 1.19.0 and later, bleep | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
+| 2.1.26 and later | the same | a refused or reset connection, a timeout, an unknown host, a TLS failure | 5 attempts (with the HTTP ones): 10, 20, 40, 80 ms |
+| 2.1.26 and later | the same | HTTP 429 | the host's pause (see below) |
 
-A `Retry-After` is followed up to 5 s (1 minute when `CI` is set, or
-`COURSIER_MAX_HTTP_RETRY_AFTER`, as a Go duration such as `30s`). On Mill
-1.3.0 and later a 429 pauses every request to that host: for its
-`Retry-After`, or for coursier's own pause (1 s, doubled by each 429 that
-starts a pause, back to 1 s after any other answer), whichever is longer;
-these waits do not count as attempts, and a `Retry-After` over the limit
-is not waited for at all. coursier adds up to a second at random to such a
-pause; jvmup does not. To stay fast, jvmup waits at most 15 s for one
-request (Mill waits up to a minute for a 429, `COURSIER_MAX_THROTTLE_WAIT`),
-and once a host used up a request's retries, the next requests to it are
-asked once, until it answers without an error. The error says why it
-stopped, for example `metadata request returned HTTP 503 (after 5
-attempts, as Mill 1.4.1 makes)`. Other build tools are asked once.
+On top of that, the JDK's `HttpURLConnection`, which coursier uses, sends a
+request once more at once when the connection fails after the request
+went out and before an answer (a reset, a closed connection; not a
+timeout), for every coursier version, and so does jvmup.
+
+This was checked against a server that logs each request: sbt 1.11.7
+gives up after a 503 but survives a reset connection (sent again at
+once); sbt 2.1.3 and scala-cli 1.19.0 repeat a 503 after a second, and a
+connection that is always reset 10 times (5 attempts of 2 requests), a
+read that always times out 5 times; Mill as in the table (1.0.6, 1.1.0,
+1.1.10, 1.3.1, 1.4.1). The other rows, and which coursier each tool
+uses, come from the sources of coursier, sbt, lm-coursier, scala-cli,
+bleep, Pants and rules_jvm_external. A version jvmup does not know (Pants,
+Bazel and bleep builds, a model without one) is taken as the latest.
+
+A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
+anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
+property `coursier.max-http-retry-after`. On coursier 2.1.26 and later a
+429 pauses every request to that host: for its `Retry-After`, or for
+coursier's own pause (1 s, doubled by each 429 that starts a pause, up to
+1 minute, back to 1 s after any other answer), whichever is longer, plus
+up to the smaller of that and a second at random, as coursier adds; these
+waits do not count as attempts. A request that waits for the pause looks
+at it again when it wakes, since another answer may have made it longer.
+A `Retry-After` over the limit is not waited for: that request fails, and
+so does every later one to that host, without being sent, until the time
+it asked for has passed, as in coursier. A host stays rate limited for up
+to 1 minute (5 with `CI`; `COURSIER_MAX_THROTTLE_WAIT`, else
+`coursier.max-throttle-wait`).
+
+These durations are read as coursier reads them: Scala's syntax, a number
+and a unit (`30s`, `500ms`, `2 minutes`, `1.5 h`; `m` is not a unit), or
+only zeros; a value it cannot read, or an infinite one, is skipped for the
+next source. On coursier 2.1.25-M25 and later, jvmup also follows the
+system properties `coursier.exception-retry` (attempts),
+`coursier.exception-retry-backoff-initial-delay` and
+`coursier.exception-retry-backoff-multiplier`, and on 2.1.26 and later
+`coursier.exception-retry-backoff-max-delay`,
+`coursier.http-retry-backoff-initial-delay`,
+`coursier.http-retry-backoff-max-delay`,
+`coursier.retry-throttle-initial-delay` and
+`coursier.retry-throttle-max-delay`. The properties come from the JVM
+the tool resolves in: for sbt and Mill, what jvmup's plugin read there
+(their options files, `JAVA_OPTS`, `JAVA_TOOL_OPTIONS`, and so on), else
+from the same files and variables as the [proxy
+properties](#proxies). sbt 1.x renames them
+(`lmcoursier.internal.shaded.coursier.*`), and its coursier has no such
+retries anyway. The variables are read from the environment, or for
+Bazel from the `--repo_env` of its `.bazelrc`; Pants runs coursier
+without them.
+
+To stay fast, jvmup is bounded where coursier is not: it waits at most
+15 s in all for one request (Mill waits up to a minute for a 429), starts
+no attempt after 30 s (so at the default `--timeout` of 20 s a request
+that times out is tried twice, not 5 times), and once a host used up a
+request's retries, the next requests to it are asked once, until it
+answers without an error. The error says why it stopped, for example
+`metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
+makes)`. Maven and Gradle builds are asked once.
 
 ## Timeouts and concurrency
 

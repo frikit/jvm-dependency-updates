@@ -115,9 +115,11 @@ break a quoted launcher path with spaces and split arguments at `=`.
 
 * Fetches `<repo>/<group path>/<artifact>/maven-metadata.xml`. A 404 means
   "not in this repository"; other HTTP errors, timeouts and network failures
-  are errors that are reported per repository. For a Mill build, a 408, 429
-  or 5xx is asked again as that Mill version's coursier does
-  (`retry.go`, [retries](repositories-and-credentials.md#retries)).
+  are errors that are reported per repository. For a build that resolves
+  with coursier (sbt, Mill, scala-cli, bleep, Pants, Bazel), an HTTP error
+  or a network failure is asked again as the coursier of that tool's
+  version does, within jvmup's own bounds (`retry.go`,
+  [retries](repositories-and-credentials.md#retries)).
 * Falls back to the directory listing when metadata is missing (only direct
   child directories that start with a digit count).
 * Ivy layout (`layout: "ivy"`) for sbt plugin repositories:

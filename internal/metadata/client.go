@@ -122,7 +122,6 @@ func (c *Client) init() {
 	c.lookups = make(map[key]*lookup)
 	var wo wireOptions
 	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
-	c.retry = defaultRetrier(c.opts)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -212,6 +211,13 @@ func (c *Client) init() {
 		return nil
 	}
 	c.settings, c.initErr = readSettings(c.opts)
+	// The retries follow the tool's version, and for Bazel that of
+	// rules_jvm_external, which the settings read.
+	home := c.opts.HomeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	c.retry = defaultRetrier(c.opts, &c.settings, home)
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
