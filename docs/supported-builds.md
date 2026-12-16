@@ -152,7 +152,9 @@ For sbt, Mill, scala-cli and Bleep builds, the top-level `version` in the
 build root's `.scalafmt.conf` is checked as
 `org.scalameta:scalafmt-core_2.13` (kind `build`, shown as
 `org.scalameta:scalafmt`), with the file and line as its source. sbt looks
-it up in the meta-build's resolvers, like plugins; Mill in coursier's
+it up in the meta-build's resolvers, like plugins, as coursier does, since
+sbt-scalafmt downloads it with coursier (in a module of its own,
+`scalafmt (sbt-scalafmt)`, when the meta-build resolves with Ivy); Mill in coursier's
 default repositories, which Mill downloads it from (module `mill`, with
 `mill-dist`, or `(mill)` when the build has a module named `mill`); scala-cli in the project's
 repositories; Bleep in Maven Central. A `.scalafmt.conf` without a
@@ -290,7 +292,10 @@ coordinates are checked.
 * **Ivy**: `ivy.xml` dependencies (`conf` is the scope), `ivysettings.xml`
   `ibiblio` resolvers, properties from `build.xml` and settings. Ivy dynamic
   revisions (`latest.release`, `1.+`, ranges) are unchecked. Resolvers that
-  are not Maven-compatible are reported as warnings.
+  are not Maven-compatible are reported as warnings. The `<credentials>` of
+  the settings, and whether Ivy uses Apache HttpClient (from Ant's lib
+  folders and the Ivy `<taskdef>` class path), decide how credentials are
+  sent ([Ivy credentials](repositories-and-credentials.md#credentials-in-build-files)).
 * **Maven Resolver Ant Tasks**:
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
@@ -313,6 +318,21 @@ Each script is one module:
 * **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
   `@file:Repository`.
 * **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.
+  Grape's own repositories come from the Ivy settings Groovy reads, found
+  as Groovy 6.0.1 finds them: the file the system property `grape.config`
+  names (relative to the scripts' folder; `default`, `relaxed` and a missing
+  file mean Groovy's packaged settings), else `grapeConfig.xml` in
+  `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
+  are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
+  which the `groovy` launcher passes on; `-D` on the command line is not
+  seen. A settings file replaces the packaged settings: its `ibiblio`
+  resolvers and its `<credentials>` are used as for
+  [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
+  the packaged settings, Grape looks in Maven Central. A
+  `grape.config=classpath:…` cannot be read, so the scripts' modules say
+  that Grape may also read other repositories, and what is found nowhere
+  else is unchecked. Grape reads neither `settings.xml` mirrors nor its
+  servers ([mirrors](repositories-and-credentials.md#mirrors)).
 
 Versions with unresolved placeholders, `@Grab` without a version, and URL
 or local-file dependencies are unchecked.

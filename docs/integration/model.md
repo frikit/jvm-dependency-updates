@@ -142,6 +142,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | `queryCredentials` | no | the names, comma-separated, of the credential parameters jvmup took out of the query of `url` (never their values). A model read back without them asks the repository without them, and a dependency that only this repository could have is **unchecked**, not missing. Added in 0.13.0. |
 | `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
+| `client` | no | how the build tool reads this repository, when it is not the `tool`'s usual way: `ivy` (Apache Ivy through the JDK: credentials go as ISO-8859-1, or UTF-8 when the challenge asks for it, and Ivy's own `<credentials>` only after a 401 for their realm) or `ivy-httpclient` (Ivy with Apache HttpClient: US-ASCII). jvmup's exporters set it for sbt projects that resolve with Ivy, Groovy Grape and Ant's Ivy; absent means the tool's usual client. Other values are ignored. See [non-ASCII characters on the wire](../repositories-and-credentials.md#non-ascii-characters-on-the-wire). Added after 0.12.1. |
 
 `content` has `include` and `exclude` lists of rules and two flags. A
 dependency is looked up in the repository only when its `group` and
@@ -214,6 +215,9 @@ field: a later jvmup reads their reason as covering the plugins too, as
 they did, so a plugin no listed plugin repository has stays unchecked.
 `queryCredentials` was added in 0.13.0 the same way; jvmup 0.12.1 and
 earlier ignore it.
+The repository's `client` was added after 0.12.1 the same way. jvmup 0.12.1
+and earlier ignore it and send credentials for that repository as the
+`tool`'s usual client does.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From
