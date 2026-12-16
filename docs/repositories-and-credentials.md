@@ -1963,6 +1963,16 @@ rule's `PATH` holds no `test` (on Windows, no `test` or `test.exe` such
 as Git's; a `test.cmd` or `test.bat` is not found, and only absolute
 `PATH` entries count, as in Bazel 8.0.0's `repository_ctx.which`), it
 takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
+The same holds when Bazel has no java of its own (`bazel_nojdk`): `test
+-f` looks for `external/bazel_tools/jdk/bin/java` in Bazel's output base,
+and jvmup looks there too: the last `startup --output_base` of the
+`.bazelrc` files, else the MD5 of the workspace's path in the output user
+root (`startup --output_user_root`, else `_bazel_$USER` in
+`$TEST_TMPDIR`, `$XDG_CACHE_HOME/bazel` or `~/.cache/bazel` on Linux,
+`/var/tmp` on macOS; from Bazel 8.0.0's source). When that output base is
+not there (Bazel has not run in the workspace yet), or on Windows without
+`--output_base` (where Bazel hashes the folder as Windows spells it,
+not checked), jvmup takes Bazel's own release, which has the java.
 On Windows the embedded java is `java.exe`, which `test -f …/java` may
 not find even with a `test`; that was not checked (from the source; not
 run on Windows).

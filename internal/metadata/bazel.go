@@ -3,8 +3,11 @@ package metadata
 import (
 	"bufio"
 	"bytes"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -39,6 +42,9 @@ type bazelSetup struct {
 	// COURSIER_SHA256 put in place of rules_jvm_external's own, "" when
 	// they do not.
 	coursier string
+	// outputBase is Bazel's output base for the workspace
+	// (bazelOutputBase), "" when not known.
+	outputBase string
 }
 
 // coursierURLVersion finds a coursier version in the URL of a coursier
@@ -91,6 +97,7 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	}
 	rc := readBazelrc(files, opts.ProjectDir)
 	b.warnings = rc.warnings
+	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
 	env := rc.repoEnv(b.major, os.LookupEnv)
 	if b.major > 0 && b.major < 8 {
 		env = bazelLatin1Env(env)
@@ -614,12 +621,14 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 // that is not a link into a JDK (as macOS's /usr/bin/java) gives "".
 // rules_jvm_external finds the embedded java with the test command
 // (_is_file: which("test"), then test -f; 6.8 to 7.3), so without a test
-// on the repository rule's PATH it takes JAVA_HOME or PATH too, as on
+// on the repository rule's PATH, or without the embedded java in the
+// output base (bazel_nojdk; hasEmbeddedJava), it takes JAVA_HOME or PATH
+// too, as on
 // Windows without one such as Git's (from the source; not run on
 // Windows, and whether Git's test then finds java.exe as java is not
 // checked).
 func (b *bazelSetup) coursierJavaHome() string {
-	if _, legacy := b.lookupEnv("RJE_COURSIER_USE_JAVA_HOME"); !legacy && !b.before("6.8") && b.hasTest() {
+	if _, legacy := b.lookupEnv("RJE_COURSIER_USE_JAVA_HOME"); !legacy && !b.before("6.8") && b.hasTest() && b.hasEmbeddedJava() {
 		return ""
 	}
 	if javaHome, ok := b.lookupEnv("JAVA_HOME"); ok {
@@ -643,6 +652,114 @@ func (b *bazelSetup) coursierJavaHome() string {
 		return filepath.Dir(filepath.Dir(java))
 	}
 	return ""
+}
+
+// hasEmbeddedJava reports whether Bazel's embedded java is there, as
+// rules_jvm_external looks for it (test -f ../bazel_tools/jdk/bin/java
+// from its repository, in the output base's external folder; 6.8 to 7.3):
+// a Bazel without one (bazel_nojdk) gives JAVA_HOME's java. When the
+// output base is not there (Bazel has not run in the workspace, or it is
+// not where bazelOutputBase finds it), Bazel's own release is taken, which
+// embeds a JDK.
+func (b *bazelSetup) hasEmbeddedJava() bool {
+	if b.outputBase == "" {
+		return true
+	}
+	if fi, err := os.Stat(b.outputBase); err != nil || !fi.IsDir() {
+		return true
+	}
+	java := filepath.Join(b.outputBase, "external", "bazel_tools", "jdk", "bin", "java")
+	for _, f := range []string{java, java + ".exe"} {
+		if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// bazelOutputBase is the output base Bazel 8.0.0 takes for the workspace
+// (blaze.cc, startup_options.cc): the last startup --output_base of the
+// rc files, else in the output user root (startup --output_user_root,
+// else _bazel_$USER in the output root: $TEST_TMPDIR, else
+// $XDG_CACHE_HOME/bazel or ~/.cache/bazel on Linux, /var/tmp on macOS)
+// the MD5 of the workspace's path, in hex (GetHashedBaseDir). "" when not
+// known, as on Windows without --output_base (Bazel hashes the working
+// folder as Windows spells it there, which is not checked).
+func bazelOutputBase(workspace string, rc *bazelrc, getenv func(string) string, goos string) string {
+	if workspace == "" {
+		return ""
+	}
+	abs := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(workspace, p)
+		}
+		return filepath.Clean(p)
+	}
+	var outputBase, userRoot string
+	for _, l := range rc.lines {
+		if l.command != "startup" || l.config != "" {
+			continue
+		}
+		for i := 0; i < len(l.args); i++ {
+			for _, name := range []string{"--output_base", "--output_user_root"} {
+				v, ok := strings.CutPrefix(l.args[i], name+"=")
+				if !ok && l.args[i] == name && i+1 < len(l.args) {
+					v, ok = l.args[i+1], true
+					i++
+				}
+				if !ok {
+					continue
+				}
+				if name == "--output_base" {
+					outputBase = abs(v)
+				} else {
+					userRoot = abs(v)
+				}
+				break
+			}
+		}
+	}
+	if outputBase != "" {
+		return outputBase
+	}
+	if goos == "windows" {
+		return ""
+	}
+	if userRoot == "" {
+		user := getenv("USER")
+		if user == "" {
+			if u, err := osuser.Current(); err == nil {
+				user = u.Username
+			}
+		}
+		var root string
+		switch {
+		case getenv("TEST_TMPDIR") != "":
+			root = getenv("TEST_TMPDIR")
+		case goos == "darwin":
+			root = "/var/tmp"
+		default:
+			root = getenv("XDG_CACHE_HOME")
+			if root == "" && getenv("HOME") != "" {
+				root = filepath.Join(getenv("HOME"), ".cache")
+			}
+			if root != "" {
+				root = filepath.Join(root, "bazel")
+			}
+		}
+		if user == "" || root == "" {
+			return ""
+		}
+		userRoot = filepath.Join(root, "_bazel_"+user)
+	}
+	// Bazel runs in the workspace, whose path it takes from getcwd: links
+	// resolved.
+	ws := workspace
+	if real, err := filepath.EvalSymlinks(workspace); err == nil {
+		ws = real
+	}
+	sum := md5.Sum([]byte(ws))
+	return filepath.Join(userRoot, hex.EncodeToString(sum[:]))
 }
 
 // hasTest reports whether the repository rule's PATH holds a test

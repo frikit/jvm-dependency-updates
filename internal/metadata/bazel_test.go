@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"maps"
 	"net/url"
 	"os"
@@ -344,6 +346,13 @@ func TestBazelRoutes(t *testing.T) {
 		{name: "coursier 6.8: Bazel's embedded JDK", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"}, files: withTest(jdk), u: central, want: ""},
 		// rules_jvm_external looks for the embedded java with test (#44).
 		{name: "coursier 6.8: no test on PATH, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
+		// ... and test -f ../bazel_tools/jdk/bin/java in the output base,
+		// which a Bazel without a JDK (bazel_nojdk) lacks (6.8
+		// coursier.bzl L243-256) (#44).
+		{name: "coursier 6.8: no embedded java, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
+			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base=OTHER/ob\n", "OTHER/ob/external/bazel_tools/BUILD": ""}), u: central, want: fromJDK},
+		{name: "coursier 7.3: the embedded java in the output base", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
+			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base OTHER/ob\n", "OTHER/ob/external/bazel_tools/jdk/bin/java": ""}), u: central, want: ""},
 		{name: "coursier 7.3: RJE_COURSIER_USE_JAVA_HOME", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "RJE_COURSIER_USE_JAVA_HOME": ""}, files: jdk, u: central, want: fromJDK},
 		{name: "coursier: RJE_COURSIER_USE_JAVA_HOME in --repo_env", env: map[string]string{"JAVA_HOME": "OTHER"},
 			files: map[string]string{".bazelrc": "common --repo_env=RJE_COURSIER_USE_JAVA_HOME=1\n", "OTHER/conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"}, u: central, want: fromJDK},
@@ -374,6 +383,7 @@ func TestBazelRoutes(t *testing.T) {
 				return strings.NewReplacer("OTHER/", other+string(filepath.Separator), "OTHER", other).Replace(v)
 			}
 			for name, content := range tc.files {
+				content = fix(content)
 				if rest, ok := strings.CutPrefix(name, "OTHER/"); ok {
 					writeFiles(t, other, map[string]string{rest: content})
 					if strings.HasPrefix(rest, "tbin/") {
@@ -503,6 +513,13 @@ func TestBazelCoursierOverride(t *testing.T) {
 }
 
 // withTest is files with a test command in OTHER/tbin.
+// with is files and more.
+func with(files, more map[string]string) map[string]string {
+	out := maps.Clone(files)
+	maps.Copy(out, more)
+	return out
+}
+
 func withTest(files map[string]string) map[string]string {
 	out := maps.Clone(files)
 	out["OTHER/tbin/test"], out["OTHER/tbin/test.exe"] = "", ""
@@ -551,5 +568,39 @@ func TestBazelWhich(t *testing.T) {
 		if got := bazelWhich(tc.path+sep, "test", tc.goos); got != tc.want {
 			t.Errorf("%s %s: %v", tc.goos, tc.path, got)
 		}
+	}
+}
+
+// Bazel's output base, where rules_jvm_external looks for the embedded
+// java, as Bazel 8.0.0 finds it (blaze.cc, startup_options.cc,
+// blaze_util_linux.cc, blaze_util_darwin.cc, GetHashedBaseDir) (#44).
+func TestBazelOutputBase(t *testing.T) {
+	ws := t.TempDir()
+	real, _ := filepath.EvalSymlinks(ws)
+	sum := md5.Sum([]byte(real))
+	hash := hex.EncodeToString(sum[:])
+	abs := func(p string) string { return filepath.Join(ws, p) }
+	for _, tc := range []struct {
+		name, goos string
+		env        map[string]string
+		lines      []bazelrcLine
+		want       string
+	}{
+		{"Linux", "linux", map[string]string{"HOME": "/h", "USER": "u"}, nil, filepath.Join("/h", ".cache", "bazel", "_bazel_u", hash)},
+		{"XDG_CACHE_HOME", "linux", map[string]string{"HOME": "/h", "USER": "u", "XDG_CACHE_HOME": "/x"}, nil, filepath.Join("/x", "bazel", "_bazel_u", hash)},
+		{"macOS", "darwin", map[string]string{"HOME": "/h", "USER": "u"}, nil, filepath.Join("/var/tmp", "_bazel_u", hash)},
+		{"TEST_TMPDIR", "darwin", map[string]string{"USER": "u", "TEST_TMPDIR": "/t"}, nil, filepath.Join("/t", "_bazel_u", hash)},
+		{"--output_user_root", "linux", map[string]string{"HOME": "/h", "USER": "u"}, []bazelrcLine{{command: "startup", args: []string{"--output_user_root=r"}}}, filepath.Join(ws, "r", hash)},
+		{"the last --output_base, relative to the workspace", "linux", map[string]string{"USER": "u"},
+			[]bazelrcLine{{command: "startup", args: []string{"--output_base=/a"}}, {command: "build", args: []string{"--output_base=/b"}}, {command: "startup", args: []string{"--output_base", "ob"}}}, abs("ob")},
+		{"Windows: not known", "windows", map[string]string{"HOME": "/h", "USER": "u"}, nil, ""},
+		{"Windows: --output_base", "windows", nil, []bazelrcLine{{command: "startup", args: []string{"--output_base=o"}}}, abs("o")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := bazelOutputBase(ws, &bazelrc{lines: tc.lines}, func(n string) string { return tc.env[n] }, tc.goos)
+			if got != tc.want {
+				t.Errorf("%q, want %q", got, tc.want)
+			}
+		})
 	}
 }
