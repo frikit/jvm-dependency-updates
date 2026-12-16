@@ -717,14 +717,20 @@ own, and jvmup sends it the same way: see
   a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
   observed with sbt 1.11.7: a 302 was followed, a 308 was not). When the
   repository offers Digest as well as Basic, the JDK answers with Digest,
-  so nothing; HttpClient answers with Digest when it has an entry for the
-  Digest challenge's realm and can answer that challenge (a `qop`, if
-  any, that lists `auth`, and an algorithm Java has), and with Basic
-  otherwise (`AuthenticationStrategyImpl`, `DigestScheme` and
-  `HttpAuthenticator` in HttpClient 4.5). jvmup, which cannot send
-  Digest, then sends nothing and says so. A challenge that is not well
-  formed (a parameter twice, a parameter without its value, a quoted
-  string without its end) gets nothing. jvmup does the same, for the repositories Ivy reads in that
+  so nothing. HttpClient reads only the challenge that starts each
+  `WWW-Authenticate` field, the last field of a scheme winning, so a
+  Basic challenge after Digest in the same field is not offered to it; it
+  answers with Digest when it has an entry for the Digest challenge's
+  realm and can answer that challenge (a `realm` and a `nonce`, a `qop`,
+  if any, that lists `auth`, and an algorithm Java has), with Basic
+  otherwise, and with nothing when the Digest field has no parameters
+  (`AuthenticationStrategyImpl`, `DigestScheme` and `HttpAuthenticator`
+  in HttpClient 4.5). jvmup, which cannot send Digest, then sends nothing
+  and says so. jvmup reads challenges strictly as RFC 9110 writes them: a
+  challenge that is not well formed (a parameter twice, a parameter
+  without its value, a quoted string without its end, bytes after a value
+  other than a comma, or a comma followed by neither a parameter nor a
+  challenge) gets nothing, and the rest of its field is not read. jvmup does the same, for the repositories Ivy reads in that
   build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
   and HttpClient 4.5.14). When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
