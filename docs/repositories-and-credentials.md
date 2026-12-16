@@ -134,7 +134,7 @@ corp.pass-on-redirect=false
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (sbt
   2.1.1, Mill 1.4.0, scala-cli 1.20.0, and for a version jvmup does not
-  know, such as scala-cli's, which no project pins), `false` before
+  know), `false` before
   (scala-cli 1.19.0 sends them over HTTP, checked against a local server);
   `true` for builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
@@ -2017,8 +2017,10 @@ download is checked against its own launcher's checksum), read from the
 URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
 version gets a warning and rules_jvm_external's own (from the sources of
 6.7, 6.10 and 7.3; not run). A version jvmup does not know
-(Bazel and bleep builds, scala-cli, a Pants build that pins none, a model
-without one) is taken as the latest.
+(Bazel and bleep builds, a Pants build that pins none, a scala-cli that
+does not run, a model without one) is taken as the latest. For scala-cli,
+it is the version `scala-cli version --cli-version` reports, of
+`--command` or the `scala-cli` on `PATH`.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system

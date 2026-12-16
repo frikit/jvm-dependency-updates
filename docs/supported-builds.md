@@ -364,7 +364,10 @@ coordinates are checked.
 in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
 `//> using platform` and `//> using repository`. `toolkit` is expanded.
 Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
-turned into the artifact scala-cli resolves.
+turned into the artifact scala-cli resolves. jvmup runs `scala-cli version
+--cli-version` (of `--command`, else the `scala-cli` on `PATH`) for the
+version that resolves, which decides how the lookups retry and send
+coursier's credentials.
 
 ## Scripts (JBang, Kotlin, Groovy)
 

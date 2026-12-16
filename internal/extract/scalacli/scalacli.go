@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -202,10 +203,37 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if m.Dependencies == nil {
 		m.Dependencies = []model.Dependency{}
 	}
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
+	bin := opts.Command
+	if bin == "" {
+		bin = "scala-cli"
+	}
+	// The version of the scala-cli that runs: how its coursier sends
+	// credentials and retries requests depends on it.
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), ToolVersion: probeVersion(ctx, bin, root), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
 	if !opts.SkipBuildConfig {
 		extract.AddCredentials(p, b.credentials...)
 	}
 	extract.AddScalafmt(p, root, m.Name, m.Repositories)
 	return p, nil
+}
+
+// probeVersion is the version bin reports (scala-cli version
+// --cli-version, which prints only it; checked with 1.19.0), "" when it
+// does not run. Tests replace it.
+var probeVersion = runVersion
+
+func runVersion(ctx context.Context, bin, dir string) string {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := extract.Command(ctx, dir, bin, "version", "--cli-version")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if cmd.Run() != nil {
+		return ""
+	}
+	v := strings.TrimSpace(out.String())
+	if v == "" || strings.ContainsAny(v, " \n") || v[0] < '0' || v[0] > '9' {
+		return ""
+	}
+	return v
 }
