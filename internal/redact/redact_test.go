@@ -333,6 +333,7 @@ func TestTextProperties(t *testing.T) {
 		{"GET https://repo.example/m2?token=first'SECRET&x=1", "GET https://repo.example/m2?token=***&x=1"},
 		{"Could not GET 'https://repo.example/m2?token=abc'. Received 401", "Could not GET 'https://repo.example/m2?token=***'. Received 401"},
 		{"x='https://repo.example/m2?token=first'SECRET' next", "x='https://repo.example/m2?token=***' next"},
+		{"see <https://repo.example/m2?token=abc' next", "see <https://repo.example/m2?token=***' next"},
 	} {
 		got := Text(tc.in)
 		if got != tc.want {

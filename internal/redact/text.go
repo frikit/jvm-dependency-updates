@@ -148,7 +148,8 @@ var queryParam = regexp.MustCompile("[?&]([^=&#?\\s\"'`<>]+)=([^&#\\s\\v\"`<>]*)
 // queryCredentials finds the values of credential parameters (see
 // CredentialParam) in the queries of s. An apostrophe is part of a value,
 // unless one opened the URL (build output quotes URLs in '...'): then the
-// last one before whitespace closes it.
+// last one before whitespace closes it. One at the end of a value closes
+// a quote too.
 func queryCredentials(s string) []span {
 	var spans []span
 	for _, m := range queryParam.FindAllStringSubmatchIndex(s, -1) {
@@ -156,8 +157,15 @@ func queryCredentials(s string) []span {
 			continue
 		}
 		start, end := m[4], m[5]
-		if strings.IndexByte(s[start:end], '\'') >= 0 && quotedURL(s, m[0]) {
+		switch {
+		case strings.IndexByte(s[start:end], '\'') < 0:
+		case quotedURL(s, m[0]):
 			end = start + strings.LastIndexByte(s[start:end], '\'')
+		default:
+			// One that ends the value closes a quote opened before.
+			for end > start && s[end-1] == '\'' {
+				end--
+			}
 		}
 		if end > start {
 			spans = append(spans, span{start: start, end: end, mask: true})
