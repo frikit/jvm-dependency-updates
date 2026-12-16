@@ -443,3 +443,17 @@ func TestModelSelectorsReachLookups(t *testing.T) {
 		t.Errorf("unknown selectors written: %s", data)
 	}
 }
+
+// The secrets registered before a Maven build runs are those of the
+// settings that --command's Maven reads (#44).
+func TestSecretsBuild(t *testing.T) {
+	if b := secretsBuild("maven", "/opt/bin/mvn-corp"); b == nil || b.MavenCommand != "/opt/bin/mvn-corp" {
+		t.Errorf("maven: %+v", b)
+	}
+	if b := secretsBuild("maven", ""); b != nil {
+		t.Errorf("no command: %+v", b)
+	}
+	if b := secretsBuild("gradle", "./gradlew"); b != nil {
+		t.Errorf("gradle: %+v", b)
+	}
+}

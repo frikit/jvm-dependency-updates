@@ -280,7 +280,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	tool := c.tool
 	if c.modelFile != "" {
 		if p, err = readModel(c.modelFile); err == nil {
-			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root})
+			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: secretsBuild(p.Tool, c.command)})
 		}
 	} else {
 		p, tool, err = exportBuild(ctx, dir, &c, stderr)
@@ -451,7 +451,7 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	}
 	// The secrets of the settings and option files the build reads are
 	// masked in its output too.
-	metadata.RegisterSecrets(metadata.Options{Tool: chosen.Name(), ProjectDir: dir})
+	metadata.RegisterSecrets(metadata.Options{Tool: chosen.Name(), ProjectDir: dir, Build: secretsBuild(chosen.Name(), c.command)})
 	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
 	var log *redact.Writer
 	if c.verbose {
@@ -575,4 +575,14 @@ func isTerminal(w io.Writer) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// secretsBuild is what the secrets of a build's settings need to know of
+// the Maven that runs it: the command (--command), whose rc files may
+// select other settings (#44). nil for other tools.
+func secretsBuild(tool, command string) *model.BuildConfig {
+	if tool != "maven" || command == "" {
+		return nil
+	}
+	return &model.BuildConfig{MavenCommand: command}
 }

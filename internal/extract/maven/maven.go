@@ -93,7 +93,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if known != "" {
 		// The secrets of the settings this Maven reads; those of every
 		// reading were taken before the version was known.
-		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root})
+		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root,
+			Build: &model.BuildConfig{MavenHome: mavenHome(rt, root, command), MavenCommand: command}})
 	}
 	// fallback reports what the POM files on disk declare, with err, when
 	// Maven cannot give the model. started is false when Maven could not
