@@ -169,12 +169,33 @@ files, as Maven reads them:
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
   `--command` names `bin/mvn` of an installation that cannot start, that
-  installation. Otherwise (`mvnw` runs the build, or `jvmup check --model`)
-  it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
+  installation. `jvmup check --model` with `--command` takes the
+  installation that `--command` names, when it is `bin/mvn` of one.
+  Otherwise (`mvnw` runs the build, or `jvmup check --model` without
+  `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
   `MAVEN_USER_HOME`) when the build has `mvnw`, otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
+
+**Maven's rc files.** Before Maven starts, the `mvn` script sources
+`/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
+instead), `/etc/mavenrc` and `~/.mavenrc`; `mvn.cmd` calls
+`%USERPROFILE%\mavenrc_pre.bat` and then `mavenrc_pre.cmd`; `MAVEN_SKIP_RC`
+turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
+3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` they
+set wherever it reads those variables for a Maven build (proxies, resolver
+options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
+`net.properties` applies). It does not run them: it reads `/usr/local/etc/mavenrc`,
+`/opt/homebrew/etc/mavenrc`, `/etc/mavenrc` and `~/.mavenrc` in that order,
+and takes only lines that do nothing but assign variables (`NAME=value`,
+`export NAME=value`, several on a line; single and double quotes, `\`
+escapes, `$NAME` and `${NAME}`); in the batch files, `set NAME=value` and
+`set "NAME=value"` with `%NAME%`. Everything else is skipped: conditions
+and loops (with the assignments inside them), command substitution,
+`source` and other commands, functions. A skipped line that names
+`MAVEN_OPTS` or `MAVEN_ARGS` gets a warning, since Maven may then run with
+options jvmup did not see.
 
 **Maven's effective settings.** When jvmup exports a Maven build itself, it
 also asks Maven for its effective settings (`help:effective-settings` with

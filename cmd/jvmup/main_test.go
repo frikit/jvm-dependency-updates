@@ -363,3 +363,53 @@ func TestHelp(t *testing.T) {
 		t.Errorf("bad flag: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 	}
 }
+
+// check --model has no Maven run behind it: the global settings of a
+// Maven model come from the installation --command names (#44).
+func TestCheckMavenModelCommand(t *testing.T) {
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "MAVEN_ARGS", "MAVEN_OPTS"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("PATH", t.TempDir())
+	s := repoServer(t)
+	mvnHome, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for name, text := range map[string]string{
+		"bin/mvn": "#!/bin/sh\n",
+		// The mirror stands in for a repository that does not answer.
+		"conf/settings.xml": `<settings><mirrors><mirror><id>m</id><mirrorOf>*</mirrorOf><url>` + s.URL + `/</url></mirror></mirrors></settings>`,
+	} {
+		path := filepath.Join(mvnHome, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := `{"schemaVersion":1,"tool":"maven","root":"` + filepath.ToSlash(t.TempDir()) + `","modules":[{"name":"core",
+	  "repositories":[{"id":"down","url":"http://127.0.0.1:1/"}],
+	  "dependencies":[{"group":"org.slf4j","artifact":"slf4j-api","version":"1.7.36"}]}]}`
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"the installation --command names", []string{"--command", filepath.Join(mvnHome, "bin", "mvn")}, 0},
+		{"no --command: no global settings here", nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := run(append([]string{"check", "--model", path, "--format", "json", "--strict"}, tc.args...), &out, &errOut)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d: %s %s", code, tc.code, errOut.String(), out.String())
+			}
+		})
+	}
+}

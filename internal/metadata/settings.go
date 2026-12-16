@@ -351,6 +351,7 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	if opts.Tool == "maven" {
 		s.mavenSession(opts.ProjectDir, opts.ToolVersion)
+		s.warnings = append(s.warnings, readMavenrc(os.Getenv, runtime.GOOS).warnings...)
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool

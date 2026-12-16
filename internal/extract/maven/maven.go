@@ -184,7 +184,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // JAVA_HOME, which the mvn script and the wrapper run), and its
 // installation (mavenHome). nil when none is known.
 func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model.BuildConfig {
-	javaHome := os.Getenv("JAVA_HOME")
+	javaHome := metadata.MavenGetenv("JAVA_HOME")
 	if rt != nil && rt.javaHome != "" {
 		javaHome = rt.javaHome
 	}
@@ -197,6 +197,15 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
 	}
 	return b
+}
+
+// StaticBuildConfig is what the lookups of a Maven model take without
+// running Maven (jvmup check --model): the installation command (as
+// --command, run in root) names when it is bin/mvn of one, and the JDK of
+// JAVA_HOME (as the mvn script, after its rc files). nil when neither is
+// known.
+func StaticBuildConfig(root, command string) *model.BuildConfig {
+	return buildConfig(nil, nil, root, command)
 }
 
 // mavenHome is the installation of the Maven that runs the build, whose

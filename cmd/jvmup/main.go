@@ -312,6 +312,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// build's credentials, for the lookups, whether an exporter wrote the
 	// model or --model read it.
 	extract.MoveUserinfo(p)
+	// A Maven model read with --model has no Maven run behind it: the
+	// global settings come from the installation --command names, and
+	// net.properties from JAVA_HOME, as for a Maven that cannot start.
+	if c.modelFile != "" && p.Tool == "maven" && p.Build == nil {
+		p.Build = maven.StaticBuildConfig(p.Root, c.command)
+	}
 	// A partial model is reported with its errors, and the run still exits
 	// 2, so a script never takes it for a full check. Text and markdown
 	// reports print the errors and warnings themselves; JSON keeps them in

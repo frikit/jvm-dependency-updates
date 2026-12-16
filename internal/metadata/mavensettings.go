@@ -45,7 +45,9 @@ type mavenEnv struct {
 	version string
 }
 
-var defaultMavenEnv = mavenEnv{getenv: os.Getenv, lookPath: exec.LookPath, goos: runtime.GOOS}
+// defaultMavenEnv is the environment of the Maven that runs: its rc files
+// (readMavenrc) over the process environment.
+var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS}
 
 // MavenSettings says which settings files Maven uses for a build and how
 // they were named. jvmup reads the same files for its own lookups.

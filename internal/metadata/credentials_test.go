@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 		os.Setenv(name, empty)
 	}
 	os.Unsetenv("COURSIER_CREDENTIALS")
+	// The developer's ~/.mavenrc and system mavenrc files stay out too.
+	os.Setenv("MAVEN_SKIP_RC", "1")
+	mavenrcSystemFiles = nil
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ORG_GRADLE_PROJECT_") || strings.HasPrefix(k, "JVMUP_REPO_") {
 			os.Unsetenv(k)

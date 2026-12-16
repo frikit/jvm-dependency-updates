@@ -146,7 +146,7 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime) sessionEnv {
 	home, _ := os.UserHomeDir()
 	env := sessionEnv{
 		home: home, environ: os.Environ(), goos: runtime.GOOS, goarch: runtime.GOARCH,
-		javaHome: os.Getenv("JAVA_HOME"), runtime: rt,
+		javaHome: metadata.MavenGetenv("JAVA_HOME"), runtime: rt,
 	}
 	// The Maven that runs decides how .mvn/maven.config is read.
 	if rt != nil && rt.version != "" {
