@@ -6,6 +6,21 @@ change behaviour.
 
 ## Unreleased
 
+## 0.12.1 — 2026-12-16
+
+### Fixed
+
+- Groovy Grape: credentials for a Grape script's repositories, from any
+  source, are sent again as UTF-8 when the repository's 401 asks for
+  `charset="UTF-8"`, as Grape does; JBang and Kotlin scripts are
+  unchanged (#37).
+- sbt: plugins get coursier's UTF-8 credentials even when the build sets
+  `useCoursier := false`, unless `project/*.sbt` sets it too, and a build
+  that mixes Ivy and coursier projects is followed per project (#37).
+- bleep: credentials are passed on to a redirect's `https://` location by
+  default, as bleep does, and `passOnRedirect` and `httpsOnly` in
+  `config.yaml` are read (#37).
+
 ## 0.12.0 — 2026-12-16
 
 ### Fixed
