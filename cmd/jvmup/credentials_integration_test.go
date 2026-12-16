@@ -334,13 +334,17 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 			sbtCredentials := "realm=corp\nhost=127.0.0.1\nuser=" + privUser + "\npassword=" + privPass + "\n"
 			runCredCases(t, repo, model, nil, nil, []credCase{
 				{"~/.sbt/.credentials", map[string]string{".sbt/.credentials": sbtCredentials}, nil, wantOutdated, false},
+				// sbt sends none of coursier's own credentials (sbt 1.11.7 and
+				// 2.1.3, observed against a local repository), so jvmup does
+				// not either, and says so (#44).
 				{"coursier credentials.properties",
 					map[string]string{"{coursier}/credentials.properties": "corp.host={url}\ncorp.username=" + privUser + "\ncorp.password=" + privPass + "\n"},
-					nil, wantOutdated, false},
-				{"COURSIER_CREDENTIALS", nil, map[string]string{"COURSIER_CREDENTIALS": "{url} " + privUser + ":" + privPass}, wantOutdated, false},
+					nil, wantRefused("(corp)", "add them to sbt's `credentials`", "credentials.properties is not used: sbt does not send coursier's credentials"), false},
+				{"COURSIER_CREDENTIALS", nil, map[string]string{"COURSIER_CREDENTIALS": "{url} " + privUser + ":" + privPass},
+					wantRefused("(corp)", "in COURSIER_CREDENTIALS is not used: sbt does not send coursier's credentials"), false},
 				{"wrong password", map[string]string{".sbt/.credentials": strings.Replace(sbtCredentials, privPass, "wrong-corp-pass", 1)}, nil,
 					wantRefused("(corp)", "credentials from sbt credentials file .credentials were rejected"), false},
-				refusedThenFixed("(corp)", "no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD"),
+				refusedThenFixed("(corp)", "no credentials found; add them to sbt's `credentials`", "or set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD"),
 			})
 			repo.onlyJvmupAsked(t)
 		})
