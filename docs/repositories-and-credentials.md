@@ -144,7 +144,7 @@ corp.pass-on-redirect=false
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
   for a version jvmup does not know), `false`
-  before, Pants' defaults (2.1.6 up to Pants 2.30, 2.1.24 from 2.31)
+  before, Pants' defaults (2.1.24 from Pants 2.31, older ones before)
   included
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
@@ -2058,8 +2058,9 @@ launcher runs: `PANTS_VERSION` when it is set and not empty, else
 the build root), else of the root `pants.toml`, as written (the launcher
 reads no other config file, whatever `PANTS_CONFIG_FILES` says; from
 scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
-an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 up
-to Pants 2.30, 2.1.24 from 2.31); `jvmup export` records it as
+an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 from
+Pants 2.18, 2.1.24 from 2.31, older 2.0 and 2.1.0 milestones before 2.18;
+from each release's source up to 2.34); `jvmup export` records it as
 `coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the

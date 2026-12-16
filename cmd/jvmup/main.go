@@ -345,8 +345,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	client := metadata.NewClient(metadata.Options{Concurrency: c.concurrency, Timeout: c.timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build,
-		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion})
+	client := metadata.NewClient(lookupOptions(p, c.concurrency, c.timeout))
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
@@ -538,6 +537,14 @@ func detectByFiles(dir string) string {
 		}
 	}
 	return ""
+}
+
+// lookupOptions are the options of the lookups for model p: its tool and
+// build root, the build config of a check that ran the build, and the
+// non-secret selectors a model keeps (bazelResolver, coursierVersion).
+func lookupOptions(p *model.Project, concurrency int, timeout time.Duration) metadata.Options {
+	return metadata.Options{Concurrency: concurrency, Timeout: timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build,
+		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion}
 }
 
 func readModel(path string) (*model.Project, error) {

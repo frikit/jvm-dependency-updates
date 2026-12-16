@@ -188,15 +188,22 @@ func pantsVersion(file string) string {
 }
 
 // coursierVersion is the coursier Pants runs: [coursier].version
-// (selected), else the default of the Pants version, v2.1.6 up to Pants
-// 2.30 and v2.1.24 from 2.31 (CoursierSubsystem.default_version), "" when
-// neither is known.
+// (selected), else the default_version of the Pants version's
+// CoursierSubsystem (checked at each release from 2.6 to 2.34: 2.0.13,
+// 2.0.16-169 from 2.9, 2.1.0-M5-18 from 2.12, 2.1.6 from 2.18, 2.1.24 from
+// 2.31), "" when neither is known.
 func coursierVersion(selected, pants string) string {
 	switch {
 	case selected != "":
 		return selected
-	case pants == "":
+	case pants == "" || version.Compare(pants, "2.6.0") < 0:
 		return ""
+	case version.Compare(pants, "2.9.0") < 0:
+		return "2.0.13"
+	case version.Compare(pants, "2.12.0") < 0:
+		return "2.0.16-169-g194ebc55c"
+	case version.Compare(pants, "2.18.0") < 0:
+		return "2.1.0-M5-18-gfebf9838c"
 	case version.Compare(pants, "2.31.0") < 0:
 		return "2.1.6"
 	}

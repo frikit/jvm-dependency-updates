@@ -192,8 +192,9 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool, coursie
 		// bleep 1.0.0-RC2: coursier 2.1.26.
 		return cs226, named("bleep"), true
 	case "pants":
-		// Pants runs coursier's launcher: [coursier].version, else 2.1.6
-		// up to Pants 2.30, 2.1.24 from 2.31.
+		// Pants runs coursier's launcher: [coursier].version, else its
+		// default (model.Project.CoursierVersion): before 2.1.13 up to
+		// Pants 2.30, 2.1.24 from 2.31.
 		if coursier != "" {
 			return coursierClass(coursier), named("Pants") + " with coursier " + coursier, true
 		}

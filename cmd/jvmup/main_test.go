@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // repoServer serves maven-metadata.xml for a few coordinates.
@@ -411,5 +414,32 @@ func TestCheckMavenModelCommand(t *testing.T) {
 				t.Fatalf("exit %d, want %d: %s %s", code, tc.code, errOut.String(), out.String())
 			}
 		})
+	}
+}
+
+// A model keeps the Bazel resolver and the Pants coursier version, which
+// decide how coursier's credentials go and the lookups retry: jvmup export
+// writes them, and check --model passes them to the lookups; a model
+// without them leaves both unknown (#44).
+func TestModelSelectorsReachLookups(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "model.json")
+	if err := os.WriteFile(file, []byte(`{"schemaVersion":1,"tool":"bazel","bazelResolver":"maven","coursierVersion":"2.1.24","modules":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := readModel(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := lookupOptions(p, 1, time.Second); o.BazelResolver != "maven" || o.CoursierVersion != "2.1.24" {
+		t.Errorf("options %+v", o)
+	}
+	data, err := json.Marshal(p)
+	if err != nil || !strings.Contains(string(data), `"bazelResolver":"maven"`) || !strings.Contains(string(data), `"coursierVersion":"2.1.24"`) {
+		t.Errorf("export %s %v", data, err)
+	}
+	data, _ = json.Marshal(&model.Project{SchemaVersion: 1, Tool: "bazel"})
+	if strings.Contains(string(data), "bazelResolver") || strings.Contains(string(data), "coursierVersion") {
+		t.Errorf("unknown selectors written: %s", data)
 	}
 }

@@ -66,6 +66,9 @@ func TestPantsCoursierVersion(t *testing.T) {
 	for _, tc := range []struct{ name, toml, rc, env, want string }{
 		{"Pants 2.31's default", "[GLOBAL]\npants_version = \"2.31.0\"\n", "", "", "2.1.24"},
 		{"Pants 2.30's default", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", "", "2.1.6"},
+		{"Pants 2.17's default", "[GLOBAL]\npants_version = \"2.17.1\"\n", "", "", "2.1.0-M5-18-gfebf9838c"},
+		{"Pants 2.11's default", "[GLOBAL]\npants_version = \"2.11.0\"\n", "", "", "2.0.16-169-g194ebc55c"},
+		{"Pants 2.8's default", "[GLOBAL]\npants_version = \"2.8.0\"\n", "", "", "2.0.13"},
 		{"no Pants version", "", "", "", ""},
 		{"pants.toml", "[coursier]\nversion = \"v2.1.27\"\n", "", "", "2.1.27"},
 		{"an rc file", "[coursier]\nversion = \"v2.1.27\"\n", "[coursier]\nversion = \"v2.1.26\"\n", "", "2.1.26"},
