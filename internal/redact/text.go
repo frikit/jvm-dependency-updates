@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,9 +28,10 @@ func Text(s string) string {
 }
 
 // Partial is Text for the end of output that was cut short, such as the
-// last line of a build that was stopped: a URL at its very end that has no
-// @ yet may be userinfo whose @ never came (https://user:tok), so all that
-// follows its "://" is masked too.
+// last line of a build that was stopped: a URL at its very end may be
+// userinfo whose last @ never came (https://user:tok, or
+// https://user:first@second), so all that follows its "://" is masked
+// too.
 func Partial(s string) string {
 	return render(s, secrets(s, true))
 }
@@ -57,11 +59,7 @@ func secrets(s string, partial bool) []span {
 	for _, m := range userinfo.FindAllStringSubmatchIndex(s, -1) {
 		spans = append(spans, span{start: m[3], end: m[1]})
 	}
-	for _, m := range queryCredential.FindAllStringSubmatchIndex(s, -1) {
-		if m[3] > m[2] {
-			spans = append(spans, span{start: m[2], end: m[3], mask: true})
-		}
-	}
+	spans = append(spans, queryCredentials(s)...)
 	props, _ := properties(s, spans)
 	spans = append(spans, props...)
 	if partial {
@@ -100,7 +98,7 @@ func render(s string, spans []span) string {
 }
 
 // trailingURL is where the part after "://" of a URL that runs to the end
-// of s without an @ starts, or -1.
+// of s starts, or -1.
 func trailingURL(s string) int {
 	if m := trailingScheme.FindStringSubmatchIndex(s); m != nil && m[3] > m[2] {
 		return m[2]
@@ -108,7 +106,7 @@ func trailingURL(s string) int {
 	return -1
 }
 
-var trailingScheme = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://([^\\s\"`<>@]*)$")
+var trailingScheme = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://([^\\s\"`<>]*)$")
 
 // credentialParams are the query parameters whose value is a credential.
 var credentialParams = []string{
@@ -117,17 +115,37 @@ var credentialParams = []string{
 	"x-amz-signature", "x-amz-security-token", "x-amz-credential", "x-goog-signature", "x-goog-credential",
 }
 
-// queryCredential matches a credential parameter of a query and its value,
-// which ends at &, #, whitespace (also a vertical tab), a quote, a
-// backquote or an angle bracket: build output quotes URLs in '...'.
-var queryCredential = regexp.MustCompile("(?i)[?&](?:" + strings.Join(quoteAll(credentialParams), "|") + ")=([^&#\\s\\v\"'`<>]*)")
+// queryParam matches a parameter of a query and its value, which ends at
+// &, #, whitespace (also a vertical tab), a double quote, a backquote or an
+// angle bracket.
+var queryParam = regexp.MustCompile("[?&]([^=&#?\\s\"'`<>]+)=([^&#\\s\\v\"`<>]*)")
 
-func quoteAll(words []string) []string {
-	out := make([]string, len(words))
-	for i, w := range words {
-		out[i] = regexp.QuoteMeta(w)
+// queryCredentials finds the values of credential parameters (see
+// CredentialParam) in the queries of s. An apostrophe is part of a value,
+// unless one opened the URL (build output quotes URLs in '...'): then the
+// last one before whitespace closes it.
+func queryCredentials(s string) []span {
+	var spans []span
+	for _, m := range queryParam.FindAllStringSubmatchIndex(s, -1) {
+		if !CredentialParam(s[m[2]:m[3]]) {
+			continue
+		}
+		start, end := m[4], m[5]
+		if strings.IndexByte(s[start:end], '\'') >= 0 && quotedURL(s, m[0]) {
+			end = start + strings.LastIndexByte(s[start:end], '\'')
+		}
+		if end > start {
+			spans = append(spans, span{start: start, end: end, mask: true})
+		}
 	}
-	return out
+	return spans
+}
+
+// quotedURL reports whether an apostrophe that no other closes opens the
+// word of s that i is in.
+func quotedURL(s string, i int) bool {
+	start := strings.LastIndexAny(s[:i], " \t\n\r\f\v\"`<>") + 1
+	return strings.Count(s[start:i], "'")%2 == 1
 }
 
 // QueryCredential reports whether a query parameter of this name, in any
@@ -135,6 +153,17 @@ func quoteAll(words []string) []string {
 // key, sig, signature, X-Amz-Signature and the like).
 func QueryCredential(name string) bool {
 	return slices.ContainsFunc(credentialParams, func(p string) bool { return strings.EqualFold(p, name) })
+}
+
+// CredentialParam reports whether the name of a query parameter, as
+// written, is that of a credential (QueryCredential) as written or
+// percent-decoded (%74oken is token).
+func CredentialParam(raw string) bool {
+	if QueryCredential(raw) {
+		return true
+	}
+	n, err := url.QueryUnescape(raw)
+	return err == nil && QueryCredential(n)
 }
 
 // properties finds the values of password-like -D options in s.
@@ -162,6 +191,10 @@ func properties(s string, urls []span) ([]span, byte) {
 	// count, so that the text Text returns reads the same.
 	var quote byte
 	skip := 0
+	// failed holds where the options that failed went on after their
+	// leading quotes: one that starts in the same run of quotes and gets
+	// there in the same state fails too, so a long run is read once.
+	failed := map[prefixKey]bool{}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		before := quote
@@ -180,7 +213,7 @@ func properties(s string, urls []span) ([]span, byte) {
 		if i < skip || closes || c != '-' && c != '"' && c != '\'' || c == '-' && i > 0 && wordByte(s[i-1]) {
 			continue
 		}
-		sp, next, open, ok := property(s, i, before, inRecord(recs, i))
+		sp, next, open, ok := property(s, i, before, inRecord(recs, i), failed)
 		if !ok {
 			continue
 		}
@@ -206,7 +239,13 @@ var startupMarkers = []string{"Picked up JAVA_TOOL_OPTIONS:", "Picked up JDK_JAV
 // line breaks too, and prints it as it is. The last record runs to the end
 // of s when its last line ends; what follows may still be part of it.
 func startupRecords(s string) [][2]int {
-	var recs [][2]int
+	recs, _ := scanRecords(s)
+	return recs
+}
+
+// scanRecords is startupRecords, and the quote open at the end of s in the
+// last record, when it runs to the end.
+func scanRecords(s string) (recs [][2]int, open byte) {
 	for i := 0; i < len(s); {
 		m := -1
 		for _, v := range startupMarkers {
@@ -225,8 +264,10 @@ func startupRecords(s string) [][2]int {
 				if quote != 0 {
 					continue
 				}
+				// Lines of whitespace alone go on with the record: the JVM
+				// skips them.
 				next := k + 1
-				for next < len(s) && (s[next] == '\n' || s[next] == '\r') {
+				for next < len(s) && space(s[next]) {
 					next++
 				}
 				if next < len(s) && !optionLine(s[next:]) {
@@ -244,14 +285,18 @@ func startupRecords(s string) [][2]int {
 		}
 		recs = append(recs, [2]int{m, k})
 		i = max(k, m+1)
+		open = 0
+		if k == len(s) {
+			open = quote
+		}
 	}
-	return recs
+	return recs, open
 }
 
-// optionLine reports whether line, after leading spaces, starts with an
+// optionLine reports whether line, after leading whitespace, starts with an
 // option: - or a quote and -.
 func optionLine(line string) bool {
-	line = strings.TrimLeft(line, " \t")
+	line = strings.TrimLeft(line, " \t\f\v")
 	return strings.HasPrefix(line, "-") || len(line) > 1 && (line[0] == '"' || line[0] == '\'') && line[1] == '-'
 }
 
@@ -267,12 +312,21 @@ func openRecord(s string) bool {
 	return len(recs) > 0 && recs[len(recs)-1][1] == len(s)
 }
 
+// prefixKey is where an option goes on after its leading quotes, in which
+// quote, and whether it is in a startup record.
+type prefixKey struct {
+	at    int
+	quote byte
+	jvm   bool
+}
+
 // property reads the option that may start at st, inside quote (0 for
 // none); jvm tells that st is in a startup record (startupRecords). ok is
 // false when it is not a password-like -D option; else sp is its value (or more, see
 // properties), next where the scan goes on, and open the quote s ends
-// inside, if it ends inside the value of a startup line.
-func property(s string, st int, quote byte, jvm bool) (sp span, next int, open byte, ok bool) {
+// inside, if it ends inside the value of a startup line. failed holds the
+// prefixKeys of options that were not.
+func property(s string, st int, quote byte, jvm bool, failed map[prefixKey]bool) (sp span, next int, open byte, ok bool) {
 	// ends reports whether the option ends at s[k]: whitespace outside
 	// quotes, or a line end, unless a startup line's quote goes on.
 	ends := func(k int) bool {
@@ -282,12 +336,19 @@ func property(s string, st int, quote byte, jvm bool) (sp span, next int, open b
 		}
 		return quote == 0 && space(c)
 	}
-	// The prefix, -D or -J-D, without its quotes.
+	// The prefix, -D or -J-D, without its quotes, however many.
 	var prefix []byte
+	var key prefixKey
+	fail := func() (span, int, byte, bool) {
+		if key != (prefixKey{}) {
+			failed[key] = true
+		}
+		return span{}, 0, 0, false
+	}
 	k := st
-	for ; k < len(s) && k-st < 16 && string(prefix) != "-D" && string(prefix) != "-J-D"; k++ {
+	for ; k < len(s) && string(prefix) != "-D" && string(prefix) != "-J-D"; k++ {
 		if ends(k) {
-			return span{}, 0, 0, false
+			return fail()
 		}
 		switch c := s[k]; {
 		case quote != 0 && c == quote:
@@ -295,20 +356,26 @@ func property(s string, st int, quote byte, jvm bool) (sp span, next int, open b
 		case quote == 0 && (c == '"' || c == '\''):
 			quote = c
 		default:
+			if len(prefix) == 0 {
+				key = prefixKey{k + 1, quote, jvm}
+				if failed[key] {
+					return span{}, 0, 0, false
+				}
+			}
 			prefix = append(prefix, c)
 			if !strings.HasPrefix("-D", string(prefix)) && !strings.HasPrefix("-J-D", string(prefix)) {
-				return span{}, 0, 0, false
+				return fail()
 			}
 		}
 	}
 	if string(prefix) != "-D" && string(prefix) != "-J-D" {
-		return span{}, 0, 0, false
+		return fail()
 	}
 	// The name, up to the first = outside or inside quotes.
 	var name []byte
 	for ; ; k++ {
 		if k == len(s) || ends(k) {
-			return span{}, 0, 0, false
+			return fail()
 		}
 		c := s[k]
 		if c == '=' {
@@ -324,7 +391,7 @@ func property(s string, st int, quote byte, jvm bool) (sp span, next int, open b
 		}
 	}
 	if !secretName(string(name)) {
-		return span{}, 0, 0, false
+		return fail()
 	}
 
 	start := k + 1
@@ -346,7 +413,7 @@ func property(s string, st int, quote byte, jvm bool) (sp span, next int, open b
 		if opened != 0 && !closed {
 			closed = true
 			// An element of a list ends at its closing quote.
-			if !jvm && !strings.ContainsAny(s[start:k], "\"'") && listNext(s, k+1) {
+			if !jvm && !strings.ContainsAny(s[start:k], "\"'") && listNext(s, k+1, opened) {
 				listEnd = true
 				break
 			}
@@ -399,15 +466,20 @@ func property(s string, st int, quote byte, jvm bool) (sp span, next int, open b
 }
 
 // listNext reports whether position j of s, after the closing quote of
-// an option, ends an element of a list: , or ; before another option, or
-// closing brackets before the end of the line, , or ;.
-func listNext(s string, j int) bool {
+// an option, ends an element of a list: , or ; before another element in
+// the same quote, or another option, or closing brackets before the end of
+// the line, , or ;.
+func listNext(s string, j int, quote byte) bool {
 	closers := j
 	for j < len(s) && strings.IndexByte(")]}", s[j]) >= 0 {
 		j++
 	}
 	if j < len(s) && (s[j] == ',' || s[j] == ';') {
-		return optionNext(s, j+1)
+		next := j + 1
+		for next < len(s) && (s[next] == ' ' || s[next] == '\t') {
+			next++
+		}
+		return next < len(s) && s[next] == quote || optionNext(s, j+1)
 	}
 	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
 		j++

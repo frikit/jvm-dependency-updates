@@ -214,7 +214,8 @@ func splitQueryCredentials(raw string) (bare, query string, names []string) {
 	var kept []string
 	for _, p := range strings.Split(q, "&") {
 		name, _, _ := strings.Cut(p, "=")
-		if n, err := url.QueryUnescape(name); err == nil && redact.QueryCredential(n) || redact.QueryCredential(name) {
+		if redact.CredentialParam(name) {
+			n, err := url.QueryUnescape(name)
 			if err != nil {
 				n = name
 			}

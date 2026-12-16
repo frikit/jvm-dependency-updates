@@ -120,6 +120,7 @@ func TestRepository(t *testing.T) {
 		{"ivy2Local", "ivy2Local"},
 		// A quoted URL in the query, and an @ later in it.
 		{"https://repo.example/m2?next='https://download.example/m2'&contact=ops@example.com", "https://repo.example/m2?next='https://download.example/m2'&contact=ops@example.com"},
+		{"https://repo.example/m2?next='https://download.example:8443/m2'&contact=ops@example.com", "https://repo.example/m2?next='https://download.example:8443/m2'&contact=ops@example.com"},
 	} {
 		u, err := Repository(tc.in)
 		if err != nil || u.String() != tc.want {
@@ -153,6 +154,11 @@ func TestRepository(t *testing.T) {
 		"https://repo.example/m2?next='https://u:Zq9@host.example/m2'",
 		"https://repo.example/m2?next=https://u:pa'Zq9/x@host.example",
 		"//0# A://u:'#Zq9@0",
+		"https://repo.example/m2?next='https://u:Zq9@host.example",
+		"https://repo.example/m2?next='https://localhost/m2'&to=Zq9@host.example",
+		// Each quoted URL is read on its own: the second has userinfo.
+		"https://repo.example/m2?next='https://download.example/m2'&other=https://user:Zq9@host.example",
+		"https://repo.example/m2?next='https://download.example/m2'&other='https://user:Zq9@host.example/m2'",
 		"//0# A://u:#'Zq9@0",
 	} {
 		u, err := Repository(in)
@@ -295,20 +301,38 @@ func TestTextProperties(t *testing.T) {
 		{`x "-J"-Dp.password=SECRET`, `x "-J"-Dp.password=***`},
 		{`x -"X"p.password=v`, `x -"X"p.password=v`},
 		{"x -\n-Dp.password=v", "x -\n-Dp.password=***"},
-		{`x -""""""""""""""""Dp.password=v`, `x -""""""""""""""""Dp.password=v`},
+		// However many quotes (JDK 21 and 25 read 18 as none).
+		{`x -""""""""""""""""Dp.password=v`, `x -""""""""""""""""Dp.password=***`},
+		{`x -` + strings.Repeat(`""`, 500) + `Dp.password=v -Da=b`, `x -` + strings.Repeat(`""`, 500) + `Dp.password=*** -Da=b`},
+		// A line of whitespace alone goes on with the record (JDK 21 and
+		// 25: p.password = first\nSECRET).
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\n  \t\n-Dp.password=\"first\nSECRET\"\nnext", "Picked up JAVA_TOOL_OPTIONS: -Da=b\n  \t\n-Dp.password=***\nnext"},
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\r\n \f\v\r\n-Dp.password=\"first\r\nSECRET\"\r\nnext", "Picked up JAVA_TOOL_OPTIONS: -Da=b\r\n \f\v\r\n-Dp.password=***\r\nnext"},
 		// An element of a list ends at its closing quote; the JVM reads
 		// "-Dp.password=a","-Dq=b" as one value, which is masked whole in
 		// a startup line.
 		{`["-Dhttps.proxyPassword=SECRET","-Dhttps.proxyHost=proxy.example"]`, `["-Dhttps.proxyPassword=***","-Dhttps.proxyHost=proxy.example"]`},
 		{`args = ('-Dp.token=SECRET', '-Da=b')`, `args = ('-Dp.token=***', '-Da=b')`},
 		{`see ("-Dp.token=SECRET") "S3"`, `see ("-Dp.token=***"`},
-		{`["-Dp.token=SECRET","S3"]`, `["-Dp.token=***"`},
+		// The list's own quotes and separators end an element, whatever
+		// the next one holds.
+		{`["-Dp.token=SECRET","S3"]`, `["-Dp.token=***","S3"]`},
+		{`["-Dp.password=SECRET","com.example.Main"]`, `["-Dp.password=***","com.example.Main"]`},
+		{`['-Dp.password=SECRET', 'com.example.Main']`, `['-Dp.password=***', 'com.example.Main']`},
 		{`f("-Dp.token=SECRET");`, `f("-Dp.token=***");`},
 		{`Picked up JAVA_TOOL_OPTIONS: "-Dp.password=a","-Dq=b" -Dr=c`, `Picked up JAVA_TOOL_OPTIONS: "-Dp.password=***" -Dr=c`},
 		// Credentials in a URL's query.
 		{"GET https://repo.example/m2?access_token=SECRET&x=1/com/example/lib/maven-metadata.xml failed", "GET https://repo.example/m2?access_token=***&x=1/com/example/lib/maven-metadata.xml failed"},
 		{"https://repo.example/m2?x=1&Private_Token=SECRET#f https://h/?sig=S&X-Amz-Signature=T", "https://repo.example/m2?x=1&Private_Token=***#f https://h/?sig=***&X-Amz-Signature=***"},
 		{"https://repo.example/m2?monkey=x&tokens=y", "https://repo.example/m2?monkey=x&tokens=y"},
+		// A percent-encoded name, read as the model reads it.
+		{"GET https://repo.example/m2?%74oken=SECRET&x=1 failed", "GET https://repo.example/m2?%74oken=***&x=1 failed"},
+		{"https://repo.example/m2?access%5Ftoken=SECRET", "https://repo.example/m2?access%5Ftoken=***"},
+		// An apostrophe in a value, unless a quote opened the URL: then
+		// the last one before whitespace closes it.
+		{"GET https://repo.example/m2?token=first'SECRET&x=1", "GET https://repo.example/m2?token=***&x=1"},
+		{"Could not GET 'https://repo.example/m2?token=abc'. Received 401", "Could not GET 'https://repo.example/m2?token=***'. Received 401"},
+		{"x='https://repo.example/m2?token=first'SECRET' next", "x='https://repo.example/m2?token=***' next"},
 	} {
 		got := Text(tc.in)
 		if got != tc.want {

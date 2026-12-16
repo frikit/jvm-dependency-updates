@@ -76,6 +76,9 @@ func TestWriterCut(t *testing.T) {
 		{"line\nfetch https://user:S3CR3T", "line\nfetch https://***"},
 		{"fetch https://T0KEN", "fetch https://***"},
 		{"fetch 'https://user:pa'ss", "fetch 'https://***"},
+		// Cut after a second @ of the password.
+		{"fetch https://user:first@SECRET", "fetch https://***"},
+		{"fetch https://user:pa/ss@SECRET", "fetch https://***"},
 		{"done https://", "done https://"},
 		{"see https://h/x done", "see https://h/x done"},
 		{"Picked up JAVA_TOOL_OPTIONS: -Dp.password=\"S3CR3T", "Picked up JAVA_TOOL_OPTIONS: -Dp.password=***"},
@@ -104,4 +107,65 @@ func FuzzWriter(f *testing.F) {
 			t.Fatalf("%q: %q whole, %q split at %d", s, whole, split, k)
 		}
 	})
+}
+
+// The record goes on over lines of whitespace alone, and past heldLimit
+// when no quote is open: the lines that follow still belong to it (#46).
+func TestWriterRecordState(t *testing.T) {
+	for name, chunks := range map[string][]string{
+		"whitespace line": {"Picked up JAVA_TOOL_OPTIONS: -Da=b\n", "  \t\n", "-Dp.password=\"first\n", "SECRET\"\n", "next\n"},
+		"past heldLimit":  {"Picked up JAVA_TOOL_OPTIONS: -Dnote=" + strings.Repeat("x", heldLimit) + "\n", "-Dp.password=\"first\n", "SECRET\"\n", "next\n"},
+		"long lines": {"Picked up JAVA_TOOL_OPTIONS: -Da=b\n", strings.Repeat("-Dnote="+strings.Repeat("x", 1000)+"\n", heldLimit/1000+1),
+			"-Dp.password=\"first\n", "SECRET\"\n", "next\n"},
+	} {
+		_, after := write(t, false, chunks...)
+		if strings.Contains(after, "SECRET") || !strings.HasSuffix(after, "next\n") {
+			t.Errorf("%s: %.200q ... %.200q", name, after, after[max(0, len(after)-200):])
+		}
+	}
+}
+
+// A line that never ends is not held without bound: past lineLimit it is
+// left out up to its end, and what it leaves open stays masked (#46).
+func TestWriterLongLine(t *testing.T) {
+	var out strings.Builder
+	w := NewWriter(&out)
+	for range 3 * lineLimit / heldLimit {
+		w.Write([]byte(strings.Repeat("y", heldLimit)))
+		if len(w.line)+len(w.held) > lineLimit {
+			t.Fatalf("holds %d bytes", len(w.line)+len(w.held))
+		}
+	}
+	w.Write([]byte("z\nok https://u:p@h/x\n"))
+	w.Close(false)
+	if got := out.String(); strings.Contains(got, "yyy") || !strings.HasSuffix(got, "\nok https://h/x\n") {
+		t.Errorf("%.300q", got)
+	}
+	_, after := write(t, false, "Picked up JAVA_TOOL_OPTIONS: -Dp.password=\"", strings.Repeat("S", 2*lineLimit), "\nSECRET\" -Da=b\nnext\n")
+	if strings.Contains(after, "SECRET") || strings.Contains(after, "SSS") || !strings.HasSuffix(after, "next\n") {
+		t.Errorf("%.300q", after)
+	}
+}
+
+// A record held past heldLimit inside a quote of a value that is no secret
+// goes on inside that quote, and a line left out past lineLimit outside a
+// record leaves the lines after it alone (#46).
+func TestWriterQuoteOutlivesLimits(t *testing.T) {
+	_, after := write(t, false, "Picked up JAVA_TOOL_OPTIONS: -Dnote=\""+strings.Repeat("x", heldLimit)+"\n", "end\" -Dp.password=\"first\n", "SECRET\"\n", "next\n")
+	if strings.Contains(after, "SECRET") || !strings.HasSuffix(after, "end\" -Dp.password=***\nnext\n") {
+		t.Errorf("%.100q", after[max(0, len(after)-100):])
+	}
+	_, after = write(t, false, "x "+strings.Repeat("y", lineLimit)+"\n-Dp.password=\"a b\"\n")
+	if after != longLine+"\n-Dp.password=***\n" {
+		t.Errorf("%.100q", after)
+	}
+	// The value closes in the line left out, and a quote opens after it.
+	_, after = write(t, false, "Picked up JAVA_TOOL_OPTIONS: -Dp.password=\""+strings.Repeat("S", lineLimit)+"\" more \"x\n", "y\" -Da=b\nnext\n")
+	if after != longLine+"\ny\" -Da=b\nnext\n" {
+		t.Errorf("%.300q", after)
+	}
+	_, after = write(t, true, "Picked up JAVA_TOOL_OPTIONS: \""+strings.Repeat("y", lineLimit+10))
+	if after != longLine {
+		t.Errorf("%.100q", after)
+	}
 }

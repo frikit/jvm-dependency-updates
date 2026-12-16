@@ -143,22 +143,44 @@ func Repository(raw string) (*url.URL, error) {
 }
 
 // nestedUserinfo reports whether s, the path, query or fragment of a
-// repository URL, quotes a URL that may have userinfo: one that runs to an
-// @ as Text reads it, unless its authority (up to /, ? or #) is a host name
-// without a port and a single quote ends the URL after it: Text's display pattern runs
-// over single quotes to any later @, but
-// https://h/m2?next='https://download.example/m2'&to=ops@example.com is
-// searched.
+// repository URL, quotes a URL that may have userinfo. Each quoted URL is
+// read on its own, up to the next one: it may have userinfo when an @
+// follows it there, unless an apostrophe opened it and closes it after a
+// host name with a dot, and a port maybe, and then a path, query or
+// fragment, with no @ between:
+// https://h/m2?next='https://download.example:8443/m2'&to=ops@example.com
+// is searched.
 func nestedUserinfo(s string) bool {
-	for _, m := range userinfo.FindAllStringSubmatchIndex(s, -1) {
-		rest := s[m[3]:m[1]]
-		q, end := strings.IndexByte(rest, '\''), strings.IndexAny(rest, "/?#")
-		if q < 0 || end < 0 || q < end || !hostName.MatchString(rest[:end]) {
+	ms := nestedScheme.FindAllStringIndex(s, -1)
+	for i, m := range ms {
+		end := len(s)
+		if i+1 < len(ms) {
+			end = ms[i+1][0]
+		}
+		rest := s[m[1]:end]
+		if !strings.Contains(rest, "@") {
+			continue
+		}
+		if m[0] == 0 || s[m[0]-1] != '\'' {
+			return true
+		}
+		q := strings.IndexByte(rest, '\'')
+		if q < 0 || strings.Contains(rest[:q], "@") {
+			return true
+		}
+		auth := strings.IndexAny(rest[:q], "/?#")
+		if auth < 0 || !dottedHost.MatchString(rest[:auth]) {
 			return true
 		}
 	}
 	return false
 }
+
+// nestedScheme starts a URL quoted in another.
+var nestedScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// dottedHost is a host name with a dot, and a port maybe.
+var dottedHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?$`)
 
 // movedHost reports whether the host of u, whose path, query or fragment
 // holds an @, may have come from a password: net/url found userinfo before
@@ -196,8 +218,6 @@ func afterAuthority(raw string) string {
 	}
 	return ""
 }
-
-var hostName = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 
 // Refused reports whether err is a *RefusedError.
 func Refused(err error) bool {
