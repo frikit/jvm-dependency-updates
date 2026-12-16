@@ -82,3 +82,30 @@ func TestLauncherRCFiles(t *testing.T) {
 		t.Errorf("installed wrapper distribution: lib.version %q, want 1", s.system["lib.version"])
 	}
 }
+
+// --command may be a link with another name to an installation's bin/mvn
+// (/opt/bin/mvn-corp): the installation is the link's target, and the
+// command stays in the model's build config even when neither the Maven
+// home nor JAVA_HOME is known, so the lookups read its rc files (#44).
+func TestCommandLinkToInstallation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links")
+	}
+	t.Setenv("JAVA_HOME", "")
+	t.Setenv("MAVEN_SKIP_RC", "true")
+	root, install, links := t.TempDir(), t.TempDir(), t.TempDir()
+	writeTree(t, install, map[string]string{filepath.Join("bin", "mvn"): "#!/bin/sh\n", filepath.Join("conf", "settings.xml"): "<settings/>"})
+	link := filepath.Join(links, "mvn-corp")
+	if err := os.Symlink(filepath.Join(install, "bin", "mvn"), link); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(install)
+	if got := mavenHome(nil, root, link); got != want {
+		t.Errorf("Maven home of the link %q, want %q", got, want)
+	}
+	other := filepath.Join(links, "mvn-other")
+	writeTree(t, links, map[string]string{"mvn-other": "#!/bin/sh\n"})
+	if b := StaticBuildConfig(root, other); b == nil || b.MavenCommand != other || b.MavenHome != "" {
+		t.Errorf("build config %+v, want the command kept", b)
+	}
+}

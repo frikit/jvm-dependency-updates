@@ -182,14 +182,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // effective settings (nil if Maven did not give them), the JDK of its JVM,
 // whose conf/net.properties holds proxy defaults (what mvn -v said, else
 // JAVA_HOME, which the mvn script and the wrapper run), and its
-// installation (mavenHome). nil when none is known.
+// installation (mavenHome), and the command (--command) that runs it,
+// whose rc files the lookups read even when neither home is known. nil
+// when none is known.
 func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model.BuildConfig {
 	home := mavenHome(rt, root, command)
 	javaHome := metadata.MavenGetenv(root, metadata.MavenLauncher{Home: home, Command: command}, "JAVA_HOME")
 	if rt != nil && rt.javaHome != "" {
 		javaHome = rt.javaHome
 	}
-	if settings == nil && javaHome == "" && home == "" {
+	if settings == nil && javaHome == "" && home == "" && command == "" {
 		return nil
 	}
 	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command}
@@ -202,23 +204,24 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 // StaticBuildConfig is what the lookups of a Maven model take without
 // running Maven (jvmup check --model): the installation command (as
 // --command, run in root) names when it is bin/mvn of one, and the JDK of
-// JAVA_HOME (as the mvn script, after its rc files). nil when neither is
-// known.
+// JAVA_HOME (as the mvn script, after its rc files), and the command
+// itself. nil when none is known.
 func StaticBuildConfig(root, command string) *model.BuildConfig {
 	return buildConfig(nil, nil, root, command)
 }
 
 // mavenHome is the installation of the Maven that runs the build, whose
 // conf/settings.xml are its global settings: the Maven home mvn -v named,
-// else, when command (--command, run in root) is bin/mvn of an
-// installation, that installation. "" when neither tells: the lookups then
+// else, when command (--command, run in root), its links followed, is
+// bin/mvn of an installation, that installation. "" when neither tells:
+// the lookups then
 // take the wrapper's distribution or mvn on PATH, as Maven runs them when
 // no --command is given.
 func mavenHome(rt *mavenRuntime, root, command string) string {
 	if rt != nil && rt.home != "" {
 		return rt.home
 	}
-	if command == "" || !strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(command), ".cmd"), ".CMD"), "mvn") {
+	if command == "" {
 		return ""
 	}
 	path := command
@@ -230,8 +233,13 @@ func mavenHome(rt *mavenRuntime, root, command string) string {
 			return ""
 		}
 	}
+	// A link (/opt/bin/mvn-corp to an installation's bin/mvn) is the
+	// installation it leads to: the name is the target's.
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
+	}
+	if !strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".cmd"), ".CMD"), "mvn") {
+		return ""
 	}
 	bin := filepath.Dir(path)
 	if filepath.Base(bin) != "bin" {
