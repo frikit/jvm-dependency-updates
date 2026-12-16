@@ -118,6 +118,9 @@ type Credential struct {
 	// an empty Realm answers a challenge that names none. A host may have
 	// one entry per realm.
 	Ivy bool
+	// Client, when set, gives the entry only to repositories read with
+	// that client (Repository.Client, ClientScalafmtDynamic).
+	Client string
 	// CoursierRedirects follows a coursier Authentication on a redirect: the
 	// credentials are dropped on every redirect, to the same host too, unless
 	// PassOnRedirect is set and the new location is https://, or http://
@@ -151,7 +154,7 @@ func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
-		c.Ivy == o.Ivy &&
+		c.Ivy == o.Ivy && c.Client == o.Client &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
 		c.FromURL == o.FromURL && c.Query == o.Query
 }
@@ -326,6 +329,11 @@ const (
 	// username and password go as US-ASCII, whatever the challenge asks
 	// for; a URL's userinfo is not sent.
 	ClientIvyHTTPClient = "ivy-httpclient"
+	// ClientScalafmtDynamic is the coursier that sbt-scalafmt before 2.6
+	// downloads scalafmt with (scalafmt-dynamic): a repository gets only
+	// the credentials keyed to it with this client (Credential.Client),
+	// on the first request, and coursier's own; not the build's others.
+	ClientScalafmtDynamic = "scalafmt-dynamic"
 )
 
 // ReadByIvy reports whether the build tool reads the repository through

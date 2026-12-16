@@ -760,10 +760,13 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	// reads for other tools (sbt's and coursier's) nor settings.xml: only
 	// its <credentials>, and JVMUP_REPO_<ID>_* (#43).
 	ivyOnly := s.noMavenSettings(repo)
+	// sbt-scalafmt's scalafmt-dynamic reads coursier's credentials and the
+	// project's own (model.ClientScalafmtDynamic), none of the others.
+	scalafmt := repo.Client == model.ClientScalafmtDynamic
 	// ~/.netrc (Bazel), matched by host name as Bazel does, comes first:
 	// every other source overrides it.
 	for _, n := range s.netrc {
-		if ivyOnly {
+		if ivyOnly || scalafmt {
 			break
 		}
 		if strings.EqualFold(n.Host, u.Hostname()) {
@@ -771,9 +774,9 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 			break
 		}
 	}
-	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly {
+	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly && !scalafmt {
 		c = hc
-	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly {
+	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly && !scalafmt {
 		c = hc
 	}
 	// Realm-bound coursier entries wait for a challenge naming the realm.
@@ -785,7 +788,7 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	// password are held back (note says why).
 	withheld := false
 	for _, v := range s.Servers {
-		if v.ID == id && !ivyOnly {
+		if v.ID == id && !ivyOnly && !scalafmt {
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
@@ -815,7 +818,7 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 			break
 		}
 	}
-	if bc, ok := s.buildCredential(id, u, declared, repo.ReadByIvy(), ivyOnly); ok {
+	if bc, ok := s.buildCredential(id, u, declared, repo.ReadByIvy(), ivyOnly, repo.Client); ok {
 		c = bc
 	} else if s.gradle != nil && declared && gradleIdentity(id) {
 		user, hasUser := s.gradle[id+"Username"]
@@ -860,14 +863,19 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 // repository: by its ID when it was declared (not a mirror) and, if the entry
 // names a host, is on that host; else by host. Ivy's entries count only for
 // a repository read through Ivy (ivy); which of a host's entries is sent is
-// decided by the challenge (ivyFor).
+// decided by the challenge (ivyFor). An entry for a client (model.
+// Credential's Client) goes only to repositories of that client, and a
+// repository of sbt-scalafmt's scalafmt-dynamic gets only those.
 // Entries without a username or a header are ignored.
-func (s *settings) buildCredential(id string, u *url.URL, declared, ivy, ivyOnly bool) (server, bool) {
+func (s *settings) buildCredential(id string, u *url.URL, declared, ivy, ivyOnly bool, client string) (server, bool) {
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
 		// (urlUserinfo), never as the build's credentials.
 		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
+			continue
+		}
+		if bc.Client != "" && bc.Client != client || client == model.ClientScalafmtDynamic && bc.Client != client {
 			continue
 		}
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())

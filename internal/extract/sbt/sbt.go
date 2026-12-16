@@ -7,6 +7,7 @@ package sbt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -140,6 +141,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if opts.SkipBuildConfig || os.WriteFile(creds, nil, 0o600) != nil {
 		creds = ""
 	}
+	projectCreds := filepath.Join(tmp, projectCredentialsFile)
+	if creds == "" || os.WriteFile(projectCreds, nil, 0o600) != nil {
+		projectCreds = ""
+	}
 	// The same for the proxy properties of sbt's JVM, which may hold a
 	// proxy password.
 	proxy := filepath.Join(tmp, extract.ProxyFile)
@@ -201,7 +206,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		p.Build.ProxyProperties = props
 	}
-	addScalafmt(p, dir, &raw)
+	var own map[string][]sbtCredential
+	if projectCreds != "" {
+		own = readProjectCredentials(projectCreds)
+	}
+	addScalafmt(p, dir, &raw, own)
 	return p, nil
 }
 
@@ -223,7 +232,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 // scalafmt-dynamic's coursier asks them after its own default repositories:
 // Maven Central, or those COURSIER_REPOSITORIES lists, which jvmup does not
 // read (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6).
-func addScalafmt(p *model.Project, dir string, raw *rawExport) {
+func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]sbtCredential) {
 	d, warning := extract.Scalafmt(dir)
 	if warning != "" {
 		p.Warnings = append(p.Warnings, warning)
@@ -239,12 +248,18 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 	if dynamic && coursierRepos {
 		incomplete = "sbt-scalafmt " + plugin + " also asks the repositories COURSIER_REPOSITORIES lists, which jvmup does not read"
 	}
+	// creds[i] is what sbt-scalafmt before 2.6 sends to repos[i]: the
+	// first of the project's own credentials for its host
+	// (scalafmt-dynamic's CoursierDependencyDownloader in 3.10.0), on the
+	// first request; nil for none. Observed with sbt 1.12.15 and
+	// sbt-scalafmt 2.5.6: a subproject does not send the root project's.
 	type set struct {
 		project string
 		repos   []model.Repository
+		creds   []*sbtCredential
 	}
 	var sets []set
-	add := func(project string, rs []rawRepo) {
+	add := func(project string, rs []rawRepo, cs []sbtCredential) {
 		r := repos(rs, false)
 		if dynamic {
 			r = slices.DeleteFunc(r, func(r model.Repository) bool { return r.Ivy() })
@@ -253,16 +268,34 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 				r = append([]model.Repository{model.MavenCentral}, r...)
 			}
 		}
+		creds := make([]*sbtCredential, len(r))
+		for i := range r {
+			u, err := url.Parse(r[i].URL)
+			if !dynamic || err != nil {
+				continue
+			}
+			for j := range cs {
+				if strings.EqualFold(cs[j].Host, u.Hostname()) {
+					creds[i] = &cs[j]
+					break
+				}
+			}
+		}
 		for _, s := range sets {
-			if slices.Equal(s.repos, r) {
+			if slices.Equal(s.repos, r) && slices.EqualFunc(s.creds, creds, func(a, b *sbtCredential) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }) {
 				return
 			}
 		}
-		sets = append(sets, set{project, r})
+		sets = append(sets, set{project, r, creds})
 	}
 	builds := map[string]int{}
 	for _, m := range raw.Modules {
 		builds[m.Name]++
+	}
+	// sbt gives canonical paths.
+	base := dir
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		base = real
 	}
 	label := func(m rawModule) string {
 		if builds[m.Name] < 2 || m.Build == "" {
@@ -272,8 +305,12 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 		if err != nil || u.Scheme != "file" {
 			return m.Name + " in " + m.Build
 		}
-		b := filepath.FromSlash(u.Path)
-		if rel, err := filepath.Rel(dir, b); err == nil {
+		p := u.Path
+		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:] // file:/C:/x/ on Windows
+		}
+		b := filepath.FromSlash(p)
+		if rel, err := filepath.Rel(base, b); err == nil {
 			b = rel
 		}
 		if b == "." {
@@ -283,22 +320,57 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport) {
 	}
 	for _, m := range raw.Modules {
 		if m.Root {
-			add(label(m), m.Repositories)
+			add(label(m), m.Repositories, own[projectKey(m.Build, m.Name)])
 		}
 	}
 	for _, m := range raw.Modules {
-		add(label(m), m.Repositories)
+		add(label(m), m.Repositories, own[projectKey(m.Build, m.Name)])
 	}
 	if len(sets) == 0 {
-		add("", raw.Meta.Repositories)
+		add("", raw.Meta.Repositories, nil)
 	}
+	withCreds := slices.ContainsFunc(sets, func(s set) bool { return slices.ContainsFunc(s.creds, func(c *sbtCredential) bool { return c != nil }) })
 	for i, s := range sets {
 		name := scalafmtModule
 		if i > 0 {
 			name = strings.TrimSuffix(scalafmtModule, ")") + ", " + s.project + ")"
 		}
-		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: s.repos, RepositoriesIncomplete: incomplete})
+		rs := s.repos
+		if dynamic {
+			// scalafmt-dynamic's own coursier reads them; the credentials
+			// of a set go to its repositories alone, so a repository of
+			// another set gets another ID.
+			rs = slices.Clone(rs)
+			for j := range rs {
+				rs[j].Client = model.ClientScalafmtDynamic
+				if i > 0 && withCreds {
+					rs[j].ID += " (" + s.project + ")"
+				}
+				c := s.creds[j]
+				if c == nil || c.Username == "" {
+					continue
+				}
+				u, _ := url.Parse(rs[j].URL)
+				if p.Build == nil {
+					p.Build = &model.BuildConfig{}
+				}
+				p.Build.Credentials = append(p.Build.Credentials, model.Credential{RepositoryID: rs[j].ID, Host: strings.ToLower(u.Host),
+					Username: c.Username, Password: c.Password, Client: model.ClientScalafmtDynamic, CoursierRedirects: true,
+					Source: "sbt-scalafmt's credentials for host " + c.Host + " of project " + cmp.Or(s.project, "root")})
+			}
+		}
+		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: rs, RepositoriesIncomplete: incomplete})
 	}
+}
+
+// fileURI is the URI sbt gives the build in folder dir: file:/C:/x/ on
+// Windows.
+func fileURI(dir string) string {
+	p := filepath.ToSlash(dir)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file:" + strings.TrimSuffix(p, "/") + "/"
 }
 
 // scalafmtPlugin returns the version of sbt-scalafmt in the meta-build, or

@@ -404,7 +404,7 @@ type repoID struct {
 
 func repoKey(repo model.Repository) repoID {
 	client := repo.Client
-	if !repo.ReadByIvy() {
+	if !repo.ReadByIvy() && client != model.ClientScalafmtDynamic {
 		client = ""
 	}
 	layout := repo.Layout

@@ -167,7 +167,9 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 	edits := map[string]string{
-		"build.sbt":           "+\nresolvers += \"corp\" at \"https://repo.example.com/maven/\"\n",
+		// sbt resolves with fullResolvers, which a build may add to as well
+		// (#43).
+		"build.sbt":           "+\nresolvers += \"corp\" at \"https://repo.example.com/maven/\"\nfullResolvers += \"extra\" at \"https://extra.example.com/maven/\"\n",
 		"project/plugins.sbt": "+\nresolvers += \"metacorp\" at \"https://meta.example.com/maven/\"\n",
 	}
 	ids := func(p *model.Project) []string {
@@ -196,9 +198,9 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := []string{"corp", "corp-central", "metacorp"}
+				want := []string{"corp", "corp-central", "extra", "metacorp"}
 				if override {
-					want = []string{"corp-central"}
+					want = []string{"corp-central", "extra"}
 				}
 				if got := ids(p); !reflect.DeepEqual(got, want) {
 					t.Errorf("repositories %v, want %v", got, want)
@@ -254,5 +256,59 @@ func TestIntegrationIvy(t *testing.T) {
 		if ivy {
 			t.Errorf("%s: sbt 2 has no Ivy", name)
 		}
+	}
+}
+
+// The export gives each project's own credentials, so that sbt-scalafmt
+// before 2.6 sends the root project's to the root project's lookups only
+// (#43).
+func TestIntegrationScalafmtCredentials(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, fixture := range []string{"sbt1-basic", "sbt2-basic"} {
+		t.Run(fixture, func(t *testing.T) {
+			const cred = "credentials += Credentials(\"R\", \"corp.example.com\", \"rootuser\", \"rootpass\")"
+			edits := map[string]string{
+				".scalafmt.conf": "version = 3.8.3\n",
+				"build.sbt":      "+\nThisBuild / resolvers += \"corp\" at \"https://corp.example.com/m2/\"\n" + cred + "\n",
+			}
+			if fixture == "sbt2-basic" {
+				// sbt 2 gives bare settings to every project.
+				edits["build.sbt"] = "+\nThisBuild / resolvers += \"corp\" at \"https://corp.example.com/m2/\"\n" +
+					"lazy val core = project\nlazy val root = (project in file(\".\")).aggregate(core).settings(" + cred + ")\n"
+			}
+			p, err := Extractor{}.Extract(context.Background(), copyFixture(t, fixture, edits), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lookups := map[string][]string{}
+			for _, m := range p.Modules {
+				if strings.HasPrefix(m.Name, "scalafmt") {
+					for _, r := range m.Repositories {
+						lookups[m.Name] = append(lookups[m.Name], r.ID+"@"+r.Client)
+					}
+				}
+			}
+			const dyn = "@" + model.ClientScalafmtDynamic
+			want := map[string][]string{
+				scalafmtModule:                  {"central" + dyn, "corp" + dyn},
+				"scalafmt (sbt-scalafmt, core)": {"central (core)" + dyn, "corp (core)" + dyn},
+			}
+			if !reflect.DeepEqual(lookups, want) {
+				t.Errorf("scalafmt lookups %v, want %v", lookups, want)
+			}
+			var scoped []string
+			if p.Build != nil {
+				for _, c := range p.Build.Credentials {
+					if c.Client == model.ClientScalafmtDynamic {
+						scoped = append(scoped, c.RepositoryID+":"+c.Username)
+					}
+				}
+			}
+			if !reflect.DeepEqual(scoped, []string{"corp:rootuser"}) {
+				t.Errorf("scalafmt credentials %v, want [corp:rootuser]", scoped)
+			}
+		})
 	}
 }
