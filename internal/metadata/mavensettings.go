@@ -43,11 +43,32 @@ type mavenEnv struct {
 	// version is the version of the Maven that runs the build, "" if not
 	// known: it decides how .mvn/maven.config is split.
 	version string
+	// base is the process environment under getenv's rc files, nil when
+	// getenv is not read through them (tests).
+	base func(string) string
+}
+
+// inHome is e for the Maven installation at home ("" when not known): its
+// bin/mvn decides which system rc files getenv reads (mavenrcFilesOf).
+func (e mavenEnv) inHome(home string) mavenEnv {
+	if e.base != nil && home != "" && e.goos != "windows" {
+		e.getenv = mavenrcGetenvOf(e.base, e.goos, filepath.Join(home, "bin", "mvn"))
+	}
+	return e
 }
 
 // defaultMavenEnv is the environment of the Maven that runs: its rc files
 // (readMavenrc) over the process environment.
-var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS}
+var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv}
+
+// mavenHomeOf is the Maven installation of the build that opts describe,
+// "" when not known.
+func mavenHomeOf(opts Options) string {
+	if opts.Build == nil {
+		return ""
+	}
+	return opts.Build.MavenHome
+}
 
 // MavenSettings says which settings files Maven uses for a build and how
 // they were named. jvmup reads the same files for its own lookups.

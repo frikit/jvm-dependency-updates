@@ -206,12 +206,15 @@ turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
 set wherever it reads those variables for a Maven build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
-files the `mvn` on `PATH` sources, from its script (following Homebrew's
-`bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when there is
-none), then `~/.mavenrc`. A project's Maven wrapper runs the
-distribution's own script, which reads `/usr/local/etc/mavenrc`; jvmup
-still reads the files of the `mvn` on `PATH`, which differ only for
-Homebrew on Apple silicon. From each file it takes only lines that do
+files the `mvn` script sources, read from that script (following
+Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
+it names none), then `~/.mavenrc`. The script is `bin/mvn` of the Maven
+home `mvn -v` reported (a wrapper's distribution runs Maven's own) or
+that `--command` names, for the lookups' proxies, resolver options,
+settings files and `settings.security`; elsewhere (the settings files and
+`JAVA_HOME` the export reads before Maven runs), and when the home is not
+known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
+silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
 outside any block; in the batch files, `set NAME=value` and

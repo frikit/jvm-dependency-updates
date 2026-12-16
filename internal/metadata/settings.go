@@ -340,7 +340,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
 		s.notes = append(s.notes, notes...)
 	}
-	mavenEnv := defaultMavenEnv
+	mavenEnv := defaultMavenEnv.inHome(mavenHomeOf(opts))
 	mavenEnv.version = opts.ToolVersion
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
 	// The global settings are those of the Maven that ran the build, which
@@ -365,7 +365,11 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	if opts.Tool == "maven" {
 		s.mavenSession(opts.ProjectDir, opts.ToolVersion)
-		s.warnings = append(s.warnings, readMavenrc(os.Getenv, runtime.GOOS).warnings...)
+		script := ""
+		if h := mavenHomeOf(opts); h != "" {
+			script = filepath.Join(h, "bin", "mvn")
+		}
+		s.warnings = append(s.warnings, readMavenrcOf(os.Getenv, runtime.GOOS, script).warnings...)
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
@@ -1084,7 +1088,7 @@ func (s *settings) interpolateProxies(home string) {
 func (s *settings) readProxies(opts Options, home string) error {
 	if opts.Tool == "maven" {
 		s.proxies, s.httpForHTTPS = s.mavenProxies(), true
-		env := defaultMavenEnv
+		env := defaultMavenEnv.inHome(mavenHomeOf(opts))
 		env.version = opts.ToolVersion
 		props := mavenJVMProperties(opts.ProjectDir, env)
 		if opts.Build != nil {

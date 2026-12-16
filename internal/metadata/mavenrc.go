@@ -12,8 +12,11 @@ import (
 
 // mavenrcSystemFiles are the system-wide files the mvn script sources
 // before ~/.mavenrc; tests replace it.
-var mavenrcSystemFiles = func() []string {
-	script, _ := exec.LookPath("mvn")
+// script is the mvn script that runs, "" for the mvn on PATH.
+var mavenrcSystemFiles = func(script string) []string {
+	if script == "" {
+		script, _ = exec.LookPath("mvn")
+	}
 	return mavenrcFilesOf(script)
 }
 
@@ -86,6 +89,12 @@ type mavenrc struct {
 // is skipped, and a skipped line that names MAVEN_OPTS or MAVEN_ARGS gets
 // a warning, as does an assignment inside a block.
 func readMavenrc(getenv func(string) string, goos string) mavenrc {
+	return readMavenrcOf(getenv, goos, "")
+}
+
+// readMavenrcOf is readMavenrc for the mvn script at script ("" for the
+// mvn on PATH), whose system rc files it reads.
+func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 	rc := mavenrc{vars: map[string]string{}}
 	if getenv("MAVEN_SKIP_RC") != "" {
 		return rc
@@ -109,7 +118,7 @@ func readMavenrc(getenv func(string) string, goos string) mavenrc {
 		}
 		return rc
 	}
-	files := mavenrcSystemFiles()
+	files := mavenrcSystemFiles(script)
 	if home := getenv("HOME"); home != "" {
 		files = append(files, filepath.Join(home, ".mavenrc"))
 	}
@@ -543,8 +552,13 @@ func batchExpand(s string, get func(string) string) string {
 // mavenrcGetenv is getenv with the variables the rc files set, as the
 // mvn script sees them.
 func mavenrcGetenv(getenv func(string) string, goos string) func(string) string {
+	return mavenrcGetenvOf(getenv, goos, "")
+}
+
+// mavenrcGetenvOf is mavenrcGetenv for the mvn script at script.
+func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(string) string {
 	return func(name string) string {
-		rc := readMavenrc(getenv, goos)
+		rc := readMavenrcOf(getenv, goos, script)
 		if v, ok := rc.vars[name]; ok && (name == "MAVEN_OPTS" || name == "MAVEN_ARGS" || name == "JAVA_HOME") {
 			return v
 		}

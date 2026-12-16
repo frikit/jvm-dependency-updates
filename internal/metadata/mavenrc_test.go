@@ -5,9 +5,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // The mvn script sources /usr/local/etc/mavenrc (Homebrew's prefix in its
@@ -63,7 +66,7 @@ func TestReadMavenrc(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home, sys := t.TempDir(), t.TempDir()
 			old := mavenrcSystemFiles
-			mavenrcSystemFiles = func() []string { return []string{filepath.Join(sys, "missing"), filepath.Join(sys, "mavenrc")} }
+			mavenrcSystemFiles = func(string) []string { return []string{filepath.Join(sys, "missing"), filepath.Join(sys, "mavenrc")} }
 			t.Cleanup(func() { mavenrcSystemFiles = old })
 			files := map[string]string{}
 			if tc.user != "" {
@@ -181,5 +184,56 @@ func TestMavenrcFilesOf(t *testing.T) {
 		if got := mavenrcFilesOf(tc.script); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// When the Maven home of the build is known (mvn -v, or --command naming
+// its bin/mvn), the system rc files are those its bin/mvn sources, not
+// those of the mvn on PATH: a wrapper's distribution reads Maven's own
+// (#44).
+func TestMavenrcOfMavenHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix mvn script")
+	}
+	clearProxyEnv(t)
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(script string) []string {
+		if script == "" {
+			return nil // no mvn on PATH
+		}
+		return mavenrcFilesOf(script)
+	}
+	home, etc, mvnHome := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MAVEN_SKIP_RC", "")
+	t.Setenv("MAVEN_OPTS", "")
+	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	rc := filepath.Join(etc, "mavenrc")
+	writeFiles(t, etc, map[string]string{"mavenrc": "MAVEN_OPTS=\"-Dhttp.proxyHost=sys.example -Dhttp.proxyPort=3128\"\nif\tfalse; then\n MAVEN_OPTS=x\nfi\n"})
+	writeFiles(t, mvnHome, map[string]string{"bin/mvn": "#!/bin/sh\nif [ -f " + rc + " ] ; then\n  . " + rc + "\nfi\n", "conf/settings.xml": "<settings/>"})
+	u, _ := url.Parse("http://repo.example/m2/")
+	for _, tc := range []struct {
+		name, mavenHome, want string
+		warnings              int
+	}{
+		{"the build's Maven home", mvnHome, "sys.example:3128", 1},
+		{"not known", "", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.8.8", ProjectDir: t.TempDir(), Build: &model.BuildConfig{MavenHome: tc.mavenHome}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := s.route(u, "corp")
+			got := ""
+			if err == nil && r.http != nil {
+				got = r.http.proxy.Host
+			}
+			if got != tc.want || len(s.warnings) != tc.warnings {
+				t.Errorf("proxy %q, warnings %q; want %q", got, s.warnings, tc.want)
+			}
+		})
 	}
 }
