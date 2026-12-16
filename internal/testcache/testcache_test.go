@@ -73,6 +73,9 @@ func TestUse(t *testing.T) {
 	env := map[string]string{"SBT_OPTS": "-Xmx1g"}
 	get, set := fakeEnv(env)
 	done := ok(use(root, runtime.GOOS, get, set, noSbt))
+	if env["COURSIER_ARCHIVE_CACHE"] != filepath.Join(home, "arc") {
+		t.Errorf("COURSIER_ARCHIVE_CACHE %q", env["COURSIER_ARCHIVE_CACHE"])
+	}
 	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache+" -Dmaven.repo.local="+filepath.Join(home, "m2") ||
 		env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" {
 		t.Fatalf("env %v", env)

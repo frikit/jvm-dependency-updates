@@ -54,7 +54,7 @@ var tempBases = func() []string {
 
 // cacheProperties are the JVM properties that choose a cache the tests pin:
 // coursier's, and the Maven local repository sbt may use.
-var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dmaven.repo.local="}
+var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dcoursier.archive.cache=", "-Dmaven.repo.local="}
 
 // daemonProperties start a Gradle daemon, which outlives the tests.
 var daemonProperties = []string{"-Dorg.gradle.daemon="}
@@ -95,6 +95,11 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 		return nil, err
 	}
 	setenv("COURSIER_CACHE", filepath.Join(home, "cache"))
+	// Archives (the JDKs the Mill and scala-cli launchers fetch) are unpacked
+	// next to the cache they were downloaded to: with the default archive
+	// folder, a fresh download unpacks again over a JDK that running daemons
+	// hold open, which Windows refuses.
+	setenv("COURSIER_ARCHIVE_CACHE", filepath.Join(home, "arc"))
 	strip(cacheProperties, getenv, setenv)
 	pinSbt(home, goos, getenv, setenv, lookPath)
 	return release, nil
