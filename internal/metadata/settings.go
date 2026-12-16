@@ -622,7 +622,7 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 
 func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 	for _, m := range s.coursierMirrors {
-		if mr, ok := m.replace(r); ok {
+		if mr, ok := m.replace(r, s.writtenURL(r)); ok {
 			return mr, nil
 		}
 	}
@@ -857,6 +857,24 @@ func (s *settings) urlQuery(r model.Repository, declared bool) (string, bool) {
 		return bc.Query, true
 	}
 	return "", false
+}
+
+// writtenURL is the URL of repository r as the build wrote it, with the
+// credential parameters of its query (model.Credential.Query) back in, or
+// "" when it had none.
+func (s *settings) writtenURL(r model.Repository) string {
+	bc, ok := s.fromURL(r)
+	if !ok || bc.Query == "" {
+		return ""
+	}
+	u := strings.TrimSpace(r.URL)
+	head, fragment, hasFragment := strings.Cut(u, "#")
+	head, _, _ = strings.Cut(head, "?")
+	written := head + "?" + bc.Query
+	if hasFragment {
+		written += "#" + fragment
+	}
+	return written
 }
 
 // fromURL returns the credential taken from the URL of repository r.
