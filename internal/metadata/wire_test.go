@@ -535,7 +535,7 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		name, tool, version, settings string
 		build                         func() *model.BuildConfig
 		project                       map[string]string // files of the project
-		env, ivy                      bool
+		env, ivy, after401            bool
 		want                          []string
 	}{
 		{name: "Gradle", tool: "gradle", want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
@@ -554,9 +554,9 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{name: "Groovy Grape (observed with Groovy 6.0.1)", tool: "scripts", ivy: true, want: nil},
 		// #43: observed with Leiningen 2.13.1, Clojure CLI 1.12.8.1686 and
 		// JBang 0.145.0.
-		{name: "Leiningen: userinfo wins over :username and :password", tool: "leiningen", build: build, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
-		{name: "Clojure CLI: userinfo wins over the settings.xml server", tool: "clojure", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
-		{name: "JBang: decoded, ISO-8859-1", tool: "scripts", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{after401: true, name: "Leiningen: userinfo wins over :username and :password", tool: "leiningen", build: build, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{after401: true, name: "Clojure CLI: userinfo wins over the settings.xml server", tool: "clojure", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{after401: true, name: "JBang: decoded, ISO-8859-1", tool: "scripts", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{name: "JBang: the settings.xml server wins", tool: "scripts", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
 		{name: "Ant's Ivy", tool: "ant", ivy: true, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
@@ -594,6 +594,13 @@ func TestUserinfoOnTheWire(t *testing.T) {
 					t.Errorf("error %v", err)
 				}
 				got := seen()
+				if tc.after401 {
+					// First without, then after the 401.
+					if len(got) < 2 || got[0] != nil || !slices.Equal(got[1], tc.want) {
+						t.Errorf("Authorization %q, want none, then %q", got, tc.want)
+					}
+					return
+				}
 				if len(got) == 0 || !slices.Equal(got[0], tc.want) {
 					t.Errorf("Authorization %q, want %q", got, tc.want)
 				}

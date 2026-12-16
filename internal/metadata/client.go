@@ -62,7 +62,10 @@ func (e *Error) Error() string { return e.message }
 
 func (e *Error) Unwrap() error { return e.cause }
 
-type key struct{ url, group, artifact string }
+type key struct {
+	repo            repoID
+	group, artifact string
+}
 
 type lookup struct {
 	done     chan struct{}
@@ -373,16 +376,42 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	}
 }
 
-// repoKey identifies repository repo in the per-run caches of lookups and
+// repoID identifies a repository in the per-run caches of lookups and
 // POMs. The ID is part of it: two IDs on one URL may carry different
 // credentials. So is the client the tool reads it with: Ivy and coursier
 // may share a repository and send its credentials differently, and a
-// failure of one must not stand for the other. So is whether this
-// declaration had credentials in its URL or query (another of the same
-// repository may not, model.Repository's URLUserinfo and
+// failure of one must not stand for the other. A client jvmup does not
+// know is the tool's usual one, as forRepository reads it. So is whether
+// this declaration had credentials in its URL or query (another of the
+// same repository may not, model.Repository's URLUserinfo and
 // QueryCredentials).
-func repoKey(repo model.Repository) string {
-	return repo.Client + ":" + fmt.Sprint(repo.URLUserinfo) + ":" + repo.QueryCredentials + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/")
+type repoID struct {
+	client, layout, id, url string
+	userinfo                bool
+	query                   string
+}
+
+func repoKey(repo model.Repository) repoID {
+	client := repo.Client
+	if !repo.ReadByIvy() {
+		client = ""
+	}
+	layout := repo.Layout
+	if layout == "maven" {
+		layout = ""
+	}
+	return repoID{client, layout, repo.ID, strings.TrimRight(repo.URL, "/"), repo.URLUserinfo, repo.QueryCredentials}
+}
+
+// effectiveURL is the URL that gave resp, after redirects, without the
+// query and fragment; u when there is none.
+func effectiveURL(resp *http.Response, u *url.URL) *url.URL {
+	if resp.Request == nil || resp.Request.URL == nil {
+		return u
+	}
+	at := *resp.Request.URL
+	at.User = nil
+	return &at
 }
 
 // sentKey marks a request with the credentials sent with it.
@@ -423,6 +452,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	cred, note := c.settings.repoCredentials(repo, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
+		cred.afterBasic = w.userinfoAfterBasic
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
@@ -446,14 +476,24 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
 		// credentials provider (HttpClient), with the entry for exactly the
 		// challenge's realm, in the charset the challenge asks for when the
-		// JDK sends it.
+		// JDK sends it. After a redirect, the entry is the one for the host
+		// that answered with the 401, and goes there (observed with Ant
+		// 1.10.18 and Ivy 2.6.0).
 		challenges := resp.Header.Values("WWW-Authenticate")
 		realm, basic := basicChallenge(challenges)
 		if resp.StatusCode != http.StatusUnauthorized {
 			cred = server{}
 			break
 		}
-		ic, ok, realms := c.settings.ivyFor(u, realm)
+		if basic && offers(challenges, "digest") {
+			// Both of Ivy's clients prefer Digest: HttpClient answers with
+			// it and the JDK sends nothing (observed with Ivy 2.6.0).
+			note = fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
+			cred = server{}
+			break
+		}
+		at := effectiveURL(resp, u)
+		ic, ok, realms := c.settings.ivyFor(at, realm)
 		if !basic || !ok {
 			note = ivyNote(cred, realms, realm, basic)
 			cred = server{}
@@ -465,9 +505,30 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if resp, err = c.send(ctx, w, u, cred); err != nil {
+		if resp, err = c.send(ctx, w, at, cred); err != nil {
 			return nil, "", err
 		}
+		u = at
+	case held && cred.afterBasic:
+		// URL userinfo for Leiningen, the Clojure CLI and JBang goes after a
+		// 401 with a Basic challenge (wire.userinfoAfterBasic), and only to
+		// the host the repository names: after a redirect to another host,
+		// jvmup sends nothing.
+		at := effectiveURL(resp, u)
+		if resp.StatusCode != http.StatusUnauthorized || !strings.EqualFold(at.Hostname(), u.Hostname()) {
+			cred = server{}
+			break
+		}
+		if _, basic := basicChallenge(resp.Header.Values("WWW-Authenticate")); !basic {
+			cred = server{}
+			break
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp, err = c.send(ctx, w, at, cred); err != nil {
+			return nil, "", err
+		}
+		u = at
 	case held:
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
 		if !c.asksForCredentials(resp.StatusCode) {
@@ -484,7 +545,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
 		}
-	case resp.StatusCode == http.StatusUnauthorized && !cred.sends():
+	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
 		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -621,34 +682,15 @@ func ivyNote(cred server, realms []string, realm string, basic bool) string {
 // basicChallenge returns the realm of the first Basic challenge, "" when it
 // names none, and whether there is one.
 func basicChallenge(challenges []string) (realm string, ok bool) {
-	for _, ch := range challenges {
-		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
-		if !strings.EqualFold(scheme, "Basic") {
-			continue
-		}
-		if m := realmParam.FindStringSubmatch(params); m != nil {
-			return m[1], true
-		}
-		return "", true
-	}
-	return "", false
+	c, ok := firstBasic(challenges)
+	return c.params["realm"], ok
 }
 
 // basicRealm returns the realm of a Basic challenge.
 func basicRealm(challenges []string) string {
-	for _, ch := range challenges {
-		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
-		if !strings.EqualFold(scheme, "Basic") {
-			continue
-		}
-		if m := realmParam.FindStringSubmatch(params); m != nil {
-			return m[1]
-		}
-	}
-	return ""
+	realm, _ := basicChallenge(challenges)
+	return realm
 }
-
-var realmParam = regexp.MustCompile(`(?i)(?:^|[\s,])realm="([^"]*)"`)
 
 func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool, group, artifact string) ([]string, error) {
 	// A coordinate is a sequence of path components under the repository root.

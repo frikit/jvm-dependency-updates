@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -60,6 +59,9 @@ type wire struct {
 	// credentials configured for the repository.
 	userinfo      userinfoMode
 	userinfoFirst bool
+	// userinfoAfterBasic holds the userinfo back until a 401 with a Basic
+	// challenge.
+	userinfoAfterBasic bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -211,6 +213,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// Ivy (Groovy Grape) is the exporter's to mark (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 		w.userinfoFirst = tool != "scripts"
+		// The userinfo goes only after a 401 with a Basic challenge
+		// (observed with the same versions): Apache HttpClient answers a
+		// challenge, and the repository is asked without first.
+		w.userinfoAfterBasic = true
 	case "ant":
 		// The Maven Resolver Ant Tasks: ISO-8859-1. Ivy's repositories are
 		// marked by the exporter (forRepository).
@@ -424,23 +430,14 @@ func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
 	return u, u.basicAuth(cred.Username, cred.Password) != w.basicAuth(cred.Username, cred.Password)
 }
 
-// basicUTF8 reports whether a Basic challenge asks for UTF-8 credentials
+// basicUTF8 reports whether the Basic challenge asks for UTF-8 credentials
 // (charset="UTF-8", RFC 7617), as the JDK reads it: the parameter name and
-// value ignore case, the value may be quoted.
+// value ignore case, the value may be quoted, and only the Basic
+// challenge's own parameter counts.
 func basicUTF8(challenges []string) bool {
-	for _, ch := range challenges {
-		scheme, params, _ := strings.Cut(strings.TrimSpace(ch), " ")
-		if !strings.EqualFold(scheme, "Basic") {
-			continue
-		}
-		if m := charsetParam.FindStringSubmatch(params); m != nil {
-			return strings.EqualFold(m[1], "UTF-8")
-		}
-	}
-	return false
+	c, ok := firstBasic(challenges)
+	return ok && strings.EqualFold(c.params["charset"], "UTF-8")
 }
-
-var charsetParam = regexp.MustCompile(`(?i)(?:^|[\s,])charset\s*=\s*"?([^",\s]*)"?`)
 
 func (w wire) unsendable(name string, cred server) error {
 	return fmt.Errorf("header %s from %s has a character above U+00FF, which %s cannot send: the build fails on it too", name, cred.source, w.tool)

@@ -76,6 +76,9 @@ type server struct {
 	// until a 401 whose Basic challenge names a realm that one of the
 	// host's entries has (settings.ivyFor).
 	ivy bool
+	// afterBasic holds credentials back until a 401 with a Basic
+	// challenge, on any realm: the userinfo of maven-resolver's tools.
+	afterBasic bool
 }
 
 // String and GoString leave the secrets out of %v.
@@ -147,7 +150,9 @@ func javaSpace(r rune) bool { return r <= ' ' }
 func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
 
 // held reports whether the credentials wait for the repository to ask.
-func (c server) held() bool { return c.sends() && (c.realm != "" || c.optional || c.ivy) }
+func (c server) held() bool {
+	return c.sends() && (c.realm != "" || c.optional || c.ivy || c.afterBasic)
+}
 
 // mavenProxy is a settings.xml <proxy>.
 type mavenProxy struct {
@@ -751,21 +756,28 @@ func (s *settings) credentials(id string, u *url.URL, declared bool) (server, st
 func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared bool) (server, string) {
 	id := repo.ID
 	var c server
+	// Ivy in Ant and Groovy Grape reads none of the host credentials jvmup
+	// reads for other tools (sbt's and coursier's) nor settings.xml: only
+	// its <credentials>, and JVMUP_REPO_<ID>_* (#43).
+	ivyOnly := s.noMavenSettings(repo)
 	// ~/.netrc (Bazel), matched by host name as Bazel does, comes first:
 	// every other source overrides it.
 	for _, n := range s.netrc {
+		if ivyOnly {
+			break
+		}
 		if strings.EqualFold(n.Host, u.Hostname()) {
 			c = server{Username: n.Username, Password: n.Password, source: n.Source}
 			break
 		}
 	}
-	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok {
+	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly {
 		c = hc
-	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok {
+	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly {
 		c = hc
 	}
 	// Realm-bound coursier entries wait for a challenge naming the realm.
-	if cc, ok := s.coursierFor(u, ""); ok {
+	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly {
 		c = cc
 	}
 	var note string
@@ -773,7 +785,7 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	// password are held back (note says why).
 	withheld := false
 	for _, v := range s.Servers {
-		if v.ID == id && !s.noMavenSettings(repo) {
+		if v.ID == id && !ivyOnly {
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
@@ -803,7 +815,7 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 			break
 		}
 	}
-	if bc, ok := s.buildCredential(id, u, declared, repo.ReadByIvy()); ok {
+	if bc, ok := s.buildCredential(id, u, declared, repo.ReadByIvy(), ivyOnly); ok {
 		c = bc
 	} else if s.gradle != nil && declared && gradleIdentity(id) {
 		user, hasUser := s.gradle[id+"Username"]
@@ -850,12 +862,12 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 // a repository read through Ivy (ivy); which of a host's entries is sent is
 // decided by the challenge (ivyFor).
 // Entries without a username or a header are ignored.
-func (s *settings) buildCredential(id string, u *url.URL, declared, ivy bool) (server, bool) {
+func (s *settings) buildCredential(id string, u *url.URL, declared, ivy, ivyOnly bool) (server, bool) {
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
 		// (urlUserinfo), never as the build's credentials.
-		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy {
+		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
 			continue
 		}
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())

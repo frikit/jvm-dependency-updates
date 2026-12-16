@@ -123,12 +123,14 @@ func TestRepositoryClientRoundTrip(t *testing.T) {
 }
 
 // Leiningen, the Clojure CLI and JBang send the user and password written
-// into a repository URL, percent-decoded, as ISO-8859-1 (observed with
-// Leiningen 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0); jvmup
-// export shows none of it (#43).
+// into a repository URL, percent-decoded, as ISO-8859-1, after a Basic
+// challenge to a first request without them (observed with Leiningen
+// 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0); jvmup export shows
+// none of it. The Clojure CLI refuses an http: repository unless
+// CLOJURE_CLI_ALLOW_HTTP_REPO is set, and asks it nothing (#43).
 func TestBuildFileUserinfo(t *testing.T) {
 	e2eHome(t, nil)
-	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "LEIN_HOME", "CLJ_CONFIG"} {
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "LEIN_HOME", "CLJ_CONFIG", "CLOJURE_CLI_ALLOW_HTTP_REPO"} {
 		unsetenv(t, k)
 	}
 	srv, seen := challengeRepo(t, `Basic realm="r"`, "")
@@ -147,6 +149,14 @@ func TestBuildFileUserinfo(t *testing.T) {
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			dir := writeProject(t, tc.files)
+			if tc.tool == "clojure" {
+				before := len(seen())
+				r := cli(t, "check", "--tool", tc.tool, dir, "--format", "json")
+				if got := seen()[before:]; len(got) != 0 || !strings.Contains(r.stdout+r.stderr, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
+					t.Errorf("http repository asked: Authorization %q\n%s%s", got, r.stdout, r.stderr)
+				}
+				t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "true")
+			}
 			r := cli(t, "export", "--tool", tc.tool, dir)
 			if r.code != 0 {
 				t.Fatalf("exit %d\n%s", r.code, r.stderr)
@@ -159,8 +169,8 @@ func TestBuildFileUserinfo(t *testing.T) {
 			if strings.Contains(r.stdout+r.stderr, "%C3") {
 				t.Errorf("check shows the userinfo:\n%s%s", r.stdout, r.stderr)
 			}
-			if got := seen()[before:]; len(got) == 0 || got[0] != latin1 {
-				t.Errorf("Authorization %q, want %q first\n%s%s", got, latin1, r.stdout, r.stderr)
+			if got, want := seen()[before:], []string{"", latin1}; !reflect.DeepEqual(got, want) {
+				t.Errorf("Authorization %q, want %q\n%s%s", got, want, r.stdout, r.stderr)
 			}
 		})
 	}
