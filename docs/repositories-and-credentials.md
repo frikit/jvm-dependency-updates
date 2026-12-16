@@ -1948,8 +1948,10 @@ From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
 a changed file ("corrupt installation"), so there is nothing to read
 (`_java_path` in rules_jvm_external's `coursier.bzl`, 6.7, 6.8 and 7.3).
 It finds Bazel's java with the `test` command, so when the repository
-rule's `PATH` holds no `test` (on Windows, no `test.exe` such as Git's),
-it takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
+rule's `PATH` holds no `test` (on Windows, no `test` or `test.exe` such
+as Git's; a `test.cmd` or `test.bat` is not found, and only absolute
+`PATH` entries count, as in Bazel 8.0.0's `repository_ctx.which`), it
+takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
 On Windows the embedded java is `java.exe`, which `test -f …/java` may
 not find even with a `test`; that was not checked (from the source; not
 run on Windows).

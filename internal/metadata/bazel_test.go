@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -506,4 +507,49 @@ func withTest(files map[string]string) map[string]string {
 	out := maps.Clone(files)
 	out["OTHER/tbin/test"], out["OTHER/tbin/test.exe"] = "", ""
 	return out
+}
+
+// repository_ctx.which, as Bazel 8.0.0 implements it
+// (StarlarkBaseExternalContext.which): absolute PATH entries only, an
+// executable file of the bare name, then with OsUtils.executableExtension
+// (".exe" on Windows, nothing else) (#44).
+func TestBazelWhich(t *testing.T) {
+	dir := t.TempDir()
+	put := func(sub, name string, mode os.FileMode) string {
+		d := filepath.Join(dir, sub)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, name), nil, mode); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	exe := put("exe", "test", 0o755)
+	plain := put("plain", "test", 0o644)
+	cmd := put("cmd", "test.cmd", 0o755)
+	winExe := put("winexe", "test.exe", 0o755)
+	put("rel", "test", 0o755)
+	t.Chdir(dir)
+	for _, tc := range []struct {
+		goos, path string
+		want       bool
+	}{
+		{"linux", exe, true},
+		{"linux", plain, false},
+		{"linux", "rel", false},
+		{"linux", winExe, false},
+		{"windows", cmd, false},
+		{"windows", winExe, true},
+		{"windows", exe, true},
+		{"windows", "rel", false},
+	} {
+		if tc.goos != "windows" && runtime.GOOS == "windows" {
+			continue // no executable bits
+		}
+		sep := string(filepath.ListSeparator)
+		if got := bazelWhich(tc.path+sep, "test", tc.goos); got != tc.want {
+			t.Errorf("%s %s: %v", tc.goos, tc.path, got)
+		}
+	}
 }

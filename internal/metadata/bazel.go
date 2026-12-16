@@ -643,20 +643,28 @@ func (b *bazelSetup) coursierJavaHome() string {
 }
 
 // hasTest reports whether the repository rule's PATH holds a test
-// command, as repository_ctx.which finds it: an executable file test, on
-// Windows test.exe (or .com, .bat, .cmd).
+// command, as repository_ctx.which finds it (bazelWhich).
 func (b *bazelSetup) hasTest() bool {
-	names := []string{"test"}
-	if runtime.GOOS == "windows" {
-		names = []string{"test.exe", "test.com", "test.bat", "test.cmd"}
+	return bazelWhich(b.getenv("PATH"), "test", runtime.GOOS)
+}
+
+// bazelWhich reports whether repository_ctx.which finds program on path,
+// as Bazel 8.0.0 does (StarlarkBaseExternalContext.which): in the
+// absolute entries of PATH only, an executable file of that name, then of
+// that name with the executable extension, ".exe" on Windows (a test.cmd
+// or test.bat is not found).
+func bazelWhich(path, program, goos string) bool {
+	names := []string{program}
+	if goos == "windows" {
+		names = append(names, program+".exe")
 	}
-	for _, dir := range filepath.SplitList(b.getenv("PATH")) {
-		if dir == "" {
-			continue
-		}
-		for _, n := range names {
+	for _, n := range names {
+		for _, dir := range strings.Split(path, string(filepath.ListSeparator)) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
 			fi, err := os.Stat(filepath.Join(dir, n))
-			if err == nil && fi.Mode().IsRegular() && (runtime.GOOS == "windows" || fi.Mode()&0o111 != 0) {
+			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o111 != 0) {
 				return true
 			}
 		}
