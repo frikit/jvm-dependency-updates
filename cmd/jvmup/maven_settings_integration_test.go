@@ -147,6 +147,8 @@ func TestIntegrationMavenEffectiveSettingsCredentials(t *testing.T) {
 	writeHomeFiles(t, filepath.Dir(settings), map[string]string{filepath.Base(settings): settingsXML(serverXML("corp", privUser, privPass), "")})
 	wantOutdated(t, check(t))
 	writeHomeFiles(t, filepath.Dir(settings), map[string]string{filepath.Base(settings): settingsXML(serverXML("corp", privUser, "wrong-corp-pass"), "")})
-	wantRefused("(corp)", "credentials from settings.xml server corp (Maven's effective settings) were rejected")(t, check(t))
+	// jvmup reads the .mavenrc too, so it knows which file the server came
+	// from (#44).
+	wantRefused("(corp)", "credentials from settings.xml server corp (Maven's effective settings, from "+settings+") were rejected")(t, check(t))
 	repo.onlyJvmupAsked(t)
 }

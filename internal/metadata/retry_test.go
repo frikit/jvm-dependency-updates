@@ -78,7 +78,12 @@ func TestRetryPolicyFor(t *testing.T) {
 		{"sbt", "2.0.9", "429:1 500:1 501:1 503:1 522:1"},
 		{"sbt", "2.1.3", "408:1 429:2 500:1 503:1 522:1"},
 		{"scala-cli", "", "408:1 429:2 500:1 503:1 522:1"},
-		{"scala-cli", "1.18.0", ""},
+		{"scala-cli", "1.18.0", "408:1 429:2 500:1 503:1 522:1"},
+		{"scala-cli", "1.17.1", "429:1 500:1 501:1 503:1 522:1"},
+		{"scala-cli", "1.14.0", "500:1 501:1 503:1 522:1"},
+		{"scala-cli", "1.12.5", "500:1 501:1 503:1 522:1"},
+		{"scala-cli", "1.10.1", ""},
+		{"scala-cli", "1.4.3", ""},
 		{"bleep", "", "408:1 429:2 500:1 503:1 522:1"},
 		{"pants", "", ""},
 		{"bazel", "", ""},
@@ -159,6 +164,14 @@ func TestRetryPolicyProperties(t *testing.T) {
 	env["COURSIER_MAX_HTTP_RETRY_AFTER"] = "7s"
 	if p := retryPolicyFor("mill", "1.4.1", lookup, props, "", true); p.maxRetryAfter != 7*time.Second {
 		t.Errorf("variable: %v", p.maxRetryAfter)
+	}
+	// sbt's shaded coursier reads them under lmcoursier.internal.shaded.
+	if p := retryPolicyFor("sbt", "2.1.3", lookup, props, "", true); p.attempts != 5 || p.delay != time.Second {
+		t.Errorf("sbt 2.1.3 with coursier's names: %+v", p)
+	}
+	shaded := map[string]string{"lmcoursier.internal.shaded.coursier.http-retry-backoff-initial-delay": "3s", "coursier.exception-retry": "2"}
+	if p := retryPolicyFor("sbt", "2.1.3", lookup, shaded, "", true); p.attempts != 5 || p.delay != 3*time.Second {
+		t.Errorf("sbt 2.1.3 with the shaded names: %+v", p)
 	}
 	// Coursier before 2.1.25-M25 has no such settings.
 	if p := retryPolicyFor("sbt", "1.11.7", lookup, props, "", true); p.attempts != 1 || p.errKind != nil {

@@ -49,14 +49,16 @@ const (
 type coursierRetry int
 
 const (
-	// csSSL: coursier 2.1.2 to 2.1.9 sends a request that failed with an
+	// csSSL: coursier 2.0.15 to 2.1.10 sends a request that failed with an
 	// SSLException 3 more times at once, and nothing else again.
 	csSSL coursierRetry = iota
-	// csNone: coursier 2.1.13 to 2.1.24 and 2.1.25-M13 to M18 repeat
-	// nothing (their exception retry never sees an exception).
+	// csNone: coursier 2.1.13 to 2.1.24 and 2.1.25-M13 to M19 repeat
+	// nothing (their exception retry never sees an exception). No tool
+	// jvmup knows uses 2.1.11 or 2.1.12.
 	csNone
-	// csM24: coursier 2.1.25-M23 and M24 repeat a 5xx after 10 ms, twice
-	// as long each time, without end (observed with Mill 1.1.0).
+	// csM24: coursier 2.1.25-M20 to M24 repeat a 5xx after 10 ms, twice
+	// as long each time, without end (observed with Mill 1.1.0; the cache
+	// module differs from M20 to M24 only in exceptions it does not see).
 	csM24
 	// csM25: coursier 2.1.25-M25: a 5xx, a refused or reset connection or
 	// an SSLException, 5 attempts, after 10, 20, 40 and 80 ms.
@@ -145,7 +147,8 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs cou
 		}
 		return cs226, named("Mill"), true
 	case "sbt":
-		// lm-coursier: coursier 2.1.2 to 2.1.9 up to sbt 1.10.4, 2.1.14 to
+		// lm-coursier: coursier 2.0.15 (sbt 1.5) to 2.1.9 up to sbt 1.10.4
+		// (earlier sbt is taken to behave the same), 2.1.14 to
 		// 2.1.23 from 1.10.5 (observed with 1.11.7: a 503 is not
 		// retried); sbt 2.0.0 2.1.25-M25, 2.0.1 to 2.0.9 M26, 2.0.10 and
 		// later 2.1.26 and 2.1.27 (observed with 2.1.3: a 503 is retried
@@ -162,11 +165,22 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs cou
 		}
 		return cs226, named("sbt"), true
 	case "scala-cli":
-		// scala-cli 1.19.0: coursier 2.1.26 (observed: a 503 is retried
-		// after a second, a reset at once, a read timeout 5 times).
-		// Earlier releases are taken to use one before 2.1.25.
-		if before("1.19.0") {
+		// scala-cli's coursierDefault: 2.1.3 to 2.1.10 up to 1.5.0, 2.1.13
+		// to 2.1.24 and 2.1.25-M19 from 1.5.1, M21 to M24 from 1.11.0, M25
+		// in 1.14, M26 from 1.15.0, 2.1.26 from 1.18.0 and 2.1.27 in
+		// 1.20.0 (observed with 1.19.0: a 503 is retried after a second, a
+		// reset at once, a read timeout 5 times).
+		switch {
+		case before("1.5.1"):
+			return csSSL, named("scala-cli"), true
+		case before("1.11.0"):
 			return csNone, named("scala-cli"), true
+		case before("1.14.0"):
+			return csM24, named("scala-cli"), true
+		case before("1.15.0"):
+			return csM25, named("scala-cli"), true
+		case before("1.18.0"):
+			return csM26, named("scala-cli"), true
 		}
 		return cs226, named("scala-cli"), true
 	case "bleep":
@@ -204,6 +218,9 @@ func retryPolicyFor(tool, toolVersion string, lookupEnv func(string) (string, bo
 	cs, name, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier)
 	if !ok {
 		return nil
+	}
+	if tool == "sbt" {
+		props = sbtCoursierProperties(props)
 	}
 	getenv := func(k string) string {
 		v, _ := lookupEnv(k)
@@ -277,6 +294,25 @@ func retryPolicyFor(tool, toolVersion string, lookupEnv func(string) (string, bo
 		}
 	}
 	return p
+}
+
+// sbtShadedCoursier prefixes the system properties sbt's coursier reads:
+// sbt shades coursier, and its names with it (observed with sbt 2.1.3:
+// -Dcoursier.http-retry-backoff-initial-delay=3s leaves the waits at 1, 2,
+// 4 and 8 s, -Dlmcoursier.internal.shaded.coursier.… makes them 3, 6, 12
+// and 24 s).
+const sbtShadedCoursier = "lmcoursier.internal.shaded."
+
+// sbtCoursierProperties are the coursier properties sbt's coursier reads,
+// under coursier's own names.
+func sbtCoursierProperties(props map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range props {
+		if rest, ok := strings.CutPrefix(k, sbtShadedCoursier); ok && strings.HasPrefix(rest, "coursier.") {
+			out[rest] = v
+		}
+	}
+	return out
 }
 
 // coursierDuration is a duration coursier reads from the environment

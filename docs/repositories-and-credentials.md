@@ -1933,12 +1933,12 @@ changed between its versions:
 
 | coursier | Tools | Asked again | Waits |
 |---|---|---|---|
-| 2.1.2 to 2.1.9 | sbt 1.9 to 1.10.4, Pants up to 2.30, rules_jvm_external before 6.7 | a TLS failure, 3 more times | none |
-| 2.1.13 to 2.1.24, 2.1.25-M13 to M18 | sbt 1.10.5 to 1.12, Mill 1.0.x, Pants 2.31 and later, rules_jvm_external 6.7 and later, scala-cli before 1.19 | nothing | |
-| 2.1.25-M23, M24 | Mill 1.1.0 to 1.1.6 | HTTP 5xx | 10 ms, doubling; Mill without end, jvmup 5 attempts |
-| 2.1.25-M25 | sbt 2.0.0 | HTTP 5xx; a refused or reset connection, a TLS failure | 5 attempts: 10, 20, 40, 80 ms |
-| 2.1.25-M26 | sbt 2.0.1 to 2.0.9, Mill 1.1.7 to 1.1.10 | as M25, and HTTP 429 | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
-| 2.1.26 and later | sbt 2.0.10 and later, Mill 1.3.0 and later, scala-cli 1.19.0 and later, bleep | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
+| 2.0.15 to 2.1.10 | sbt 1.5 to 1.10.4 (earlier sbt taken as the same), scala-cli up to 1.5.0, Pants up to 2.30, rules_jvm_external before 6.7 | a TLS failure, 3 more times | none |
+| 2.1.13 to 2.1.24, 2.1.25-M13 to M19 | sbt 1.10.5 to 1.12, Mill 1.0.x, scala-cli 1.5.1 to 1.10, Pants 2.31 and later, rules_jvm_external 6.7 and later | nothing | |
+| 2.1.25-M20 to M24 | Mill 1.1.0 to 1.1.6, scala-cli 1.11 to 1.13 | HTTP 5xx | 10 ms, doubling; coursier without end, jvmup 5 attempts |
+| 2.1.25-M25 | sbt 2.0.0, scala-cli 1.14 | HTTP 5xx; a refused or reset connection, a TLS failure | 5 attempts: 10, 20, 40, 80 ms |
+| 2.1.25-M26 | sbt 2.0.1 to 2.0.9, Mill 1.1.7 to 1.1.10, scala-cli 1.15 to 1.17 | as M25, and HTTP 429 | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
+| 2.1.26 and later | sbt 2.0.10 and later, Mill 1.3.0 and later, scala-cli 1.18.0 and later, bleep | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
 | 2.1.26 and later | the same | a refused or reset connection, a timeout, an unknown host, a TLS failure | 5 attempts (with the HTTP ones): 10, 20, 40, 80 ms |
 | 2.1.26 and later | the same | HTTP 429 | the host's pause (see below) |
 
@@ -1953,9 +1953,10 @@ once); sbt 2.1.3 and scala-cli 1.19.0 repeat a 503 after a second, and a
 connection that is always reset 10 times (5 attempts of 2 requests), a
 read that always times out 5 times; Mill as in the table (1.0.6, 1.1.0,
 1.1.10, 1.3.1, 1.4.1). The other rows, and which coursier each tool
-uses, come from the sources of coursier, sbt, lm-coursier, scala-cli,
-bleep, Pants and rules_jvm_external. A version jvmup does not know (Pants,
-Bazel and bleep builds, a model without one) is taken as the latest.
+uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
+(its `coursierDefault` at each release), bleep, Pants and
+rules_jvm_external. A version jvmup does not know (Pants, Bazel and bleep
+builds, a model without one) is taken as the latest.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
@@ -1987,11 +1988,15 @@ system properties `coursier.exception-retry` (attempts),
 the tool resolves in: for sbt and Mill, what jvmup's plugin read there
 (their options files, `JAVA_OPTS`, `JAVA_TOOL_OPTIONS`, and so on), else
 from the same files and variables as the [proxy
-properties](#proxies). sbt 1.x renames them
-(`lmcoursier.internal.shaded.coursier.*`), and its coursier has no such
-retries anyway. The variables are read from the environment, or for
-Bazel from the `--repo_env` of its `.bazelrc`; Pants runs coursier
-without them.
+properties](#proxies). sbt shades coursier, and its property names with
+it: sbt reads `lmcoursier.internal.shaded.coursier.*` and ignores
+`coursier.*`, and so does jvmup (observed with sbt 2.1.3: with
+`-Dcoursier.http-retry-backoff-initial-delay=3s` a 503 is still asked
+again after 1, 2, 4 and 8 s, with the `lmcoursier.internal.shaded.`
+name after 3, 6, 12 and 24 s; Mill 1.4.1 reads `coursier.*`, the same
+check through `JAVA_OPTS`). The variables are read from the environment,
+or for Bazel from the `--repo_env` of its `.bazelrc`; Pants runs
+coursier without them.
 
 To stay fast, jvmup is bounded where coursier is not: it waits at most
 15 s in all for one request (Mill waits up to a minute for a 429), starts

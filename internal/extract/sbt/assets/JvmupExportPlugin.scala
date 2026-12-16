@@ -201,12 +201,15 @@ object JvmupProxy {
     "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
     "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
     "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
-    "user.name", "java.home",
-    // coursier's retry settings (extract.CoursierRetryKeys).
-    "coursier.max-http-retry-after", "coursier.max-throttle-wait", "coursier.exception-retry",
-    "coursier.exception-retry-backoff-initial-delay", "coursier.exception-retry-backoff-multiplier",
-    "coursier.exception-retry-backoff-max-delay", "coursier.http-retry-backoff-initial-delay",
-    "coursier.http-retry-backoff-max-delay", "coursier.retry-throttle-initial-delay", "coursier.retry-throttle-max-delay")
+    "user.name", "java.home"
+  ) ++ Seq(
+    // coursier's retry settings, under the names sbt's shaded coursier
+    // reads (extract.CoursierRetryKeys).
+    "max-http-retry-after", "max-throttle-wait", "exception-retry",
+    "exception-retry-backoff-initial-delay", "exception-retry-backoff-multiplier",
+    "exception-retry-backoff-max-delay", "http-retry-backoff-initial-delay",
+    "http-retry-backoff-max-delay", "retry-throttle-initial-delay", "retry-throttle-max-delay"
+  ).map("lmcoursier.internal.shaded.coursier." + _)
 
   def write(file: File): Unit =
     if (file.isFile) {

@@ -27,13 +27,20 @@ var ProxyKeys = []string{
 
 // CoursierRetryKeys are the system properties that tune coursier's retries
 // (coursier 2.1.25 and later), which the exporters of tools that resolve
-// with coursier write with ProxyKeys.
-var CoursierRetryKeys = []string{
-	"coursier.max-http-retry-after", "coursier.max-throttle-wait", "coursier.exception-retry",
-	"coursier.exception-retry-backoff-initial-delay", "coursier.exception-retry-backoff-multiplier",
-	"coursier.exception-retry-backoff-max-delay", "coursier.http-retry-backoff-initial-delay",
-	"coursier.http-retry-backoff-max-delay", "coursier.retry-throttle-initial-delay", "coursier.retry-throttle-max-delay",
-}
+// with coursier write with ProxyKeys; sbt's shaded coursier reads them
+// prefixed with lmcoursier.internal.shaded.
+var CoursierRetryKeys = func() []string {
+	keys := []string{
+		"coursier.max-http-retry-after", "coursier.max-throttle-wait", "coursier.exception-retry",
+		"coursier.exception-retry-backoff-initial-delay", "coursier.exception-retry-backoff-multiplier",
+		"coursier.exception-retry-backoff-max-delay", "coursier.http-retry-backoff-initial-delay",
+		"coursier.http-retry-backoff-max-delay", "coursier.retry-throttle-initial-delay", "coursier.retry-throttle-max-delay",
+	}
+	for _, k := range keys[:len(keys):len(keys)] {
+		keys = append(keys, "lmcoursier.internal.shaded."+k)
+	}
+	return keys
+}()
 
 // ReadProxyProperties reads the proxy file the exporter wrote. ok is false
 // when there is none, or it is empty or cannot be decoded: jvmup then reads
