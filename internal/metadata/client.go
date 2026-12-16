@@ -44,6 +44,9 @@ type Options struct {
 	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
 	// still wins over them.
 	Build *model.BuildConfig
+	// BazelResolver and CoursierVersion are the model's
+	// (model.Project.BazelResolver and CoursierVersion), "" when not known.
+	BazelResolver, CoursierVersion string
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,

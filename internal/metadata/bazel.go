@@ -22,8 +22,10 @@ type bazelSetup struct {
 	// rje is the rules_jvm_external version, "" when not known (taken to be
 	// the latest).
 	rje string
-	// resolver is coursier, maven or gradle.
-	resolver string
+	// resolver is coursier, maven or gradle; coursier when not known, and
+	// resolverKnown false (a model written before it was recorded).
+	resolver      string
+	resolverKnown bool
 	// major is Bazel's major version, 0 when not known (taken to be the
 	// latest).
 	major int
@@ -67,9 +69,10 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	b := &bazelSetup{rje: "", resolver: "coursier"}
 	if opts.Build != nil {
 		b.rje = strings.TrimSpace(opts.Build.RulesJVMExternal)
-		if r := opts.Build.BazelResolver; r == "maven" || r == "gradle" {
-			b.resolver = r
-		}
+	}
+	switch r := opts.BazelResolver; r {
+	case "maven", "gradle", "coursier":
+		b.resolver, b.resolverKnown = r, true
 	}
 	b.major = bazelMajor(bazelVersion(opts.ProjectDir, home, os.LookupEnv))
 	var files []string

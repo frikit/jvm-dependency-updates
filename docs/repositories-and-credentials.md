@@ -144,12 +144,16 @@ corp.pass-on-redirect=false
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
   for a version jvmup does not know), `false`
-  before
+  before, Pants' defaults (2.1.6 up to Pants 2.30, 2.1.24 from 2.31)
+  included
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
   `true` for builds that do not resolve with coursier, Bazel's maven and
-  gradle resolvers included.
+  gradle resolvers included. A model records the Pants build's coursier
+  version (`coursierVersion`) and the Bazel build's resolver
+  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
+  a model written without them keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which

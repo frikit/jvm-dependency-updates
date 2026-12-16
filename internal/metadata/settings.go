@@ -309,7 +309,8 @@ func readSettings(opts Options) (s settings, err error) {
 	// resolvers, Gradle, Maven, ...) keep jvmup's rule: HTTPS only.
 	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
 	httpsOnly := true
-	if s.coursierHeld {
+	// A Bazel model that does not say which resolver keeps HTTPS only.
+	if s.coursierHeld && (s.bazel == nil || s.bazel.resolverKnown) {
 		httpsOnly = coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s), pinnedCoursier(opts))
 	}
 	for i := range s.coursier {

@@ -15,6 +15,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type Extractor struct{}
@@ -54,7 +55,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "pants", ToolVersion: cfg.version, Root: root, Warnings: cfg.warnings}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "pants", ToolVersion: cfg.version, Root: root, Warnings: cfg.warnings,
+		CoursierVersion: coursierVersion(cfg.coursier, cfg.version)}
 	index := map[string]int{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
@@ -94,16 +96,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if len(p.Modules) == 0 {
 		return nil, fmt.Errorf("no jvm_artifact or scala_artifact targets found in the BUILD files under %s", root)
 	}
-	if !opts.SkipBuildConfig {
-		if len(cfg.jvmProperties) > 0 {
-			p.Build = &model.BuildConfig{ProxyProperties: cfg.jvmProperties}
-		}
-		if cfg.coursier != "" {
-			if p.Build == nil {
-				p.Build = &model.BuildConfig{}
-			}
-			p.Build.CoursierVersion = cfg.coursier
-		}
+	if len(cfg.jvmProperties) > 0 && !opts.SkipBuildConfig {
+		p.Build = &model.BuildConfig{ProxyProperties: cfg.jvmProperties}
 	}
 	return p, nil
 }
@@ -183,6 +177,22 @@ func pantsVersion(file string) string {
 		return strings.TrimSpace(v.str)
 	}
 	return ""
+}
+
+// coursierVersion is the coursier Pants runs: [coursier].version
+// (selected), else the default of the Pants version, v2.1.6 up to Pants
+// 2.30 and v2.1.24 from 2.31 (CoursierSubsystem.default_version), "" when
+// neither is known.
+func coursierVersion(selected, pants string) string {
+	switch {
+	case selected != "":
+		return selected
+	case pants == "":
+		return ""
+	case version.Compare(pants, "2.31.0") < 0:
+		return "2.1.6"
+	}
+	return "2.1.24"
 }
 
 // jvmOptions reads the system properties of [coursier].jvm_options (Pants

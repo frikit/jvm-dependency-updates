@@ -391,7 +391,7 @@ func TestBazelRoutes(t *testing.T) {
 				resolver = "coursier"
 			}
 			s, err := readSettings(Options{HomeDir: home, Tool: "bazel", ProjectDir: dir,
-				Build: &model.BuildConfig{RulesJVMExternal: tc.rje, BazelResolver: resolver}})
+				Build: &model.BuildConfig{RulesJVMExternal: tc.rje}, BazelResolver: resolver})
 			got := ""
 			if err != nil {
 				got = "error: " + err.Error()
@@ -441,7 +441,7 @@ func TestBazelMirrors(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: t.TempDir(),
-				Build: &model.BuildConfig{RulesJVMExternal: tc.rje, BazelResolver: tc.resolver}})
+				Build: &model.BuildConfig{RulesJVMExternal: tc.rje}, BazelResolver: tc.resolver})
 			if err != nil {
 				t.Fatal(err)
 			}

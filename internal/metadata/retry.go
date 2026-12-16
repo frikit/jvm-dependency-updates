@@ -270,8 +270,9 @@ func coursierHTTPSOnly(tool, toolVersion, coursier string) bool {
 		// coursier that replaces it.
 		return v != "" && version.Compare(v, "2.1.27") >= 0
 	case "pants":
-		// Pants: [coursier].version, else 2.1.24 at the latest.
-		return coursier != "" && version.Compare(coursier, "2.1.27") >= 0
+		// Pants: the coursier it runs; HTTPS only when not known (a
+		// model written before it was recorded).
+		return coursier == "" || version.Compare(coursier, "2.1.27") >= 0
 	case "bleep":
 		// bleep 1.0.0-RC2: 2.1.26.
 		return false
@@ -854,14 +855,13 @@ func defaultJitter(limit time.Duration) time.Duration {
 // defaultRetrier is the retrier of a client for opts, once its settings
 // are read: coursier's environment is the tool's (Pants and Bazel set
 // their own), its properties those of the JVM it runs in.
-// pinnedCoursier is the coursier version a Pants build selects with
-// [coursier].version, "" otherwise (and for a model, which does not carry
-// it).
+// pinnedCoursier is the coursier version a Pants build runs
+// (model.Project.CoursierVersion), "" when not known.
 func pinnedCoursier(opts Options) string {
-	if opts.Tool != "pants" || opts.Build == nil {
+	if opts.Tool != "pants" {
 		return ""
 	}
-	return opts.Build.CoursierVersion
+	return opts.CoursierVersion
 }
 
 // toolCoursierVersion is the version coursierFor takes: the tool's, and

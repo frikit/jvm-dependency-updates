@@ -15,8 +15,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // failingServer answers each request to a path: the first fail of them
@@ -504,11 +502,13 @@ func TestPantsCoursierVersionPolicy(t *testing.T) {
 		https     bool
 		releases  bool
 	}{
-		{"", false, false, true},
+		// Not known (a model written before it was recorded): HTTPS only.
+		{"", false, true, true},
+		{"2.1.24", false, false, true},
 		{"2.1.27", true, true, false},
 		{"2.1.6", false, false, true},
 	} {
-		opts := Options{Tool: "pants", ToolVersion: "2.31.0", Build: &model.BuildConfig{CoursierVersion: tc.coursier}}
+		opts := Options{Tool: "pants", ToolVersion: "2.31.0", CoursierVersion: tc.coursier}
 		p := retryPolicyFor("pants", "2.31.0", none, nil, "", true, pinnedCoursier(opts))
 		if got := p.kind(429) == throttled; got != tc.throttled {
 			t.Errorf("%q: 429 throttled %v", tc.coursier, got)

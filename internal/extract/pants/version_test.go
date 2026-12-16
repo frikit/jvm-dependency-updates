@@ -48,11 +48,14 @@ func TestPantsVersion(t *testing.T) {
 }
 
 // The coursier Pants runs is [coursier].version (PANTS_COURSIER_VERSION,
-// an rc file), "v2.1.24" and the like; the lookups retry and send
-// credentials as that coursier does (#44).
+// an rc file), "v2.1.24" and the like, else its Pants version's default;
+// the model records it, also for jvmup export, so that the lookups retry
+// and send credentials as that coursier does (#44).
 func TestPantsCoursierVersion(t *testing.T) {
 	for _, tc := range []struct{ name, toml, rc, env, want string }{
-		{"none", "[GLOBAL]\npants_version = \"2.31.0\"\n", "", "", ""},
+		{"Pants 2.31's default", "[GLOBAL]\npants_version = \"2.31.0\"\n", "", "", "2.1.24"},
+		{"Pants 2.30's default", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", "", "2.1.6"},
+		{"no Pants version", "", "", "", ""},
 		{"pants.toml", "[coursier]\nversion = \"v2.1.27\"\n", "", "", "2.1.27"},
 		{"an rc file", "[coursier]\nversion = \"v2.1.27\"\n", "[coursier]\nversion = \"v2.1.26\"\n", "", "2.1.26"},
 		{"PANTS_COURSIER_VERSION", "[coursier]\nversion = \"v2.1.27\"\n", "", "v2.1.24", "2.1.24"},
@@ -76,16 +79,12 @@ func TestPantsCoursierVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := ""
-			if p.Build != nil {
-				got = p.Build.CoursierVersion
-			}
-			if got != tc.want {
-				t.Errorf("coursier %q, want %q", got, tc.want)
+			if p.CoursierVersion != tc.want {
+				t.Errorf("coursier %q, want %q", p.CoursierVersion, tc.want)
 			}
 			p, err = Extractor{}.Extract(context.Background(), dir, extract.Options{SkipBuildConfig: true})
-			if err != nil || p.Build != nil {
-				t.Errorf("export: %v %v", p.Build, err)
+			if err != nil || p.CoursierVersion != tc.want {
+				t.Errorf("export: %q %v", p.CoursierVersion, err)
 			}
 		})
 	}

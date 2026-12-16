@@ -142,7 +142,7 @@ func TestSbtIgnoresCoursierCredentials(t *testing.T) {
 func TestCoursierHeldBazelResolver(t *testing.T) {
 	unsetEnv(t, "COURSIER_CREDENTIALS", "USE_BAZEL_VERSION")
 	for resolver, want := range map[string]bool{"coursier": true, "maven": false, "gradle": false} {
-		s, err := readSettings(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", Build: &model.BuildConfig{BazelResolver: resolver}})
+		s, err := readSettings(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: resolver})
 		if err != nil || s.coursierHeld != want {
 			t.Errorf("%s: held %v, want %v (%v)", resolver, s.coursierHeld, want, err)
 		}
@@ -169,7 +169,7 @@ func TestBazelResolversCoursierCredentialsOverHTTP(t *testing.T) {
 			fakeRetryClock(t)
 			s, seen := heldServer(t, 404)
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1,
-				Build: &model.BuildConfig{RulesJVMExternal: "7.3", BazelResolver: tc.resolver}})
+				Build: &model.BuildConfig{RulesJVMExternal: "7.3"}, BazelResolver: tc.resolver})
 			c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
 			got := seen()
 			if len(got) > 2 {
@@ -269,6 +269,34 @@ func TestBuildCredentialsAcrossRedirect(t *testing.T) {
 			mu.Unlock()
 			if gotTarget := seenTarget(); !reflect.DeepEqual(gotFrom, tc.wantFrom) || !reflect.DeepEqual(gotTarget, tc.wantTarget) {
 				t.Errorf("first host %q, target %q; want %q, %q", gotFrom, gotTarget, tc.wantFrom, tc.wantTarget)
+			}
+		})
+	}
+}
+
+// A Bazel model that does not say which resolver its build uses (written
+// before jvmup recorded it) keeps coursier's credentials HTTPS-only; one
+// that names the coursier resolver sends them over HTTP after a 401, as
+// rules_jvm_external's coursier 2.1.24 does (#44).
+func TestBazelModelResolver(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
+	t.Setenv("COURSIER_CREDENTIALS", "127.0.0.1 u:p")
+	for _, tc := range []struct {
+		resolver string
+		want     []string
+	}{
+		{"", []string{""}},
+		{"coursier", []string{"", "Basic dTpw"}},
+		{"maven", []string{""}},
+	} {
+		t.Run(tc.resolver, func(t *testing.T) {
+			fakeRetryClock(t)
+			s, seen := heldServer(t, 401)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1, BazelResolver: tc.resolver})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+			if got := seen(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
 			}
 		})
 	}
