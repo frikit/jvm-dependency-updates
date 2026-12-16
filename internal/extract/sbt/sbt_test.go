@@ -585,4 +585,64 @@ func TestModuleNamesAcrossBuilds(t *testing.T) {
 	if s := strings.Join(got, " "); strings.Contains(s, "tok3n") || strings.Contains(s, "tok4") {
 		t.Errorf("a module name holds the token: %q", got)
 	}
+	// A number never gives a name another module has: other%20(2) is
+	// "../other (2)" itself, so the second ../other gets (3) (#48).
+	raw = rawExport{SbtVersion: "1.11.7", Modules: []rawModule{
+		{Name: "root", Root: true, Build: root},
+		{Name: "core", Build: sibling("other")},
+		{Name: "core", Build: strings.Replace(sibling("other"), "/other/", "/%6Fther/", 1)},
+		{Name: "core", Build: strings.Replace(sibling("other"), "/other/", "/other%20(2)/", 1)},
+	}}
+	got = nil
+	for _, m := range toModel(dir, &raw).Modules {
+		got = append(got, m.Name)
+	}
+	if want := []string{"root", "core in ../other (3)", "core in ../other", "core in ../other (2)", metaModule}; !reflect.DeepEqual(got, want) {
+		t.Errorf("modules %q, want %q", got, want)
+	}
+}
+
+// A build URI's label comes from the parsed URI, inner URL included, with
+// user information, query and fragment cleared: an @ in the query does not
+// hide where it starts. A URI that does not parse gets a generic label
+// (#48).
+func TestBuildLabel(t *testing.T) {
+	for _, tc := range []struct{ build, want string }{
+		{"git:https://git.example.com/lib.git?account=dev@example.com&access_token=secret", "git:https://git.example.com/lib.git"},
+		{"git:https://user:secret@git.example.com/lib.git#secret", "git:https://git.example.com/lib.git"},
+		{"https://user:secret@git.example.com/lib.git?access_token=secret", "https://git.example.com/lib.git"},
+		{"git://git.example.com/lib.git#secret", "git://git.example.com/lib.git"},
+		{"git:%zzsecret", "another build"},
+		{"ssh:git@git.example.com:secret/lib.git", "another build"},
+	} {
+		if got := buildLabel(t.TempDir(), tc.build); got != tc.want {
+			t.Errorf("buildLabel(%q) = %q, want %q", tc.build, got, tc.want)
+		}
+	}
+}
+
+// Without the root build's meta-build, the sbt-scalafmt version, and with
+// it the scalafmt artifact, is not known: the dependency is unchecked, not
+// guessed (#48).
+func TestScalafmtWithoutRootMeta(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw := rawExport{SbtVersion: "2.1.1", MetaMissing: true, Modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{{ID: "corp", URL: "https://corp.example.com/m2/"}}}}}
+	p := toModel(dir, &raw)
+	addScalafmt(p, dir, &raw, nil)
+	var found bool
+	for _, m := range p.Modules {
+		if !strings.HasPrefix(m.Name, "scalafmt") {
+			continue
+		}
+		found = true
+		if d := m.Dependencies[0]; !strings.Contains(d.UncheckedReason, "meta-build") || len(m.Repositories) != 0 {
+			t.Errorf("%s: %+v, repositories %+v", m.Name, d, m.Repositories)
+		}
+	}
+	if !found {
+		t.Error("no scalafmt module")
+	}
 }

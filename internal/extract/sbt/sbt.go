@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -101,6 +102,9 @@ type rawExport struct {
 	Warnings   []string    `json:"warnings"`
 	Modules    []rawModule `json:"modules"`
 	Meta       rawMeta     `json:"meta"`
+	// MetaMissing is set when the root build's meta-build could not be
+	// read: Meta is then empty.
+	MetaMissing bool `json:"metaMissing"`
 }
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
@@ -237,6 +241,13 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 		p.Warnings = append(p.Warnings, warning)
 	}
 	if d == nil {
+		return
+	}
+	if raw.MetaMissing {
+		// Which sbt-scalafmt, so which artifact and repositories, is not
+		// known.
+		d.UncheckedReason = "the meta-build of the root build could not be read, so the sbt-scalafmt that fetches scalafmt, and the artifact and repositories it uses, are not known"
+		p.Modules = append(p.Modules, model.Module{Name: scalafmtModule, Dependencies: []model.Dependency{*d}})
 		return
 	}
 	d.Group, d.Artifact = scalafmtArtifact(raw, d.Version)
@@ -392,18 +403,35 @@ func moduleNames(dir string, raw *rawExport) []string {
 		}
 		names[i] = m.Name + " in " + buildLabel(base, m.Build)
 	}
+	// Builds whose labels match are numbered in the order of their URIs,
+	// the first keeping the label; a number skips every name already
+	// given, so that no two modules share one.
+	used := map[string]bool{}
 	builds := map[string][]string{}
 	for i, m := range raw.Modules {
+		used[names[i]] = true
 		if names[i] != m.Name && !slices.Contains(builds[names[i]], m.Build) {
 			builds[names[i]] = append(builds[names[i]], m.Build)
 		}
 	}
-	for i, m := range raw.Modules {
-		if bs := builds[names[i]]; len(bs) > 1 {
-			slices.Sort(bs)
-			if n := slices.Index(bs, m.Build); n > 0 {
-				names[i] += fmt.Sprintf(" (%d)", n+1)
+	type labelled struct{ label, build string }
+	renamed := map[labelled]string{}
+	for _, label := range slices.Sorted(maps.Keys(builds)) {
+		bs := builds[label]
+		slices.Sort(bs)
+		n := 2
+		for _, b := range bs[1:] {
+			for used[fmt.Sprintf("%s (%d)", label, n)] {
+				n++
 			}
+			name := fmt.Sprintf("%s (%d)", label, n)
+			used[name] = true
+			renamed[labelled{label, b}] = name
+		}
+	}
+	for i, m := range raw.Modules {
+		if name, ok := renamed[labelled{names[i], m.Build}]; ok {
+			names[i] = name
 		}
 	}
 	return names
@@ -424,11 +452,29 @@ func buildLabel(base, build string) string {
 		}
 		return filepath.ToSlash(label)
 	}
-	label := redact.URL(build)
-	if i := strings.IndexAny(label, "?#"); i >= 0 {
-		label = label[:i]
+	if label, ok := cleanURI(build, 0); ok {
+		return label
 	}
-	return label
+	return "another build"
+}
+
+// cleanURI returns the URI raw, parsed, without user information, query
+// and fragment, also in the URL it wraps (git:https://...); false when it
+// does not parse.
+func cleanURI(raw string, depth int) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || depth > 2 {
+		return "", false
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	if u.Opaque != "" {
+		inner, ok := cleanURI(u.Opaque, depth+1)
+		if !ok {
+			return "", false
+		}
+		u.Opaque = inner
+	}
+	return u.String(), true
 }
 
 // scalafmtPlugin returns the version of sbt-scalafmt in the meta-build, or

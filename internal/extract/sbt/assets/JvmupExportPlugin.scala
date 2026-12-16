@@ -83,7 +83,8 @@ object JvmupExportPlugin extends AutoPlugin {
         "sbtVersion" -> JvmupJson.q(e.get(sbtVersion)),
         "warnings" -> (warnings ++ metaWarnings).map(JvmupJson.q).mkString("[", ",", "]"),
         "modules" -> modules.mkString("[", ",", "]"),
-        "meta" -> meta.getOrElse("{}")
+        "meta" -> meta.getOrElse("{}"),
+        "metaMissing" -> meta.isEmpty.toString
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
