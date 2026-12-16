@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (sbt, Mill, scala-cli) | host, scheme and port | every build |
+| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -95,9 +95,18 @@ password=secret
 
 ### 3. Coursier credentials
 
-sbt 1.3 and later, Mill and scala-cli download through
+Mill and scala-cli download through
 [coursier](https://get-coursier.io/docs/other-credentials), so the
-credentials coursier reads are used for every build, matched by host.
+credentials coursier reads are used for every build, matched by host,
+except sbt builds. sbt 1.3 and later download through coursier too, but
+send none of these credentials: with sbt 1.11.7 and 2.1.3, entries given
+by `COURSIER_CREDENTIALS`, inline or as a file, or in
+`credentials.properties` of `COURSIER_CONFIG_DIR`, were not sent, over
+HTTP or HTTPS, even after a 404 or 401 (checked against a local server).
+So jvmup does not use them for sbt builds either; give sbt the credentials
+as its `credentials` (see [credentials Gradle and sbt
+resolved](#credentials-gradle-and-sbt-resolved)). A 401 or 403 then says
+so, and names the coursier entry for that host that was not used.
 
 If the environment variable `COURSIER_CREDENTIALS` is set (even to an
 empty value), it is the only coursier source; otherwise these files are
@@ -138,7 +147,7 @@ corp.pass-on-redirect=false
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
-  `true` for sbt builds and builds that do not resolve with coursier.
+  `true` for builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
@@ -149,12 +158,8 @@ corp.pass-on-redirect=false
   before 1.18.0, sbt 1.x, rules_jvm_external), and is retried without them
   from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
   or 401 is asked again with them, a 408 five times without). For other
-  builds, entries without a realm go with the first request. For an sbt
-  build too, over HTTPS only, although sbt does not send them: with sbt
-  1.11.7 and 2.1.3, entries given by `COURSIER_CREDENTIALS`, inline or as
-  a file, or in `credentials.properties` of `COURSIER_CONFIG_DIR`, were
-  not sent, even after a 404 (checked against a local server). jvmup
-  still uses them for a host the build gives no credentials for.
+  builds, entries without a realm go with the first request; sbt builds
+  use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 

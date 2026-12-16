@@ -228,6 +228,9 @@ type settings struct {
 	// coursierHeld: the tool's coursier sends coursier's credentials only
 	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
 	coursierHeld bool
+	// sbtCoursier are coursier's credentials an sbt build has, which sbt
+	// does not send: only for the hint of a 401 or 403.
+	sbtCoursier []coursierCredential
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -309,6 +312,14 @@ func readSettings(opts Options) (s settings, err error) {
 		}
 	}
 	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
+	if opts.Tool == "sbt" {
+		// sbt sends none of coursier's own credentials (sbt 1.11.7 and
+		// 2.1.3: COURSIER_CREDENTIALS inline or as a file, and
+		// credentials.properties in COURSIER_CONFIG_DIR, observed against
+		// a local repository), so jvmup does not either; a 401 names them
+		// (authHint).
+		s.sbtCoursier, s.coursier, s.notes = s.coursier, nil, nil
+	}
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
 	// and, from coursier 2.1 (rules_jvm_external 5.0), scala-cli's
@@ -1059,7 +1070,19 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		return " (credentials from " + sent.source + " were rejected)"
 	}
 	parts := slices.Clone(s.notes)
-	if id != "" {
+	if s.tool == "sbt" {
+		hint := "no credentials found; add them to sbt's `credentials` (credentials += Credentials(realm, host, user, password))"
+		if id != "" {
+			hint += ", or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+		}
+		parts = append(parts, hint)
+		for _, cc := range s.sbtCoursier {
+			if u != nil && cc.matches(u) {
+				parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: sbt does not send coursier's credentials")
+				break
+			}
+		}
+	} else if id != "" {
 		hint := "no credentials found; set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		if s.gradle != nil && gradleIdentity(id) {
 			hint += ", or the Gradle properties " + id + "Username and " + id + "Password"

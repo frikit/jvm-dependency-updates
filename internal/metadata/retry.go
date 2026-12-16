@@ -253,9 +253,7 @@ func coursierHTTPSOnly(tool, toolVersion string) bool {
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
 	switch tool {
 	case "sbt":
-		// sbt sends none of coursier's credentials (sbt 1.11.7 and 2.1.3,
-		// with COURSIER_CREDENTIALS inline or as a file, and a file in
-		// COURSIER_CONFIG_DIR); jvmup keeps them to HTTPS.
+		// sbt sends none of coursier's credentials (readSettings).
 		return true
 	case "mill":
 		return !before("1.4.0")

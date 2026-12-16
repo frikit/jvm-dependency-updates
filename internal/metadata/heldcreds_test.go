@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -100,20 +102,34 @@ func TestHeldCredentials(t *testing.T) {
 	}
 }
 
-// sbt sends none of coursier's own credentials (observed with sbt 1.11.7
-// and 2.1.3): jvmup keeps sending them only over HTTPS for an sbt build,
-// as before (#44).
-func TestSbtCoursierCredentialsHTTPSOnly(t *testing.T) {
+// sbt sends none of coursier's own credentials: with sbt 1.11.7 and
+// 2.1.3, COURSIER_CREDENTIALS inline or as a file, and a
+// credentials.properties in COURSIER_CONFIG_DIR, were not sent, over HTTP
+// or after a 401 (observed against a local repository). jvmup sends what
+// the tool sends, so not them, and a 401 points to sbt's credentials
+// (#44).
+func TestSbtIgnoresCoursierCredentials(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
-	t.Setenv("COURSIER_CREDENTIALS", "127.0.0.1 u:p")
-	for _, v := range []string{"1.11.7", "2.1.3"} {
-		s, seen := heldServer(t, 404)
-		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: v})
-		c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
-		for _, a := range seen() {
-			if a != "" {
-				t.Errorf("sbt %s: sent %q over HTTP", v, a)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("sent %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="Realm"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	host := strings.TrimPrefix(srv.URL, "https://")
+	for _, creds := range []string{"https://" + host + " u:p", "https://" + host + "(Realm) u:p"} {
+		for _, v := range []string{"1.11.7", "2.1.3", ""} {
+			t.Setenv("COURSIER_CREDENTIALS", creds)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: v})
+			c.tlsConfig = &tls.Config{RootCAs: pool}
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2"}, "org.example", "lib")
+			if err == nil || !strings.Contains(err.Error(), "sbt's `credentials`") || !strings.Contains(err.Error(), "COURSIER_CREDENTIALS") || !strings.Contains(err.Error(), "sbt does not send") {
+				t.Errorf("sbt %s, %q: %v", v, creds, err)
 			}
 		}
 	}
