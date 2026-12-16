@@ -76,6 +76,10 @@ type sessionEnv struct {
 	settingsFiles []string
 	// runtime is what mvn -v said; nil when it did not run.
 	runtime *mavenRuntime
+	// mavenHome is the installation of the Maven that runs, "" when not
+	// known (metadata.MavenGetenv: the wrapper's or the mvn on PATH): its
+	// rc files set MAVEN_OPTS and MAVEN_ARGS.
+	mavenHome string
 }
 
 // mavenRuntime is what mvn -v prints about Maven and its JVM.
@@ -144,9 +148,10 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 // known.
 func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command string) sessionEnv {
 	home, _ := os.UserHomeDir()
+	launcher := mavenHome(rt, root, command)
 	env := sessionEnv{
 		home: home, environ: os.Environ(), goos: runtime.GOOS, goarch: runtime.GOARCH,
-		javaHome: metadata.MavenGetenvIn(mavenHome(rt, root, command), "JAVA_HOME"), runtime: rt,
+		javaHome: metadata.MavenGetenv(root, launcher, "JAVA_HOME"), runtime: rt, mavenHome: launcher,
 	}
 	// The Maven that runs decides how .mvn/maven.config is read.
 	if rt != nil && rt.version != "" {
@@ -215,7 +220,7 @@ func newSession(root, known string, env sessionEnv) *session {
 	}
 	// Maven 3.9 and later read maven.config one option per line and take
 	// MAVEN_ARGS; earlier ones split it at white space and ignore MAVEN_ARGS.
-	inv := metadata.ReadMavenInvocation(root, s.mavenVersion)
+	inv := metadata.ReadMavenInvocation(root, s.mavenVersion, env.mavenHome)
 	for k, v := range inv.JVMProperties {
 		s.system[k] = v
 	}

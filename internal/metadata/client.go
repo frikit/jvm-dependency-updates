@@ -232,7 +232,7 @@ func (c *Client) init() {
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
-		env := defaultMavenEnv.inHome(mavenHomeOf(c.opts))
+		env := defaultMavenEnv.forBuild(c.opts.ProjectDir, mavenHomeOf(c.opts))
 		env.version = c.opts.ToolVersion
 		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
 		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))

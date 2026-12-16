@@ -12,8 +12,12 @@ import (
 
 // mavenrcSystemFiles are the system-wide files the mvn script sources
 // before ~/.mavenrc; tests replace it.
-// script is the mvn script that runs, "" for the mvn on PATH.
+// script is the mvn script that runs, "" for the mvn on PATH, or
+// wrapperLauncher for a Maven wrapper (Apache Maven's own files).
 var mavenrcSystemFiles = func(script string) []string {
+	if script == wrapperLauncher {
+		return slices.Clone(mavenrcDefaultFiles)
+	}
 	if script == "" {
 		script, _ = exec.LookPath("mvn")
 	}
@@ -670,12 +674,10 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 }
 
 // MavenGetenv is the value of the environment variable name as the mvn
-// script runs Maven with it: MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its
-// rc files leave them (readMavenrc), others from the environment.
-func MavenGetenv(name string) string { return defaultMavenEnv.getenv(name) }
-
-// MavenGetenvIn is MavenGetenv for the Maven installation at mavenHome ("" for
-// the mvn on PATH), whose mvn script names its system rc files.
-func MavenGetenvIn(mavenHome, name string) string {
-	return defaultMavenEnv.inHome(mavenHome).getenv(name)
+// script of the Maven that runs the build in dir (forBuild: of the
+// installation mavenHome, "" when not known) runs Maven with it:
+// MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its rc files leave them
+// (readMavenrc), others from the environment.
+func MavenGetenv(dir, mavenHome, name string) string {
+	return defaultMavenEnv.forBuild(dir, mavenHome).getenv(name)
 }

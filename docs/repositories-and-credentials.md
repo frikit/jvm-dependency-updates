@@ -217,13 +217,19 @@ options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
 files the `mvn` script sources, read from that script (following
 Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
-it names none), then `~/.mavenrc`. The script is `bin/mvn` of the Maven
-home `mvn -v` reported (a wrapper's distribution runs Maven's own) or
-that `--command` names, for the lookups' proxies, resolver options,
-settings files and `settings.security`, and for the `-s` the export passes
-to Maven, the files its fallback reads and the `JAVA_HOME` it records;
-when the home is not known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
-silicon. From each file it takes only lines that do
+it names none), then `~/.mavenrc`. The script is that of the Maven that
+runs the build, for every reader alike (the lookups' proxies, resolver
+options, credential scope, settings files and `settings.security`, the
+`-s` the export passes to Maven, the options and files its static
+fallback reads, and the `JAVA_HOME` it records): `bin/mvn` of the Maven
+home `mvn -v` reported or that `--command` names; else, for a build with
+a Maven wrapper (`mvnw` next to `.mvn/wrapper/maven-wrapper.properties`,
+in the project or a parent up to the repository root), Apache Maven's own
+files, which both wrapper scripts of maven-wrapper 3.3.2 and the
+distribution they start source, also when the distribution is not
+installed; else that of the `mvn` on `PATH`. A `--command` that is not
+`bin/mvn` of an installation counts as not known. The scripts differ only
+for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
 outside any block; in the batch files, `set NAME=value` and

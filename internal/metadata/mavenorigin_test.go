@@ -3,6 +3,10 @@ package metadata
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +19,18 @@ import (
 // of the first request and the error.
 func mavenRequest(t *testing.T, s *headerServer, id string, files map[string]string, opts Options) (http.Header, error) {
 	t.Helper()
+	return mavenRequestIn(t, s, id, files, opts, false)
+}
+
+// mavenRequestIn is mavenRequest, with an mvnw in the project when wrapper
+// is true (files under .mvn/ go to the project).
+func mavenRequestIn(t *testing.T, s *headerServer, id string, files map[string]string, opts Options, wrapper bool) (http.Header, error) {
+	t.Helper()
 	home := t.TempDir()
 	dir := t.TempDir()
+	if wrapper {
+		writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\n"})
+	}
 	for name, content := range files {
 		root := home
 		if strings.HasPrefix(name, ".mvn/") {
@@ -390,6 +404,69 @@ func TestHeldBackCredentialsAndOverrides(t *testing.T) {
 			}
 			if err == nil || !strings.HasSuffix(err.Error(), tc.err) {
 				t.Errorf("error %v, want %q", err, tc.err)
+			}
+		})
+	}
+}
+
+// The credential scope comes from the rc files of the Maven that runs the
+// build: bin/mvn of its installation, or for a build that runs its Maven
+// wrapper Apache Maven's own, not those of the mvn on PATH (#44).
+func TestMavenCredentialScopeOfLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix mvn script")
+	}
+	isolateMaven(t)
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(script string) []string {
+		switch script {
+		case wrapperLauncher:
+			return nil // Apache Maven's, absent here
+		case "":
+			script, _ = exec.LookPath("mvn")
+		}
+		return mavenrcFilesOf(script)
+	}
+	const basic = "Basic dTpzM2NyZXQtcA=="
+	etc, onPath, selected := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MAVEN_SKIP_RC", "")
+	strict, none := filepath.Join(etc, "strict-mavenrc"), filepath.Join(etc, "none")
+	writeFiles(t, etc, map[string]string{"strict-mavenrc": "MAVEN_OPTS=-Dmaven.repository.credentialScope=strict\n"})
+	launcher := func(home, rc string) {
+		writeFiles(t, home, map[string]string{"bin/mvn": "#!/bin/sh\n. " + rc + "\n", "conf/settings.xml": "<settings/>"})
+		if err := os.Chmod(filepath.Join(home, "bin", "mvn"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := "<settings><servers><server><id>corp</id><username>u</username><password>s3cret-p</password></server></servers></settings>"
+	for _, tc := range []struct {
+		name, pathRC, selectedRC string
+		home, wrapper            bool
+		auth                     string
+	}{
+		{"the selected installation's rc files", none, strict, true, false, ""},
+		{"not those of the mvn on PATH", strict, none, true, false, basic},
+		{"a wrapper's: Apache Maven's", strict, none, false, true, basic},
+		{"no wrapper: the mvn on PATH", strict, none, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launcher(onPath, tc.pathRC)
+			launcher(selected, tc.selectedRC)
+			t.Setenv("PATH", filepath.Join(onPath, "bin"))
+			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
+			files := map[string]string{".m2/settings.xml": settings}
+			opts := Options{ToolVersion: "3.10.3"}
+			if tc.home {
+				opts.Build = &model.BuildConfig{MavenHome: selected}
+			}
+			if tc.wrapper {
+				files[".mvn/wrapper/maven-wrapper.properties"] = "distributionUrl=https://repo.example/apache-maven-3.10.3-bin.zip\n"
+			}
+			got, _ := mavenRequestIn(t, s, "corp", files, opts, tc.wrapper)
+			if got.Get("Authorization") != tc.auth {
+				t.Errorf("Authorization %q, want %q", got.Get("Authorization"), tc.auth)
 			}
 		})
 	}

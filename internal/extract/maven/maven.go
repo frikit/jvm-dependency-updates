@@ -185,7 +185,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // installation (mavenHome). nil when none is known.
 func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model.BuildConfig {
 	home := mavenHome(rt, root, command)
-	javaHome := metadata.MavenGetenvIn(home, "JAVA_HOME")
+	javaHome := metadata.MavenGetenv(root, home, "JAVA_HOME")
 	if rt != nil && rt.javaHome != "" {
 		javaHome = rt.javaHome
 	}

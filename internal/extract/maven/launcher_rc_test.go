@@ -22,9 +22,11 @@ func TestLauncherRCFiles(t *testing.T) {
 	t.Setenv("JAVA_HOME", "")
 	rc := filepath.Join(etc, "mavenrc")
 	other := filepath.Join(etc, "other-settings.xml")
-	writeTree(t, etc, map[string]string{"mavenrc": "MAVEN_ARGS=\"-s " + other + "\"\nJAVA_HOME=/opt/other-jdk\n", "other-settings.xml": "<settings/>"})
+	selectedRC := filepath.Join(etc, "selected-mavenrc")
+	writeTree(t, etc, map[string]string{"mavenrc": "MAVEN_ARGS=\"-s " + other + "\"\nJAVA_HOME=/opt/other-jdk\nMAVEN_OPTS=-Dlib.version=2\n", "other-settings.xml": "<settings/>",
+		"selected-mavenrc": "MAVEN_OPTS=-Dlib.version=1\n"})
 	writeTree(t, onPath, map[string]string{filepath.Join("bin", "mvn"): "#!/bin/sh\n. " + rc + "\n", filepath.Join("conf", "settings.xml"): "<settings/>"})
-	writeTree(t, selected, map[string]string{filepath.Join("bin", "mvn"): "#!/bin/sh\n", filepath.Join("conf", "settings.xml"): "<settings/>"})
+	writeTree(t, selected, map[string]string{filepath.Join("bin", "mvn"): "#!/bin/sh\n. " + selectedRC + "\n", filepath.Join("conf", "settings.xml"): "<settings/>"})
 	if err := os.Chmod(filepath.Join(onPath, "bin", "mvn"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -46,5 +48,20 @@ func TestLauncherRCFiles(t *testing.T) {
 	}
 	if b := buildConfig(nil, nil, root, "mvn"); b == nil || b.ProxyProperties["java.home"] != "/opt/other-jdk" {
 		t.Errorf("build config of the mvn on PATH %+v", b)
+	}
+	// The static fallback reads MAVEN_OPTS of the same rc files (#44).
+	if s := newSession(root, "3.9.9", defaultSessionEnv(root, "3.9.9", nil, command)); s.system["lib.version"] != "1" {
+		t.Errorf("static fallback: lib.version %q, want 1", s.system["lib.version"])
+	}
+	// A wrapper's Maven (mvnw, then Apache Maven's bin/mvn) sources Apache
+	// Maven's rc files, not those of the mvn on PATH, also when mvn -v did
+	// not run (a pinned wrapper) (#44).
+	wrapped := t.TempDir()
+	writeTree(t, wrapped, map[string]string{"mvnw": "#!/bin/sh\n", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://repo.example/apache-maven-3.9.9-bin.zip\n"})
+	if got := findSettings(wrapped, home, "3.9.9", nil, "./mvnw"); got.User != user || len(got.Args) != 0 {
+		t.Errorf("settings for the wrapper: %+v, want %s", got, user)
+	}
+	if s := newSession(wrapped, "3.9.9", defaultSessionEnv(wrapped, "3.9.9", nil, "./mvnw")); s.system["lib.version"] != "" {
+		t.Errorf("wrapper's static fallback: lib.version %q", s.system["lib.version"])
 	}
 }
