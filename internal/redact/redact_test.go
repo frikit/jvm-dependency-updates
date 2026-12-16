@@ -24,6 +24,26 @@ func TestText(t *testing.T) {
 		{"see https://u:p@host and mail a@b.example", "see https://host and mail a@b.example"},
 		{`'https://a@h1' "http://b@h2" <ftp://c@h3> ` + "`s3://d@h4`", `'https://h1' "http://h2" <ftp://h3> ` + "`s3://h4`"},
 		{"mvn:https://u:p@host:8443/m2:g:a", "mvn:https://host:8443/m2:g:a"},
+		// RFC 3986 userinfo may hold sub-delims, ' among them: a quote
+		// before the @ does not end the URL.
+		{"https://user:pa'ss@repo.example/m2", "https://repo.example/m2"},
+		{"https://u:!$&'()*+,;=@repo.example/m2", "https://repo.example/m2"},
+		{"https://u:a:b%40c%2F@repo.example/m2", "https://repo.example/m2"},
+		{"https://u%40x.example:p'w@repo.example/m2", "https://repo.example/m2"},
+		{"https://'tok'@repo.example/m2", "https://repo.example/m2"},
+		{"https://u:pa'ss/x@repo.example/m2", "https://repo.example/m2"},
+		{"https://u:p@ss'w@repo.example/m2", "https://repo.example/m2"},
+		{`"https://u:pa'ss@h1/m2"`, `"https://h1/m2"`},
+		{`'https://u:pa'ss@h1/m2'`, `'https://h1/m2'`},
+		{"(https://u:pa'ss@h1/m2)", "(https://h1/m2)"},
+		{"<https://u:pa'ss@h1/m2>", "<https://h1/m2>"},
+		{"maven(https://u:pa'ss@h1/m2) at 'x'", "maven(https://h1/m2) at 'x'"},
+		{"Could not GET 'https://u:pa'ss@h1/m2/a.pom'. Received status code 401", "Could not GET 'https://h1/m2/a.pom'. Received status code 401"},
+		// A quote ends a URL only when no @ follows before whitespace: a
+		// single-quoted URL followed at once by text with an @ is hidden up
+		// to that @. Hiding too much is safe.
+		{"'https://h1/m2','u@h2'", "'https://h2'"},
+		{"'https://h1/m2', 'u@h2'", "'https://h1/m2', 'u@h2'"},
 		{"git+ssh://git@github.com:x/y", "git+ssh://github.com:x/y"},
 		{"https://host/x", "https://host/x"},
 		{"user@host", "user@host"},
@@ -163,7 +183,7 @@ func FuzzRedact(f *testing.F) {
 			}
 		}
 		const marker = "S3CR3T"
-		if strings.ContainsAny(pass, " \t\n\r\f\v\"'`<>") || strings.Contains(before+after, marker) ||
+		if strings.ContainsAny(pass, " \t\n\r\f\v\"`<>") || strings.Contains(before+after, marker) ||
 			!strings.HasSuffix(before, "://") || len(before) < 4 {
 			t.Skip()
 		}
@@ -196,6 +216,120 @@ func FuzzRedact(f *testing.F) {
 			if HasUserinfo(r) {
 				t.Fatalf("Text(%q) = %q still has userinfo", in, r)
 			}
+		}
+	})
+}
+
+// Text masks the values of password-like system properties in -D options,
+// as the JVM prints them when it picks up JAVA_TOOL_OPTIONS,
+// JDK_JAVA_OPTIONS or _JAVA_OPTIONS, and leaves other options alone.
+func TestTextProperties(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=secret", "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***"},
+		{"NOTE: Picked up JDK_JAVA_OPTIONS: -Dhttp.proxyPassword=s3 -Dhttp.proxyUser=me", "NOTE: Picked up JDK_JAVA_OPTIONS: -Dhttp.proxyPassword=*** -Dhttp.proxyUser=me"},
+		{"Picked up _JAVA_OPTIONS: -Xmx1g -Dmy.SECRET=x -Dgpr.token=y -Dapi_key=z -Dkey.PassPhrase=w -Dpasswd=v", "Picked up _JAVA_OPTIONS: -Xmx1g -Dmy.SECRET=*** -Dgpr.token=*** -Dapi_key=*** -Dkey.PassPhrase=*** -Dpasswd=***"},
+		// The JVM reads quotes anywhere in an option; a quoted value may
+		// hold spaces.
+		{`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword="S3 pw" -Da=b`, `Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=*** -Da=b`},
+		{`x -Dp.password=ab"c d"e -Da=b`, `x -Dp.password=*** -Da=b`},
+		{`x -Dp.password='a b' -Da=b`, `x -Dp.password=*** -Da=b`},
+		{`x "-Dp.password=a b" -Da=b`, `x "-Dp.password=***" -Da=b`},
+		{`x '-Dp.password=a "b' -Da=b`, `x '-Dp.password=***' -Da=b`},
+		// An unterminated quote masks to the end of the line.
+		{"x -Dp.password=\"a b\n-Da=b", "x -Dp.password=***\n-Da=b"},
+		{"JAVA_TOOL_OPTIONS=-Dp.token=t;-Da=b", "JAVA_TOOL_OPTIONS=-Dp.token=***"},
+		{"-Dp.password=", "-Dp.password="},
+		// Not a -D option, or not a password-like name.
+		{"x-Dp.password=v", "x-Dp.password=v"},
+		{"-Dmaven.repo.local=/tmp/m2 -Dhttps.proxyHost=proxy.example -Duser.name=me", "-Dmaven.repo.local=/tmp/m2 -Dhttps.proxyHost=proxy.example -Duser.name=me"},
+		{"-Dpassword", "-Dpassword"},
+		{"https.proxyPassword=v", "https.proxyPassword=v"},
+		// URLs lose their userinfo too.
+		{"-Drepo.url=https://u:p@h/m2 -Drepo.password=https://u:p@h", "-Drepo.url=https://h/m2 -Drepo.password=***"},
+	} {
+		got := Text(tc.in)
+		if got != tc.want {
+			t.Errorf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("Text(%q) = %q, Text of that %q", tc.in, got, again)
+		}
+	}
+}
+
+// FuzzProperties checks that the value of a password-like -D option never
+// survives Text, whatever it holds. (An option that a quote opens is in
+// TestTextProperties: there a quoted value ends the option early, as the
+// JVM reads it.)
+func FuzzProperties(f *testing.F) {
+	f.Add("Picked up JAVA_TOOL_OPTIONS: ", "https.proxyPassword", `pa"ss w'd`, " -Da=b")
+	f.Add("", "gpr.token", "x", "")
+	f.Fuzz(func(t *testing.T, before, name, value, after string) {
+		const marker = "S3CR3T"
+		low := strings.ToLower(name)
+		if strings.ContainsAny(value, "\n\r") || strings.ContainsAny(name, " \t\n\r\f\v\"'=") ||
+			strings.Contains(before+name+after, marker) || before != "" && !strings.ContainsAny(before[len(before)-1:], " \t") ||
+			!strings.Contains(low, "password") && !strings.Contains(low, "token") && !strings.Contains(low, "secret") {
+			t.Skip()
+		}
+		// The value as one option: quoted, or without spaces and quotes.
+		bare := strings.Map(func(r rune) rune {
+			if strings.ContainsRune(" \t\f\v\"'", r) {
+				return -1
+			}
+			return r
+		}, value)
+		dq, sq := strings.ReplaceAll(value, `"`, ""), strings.ReplaceAll(value, "'", "")
+		for _, v := range []string{marker + bare + marker, `"` + marker + dq + marker + `"`, "'" + marker + sq + marker + "'",
+			marker + `"` + dq + `"` + marker, marker + bare + `'` + sq + `'` + marker} {
+			s := before + "-D" + name + "=" + v + after
+			got := Text(s)
+			if strings.Contains(got, marker) {
+				t.Fatalf("Text(%q) = %q keeps the value", s, got)
+			}
+			if again := Text(got); again != got {
+				t.Fatalf("Text(%q) = %q, but Text of that is %q", s, got, again)
+			}
+		}
+	})
+}
+
+// userinfoChars are the characters RFC 3986 allows in userinfo, unescaped:
+// unreserved, sub-delims, ":" and the "%" of a percent escape.
+const userinfoChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:%"
+
+// FuzzUserinfo checks that a user and password made of the characters RFC
+// 3986 allows in userinfo never survive Text, wherever the URL stands:
+// alone, in quotes, in brackets, as maven(...) or at the end of a line.
+// Markers at both ends of the password catch a prefix and a suffix left
+// behind.
+func FuzzUserinfo(f *testing.F) {
+	f.Add([]byte("user"), []byte("pa'ss"), uint8(0))
+	f.Add([]byte(""), []byte("!$&'()*+,;=:"), uint8(3))
+	f.Add([]byte("u%40x"), []byte("%41:b'"), uint8(5))
+	f.Fuzz(func(t *testing.T, user, pass []byte, wrap uint8) {
+		valid := func(b []byte) string {
+			s := make([]byte, len(b))
+			for i, c := range b {
+				if s[i] = c; !strings.ContainsRune(userinfoChars, rune(c)) {
+					s[i] = userinfoChars[int(c)%len(userinfoChars)]
+				}
+			}
+			return string(s)
+		}
+		const head, tail = "HEADMARK", "TAILMARK"
+		url := "https://" + valid(user) + ":" + head + valid(pass) + tail + "@repo.example/m2"
+		wraps := []string{"%s", `"%s"`, "'%s'", "(%s)", "<%s>", "maven(%s)", "see %s and a@b.example", "[%s]", "'%s',"}
+		s := strings.Replace(wraps[int(wrap)%len(wraps)], "%s", url, 1)
+		got := Text(s)
+		if strings.Contains(got, head) || strings.Contains(got, tail) || HasUserinfo(got) {
+			t.Fatalf("Text(%q) = %q keeps the password", s, got)
+		}
+		if !strings.Contains(got, "repo.example/m2") {
+			t.Fatalf("Text(%q) = %q loses the host", s, got)
+		}
+		if again := Text(got); again != got {
+			t.Fatalf("Text(%q) = %q, but Text of that is %q", s, got, again)
 		}
 	})
 }

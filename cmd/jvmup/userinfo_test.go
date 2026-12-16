@@ -147,6 +147,60 @@ func TestExportErrorDropsUserinfo(t *testing.T) {
 	}
 }
 
+// Userinfo with an apostrophe, which RFC 3986 allows, and the proxy
+// password of a JVM startup line reach none of the outputs (#46): not the
+// build tool's output that -v shows, not the error of a failed export on
+// stderr or in the JSON report, not the warnings of an exported model.
+func TestOutputHidesQuotedUserinfoAndPasswordProperties(t *testing.T) {
+	secrets := []string{"pa'ss", "pr0xyS3cret", "t0k3n"}
+	lines := []string{
+		"Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=pr0xyS3cret -Dhttps.proxyHost=proxy.example",
+		"NOTE: Picked up JDK_JAVA_OPTIONS: -Dgpr.token=t0k3n",
+		"- maven(https://u:pa'ss@host.example/gradle)",
+		"Could not GET 'https://u:pa'ss@host.example/gradle/a.pom'.",
+	}
+	dir := t.TempDir()
+	sh, bat := "#!/bin/sh\n", "@echo off\r\n"
+	for _, l := range lines {
+		sh += "echo \"" + l + "\" >&2\n"
+		bat += "echo " + strings.NewReplacer("(", "^(", ")", "^)").Replace(l) + " 1>&2\r\n"
+	}
+	for name, content := range map[string]string{
+		"settings.gradle": "rootProject.name = 'app'\n",
+		"gradlew":         sh + "exit 1\n",
+		"gradlew.bat":     bat + "exit /b 1\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := filepath.Join(t.TempDir(), "model.json")
+	data, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "warnings": lines,
+		"modules": []any{map[string]any{"name": "app", "dependencies": []any{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(model, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"export", "-v", dir}, {"check", "-v", "--format", "json", dir}, {"export", "--model", model}} {
+		r := cli(t, args...)
+		out := r.stdout + r.stderr
+		for _, s := range secrets {
+			if strings.Contains(out, s) {
+				t.Errorf("%q: output contains %q:\n%s", args, s, out)
+			}
+		}
+		if !strings.Contains(out, "host.example/gradle/a.pom") || !strings.Contains(out, "-Dhttps.proxyPassword=*** -Dhttps.proxyHost=proxy.example") {
+			t.Errorf("%q: output:\n%s", args, out)
+		}
+		// The verbose log and the error both show the lines.
+		if args[1] == "-v" && strings.Count(r.stderr, "-Dgpr.token=***") != 2 {
+			t.Errorf("%q: stderr:\n%s", args, r.stderr)
+		}
+	}
+}
+
 // The build tool's output that --verbose shows loses the userinfo of the
 // URLs it quotes, line by line, however the writes split it.
 func TestRedactingWriter(t *testing.T) {
