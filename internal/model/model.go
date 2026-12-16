@@ -180,6 +180,15 @@ type Module struct {
 	// listed repositories has is then unchecked with this reason, not
 	// missing: it may well be in one of the others.
 	RepositoriesIncomplete string `json:"repositoriesIncomplete,omitempty"`
+	// PluginRepositoriesIncomplete, when non-empty, says why the module's
+	// plugins and build dependencies may also resolve from plugin
+	// repositories that PluginRepositories leaves out: the build declared
+	// them, but jvmup does not search them (a URL whose host a password may
+	// have given). One that none of the listed plugin repositories has is
+	// then unchecked with this reason, not missing; with PluginRepositories
+	// empty, all of them are unchecked with it, and are never looked up in
+	// Repositories, which the build does not use for them.
+	PluginRepositoriesIncomplete string `json:"pluginRepositoriesIncomplete,omitempty"`
 }
 
 // CrossBuild is the module evaluated at another crossScalaVersions entry.

@@ -22,7 +22,10 @@ import (
 // A repository whose URL redact.Repository refuses (a password with an
 // unencoded /, ? or # may have given its host) is left out with a warning,
 // and its module's dependencies that no other repository has are
-// unchecked rather than missing. Two repositories with the same ID and URL
+// unchecked rather than missing: RepositoriesIncomplete says why, or
+// PluginRepositoriesIncomplete for a plugin repository, which also keeps,
+// when none is left, that the module's plugins do not resolve from its
+// library repositories. Two repositories with the same ID and URL
 // but different user information cannot be told apart once it is gone:
 // neither gets it, with a warning. Repository IDs, warnings, errors and
 // reasons lose the user information of URLs they quote.
@@ -33,8 +36,9 @@ func MoveUserinfo(p *model.Project) {
 	var order []key
 	conflict := map[key]bool{}
 	var warnings []string
-	move := func(m *model.Module, repos []model.Repository) []model.Repository {
-		var out []model.Repository
+	// move returns repos without user information and without the ones
+	// refused, and the redacted URLs of those.
+	move := func(repos []model.Repository) (out []model.Repository, refused []string) {
 		for _, r := range repos {
 			if redact.URLHasUserinfo(r.ID) {
 				r.ID = redact.URL(r.ID)
@@ -42,11 +46,9 @@ func MoveUserinfo(p *model.Project) {
 			bare, user, pass, ok, err := splitRepositoryURL(r.URL)
 			if err != nil {
 				warnings = append(warnings, err.Error())
-				if m.RepositoriesIncomplete == "" {
-					var re *redact.RefusedError
-					errors.As(err, &re)
-					m.RepositoriesIncomplete = "jvmup did not search repository " + re.URL + ": a password in its URL may have changed its host"
-				}
+				var re *redact.RefusedError
+				errors.As(err, &re)
+				refused = append(refused, re.URL)
 				continue
 			}
 			if ok {
@@ -62,13 +64,25 @@ func MoveUserinfo(p *model.Project) {
 			}
 			out = append(out, r)
 		}
-		return out
+		return out, refused
 	}
 	for i := range p.Modules {
 		m := &p.Modules[i]
-		m.Repositories = move(m, m.Repositories)
-		m.PluginRepositories = move(m, m.PluginRepositories)
+		var refused []string
+		if m.Repositories, refused = move(m.Repositories); len(refused) > 0 && m.RepositoriesIncomplete == "" {
+			m.RepositoriesIncomplete = "jvmup did not search repository " + refused[0] + ": a password in its URL may have changed its host"
+		}
+		// Plugins resolve from the plugin repositories alone, when the build
+		// declares any: the field keeps that, should none be left.
+		if m.PluginRepositories, refused = move(m.PluginRepositories); len(refused) > 0 && m.PluginRepositoriesIncomplete == "" {
+			m.PluginRepositoriesIncomplete = "jvmup did not search plugin repository " + refused[0] + ": a password in its URL may have changed its host"
+			if len(refused) > 1 {
+				m.PluginRepositoriesIncomplete = "jvmup did not search plugin repositories " + strings.Join(refused, ", ") +
+					": a password in their URLs may have changed their hosts"
+			}
+		}
 		m.RepositoriesIncomplete = redact.Text(m.RepositoriesIncomplete)
+		m.PluginRepositoriesIncomplete = redact.Text(m.PluginRepositoriesIncomplete)
 		for j := range m.Dependencies {
 			m.Dependencies[j].UncheckedReason = redact.Text(m.Dependencies[j].UncheckedReason)
 		}

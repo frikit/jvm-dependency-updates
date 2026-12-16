@@ -110,6 +110,45 @@ func TestMoveUserinfoRefused(t *testing.T) {
 	}
 }
 
+// A refused plugin repository makes the module's plugin repositories
+// incomplete, not its library repositories; when it was the only one, the
+// field still says that plugin repositories were declared (#46).
+func TestMoveUserinfoRefusedPluginRepository(t *testing.T) {
+	bad := model.Repository{ID: "bad", URL: "https://user:12/s3cret@plugins.example.com/m2"}
+	p := &model.Project{Modules: []model.Module{
+		{Name: "only", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad}},
+		{Name: "one of two", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad, {ID: "ok", URL: "https://ok.example.com/"}}},
+		{Name: "two", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad, {ID: "bad2", URL: "https://u:Zq9?x@other.example.com/m2"}}},
+		{Name: "kept", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad}, PluginRepositoriesIncomplete: "https://u:s3cret@x.example/ kept"},
+	}}
+	MoveUserinfo(p)
+	for i, want := range []string{
+		"jvmup did not search plugin repository https://plugins.example.com/m2: a password in its URL may have changed its host",
+		"jvmup did not search plugin repository https://plugins.example.com/m2: a password in its URL may have changed its host",
+		"jvmup did not search plugin repositories https://plugins.example.com/m2, https://other.example.com/m2: a password in their URLs may have changed their hosts",
+		"https://x.example/ kept",
+	} {
+		m := p.Modules[i]
+		if m.PluginRepositoriesIncomplete != want || m.RepositoriesIncomplete != "" || len(m.Repositories) != 1 {
+			t.Errorf("%s: plugin repositories incomplete %q, repositories incomplete %q", m.Name, m.PluginRepositoriesIncomplete, m.RepositoriesIncomplete)
+		}
+	}
+	if len(p.Modules[0].PluginRepositories) != 0 || len(p.Modules[1].PluginRepositories) != 1 {
+		t.Errorf("plugin repositories %v %v", p.Modules[0].PluginRepositories, p.Modules[1].PluginRepositories)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "s3cret") || strings.Contains(string(data), "Zq9") {
+		t.Errorf("the model holds the password: %s", data)
+	}
+}
+
+func repos(ids ...string) []model.Repository {
+	var rs []model.Repository
+	for _, id := range ids {
+		rs = append(rs, model.Repository{ID: id, URL: "https://" + id + ".example.com/m2"})
+	}
+	return rs
+}
+
 // Two repositories with the same ID and URL but different user information
 // are one repository once it is gone: neither gets it, and a warning says
 // why. Repository IDs lose user information too.

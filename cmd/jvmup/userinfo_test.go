@@ -201,6 +201,67 @@ func TestOutputHidesQuotedUserinfoAndPasswordProperties(t *testing.T) {
 	}
 }
 
+// A module whose only plugin repository is refused keeps that it declared
+// one (#46): its plugin is unchecked with the reason, and never looked up
+// in the library repository, both when the model is checked directly and
+// after jvmup export wrote it.
+func TestRefusedPluginRepositoryNoFallback(t *testing.T) {
+	e2eHome(t, nil)
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		w.Write([]byte("<metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>"))
+	}))
+	t.Cleanup(srv.Close)
+	data, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "maven", "modules": []any{map[string]any{
+		"name":               "app",
+		"repositories":       []any{map[string]string{"id": "central", "url": srv.URL + "/m2"}},
+		"pluginRepositories": []any{map[string]string{"id": "corp", "url": "https://user:12/s3cret@plugins.example.com/m2"}},
+		"dependencies": []any{
+			map[string]string{"group": "org.e2e", "artifact": "lib", "version": "1.0"},
+			map[string]string{"group": "org.e2e", "artifact": "plugin", "version": "1.0", "kind": "plugin"},
+		},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(model, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exp := cli(t, "export", "--model", model)
+	if exp.code != 0 || strings.Contains(exp.stdout+exp.stderr, "s3cret") || !strings.Contains(exp.stdout, `"pluginRepositoriesIncomplete"`) {
+		t.Fatalf("export: exit %d\n%s%s", exp.code, exp.stdout, exp.stderr)
+	}
+	exported := filepath.Join(t.TempDir(), "exported.json")
+	if err := os.WriteFile(exported, []byte(exp.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{model, exported} {
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		r := cli(t, "check", "--model", m, "--format", "json", "--timeout", "10s")
+		var report e2eResult
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil || strings.Contains(r.stdout+r.stderr, "s3cret") {
+			t.Fatalf("%v: exit %d\n%s%s", err, r.code, r.stdout, r.stderr)
+		}
+		want := "jvmup did not search plugin repository https://plugins.example.com/m2: a password in its URL may have changed its host"
+		if len(report.Results) != 2 || report.Results[0].Status != "outdated" ||
+			report.Results[1].Status != "unchecked" || report.Results[1].Reason != want {
+			t.Errorf("%s: results %+v", filepath.Base(m), report.Results)
+		}
+		mu.Lock()
+		if slices.ContainsFunc(asked, func(p string) bool { return strings.Contains(p, "/plugin/") }) {
+			t.Errorf("%s: the plugin was looked up in the library repository: %q", filepath.Base(m), asked)
+		}
+		mu.Unlock()
+	}
+}
+
 // The build tool's output that --verbose shows loses the userinfo of the
 // URLs it quotes, line by line, however the writes split it.
 func TestRedactingWriter(t *testing.T) {
