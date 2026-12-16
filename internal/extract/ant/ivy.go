@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -36,13 +37,91 @@ type ivySettings struct {
 	skipCredentials bool
 	credentials     []model.Credential
 	// named holds the resolvers by name, ibiblio the repository of each
-	// ibiblio resolver jvmup can read, for following a chain (follow).
-	named   map[string]located
-	ibiblio map[*node]model.Repository
-	// stock is set when the settings include Ivy's stock settings, whose
-	// resolvers end in Maven Central; routed when <modules> sends some
-	// modules to a resolver of their own.
-	stock, routed bool
+	// ibiblio resolver jvmup can read and unreadable those it warned
+	// about, for following a chain (follow).
+	named      map[string]located
+	ibiblio    map[*node]model.Repository
+	unreadable map[*node]bool
+	// routes are the <modules> rules that send modules to a resolver.
+	routes []moduleRoute
+}
+
+// moduleRoute is one <module> of Ivy's <modules>: modules that match go to
+// resolver.
+type moduleRoute struct {
+	organisation, name, revision, matcher, resolver string
+}
+
+// matches reports whether the rule applies to group:artifact:version. A
+// missing attribute is "*", which matches anything; the default matcher
+// is exactOrRegexp. A matcher jvmup does not know, or a pattern Go cannot
+// compile (Java's lookahead), may match, so it matches.
+func (r moduleRoute) matches(group, artifact, version string) bool {
+	match := func(pattern, value string) bool {
+		if pattern == "" || pattern == "*" {
+			return true
+		}
+		switch r.matcher {
+		case "exact":
+			return pattern == value
+		case "", "exactOrRegexp", "regexp":
+			if r.matcher != "regexp" && pattern == value {
+				return true
+			}
+			re, err := regexp.Compile(`^(?:` + pattern + `)$`)
+			return err != nil || re.MatchString(value)
+		case "glob":
+			ok, err := path.Match(pattern, value)
+			return err != nil || ok
+		}
+		return true
+	}
+	return match(r.organisation, group) && match(r.name, artifact) && match(r.revision, version)
+}
+
+// rank is the pass in which Ivy's MatcherLookup (2.5.3) offers the rule for
+// group:artifact: rules of other matchers first, then exact rules for
+// exactly this organisation and module, then exact rules with a "*" in
+// either; -1 when it does not offer it. Within a pass, in the order
+// written.
+func (r moduleRoute) rank(group, artifact string) int {
+	if r.matcher != "exact" {
+		return 0
+	}
+	any := func(v string) bool { return v == "" || v == "*" }
+	if any(r.organisation) || any(r.name) {
+		return 2
+	}
+	if r.organisation == group && r.name == artifact {
+		return 1
+	}
+	return -1
+}
+
+// stockResolvers are the resolvers of Ivy's stock settings files under
+// ${ivy.default.settings.dir}, by file (Ivy 2.5.3): public is an ibiblio
+// resolver on Maven Central, shared and local are folders on disk, main
+// chains shared and public, default chains local and main.
+var stockResolvers = map[string][]string{
+	"ivysettings.xml":               {"public", "shared", "local", "main", "default"},
+	"ivysettings-public.xml":        {"public"},
+	"ivysettings-shared.xml":        {"shared"},
+	"ivysettings-local.xml":         {"local"},
+	"ivysettings-main-chain.xml":    {"main"},
+	"ivysettings-default-chain.xml": {"default"},
+}
+
+func stockResolver(name string) *node {
+	ref := func(to string) *node { return &node{name: "resolver", attrs: map[string]string{"ref": to}} }
+	switch name {
+	case "public":
+		return &node{name: "ibiblio", attrs: map[string]string{"name": name, "m2compatible": "true"}}
+	case "main":
+		return &node{name: "chain", attrs: map[string]string{"name": name}, children: []*node{ref("shared"), ref("public")}}
+	case "default":
+		return &node{name: "chain", attrs: map[string]string{"name": name}, children: []*node{ref("local"), ref("main")}}
+	}
+	return &node{name: "filesystem", attrs: map[string]string{"name": name}}
 }
 
 // read collects the Maven-layout repositories an ivysettings file declares.
@@ -72,7 +151,7 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 		case c.name == "modules":
 			for _, m := range c.children {
 				if m.name == "module" && m.attr("resolver") != "" {
-					s.routed = true
+					s.routes = append(s.routes, moduleRoute{m.attr("organisation"), m.attr("name"), m.attr("revision"), m.attr("matcher"), m.attr("resolver")})
 				}
 			}
 		case c.name == "property":
@@ -110,7 +189,19 @@ func (s *ivySettings) include(file string, n *node) {
 	if strings.Contains(raw, "${ivy.default.settings.dir}") {
 		if stockCentral[path.Base(raw)] {
 			s.repos = addRepository(s.repos, model.MavenCentral)
-			s.stock = true
+		}
+		for _, name := range stockResolvers[path.Base(raw)] {
+			if s.named == nil {
+				s.named = map[string]located{}
+			}
+			n := stockResolver(name)
+			s.named[name] = located{"Ivy's " + path.Base(raw), n}
+			if n.name == "ibiblio" {
+				if s.ibiblio == nil {
+					s.ibiblio = map[*node]model.Repository{}
+				}
+				s.ibiblio[n] = model.MavenCentral
+			}
 		}
 		return
 	}
@@ -138,20 +229,38 @@ func (s *ivySettings) include(file string, n *node) {
 }
 
 func (s *ivySettings) readIbiblio(file string, n *node) {
-	if r, ok := s.ibiblioRepo(file, n); ok {
-		s.repos = addRepository(s.repos, r)
-		if s.ibiblio == nil {
-			s.ibiblio = map[*node]model.Repository{}
+	warned := len(s.warnings)
+	r, ok := s.ibiblioRepo(file, n)
+	if !ok {
+		if len(s.warnings) > warned {
+			if s.unreadable == nil {
+				s.unreadable = map[*node]bool{}
+			}
+			s.unreadable[n] = true
 		}
-		s.ibiblio[n] = r
+		return
 	}
+	s.repos = addRepository(s.repos, r)
+	if s.ibiblio == nil {
+		s.ibiblio = map[*node]model.Repository{}
+	}
+	s.ibiblio[n] = r
 }
 
-// follow returns the repositories of the resolver name, following chains,
-// duals and resolver references in order, as Ivy asks them; ok is false
-// when there is no resolver of that name.
-func (s *ivySettings) follow(name string) (repos []model.Repository, ok bool) {
+// follow returns the repositories of the resolver name as Ivy asks them
+// for module descriptors: a chain's resolvers in order, the first resolver
+// of a dual (its descriptor side; the second gives only artifacts), and
+// resolver references. ok is false when there is no resolver of that name;
+// incomplete says why Ivy may also ask what jvmup cannot read: a resolver
+// jvmup cannot read, or a reference to a resolver nobody defines. Folders
+// on disk (filesystem, an ibiblio on file:) are not searched.
+func (s *ivySettings) follow(name string) (repos []model.Repository, ok bool, incomplete string) {
 	seen := map[string]bool{}
+	gap := func(format string, args ...any) {
+		if incomplete == "" {
+			incomplete = fmt.Sprintf(format, args...)
+		}
+	}
 	var walk func(name string) bool
 	var resolver func(n *node)
 	resolver = func(n *node) {
@@ -159,13 +268,25 @@ func (s *ivySettings) follow(name string) (repos []model.Repository, ok bool) {
 		case "ibiblio":
 			if r, ok := s.ibiblio[n]; ok {
 				repos = addRepository(repos, r)
+			} else if s.unreadable[n] {
+				gap("Ivy resolver %q in the chain uses a layout or root jvmup cannot read", n.attr("name"))
 			}
-		case "chain", "dual":
+		case "chain":
 			for _, c := range n.children {
 				resolver(c)
 			}
+		case "dual":
+			for _, c := range n.children {
+				resolver(c)
+				break
+			}
 		case "resolver":
-			walk(n.attr("ref"))
+			if ref := n.attr("ref"); !walk(ref) {
+				gap("the chain refers to Ivy resolver %q, which the settings do not define", ref)
+			}
+		case "filesystem":
+		default:
+			gap("Ivy resolver %q (%s) in the chain uses a layout jvmup cannot read", n.attr("name"), n.name)
 		}
 	}
 	walk = func(name string) bool {
@@ -175,17 +296,13 @@ func (s *ivySettings) follow(name string) (repos []model.Repository, ok bool) {
 		seen[name] = true
 		l, ok := s.named[name]
 		if !ok {
-			// A resolver of Ivy's stock settings ends in Maven Central.
-			if s.stock {
-				repos = addRepository(repos, model.MavenCentral)
-			}
-			return s.stock
+			return false
 		}
 		resolver(l.n)
 		return true
 	}
 	ok = walk(name)
-	return repos, ok
+	return repos, ok, incomplete
 }
 
 // ibiblioRepo returns the repository of an ibiblio resolver, with a

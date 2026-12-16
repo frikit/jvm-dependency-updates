@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -370,6 +371,14 @@ func (s *script) grape(g *grapeState) error {
 	}
 	s.repos = append(base, s.repos...)
 	s.incomplete = g.incomplete
+	// A grab the settings' <modules> send to another resolver is asked of
+	// that resolver alone, which jvmup does not follow.
+	for i := range s.deps {
+		d := &s.deps[i]
+		if r := g.route(d.Group, d.Artifact, d.Version); r != "" && d.UncheckedReason == "" {
+			d.UncheckedReason = "Grape's settings send this module to Ivy resolver " + strconv.Quote(r) + " (<modules>), which jvmup does not follow"
+		}
+	}
 	// Grape reads them through Ivy and the JDK's Basic authentication,
 	// which follows the challenge's charset and sends no userinfo (observed
 	// with Groovy 6.0.1, also with Apache HttpClient on its class path);

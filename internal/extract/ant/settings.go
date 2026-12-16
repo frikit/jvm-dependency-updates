@@ -19,6 +19,25 @@ type IvySettings struct {
 	// Incomplete says why the tool may also ask repositories that
 	// Repositories leaves out (model.Module's RepositoriesIncomplete).
 	Incomplete string
+	routes     []moduleRoute
+}
+
+// Route returns the resolver that the settings' <modules> send
+// group:artifact:version to, the first rule that matches in the order
+// Ivy's IvySettings.getResolverName takes them (moduleRoute.rank), or ""
+// when that is chain itself or there is none.
+func (s IvySettings) Route(group, artifact, version, chain string) string {
+	for pass := range 3 {
+		for _, r := range s.routes {
+			if r.rank(group, artifact) == pass && r.matches(group, artifact, version) {
+				if r.resolver == chain {
+					return ""
+				}
+				return r.resolver
+			}
+		}
+	}
+	return ""
 }
 
 // ReadIvySettings reads the Ivy settings file as Ivy loads it (Groovy's
@@ -39,19 +58,18 @@ func ReadIvySettings(file string, vars map[string]string, skipCredentials bool, 
 	if err := s.read(file); err != nil {
 		return IvySettings{}, err
 	}
-	out := IvySettings{Repositories: s.repos, Credentials: s.credentials, Warnings: s.warnings}
+	out := IvySettings{Repositories: s.repos, Credentials: s.credentials, Warnings: s.warnings, routes: s.routes}
 	if chain == "" {
 		return out, nil
 	}
-	repos, ok := s.follow(chain)
+	repos, ok, incomplete := s.follow(chain)
 	out.Repositories = repos
 	if !ok {
 		why := fmt.Sprintf("%s has no resolver named %s, which Groovy's Grape needs: it fails to grab", file, chain)
 		out.Warnings = append(out.Warnings, why)
 		out.Incomplete = why
-	}
-	if s.routed && out.Incomplete == "" {
-		out.Incomplete = file + " sends some modules to resolvers of their own (<modules>), which jvmup does not follow"
+	} else if incomplete != "" {
+		out.Incomplete = file + ": " + incomplete
 	}
 	return out, nil
 }

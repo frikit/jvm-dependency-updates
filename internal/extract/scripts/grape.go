@@ -29,6 +29,16 @@ type grapeState struct {
 	// incomplete says why Grape may read repositories jvmup does not know
 	// (model.Module's RepositoriesIncomplete).
 	incomplete string
+	// settings are the user's settings file, for its <modules> routes.
+	settings ant.IvySettings
+}
+
+// route returns the resolver other than downloadGrapes that the settings'
+// <modules> send a grab to, or "": GrapeIvy makes downloadGrapes only the
+// default resolver, and Ivy asks a module's own resolver instead
+// (IvySettings.getResolverName in Ivy 2.5.3).
+func (g *grapeState) route(group, artifact, version string) string {
+	return g.settings.Route(group, artifact, version, "downloadGrapes")
 }
 
 // repositories returns the repositories of Grape's settings: Maven Central
@@ -65,7 +75,7 @@ func (g *grapeState) load() {
 		g.warnings = append(g.warnings, fmt.Sprintf("Grape settings %s cannot be read, so Groovy's default settings are used: %v", file, err))
 		return
 	}
-	g.repos, g.credentials, g.incomplete = s.Repositories, s.Credentials, s.Incomplete
+	g.repos, g.credentials, g.incomplete, g.settings = s.Repositories, s.Credentials, s.Incomplete, s
 	g.warnings = append(g.warnings, s.Warnings...)
 }
 

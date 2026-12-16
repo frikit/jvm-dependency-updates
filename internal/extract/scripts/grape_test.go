@@ -82,7 +82,9 @@ func TestGrapeConfig(t *testing.T) {
 		{"grape.config on the class path", nil, map[string]string{"JAVA_OPTS": "-Dgrape.config=classpath:corp/grape.xml"}, []string{"https://corp.example.com/m2/"}, false, true, "which jvmup cannot read"},
 		{"a resolver outside the chain", map[string]string{"home/.groovy/grapeConfig.xml": outside}, nil, mine, true, false, ""},
 		{"a resolver reference in the chain", map[string]string{"home/.groovy/grapeConfig.xml": ref}, nil, []string{"https://outside.example.com/m2/", "https://corp.example.com/m2/"}, true, false, ""},
-		{"modules routed to another resolver", map[string]string{"home/.groovy/grapeConfig.xml": routed}, nil, mine, true, true, ""},
+		// The routed grab is unchecked (TestGrapeModuleRoute); the
+		// repositories are complete.
+		{"modules routed to another resolver", map[string]string{"home/.groovy/grapeConfig.xml": routed}, nil, mine, true, false, ""},
 		{"no downloadGrapes", map[string]string{"home/.groovy/grapeConfig.xml": noChain}, nil, []string{"https://corp.example.com/m2/"}, false, true, "no resolver named downloadGrapes"},
 		{"a corrupt file", map[string]string{"home/.groovy/grapeConfig.xml": "<ivysettings>"}, nil, central, false, false, "so Groovy's default settings are used"},
 	} {
@@ -130,5 +132,35 @@ func TestGrapeConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A grab that the settings' <modules> send to a resolver of their own is
+// not looked up in the downloadGrapes chain: Ivy asks that resolver
+// (IvySettings.getResolverName in Ivy 2.5.3), which jvmup does not follow,
+// so it is unchecked; other grabs are looked up as before (#43).
+func TestGrapeModuleRoute(t *testing.T) {
+	t.Cleanup(noGrapeConfig)
+	tmp := t.TempDir()
+	write(t, tmp, map[string]string{
+		"home/.groovy/grapeConfig.xml": `<ivysettings><resolvers><ibiblio name="private" m2compatible="true" root="https://private.example.com/m2/"/>
+<chain name="downloadGrapes"><ibiblio name="central" m2compatible="true"/></chain></resolvers>
+<modules><module organisation="com.example" resolver="private"/></modules></ivysettings>`,
+		"project/app.groovy": "@Grab('com.example:secret:1.0.0')\n@Grab('org.example:open:1.0.0')\nimport x\n",
+	})
+	userHome = func() (string, error) { return filepath.Join(tmp, "home"), nil }
+	p, err := Extractor{}.Extract(t.Context(), filepath.Join(tmp, "project"), extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := module(t, p, "app.groovy")
+	for _, d := range m.Dependencies {
+		routed := d.Group == "com.example"
+		if routed != strings.Contains(d.UncheckedReason, `resolver "private"`) {
+			t.Errorf("%s:%s unchecked %q", d.Group, d.Artifact, d.UncheckedReason)
+		}
+	}
+	if m.RepositoriesIncomplete != "" {
+		t.Errorf("repositoriesIncomplete %q", m.RepositoriesIncomplete)
 	}
 }
