@@ -125,11 +125,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		}
 	case "mill", "scala-cli", "pants", "bazel":
 		// coursier's proxy Authenticator: the JDK's Basic authentication
-		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill and
-		// scala-cli send userinfo as written; their exporters turn it into
-		// credentials, so only a model read with --model gets here with it.
+		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill, scala-cli
+		// and Bazel (rules_jvm_external 6.7) send userinfo as written; their
+		// exporters turn it into credentials, so only a model read with
+		// --model gets here with it.
 		w.proxy, w.proxyChallenge = latin1Bytes, true
-		if tool == "mill" || tool == "scala-cli" {
+		if tool == "mill" || tool == "scala-cli" || tool == "bazel" {
 			w.userinfo = userinfoRaw
 		}
 	case "leiningen", "clojure", "scripts":

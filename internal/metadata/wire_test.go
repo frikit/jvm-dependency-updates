@@ -212,7 +212,7 @@ func TestWireForProxyAndUserinfo(t *testing.T) {
 		{tool: "mill", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "scala-cli", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "pants", proxy: latin1Bytes, proxyChallenge: true},
-		{tool: "bazel", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "bazel", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "jeka"},
 		{tool: ""},
 	} {
@@ -510,7 +510,8 @@ func wireRepo(t *testing.T, challenge, want string) (*httptest.Server, func() []
 // sends them (#22): Gradle 9.9.4 percent-decoded as US-ASCII, over the
 // repository's credentials; Maven 3.9.11 and 3.10.3 decoded as their
 // credentialEncoding, Maven 3.8.8 and Wagon as written; Mill and scala-cli
-// as written; sbt 1.11.7 not at all. Configured credentials win in Maven,
+// as written; Bazel (rules_jvm_external 6.7) as written (#36); sbt
+// 1.11.7 not at all. Configured credentials win in Maven,
 // and JVMUP_REPO_* everywhere. The bytes are the same whether the URL
 // still holds them (a repository given to Versions directly) or
 // extract.MoveUserinfo moved them to the build's credentials, as it does
@@ -544,6 +545,7 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
 		{name: "Mill", tool: "mill", version: "1.4.1", want: []string{raw}},
 		{name: "scala-cli", tool: "scala-cli", want: []string{raw}},
+		{name: "Bazel", tool: "bazel", want: []string{raw}},
 		{name: "sbt", tool: "sbt", want: nil},
 		{name: "sbt with Ivy", tool: "sbt", build: func() *model.BuildConfig { return &model.BuildConfig{Ivy: true} }, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
