@@ -66,3 +66,28 @@ func TestEffectivePairIsSecret(t *testing.T) {
 		t.Errorf("effective pair: %q", got)
 	}
 }
+
+// Before the Maven version is known, the settings both readings of
+// .mvn/maven.config select are read: Maven before 3.9 splits it at white
+// space, so "-s ci.xml" on one line names ci.xml there alone (#46). With
+// the version known, the settings it selects.
+func TestRegisterSecretsMavenConfigReadings(t *testing.T) {
+	for _, tc := range []struct{ version, config string }{
+		{"", "-s ci.xml\n"},
+		{"", "-s\nci.xml\n"},
+		{"3.8.8", "-s ci.xml\n"},
+		{"3.9.11", "-s\nci.xml\n"},
+	} {
+		redact.ForgetSecrets()
+		home, dir := t.TempDir(), t.TempDir()
+		writeFiles(t, dir, map[string]string{
+			".mvn/maven.config": tc.config,
+			"ci.xml":            `<settings><servers><server><id>corp</id><username>ci</username><password>CiSettingsPw1</password></server></servers></settings>`,
+		})
+		RegisterSecrets(Options{Tool: "maven", ToolVersion: tc.version, HomeDir: home, ProjectDir: dir})
+		if got := redact.Text("x CiSettingsPw1 y"); got != "x *** y" {
+			t.Errorf("Maven %q, maven.config %q: %q", tc.version, tc.config, got)
+		}
+	}
+	redact.ForgetSecrets()
+}

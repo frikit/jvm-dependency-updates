@@ -18,9 +18,20 @@ import (
 // options in the environment's *_OPTS and *_OPTIONS variables (MAVEN_OPTS,
 // JAVA_TOOL_OPTIONS and the like), MAVEN_ARGS and the project's JVM option
 // files. It reads files only, and is called before the build tool runs, so
-// that its output is masked too.
+// that its output is masked too. Before the Maven version is known, the
+// settings every Maven reading of .mvn/maven.config selects are read;
+// call it again once the version is known.
 func RegisterSecrets(opts Options) {
 	readSettings(opts)
+	if opts.Tool == "maven" && opts.ToolVersion == "" {
+		// Maven before 3.9 splits the file at white space, 3.9.0 to 3.9.2
+		// read every line as an argument, later ones skip # comments ("").
+		for _, v := range []string{"3.8.8", "3.9.0"} {
+			o := opts
+			o.ToolVersion = v
+			readSettings(o)
+		}
+	}
 	projectSecrets(opts.ProjectDir)
 }
 
