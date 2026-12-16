@@ -73,7 +73,8 @@ func TestUse(t *testing.T) {
 	env := map[string]string{"SBT_OPTS": "-Xmx1g"}
 	get, set := fakeEnv(env)
 	done := ok(use(root, runtime.GOOS, get, set, noSbt))
-	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache {
+	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache ||
+		env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" {
 		t.Fatalf("env %v", env)
 	}
 	prunes := runtime.GOOS != "windows"

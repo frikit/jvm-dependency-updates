@@ -1,6 +1,7 @@
 // Package testcache gives the coursier-based build tools of a local
 // integration run (sbt, Mill, scala-cli) a cache of the tests' own, so the
-// tests never write to the developer's coursier cache (#47).
+// tests never write to the developer's coursier cache, and runs Gradle
+// without a daemon, so none is left running (#47).
 //
 // Integration tests run those tools against local test servers. Left to
 // their defaults, the tools would cache the servers' responses in the
@@ -89,6 +90,9 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 		}
 	}
 	pinSbt(home, goos, getenv, setenv, lookPath)
+	// Gradle leaves a daemon running in the developer's Gradle home after
+	// each build; the tests' builds run without one.
+	setenv("GRADLE_OPTS", strings.TrimSpace(getenv("GRADLE_OPTS")+" -Dorg.gradle.daemon=false"))
 	return release, nil
 }
 
