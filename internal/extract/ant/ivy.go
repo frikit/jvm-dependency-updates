@@ -35,6 +35,14 @@ type ivySettings struct {
 	// skipCredentials leaves <credentials> unread (jvmup export).
 	skipCredentials bool
 	credentials     []model.Credential
+	// named holds the resolvers by name, ibiblio the repository of each
+	// ibiblio resolver jvmup can read, for following a chain (follow).
+	named   map[string]located
+	ibiblio map[*node]model.Repository
+	// stock is set when the settings include Ivy's stock settings, whose
+	// resolvers end in Maven Central; routed when <modules> sends some
+	// modules to a resolver of their own.
+	stock, routed bool
 }
 
 // read collects the Maven-layout repositories an ivysettings file declares.
@@ -54,7 +62,19 @@ func (s *ivySettings) read(file string) error {
 
 func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 	for _, c := range n.children {
+		if name := c.attr("name"); inResolvers && name != "" && c.name != "resolver" {
+			if s.named == nil {
+				s.named = map[string]located{}
+			}
+			s.named[name] = located{file, c}
+		}
 		switch {
+		case c.name == "modules":
+			for _, m := range c.children {
+				if m.name == "module" && m.attr("resolver") != "" {
+					s.routed = true
+				}
+			}
 		case c.name == "property":
 			if name := c.attr("name"); name != "" {
 				v, _ := s.props.expandExact(c.attr("value"))
@@ -74,7 +94,7 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 		case inResolvers && c.name == "resolver":
 			// a reference to a resolver declared elsewhere
 		case inResolvers && c.name == "ibiblio":
-			s.ibiblio(file, c)
+			s.readIbiblio(file, c)
 		case inResolvers:
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q (%s) uses a layout jvmup cannot read; dependencies only available there are reported as not found",
 				file, c.line, c.attr("name"), c.name))
@@ -90,6 +110,7 @@ func (s *ivySettings) include(file string, n *node) {
 	if strings.Contains(raw, "${ivy.default.settings.dir}") {
 		if stockCentral[path.Base(raw)] {
 			s.repos = addRepository(s.repos, model.MavenCentral)
+			s.stock = true
 		}
 		return
 	}
@@ -116,32 +137,84 @@ func (s *ivySettings) include(file string, n *node) {
 	}
 }
 
-func (s *ivySettings) ibiblio(file string, n *node) {
+func (s *ivySettings) readIbiblio(file string, n *node) {
+	if r, ok := s.ibiblioRepo(file, n); ok {
+		s.repos = addRepository(s.repos, r)
+		if s.ibiblio == nil {
+			s.ibiblio = map[*node]model.Repository{}
+		}
+		s.ibiblio[n] = r
+	}
+}
+
+// follow returns the repositories of the resolver name, following chains,
+// duals and resolver references in order, as Ivy asks them; ok is false
+// when there is no resolver of that name.
+func (s *ivySettings) follow(name string) (repos []model.Repository, ok bool) {
+	seen := map[string]bool{}
+	var walk func(name string) bool
+	var resolver func(n *node)
+	resolver = func(n *node) {
+		switch n.name {
+		case "ibiblio":
+			if r, ok := s.ibiblio[n]; ok {
+				repos = addRepository(repos, r)
+			}
+		case "chain", "dual":
+			for _, c := range n.children {
+				resolver(c)
+			}
+		case "resolver":
+			walk(n.attr("ref"))
+		}
+	}
+	walk = func(name string) bool {
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+		l, ok := s.named[name]
+		if !ok {
+			// A resolver of Ivy's stock settings ends in Maven Central.
+			if s.stock {
+				repos = addRepository(repos, model.MavenCentral)
+			}
+			return s.stock
+		}
+		resolver(l.n)
+		return true
+	}
+	ok = walk(name)
+	return repos, ok
+}
+
+// ibiblioRepo returns the repository of an ibiblio resolver, with a
+// warning when jvmup cannot read it.
+func (s *ivySettings) ibiblioRepo(file string, n *node) (model.Repository, bool) {
 	if n.attr("m2compatible") != "true" {
 		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q uses the Maven 1 layout; jvmup cannot read it", file, n.line, n.attr("name")))
-		return
+		return model.Repository{}, false
 	}
 	if p := n.attr("pattern"); p != "" && p != m2Pattern {
 		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q uses a custom pattern; jvmup cannot read it", file, n.line, n.attr("name")))
-		return
+		return model.Repository{}, false
 	}
 	root, unresolved := s.props.expand(n.attr("root"))
 	if root == "" {
-		s.repos = addRepository(s.repos, model.MavenCentral)
-		return
+		return model.MavenCentral, true
 	}
 	r, err := repository(n.attr("name"), root)
 	if redact.Refused(err) {
 		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: %v", file, n.line, err))
-		return
+		return model.Repository{}, false
 	}
 	if unresolved != "" || err != nil {
 		if !strings.HasPrefix(root, "file:") {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q has a root jvmup cannot use: %s", file, n.line, n.attr("name"), redact.URL(root)))
 		}
-		return
+		return model.Repository{}, false
 	}
-	s.repos = addRepository(s.repos, r)
+	return r, true
 }
 
 // credential reads <credentials host="h" realm="r" username="u" passwd="p"/>.

@@ -47,19 +47,25 @@ func (g *grapeState) load() {
 	g.repos = []model.Repository{model.MavenCentral}
 	file, vars, unseen := grapeConfig(g.root)
 	if unseen != "" {
+		// Settings jvmup cannot read replace Maven Central too: ask only
+		// the scripts' own resolvers rather than send their coordinates to
+		// Central.
+		g.repos = nil
 		g.incomplete = unseen
 		g.warnings = append(g.warnings, unseen)
 	}
 	if file == "" {
 		return
 	}
-	s, err := ant.ReadIvySettings(file, vars, g.skipCredentials)
+	// Grape asks the resolver downloadGrapes alone, whatever the settings'
+	// defaultResolver (observed with Groovy 6.0.1).
+	s, err := ant.ReadIvySettings(file, vars, g.skipCredentials, "downloadGrapes")
 	if err != nil {
 		// Groovy loads its packaged settings instead.
 		g.warnings = append(g.warnings, fmt.Sprintf("Grape settings %s cannot be read, so Groovy's default settings are used: %v", file, err))
 		return
 	}
-	g.repos, g.credentials = s.Repositories, s.Credentials
+	g.repos, g.credentials, g.incomplete = s.Repositories, s.Credentials, s.Incomplete
 	g.warnings = append(g.warnings, s.Warnings...)
 }
 
@@ -97,7 +103,7 @@ func grapeConfig(root string) (file string, vars map[string]string, unseen strin
 		case gc == "default" || gc == "relaxed":
 			return "", vars, ""
 		case strings.HasPrefix(gc, "classpath:"):
-			return "", vars, "Grape reads its settings from Groovy's class path (grape.config=" + gc + "), which jvmup cannot read; it looks in Maven Central only"
+			return "", vars, "Grape reads its settings from Groovy's class path (grape.config=" + gc + "), which jvmup cannot read; jvmup asks only the scripts' own resolvers"
 		}
 		if f := resolve(gc); isFile(f) {
 			return f, vars, ""

@@ -44,6 +44,14 @@ func TestGrapeConfig(t *testing.T) {
   </resolvers>
 </ivysettings>`
 	mine := []string{"https://repo.example.com/m2/", "https://corp.example.com/m2/"}
+	// Grape asks only the resolver named downloadGrapes, whatever
+	// defaultResolver says, and Ivy's <modules> may send some modules to
+	// another resolver (observed with Groovy 6.0.1).
+	outside := strings.Replace(config, "<resolvers>", `<resolvers><ibiblio name="outside" m2compatible="true" root="https://outside.example.com/m2/"/>`, 1)
+	outside = strings.Replace(outside, `defaultResolver="downloadGrapes"`, `defaultResolver="outside"`, 1)
+	ref := strings.Replace(outside, `<ibiblio name="mine" m2compatible="true" root="https://repo.example.com/m2/"/>`, `<resolver ref="outside"/>`, 1)
+	routed := strings.Replace(outside, "</resolvers>", `</resolvers><modules><module organisation="com.example" resolver="outside"/></modules>`, 1)
+	noChain := `<ivysettings><resolvers><ibiblio name="outside" m2compatible="true" root="https://outside.example.com/m2/"/></resolvers></ivysettings>`
 	central := []string{"https://repo1.maven.org/maven2/", "https://corp.example.com/m2/"}
 	cred := model.Credential{Host: "repo.example.com", Realm: "r", Username: "u", Password: grapeSecret, Ivy: true,
 		Source: `grapeConfig.xml credentials for host repo.example.com and realm "r"`}
@@ -68,7 +76,14 @@ func TestGrapeConfig(t *testing.T) {
 		// A grape.config Groovy cannot find gives its default settings, not ~/.groovy's.
 		{"a missing grape.config", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=%s/none.xml"}, central, false, false, ""},
 		{"grape.config=default", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=default"}, central, false, false, ""},
-		{"grape.config on the class path", nil, map[string]string{"JAVA_OPTS": "-Dgrape.config=classpath:corp/grape.xml"}, central, false, true, "which jvmup cannot read"},
+		// Settings on the class path replace Maven Central too: jvmup asks
+		// only the script's own resolvers, rather than send its
+		// coordinates to Central (#43).
+		{"grape.config on the class path", nil, map[string]string{"JAVA_OPTS": "-Dgrape.config=classpath:corp/grape.xml"}, []string{"https://corp.example.com/m2/"}, false, true, "which jvmup cannot read"},
+		{"a resolver outside the chain", map[string]string{"home/.groovy/grapeConfig.xml": outside}, nil, mine, true, false, ""},
+		{"a resolver reference in the chain", map[string]string{"home/.groovy/grapeConfig.xml": ref}, nil, []string{"https://outside.example.com/m2/", "https://corp.example.com/m2/"}, true, false, ""},
+		{"modules routed to another resolver", map[string]string{"home/.groovy/grapeConfig.xml": routed}, nil, mine, true, true, ""},
+		{"no downloadGrapes", map[string]string{"home/.groovy/grapeConfig.xml": noChain}, nil, []string{"https://corp.example.com/m2/"}, false, true, "no resolver named downloadGrapes"},
 		{"a corrupt file", map[string]string{"home/.groovy/grapeConfig.xml": "<ivysettings>"}, nil, central, false, false, "so Groovy's default settings are used"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
