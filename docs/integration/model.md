@@ -76,6 +76,7 @@ easiest way to see real examples.
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
 | `repositoriesIncomplete` | no | says why the module may also resolve from repositories the lists above leave out, such as a Mill `repositoriesTask` jvmup could not read. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. From 0.10.3. |
+| `pluginRepositoriesIncomplete` | no | says why `plugin` and `build` dependencies may also resolve from plugin repositories that `pluginRepositories` leaves out: the build declared them, but jvmup does not search them, such as a URL whose host a password may have given ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). One that none of the listed plugin repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`. With `pluginRepositories` empty, they are all **unchecked** with this text and are not looked up in `repositories`. jvmup sets it when it leaves out a plugin repository of a model. Added after 0.12.1. |
 
 ## Dependency
 
@@ -198,6 +199,10 @@ model with the jvmup that exported it, or a later one.
 
 `repositoriesIncomplete` was added in 0.10.3 the same way. jvmup 0.10.2 and
 earlier ignore it and report those dependencies as missing.
+
+`pluginRepositoriesIncomplete` was added after 0.12.1 the same way. jvmup
+0.12.1 and earlier ignore it: with `pluginRepositories` empty, they look the
+plugins up in `repositories`.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From

@@ -31,7 +31,7 @@ on the flags that only change the check or the report (`--format`,
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
 | `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
-| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes |
+| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes and with the values of password-like `-D` options masked (`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`); see [userinfo in repository URLs](repositories-and-credentials.md#userinfo-in-repository-urls) |
 | `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
 
 ### Patterns

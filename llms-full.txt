@@ -401,7 +401,7 @@ on the flags that only change the check or the report (`--format`,
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
 | `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
-| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes |
+| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes and with the values of password-like `-D` options masked (`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`); see [userinfo in repository URLs](repositories-and-credentials.md#userinfo-in-repository-urls) |
 | `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
 
 ### Patterns
@@ -2188,9 +2188,36 @@ that belongs to such a path as `%40`. This holds for every build tool and
 for `--model`: such a repository is left out of the model, with the
 warning. A refused repository is not replaced by a default such as Maven
 Central; dependencies found nowhere else are reported as not looked up.
+A refused plugin repository is not replaced by the library repositories
+either: when it was the module's only plugin repository, its plugins and
+build dependencies are unchecked with the reason, and the model keeps it
+in the module's `pluginRepositoriesIncomplete`, so `jvmup check --model`
+on an exported model does the same.
 
-In messages and the JSON report, where hiding too much is harmless,
-everything between `://` and the last `@` of a URL counts as userinfo.
+In messages, the `-v` output and the JSON report, where hiding too much is
+harmless, everything between `://` and the last `@` of a URL counts as
+userinfo. The URL ends at whitespace, a double quote, a backquote or an
+angle bracket, never at a single quote or a bracket: userinfo may hold
+`'`, `(`, `)` and the other characters RFC 3986 allows there (`! $ & * + , ; = :`,
+percent escapes), so `https://user:pa'ss@repo.example/m2` loses
+`user:pa'ss` whether it stands alone or in `"…"`, `'…'`, `(…)`, `<…>` or
+`maven(…)`. A single-quoted URL followed at once by more text with an `@`,
+as in `'https://a.example/m2','u@b.example'`, is hidden up to that `@`.
+A line of the build tool's output is redacted whole before an error cuts
+it short, and the end of the output that an error quotes leaves out the
+line its 8 KiB limit cut, so a URL whose scheme was cut away keeps no part
+of its userinfo.
+
+The same output masks the values of password-like system properties in
+`-D` options, which the JVM prints as it starts when it picks up
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` (seen with
+Maven 3.10.3, Gradle 9.9.4, sbt 1.9.9 and Mill 1.4.1):
+`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`. A name counts
+when it holds `password`, `passwd`, `passphrase`, `secret`, `token` or
+`apikey` in any case, with any `-`, `_` or `.` between the words. The
+value is read as the JVM reads these variables: up to whitespace outside
+quotes, a quoted part (`-Dhttps.proxyPassword="a b"`) running to its
+closing quote, or to the end of the line.
 
 ## Mirrors
 
@@ -3625,6 +3652,7 @@ easiest way to see real examples.
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
 | `repositoriesIncomplete` | no | says why the module may also resolve from repositories the lists above leave out, such as a Mill `repositoriesTask` jvmup could not read. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. From 0.10.3. |
+| `pluginRepositoriesIncomplete` | no | says why `plugin` and `build` dependencies may also resolve from plugin repositories that `pluginRepositories` leaves out: the build declared them, but jvmup does not search them, such as a URL whose host a password may have given ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). One that none of the listed plugin repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`. With `pluginRepositories` empty, they are all **unchecked** with this text and are not looked up in `repositories`. jvmup sets it when it leaves out a plugin repository of a model. Added after 0.12.1. |
 
 ## Dependency
 
@@ -3747,6 +3775,10 @@ model with the jvmup that exported it, or a later one.
 
 `repositoriesIncomplete` was added in 0.10.3 the same way. jvmup 0.10.2 and
 earlier ignore it and report those dependencies as missing.
+
+`pluginRepositoriesIncomplete` was added after 0.12.1 the same way. jvmup
+0.12.1 and earlier ignore it: with `pluginRepositories` empty, they look the
+plugins up in `repositories`.
 
 Two fields were renamed in 0.7.0, before 1.0: `dependency.unchecked` is now
 `uncheckedReason` and the content rule's `module` is now `artifact`. From

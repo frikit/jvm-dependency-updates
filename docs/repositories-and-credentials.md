@@ -1039,9 +1039,36 @@ that belongs to such a path as `%40`. This holds for every build tool and
 for `--model`: such a repository is left out of the model, with the
 warning. A refused repository is not replaced by a default such as Maven
 Central; dependencies found nowhere else are reported as not looked up.
+A refused plugin repository is not replaced by the library repositories
+either: when it was the module's only plugin repository, its plugins and
+build dependencies are unchecked with the reason, and the model keeps it
+in the module's `pluginRepositoriesIncomplete`, so `jvmup check --model`
+on an exported model does the same.
 
-In messages and the JSON report, where hiding too much is harmless,
-everything between `://` and the last `@` of a URL counts as userinfo.
+In messages, the `-v` output and the JSON report, where hiding too much is
+harmless, everything between `://` and the last `@` of a URL counts as
+userinfo. The URL ends at whitespace, a double quote, a backquote or an
+angle bracket, never at a single quote or a bracket: userinfo may hold
+`'`, `(`, `)` and the other characters RFC 3986 allows there (`! $ & * + , ; = :`,
+percent escapes), so `https://user:pa'ss@repo.example/m2` loses
+`user:pa'ss` whether it stands alone or in `"…"`, `'…'`, `(…)`, `<…>` or
+`maven(…)`. A single-quoted URL followed at once by more text with an `@`,
+as in `'https://a.example/m2','u@b.example'`, is hidden up to that `@`.
+A line of the build tool's output is redacted whole before an error cuts
+it short, and the end of the output that an error quotes leaves out the
+line its 8 KiB limit cut, so a URL whose scheme was cut away keeps no part
+of its userinfo.
+
+The same output masks the values of password-like system properties in
+`-D` options, which the JVM prints as it starts when it picks up
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` (seen with
+Maven 3.10.3, Gradle 9.9.4, sbt 1.9.9 and Mill 1.4.1):
+`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`. A name counts
+when it holds `password`, `passwd`, `passphrase`, `secret`, `token` or
+`apikey` in any case, with any `-`, `_` or `.` between the words. The
+value is read as the JVM reads these variables: up to whitespace outside
+quotes, a quoted part (`-Dhttps.proxyPassword="a b"`) running to its
+closing quote, or to the end of the line.
 
 ## Mirrors
 
