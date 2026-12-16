@@ -688,3 +688,34 @@ func TestModuleNameClash(t *testing.T) {
 		t.Error("no clash")
 	}
 }
+
+// The header fallback is for the Mill that runs: $MILL_VERSION is its
+// version, as Mill puts it in, and a Mill after 1.0.x, which shows the
+// header's values itself, gets no fallback when that fails (#44).
+func TestBuildHeaderFallbackRunningVersion(t *testing.T) {
+	header := "//| mill-version: 1.0.0\n//| repositories: [\"https://plugins.example/$MILL_VERSION/m2\"]\n//| mvnDeps: [\"com.example::plug::1.0\"]\npackage build\nobject app extends JavaModule\n"
+	for _, tc := range []struct{ name, version, repo string }{
+		{"pinned 1.0.0, runs 1.0.6", "1.0.6", "https://plugins.example/1.0.6/m2"},
+		{"pinned 1.0.0, runs 1.1.0", "1.1.0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mill-version": "1.0.0\n", "build.mill": header})
+			bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version " + tc.version + "\n", "resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := p.Modules[len(p.Modules)-2]
+			got := ""
+			for _, r := range meta.Repositories {
+				if strings.Contains(r.URL, "plugins.example") {
+					got = r.URL
+				}
+			}
+			if got != tc.repo {
+				t.Errorf("meta-build repositories %v, want %q", meta.Repositories, tc.repo)
+			}
+		})
+	}
+}

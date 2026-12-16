@@ -180,9 +180,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	var metaRepos []string
 	plugins := false
 	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
-	if metaErr != nil {
-		// Mill 1.0.x fails to show the tasks a build header sets: read it.
-		if header, ok := headerMetaBuild(dir, buildFile, millVersion); ok {
+	if metaErr != nil && (version == "" || strings.HasPrefix(version, "1.0.")) {
+		// Mill 1.0.x fails to show the tasks a build header sets: read it,
+		// with $MILL_VERSION the version of the Mill that runs, as Mill
+		// puts it in.
+		if header, ok := headerMetaBuild(dir, buildFile, version); ok {
 			metaValues, metaErr = header, nil
 		}
 	}
