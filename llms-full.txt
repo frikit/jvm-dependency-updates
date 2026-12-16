@@ -1007,7 +1007,10 @@ coordinates are checked.
 in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
 `//> using platform` and `//> using repository`. `toolkit` is expanded.
 Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
-turned into the artifact scala-cli resolves.
+turned into the artifact scala-cli resolves. jvmup runs `scala-cli version
+--cli-version` (of `--command`, else the `scala-cli` on `PATH`) for the
+version that resolves, which decides how the lookups retry and send
+coursier's credentials.
 
 ## Scripts (JBang, Kotlin, Groovy)
 
@@ -1392,11 +1395,13 @@ corp.pass-on-redirect=false
   (`http://nexus.internal:8081`, that scheme and port only).
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
-  is that of the build tool's coursier: `true` from coursier 2.1.27 (sbt
-  2.1.1, Mill 1.4.0, scala-cli 1.20.0, and for a version jvmup does not
-  know, such as scala-cli's, which no project pins), `false` before
-  (scala-cli 1.19.0 sends them over HTTP, checked against a local server);
-  `true` for builds that do not resolve with coursier.
+  is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
+  1.4.0, scala-cli 1.20.0, and for a version jvmup does not know), `false`
+  before
+  (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
+  but does for the host written `http://127.0.0.1:<port>`; checked against
+  a local server);
+  `true` for sbt builds and builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
@@ -1408,10 +1413,11 @@ corp.pass-on-redirect=false
   from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
   or 401 is asked again with them, a 408 five times without). For other
   builds, entries without a realm go with the first request. For an sbt
-  build too, although sbt does not send them: with sbt 1.11.7 and 2.1.3,
-  entries given by `COURSIER_CREDENTIALS`, inline or as a file, were not
-  sent, even after a 404 (checked against a local server). jvmup still
-  uses them for a host the build gives no credentials for.
+  build too, over HTTPS only, although sbt does not send them: with sbt
+  1.11.7 and 2.1.3, entries given by `COURSIER_CREDENTIALS`, inline or as
+  a file, or in `credentials.properties` of `COURSIER_CONFIG_DIR`, were
+  not sent, even after a 404 (checked against a local server). jvmup
+  still uses them for a host the build gives no credentials for.
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -1465,12 +1471,15 @@ turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
 set wherever it reads those variables for a Maven build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
-files the `mvn` on `PATH` sources, from its script (following Homebrew's
-`bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when there is
-none), then `~/.mavenrc`. A project's Maven wrapper runs the
-distribution's own script, which reads `/usr/local/etc/mavenrc`; jvmup
-still reads the files of the `mvn` on `PATH`, which differ only for
-Homebrew on Apple silicon. From each file it takes only lines that do
+files the `mvn` script sources, read from that script (following
+Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
+it names none), then `~/.mavenrc`. The script is `bin/mvn` of the Maven
+home `mvn -v` reported (a wrapper's distribution runs Maven's own) or
+that `--command` names, for the lookups' proxies, resolver options,
+settings files and `settings.security`; elsewhere (the settings files and
+`JAVA_HOME` the export reads before Maven runs), and when the home is not
+known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
+silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
 outside any block; in the batch files, `set NAME=value` and
@@ -3277,8 +3286,10 @@ download is checked against its own launcher's checksum), read from the
 URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
 version gets a warning and rules_jvm_external's own (from the sources of
 6.7, 6.10 and 7.3; not run). A version jvmup does not know
-(Bazel and bleep builds, scala-cli, a Pants build that pins none, a model
-without one) is taken as the latest.
+(Bazel and bleep builds, a Pants build that pins none, a scala-cli that
+does not run, a model without one) is taken as the latest. For scala-cli,
+it is the version `scala-cli version --cli-version` reports, of
+`--command` or the `scala-cli` on `PATH`.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
