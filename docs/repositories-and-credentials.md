@@ -707,15 +707,25 @@ own, and jvmup sends it the same way: see
   waits for the repository's 401 and sends the entry for that host whose
   `realm` is exactly the one the `WWW-Authenticate: Basic` challenge
   names (in the same case), or the entry without a realm when the
-  challenge has none. jvmup does the same, for the repositories Ivy reads
-  in that build, on any port of the host. When no entry matches, nothing
+  challenge has none. With several challenges (`Basic realm=public,
+  Bearer realm="private"`), the realm is the Basic challenge's. After a
+  redirect, the host is the one that answered with the 401, and the
+  credentials go there. When the repository offers Digest as well as
+  Basic, Ivy answers with Digest (the JDK sends nothing, HttpClient sends
+  Digest), never Basic, so jvmup, which cannot send Digest, sends nothing
+  and says so. jvmup does the same, for the repositories Ivy reads in that
+  build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
+  and HttpClient 4.5.14). When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
   credentials for host repo.example.com and realm "Nexus" not sent: Ivy
   sends an entry only for exactly the realm of the challenge; the entries
   for this host are for "Nexus" and the repository asked for realm
   "Sonatype Nexus Repository Manager")`. A 403, or a challenge for another
-  scheme, gets no credentials. `JVMUP_REPO_<ID>_*` and the build's other
-  credentials for the repository are sent as before. An entry with a
+  scheme, gets no credentials. `JVMUP_REPO_<ID>_*` for the repository is
+  sent as before; credentials matched by host from other tools
+  (`~/.sbt/.credentials`, `SBT_CREDENTIALS`, coursier's credentials,
+  `settings.xml` servers) are not sent to the repositories Ant's Ivy and
+  Grape read, which use only their own `<credentials>`. An entry with a
   property jvmup cannot resolve is skipped with a warning. The user and
   password go as ISO-8859-1, or UTF-8 when the challenge asks for it, as
   Ivy does through the JDK (observed with Ant 1.10.18, Ivy 2.6.0 and 2.5.3,
@@ -728,10 +738,15 @@ own, and jvmup sends it the same way: see
   HttpClient 4.5.14). jvmup looks for it where Ant looks: `$ANT_HOME/lib`
   (`ANT_HOME`, else the folder of the `ant` on `PATH`), `~/.ant/lib`
   (unless `ANT_ARGS` has `-nouserlib`), each `-lib` in `ANT_ARGS` and
-  `CLASSPATH` (unless `-noclasspath`). When Ivy is in none of them, the
+  `CLASSPATH` (unless `-noclasspath`); a folder in `-lib` stands for the
+  jars in it, a folder in `CLASSPATH` only for itself, as Ant's launcher
+  reads them. When Ivy is in none of them, the
   `classpath`, `classpathref` or nested `<classpath>` of the Ivy
   `<taskdef>` or `<typedef>` in `build.xml` and its imports is read too
-  (paths, `<pathelement>` and `<fileset>`s of jars), since Ant loads Ivy
+  (paths, `<pathelement>` and `<fileset>`s with their includes and
+  excludes, in Ant's pattern syntax), relative to the project's `basedir`
+  also in an imported file, and split as Ant splits paths (at `;` and `:`,
+  keeping a Windows drive letter), since Ant loads Ivy
   and HttpClient from there; HttpClient found only there does not count
   when Ivy comes from Ant's own class path, because Ant's class loaders ask
   their parent first. jvmup cannot see `-lib` given on the command line,
@@ -1031,7 +1046,9 @@ from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
 `_PASSWORD`, as for the other credentials the build tool resolved. Two
 repositories with the same ID and URL but different userinfo are one
 repository once it is gone, so jvmup sends neither and warns; give them
-IDs of their own.
+IDs of their own. The same holds when one declaration has userinfo and
+another with the same ID and URL has none, as two JBang scripts may: the
+tool sends it for the first only, so jvmup sends it for neither.
 
 Credentials in a URL's query leave the model the same way: the parameters
 `access_token`, `token`, `private_token`, `auth`, `password`, `passwd`,
@@ -1090,6 +1107,14 @@ wire):
 | Leiningen (2.13.1), Clojure CLI (1.12.8) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
+
+The Clojure CLI refuses an `http://` repository unless
+`CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
+repository (tools.deps' `maven.clj`), so jvmup leaves such a repository
+out, with its userinfo, and warns. A JBang repository with userinfo is
+looked up at the URL written, under its ID, also when the URL is Maven
+Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
+password never goes to the stock `central` repository.
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
 Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,

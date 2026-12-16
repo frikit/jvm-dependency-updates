@@ -158,9 +158,18 @@ resolvers, as coursier does: sbt-scalafmt downloads it with coursier,
 whatever `useCoursier` says, from the resolvers and credentials of the
 project it formats, not the meta-build's (observed with sbt 1.12.15 and
 sbt-scalafmt 2.6.2; credentials set in `project/plugins.sbt` were sent
-too, and the build's own won over them). A subproject whose resolvers
-differ from the root project's gets a lookup of its own, in the module
-`scalafmt (sbt-scalafmt, <project>)`, one per set of resolvers. The
+too, and the build's own won over them). sbt-scalafmt before 2.6 hands
+scalafmt only the Maven resolvers, which its coursier asks after its own
+defaults: Maven Central, also when the build leaves it out, or the
+repositories `COURSIER_REPOSITORIES` lists, which jvmup does not read, so
+the module then says that more repositories may be asked (observed with
+sbt 1.11.7 and sbt-scalafmt 2.5.6: an Ivy-pattern resolver was not asked).
+A subproject whose resolvers differ from the root project's gets a lookup
+of its own, in the module `scalafmt (sbt-scalafmt, <project>)`, one per
+set of resolvers; a project of another build with the same name as one of
+this build is named `<project> in <build folder>`. The credentials are the
+build's, as for every sbt project
+([sbt credentials](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved)). The
 artifact is the one sbt-scalafmt's scalafmt-dynamic picks:
 `scalafmt-core_2.12` on sbt 1; on sbt 2 `scalafmt-core_2.13` with
 sbt-scalafmt 2.5, and from sbt-scalafmt 2.6 `scalafmt-core_3` for
@@ -339,13 +348,21 @@ Each script is one module:
   `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
   are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
   which the `groovy` launcher passes on; `-D` on the command line is not
-  seen. A settings file replaces the packaged settings: its `ibiblio`
-  resolvers and its `<credentials>` are used as for
+  seen. A settings file replaces the packaged settings. Grape asks only
+  the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
+  jvmup reads the `ibiblio` resolvers of that chain, in order, following
+  `<resolver ref>`, `chain` and `dual`; resolvers outside it are not
+  asked. Without a `downloadGrapes` resolver Groovy fails to grab, and
+  jvmup warns. `<modules>` that send some modules to another resolver are
+  honoured by Grape but not followed by jvmup, so the modules say that
+  Grape may read other repositories (observed with Groovy 6.0.1). The
+  settings' `<credentials>` are used as for
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
-  `grape.config=classpath:…` cannot be read, so the scripts' modules say
-  that Grape may also read other repositories, and what is found nowhere
-  else is unchecked. Grape reads neither `settings.xml` mirrors nor its
+  `grape.config=classpath:…` cannot be read and replaces Maven Central
+  too, so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
+  modules say that Grape may read other repositories, and what is found
+  nowhere else is unchecked. Grape reads neither `settings.xml` mirrors nor its
   servers ([mirrors](repositories-and-credentials.md#mirrors)).
 
 Versions with unresolved placeholders, `@Grab` without a version, and URL
