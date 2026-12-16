@@ -12,7 +12,7 @@ func TestIntegration(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	p, err := Extractor{}.Extract(context.Background(), "../../../testdata/mill-basic", extract.Options{})
+	p, err := Extractor{}.Extract(context.Background(), fixture(t, "mill-basic"), extract.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestIntegrationJavaOnly(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	p, err := Extractor{}.Extract(context.Background(), "../../../testdata/mill-java", extract.Options{})
+	p, err := Extractor{}.Extract(context.Background(), fixture(t, "mill-java"), extract.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

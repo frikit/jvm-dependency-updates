@@ -38,7 +38,7 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 			t.Fatalf("command %q, want %q", got, launcher)
 		}
 	}
-	t.Cleanup(func() { stopDaemon(dir) })
+	realMill(t, dir)
 	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: os.Stderr})
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +62,15 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 	}
 }
 
-// stopDaemon asks the Mill daemon of dir to exit, so its files can be removed.
-func stopDaemon(dir string) {
-	cmd := exec.Command(millCommand(dir, "", runtime.GOOS), "shutdown")
-	cmd.Dir = dir
-	cmd.Run()
+// fixture copies a Mill build of testdata to a folder of the test's own and
+// stops the daemon the test starts there.
+func fixture(t *testing.T, name string) string {
+	dir := extracttest.CopyWithSpaces(t, filepath.Join("..", "..", "..", "testdata", name))
+	realMill(t, dir)
+	return dir
+}
+
+// realMill prepares a test that runs the installed Mill in dir.
+func realMill(t *testing.T, dir string) {
+	extracttest.RealMill(t, dir, millCommand(dir, "", runtime.GOOS))
 }

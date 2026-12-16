@@ -53,6 +53,32 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
   build tools on `PATH` and download dependencies on first run. The variable
   is for this repository's tests only; the binary does not read it.
+* Integration tests never write to your dependency caches. sbt, Mill and
+  scala-cli would cache the local test servers' responses in coursier's
+  cache (the JVM takes `user.home` from the system user, not `$HOME`), so
+  the packages that run them call `testcache.Run` in their `TestMain`. It
+  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and `-Dsbt.coursier.home`, `-Dcoursier.cache` and
+  sbt's Maven local repository (`-Dmaven.repo.local`) last in `SBT_OPTS`
+  (which win over an sbtopts file), to `jvmup-integration-tests/coursier`
+  in your user cache folder
+  (`~/Library/Caches` on macOS, `~/.cache` on Linux), and leaves those
+  properties out of your `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `_JAVA_OPTIONS` and `JAVA_OPTS` for the run; an argument file
+  (`@file`) in `JDK_JAVA_OPTIONS` stops the tests. Public dependencies are
+  downloaded into that folder once, so the first run is slow (give
+  `go test` a `-timeout` of 60m); delete the folder to reclaim the space.
+  The test servers' entries there are pruned when no other test process is
+  using the folder (a file lock; not on Windows). If the folder is reached
+  through a link or junction, is not a folder, has a space in its path or
+  cannot be locked, each test process uses a private cache in the temp
+  folder instead; if that cannot be made either (a temp folder with a
+  space: set `TMPDIR`), the integration tests stop rather than use your
+  cache. A `COURSIER_CACHE` you set is replaced for the run. Tests that run Maven
+  against a test repository give it a local repository of their own (a
+  `mvnw` in the build passes it to your Maven on its command line), and the
+  tests that run Mill keep its daemon in the build's own `out` folder and
+  stop it. Gradle runs without a daemon (`-Dorg.gradle.daemon=false` in
+  `GRADLE_OPTS`). CI runs the same way.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.
@@ -104,7 +130,7 @@ CI runs all of the above on pushes to `main` and on pull requests.
    (order matters for detection; a test keeps the two lists in step).
 5. Add unit tests for the conversion. A tool that runs a build also needs a
    fixture in `testdata/<tool>-basic/` and an integration test gated by
-   `JVMUP_INTEGRATION`.
+   `JVMUP_INTEGRATION`, with `testcache` in the package's `TestMain`.
 6. Add an example to
    [jvm-dependency-updates-examples](https://github.com/frikit/jvm-dependency-updates-examples),
    and the tool to the README, `docs/usage.md#detection` and

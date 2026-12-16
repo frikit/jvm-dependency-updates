@@ -17,6 +17,7 @@ func TestIntegrationScalafmt(t *testing.T) {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
 	dir := t.TempDir()
+	realMill(t, dir)
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "mill-basic", "build.mill"))
 	if err != nil {
 		t.Fatal(err)

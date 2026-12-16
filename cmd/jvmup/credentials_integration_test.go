@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 )
 
 // Credentials and mirrors through real builds: each test writes a small sbt,
@@ -503,10 +502,7 @@ object app extends JavaModule {
 `,
 	})
 	// The Mill daemon keeps files open in the build until it exits.
-	t.Cleanup(func() {
-		cmd := extract.Command(context.Background(), dir, "mill", "shutdown")
-		cmd.Run()
-	})
+	extracttest.RealMill(t, dir, "mill")
 	model := exportModel(t, "mill", dir)
 	entry := "corp.host={url}\ncorp.username=" + privUser + "\ncorp.password=" + privPass + "\n"
 	runCredCases(t, repo, model, nil, nil, []credCase{

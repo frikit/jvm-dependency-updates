@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,16 +20,11 @@ import (
 func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	integrationOnly(t)
 	unsetenv(t, "MAVEN_ARGS")
-	// Maven keeps the parent in the developer's local repository: use a
-	// group of its own and remove it afterwards.
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Maven keeps the parent, and the markers of its failed lookups, in the
+	// local repository: both Maven runs, and jvmup, use one of the test's
+	// own (#47).
 	id := fmt.Sprintf("jvmupfx%d", time.Now().UnixNano())
 	group := "com.example." + id
-	t.Cleanup(func() { os.RemoveAll(filepath.Join(home, ".m2", "repository", "com", "example", id)) })
-
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo")
 	for _, v := range []string{"1.0", "1.1"} {
@@ -52,9 +48,30 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	writeHomeFiles(t, settingsDir, map[string]string{"corp-settings.xml": `<settings><profiles><profile><id>corp</id>` +
 		`<repositories><repository><id>corp</id><url>` + repoURL + `</url></repository></repositories></profile></profiles>` +
 		`<activeProfiles><activeProfile>corp</activeProfile></activeProfiles></settings>`})
-	dir := writeBuild(t, map[string]string{"pom.xml": `<project><modelVersion>4.0.0</modelVersion>` +
+	// In the build's own .mvn/maven.config, which ~/.mavenrc cannot
+	// override, relative to the build: no space for the mvn script to split.
+	dir := writeBuild(t, map[string]string{".mvn/maven.config": "-Dmaven.repo.local=.m2-local\n", "pom.xml": `<project><modelVersion>4.0.0</modelVersion>` +
 		`<parent><groupId>` + group + `</groupId><artifactId>corp-parent</artifactId><version>1.0</version><relativePath/></parent>` +
 		`<artifactId>app</artifactId></project>`})
+
+	// Maven before 3.3.1 reads no maven.config, and a system property from
+	// the environment (MAVEN_OPTS, _JAVA_OPTIONS) could name another local
+	// repository: the build's mvnw, which jvmup runs, passes it to the
+	// installed Maven on its command line, where it wins on every version.
+	// MAVEN_ARGS tells jvmup's own reading of the build.
+	local := "-Dmaven.repo.local=.m2-local"
+	mvn, err := exec.LookPath("mvn")
+	if err != nil {
+		t.Skip("no mvn on PATH")
+	}
+	launcher, wrapper := "mvnw", "#!/bin/sh\nexec '"+mvn+"' "+local+` "$@"`+"\n"
+	if runtime.GOOS == "windows" {
+		launcher, wrapper = "mvnw.cmd", `@call "`+mvn+`" `+local+" %*\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, launcher), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MAVEN_ARGS", local)
 
 	// Without the settings file: Maven's line first, then the way out.
 	r := cli(t, "export", "--tool", "maven", dir)
@@ -68,7 +85,7 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	if strings.Contains(arg, " ") {
 		arg = `"` + arg + `"`
 	}
-	t.Setenv("MAVEN_ARGS", "-B -s "+arg)
+	t.Setenv("MAVEN_ARGS", "-B "+local+" -s "+arg)
 	r = cli(t, "--format", "json", "--include", group+":*", "--show-current", "--no-color", dir)
 	if r.code != 0 {
 		t.Fatalf("check: exit %d\n%s%s", r.code, r.stdout, r.stderr)
@@ -83,6 +100,9 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	if len(report.Results) != 1 || report.Results[0].Dependency.Artifact != "corp-parent" || report.Results[0].Dependency.Version != "1.0" ||
 		report.Results[0].Status != "outdated" || report.Results[0].Latest != "1.1" || report.Results[0].RepositoryID != "corp" || len(report.Errors) != 0 {
 		t.Fatalf("want corp-parent 1.0 -> 1.1 from corp, got %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".m2-local", "com", "example", id, "corp-parent", "1.0", "corp-parent-1.0.pom")); err != nil {
+		t.Errorf("the parent is not in the test's local repository: %v", err)
 	}
 }
 

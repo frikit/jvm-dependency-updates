@@ -188,10 +188,10 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 		for _, override := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s override=%v", fixture, override), func(t *testing.T) {
 				opts := "-Dsbt.repository.config=" + repos
-				if override {
-					opts += " -Dsbt.override.build.repos=true"
-				}
-				t.Setenv("SBT_OPTS", opts)
+				// Explicit both ways: a developer's SBT_OPTS comes first.
+				opts += fmt.Sprintf(" -Dsbt.override.build.repos=%v", override)
+				// After the test cache's -Dsbt.coursier.home, if any.
+				t.Setenv("SBT_OPTS", strings.TrimSpace(os.Getenv("SBT_OPTS")+" "+opts))
 				p, err := Extractor{}.Extract(context.Background(), copyFixture(t, fixture, edits), extract.Options{})
 				if err != nil {
 					t.Fatal(err)

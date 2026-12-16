@@ -3,10 +3,14 @@
 package extracttest
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 // buildOutputs are directories that a build tool writes into a fixture; they
@@ -78,4 +82,23 @@ func CopyWithSpaces(t *testing.T, src string) string {
 		t.Fatal(err)
 	}
 	return dst
+}
+
+// RealMill prepares a test that runs the Mill command bin in dir: the
+// daemon's state stays in dir/out (a MILL_OUTPUT_DIR of the developer's
+// would share it with other builds), and the daemon is stopped when the test
+// ends, before the folder is removed. The stop is bounded: a child of
+// mill.bat that keeps the output open does not hold the suite.
+func RealMill(t *testing.T, dir, bin string) {
+	t.Setenv("MILL_OUTPUT_DIR", "")
+	os.Unsetenv("MILL_OUTPUT_DIR")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := extract.Command(ctx, dir, bin, "shutdown")
+		cmd.WaitDelay = 10 * time.Second
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Logf("mill shutdown in %s: %v\n%s", dir, err, out)
+		}
+	})
 }

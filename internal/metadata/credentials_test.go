@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // TestMain keeps the developer's own coursier and Gradle credentials out of
@@ -32,7 +34,7 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(k)
 		}
 	}
-	code := m.Run()
+	code := testcache.Run(m)
 	os.RemoveAll(empty)
 	os.Exit(code)
 }
