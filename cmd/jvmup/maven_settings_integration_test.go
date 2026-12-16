@@ -24,7 +24,6 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	id := fmt.Sprintf("jvmupfx%d", time.Now().UnixNano())
 	group := "com.example." + id
 	tmp := t.TempDir()
-	t.Setenv("MAVEN_OPTS", "-Dmaven.repo.local="+filepath.Join(tmp, "local"))
 	repo := filepath.Join(tmp, "repo")
 	for _, v := range []string{"1.0", "1.1"} {
 		writeHomeFiles(t, repo, map[string]string{
@@ -47,7 +46,9 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	writeHomeFiles(t, settingsDir, map[string]string{"corp-settings.xml": `<settings><profiles><profile><id>corp</id>` +
 		`<repositories><repository><id>corp</id><url>` + repoURL + `</url></repository></repositories></profile></profiles>` +
 		`<activeProfiles><activeProfile>corp</activeProfile></activeProfiles></settings>`})
-	dir := writeBuild(t, map[string]string{"pom.xml": `<project><modelVersion>4.0.0</modelVersion>` +
+	// In the build's own .mvn/maven.config, which ~/.mavenrc cannot
+	// override, relative to the build: no space for the mvn script to split.
+	dir := writeBuild(t, map[string]string{".mvn/maven.config": "-Dmaven.repo.local=.m2-local\n", "pom.xml": `<project><modelVersion>4.0.0</modelVersion>` +
 		`<parent><groupId>` + group + `</groupId><artifactId>corp-parent</artifactId><version>1.0</version><relativePath/></parent>` +
 		`<artifactId>app</artifactId></project>`})
 

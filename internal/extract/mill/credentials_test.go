@@ -237,6 +237,7 @@ func TestIntegrationRepositoryCredentials(t *testing.T) {
 	t.Cleanup(server.Close)
 	authURL := strings.Replace(server.URL, "://", "://"+itUser+":"+itPass+"@", 1) + "/"
 	dir := t.TempDir()
+	realMill(t, dir)
 	writeFiles(t, dir, map[string]string{
 		".mill-version": "1.4.1\n",
 		"build.mill": `package build
@@ -334,6 +335,7 @@ func TestIntegrationRepositoriesTaskCredentials(t *testing.T) {
 		t.Setenv("TMPDIR", tmp)
 	}
 	dir := t.TempDir()
+	realMill(t, dir)
 	writeFiles(t, dir, map[string]string{
 		".mill-version": "1.4.1\n",
 		"build.mill": `package build

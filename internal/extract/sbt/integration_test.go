@@ -191,7 +191,8 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 				if override {
 					opts += " -Dsbt.override.build.repos=true"
 				}
-				t.Setenv("SBT_OPTS", opts)
+				// After the test cache's -Dsbt.coursier.home, if any.
+				t.Setenv("SBT_OPTS", strings.TrimSpace(os.Getenv("SBT_OPTS")+" "+opts))
 				p, err := Extractor{}.Extract(context.Background(), copyFixture(t, fixture, edits), extract.Options{})
 				if err != nil {
 					t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -18,13 +19,14 @@ func TestUse(t *testing.T) {
 	root := t.TempDir()
 	env := map[string]string{}
 	get, set := fakeEnv(env)
-	cache := filepath.Join(root, "coursier")
+	cache := filepath.Join(root, "coursier", "cache")
 	stale := filepath.Join(cache, "http", "127.0.0.1%3A1")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	env["SBT_OPTS"] = "-Xmx1g"
 	done := use(root, get, set)
-	if env["COURSIER_CACHE"] != cache {
+	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+filepath.Join(root, "coursier") {
 		t.Fatalf("env %v", env)
 	}
 	if _, err := os.Stat(stale); err == nil {
@@ -77,6 +79,7 @@ func TestUseKeepsTheDevelopersChoice(t *testing.T) {
 // Only JVMUP_INTEGRATION=1 off CI changes anything.
 func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	t.Setenv("COURSIER_CACHE", "")
+	t.Setenv("SBT_OPTS", "")
 	t.Setenv("CI", "")
 	os.Unsetenv("CI")
 	for _, v := range []string{"", "0", "true"} {
@@ -86,6 +89,9 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 			t.Errorf("JVMUP_INTEGRATION=%q set COURSIER_CACHE", v)
 		}
 	}
+	base := t.TempDir()
+	userCacheDir = func() (string, error) { return base, nil }
+	defer func() { userCacheDir = os.UserCacheDir }()
 	t.Setenv("JVMUP_INTEGRATION", "1")
 	t.Setenv("CI", "true")
 	Use()()
@@ -96,7 +102,7 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	os.Unsetenv("CI")
 	t.Setenv("COURSIER_CACHE", "")
 	Use()()
-	if base, err := os.UserCacheDir(); err == nil && os.Getenv("COURSIER_CACHE") != filepath.Join(base, "jvmup-integration-tests", "coursier") {
+	if os.Getenv("COURSIER_CACHE") != filepath.Join(base, "jvmup-integration-tests", "coursier", "cache") {
 		t.Errorf("COURSIER_CACHE %q", os.Getenv("COURSIER_CACHE"))
 	}
 }
@@ -113,5 +119,73 @@ func TestTestHost(t *testing.T) {
 	}
 	if listening("repo.example") || listening("127.0.0.1") {
 		t.Error("listening without a loopback port")
+	}
+}
+
+// Nothing is pruned while another test process holds the cache, nor through
+// a link to a cache of the developer's.
+func TestPruneOnlyAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no file locks: never pruned")
+	}
+	root := t.TempDir()
+	entry := filepath.Join(root, "coursier", "cache", "http", "127.0.0.1%3A1")
+	if err := os.MkdirAll(entry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other, err := lock(filepath.Join(root, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shared(other); err != nil {
+		t.Fatal(err)
+	}
+	get, set := fakeEnv(map[string]string{})
+	done := use(root, get, set)
+	done()
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatal("pruned while another process used the cache")
+	}
+	other.Close()
+	get, set = fakeEnv(map[string]string{})
+	use(root, get, set)()
+	if _, err := os.Stat(entry); err == nil {
+		t.Fatal("kept the entry when alone")
+	}
+
+	mine := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(mine, "127.0.0.1%3A2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "coursier", "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mine, filepath.Join(root, "coursier", "cache", "http")); err != nil {
+		t.Fatal(err)
+	}
+	get, set = fakeEnv(map[string]string{})
+	use(root, get, set)()
+	if _, err := os.Stat(filepath.Join(mine, "127.0.0.1%3A2")); err != nil {
+		t.Fatal("pruned through a link")
+	}
+	linkedRoot := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, linkedRoot); err != nil {
+		t.Fatal(err)
+	}
+	if !linked(linkedRoot, filepath.Join(linkedRoot, "coursier", "cache", "https")) {
+		t.Error("a linked root is not refused")
+	}
+}
+
+// The sbt script splits SBT_OPTS at spaces: a cache path with one is not put
+// there.
+func TestUseSpaceInPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "with space")
+	env := map[string]string{}
+	get, set := fakeEnv(env)
+	use(root, get, set)()
+	if _, ok := env["SBT_OPTS"]; ok || env["COURSIER_CACHE"] != filepath.Join(root, "coursier", "cache") {
+		t.Fatalf("env %v", env)
 	}
 }

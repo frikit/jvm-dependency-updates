@@ -4775,14 +4775,16 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   scala-cli would cache the local test servers' responses there (the JVM
   takes `user.home` from the system user, not `$HOME`), so the packages that
   run them call `testcache.Use` in their `TestMain`: it sets
-  `COURSIER_CACHE` to `jvmup-integration-tests/coursier` in your user cache
-  folder (`~/Library/Caches` on macOS, `~/.cache` on Linux) and prunes the
-  test servers' entries there. Public dependencies are downloaded into it
+  `COURSIER_CACHE`, and sbt's `-Dsbt.coursier.home` in `SBT_OPTS` (which
+  wins over an sbtopts file), to `jvmup-integration-tests/coursier` in your
+  user cache folder (`~/Library/Caches` on macOS, `~/.cache` on Linux). The
+  test servers' entries there are pruned when no other test process is
+  using the folder (a file lock; not on Windows). Public dependencies are downloaded into it
   once, so the first run is slow (give `go test` a `-timeout` of 60m); delete
   the folder to reclaim the space. A `COURSIER_CACHE` you set is used as it
   is. Tests that run Maven against a test repository give it a local
-  repository of their own, and the Mill tests run on copies of
-  `testdata/mill-*` and stop the daemons they start. CI skips the redirect.
+  repository of their own in the build's `.mvn/maven.config`, and the tests
+  that run Mill keep its daemon in the build's own `out` folder and stop it. CI skips the redirect.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

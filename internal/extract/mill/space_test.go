@@ -40,7 +40,7 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 			t.Fatalf("command %q, want %q", got, launcher)
 		}
 	}
-	t.Cleanup(func() { stopDaemon(t, dir) })
+	realMill(t, dir)
 	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: os.Stderr})
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +78,15 @@ func stopDaemon(t *testing.T, dir string) {
 // stops the daemon the test starts there.
 func fixture(t *testing.T, name string) string {
 	dir := extracttest.CopyWithSpaces(t, filepath.Join("..", "..", "..", "testdata", name))
-	t.Cleanup(func() { stopDaemon(t, dir) })
+	realMill(t, dir)
 	return dir
+}
+
+// realMill prepares a test that runs the installed Mill in dir: the daemon's
+// state stays in dir/out (a MILL_OUTPUT_DIR of the developer's would share it
+// with other builds), and the daemon is stopped when the test ends.
+func realMill(t *testing.T, dir string) {
+	t.Setenv("MILL_OUTPUT_DIR", "")
+	os.Unsetenv("MILL_OUTPUT_DIR")
+	t.Cleanup(func() { stopDaemon(t, dir) })
 }
