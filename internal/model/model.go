@@ -124,6 +124,11 @@ type Credential struct {
 	// RepositoryScope, with RepositoryID, gives the entry only to the
 	// repository of that ID and Repository.Scope.
 	RepositoryScope string
+	// RepositoryURL, when set with RepositoryID, gives the entry only to the
+	// repository at that URL, as scalafmt-dynamic attaches it to one
+	// repository object, not to another of the same ID, host and scope
+	// (the Maven Central its coursier asks by default).
+	RepositoryURL string
 	// CoursierRedirects follows a coursier Authentication on a redirect: the
 	// credentials are dropped on every redirect, to the same host too, unless
 	// PassOnRedirect is set and the new location is https://, or http://
@@ -157,7 +162,7 @@ func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
-		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope &&
+		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope && c.RepositoryURL == o.RepositoryURL &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
 		c.FromURL == o.FromURL && c.Query == o.Query
 }

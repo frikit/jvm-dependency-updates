@@ -818,7 +818,7 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 			break
 		}
 	}
-	if bc, ok := s.buildCredential(id, repo.Scope, u, declared, repo.ReadByIvy(), ivyOnly, repo.Client); ok {
+	if bc, ok := s.buildCredential(repo, u, declared, ivyOnly); ok {
 		c = bc
 	} else if s.gradle != nil && declared && gradleIdentity(id) {
 		user, hasUser := s.gradle[id+"Username"]
@@ -867,9 +867,10 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 // Credential's Client) goes only to repositories of that client, and a
 // repository of sbt-scalafmt's scalafmt-dynamic gets only those.
 // An entry keyed to a repository ID goes only to the repository of that
-// ID and scope (model.Repository's Scope). Entries without a username or a
-// header are ignored.
-func (s *settings) buildCredential(id, scope string, u *url.URL, declared, ivy, ivyOnly bool, client string) (server, bool) {
+// ID and scope (model.Repository's Scope), and of that URL when it names
+// one. Entries without a username or a header are ignored.
+func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, ivyOnly bool) (server, bool) {
+	id, scope, ivy, client := repo.ID, repo.Scope, repo.ReadByIvy(), repo.Client
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
@@ -883,7 +884,8 @@ func (s *settings) buildCredential(id, scope string, u *url.URL, declared, ivy, 
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
-			if declared && id != "" && bc.RepositoryID == id && bc.RepositoryScope == scope && (bc.Host == "" || sameHost) {
+			sameURL := bc.RepositoryURL == "" || strings.TrimRight(bc.RepositoryURL, "/") == strings.TrimRight(strings.TrimSpace(repo.URL), "/")
+			if declared && id != "" && bc.RepositoryID == id && bc.RepositoryScope == scope && sameURL && (bc.Host == "" || sameHost) {
 				return fromBuild(bc), true
 			}
 			continue

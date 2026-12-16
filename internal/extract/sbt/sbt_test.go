@@ -466,6 +466,9 @@ func TestScalafmtProjectScope(t *testing.T) {
 	var creds []string
 	for _, c := range p.Build.Credentials {
 		creds = append(creds, c.RepositoryID+"/"+c.RepositoryScope+":"+c.Username)
+		if c.RepositoryURL != corp {
+			t.Errorf("%s: repository URL %q, want %q", c.Username, c.RepositoryURL, corp)
+		}
 	}
 	// core's Central from fullResolvers is the Central coursier asks
 	// first, without credentials.

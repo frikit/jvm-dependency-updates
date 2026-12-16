@@ -363,7 +363,7 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 				if p.Build == nil {
 					p.Build = &model.BuildConfig{}
 				}
-				p.Build.Credentials = append(p.Build.Credentials, model.Credential{RepositoryID: rs[j].ID, RepositoryScope: rs[j].Scope, Host: strings.ToLower(u.Host),
+				p.Build.Credentials = append(p.Build.Credentials, model.Credential{RepositoryID: rs[j].ID, RepositoryScope: rs[j].Scope, RepositoryURL: rs[j].URL, Host: strings.ToLower(u.Host),
 					Username: c.Username, Password: c.Password, Client: model.ClientScalafmtDynamic, CoursierRedirects: true,
 					Source: "sbt-scalafmt's credentials for host " + c.Host + " of project " + cmp.Or(s.project, "root")})
 			}

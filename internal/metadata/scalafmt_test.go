@@ -76,3 +76,23 @@ func TestScalafmtDynamicScope(t *testing.T) {
 		t.Errorf("Authorization %q, want %q", got, want)
 	}
 }
+
+// A project credential for sbt-scalafmt's resolver named central at
+// another path of Maven Central's host goes to that resolver alone, not to
+// the Central that scalafmt-dynamic's coursier asks by default, which has
+// the same ID, host and scope (#43).
+func TestScalafmtDynamicCredentialURL(t *testing.T) {
+	srv, seen := ivyRepo(t, 401, `Basic realm="R"`)
+	creds := []model.Credential{{RepositoryID: "central", RepositoryURL: srv.URL + "/custom/", Host: "127.0.0.1", Username: "u", Password: "p", Client: model.ClientScalafmtDynamic, CoursierRedirects: true}}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.12.15", Build: &model.BuildConfig{Credentials: creds}})
+	c.Versions(t.Context(), model.Repository{ID: "central", URL: srv.URL + "/maven2/", Client: model.ClientScalafmtDynamic}, "org.scalameta", "scalafmt-core_2.13")
+	for _, g := range seen() {
+		if g != nil {
+			t.Fatalf("the default Central got Authorization %q", seen())
+		}
+	}
+	c.Versions(t.Context(), model.Repository{ID: "central", URL: srv.URL + "/custom", Client: model.ClientScalafmtDynamic}, "org.scalameta", "scalafmt-core_2.13")
+	if got := seen(); got[len(got)-1] == nil {
+		t.Errorf("the resolver got no Authorization: %q", got)
+	}
+}
