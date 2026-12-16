@@ -609,8 +609,14 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 // net.properties is the JDK's default, as Bazel refuses an install base
 // with a changed file ("corrupt installation"), so "" here. A java on PATH
 // that is not a link into a JDK (as macOS's /usr/bin/java) gives "".
+// rules_jvm_external finds the embedded java with the test command
+// (_is_file: which("test"), then test -f; 6.8 to 7.3), so without a test
+// on the repository rule's PATH it takes JAVA_HOME or PATH too, as on
+// Windows without one such as Git's (from the source; not run on
+// Windows, and whether Git's test then finds java.exe as java is not
+// checked).
 func (b *bazelSetup) coursierJavaHome() string {
-	if _, legacy := b.lookupEnv("RJE_COURSIER_USE_JAVA_HOME"); !legacy && !b.before("6.8") {
+	if _, legacy := b.lookupEnv("RJE_COURSIER_USE_JAVA_HOME"); !legacy && !b.before("6.8") && b.hasTest() {
 		return ""
 	}
 	if javaHome, ok := b.lookupEnv("JAVA_HOME"); ok {
@@ -634,6 +640,28 @@ func (b *bazelSetup) coursierJavaHome() string {
 		return filepath.Dir(filepath.Dir(java))
 	}
 	return ""
+}
+
+// hasTest reports whether the repository rule's PATH holds a test
+// command, as repository_ctx.which finds it: an executable file test, on
+// Windows test.exe (or .com, .bat, .cmd).
+func (b *bazelSetup) hasTest() bool {
+	names := []string{"test"}
+	if runtime.GOOS == "windows" {
+		names = []string{"test.exe", "test.com", "test.bat", "test.cmd"}
+	}
+	for _, dir := range filepath.SplitList(b.getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		for _, n := range names {
+			fi, err := os.Stat(filepath.Join(dir, n))
+			if err == nil && fi.Mode().IsRegular() && (runtime.GOOS == "windows" || fi.Mode()&0o111 != 0) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pinProperties are the Java properties of the JVM that

@@ -1,7 +1,9 @@
 package metadata
 
 import (
+	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -338,7 +340,9 @@ func TestBazelRoutes(t *testing.T) {
 		// and 7.3) (#44).
 		{name: "coursier 6.7: JAVA_HOME's net.properties", rje: "6.7", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
 		{name: "coursier 6.7: the java on PATH", rje: "6.7", env: map[string]string{"PATH": "OTHER/bin"}, files: jdk, u: central, want: fromJDK},
-		{name: "coursier 6.8: Bazel's embedded JDK", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: ""},
+		{name: "coursier 6.8: Bazel's embedded JDK", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"}, files: withTest(jdk), u: central, want: ""},
+		// rules_jvm_external looks for the embedded java with test (#44).
+		{name: "coursier 6.8: no test on PATH, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
 		{name: "coursier 7.3: RJE_COURSIER_USE_JAVA_HOME", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "RJE_COURSIER_USE_JAVA_HOME": ""}, files: jdk, u: central, want: fromJDK},
 		{name: "coursier: RJE_COURSIER_USE_JAVA_HOME in --repo_env", env: map[string]string{"JAVA_HOME": "OTHER"},
 			files: map[string]string{".bazelrc": "common --repo_env=RJE_COURSIER_USE_JAVA_HOME=1\n", "OTHER/conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"}, u: central, want: fromJDK},
@@ -371,6 +375,9 @@ func TestBazelRoutes(t *testing.T) {
 			for name, content := range tc.files {
 				if rest, ok := strings.CutPrefix(name, "OTHER/"); ok {
 					writeFiles(t, other, map[string]string{rest: content})
+					if strings.HasPrefix(rest, "tbin/") {
+						os.Chmod(filepath.Join(other, rest), 0o755)
+					}
 				} else {
 					writeFiles(t, dir, map[string]string{name: content})
 				}
@@ -456,8 +463,8 @@ func TestBazelCoursierOverride(t *testing.T) {
 	unsetEnv(t, "COURSIER_URL", "COURSIER_SHA256", "USE_BAZEL_VERSION")
 	for _, tc := range []struct {
 		name, rje, url, sum string
-		want               coursierRetry
-		name2, warning     string
+		want                coursierRetry
+		name2, warning      string
 	}{
 		{name: "own launcher", rje: "7.3", want: csNone, name2: "rules_jvm_external 7.3"},
 		{name: "a release", rje: "7.3", url: "https://github.com/coursier/coursier/releases/download/v2.1.26/coursier.jar", sum: "abc", want: cs226, name2: "rules_jvm_external 7.3 with coursier 2.1.26"},
@@ -492,4 +499,11 @@ func TestBazelCoursierOverride(t *testing.T) {
 	if !coursierHTTPSOnly("bazel", "2.1.27") || coursierHTTPSOnly("bazel", "2.1.26") || coursierHTTPSOnly("bazel", "") {
 		t.Error("https-only default of an overriding coursier")
 	}
+}
+
+// withTest is files with a test command in OTHER/tbin.
+func withTest(files map[string]string) map[string]string {
+	out := maps.Clone(files)
+	out["OTHER/tbin/test"], out["OTHER/tbin/test.exe"] = "", ""
+	return out
 }
