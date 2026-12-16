@@ -3,6 +3,7 @@ package pants
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -22,8 +23,17 @@ func TestPantsVersion(t *testing.T) {
 		// The launcher reads the root pants.toml whatever
 		// PANTS_CONFIG_FILES says (#44).
 		{"pants.toml left out of PANTS_CONFIG_FILES", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", "", "2.30.1"},
+		// The launcher reads the file PANTS_TOML names instead
+		// (scie-pants 0.13.4 src/config.rs L62-81) (#44).
+		{"PANTS_TOML", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", "", "2.29.0"},
+		{"PANTS_VERSION over PANTS_TOML", "[GLOBAL]\npants_version = \"2.30.1\"\n", "", "2.31.0", "2.31.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PANTS_TOML", "")
+			os.Unsetenv("PANTS_TOML")
+			if strings.Contains(tc.name, "PANTS_TOML") {
+				t.Setenv("PANTS_TOML", "ci/pants.ci.toml")
+			}
 			t.Setenv("PANTS_VERSION", tc.env)
 			t.Setenv("PANTS_CONFIG_FILES", `["other.toml"]`)
 			if tc.name != "pants.toml left out of PANTS_CONFIG_FILES" {
@@ -31,7 +41,8 @@ func TestPantsVersion(t *testing.T) {
 			}
 			t.Setenv("HOME", t.TempDir())
 			dir := t.TempDir()
-			files := map[string]string{"pants.toml": tc.toml, "other.toml": "", "BUILD": "jvm_artifact(name='x', group='com.example', artifact='lib', version='1.0')\n"}
+			files := map[string]string{"pants.toml": tc.toml, "other.toml": "", "ci/pants.ci.toml": "[GLOBAL]\npants_version = \"2.29.0\"\n",
+				"BUILD": "jvm_artifact(name='x', group='com.example', artifact='lib', version='1.0')\n"}
 			if tc.rc != "" {
 				files[".pants.rc"] = tc.rc
 			}

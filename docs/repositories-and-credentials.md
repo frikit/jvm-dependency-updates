@@ -2053,11 +2053,13 @@ uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 (its `coursierDefault` at each release), bleep, Pants and
 rules_jvm_external. For Pants, the version is the one the `pants`
 launcher runs: `PANTS_VERSION` when it is set and not empty, else
-`[GLOBAL].pants_version` of the root `pants.toml`, as written (the
-launcher reads no other config file, whatever `PANTS_CONFIG_FILES` says;
-from scie-pants' source). Its coursier is `[coursier].version` (also from
-an rc file or `PANTS_COURSIER_VERSION`), else Pants' default; `jvmup
-export` does not carry it, so `check --model` takes the default. For Bazel, it is the coursier
+`[GLOBAL].pants_version` of the file `PANTS_TOML` names (relative to
+the build root), else of the root `pants.toml`, as written (the launcher
+reads no other config file, whatever `PANTS_CONFIG_FILES` says; from
+scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
+an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 up
+to Pants 2.30, 2.1.24 from 2.31); `jvmup export` records it as
+`coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the

@@ -158,12 +158,20 @@ func readConfig(file string) (*config, error) {
 }
 
 // pantsVersion is the Pants version the launcher runs (config.version):
-// PANTS_VERSION, else [GLOBAL].pants_version of the root pants.toml, which
-// it parses itself, as written, whatever PANTS_CONFIG_FILES says
-// (scie-pants src/main.rs and src/config.rs).
+// PANTS_VERSION, else [GLOBAL].pants_version of the file PANTS_TOML names
+// (relative to the build root, where the launcher runs), else of the root
+// pants.toml, which it parses itself, as written, whatever
+// PANTS_CONFIG_FILES says (scie-pants 0.13.4 src/main.rs and
+// src/config.rs L62-81).
 func pantsVersion(file string) string {
 	if v := strings.TrimSpace(os.Getenv("PANTS_VERSION")); v != "" {
 		return v
+	}
+	if f, ok := os.LookupEnv("PANTS_TOML"); ok {
+		if f != "" && !filepath.IsAbs(f) {
+			f = filepath.Join(filepath.Dir(file), f)
+		}
+		file = f
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
