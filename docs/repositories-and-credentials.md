@@ -204,16 +204,27 @@ turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
 3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` they
 set wherever it reads those variables for a Maven build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
-`net.properties` applies). It does not run them: it reads `/usr/local/etc/mavenrc`,
-`/opt/homebrew/etc/mavenrc`, `/etc/mavenrc` and `~/.mavenrc` in that order,
-and takes only lines that do nothing but assign variables (`NAME=value`,
-`export NAME=value`, several on a line; single and double quotes, `\`
-escapes, `$NAME` and `${NAME}`); in the batch files, `set NAME=value` and
-`set "NAME=value"` with `%NAME%`. Everything else is skipped: conditions
-and loops (with the assignments inside them), command substitution,
-`source` and other commands, functions. A skipped line that names
-`MAVEN_OPTS` or `MAVEN_ARGS` gets a warning, since Maven may then run with
-options jvmup did not see.
+`net.properties` applies). It does not run them. It reads the system
+files the `mvn` on `PATH` sources, from its script (following Homebrew's
+`bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when there is
+none), then `~/.mavenrc`. A project's Maven wrapper runs the
+distribution's own script, which reads `/usr/local/etc/mavenrc`; jvmup
+still reads the files of the `mvn` on `PATH`, which differ only for
+Homebrew on Apple silicon. From each file it takes only lines that do
+nothing but assign variables (`NAME=value`, `export NAME=value`, several
+on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
+outside any block; in the batch files, `set NAME=value` and
+`set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
+block. Everything else is skipped: conditions and loops, on one line or
+several, with the assignments inside them, subshells and `{ }` groups,
+functions, command substitution, `source` and other commands, and
+everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
+file). In a batch file, what `set` changes after `setlocal` (until
+`endlocal`) is used only within that file, as cmd drops it when the file
+ends. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
+gets a warning, since Maven may then run with options jvmup did not see.
+The shell cases were checked against `/bin/sh`; the batch rules come from
+cmd's documented behaviour and were not run on Windows.
 
 **Maven's effective settings.** When jvmup exports a Maven build itself, it
 also asks Maven for its effective settings (`help:effective-settings` with

@@ -1,7 +1,9 @@
 package metadata
 
 import (
+	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,12 +36,34 @@ func TestReadMavenrc(t *testing.T) {
 		{name: "Windows: mavenrc_pre.bat then .cmd", goos: "windows", env: map[string]string{"MAVEN_OPTS": "-Da=1"},
 			bat: "@echo off\r\nrem proxy\r\nset MAVEN_OPTS=%MAVEN_OPTS% -Db=2\r\n", cmd: "@set \"MAVEN_OPTS=%maven_opts% -Dc=3\"\r\nset /p X=?\r\n",
 			want: map[string]string{"MAVEN_OPTS": "-Da=1 -Db=2 -Dc=3"}},
+		// The values below are those /bin/sh gives sourcing each file
+		// (printf of the variables after ". file", CI unset) (#44).
+		{name: "if followed by a tab", user: "if\t[ -n \"$CI\" ]; then\n  MAVEN_OPTS=-Dci=1\nfi\nOTHER=1\n",
+			want: map[string]string{"OTHER": "1"}, warnings: []string{"~/.mavenrc line 2 sets"}},
+		{name: "if on one line", user: "if [ -n \"$CI\" ]; then MAVEN_OPTS=-Dci=1; fi\nMAVEN_ARGS=-X\n",
+			want: map[string]string{"MAVEN_ARGS": "-X"}, warnings: []string{"~/.mavenrc line 1 sets"}},
+		{name: "function", user: "f() {\n  MAVEN_OPTS=-Df=1\n}\nMAVEN_ARGS=-q\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{"~/.mavenrc line 2 sets"}},
+		{name: "after return", user: "MAVEN_ARGS=-q\nreturn 0\nMAVEN_OPTS=-Dafter=1\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{"~/.mavenrc line 3 sets"}},
+		{name: "case on one line", user: "case $X in a) MAVEN_OPTS=-Da=1;; esac\nMAVEN_ARGS=-q\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{"~/.mavenrc line 1 sets"}},
+		{name: "subshell", user: "( MAVEN_OPTS=-Dsub=1 )\nMAVEN_ARGS=\"-q -e\"; OTHER=x\n",
+			want: map[string]string{"MAVEN_ARGS": "-q -e", "OTHER": "x"}, warnings: []string{"~/.mavenrc line 1 sets"}},
+		{name: "while and an escaped quote", user: "while false; do MAVEN_OPTS=-Dw=1; done\nOTHER=\"a\\\"b\"\n",
+			want: map[string]string{"OTHER": `a"b`}, warnings: []string{"~/.mavenrc line 1 sets"}},
+		{name: "Windows: a parenthesised if", goos: "windows", bat: "if defined CI (\r\n  set MAVEN_OPTS=-Dci=1\r\n)\r\nset MAVEN_ARGS=-q\r\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{`%USERPROFILE%\mavenrc_pre.bat line 2`}},
+		{name: "Windows: setlocal", goos: "windows", env: map[string]string{"MAVEN_OPTS": "-Da=1"}, bat: "setlocal\r\nset X=2\r\nset MAVEN_OPTS=%MAVEN_OPTS% -Dx=%X%\r\nendlocal\r\nset MAVEN_ARGS=-q\r\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}},
+		{name: "Windows: after goto", goos: "windows", bat: "set MAVEN_ARGS=-q\r\ngoto :end\r\nset MAVEN_OPTS=-Dskipped=1\r\n:end\r\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{`%USERPROFILE%\mavenrc_pre.bat line 3`}},
 		{name: "Windows: other lines warn", goos: "windows", bat: "if defined CI set MAVEN_OPTS=-Dci=1", want: map[string]string{}, warnings: []string{`%USERPROFILE%\mavenrc_pre.bat line 1`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, sys := t.TempDir(), t.TempDir()
 			old := mavenrcSystemFiles
-			mavenrcSystemFiles = []string{filepath.Join(sys, "missing"), filepath.Join(sys, "mavenrc")}
+			mavenrcSystemFiles = func() []string { return []string{filepath.Join(sys, "missing"), filepath.Join(sys, "mavenrc")} }
 			t.Cleanup(func() { mavenrcSystemFiles = old })
 			files := map[string]string{}
 			if tc.user != "" {
@@ -123,5 +147,39 @@ func TestMavenrcProxy(t *testing.T) {
 	}
 	if len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "~/.mavenrc line 2") {
 		t.Errorf("warnings %q", s.warnings)
+	}
+}
+
+// The system rc files are those the mvn script in use sources: Maven's
+// own reads /usr/local/etc/mavenrc and /etc/mavenrc, Homebrew's
+// $HOMEBREW_PREFIX/etc/mavenrc and /etc/mavenrc, through its bin/mvn that
+// execs libexec/bin/mvn (checked with Homebrew's 3.10.3) (#44).
+func TestMavenrcFilesOf(t *testing.T) {
+	dir := t.TempDir()
+	rcBlock := "if [ -z \"$MAVEN_SKIP_RC\" ] ; then\n  if [ -f %[1]s ] ; then\n    . %[1]s\n  fi\n  if [ -f /etc/mavenrc ] ; then\n    . /etc/mavenrc\n  fi\n  if [ -f \"$HOME/.mavenrc\" ] ; then\n    . \"$HOME/.mavenrc\"\n  fi\nfi\n"
+	libexec := filepath.Join(dir, "Cellar", "maven", "3.10.3", "libexec", "bin", "mvn")
+	launcher := filepath.Join(dir, "Cellar", "maven", "3.10.3", "bin", "mvn")
+	upstream := filepath.Join(dir, "apache-maven", "bin", "mvn")
+	writeFiles(t, dir, map[string]string{
+		"Cellar/maven/3.10.3/libexec/bin/mvn": "#!/bin/sh\n" + fmt.Sprintf(rcBlock, "/opt/homebrew/etc/mavenrc"),
+		"Cellar/maven/3.10.3/bin/mvn":         "#!/bin/bash\nJAVA_HOME=\"${JAVA_HOME:-/opt/jdk}\" exec \"" + libexec + "\"  \"$@\"\n",
+		"apache-maven/bin/mvn":                "#!/bin/sh\n" + fmt.Sprintf(rcBlock, "/usr/local/etc/mavenrc"),
+	})
+	link := filepath.Join(dir, "mvn")
+	if err := os.Symlink(launcher, link); err != nil {
+		t.Skip(err)
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         []string
+	}{
+		{"Homebrew", link, []string{"/opt/homebrew/etc/mavenrc", "/etc/mavenrc"}},
+		{"Maven's own", upstream, []string{"/usr/local/etc/mavenrc", "/etc/mavenrc"}},
+		{"none on PATH", "", []string{"/usr/local/etc/mavenrc", "/etc/mavenrc"}},
+		{"unreadable", filepath.Join(dir, "missing"), []string{"/usr/local/etc/mavenrc", "/etc/mavenrc"}},
+	} {
+		if got := mavenrcFilesOf(tc.script); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
