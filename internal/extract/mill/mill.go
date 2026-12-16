@@ -77,25 +77,22 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// Check the Mill version before running anything: Mill 0.x rejects the
 	// flags used below, and a Mill that does not read the build file
 	// reports its own internals instead of the build.
+	// The Mill that runs: the project's ./mill and mill.bat take
+	// MILL_VERSION over the files that pin a version (Mill 1.4.1's
+	// scripts); a mill on PATH or a given command may not read the pin at
+	// all (Homebrew's launcher runs its own version whatever the build
+	// pins), so it is asked, and the pin stands only when it cannot say.
+	// The lookups follow this version too; the mill-dist row keeps the pin.
 	version, where := millVersion, "pinned in "+relPath(dir, versionFile)
-	projectLauncher := opts.Command == "" && bin != "mill"
-	if env := strings.TrimSpace(os.Getenv("MILL_VERSION")); env != "" && projectLauncher {
-		// The project's ./mill and mill.bat take MILL_VERSION over the
-		// files that pin a version (Mill 1.4.1's scripts).
-		version, where = env, "set by MILL_VERSION"
-	}
-	probed := version == ""
-	if probed {
-		version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
-	}
-	// The Mill that runs, whose coursier the lookups follow: a mill on PATH
-	// or a given command may not read the pin (Homebrew's launcher runs its
-	// own version whatever the build pins), so it is asked.
-	ran := version
-	if !probed && !projectLauncher {
-		if v := probeMillVersion(ctx, bin, dir); v != "" {
-			ran = v
+	if opts.Command == "" && bin != "mill" {
+		if env := strings.TrimSpace(os.Getenv("MILL_VERSION")); env != "" {
+			version, where = env, "set by MILL_VERSION"
 		}
+		if version == "" {
+			version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
+		}
+	} else if v := probeMillVersion(ctx, bin, dir); v != "" {
+		version, where = v, "reported by "+bin+" --version"
 	}
 	if version != "" {
 		if err := checkSupported(version, where); err != nil {
@@ -156,7 +153,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		// The version of the Mill that runs: how the build's coursier sends
 		// credentials and retries requests depends on it. The mill-dist row
 		// keeps the pinned one.
-		ToolVersion: ran,
+		ToolVersion: version,
 		Root:        dir,
 		Warnings:    warnings,
 	}
