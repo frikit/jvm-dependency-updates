@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -209,7 +211,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	// The version of the scala-cli that runs: how its coursier sends
 	// credentials and retries requests depends on it.
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), ToolVersion: probeVersion(ctx, bin, root), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), ToolVersion: launcherVersion(bin, root), Root: root, Modules: []model.Module{m}, Warnings: b.warnings}
 	if !opts.SkipBuildConfig {
 		extract.AddCredentials(p, b.credentials...)
 	}
@@ -217,23 +219,54 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
-// probeVersion is the version bin reports (scala-cli version
-// --cli-version, which prints only it; checked with 1.19.0), "" when it
-// does not run. Tests replace it.
-var probeVersion = runVersion
+// launcherVersion is the version of the scala-cli that bin (run in root)
+// starts, "" when its files do not tell. Tests replace it.
+var launcherVersion = staticVersion
 
-func runVersion(ctx context.Context, bin, dir string) string {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := extract.Command(ctx, dir, bin, "version", "--cli-version")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if cmd.Run() != nil {
+// scalaCliVersionLine is the line of scala-cli's launcher script
+// (scala-cli.sh) that names the version it downloads and runs.
+var scalaCliVersionLine = regexp.MustCompile(`(?m)^SCALA_CLI_VERSION="?([0-9][^"\s]*)"?\s*$`)
+
+// homebrewCellar is the path of a scala-cli Homebrew installed: its
+// version, then an optional revision.
+var homebrewCellar = regexp.MustCompile(`/Cellar/scala-cli/([0-9][^/_]*)(?:_[0-9]+)?/`)
+
+// staticVersion reads the version of the scala-cli that bin starts from
+// its files, without running it, as for every file-based build: the
+// launcher script's SCALA_CLI_VERSION, or the Homebrew Cellar folder the
+// command resolves to. "" otherwise (a native binary elsewhere), which the
+// lookups take as the latest scala-cli.
+func staticVersion(bin, root string) string {
+	path := bin
+	switch {
+	case filepath.IsAbs(path):
+	case strings.ContainsAny(path, `/\`):
+		path = filepath.Join(root, path)
+	default:
+		var err error
+		if path, err = exec.LookPath(bin); err != nil {
+			return ""
+		}
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	if m := homebrewCellar.FindStringSubmatch(filepath.ToSlash(path)); m != nil {
+		return m[1]
+	}
+	f, err := os.Open(path)
+	if err != nil {
 		return ""
 	}
-	v := strings.TrimSpace(out.String())
-	if v == "" || strings.ContainsAny(v, " \n") || v[0] < '0' || v[0] > '9' {
+	defer f.Close()
+	head := make([]byte, 16<<10)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if !bytes.HasPrefix(head, []byte("#!")) {
 		return ""
 	}
-	return v
+	if m := scalaCliVersionLine.FindSubmatch(head); m != nil {
+		return string(m[1])
+	}
+	return ""
 }

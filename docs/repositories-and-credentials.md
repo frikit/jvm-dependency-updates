@@ -2033,10 +2033,12 @@ download is checked against its own launcher's checksum), read from the
 URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
 version gets a warning and rules_jvm_external's own (from the sources of
 6.7, 6.10 and 7.3; not run). A version jvmup does not know
-(Bazel and bleep builds, a Pants build that pins none, a scala-cli that
-does not run, a model without one) is taken as the latest. For scala-cli,
-it is the version `scala-cli version --cli-version` reports, of
-`--command` or the `scala-cli` on `PATH`.
+(Bazel and bleep builds, a Pants build that pins none, a scala-cli whose
+version its files do not tell, a model without one) is taken as the
+latest. For scala-cli, it is read, without running it, from the
+`scala-cli` of `--command` or on `PATH`: the `SCALA_CLI_VERSION` of a
+launcher script (`scala-cli.sh`), or the Homebrew Cellar folder it
+resolves to.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
