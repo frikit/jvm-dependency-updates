@@ -312,3 +312,74 @@ func TestIntegrationScalafmtCredentials(t *testing.T) {
 		})
 	}
 }
+
+// A ProjectRef to another build loads that build's meta-build too. The
+// export keeps the root build's plugins, names the other build's projects
+// apart from this build's, and looks scalafmt up for this build's projects
+// only, with the resolvers sbt-scalafmt 2.5.6 uses (#48).
+func TestIntegrationMultiBuild(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, tc := range []struct {
+		sbt, other, ivyURL, plugin string
+		names                      []string
+	}{
+		// sbt 1 allows a project of another build with the same name.
+		{"1.11.7", "core", `url("https://ivy.example.com/r/")`, "sbt-scalafmt_2.12_1.0",
+			[]string{"root", "core", "other", "core in ../other", metaModule, scalafmtModule, "scalafmt (sbt-scalafmt, core)"}},
+		// sbt 2 refuses it: their output folders overlap.
+		{"2.1.1", "lib", `new java.net.URI("https://ivy.example.com/r/").toURL`, "sbt-scalafmt_sbt2_3",
+			[]string{"root", "core", "other-root", "lib", metaModule, scalafmtModule, "scalafmt (sbt-scalafmt, core)"}},
+	} {
+		t.Run(tc.sbt, func(t *testing.T) {
+			base := t.TempDir()
+			for file, content := range map[string]string{
+				"app/project/build.properties":   "sbt.version=" + tc.sbt + "\n",
+				"app/project/plugins.sbt":        `addSbtPlugin("org.scalameta" % "sbt-scalafmt" % "2.5.6")` + "\n",
+				"app/.scalafmt.conf":             "version = 3.8.3\nrunner.dialect = scala213\n",
+				"other/project/build.properties": "sbt.version=" + tc.sbt + "\n",
+				"other/build.sbt":                "lazy val " + tc.other + ` = project.settings(resolvers += "b" at "https://b.example.com/m2/")` + "\n",
+				"app/build.sbt": `lazy val core = project.settings(resolvers += "a" at "https://a.example.com/m2/", resolvers += Resolver.url("ivyr", ` + tc.ivyURL + `)(Resolver.ivyStylePatterns))
+lazy val otherRef = ProjectRef(file("../other"), "` + tc.other + `")
+lazy val root = (project in file(".")).aggregate(core).dependsOn(otherRef)
+`,
+			} {
+				path := filepath.Join(base, filepath.FromSlash(file))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := Extractor{}.Extract(context.Background(), filepath.Join(base, "app"), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			repos := map[string][]string{}
+			for _, m := range p.Modules {
+				names = append(names, m.Name)
+				for _, r := range m.Repositories {
+					repos[m.Name] = append(repos[m.Name], r.ID)
+				}
+			}
+			if !reflect.DeepEqual(names, tc.names) {
+				t.Errorf("modules %q, want %q", names, tc.names)
+			}
+			var meta []string
+			for _, m := range p.Modules {
+				if m.Name == metaModule {
+					meta = artifacts(m.Dependencies)
+				}
+			}
+			if !slices.Contains(meta, tc.plugin+":2.5.6") {
+				t.Errorf("meta-build %v, want %s:2.5.6", meta, tc.plugin)
+			}
+			if got := repos["scalafmt (sbt-scalafmt, core)"]; !reflect.DeepEqual(got, []string{"central", "a"}) {
+				t.Errorf("scalafmt for core asks %v", got)
+			}
+		})
+	}
+}

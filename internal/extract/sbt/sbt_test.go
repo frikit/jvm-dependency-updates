@@ -378,11 +378,13 @@ func TestScalafmtPerRepositories(t *testing.T) {
 			want: map[string][]string{scalafmtModule: {"sub"}}},
 		{name: "2.6: every resolver", plugin: "2.6.2", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{sub, ivyRepo}}},
 			want: map[string][]string{scalafmtModule: {"sub", "ivyr"}}},
-		// Projects of the same name in two builds are told apart (#43).
-		{name: "same name in another build", modules: []rawModule{{Name: "app", Root: true, Repositories: []rawRepo{central}},
+		// sbt-scalafmt formats the projects of the build whose meta-build
+		// has it, with that build's .scalafmt.conf: a project of another
+		// build (a ProjectRef) is not formatted with this one (#48).
+		{name: "another build", modules: []rawModule{{Name: "app", Root: true, Build: fileURI(real), Repositories: []rawRepo{central}},
 			{Name: "core", Build: fileURI(real), Repositories: []rawRepo{central, sub}},
 			{Name: "core", Build: other, Repositories: []rawRepo{sub}}},
-			want: map[string][]string{scalafmtModule: {"central"}, "scalafmt (sbt-scalafmt, core)": {"central", "sub"}, "scalafmt (sbt-scalafmt, core in ../other)": {"sub"}}},
+			want: map[string][]string{scalafmtModule: {"central"}, "scalafmt (sbt-scalafmt, core)": {"central", "sub"}}},
 		{name: "one set", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central}}, {Name: "app", Root: true, Repositories: []rawRepo{central}}},
 			want: map[string][]string{scalafmtModule: {"central"}}},
 		{name: "a subproject's own", modules: []rawModule{{Name: "core", Repositories: []rawRepo{central, sub}}, {Name: "app", Root: true, Repositories: []rawRepo{central}},
@@ -536,5 +538,42 @@ func TestScalafmtProjectCredentials(t *testing.T) {
 				t.Errorf("credential %+v", c)
 			}
 		})
+	}
+}
+
+// A project of another build (a ProjectRef) with the name of a project of
+// this build is named after its build too, relative to the root, so every
+// module has a name of its own; the root build's keep theirs (#48).
+func TestModuleNamesAcrossBuilds(t *testing.T) {
+	dir := t.TempDir()
+	// sbt gives canonical paths; the folder jvmup was given may be a link.
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := fileURI(real)
+	sibling := func(name string) string { return fileURI(filepath.Join(filepath.Dir(real), name)) }
+	raw := rawExport{SbtVersion: "1.11.7", Modules: []rawModule{
+		{Name: "root", Root: true, Build: root},
+		{Name: "core", Build: root},
+		{Name: "core", Build: sibling("other")},
+		{Name: "core", Build: "git:https://git.example.com/lib.git#main"},
+		{Name: "lib", Build: sibling("other")},
+		{Name: "util", Build: sibling("one")},
+		{Name: "util", Build: sibling("two")},
+		{Name: "plain"},
+	}}
+	// Without a root project, the root build is dir's.
+	if got := rootBuild(real, &rawExport{}); got != root {
+		t.Errorf("rootBuild %q, want %q", got, root)
+	}
+	p := toModel(dir, &raw)
+	var got []string
+	for _, m := range p.Modules {
+		got = append(got, m.Name)
+	}
+	want := []string{"root", "core", "core in ../other", "core in git:https://git.example.com/lib.git#main", "lib", "util in ../one", "util in ../two", "plain", metaModule}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("modules %q, want %q", got, want)
 	}
 }

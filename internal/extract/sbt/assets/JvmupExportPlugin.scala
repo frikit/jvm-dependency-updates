@@ -10,6 +10,14 @@ object JvmupExportPlugin extends AutoPlugin {
   override def trigger = allRequirements
   override def requires = plugins.JvmPlugin
 
+  // The meta-build of every build in the run (a ProjectRef to another build
+  // brings that build's) compiles its own JvmupMeta, and the command may come
+  // from any of them: each build keeps its own JSON in this setting, and the
+  // command reads the root build's.
+  val jvmupMeta = SettingKey[String]("jvmupMeta", "The meta-build of this build, as JSON, for jvmupExport.")
+
+  override def buildSettings = Seq(jvmupMeta := JvmupMeta.json)
+
   override def globalSettings = Seq(
     commands += Command.single("jvmupExport") { (s0: State, out: String) =>
       var s = s0
@@ -68,7 +76,7 @@ object JvmupExportPlugin extends AutoPlugin {
         "sbtVersion" -> JvmupJson.q(e.get(sbtVersion)),
         "warnings" -> warnings.map(JvmupJson.q).mkString("[", ",", "]"),
         "modules" -> modules.mkString("[", ",", "]"),
-        "meta" -> JvmupMeta.json
+        "meta" -> JvmupExportPlugin.rootMeta(e)
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
@@ -77,6 +85,15 @@ object JvmupExportPlugin extends AutoPlugin {
       s
     }
   )
+
+  // The root build's meta-build, from its jvmupMeta, looked up by name: the
+  // key of another build's plugin is another instance. This plugin's own
+  // JvmupMeta when there is none.
+  def rootMeta(e: Extracted): String =
+    try e.structure.index.keyMap.get("jvmupMeta").flatMap { k =>
+      (BuildRef(e.structure.root) / SettingKey(k.asInstanceOf[AttributeKey[String]])).get(e.structure.data)
+    }.getOrElse(JvmupMeta.json)
+    catch { case NonFatal(_) => JvmupMeta.json }
 }
 
 // The repository credentials sbt resolved, written to a file jvmup created

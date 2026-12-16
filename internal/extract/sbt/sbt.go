@@ -223,8 +223,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 // was asked when sbt formatted that subproject (observed with sbt 1.12.15
 // and sbt-scalafmt 2.6.2). So there is one lookup per set of repositories
 // among the projects: the root project's first, in scalafmtModule, and
-// each other set in a module named after its first project (and its
-// build, when a project of another build has the same name). An export
+// each other set in a module named after its first project. An export
 // without projects uses the meta-build's repositories.
 //
 // sbt-scalafmt before 2.6 hands scalafmt-dynamic only the Maven resolvers
@@ -297,43 +296,18 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 		}
 		sets = append(sets, set{project, r, creds})
 	}
-	builds := map[string]int{}
-	for _, m := range raw.Modules {
-		builds[m.Name]++
-	}
-	// sbt gives canonical paths.
-	base := dir
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		base = real
-	}
-	label := func(m rawModule) string {
-		if builds[m.Name] < 2 || m.Build == "" {
-			return m.Name
-		}
-		u, err := url.Parse(m.Build)
-		if err != nil || u.Scheme != "file" {
-			return m.Name + " in " + m.Build
-		}
-		p := u.Path
-		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-			p = p[1:] // file:/C:/x/ on Windows
-		}
-		b := filepath.FromSlash(p)
-		if rel, err := filepath.Rel(base, b); err == nil {
-			b = rel
-		}
-		if b == "." {
-			return m.Name
-		}
-		return m.Name + " in " + filepath.ToSlash(b)
-	}
+	// Only the projects of the root build: another build's (a ProjectRef)
+	// are formatted with that build's plugins and .scalafmt.conf.
+	root := rootBuild(dir, raw)
 	for _, m := range raw.Modules {
 		if m.Root {
-			add(label(m), m.Repositories, own[projectKey(m.Build, m.Name)])
+			add(m.Name, m.Repositories, own[projectKey(m.Build, m.Name)])
 		}
 	}
 	for _, m := range raw.Modules {
-		add(label(m), m.Repositories, own[projectKey(m.Build, m.Name)])
+		if m.Build == "" || m.Build == root {
+			add(m.Name, m.Repositories, own[projectKey(m.Build, m.Name)])
+		}
 	}
 	if len(sets) == 0 {
 		add("", raw.Meta.Repositories, nil)
@@ -372,6 +346,17 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 	}
 }
 
+// rootBuild returns the URI of the build jvmup runs in: the root project's
+// build, else dir's.
+func rootBuild(dir string, raw *rawExport) string {
+	for _, m := range raw.Modules {
+		if m.Root && m.Build != "" {
+			return m.Build
+		}
+	}
+	return fileURI(dir)
+}
+
 // fileURI is the URI sbt gives the build in folder dir: file:/C:/x/ on
 // Windows.
 func fileURI(dir string) string {
@@ -380,6 +365,44 @@ func fileURI(dir string) string {
 		p = "/" + p
 	}
 	return "file:" + strings.TrimSuffix(p, "/") + "/"
+}
+
+// moduleNames returns the module name of each project: its name, and for a
+// project of another build (a ProjectRef) whose name another project has,
+// also its build, relative to dir for a folder: "core in ../other". sbt 1
+// allows such projects; sbt 2 refuses them (overlapping output folders).
+func moduleNames(dir string, raw *rawExport) []string {
+	count := map[string]int{}
+	for _, m := range raw.Modules {
+		count[m.Name]++
+	}
+	root := rootBuild(dir, raw)
+	// sbt gives canonical paths.
+	base := dir
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		base = real
+	}
+	names := make([]string, len(raw.Modules))
+	for i, m := range raw.Modules {
+		names[i] = m.Name
+		if count[m.Name] < 2 || m.Build == "" || m.Build == root {
+			continue
+		}
+		build := m.Build
+		if u, err := url.Parse(m.Build); err == nil && u.Scheme == "file" {
+			p := u.Path
+			if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:] // file:/C:/x on Windows
+			}
+			build = filepath.FromSlash(p)
+			if rel, err := filepath.Rel(base, build); err == nil {
+				build = rel
+			}
+			build = filepath.ToSlash(build)
+		}
+		names[i] = m.Name + " in " + build
+	}
+	return names
 }
 
 // scalafmtPlugin returns the version of sbt-scalafmt in the meta-build, or
@@ -449,9 +472,10 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		Warnings:      raw.Warnings,
 	}
 	// Local project coordinates are not looked up.
-	for _, m := range raw.Modules {
+	names := moduleNames(dir, raw)
+	for i, m := range raw.Modules {
 		mod := model.Module{
-			Name:               m.Name,
+			Name:               names[i],
 			ScalaVersion:       m.ScalaVersion,
 			ScalaBinaryVersion: m.ScalaBinaryVersion,
 			Repositories:       repos(m.Repositories, ivy(m.UseCoursier)),
