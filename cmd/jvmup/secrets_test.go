@@ -2,12 +2,18 @@ package main
 
 import (
 	"encoding/base64"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/report"
 )
 
 // A build tool that prints a settings.xml password and a -D password of
@@ -50,5 +56,51 @@ func TestKnownSecretsLeaveNoOutput(t *testing.T) {
 				t.Errorf("%q: %q in the output\n%s%s", args, s, r.stdout, r.stderr)
 			}
 		}
+	}
+}
+
+// A known secret in a report field is masked before Markdown escapes it:
+// escaped, `|` and `<` would hide it from the mask, and the rendered table
+// would show it again (#46).
+func TestMarkdownReportMasksBeforeEscaping(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	const pass = "pa|ss<w>rd\\1"
+	redact.Secret(pass)
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "maven", Warnings: []string{"server said " + pass}, Modules: []model.Module{}}
+	r := &check.Report{Project: p, Errors: []string{"error " + pass}, Results: []check.Result{{
+		Module: "app " + pass, Status: "unchecked", Reason: "denied for " + pass,
+		Dependency: model.Dependency{Group: "com.example", Artifact: "lib", Version: "1"}}}}
+	var out strings.Builder
+	if err := writeReport(&out, r, "markdown", report.Options{ShowCurrent: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{"pa|ss", "pa\\|ss", "ss&lt;w", "rd\\\\1"} {
+		if strings.Contains(out.String(), form) {
+			t.Errorf("%q in\n%s", form, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), "server said \\*\\*\\*") && !strings.Contains(out.String(), "server said ***") {
+		t.Errorf("no mask in\n%s", out.String())
+	}
+}
+
+// Colour is decided on the real stdout, not on the buffer the report is
+// rendered into for masking: a Windows console that cannot process escapes
+// gets none (#46).
+func TestReportColorAskedOfStdout(t *testing.T) {
+	var out strings.Builder
+	var asked []io.Writer
+	saved := colorSupported
+	colorSupported = func(w io.Writer) bool { asked = append(asked, w); return false }
+	t.Cleanup(func() { colorSupported = saved })
+	r := &check.Report{Project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: "maven", Modules: []model.Module{}}, Results: []check.Result{{
+		Module: "app", Status: "outdated", Patch: "1.0.1", Latest: "1.0.1",
+		Dependency: model.Dependency{Group: "com.example", Artifact: "lib", Version: "1.0.0"}}}}
+	if err := writeReport(&out, r, "text", report.Options{Color: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "\x1b[") || len(asked) != 1 || asked[0] != io.Writer(&out) {
+		t.Errorf("asked %v; output %q", asked, out.String())
 	}
 }

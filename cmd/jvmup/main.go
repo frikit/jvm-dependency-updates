@@ -395,9 +395,17 @@ func writeFailure(stdout io.Writer, tool, dir, modelFile string, err error) {
 	writeReport(stdout, r, "json", report.Options{})
 }
 
+// colorSupported is report.ColorSupported; tests replace it.
+var colorSupported = report.ColorSupported
+
 // writeReport writes the report r in format to stdout without the secrets
 // jvmup knows the values of: in a JSON report, in its strings.
 func writeReport(stdout io.Writer, r *check.Report, format string, opts report.Options) error {
+	// Asked of stdout: on Windows that turns a console's escape processing
+	// on, which the buffer cannot.
+	if opts.Color && format != "markdown" && format != "json" {
+		opts.Color = colorSupported(stdout)
+	}
 	var b bytes.Buffer
 	if err := report.Write(&b, r, format, opts); err != nil {
 		return err

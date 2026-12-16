@@ -120,6 +120,11 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 	return err
 }
 
+// ColorSupported reports whether ANSI colours can be written to w, and on
+// a Windows console turns their processing on. A caller that renders into a
+// buffer first asks it of the real destination.
+func ColorSupported(w io.Writer) bool { return colorSupported(w) }
+
 // CheckFormat reports an error for a format Write does not know. The empty
 // format is text.
 func CheckFormat(format string) error {
@@ -392,7 +397,9 @@ func textRows(b *bytes.Buffer, rows []check.Result) {
 
 var markdownEscapes = strings.NewReplacer("\\", "\\\\", "|", "\\|", "\r\n", " ", "\n", " ", "\r", " ", "<", "&lt;", ">", "&gt;")
 
-func escape(s string) string { return markdownEscapes.Replace(s) }
+// escape masks the secrets jvmup knows (redact.Values) and escapes s for
+// Markdown. The mask comes first: an escaped secret no longer matches it.
+func escape(s string) string { return markdownEscapes.Replace(redact.Values(s)) }
 
 func markdown(b *bytes.Buffer, name string, rows []check.Result) {
 	fmt.Fprintf(b, "## %s\n\n", escape(name))
