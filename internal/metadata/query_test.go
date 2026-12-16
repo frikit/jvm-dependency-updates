@@ -127,3 +127,43 @@ func TestRedirectSendsNoReferer(t *testing.T) {
 		})
 	}
 }
+
+// Two declarations of one repository, one with a credential parameter in
+// its URL and one without, do not share a lookup: in either order each gets
+// what the server answers it, metadata and POM alike (#46).
+func TestQueryCredentialDeclarationsDoNotShareLookups(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.RequestURI(), "SECRETTOK") {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.RequestURI(), ".pom") {
+			w.Write([]byte(`<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1.0</version></project>`))
+			return
+		}
+		w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+	}))
+	t.Cleanup(srv.Close)
+	p := model.Project{Tool: "sbt", ToolVersion: "1.9.9", Modules: []model.Module{
+		{Name: "with", Repositories: []model.Repository{{ID: "corp", URL: srv.URL + "/m2?token=SECRETTOK"}}},
+		{Name: "without", Repositories: []model.Repository{{ID: "corp", URL: srv.URL + "/m2"}}}}}
+	extract.MoveUserinfo(&p)
+	with, without := p.Modules[0].Repositories[0], p.Modules[1].Repositories[0]
+	if with.URL != without.URL || with.ID != without.ID {
+		t.Fatalf("declarations %+v and %+v", with, without)
+	}
+	for _, order := range [][]model.Repository{{with, without}, {without, with}} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.9.9", Build: p.Build})
+		for _, r := range order {
+			versions, err := c.Versions(t.Context(), r, "g", "a")
+			pom, pomErr := c.pom(t.Context(), r, "g", "a", "1.0")
+			if r.QueryCredentials != "" {
+				if err != nil || len(versions) != 1 || pom == nil || pomErr != nil {
+					t.Errorf("with the token, first %q: %v, %v; POM %v, %v", order[0].QueryCredentials, versions, err, pom != nil, pomErr)
+				}
+			} else if versions != nil || pom != nil {
+				t.Errorf("without the token, first %q: %v, %v; POM %v, %v", order[0].QueryCredentials, versions, err, pom != nil, pomErr)
+			}
+		}
+	}
+}

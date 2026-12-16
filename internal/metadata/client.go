@@ -324,7 +324,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	// The ID is part of the key: two IDs on one URL may carry different credentials.
 	// So is the way the tool reads it: Ivy and coursier may share a
 	// repository and send its credentials differently.
-	k := key{fmt.Sprint(repo.ChallengeCharset) + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
+	k := key{fmt.Sprint(repo.ChallengeCharset) + ":" + repoKey(repo), group, artifact}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -792,4 +792,12 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		return nil, nil
 	}
 	return rel, nil
+}
+
+// repoKey names what a lookup in repo is sent with: the ID (two IDs on one
+// URL may carry different credentials), the layout, the URL, and whether
+// this declaration had credentials in its URL (another of the same
+// repository may not, model.Repository.URLUserinfo).
+func repoKey(repo model.Repository) string {
+	return fmt.Sprint(repo.URLUserinfo) + ":" + repo.QueryCredentials + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/")
 }

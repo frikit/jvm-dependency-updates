@@ -48,7 +48,7 @@ func (c *Client) pom(ctx context.Context, repo model.Repository, group, artifact
 			return nil, errors.New("invalid Maven coordinate")
 		}
 	}
-	k := pomKey{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact, version}
+	k := pomKey{repoKey(repo), group, artifact, version}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
