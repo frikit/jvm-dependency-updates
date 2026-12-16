@@ -16,6 +16,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -112,12 +113,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	cmd := mavenCmd(ctx, root, command, settings, plugin+":effective-pom", "-Doutput="+output, "-Dverbose")
 	var tail extract.Tail
 	var key keyLine
-	cmd.Stdout = io.MultiWriter(&tail, &key)
+	sinks := io.MultiWriter(&tail, &key)
 	if opts.Log != nil {
-		cmd.Stdout = io.MultiWriter(&tail, &key, opts.Log)
+		sinks = io.MultiWriter(&tail, &key, opts.Log)
 	}
-	cmd.Stderr = cmd.Stdout
-	if err := run(cmd); err != nil {
+	// Redacted before the tail cuts it (redact.Writer).
+	out := redact.NewWriter(sinks)
+	cmd.Stdout, cmd.Stderr = out, out
+	err = run(cmd)
+	out.Close(err != nil)
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines))
 		}

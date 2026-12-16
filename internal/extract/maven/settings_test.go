@@ -14,6 +14,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 type fakeRun struct {
@@ -372,7 +373,7 @@ func TestBuildError(t *testing.T) {
 }
 
 // The error of a real export: key line first, the log tail after it, no
-// secret; the output still streams to the log as it is.
+// secret; the output still streams to the log, redacted.
 func TestExportFailureLeadsWithKeyLine(t *testing.T) {
 	root, command, _ := fakeMavenBuild(t, nil)
 	t.Setenv("JVMUP_FAKE_FAIL", parentOutput)
@@ -386,7 +387,7 @@ func TestExportFailureLeadsWithKeyLine(t *testing.T) {
 		!strings.Contains(msg, filepath.Join(os.Getenv("HOME"), ".m2", "settings.xml")+" does not exist") {
 		t.Errorf("error:\n%s", msg)
 	}
-	if log.String() != parentOutput {
+	if log.String() != redact.Text(parentOutput) || strings.Contains(log.String(), "s3cret") {
 		t.Errorf("log %q", log.String())
 	}
 }

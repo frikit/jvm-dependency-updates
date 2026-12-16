@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // waitDelay bounds how long run waits for the output pipes to close after the
@@ -47,11 +48,16 @@ func runMillEnv(ctx context.Context, dir, bin string, log io.Writer, env []strin
 		var stdout bytes.Buffer
 		stderr := &tail{}
 		cmd.Stdout = &stdout
-		cmd.Stderr = stderr
+		var sinks io.Writer = stderr
 		if log != nil {
-			cmd.Stderr = io.MultiWriter(log, stderr)
+			sinks = io.MultiWriter(log, stderr)
 		}
+		// The log and the tail of errors, redacted before the tail cuts
+		// it (redact.Writer).
+		output := redact.NewWriter(sinks)
+		cmd.Stderr = output
 		err := run(cmd)
+		output.Close(err != nil)
 		if err != nil && attempt == 1 && ctx.Err() == nil && strings.Contains(stderr.String(), launchFailed) {
 			if log != nil {
 				fmt.Fprintln(log, "jvmup: the Mill daemon did not start; trying again")

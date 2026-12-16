@@ -20,6 +20,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 //go:embed assets/JvmupExportPlugin.scala
@@ -157,13 +158,17 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.Stdin = nil
+	var sinks io.Writer = &logBuf
 	if opts.Log != nil {
-		cmd.Stdout = io.MultiWriter(opts.Log, &logBuf)
-	} else {
-		cmd.Stdout = &logBuf
+		sinks = io.MultiWriter(opts.Log, &logBuf)
 	}
-	cmd.Stderr = cmd.Stdout
-	if err := run(cmd); err != nil {
+	// The log and its tail, redacted before the tail cuts it
+	// (redact.Writer).
+	output := redact.NewWriter(sinks)
+	cmd.Stdout, cmd.Stderr = output, output
+	err = run(cmd)
+	output.Close(err != nil)
+	if err != nil {
 		return nil, fmt.Errorf("sbt export failed: %v\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
 	}
 	data, err := os.ReadFile(out)

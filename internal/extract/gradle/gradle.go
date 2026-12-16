@@ -65,12 +65,15 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	cmd := extract.Command(ctx, root, command, append(args, ":help")...)
 	var tail extract.Tail
-	cmd.Stdout = &tail
+	var sinks io.Writer = &tail
 	if opts.Log != nil {
-		cmd.Stdout = io.MultiWriter(&tail, opts.Log)
+		sinks = io.MultiWriter(&tail, opts.Log)
 	}
-	cmd.Stderr = cmd.Stdout
+	// Redacted before the tail cuts it (redact.Writer).
+	out := redact.NewWriter(sinks)
+	cmd.Stdout, cmd.Stderr = out, out
 	runErr := run(cmd)
+	out.Close(runErr != nil)
 	if runErr != nil && ctx.Err() != nil {
 		runErr = ctx.Err()
 	}

@@ -262,22 +262,47 @@ func TestRefusedPluginRepositoryNoFallback(t *testing.T) {
 	}
 }
 
-// The build tool's output that --verbose shows loses the userinfo of the
-// URLs it quotes, line by line, however the writes split it.
-func TestRedactingWriter(t *testing.T) {
-	var out strings.Builder
-	w := &redactingWriter{w: &out}
-	for _, chunk := range []string{"> searched maven(http://u:s3", "cret@127.0.0.1/m2)\nok https://a@", "h/x", ""} {
-		if n, err := w.Write([]byte(chunk)); n != len(chunk) || err != nil {
-			t.Fatal(n, err)
+// The reverse: a refused library repository leaves a plugin missing from
+// the complete plugin repositories missing, not unchecked with the library
+// list's reason (#46), before and after jvmup export.
+func TestRefusedLibraryRepositoryLeavesPluginsAlone(t *testing.T) {
+	e2eHome(t, nil)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	data, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "maven", "modules": []any{map[string]any{
+		"name":               "app",
+		"repositories":       []any{map[string]string{"id": "corp", "url": "https://user:12/s3cret@lib.example.com/m2"}},
+		"pluginRepositories": []any{map[string]string{"id": "plugins", "url": srv.URL + "/m2"}},
+		"dependencies": []any{
+			map[string]string{"group": "org.e2e", "artifact": "lib", "version": "1.0"},
+			map[string]string{"group": "org.e2e", "artifact": "plugin", "version": "1.0", "kind": "plugin"},
+		},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(model, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exp := cli(t, "export", "--model", model)
+	if exp.code != 0 || strings.Contains(exp.stdout+exp.stderr, "s3cret") {
+		t.Fatalf("export: exit %d\n%s%s", exp.code, exp.stdout, exp.stderr)
+	}
+	exported := filepath.Join(t.TempDir(), "exported.json")
+	if err := os.WriteFile(exported, []byte(exp.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{model, exported} {
+		r := cli(t, "check", "--model", m, "--format", "json", "--timeout", "10s")
+		var report e2eResult
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatalf("%v: exit %d\n%s%s", err, r.code, r.stdout, r.stderr)
 		}
-	}
-	if got := out.String(); got != "> searched maven(http://127.0.0.1/m2)\n" {
-		t.Errorf("before flush %q", got)
-	}
-	w.flush()
-	w.flush()
-	if got := out.String(); got != "> searched maven(http://127.0.0.1/m2)\nok https://h/x" {
-		t.Errorf("%q", got)
+		why := "jvmup did not search repository https://lib.example.com/m2: a password in its URL may have changed its host"
+		if len(report.Results) != 2 || report.Results[0].Status != "unchecked" || !strings.Contains(report.Results[0].Reason, why) ||
+			report.Results[1].Status != "missing" || strings.Contains(report.Results[1].Reason, why) {
+			t.Errorf("%s: results %+v", filepath.Base(m), report.Results)
+		}
 	}
 }

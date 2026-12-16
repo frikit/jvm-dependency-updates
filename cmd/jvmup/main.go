@@ -5,7 +5,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
@@ -402,17 +400,21 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
 	}
 	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
+	var log *redact.Writer
 	if c.verbose {
 		// The build tool's output may quote a repository URL with its
-		// userinfo.
-		log := &redactingWriter{w: stderr}
-		defer log.flush()
+		// userinfo, or a JVM startup line a password.
+		log = redact.NewWriter(stderr)
 		opts.Log = log
 	}
 	if isTerminal(stderr) {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
 	}
 	p, err := chosen.Extract(ctx, dir, opts)
+	if log != nil {
+		// A build that failed or was stopped may have been cut short.
+		log.Close(err != nil || ctx.Err() != nil)
+	}
 	if err != nil {
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
@@ -512,33 +514,4 @@ func isTerminal(w io.Writer) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
-
-// redactingWriter writes each line to w without the userinfo of the URLs it
-// quotes (redact.Text), for the build tool's output with --verbose. A line
-// waits for its end, or for flush.
-type redactingWriter struct {
-	mu  sync.Mutex
-	w   io.Writer
-	buf []byte
-}
-
-func (r *redactingWriter) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.buf = append(r.buf, p...)
-	if i := bytes.LastIndexByte(r.buf, '\n'); i >= 0 {
-		io.WriteString(r.w, redact.Text(string(r.buf[:i+1])))
-		r.buf = r.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-func (r *redactingWriter) flush() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.buf) > 0 {
-		io.WriteString(r.w, redact.Text(string(r.buf)))
-		r.buf = nil
-	}
 }
