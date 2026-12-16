@@ -70,7 +70,9 @@ var javaOptions = []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIO
 // and stop when it returns an error: then no cache of the tests' own can be
 // set up, and the tools would write to the developer's.
 func Use() (done func(), err error) {
-	if os.Getenv("JVMUP_INTEGRATION") != "1" || os.Getenv("CI") != "" {
+	// CI machines are thrown away after each run (GitHub Actions sets
+	// CI=true).
+	if os.Getenv("JVMUP_INTEGRATION") != "1" || onCI(os.Getenv("CI")) {
 		return func() {}, nil
 	}
 	// Without a user cache folder, a private cache (choose).
@@ -86,12 +88,9 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	// each build; the tests' builds run without one, whatever the cache.
 	strip(daemonProperties, getenv, setenv)
 	setenv("GRADLE_OPTS", strings.TrimSpace(withoutProperties(getenv("GRADLE_OPTS"), daemonProperties)+" -Dorg.gradle.daemon=false"))
-	if getenv("COURSIER_CACHE") != "" {
-		return func() {}, nil
-	}
 	// An argument file may choose another cache, and it is not ours to edit.
 	if slices.ContainsFunc(jvmArgs(getenv("JDK_JAVA_OPTIONS")), func(arg string) bool { return strings.HasPrefix(unquote(arg), "@") }) {
-		return nil, fmt.Errorf("testcache: JDK_JAVA_OPTIONS reads an argument file, which may choose another cache: unset it, or set COURSIER_CACHE, for integration tests")
+		return nil, fmt.Errorf("testcache: JDK_JAVA_OPTIONS reads an argument file, which may choose another cache: unset it for integration tests")
 	}
 	home, release, err := choose(root)
 	if err != nil {
@@ -132,6 +131,11 @@ func withoutProperties(opts string, properties []string) string {
 		return opts
 	}
 	return strings.Join(kept, " ")
+}
+
+// onCI reports whether a CI variable says the run is on a CI machine.
+func onCI(ci string) bool {
+	return strings.EqualFold(ci, "true") || ci == "1"
 }
 
 // unquote returns a JVM argument without its quotes, as the JVM reads it.

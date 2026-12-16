@@ -106,20 +106,22 @@ func TestUse(t *testing.T) {
 }
 
 // A cache the developer chose is used as it is and never pruned.
-func TestUseKeepsTheDevelopersChoice(t *testing.T) {
+func TestUseReplacesTheDevelopersCache(t *testing.T) {
 	mine := t.TempDir()
-	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": "-Dorg.gradle.daemon=true -Dcoursier.cache=" + mine,
-		"JDK_JAVA_OPTIONS": "@" + filepath.Join(mine, "java.options")}
+	root := plainDir(t)
+	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": "-Dorg.gradle.daemon=true -Dcoursier.cache=" + mine}
 	get, set := fakeEnv(env)
 	mkdirs(t, filepath.Join(mine, "http", "127.0.0.1%3A2"))
-	ok(use(t.TempDir(), runtime.GOOS, get, set, noSbt))()
-	if env["COURSIER_CACHE"] != mine || env["SBT_OPTS"] != "" || !exists(filepath.Join(mine, "http", "127.0.0.1%3A2")) ||
-		env["JDK_JAVA_OPTIONS"] != "@"+filepath.Join(mine, "java.options") {
-		t.Fatalf("env %v", env)
-	}
-	// Gradle still runs without a daemon.
-	if env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" || env["_JAVA_OPTIONS"] != "-Dcoursier.cache="+mine {
+	done := ok(use(root, runtime.GOOS, get, set, noSbt))
+	if env["COURSIER_CACHE"] != filepath.Join(root, "coursier", "cache") || env["_JAVA_OPTIONS"] != "" {
 		t.Errorf("env %v", env)
+	}
+	if env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" {
+		t.Errorf("GRADLE_OPTS %q", env["GRADLE_OPTS"])
+	}
+	done()
+	if !exists(filepath.Join(mine, "http", "127.0.0.1%3A2")) {
+		t.Error("touched the developer's cache")
 	}
 }
 
@@ -147,6 +149,7 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	t.Setenv("SBT_OPTS", "")
 	t.Setenv("CI", "")
 	os.Unsetenv("CI")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
 	for _, v := range []string{"", "0", "true"} {
 		t.Setenv("JVMUP_INTEGRATION", v)
 		ok(Use())()
@@ -160,8 +163,7 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	if os.Getenv("COURSIER_CACHE") != "" {
 		t.Error("CI set COURSIER_CACHE")
 	}
-	t.Setenv("CI", "")
-	os.Unsetenv("CI")
+	t.Setenv("CI", "false")
 	ok(Use())()
 	if os.Getenv("COURSIER_CACHE") != filepath.Join(base, "jvmup-integration-tests", "coursier", "cache") {
 		t.Errorf("COURSIER_CACHE %q", os.Getenv("COURSIER_CACHE"))

@@ -73,12 +73,12 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   cannot be locked, each test process uses a private cache in the temp
   folder instead; if that cannot be made either (a temp folder with a
   space: set `TMPDIR`), the integration tests stop rather than use your
-  cache. A `COURSIER_CACHE` you set is used as it is. Tests that run Maven
+  cache. A `COURSIER_CACHE` you set is replaced for the run. Tests that run Maven
   against a test repository give it a local repository of their own (a
   `mvnw` in the build passes it to your Maven on its command line), and the
   tests that run Mill keep its daemon in the build's own `out` folder and
   stop it. Gradle runs without a daemon (`-Dorg.gradle.daemon=false` in
-  `GRADLE_OPTS`, also with your own `COURSIER_CACHE`). CI skips all this.
+  `GRADLE_OPTS`). CI (`CI=true`) skips all this.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.
