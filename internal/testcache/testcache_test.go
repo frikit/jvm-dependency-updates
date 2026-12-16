@@ -4,8 +4,10 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -35,6 +37,25 @@ func mkdirs(t *testing.T, paths ...string) {
 	}
 }
 
+// plainDir is a temp folder with no space in its path, as the shared cache
+// needs; a TMPDIR with a space falls back to /tmp.
+func plainDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if !strings.ContainsAny(dir, " \t") {
+		return dir
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("temp folder has a space")
+	}
+	dir, err := os.MkdirTemp("/tmp", "testcache-")
+	if err != nil {
+		t.Skip("no space-free temp folder:", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func exists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
@@ -44,7 +65,7 @@ func exists(p string) bool {
 // servers' entries there are pruned, at the start (a killed run's) and at
 // the end, where file locks exist.
 func TestUse(t *testing.T) {
-	root := t.TempDir()
+	root := plainDir(t)
 	home := filepath.Join(root, "coursier")
 	cache := filepath.Join(home, "cache")
 	stale := filepath.Join(cache, "http", "127.0.0.1%3A1")
@@ -97,7 +118,7 @@ func TestUseKeepsTheDevelopersChoice(t *testing.T) {
 
 // Only JVMUP_INTEGRATION=1 off CI changes anything.
 func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
-	base := t.TempDir()
+	base := plainDir(t)
 	userCacheDir = func() (string, error) { return base, nil }
 	defer func() { userCacheDir = os.UserCacheDir }()
 	t.Setenv("COURSIER_CACHE", "")
@@ -126,38 +147,58 @@ func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 }
 
 // A process uses a private cache, removed at the end, when the shared one is
-// reached through a link, has a space in its path or cannot be locked.
+// reached through a link or junction, is not a folder, has a space in its
+// path or cannot be locked, or when there is no user cache folder.
 func TestPrivateCache(t *testing.T) {
 	mine := t.TempDir()
 	mkdirs(t, filepath.Join(mine, "127.0.0.1%3A2"))
-	linkedRoot := t.TempDir()
-	mkdirs(t, filepath.Join(linkedRoot, "coursier", "cache"))
-	if err := os.Symlink(mine, filepath.Join(linkedRoot, "coursier", "cache", "http")); err != nil {
-		t.Skip("no symbolic links:", err)
+	roots := map[string]func(t *testing.T) string{
+		"link": func(t *testing.T) string {
+			root := plainDir(t)
+			mkdirs(t, filepath.Join(root, "coursier", "cache"))
+			if err := os.Symlink(mine, filepath.Join(root, "coursier", "cache", "http")); err != nil {
+				t.Skip("no symbolic links:", err)
+			}
+			return root
+		},
+		"junction": func(t *testing.T) string {
+			if runtime.GOOS != "windows" {
+				t.Skip("Windows")
+			}
+			root := plainDir(t)
+			mkdirs(t, filepath.Join(root, "coursier", "cache"))
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(root, "coursier", "cache", "http"), mine).CombinedOutput(); err != nil {
+				t.Fatalf("mklink: %v\n%s", err, out)
+			}
+			return root
+		},
+		"not a folder": func(t *testing.T) string {
+			root := plainDir(t)
+			mkdirs(t, filepath.Join(root, "coursier"))
+			if err := os.WriteFile(filepath.Join(root, "coursier", "cache"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		},
+		"space": func(t *testing.T) string { return filepath.Join(t.TempDir(), "with space") },
+		"locked": func(t *testing.T) string {
+			if runtime.GOOS == "windows" {
+				t.Skip("no file locks")
+			}
+			root := plainDir(t)
+			mkdirs(t, filepath.Join(root, "lock"))
+			return root
+		},
+		"no user cache folder": func(*testing.T) string { return "" },
 	}
-	unlockable := t.TempDir()
-	mkdirs(t, filepath.Join(unlockable, "lock"))
-	// A junction is not a folder to Lstat on Windows: neither is a file.
-	notFolder := t.TempDir()
-	mkdirs(t, filepath.Join(notFolder, "coursier"))
-	if err := os.WriteFile(filepath.Join(notFolder, "coursier", "cache"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for name, root := range map[string]string{
-		"not a folder": notFolder,
-		"link":         linkedRoot,
-		"space":        filepath.Join(t.TempDir(), "with space"),
-		"locked":       unlockable,
-	} {
-		if name == "locked" && runtime.GOOS == "windows" {
-			continue
-		}
+	for name, makeRoot := range roots {
 		t.Run(name, func(t *testing.T) {
+			root := makeRoot(t)
 			env := map[string]string{}
 			get, set := fakeEnv(env)
 			done := ok(use(root, runtime.GOOS, get, set, noSbt))
 			cache := env["COURSIER_CACHE"]
-			if strings.HasPrefix(cache, root) || !strings.HasPrefix(env["SBT_OPTS"], "-Dsbt.coursier.home=") {
+			if root != "" && strings.HasPrefix(cache, root) || cache == "" || !strings.HasPrefix(env["SBT_OPTS"], "-Dsbt.coursier.home=") {
 				t.Fatalf("env %v", env)
 			}
 			done()
@@ -176,7 +217,7 @@ func TestPruneOnlyAlone(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no file locks: never pruned")
 	}
-	root := t.TempDir()
+	root := plainDir(t)
 	entry := filepath.Join(root, "coursier", "cache", "http", "127.0.0.1%3A1")
 	mkdirs(t, entry)
 	other, err := lock(filepath.Join(root, "lock"))
@@ -248,16 +289,21 @@ func TestTestHost(t *testing.T) {
 	}
 }
 
-// JVM options of the developer's that choose another cache are left out.
+// JVM options of the developer's that choose another cache are left out,
+// each whole argument as HotSpot reads it; the others stay as written.
 func TestUseDropsCacheOptions(t *testing.T) {
 	env := map[string]string{
-		"JAVA_TOOL_OPTIONS": "-Xmx1g -Dsbt.coursier.home=/mine", "JDK_JAVA_OPTIONS": `"-Dcoursier.cache=/mine"`,
-		"JAVA_OPTS": "-Dhttp.proxyHost=p",
+		"JAVA_TOOL_OPTIONS": `-Dsbt.coursier.home="/tmp/My Cache" -Xmx1g`, "JDK_JAVA_OPTIONS": `"-Dcoursier.cache=/mine"`,
+		"_JAVA_OPTIONS": "-Dcoursier.cache=/mine  -Da='x  y'", "JAVA_OPTS": "-Dhttp.proxyHost=p  -Xss4m",
 	}
 	get, set := fakeEnv(env)
-	ok(use(t.TempDir(), runtime.GOOS, get, set, noSbt))()
-	if env["JAVA_TOOL_OPTIONS"] != "-Xmx1g" || env["JDK_JAVA_OPTIONS"] != "" || env["JAVA_OPTS"] != "-Dhttp.proxyHost=p" {
-		t.Errorf("env %v", env)
+	ok(use(plainDir(t), runtime.GOOS, get, set, noSbt))()
+	if env["JAVA_TOOL_OPTIONS"] != "-Xmx1g" || env["JDK_JAVA_OPTIONS"] != "" || env["_JAVA_OPTIONS"] != "-Da='x  y'" ||
+		env["JAVA_OPTS"] != "-Dhttp.proxyHost=p  -Xss4m" {
+		t.Errorf("env %q", env)
+	}
+	if got := jvmArgs(" -Da=\"b c\"\t'-Dd=e f'x -g "); !slices.Equal(got, []string{`-Da="b c"`, `'-Dd=e f'x`, "-g"}) {
+		t.Errorf("jvmArgs %q", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -53,13 +54,24 @@ func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 		`<parent><groupId>` + group + `</groupId><artifactId>corp-parent</artifactId><version>1.0</version><relativePath/></parent>` +
 		`<artifactId>app</artifactId></project>`})
 
-	// Maven before 3.3.1 reads no maven.config: MAVEN_ARGS too (Maven 3.9),
-	// and MAVEN_OPTS, which every Maven reads, with ~/.mavenrc skipped so
-	// it cannot replace them.
+	// Maven before 3.3.1 reads no maven.config, and a system property from
+	// the environment (MAVEN_OPTS, _JAVA_OPTIONS) could name another local
+	// repository: the build's mvnw, which jvmup runs, passes it to the
+	// installed Maven on its command line, where it wins on every version.
+	// MAVEN_ARGS tells jvmup's own reading of the build.
 	local := "-Dmaven.repo.local=.m2-local"
+	mvn, err := exec.LookPath("mvn")
+	if err != nil {
+		t.Skip("no mvn on PATH")
+	}
+	launcher, wrapper := "mvnw", "#!/bin/sh\nexec '"+mvn+"' "+local+` "$@"`+"\n"
+	if runtime.GOOS == "windows" {
+		launcher, wrapper = "mvnw.cmd", `@call "`+mvn+`" `+local+" %*\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, launcher), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("MAVEN_ARGS", local)
-	t.Setenv("MAVEN_OPTS", local)
-	t.Setenv("MAVEN_SKIP_RC", "1")
 
 	// Without the settings file: Maven's line first, then the way out.
 	r := cli(t, "export", "--tool", "maven", dir)

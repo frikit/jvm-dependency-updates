@@ -62,11 +62,12 @@ func Use() (done func(), err error) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" || os.Getenv("CI") != "" || os.Getenv("COURSIER_CACHE") != "" {
 		return func() {}, nil
 	}
-	base, err := userCacheDir()
-	if err != nil {
-		return nil, fmt.Errorf("testcache: no user cache folder for the integration tests' coursier cache: %w", err)
+	// Without a user cache folder, a private cache (choose).
+	root := ""
+	if base, err := userCacheDir(); err == nil {
+		root = filepath.Join(base, "jvmup-integration-tests")
 	}
-	return use(filepath.Join(base, "jvmup-integration-tests"), runtime.GOOS, os.Getenv, os.Setenv, exec.LookPath)
+	return use(root, runtime.GOOS, os.Getenv, os.Setenv, exec.LookPath)
 }
 
 func use(root, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) (func(), error) {
@@ -80,8 +81,9 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	setenv("COURSIER_CACHE", filepath.Join(home, "cache"))
 	// JVM options of the developer's that choose another cache: the sbt
 	// launcher passes JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS after SBT_OPTS,
-	// and Mill and scala-cli read them too.
-	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS"} {
+	// HotSpot applies _JAVA_OPTIONS after the command line, and Mill and
+	// scala-cli read them too.
+	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS"} {
 		if opts, ok := withoutCacheProperties(getenv(name)); ok {
 			setenv(name, opts)
 		}
@@ -90,19 +92,56 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	return release, nil
 }
 
-// withoutCacheProperties drops the cache properties from JVM options; ok
-// reports whether there were any.
+// withoutCacheProperties drops the cache properties from JVM options, each
+// whole argument as HotSpot reads it (quotes group, as in "-Da=b c"), and
+// keeps the other arguments as written; ok reports whether there were any.
 func withoutCacheProperties(opts string) (string, bool) {
 	var kept []string
 	dropped := false
-	for _, opt := range strings.Fields(opts) {
-		if slices.ContainsFunc(cacheProperties, func(p string) bool { return strings.HasPrefix(strings.Trim(opt, `"'`), p) }) {
+	for _, arg := range jvmArgs(opts) {
+		value := strings.NewReplacer(`"`, "", "'", "").Replace(arg)
+		if slices.ContainsFunc(cacheProperties, func(p string) bool { return strings.HasPrefix(value, p) }) {
 			dropped = true
 			continue
 		}
-		kept = append(kept, opt)
+		kept = append(kept, arg)
 	}
-	return strings.Join(kept, " "), dropped
+	if !dropped {
+		return opts, false
+	}
+	return strings.Join(kept, " "), true
+}
+
+// jvmArgs splits JVM options from the environment as HotSpot does: at
+// whitespace outside single or double quotes. Each argument is returned as
+// written, quotes included.
+func jvmArgs(opts string) []string {
+	var args []string
+	start, quote := -1, rune(0)
+	for i, r := range opts {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			if start < 0 {
+				start = i
+			}
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
+			if start >= 0 {
+				args = append(args, opts[start:i])
+				start = -1
+			}
+		case start < 0:
+			start = i
+		}
+	}
+	if start >= 0 {
+		args = append(args, opts[start:])
+	}
+	return args
 }
 
 // choose returns the coursier home folder this process uses (its cache is
@@ -111,7 +150,7 @@ func withoutCacheProperties(opts string) (string, bool) {
 func choose(root string) (home string, release func(), err error) {
 	home = filepath.Join(root, "coursier")
 	cache := filepath.Join(home, "cache")
-	if !strings.ContainsAny(root, " \t") && os.MkdirAll(root, 0o755) == nil &&
+	if root != "" && !strings.ContainsAny(root, " \t") && os.MkdirAll(root, 0o755) == nil &&
 		!linked(root, filepath.Join(cache, "http")) && !linked(root, filepath.Join(cache, "https")) {
 		if f, err := lock(filepath.Join(root, "lock")); err == nil {
 			// Entries of an earlier run that was killed: the next run's
@@ -139,7 +178,7 @@ func choose(root string) (home string, release func(), err error) {
 			return dir, func() { os.RemoveAll(dir) }, nil
 		}
 	}
-	return "", nil, fmt.Errorf("testcache: %s cannot be used (a link, a space in its path, or no lock) and no private cache could be made in %s: set TMPDIR to a folder without a space", root, strings.Join(tempBases(), " or "))
+	return "", nil, fmt.Errorf("testcache: the shared cache %q cannot be used (no user cache folder, a link, a space in its path, or no lock) and no private cache could be made in %s: set TMPDIR to a folder without a space", root, strings.Join(tempBases(), " or "))
 }
 
 // pinSbt puts -Dsbt.coursier.home and -Dcoursier.cache in SBT_OPTS: sbt
