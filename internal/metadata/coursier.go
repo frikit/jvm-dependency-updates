@@ -20,6 +20,7 @@ type coursierCredential struct {
 	username, password string
 	realm              string
 	httpsOnly          bool
+	httpsOnlySet       bool // https-only written in the entry
 	auto               bool // false: never matched by host
 	passOnRedirect     bool
 	source             string
@@ -216,6 +217,7 @@ func parseCoursierProperties(text, source string) ([]coursierCredential, []strin
 			if !set {
 				continue
 			}
+			c.httpsOnlySet = c.httpsOnlySet || flag.key == "https-only"
 			switch strings.ToLower(strings.TrimSpace(v)) {
 			case "true":
 				*flag.field = true

@@ -225,6 +225,9 @@ type settings struct {
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
 	hosts             map[string]server
+	// coursierHeld: the tool's coursier sends coursier's credentials only
+	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
+	coursierHeld bool
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -295,6 +298,17 @@ func readSettings(opts Options) (s settings, err error) {
 		return v
 	}
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, lookupEnv)
+	// An entry that does not say https-only takes the default of the
+	// tool's coursier: HTTPS only from 2.1.27, any scheme before
+	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
+	// which sends them over HTTP).
+	httpsOnly := coursierHTTPSOnly(opts.Tool, opts.ToolVersion)
+	for i := range s.coursier {
+		if !s.coursier[i].httpsOnlySet {
+			s.coursier[i].httpsOnly = httpsOnly
+		}
+	}
+	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt"
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
 	// and, from coursier 2.1 (rules_jvm_external 5.0), scala-cli's
@@ -782,8 +796,10 @@ func (s *settings) repoCredentials(repo model.Repository, u *url.URL, declared b
 	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly && !scalafmt {
 		c = hc
 	}
-	// Realm-bound coursier entries wait for a challenge naming the realm.
-	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly {
+	// Realm-bound coursier entries wait for a challenge naming the realm;
+	// a tool that resolves with coursier holds them all back
+	// (coursierAfter).
+	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly && !s.coursierHeld {
 		c = cc
 	}
 	var note string
@@ -985,6 +1001,20 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 		}
 	}
 	return cred, ok, realms
+}
+
+// coursierAfter returns the coursier credential a tool that resolves with
+// coursier sends after a 4xx that may ask for them: the first entry for u
+// without a realm or with the realm of the Basic challenge
+// (DirectCredentials.autoMatches).
+func (s *settings) coursierAfter(u *url.URL, realm string) (server, bool) {
+	for _, cc := range s.coursier {
+		if (cc.realm == "" || cc.realm == realm) && cc.matches(u) {
+			return server{Username: cc.username, Password: cc.password, source: cc.source,
+				passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
+		}
+	}
+	return server{}, false
 }
 
 // coursierFor returns the first coursier credential for u with this realm

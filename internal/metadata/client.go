@@ -25,7 +25,6 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
-	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type Options struct {
@@ -104,7 +103,7 @@ type Client struct {
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// retryableAsks makes a 408 and a 429 also release held-back
-	// credentials (heldOnRetryable).
+	// credentials (coursierReleasesOnRetryable).
 	retryableAsks bool
 	// retry repeats requests the build tool's coursier repeats; nil for
 	// none.
@@ -121,7 +120,6 @@ func (c *Client) init() {
 	c.slots = make(chan struct{}, n)
 	c.lookups = make(map[key]*lookup)
 	var wo wireOptions
-	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
 	c.http.Timeout = c.opts.Timeout
 	if c.http.Timeout <= 0 {
 		c.http.Timeout = 20 * time.Second
@@ -218,6 +216,11 @@ func (c *Client) init() {
 		home, _ = os.UserHomeDir()
 	}
 	c.retry = defaultRetrier(c.opts, &c.settings, home)
+	rje, resolver := "", true
+	if c.settings.bazel != nil {
+		rje, resolver = c.settings.bazel.rje, c.settings.bazel.resolver == "coursier"
+	}
+	c.retryableAsks = coursierReleasesOnRetryable(c.opts.Tool, c.opts.ToolVersion, rje, resolver)
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
@@ -556,7 +559,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if cred.Password != "" {
 		redact.Credentials(cred.Username, cred.Password)
 	}
-	held := cred.held()
+	// Ivy, through the JDK, answers challenges its own way: it is sent
+	// as before.
+	held := cred.held() && !repo.ReadByIvy()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
 	} else {
@@ -668,6 +673,20 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
 		}
+	case !cred.sends() && c.settings.coursierHeld && c.asksForCredentials(resp.StatusCode):
+		// coursier's own credentials, held back by a tool that resolves
+		// with coursier.
+		if cc, ok := c.settings.coursierAfter(u, basicRealm(resp.Header.Values("WWW-Authenticate"))); ok {
+			if cc.Password != "" {
+				redact.Credentials(cc.Username, cc.Password)
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, u, cc); err != nil {
+				return nil, "", err
+			}
+			cred = cc
+		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
 		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
@@ -755,21 +774,11 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 // asksForCredentials reports whether coursier answers a status by sending
 // held-back credentials: any 4xx but 408 (timeout) and 429 (rate limit),
 // so also the 403 or 404 of a repository that hides what it holds; the
-// coursier of an older Mill also sends them after a 408 or 429
-// (heldOnRetryable).
+// coursier before 2.1.26 also sends them after a 408 or 429
+// (coursierReleasesOnRetryable).
 func (c *Client) asksForCredentials(status int) bool {
 	retryable := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 	return status/100 == 4 && (!retryable || c.retryableAsks)
-}
-
-// heldOnRetryable reports whether the tool's coursier sends held-back
-// credentials after a 408 or 429 as well: coursier before 2.1.26, which
-// Mill before 1.3.0 uses (observed with Mill 1.0.0, 1.0.5 and 1.1.0; Mill
-// 1.3.1 and 1.4.1 do not). An unknown Mill version is taken to be a
-// current one.
-func heldOnRetryable(tool, toolVersion string) bool {
-	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
-	return tool == "mill" && v != "" && version.Compare(v, "1.3.0") < 0
 }
 
 // heldNote explains realm-bound credentials that were not sent; realms are

@@ -130,11 +130,28 @@ corp.pass-on-redirect=false
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
   (`http://nexus.internal:8081`, that scheme and port only).
-* `https-only` (default `true`): a bare host is used for HTTPS only; set it
-  to `false`, or write the host with `http://`, for a plain HTTP repository.
+* `https-only`: a bare host is used for HTTPS only; set it to `false`, or
+  write the host with `http://`, for a plain HTTP repository. The default
+  is that of the build tool's coursier: `true` from coursier 2.1.27 (sbt
+  2.1.1, Mill 1.4.0, scala-cli 1.20.0, and for a version jvmup does not
+  know, such as scala-cli's, which no project pins), `false` before
+  (scala-cli 1.19.0 sends them over HTTP, checked against a local server);
+  `true` for builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
-  Basic challenge for that realm (one retry, as coursier does). Entries
-  without a realm are sent with the first request.
+  Basic challenge for that realm (one retry, as coursier does).
+* When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
+  resolve with coursier, an entry goes as coursier sends it: not with the
+  first request, but again after a 4xx that may ask for credentials, for
+  a realm-bound entry only after a Basic challenge for that realm. A 408
+  or 429 is one with coursier before 2.1.26 (Mill before 1.3.0, scala-cli
+  before 1.18.0, sbt 1.x, rules_jvm_external), and is retried without them
+  from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
+  or 401 is asked again with them, a 408 five times without). For other
+  builds, entries without a realm go with the first request. For an sbt
+  build too, although sbt does not send them: with sbt 1.11.7 and 2.1.3,
+  entries given by `COURSIER_CREDENTIALS`, inline or as a file, were not
+  sent, even after a 404 (checked against a local server). jvmup still
+  uses them for a host the build gives no credentials for.
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -147,7 +164,8 @@ export COURSIER_CREDENTIALS="repo.example.com reader:secret
 http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
-Inline entries are HTTPS-only unless the host starts with `http://`. As in
+Inline entries follow the same `https-only` default unless the host starts
+with `http://`. As in
 coursier, one malformed line makes the whole value ignored. An entry or
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
@@ -530,9 +548,14 @@ each project, including entries added in build code, `Credentials(file)`
 files (a missing or unreadable file is skipped, with sbt's own warning),
 `SBT_CREDENTIALS`, global settings in `~/.sbt/<version>/` and the
 meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
-files. The realm is shown in messages only: jvmup sends the credentials
-with the first request to the host. When a host has several, the one without a
-realm, else the first realm in alphabetical order, is used. sbt also
+files, and held back as sbt's coursier does: the first request goes
+without them, and they are sent when the repository answers with a 4xx
+that may ask for them; with a realm, only when that answer is a Basic
+challenge for exactly that realm. sbt 1.x (coursier before 2.1.26) also
+sends them after a 408 or 429; sbt 2 retries those without them (checked
+against a local server with sbt 1.11.7 and 2.1.3, which sent them over
+HTTP as well). When a host has several, the one without a realm, else the
+first realm in alphabetical order, is used. sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
@@ -597,8 +620,10 @@ Your build files are not changed.
   not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
-  or 429; so does jvmup for those versions (checked with Mill 1.0.0,
-  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is that of the Mill that
+  or 429; so does jvmup for those versions, and for every tool whose
+  coursier is older than 2.1.26 (checked with Mill 1.0.0, 1.0.5, 1.1.0,
+  1.3.1 and 1.4.1, sbt 1.11.7 and 2.1.3 and scala-cli 1.19.0; the
+  coursier milestones in sbt 2.0 and scala-cli 1.11 to 1.17 from source). The version is that of the Mill that
   runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION` when it
   is set (the script takes it over the pin), else the one the build pins,
   else the one `mill --version` reports; with a `mill` on `PATH` or

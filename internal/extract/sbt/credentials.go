@@ -90,7 +90,11 @@ func readCredentials(file string) (creds []model.Credential, ok bool) {
 		if c.Realm != "" {
 			source += " (realm " + c.Realm + ")"
 		}
-		cred := model.Credential{Host: h, Username: c.Username, Password: c.Password, Source: source}
+		// lm-coursier holds them back as coursier does an optional
+		// Authentication: the first request goes without them, a 4xx
+		// that may ask for them gets them, and with a realm only a Basic
+		// challenge for that realm (observed with sbt 1.11.7 and 2.1.3).
+		cred := model.Credential{Host: h, Username: c.Username, Password: c.Password, Source: source, Realm: c.Realm, Optional: true}
 		if !slices.ContainsFunc(creds, func(o model.Credential) bool {
 			return o.Host == cred.Host && o.Username == cred.Username && o.Password == cred.Password
 		}) {

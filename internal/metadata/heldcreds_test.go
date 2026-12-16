@@ -1,0 +1,101 @@
+package metadata
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// heldServer answers status to a request without credentials (401 with a
+// Basic challenge for realm Realm) and the metadata to one with them. It
+// records the Authorization header of each request.
+func heldServer(t *testing.T, status int) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, auth)
+		mu.Unlock()
+		if auth == "" {
+			if status == 401 {
+				w.Header().Set("WWW-Authenticate", `Basic realm="Realm"`)
+			}
+			w.WriteHeader(status)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(s.Close)
+	return s, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+// Credentials that sbt's lm-coursier and coursier itself hold back go
+// without the first request and with the one after a 4xx that may ask
+// for them; before coursier 2.1.26 a 408 or 429 is one, from 2.1.26 it is
+// retried without them. Realm-bound ones wait for a Basic challenge for
+// their realm. Observed through a logging repository with sbt 1.11.7 and
+// 2.1.3 (sbt's credentials) and scala-cli 1.19.0 (COURSIER_CREDENTIALS,
+// sent over HTTP: coursier 2.1.26 is not HTTPS-only by default) (#44).
+func TestHeldCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	const auth = "Basic dTpw"
+	sbtCred := func(realm string) []model.Credential {
+		return []model.Credential{{Host: "127.0.0.1", Username: "u", Password: "p", Source: "sbt's credentials", Realm: realm, Optional: true}}
+	}
+	for _, tc := range []struct {
+		name, tool, version string
+		build               []model.Credential
+		coursier            string
+		status              int
+		want                []string
+	}{
+		{"sbt 1.11.7: sent after a 408", "sbt", "1.11.7", sbtCred(""), "", 408, []string{"", auth}},
+		{"sbt 1.11.7: sent after a 429", "sbt", "1.11.7", sbtCred(""), "", 429, []string{"", auth}},
+		{"sbt 1.11.7: sent after a 404", "sbt", "1.11.7", sbtCred(""), "", 404, []string{"", auth}},
+		{"sbt 1.11.7: a realm waits for its challenge", "sbt", "1.11.7", sbtCred("Realm"), "", 408, []string{""}},
+		{"sbt 1.11.7: the realm's challenge", "sbt", "1.11.7", sbtCred("Realm"), "", 401, []string{"", auth}},
+		{"sbt 1.11.7: another realm's challenge", "sbt", "1.11.7", sbtCred("Other"), "", 401, []string{""}},
+		{"sbt 2.1.3: a 408 is retried without them", "sbt", "2.1.3", sbtCred(""), "", 408, []string{"", "", "", "", ""}},
+		{"sbt 2.1.3: sent after a 401", "sbt", "2.1.3", sbtCred(""), "", 401, []string{"", auth}},
+		{"scala-cli 1.19.0: coursier's, after a 404", "scala-cli", "1.19.0", nil, "127.0.0.1 u:p", 404, []string{"", auth}},
+		{"scala-cli 1.19.0: coursier's, a 408 is retried without them", "scala-cli", "1.19.0", nil, "127.0.0.1 u:p", 408, []string{"", "", "", "", ""}},
+		{"scala-cli 1.19.0: coursier's realm, after its challenge", "scala-cli", "1.19.0", nil, "127.0.0.1(Realm) u:p", 401, []string{"", auth}},
+		// The metadata, then the directory listing, both without.
+		{"scala-cli 1.20.0: coursier's, HTTPS only", "scala-cli", "1.20.0", nil, "127.0.0.1 u:p", 404, []string{"", ""}},
+		{"Mill 1.0.6: coursier's, after a 408", "mill", "1.0.6", nil, "127.0.0.1 u:p", 408, []string{"", auth}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			if tc.coursier != "" {
+				t.Setenv("COURSIER_CREDENTIALS", tc.coursier)
+			}
+			s, seen := heldServer(t, tc.status)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version,
+				Build: &model.BuildConfig{Credentials: tc.build}})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+			var got []string
+			for _, a := range seen() {
+				if strings.Contains(a, "dTpw") {
+					a = auth
+				}
+				got = append(got, a)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -21,8 +21,13 @@ import (
 )
 
 func TestReadCredentials(t *testing.T) {
+	// Held back as lm-coursier does, with the realm (#44).
 	cred := func(host, user, pass, source string) model.Credential {
-		return model.Credential{Host: host, Username: user, Password: pass, Source: source}
+		realm := ""
+		if _, r, ok := strings.Cut(source, "(realm "); ok {
+			realm = strings.TrimSuffix(r, ")")
+		}
+		return model.Credential{Host: host, Username: user, Password: pass, Source: source, Realm: realm, Optional: true}
 	}
 	for _, tc := range []struct {
 		name    string

@@ -212,6 +212,38 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool) (cs cou
 	return 0, "", false
 }
 
+// coursierReleasesOnRetryable reports whether the tool's coursier sends
+// held-back credentials after a 408 or 429 as well: every one before
+// 2.1.26 (CacheUrl.is4xx; observed with Mill 1.0.0, 1.0.5 and 1.1.0 and
+// sbt 1.11.7, which do; Mill 1.3.1 and 1.4.1, sbt 2.1.3 and scala-cli
+// 1.19.0 do not).
+func coursierReleasesOnRetryable(tool, toolVersion, bazelRJE string, bazelCoursier bool) bool {
+	cs, _, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier)
+	return ok && cs != cs226
+}
+
+// coursierHTTPSOnly is the https-only default of coursier's credentials
+// for the tool's coursier: true from coursier 2.1.27 (sbt 2.1.1, Mill
+// 1.4.0, scala-cli 1.20.0), false before; true for a tool that does not
+// resolve with coursier, and for an unknown version.
+func coursierHTTPSOnly(tool, toolVersion string) bool {
+	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
+	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
+	switch tool {
+	case "sbt":
+		return !before("2.1.1")
+	case "mill":
+		return !before("1.4.0")
+	case "scala-cli":
+		return !before("1.20.0")
+	case "bleep", "pants", "bazel":
+		// bleep 1.0.0-RC2: 2.1.26; Pants and rules_jvm_external: 2.1.24
+		// at the latest.
+		return false
+	}
+	return true
+}
+
 // retryPolicyFor returns the policy of the tool's version; nil for none.
 // props are the system properties of the JVM coursier runs in, which
 // tune 2.1.25 and later.
