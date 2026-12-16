@@ -1390,11 +1390,28 @@ corp.pass-on-redirect=false
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
   (`http://nexus.internal:8081`, that scheme and port only).
-* `https-only` (default `true`): a bare host is used for HTTPS only; set it
-  to `false`, or write the host with `http://`, for a plain HTTP repository.
+* `https-only`: a bare host is used for HTTPS only; set it to `false`, or
+  write the host with `http://`, for a plain HTTP repository. The default
+  is that of the build tool's coursier: `true` from coursier 2.1.27 (sbt
+  2.1.1, Mill 1.4.0, scala-cli 1.20.0, and for a version jvmup does not
+  know, such as scala-cli's, which no project pins), `false` before
+  (scala-cli 1.19.0 sends them over HTTP, checked against a local server);
+  `true` for builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
-  Basic challenge for that realm (one retry, as coursier does). Entries
-  without a realm are sent with the first request.
+  Basic challenge for that realm (one retry, as coursier does).
+* When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
+  resolve with coursier, an entry goes as coursier sends it: not with the
+  first request, but again after a 4xx that may ask for credentials, for
+  a realm-bound entry only after a Basic challenge for that realm. A 408
+  or 429 is one with coursier before 2.1.26 (Mill before 1.3.0, scala-cli
+  before 1.18.0, sbt 1.x, rules_jvm_external), and is retried without them
+  from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
+  or 401 is asked again with them, a 408 five times without). For other
+  builds, entries without a realm go with the first request. For an sbt
+  build too, although sbt does not send them: with sbt 1.11.7 and 2.1.3,
+  entries given by `COURSIER_CREDENTIALS`, inline or as a file, were not
+  sent, even after a 404 (checked against a local server). jvmup still
+  uses them for a host the build gives no credentials for.
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -1407,7 +1424,8 @@ export COURSIER_CREDENTIALS="repo.example.com reader:secret
 http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
-Inline entries are HTTPS-only unless the host starts with `http://`. As in
+Inline entries follow the same `https-only` default unless the host starts
+with `http://`. As in
 coursier, one malformed line makes the whole value ignored. An entry or
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
@@ -1446,16 +1464,27 @@ turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
 3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` they
 set wherever it reads those variables for a Maven build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
-`net.properties` applies). It does not run them: it reads `/usr/local/etc/mavenrc`,
-`/opt/homebrew/etc/mavenrc`, `/etc/mavenrc` and `~/.mavenrc` in that order,
-and takes only lines that do nothing but assign variables (`NAME=value`,
-`export NAME=value`, several on a line; single and double quotes, `\`
-escapes, `$NAME` and `${NAME}`); in the batch files, `set NAME=value` and
-`set "NAME=value"` with `%NAME%`. Everything else is skipped: conditions
-and loops (with the assignments inside them), command substitution,
-`source` and other commands, functions. A skipped line that names
-`MAVEN_OPTS` or `MAVEN_ARGS` gets a warning, since Maven may then run with
-options jvmup did not see.
+`net.properties` applies). It does not run them. It reads the system
+files the `mvn` on `PATH` sources, from its script (following Homebrew's
+`bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when there is
+none), then `~/.mavenrc`. A project's Maven wrapper runs the
+distribution's own script, which reads `/usr/local/etc/mavenrc`; jvmup
+still reads the files of the `mvn` on `PATH`, which differ only for
+Homebrew on Apple silicon. From each file it takes only lines that do
+nothing but assign variables (`NAME=value`, `export NAME=value`, several
+on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
+outside any block; in the batch files, `set NAME=value` and
+`set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
+block. Everything else is skipped: conditions and loops, on one line or
+several, with the assignments inside them, subshells and `{ }` groups,
+functions, command substitution, `source` and other commands, and
+everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
+file). In a batch file, what `set` changes after `setlocal` (until
+`endlocal`) is used only within that file, as cmd drops it when the file
+ends. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
+gets a warning, since Maven may then run with options jvmup did not see.
+The shell cases were checked against `/bin/sh`; the batch rules come from
+cmd's documented behaviour and were not run on Windows.
 
 **Maven's effective settings.** When jvmup exports a Maven build itself, it
 also asks Maven for its effective settings (`help:effective-settings` with
@@ -1790,9 +1819,14 @@ each project, including entries added in build code, `Credentials(file)`
 files (a missing or unreadable file is skipped, with sbt's own warning),
 `SBT_CREDENTIALS`, global settings in `~/.sbt/<version>/` and the
 meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
-files. The realm is shown in messages only: jvmup sends the credentials
-with the first request to the host. When a host has several, the one without a
-realm, else the first realm in alphabetical order, is used. sbt also
+files, and held back as sbt's coursier does: the first request goes
+without them, and they are sent when the repository answers with a 4xx
+that may ask for them; with a realm, only when that answer is a Basic
+challenge for exactly that realm. sbt 1.x (coursier before 2.1.26) also
+sends them after a 408 or 429; sbt 2 retries those without them (checked
+against a local server with sbt 1.11.7 and 2.1.3, which sent them over
+HTTP as well). When a host has several, the one without a realm, else the
+first realm in alphabetical order, is used. sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
@@ -1857,15 +1891,18 @@ Your build files are not changed.
   not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
-  or 429; so does jvmup for those versions (checked with Mill 1.0.0,
-  1.0.5, 1.1.0, 1.3.1 and 1.4.1). The version is that of the Mill that
+  or 429; so does jvmup for those versions, and for every tool whose
+  coursier is older than 2.1.26 (checked with Mill 1.0.0, 1.0.5, 1.1.0,
+  1.3.1 and 1.4.1, sbt 1.11.7 and 2.1.3 and scala-cli 1.19.0; the
+  coursier milestones in sbt 2.0 and scala-cli 1.11 to 1.17 from source). The version is that of the Mill that
   runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION` when it
   is set (the script takes it over the pin), else the one the build pins,
   else the one `mill --version` reports; with a `mill` on `PATH` or
-  `--command`, the one that command's `--version` reports, since
-  Homebrew's launcher runs its own version whatever the build pins. When
-  none is known, jvmup sends them as Mill 1.3.0 and later do. The
-  `mill-dist` row always shows the pinned version.
+  `--command`, the one that command's `--version` reports, else the pin,
+  since Homebrew's launcher runs its own version whatever the build pins
+  (the same version decides whether jvmup supports the Mill). When none
+  is known, jvmup sends them as Mill 1.3.0 and later do. The `mill-dist`
+  row always shows the pinned version.
 * **Redirects.** As coursier does, a redirect drops the credentials of an
   `Authentication`, to the same host too, unless it has
   `passOnRedirect = true` and the new location is `https://`, or
@@ -2650,7 +2687,8 @@ whose coursier reads them:
   `COURSIER_OPTS`, as rules_jvm_external's repository rule sees them (see
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
-* scala-cli: `-D` options in `.scala-jvmopts`, `JAVA_OPTS` and
+* scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
+  its configuration, `JAVA_OPTS` and
   `JDK_JAVA_OPTIONS` (scala-cli also takes `-D` before the sub-command,
   which jvmup cannot see);
 * sbt: only under lm-coursier's shaded names, such as
@@ -2722,7 +2760,11 @@ jvmup uses the proxy the build tool would use:
   request of that repository with 407, and from then on with each of its
   requests, so a proxy that never asks never sees them (observed with
   Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy). jvmup does the
-  same. A proxy with an undefined
+  same, as Apache HttpClient 4.5.14 (that transport) does: it answers only
+  a 407 that offers Basic, sends them from then on only once the proxy
+  accepted them, and again only after a 407 once it rejected them. A
+  proxy that asks for Digest or Negotiate only gets no credentials from
+  jvmup, and the error says so. A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
   Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
   and so does jvmup. A repository that no `settings.xml` proxy serves goes
@@ -2810,7 +2852,7 @@ jvmup uses the proxy the build tool would use:
   the build resolves with what jvmup reads.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
-  `JAVA_TOOL_OPTIONS`, and in:
+  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
@@ -2836,7 +2878,11 @@ jvmup uses the proxy the build tool would use:
     1.4.x when it is older than 2.43; jvmup reads the version from the
     project's `./mill` and glibc's from `ldd --version`, as the script
     does (from the scripts' source; not run on Linux);
-  * scala-cli: `.scala-jvmopts`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`;
+  * scala-cli: `.scala-jvmopts`, the `java.properties` of its
+    configuration (`scala-cli config java.properties …`, in the file
+    `SCALA_CLI_CONFIG` names, else scala-cli's own), `JDK_JAVA_OPTIONS`,
+    `JAVA_OPTS`; its native launcher does not read `JAVA_TOOL_OPTIONS`
+    (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
     `gradle.properties` (the user home wins);
@@ -3140,6 +3186,12 @@ From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
 `net.properties` is the JDK's default: Bazel refuses an install base with
 a changed file ("corrupt installation"), so there is nothing to read
 (`_java_path` in rules_jvm_external's `coursier.bzl`, 6.7, 6.8 and 7.3).
+It finds Bazel's java with the `test` command, so when the repository
+rule's `PATH` holds no `test` (on Windows, no `test.exe` such as Git's),
+it takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
+On Windows the embedded java is `java.exe`, which `test -f …/java` may
+not find even with a `test`; that was not checked (from the source; not
+run on Windows).
 
 Not used: `java.net.useSystemProxies` outside macOS.
 
@@ -3215,8 +3267,18 @@ read that always times out 5 times; Mill as in the table (1.0.6, 1.1.0,
 1.1.10, 1.3.1, 1.4.1). The other rows, and which coursier each tool
 uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 (its `coursierDefault` at each release), bleep, Pants and
-rules_jvm_external. A version jvmup does not know (Pants, Bazel and bleep
-builds, a model without one) is taken as the latest.
+rules_jvm_external. For Pants, the version is the one the `pants`
+launcher runs: `PANTS_VERSION` when it is set and not empty, else
+`[GLOBAL].pants_version` of `pants.toml` (the launcher reads no other
+config file; from scie-pants' source). For Bazel, it is the coursier
+that `COURSIER_URL` names in place of rules_jvm_external's own, with
+`COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
+download is checked against its own launcher's checksum), read from the
+URL (`…/download/v2.1.26/coursier.jar`, `…/2.1.25-M23/…`); a URL without a
+version gets a warning and rules_jvm_external's own (from the sources of
+6.7, 6.10 and 7.3; not run). A version jvmup does not know
+(Bazel and bleep builds, scala-cli, a Pants build that pins none, a model
+without one) is taken as the latest.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
@@ -3254,16 +3316,29 @@ it: sbt reads `lmcoursier.internal.shaded.coursier.*` and ignores
 `-Dcoursier.http-retry-backoff-initial-delay=3s` a 503 is still asked
 again after 1, 2, 4 and 8 s, with the `lmcoursier.internal.shaded.`
 name after 3, 6, 12 and 24 s; Mill 1.4.1 reads `coursier.*`, the same
-check through `JAVA_OPTS`). The variables are read from the environment,
-or for Bazel from the `--repo_env` of its `.bazelrc`; Pants runs
-coursier without them.
+check through `JAVA_OPTS`). scala-cli's native launcher reads them from
+`.scala-jvmopts`, then the `java.properties` of its configuration
+(`scala-cli config java.properties …`), then `JDK_JAVA_OPTIONS` and
+`JAVA_OPTS`, and from `-D` before the sub-command, which jvmup cannot
+see; not from `JAVA_TOOL_OPTIONS`, and `--java-prop` is for the program
+it runs (checked with scala-cli 1.19.0, the same check, one source
+against another). The variables are read from the environment, or for
+Bazel from the `--repo_env` of its `.bazelrc`; Pants runs coursier
+without them. sbt reads them under their own names
+(`COURSIER_MAX_HTTP_RETRY_AFTER=20s` makes sbt 2.1.3 wait out a
+`Retry-After` of 10 s that it otherwise fails at once on, and
+`COURSIER_MAX_THROTTLE_WAIT=3s` makes it give up on a host that answers
+429 after 2 requests instead of 6; checked against a local server, and
+jvmup does the same).
 
 To stay fast, jvmup is bounded where coursier is not: it waits at most
 15 s in all for one request (Mill waits up to a minute for a 429), starts
 no attempt after 30 s (so at the default `--timeout` of 20 s a request
 that times out is tried twice, not 5 times), and once a host used up a
 request's retries, the next requests to it are asked once, until it
-answers without an error. The error says why it stopped, for example
+answers without an error. As in coursier, no request goes to a host while
+its pause runs: one whose pause is longer than jvmup waits fails without
+being sent, saying so. The error says why it stopped, for example
 `metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
 makes)`. Maven and Gradle builds are asked once.
 
@@ -4328,7 +4403,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 | Tool | How it reads the build |
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir, one folder per build (named by the SHA-256 of the build's canonical path): a `ProjectRef` to another build loads that build's meta-build too, each with the injected plugin, so each build keeps its own JSON in a `jvmupMeta` build setting and the command reads the root build's. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. The command also runs `allCredentials` for each project and writes the host, realm, user and password of each entry to `credentials.json`, which jvmup creates empty with mode 0600 next to the model; jvmup puts them in the project's `Build` (never encoded), matched by host. Each project's own `credentials`, in order, go the same way to `project-credentials.json`, for the scalafmt lookups of sbt-scalafmt before 2.6. The JVM's proxy system properties go the same way to `proxy.json`; see [proxies](repositories-and-credentials.md#proxies). |
-| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so the `//|` header of `build.mill` is read instead. Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded), and are not asked for by `jvmup export`. If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). The plugin also writes Mill's default repositories alone, which Mill resolves its own jars and scalafmt from: Mill itself, checked as `com.lihaoyi:mill-dist`, and scalafmt go to a module `mill` with those (`(mill)`, and `(mill-build)` for the meta-build, when the build has a module of that name). With the credentials it also writes the proxy system properties of the JVM it runs in, `java.home` included, which jvmup uses as for Gradle and sbt. Mill below 1.0 is refused before anything runs: the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order; with the project's `./mill` or `mill.bat`, `MILL_VERSION` first), else `mill --version`. The project's `ToolVersion`, which the lookups' credentials and retries follow, is the Mill that runs: a `mill` on `PATH` or `--command` is asked with `--version` even when the build pins one, as Homebrew's launcher ignores the pin; the `mill-dist` row keeps the pinned version. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
+| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON. Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so when the Mill that runs is 1.0.x the `//|` header of `build.mill` is read instead, with `$MILL_VERSION` that Mill's version. Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded), and are not asked for by `jvmup export`. If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). The plugin also writes Mill's default repositories alone, which Mill resolves its own jars and scalafmt from: Mill itself, checked as `com.lihaoyi:mill-dist`, and scalafmt go to a module `mill` with those (`(mill)`, and `(mill-build)` for the meta-build, when the build has a module of that name). With the credentials it also writes the proxy system properties of the JVM it runs in, `java.home` included, which jvmup uses as for Gradle and sbt. Mill below 1.0 is refused before anything runs, by the version of the Mill that runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION`, else the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `./mill --version`; with a `mill` on `PATH` or `--command`, what its `--version` reports, as Homebrew's launcher ignores the pin, else the pin. The project's `ToolVersion`, which the lookups' credentials and retries follow, is that version too; the `mill-dist` row keeps the pinned version. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. |
 | Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2 on Maven 3.6.3 to 3.8; 3.3.0, the last release for older Maven, on Maven 3.2.5 to 3.6.2; the version is the wrapper's when `mvnw` runs, else (also with `--command`) what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.2.5 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows, unless the Maven that runs is older than 3.3.1, which ignores the file (a warning says so). `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version `mvn -v` gave, else the one the super POM's origin comments in the verbose effective POM name (`org.apache.maven:maven-model-builder:3.9.11:super-pom`; Maven 3.6.0 and older write none). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before, the global one from the Maven home `mvn -v` named (`Project.Build.MavenHome`, also set when the model comes from the POM reader), so that `--command` decides it. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. Each build also writes the username and password configured for each of its Maven repositories (project, settings, plugin and buildscript repositories) to its own `credentials*.json`, created with mode 0600 where the file system has POSIX permissions; jvmup matches them to the merged model's repositories by name, or by host where names collide, and puts them in the project's `Build` (never encoded). See [credentials Gradle and sbt resolved](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved). A repository whose credentials the script cannot read on this Gradle version is written, by name and class name only, to `problems*.json` and becomes a warning. The main build writes the JVM's proxy system properties to `proxy.json` (0600); see [proxies](repositories-and-credentials.md#proxies). |
 
