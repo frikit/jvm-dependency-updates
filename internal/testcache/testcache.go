@@ -185,7 +185,8 @@ func choose(root string) (home string, release func(), err error) {
 	return "", nil, fmt.Errorf("testcache: the shared cache %q cannot be used (no user cache folder, a link, a space in its path, or no lock) and no private cache could be made in %s: set TMPDIR to a folder without a space", root, strings.Join(tempBases(), " or "))
 }
 
-// pinSbt puts -Dsbt.coursier.home and -Dcoursier.cache in SBT_OPTS: sbt
+// pinSbt puts -Dsbt.coursier.home, -Dcoursier.cache and -Dmaven.repo.local
+// in SBT_OPTS: sbt
 // takes them over COURSIER_CACHE, also from an SBT_ETC_FILE or sbtopts file,
 // and SBT_OPTS over those (sbt 1.11 and 2.1). On Windows, sbt.bat reads
 // conf/sbtconfig.txt of SBT_HOME, else of its own folder, (proxies, say) only
@@ -205,7 +206,10 @@ func pinSbt(home, goos string, getenv func(string) string, setenv func(string, s
 			opts = sbtConfig(filepath.Join(sbtHome, "conf", "sbtconfig.txt"))
 		}
 	}
-	setenv("SBT_OPTS", strings.TrimSpace(opts+" -Dsbt.coursier.home="+home+" -Dcoursier.cache="+filepath.Join(home, "cache")))
+	// sbt also looks in its Maven local repository (~/.m2/repository) and
+	// leaves folders of the tests' groups there.
+	setenv("SBT_OPTS", strings.TrimSpace(opts+" -Dsbt.coursier.home="+home+" -Dcoursier.cache="+filepath.Join(home, "cache")+
+		" -Dmaven.repo.local="+filepath.Join(home, "m2")))
 }
 
 // sbtConfig returns the options of an sbtconfig.txt file, joined as sbt.bat

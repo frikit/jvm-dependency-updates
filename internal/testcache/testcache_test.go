@@ -73,7 +73,7 @@ func TestUse(t *testing.T) {
 	env := map[string]string{"SBT_OPTS": "-Xmx1g"}
 	get, set := fakeEnv(env)
 	done := ok(use(root, runtime.GOOS, get, set, noSbt))
-	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache ||
+	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache+" -Dmaven.repo.local="+filepath.Join(home, "m2") ||
 		env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" {
 		t.Fatalf("env %v", env)
 	}
@@ -250,7 +250,7 @@ func TestPinSbtWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := func(name string) (string, error) { return filepath.Join(sbtHome, "bin", name), nil }
-	pin := " -Dsbt.coursier.home=/h -Dcoursier.cache=" + filepath.Join("/h", "cache")
+	pin := " -Dsbt.coursier.home=/h -Dcoursier.cache=" + filepath.Join("/h", "cache") + " -Dmaven.repo.local=" + filepath.Join("/h", "m2")
 	otherHome := t.TempDir()
 	mkdirs(t, filepath.Join(otherHome, "conf"))
 	if err := os.WriteFile(filepath.Join(otherHome, "conf", "sbtconfig.txt"), []byte("-Dfrom=sbt_home\n"), 0o644); err != nil {
