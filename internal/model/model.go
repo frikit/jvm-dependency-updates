@@ -133,6 +133,11 @@ type Credential struct {
 	// (internal/metadata decides by tool). extract.MoveUserinfo puts them
 	// here, so that the model never carries them.
 	FromURL string
+	// Query, with FromURL, is the query of that repository's URL as
+	// written, credential parameters included (?access_token=...), which
+	// extract.MoveUserinfo takes out of the model's URL: the lookups send it
+	// in place of the URL's query, where the build tool puts it.
+	Query string
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
@@ -145,7 +150,7 @@ func (c Credential) Equal(o Credential) bool {
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
 		c.ChallengeCharset == o.ChallengeCharset &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
-		c.FromURL == o.FromURL
+		c.FromURL == o.FromURL && c.Query == o.Query
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

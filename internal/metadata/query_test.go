@@ -1,0 +1,81 @@
+package metadata
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// A repository URL with a query: each tool puts it where it was observed
+// to (a logging server, with access_token=SECRETTOK&x=1), and a credential
+// parameter that extract.MoveUserinfo took out of the model's URL goes
+// back, to that repository alone (#46).
+func TestRepositoryURLQueryOnTheWire(t *testing.T) {
+	const query = "access_token=SECRETTOK&x=1"
+	wagon := map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n"}
+	before := "/m2?" + query + "/g/a/maven-metadata.xml"
+	dropped := "/m2/g/a/maven-metadata.xml"
+	for _, tc := range []struct {
+		name, tool, version string
+		project             map[string]string
+		want                string
+	}{
+		{"Gradle 9.9.4", "gradle", "9.9.4", nil, dropped},
+		{"Maven 3.9.11", "maven", "3.9.11", nil, dropped},
+		{"Maven 3.9.11 with Wagon", "maven", "3.9.11", wagon, before},
+		{"Maven 3.8.8", "maven", "3.8.8", nil, before},
+		{"Maven 3.10.3", "maven", "3.10.3", nil, before},
+		{"Maven 4, not measured", "maven", "4.0.0", nil, dropped + "?" + query},
+		{"sbt 1.9.9", "sbt", "1.9.9", nil, before},
+		{"Mill 1.4.1", "mill", "1.4.1", nil, before},
+		{"a tool not measured", "bld", "", nil, dropped + "?" + query},
+	} {
+		for _, moved := range []bool{false, true} {
+			name := tc.name
+			if moved {
+				name += ", moved"
+			}
+			t.Run(name, func(t *testing.T) {
+				var mu sync.Mutex
+				var seen []string
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					seen = append(seen, r.URL.RequestURI())
+					mu.Unlock()
+					http.NotFound(w, r)
+				}))
+				t.Cleanup(srv.Close)
+				dir := t.TempDir()
+				writeFiles(t, dir, tc.project)
+				p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
+					{ID: "corp", URL: srv.URL + "/m2?" + query}}}}}
+				if moved {
+					extract.MoveUserinfo(&p)
+					if got, want := p.Modules[0].Repositories[0].URL, srv.URL+"/m2?x=1"; got != want {
+						t.Fatalf("URL %q, want %q", got, want)
+					}
+				}
+				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version, Build: p.Build})
+				c.Versions(t.Context(), p.Modules[0].Repositories[0], "g", "a")
+				// Another repository on the same URL gets no credential.
+				c.Versions(t.Context(), model.Repository{ID: "other", URL: p.Modules[0].Repositories[0].URL}, "g", "b")
+				mu.Lock()
+				defer mu.Unlock()
+				if len(seen) == 0 || seen[0] != tc.want {
+					t.Errorf("requests %q, want first %q", seen, tc.want)
+				}
+				if i := slices.IndexFunc(seen, func(s string) bool { return strings.Contains(s, "/b/") || strings.HasSuffix(s, "/b") }); i < 0 {
+					t.Errorf("requests %q, none for the other repository", seen)
+				} else if moved && slices.ContainsFunc(seen[i:], func(s string) bool { return strings.Contains(s, "SECRETTOK") }) {
+					t.Errorf("requests %q: the other repository got the token", seen)
+				}
+			})
+		}
+	}
+}

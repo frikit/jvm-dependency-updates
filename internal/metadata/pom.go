@@ -113,7 +113,11 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 		defer f.Close()
 		body = f
 	case u.Host != "" && (u.Scheme == "http" || u.Scheme == "https"):
-		u = u.JoinPath(parts...)
+		query := u.RawQuery
+		if q, ok := c.settings.urlQuery(repo, repo == configured); ok {
+			query = q
+		}
+		u = c.wire.forRepository(repo).under(u, query, false, parts...)
 		select {
 		case c.slots <- struct{}{}:
 		case <-ctx.Done():

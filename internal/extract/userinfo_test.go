@@ -173,6 +173,40 @@ func TestMoveUserinfoConflict(t *testing.T) {
 	}
 }
 
+// Credential parameters of a URL's query leave the model too: the query as
+// written goes to the build's credentials, for that repository alone, with
+// the user information of the same URL (#46).
+func TestMoveUserinfoQueryCredentials(t *testing.T) {
+	p := &model.Project{Modules: []model.Module{{
+		Name: "app",
+		Repositories: []model.Repository{
+			{ID: "corp", URL: "https://repo.example.com/m2?access_token=s3cret&x=1"},
+			{ID: "both", URL: " https://u:p4ss@repo.example.com/b?X=2&Private_Token=s3cret#f "},
+			{ID: "plain", URL: "https://repo.example.com/p?x=1&monkey=2"},
+			{ID: "https://repo.example.com/id?sig=s3cret", URL: "https://repo.example.com/id"},
+		},
+		PluginRepositories: []model.Repository{{ID: "plugins", URL: "https://plugins.example.com/m2?token=s3cret"}},
+	}}}
+	MoveUserinfo(p)
+	m := p.Modules[0]
+	if got := []string{m.Repositories[0].URL, m.Repositories[1].URL, m.Repositories[2].URL, m.Repositories[3].ID, m.PluginRepositories[0].URL}; !slices.Equal(got, []string{
+		"https://repo.example.com/m2?x=1", "https://repo.example.com/b?X=2#f", "https://repo.example.com/p?x=1&monkey=2",
+		"https://repo.example.com/id?sig=***", "https://plugins.example.com/m2"}) {
+		t.Errorf("URLs %q", got)
+	}
+	want := []model.Credential{
+		{RepositoryID: "corp", FromURL: "https://repo.example.com/m2?x=1", Query: "access_token=s3cret&x=1", Source: "the repository URL"},
+		{RepositoryID: "both", Username: "u", Password: "p4ss", FromURL: "https://repo.example.com/b?X=2#f", Query: "X=2&Private_Token=s3cret", Source: "the repository URL"},
+		{RepositoryID: "plugins", FromURL: "https://plugins.example.com/m2", Query: "token=s3cret", Source: "the repository URL"},
+	}
+	if p.Build == nil || !slices.EqualFunc(p.Build.Credentials, want, model.Credential.Equal) {
+		t.Errorf("credentials %#v", p.Build)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "s3cret") {
+		t.Errorf("the model holds a token: %s", data)
+	}
+}
+
 // Every URL MoveUserinfo writes is free of user information, whatever the
 // input.
 func FuzzMoveUserinfo(f *testing.F) {

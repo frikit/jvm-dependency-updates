@@ -18,6 +18,10 @@ import (
 // which is never encoded, as a credential for that repository alone
 // (model.Credential.FromURL); the lookups send them as the build tool sends
 // a URL's user information: percent-decoded, as written or not at all.
+// Credential parameters of a URL's query (?access_token=..., see
+// redact.QueryCredential) leave the model's URL the same way; the query as
+// written goes with them (model.Credential.Query), for the lookups to send
+// where the tool does.
 //
 // A repository whose URL redact.Repository refuses (a password with an
 // unencoded /, ? or # may have given its host) is left out with a warning,
@@ -31,7 +35,7 @@ import (
 // reasons lose the user information of URLs they quote.
 func MoveUserinfo(p *model.Project) {
 	type key struct{ id, url string }
-	type userPass struct{ user, pass string }
+	type userPass struct{ user, pass, query string }
 	found := map[key]userPass{}
 	var order []key
 	conflict := map[key]bool{}
@@ -40,7 +44,7 @@ func MoveUserinfo(p *model.Project) {
 	// refused, and the redacted URLs of those.
 	move := func(repos []model.Repository) (out []model.Repository, refused []string) {
 		for _, r := range repos {
-			if redact.URLHasUserinfo(r.ID) {
+			if redact.URLHasUserinfo(r.ID) || queryCredentials(r.ID) {
 				r.ID = redact.URL(r.ID)
 			}
 			bare, user, pass, ok, err := splitRepositoryURL(r.URL)
@@ -51,14 +55,15 @@ func MoveUserinfo(p *model.Project) {
 				refused = append(refused, re.URL)
 				continue
 			}
-			if ok {
+			query := ""
+			if bare, query = splitQueryCredentials(bare); query != "" || ok {
 				r.URL = bare
 				k := key{r.ID, strings.TrimRight(bare, "/")}
 				switch old, seen := found[k]; {
 				case !seen:
-					found[k] = userPass{user, pass}
+					found[k] = userPass{user, pass, query}
 					order = append(order, k)
-				case old != userPass{user, pass}:
+				case old != userPass{user, pass, query}:
 					conflict[k] = true
 				}
 			}
@@ -95,18 +100,18 @@ func MoveUserinfo(p *model.Project) {
 	}
 	for _, k := range order {
 		if conflict[k] {
-			warnings = append(warnings, fmt.Sprintf("repository %s (%s) is declared with different user information in its URL in different places; jvmup sends none of it: give each repository an ID of its own", k.id, k.url))
+			warnings = append(warnings, fmt.Sprintf("repository %s (%s) is declared with different user information or credentials in its URL in different places; jvmup sends none of them: give each repository an ID of its own", k.id, k.url))
 			continue
 		}
 		c := found[k]
-		if c.user == "" && c.pass == "" {
+		if c.user == "" && c.pass == "" && c.query == "" {
 			continue
 		}
 		if p.Build == nil {
 			p.Build = &model.BuildConfig{}
 		}
 		p.Build.Credentials = append(p.Build.Credentials, model.Credential{
-			RepositoryID: k.id, Username: c.user, Password: c.pass, FromURL: k.url, Source: "the repository URL"})
+			RepositoryID: k.id, Username: c.user, Password: c.pass, FromURL: k.url, Query: c.query, Source: "the repository URL"})
 	}
 	for i, w := range p.Warnings {
 		p.Warnings[i] = redact.Text(w)
@@ -139,4 +144,45 @@ func splitRepositoryURL(raw string) (bare, user, pass string, ok bool, err error
 	}
 	bare, user, pass, ok = redact.SplitUserinfo(trimmed)
 	return bare, user, pass, ok, nil
+}
+
+// splitQueryCredentials takes the credential parameters (redact.
+// QueryCredential) out of the query of the repository URL raw: it returns
+// raw without them, its other parameters kept in their order, and the
+// query as written, or raw and "" when it has none.
+func splitQueryCredentials(raw string) (bare, query string) {
+	trimmed := strings.TrimSpace(raw)
+	head, rest, ok := strings.Cut(trimmed, "?")
+	if !ok || strings.Contains(head, "#") {
+		return raw, ""
+	}
+	q, fragment, hasFragment := strings.Cut(rest, "#")
+	var kept []string
+	found := false
+	for _, p := range strings.Split(q, "&") {
+		name, _, _ := strings.Cut(p, "=")
+		if n, err := url.QueryUnescape(name); err == nil && redact.QueryCredential(n) || redact.QueryCredential(name) {
+			found = true
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if !found {
+		return raw, ""
+	}
+	bare = head
+	if k := strings.Join(kept, "&"); k != "" {
+		bare += "?" + k
+	}
+	if hasFragment {
+		bare += "#" + fragment
+	}
+	return bare, q
+}
+
+// queryCredentials reports whether s, a repository ID that may be a URL,
+// has credential parameters in its query.
+func queryCredentials(s string) bool {
+	_, q := splitQueryCredentials(strings.TrimSpace(s))
+	return q != ""
 }

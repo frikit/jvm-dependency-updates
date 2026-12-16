@@ -63,6 +63,54 @@ type wire struct {
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
+	// query is where the tool puts the query of a repository URL.
+	query queryMode
+}
+
+// queryMode is where a tool puts the query of a repository URL
+// (https://host/m2?x=1) in the URLs it asks for below that repository.
+type queryMode int
+
+const (
+	// queryAfterPath keeps it at the end: https://host/m2/g/a/file?x=1.
+	// Not observed with a tool; what net/url's JoinPath gives, and what
+	// jvmup sends for a tool not measured.
+	queryAfterPath queryMode = iota
+	// queryDropped leaves it out: https://host/m2/g/a/file.
+	queryDropped
+	// queryBeforePath appends the path to the URL as text, so the path
+	// lands in the query: https://host/m2?x=1/g/a/file.
+	queryBeforePath
+)
+
+// under is the URL of parts below repository URL u, whose query is query
+// (u's own or what the build wrote, model.Credential.Query), as the tool
+// asks for it; dir ends it with a slash, for a directory listing.
+func (w wire) under(u *url.URL, query string, dir bool, parts ...string) *url.URL {
+	v := u.JoinPath(parts...)
+	v.RawQuery = query
+	if w.query == queryBeforePath && query != "" {
+		v = &url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+		escaped := make([]string, len(parts))
+		for i, p := range parts {
+			escaped[i] = url.PathEscape(p)
+		}
+		v.RawQuery = query + "/" + strings.Join(escaped, "/")
+		if dir {
+			v.RawQuery += "/"
+		}
+		return v
+	}
+	if w.query == queryDropped {
+		v.RawQuery = ""
+	}
+	if dir {
+		v.Path = strings.TrimRight(v.Path, "/") + "/"
+		if v.RawPath != "" {
+			v.RawPath = strings.TrimRight(v.RawPath, "/") + "/"
+		}
+	}
+	return v
 }
 
 // userinfoMode is how a tool sends the userinfo of a repository URL.
@@ -100,7 +148,22 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// challenge's charset is ignored (observed with 9.9.4).
 		w.basic, w.header, w.proxy = asciiBytes, httpcoreBytes, asciiBytes
 		w.userinfoFirst = true
+		// Gradle leaves the query out (observed with 9.9.4).
+		w.query = queryDropped
 	case "maven":
+		// Wagon (Maven 3.8, and 3.9 with maven.resolver.transport=wagon)
+		// and every transport of Maven 3.10 append the path to the URL as
+		// text; Maven 3.9's own transport leaves the query out (observed
+		// with 3.8.8, 3.9.9, 3.9.11, 3.9.12, 3.9.16, 3.10.2 and 3.10.3).
+		// Maven 4 is not measured.
+		switch {
+		case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") >= 0:
+		case version.Compare(toolVersion, "3.9.0") < 0 || version.Compare(toolVersion, "3.10.0") >= 0 ||
+			wagonTransport(toolVersion, o.maven["maven.resolver.transport"]):
+			w.query = queryBeforePath
+		default:
+			w.query = queryDropped
+		}
 		w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
 		if toolVersion != "" && version.Compare(toolVersion, "3.9.0") < 0 {
 			// Maven 3.8 (Wagon): UTF-8 to the repository, US-ASCII to the
@@ -119,7 +182,14 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// (observed with 1.11.7): the exporter marks those repositories
 		// (forRepository).
 		w.userinfo = userinfoNone
+		// Both append the path to the URL as text (observed with 1.9.9).
+		w.query = queryBeforePath
 	case "mill", "scala-cli", "pants", "bazel":
+		if tool == "mill" {
+			// coursier appends the path to the URL as text (observed with
+			// Mill 1.4.1).
+			w.query = queryBeforePath
+		}
 		// coursier's proxy Authenticator: the JDK's Basic authentication
 		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill, scala-cli
 		// and Bazel (rules_jvm_external 6.7) send userinfo as written; their

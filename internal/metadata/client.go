@@ -598,11 +598,16 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("expected an HTTP(S) or file repository URL")
 	}
-	dir := u.JoinPath(parts...)
+	w := c.wire.forRepository(repo)
+	query := u.RawQuery
+	if q, ok := c.settings.urlQuery(repo, declared); ok {
+		query = q
+	}
+	dir := w.under(u, query, true, parts...)
 	if ivy {
 		return c.listVersions(ctx, repo, declared, dir)
 	}
-	u = u.JoinPath(append(parts, "maven-metadata.xml")...)
+	u = w.under(u, query, false, append(parts, "maven-metadata.xml")...)
 	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
 		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u)
@@ -695,7 +700,6 @@ var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 // S3-style listings all link each revision as "<revision>/").
 func (c *Client) listVersions(ctx context.Context, repo model.Repository, declared bool, dir *url.URL) ([]string, error) {
 	listing := *dir
-	listing.Path = strings.TrimRight(listing.Path, "/") + "/"
 	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
 		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing), cause: err}

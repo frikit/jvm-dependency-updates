@@ -839,12 +839,34 @@ func (s *settings) urlUserinfo(r model.Repository, declared bool) (user, pass st
 	if !declared {
 		return "", "", false
 	}
-	for _, bc := range s.build {
-		if bc.FromURL != "" && bc.RepositoryID == r.ID && strings.TrimRight(bc.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/") {
-			return bc.Username, bc.Password, true
-		}
+	if bc, ok := s.fromURL(r); ok && (bc.Username != "" || bc.Password != "") {
+		return bc.Username, bc.Password, true
 	}
 	return "", "", false
+}
+
+// urlQuery returns the query, as written, of the URL of repository r,
+// whose credential parameters the model's URL lost
+// (model.Credential.Query), when r was declared, not a mirror standing in
+// for it.
+func (s *settings) urlQuery(r model.Repository, declared bool) (string, bool) {
+	if !declared {
+		return "", false
+	}
+	if bc, ok := s.fromURL(r); ok && bc.Query != "" {
+		return bc.Query, true
+	}
+	return "", false
+}
+
+// fromURL returns the credential taken from the URL of repository r.
+func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
+	for _, bc := range s.build {
+		if bc.FromURL != "" && bc.RepositoryID == r.ID && strings.TrimRight(bc.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/") {
+			return bc, true
+		}
+	}
+	return model.Credential{}, false
 }
 
 func fromBuild(bc model.Credential) server {
