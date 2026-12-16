@@ -1,7 +1,9 @@
 // Package testcache gives the coursier-based build tools of a local
 // integration run (sbt, Mill, scala-cli) a cache of the tests' own, so the
-// tests never write to the developer's coursier cache, and runs Gradle
-// without a daemon, so none is left running (#47).
+// tests never write to the developer's coursier cache, runs Gradle without a
+// daemon, so none is left running (#47), and has Mill's daemons stop
+// themselves after a minute without a client, so one whose test never
+// stopped it does not keep running (#55).
 //
 // Integration tests run those tools against local test servers. Left to
 // their defaults, the tools would cache the servers' responses in the
@@ -59,6 +61,16 @@ var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dc
 // daemonProperties start a Gradle daemon, which outlives the tests.
 var daemonProperties = []string{"-Dorg.gradle.daemon="}
 
+// millDaemonProperties choose how long an idle Mill daemon runs, over
+// MILL_SERVER_TIMEOUT_MILLIS (_JAVA_OPTIONS comes after the launcher's
+// -Dmill.server_timeout).
+var millDaemonProperties = []string{"-Dmill.server_timeout="}
+
+// millIdleTimeout is the MILL_SERVER_TIMEOUT_MILLIS of the tests' Mill
+// daemons: longer than the gap between two of jvmup's Mill runs in one
+// export (a daemon that stopped in it is started again, only slower).
+const millIdleTimeout = "60000"
+
 // javaOptions are the environment variables the JVM tools take options from:
 // the sbt launcher passes JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS after
 // SBT_OPTS, HotSpot applies _JAVA_OPTIONS after the command line, and Mill,
@@ -86,6 +98,12 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	// each build; the tests' builds run without one, whatever the cache.
 	strip(daemonProperties, getenv, setenv)
 	setenv("GRADLE_OPTS", strings.TrimSpace(withoutProperties(getenv("GRADLE_OPTS"), daemonProperties)+" -Dorg.gradle.daemon=false"))
+	// A Mill daemon stops itself once no client has used it for this long.
+	// The tests stop theirs in a cleanup and before the go test deadline
+	// (extracttest.RealMill); this bounds how long a daemon outlives a run
+	// stopped some other way, such as by a signal (#55).
+	strip(millDaemonProperties, getenv, setenv)
+	setenv("MILL_SERVER_TIMEOUT_MILLIS", millIdleTimeout)
 	// An argument file may choose another cache, and it is not ours to edit.
 	if slices.ContainsFunc(jvmArgs(getenv("JDK_JAVA_OPTIONS")), func(arg string) bool { return strings.HasPrefix(unquote(arg), "@") }) {
 		return nil, fmt.Errorf("testcache: JDK_JAVA_OPTIONS reads an argument file, which may choose another cache: unset it for integration tests")

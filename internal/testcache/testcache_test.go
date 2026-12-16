@@ -77,7 +77,7 @@ func TestUse(t *testing.T) {
 		t.Errorf("COURSIER_ARCHIVE_CACHE %q", env["COURSIER_ARCHIVE_CACHE"])
 	}
 	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache+" -Dmaven.repo.local="+filepath.Join(home, "m2") ||
-		env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" {
+		env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" || env["MILL_SERVER_TIMEOUT_MILLIS"] != "60000" {
 		t.Fatalf("env %v", env)
 	}
 	prunes := runtime.GOOS != "windows"
@@ -112,7 +112,8 @@ func TestUse(t *testing.T) {
 func TestUseReplacesTheDevelopersCache(t *testing.T) {
 	mine := filepath.Join(t.TempDir(), "my cache")
 	root := plainDir(t)
-	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": `-Dorg.gradle.daemon=true "-Dcoursier.cache=` + mine + `"`}
+	env := map[string]string{"COURSIER_CACHE": mine, "_JAVA_OPTIONS": `-Dorg.gradle.daemon=true "-Dcoursier.cache=` + mine + `" -Dmill.server_timeout=86400000`,
+		"JAVA_OPTS": "-Xmx1g -Dmill.server_timeout=86400000", "MILL_SERVER_TIMEOUT_MILLIS": "86400000"}
 	get, set := fakeEnv(env)
 	mkdirs(t, filepath.Join(mine, "http", "127.0.0.1%3A2"))
 	done := ok(use(root, runtime.GOOS, get, set, noSbt))
@@ -121,6 +122,11 @@ func TestUseReplacesTheDevelopersCache(t *testing.T) {
 	}
 	if env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" {
 		t.Errorf("GRADLE_OPTS %q", env["GRADLE_OPTS"])
+	}
+	// A daemon of the developer's idle time would outlive a run whose
+	// cleanups were skipped.
+	if env["MILL_SERVER_TIMEOUT_MILLIS"] != "60000" || env["JAVA_OPTS"] != "-Xmx1g" {
+		t.Errorf("MILL_SERVER_TIMEOUT_MILLIS %q, JAVA_OPTS %q", env["MILL_SERVER_TIMEOUT_MILLIS"], env["JAVA_OPTS"])
 	}
 	done()
 	if !exists(filepath.Join(mine, "http", "127.0.0.1%3A2")) {
