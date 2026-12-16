@@ -1013,7 +1013,13 @@ parameters, in any case. `https://repo.example/m2?access_token=T&x=1` is
 `https://repo.example/m2?x=1` in the model; the query as written stays
 with jvmup's build credentials, for that repository alone, and messages
 show `access_token=***`, also when the name is percent-encoded
-(`%74oken`). A model saved with `jvmup export` no longer holds the token,
+(`%74oken`). A parameter of any name whose value is itself a URL with
+credentials (`?next=https://cdn.example/m2?token=T`, written or
+percent-encoded) is one of them too: it leaves the model whole, and
+messages mask the credentials in it. Two declarations of one repository,
+one with such parameters and one without, are looked up apart, and a
+coursier mirror matches the URL as written, so a mirror of the bare URL
+leaves the one with the token alone. A model saved with `jvmup export` no longer holds the token,
 and nothing puts it back into the query, but the repository keeps the
 names of its credential parameters (`"queryCredentials": "access_token"`):
 `jvmup check --model` asks that repository without them, and a dependency
@@ -1160,7 +1166,12 @@ they are). It reads them before the build tool runs:
 * coursier, sbt and `~/.netrc` credentials, and Gradle properties whose
   name holds `password`, `passwd`, `passphrase`, `secret`, `token` or
   `apikey`;
-* `JVMUP_REPO_<ID>_PASSWORD`;
+* `JVMUP_REPO_<ID>_PASSWORD`, and the Basic authentication of it with
+  `JVMUP_REPO_<ID>_USERNAME` or the user another source gives;
+* for Maven, the `settings.xml` files every reading of
+  `.mvn/maven.config` selects (Maven before 3.9 splits it at white space,
+  later ones read a line as one argument) until the Maven version is known,
+  then those that version selects;
 * the values of password-like `-D` options in the environment's `*_OPTS`
   and `*_OPTIONS` variables (`JAVA_TOOL_OPTIONS`, `MAVEN_OPTS`,
   `GRADLE_OPTS`, `SBT_OPTS` and the like), `MAVEN_ARGS`,
@@ -1169,8 +1180,11 @@ they are). It reads them before the build tool runs:
   `.mill-opts`;
 
 and, once the build is read, the build's own credentials and the
-userinfo and query credentials of its repository URLs. Each is masked as
-written, percent-encoded (upper- or lower-case hex) and percent-decoded,
+userinfo and query credentials of its repository URLs. Gradle's output
+with `-v` is held until jvmup has read the credentials Gradle resolved for
+the build's repositories (for `jvmup export` too), then passed on without
+them. Each is masked as written, percent-encoded (upper- or lower-case hex)
+and percent-decoded (a query value with `+` as a space too),
 escaped as JSON, in base64, and as the Basic authentication of its user,
 and a value on several lines by each of its lines. A value shorter than 6
 bytes is left alone, since it would mask ordinary words, and so is a
