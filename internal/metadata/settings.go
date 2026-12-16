@@ -301,14 +301,14 @@ func readSettings(opts Options) (s settings, err error) {
 	// An entry that does not say https-only takes the default of the
 	// tool's coursier: HTTPS only from 2.1.27, any scheme before
 	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
-	// which sends them over HTTP).
+	// which sends them over HTTP, and Mill 1.4.1, which does not).
 	httpsOnly := coursierHTTPSOnly(opts.Tool, toolCoursierVersion(opts, &s))
 	for i := range s.coursier {
 		if !s.coursier[i].httpsOnlySet {
 			s.coursier[i].httpsOnly = httpsOnly
 		}
 	}
-	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt"
+	s.coursierHeld = coursierTools[opts.Tool] && opts.Tool != "sbt" && (s.bazel == nil || s.bazel.resolver == "coursier")
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
 	// and, from coursier 2.1 (rules_jvm_external 5.0), scala-cli's

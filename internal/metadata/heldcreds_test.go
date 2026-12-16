@@ -118,3 +118,17 @@ func TestSbtCoursierCredentialsHTTPSOnly(t *testing.T) {
 		}
 	}
 }
+
+// Only Bazel's coursier resolver holds coursier's credentials back; its
+// maven and gradle resolvers read neither coursier's mirrors nor its
+// credentials the way coursier does, and keep jvmup's previous behaviour
+// (#44).
+func TestCoursierHeldBazelResolver(t *testing.T) {
+	unsetEnv(t, "COURSIER_CREDENTIALS", "USE_BAZEL_VERSION")
+	for resolver, want := range map[string]bool{"coursier": true, "maven": false, "gradle": false} {
+		s, err := readSettings(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", Build: &model.BuildConfig{BazelResolver: resolver}})
+		if err != nil || s.coursierHeld != want {
+			t.Errorf("%s: held %v, want %v (%v)", resolver, s.coursierHeld, want, err)
+		}
+	}
+}

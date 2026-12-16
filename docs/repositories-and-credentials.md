@@ -135,7 +135,9 @@ corp.pass-on-redirect=false
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, and for a version jvmup does not know), `false`
   before
-  (scala-cli 1.19.0 sends them over HTTP, checked against a local server);
+  (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
+  but does for the host written `http://127.0.0.1:<port>`; checked against
+  a local server);
   `true` for sbt builds and builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
