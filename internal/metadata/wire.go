@@ -90,7 +90,8 @@ func (w wire) under(u *url.URL, query string, dir bool, parts ...string) *url.UR
 	v := u.JoinPath(parts...)
 	v.RawQuery = query
 	if w.query == queryBeforePath && query != "" {
-		v = &url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+		// The userinfo stays for getOnce, which sends it as the tool does.
+		v = &url.URL{Scheme: u.Scheme, User: u.User, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
 		escaped := make([]string, len(parts))
 		for i, p := range parts {
 			escaped[i] = url.PathEscape(p)

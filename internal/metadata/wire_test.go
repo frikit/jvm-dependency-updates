@@ -825,3 +825,19 @@ func TestRawUserinfo(t *testing.T) {
 		t.Error("an @ in the path is not userinfo")
 	}
 }
+
+// A settings.xml mirror whose URL has both userinfo and a query: Maven
+// 3.10.3 puts the path after the query, and sends the userinfo still
+// (#46).
+func TestMirrorUserinfoWithQuery(t *testing.T) {
+	srv, seen := wireRepo(t, `Basic realm="r"`, "none")
+	mirror := strings.Replace(srv.URL, "://", "://u:p@", 1) + "/m2?x=1"
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><mirrors><mirror><id>m</id><mirrorOf>*</mirrorOf><url>" +
+		mirror + "</url></mirror></mirrors></settings>"})
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	c.Versions(t.Context(), model.Repository{ID: "corp", URL: "https://repo.example/m2"}, "g", "a")
+	if got := seen(); len(got) == 0 || !slices.Equal(got[0], []string{hex.EncodeToString([]byte("u:p"))}) {
+		t.Errorf("Authorization %q, want u:p", got)
+	}
+}
