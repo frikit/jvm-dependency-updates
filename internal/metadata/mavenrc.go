@@ -321,6 +321,14 @@ func shellHeredocs(line string) []heredoc {
 			i, inWord = end, true
 		case c == '#' && !inWord:
 			return out
+		case strings.HasPrefix(line[i:], "$((") || strings.HasPrefix(line[i:], "((") && !inWord:
+			// Arithmetic, where << is a shift.
+			end := strings.Index(line[i:], "))")
+			if end < 0 {
+				return out
+			}
+			i += end + 1
+			inWord = true
 		case c == '<' && strings.HasPrefix(line[i:], "<<") && !strings.HasPrefix(line[i:], "<<<"):
 			i += 2
 			h := heredoc{}
@@ -528,9 +536,9 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// innermost, and those still open end with the file.
 	var locals []map[string]string
 	get := func(n string) string {
-		for i := len(locals); i >= 0; i-- {
+		for i := len(locals) - 1; i >= -1; i-- {
 			vars := rc.vars
-			if i < len(locals) {
+			if i >= 0 {
 				vars = locals[i]
 			}
 			for k, v := range vars {

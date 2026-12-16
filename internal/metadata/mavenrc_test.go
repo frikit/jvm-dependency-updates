@@ -43,6 +43,8 @@ func TestReadMavenrc(t *testing.T) {
 		// (printf of the variables after ". file", CI unset) (#44).
 		{name: "here-documents are not read", user: "cat > /dev/null <<EOF\nMAVEN_OPTS=-Dheredoc=1\nEOF\nMAVEN_ARGS=-q\ncat > /dev/null <<-'END'\n\tMAVEN_OPTS=-Dtabbed=1\n\n# not a comment\n\tEND\ncat <<\"A\" <<B >/dev/null\nJAVA_HOME=/a\nA\nJAVA_HOME=/b\nB\nOTHER=1\n",
 			want: map[string]string{"MAVEN_ARGS": "-q", "OTHER": "1"}},
+		{name: "a shift is not a here-document", user: "X=$((1<<2))\n(( Y = 1<<3 ))\nMAVEN_ARGS=-q\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}},
 		{name: "if followed by a tab", user: "if\t[ -n \"$CI\" ]; then\n  MAVEN_OPTS=-Dci=1\nfi\nOTHER=1\n",
 			want: map[string]string{"OTHER": "1"}, warnings: []string{"~/.mavenrc line 2 sets"}},
 		{name: "if on one line", user: "if [ -n \"$CI\" ]; then MAVEN_OPTS=-Dci=1; fi\nMAVEN_ARGS=-X\n",
@@ -61,6 +63,8 @@ func TestReadMavenrc(t *testing.T) {
 			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{`%USERPROFILE%\mavenrc_pre.bat line 2`}},
 		// Each setlocal starts a scope that endlocal ends, nested; those
 		// still open end with the file (cmd's setlocal documentation).
+		{name: "Windows: the innermost scope first", goos: "windows", bat: "set A=1\r\nsetlocal\r\nset A=2\r\nset B=%A%\r\nendlocal\r\nset MAVEN_ARGS=-%A%\r\n",
+			want: map[string]string{"A": "1", "MAVEN_ARGS": "-1"}},
 		{name: "Windows: nested setlocal", goos: "windows", bat: "setlocal\r\nset A=1\r\nsetlocal\r\nset MAVEN_OPTS=-Dinner=%A%\r\nendlocal\r\nset MAVEN_OPTS=-Douter=%A%\r\nendlocal\r\nset MAVEN_ARGS=-q\r\nsetlocal\r\nsetlocal\r\nendlocal\r\nset JAVA_HOME=C:\\jdk\r\n",
 			want: map[string]string{"MAVEN_ARGS": "-q"}},
 		{name: "Windows: setlocal", goos: "windows", env: map[string]string{"MAVEN_OPTS": "-Da=1"}, bat: "setlocal\r\nset X=2\r\nset MAVEN_OPTS=%MAVEN_OPTS% -Dx=%X%\r\nendlocal\r\nset MAVEN_ARGS=-q\r\n",
