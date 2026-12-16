@@ -143,33 +143,22 @@ func Repository(raw string) (*url.URL, error) {
 }
 
 // nestedUserinfo reports whether s, the path, query or fragment of a
-// repository URL, quotes a URL that may have userinfo: one whose authority
-// (up to /, ?, #, whitespace, a double quote, a backquote or an angle
-// bracket) holds an @, or that runs to an @ without a single quote on the
-// way, as such URLs were read before single quotes counted as userinfo.
-// It is not Text's display pattern, which runs over single quotes to any
-// later @: https://h/m2?next='https://download.example/m2'&to=ops@example.com
-// is searched.
+// repository URL, quotes a URL that may have userinfo: one that runs to an
+// @ as Text reads it, unless its authority (up to /, ? or #) is a host name
+// without a port and a single quote ends the URL after it: Text's display pattern runs
+// over single quotes to any later @, but
+// https://h/m2?next='https://download.example/m2'&to=ops@example.com is
+// searched.
 func nestedUserinfo(s string) bool {
-	if quotedUserinfo.MatchString(s) {
-		return true
-	}
-	for _, m := range scheme.FindAllStringIndex(s, -1) {
-		authority := s[m[1]:]
-		if i := strings.IndexAny(authority, "/?#\"<>` \t\r\n\f\v"); i >= 0 {
-			authority = authority[:i]
-		}
-		if strings.Contains(authority, "@") {
+	for _, m := range userinfo.FindAllStringSubmatchIndex(s, -1) {
+		rest := s[m[3]:m[1]]
+		q, end := strings.IndexByte(rest, '\''), strings.IndexAny(rest, "/?#")
+		if q < 0 || end < 0 || q < end || !hostName.MatchString(rest[:end]) {
 			return true
 		}
 	}
 	return false
 }
-
-var (
-	quotedUserinfo = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"'`<>]*@")
-	scheme         = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://")
-)
 
 // movedHost reports whether the host of u, whose path, query or fragment
 // holds an @, may have come from a password: net/url found userinfo before
@@ -207,6 +196,8 @@ func afterAuthority(raw string) string {
 	}
 	return ""
 }
+
+var hostName = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
 
 // Refused reports whether err is a *RefusedError.
 func Refused(err error) bool {

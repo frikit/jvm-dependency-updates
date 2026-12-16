@@ -150,6 +150,9 @@ func TestRepository(t *testing.T) {
 		"https://repo.example/m2?next=https://u:pa'Zq9@host.example",
 		"https://repo.example/m2?next=https://u:12/Zq9@host.example",
 		"https://repo.example/m2?next='https://u:Zq9@host.example/m2'",
+		"https://repo.example/m2?next=https://u:pa'Zq9/x@host.example",
+		"//0# A://u:'#Zq9@0",
+		"//0# A://u:#'Zq9@0",
 	} {
 		u, err := Repository(in)
 		if !Refused(err) || u != nil || strings.Contains(err.Error(), "Zq9") ||
@@ -252,7 +255,10 @@ func TestTextProperties(t *testing.T) {
 		{`x -Dp.password="a\" b" -Da=b`, `x -Dp.password=*** -Da=b`},
 		{`x "-Dp.password="a b"c -Da=b` + "\nnext", `x "-Dp.password=***` + "\nnext"},
 		{`"-Dtoken="S3 S3"0`, `"-Dtoken=***`},
-		{`x "-Dp.password=a b"c d`, `x "-Dp.password=***" d`},
+		{`x "-Dp.password=a b"c d`, `x "-Dp.password=***"`},
+		{`"-Dtoken=S3 S3" "S3"0 -Da=b`, `"-Dtoken=***"`},
+		{`x -Dp.password=a -Dq="b`, `x -Dp.password=***`},
+		{`x "-Dp.password=a b" -Da=b "c"`, `x "-Dp.password=***" -Da=b "c"`},
 		{`x "-Dp.password=" -Da=b`, `x "-Dp.password=" -Da=b`},
 		// An unterminated quote masks to the end of the line.
 		{"x -Dp.password=\"a b\n-Da=b", "x -Dp.password=***\n-Da=b"},
@@ -268,7 +274,10 @@ func TestTextProperties(t *testing.T) {
 		// Both are found in the text as written: the quote that the
 		// userinfo removal would take still ends the value.
 		{`x -Drepo.password=https://'user@host SECRET' -Da=b`, `x -Drepo.password=*** -Da=b`},
-		{`x -Drepo.url=https://'u:p@h/m2' -Dq.token="https://u:p@h a" -Da=b`, `x -Drepo.url=https://h/m2' -Dq.token=*** -Da=b`},
+		// The quote that opens a single-quoted URL with userinfo goes with
+		// it, so the quote that closed it opens one, and more is masked.
+		{`x -Drepo.url=https://'u:p@h/m2' -Dq.token="https://u:p@h a" -Da=b`, `x -Drepo.url=https://h/m2' -Dq.token=***`},
+		{`x " -"D -Dtoken="S3 -XS3""`, `x " -"D -Dtoken=***`},
 		// In a JVM startup line a quoted value goes on across lines, as
 		// the JVM reads it (JDK 21 and 25: p.password = first\nSECOND).
 		{"Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=\"first\nSECOND\" -Da=b\nnext", "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=*** -Da=b\nnext"},
@@ -286,6 +295,9 @@ func TestTextProperties(t *testing.T) {
 		// a startup line.
 		{`["-Dhttps.proxyPassword=SECRET","-Dhttps.proxyHost=proxy.example"]`, `["-Dhttps.proxyPassword=***","-Dhttps.proxyHost=proxy.example"]`},
 		{`args = ('-Dp.token=SECRET', '-Da=b')`, `args = ('-Dp.token=***', '-Da=b')`},
+		{`see ("-Dp.token=SECRET") "S3"`, `see ("-Dp.token=***"`},
+		{`["-Dp.token=SECRET","S3"]`, `["-Dp.token=***"`},
+		{`f("-Dp.token=SECRET");`, `f("-Dp.token=***");`},
 		{`Picked up JAVA_TOOL_OPTIONS: "-Dp.password=a","-Dq=b" -Dr=c`, `Picked up JAVA_TOOL_OPTIONS: "-Dp.password=***" -Dr=c`},
 		// Credentials in a URL's query.
 		{"GET https://repo.example/m2?access_token=SECRET&x=1/com/example/lib/maven-metadata.xml failed", "GET https://repo.example/m2?access_token=***&x=1/com/example/lib/maven-metadata.xml failed"},
@@ -334,23 +346,65 @@ func FuzzProperties(f *testing.F) {
 			}
 			return r
 		}, value)
+		// A quote that before leaves open (one that opens the option)
+		// closes at the first such quote in the value, as the JVM reads it:
+		// what follows is no longer the value, so forms with that quote
+		// are left out, and the value has none.
+		var open string
+		for i, c := range before {
+			switch {
+			case c == '\n' || c == '\r':
+				// Outside a JVM startup line, each line is read alone.
+				open = ""
+			case open != "" && string(c) == open:
+				open = ""
+				if i == len(before)-1 {
+					// It closes a quote and joins the option to what
+					// came before it: no option the JVM reads.
+					t.Skip()
+				}
+			case open == "" && (c == '"' || c == '\''):
+				open = string(c)
+			}
+		}
+		if open != "" && before[len(before)-1:] != open {
+			// A quote opened earlier and still open: the option does not
+			// start the JVM's option there.
+			t.Skip()
+		}
+		if open != "" {
+			value = strings.ReplaceAll(value, open, "")
+		}
 		dq, sq := strings.ReplaceAll(value, `"`, ""), strings.ReplaceAll(value, "'", "")
-		forms := []string{marker + bare + marker, `"` + marker + dq + marker + `"`, "'" + marker + sq + marker + "'",
-			marker + `"` + dq + `"` + marker, marker + bare + `'` + sq + `'` + marker}
+		var forms []string
+		for _, v := range []string{marker + bare + marker, `"` + marker + dq + marker + `"`, "'" + marker + sq + marker + "'",
+			marker + `"` + dq + `"` + marker, marker + bare + `'` + sq + `'` + marker} {
+			if open == "" || !strings.Contains(v, open) {
+				forms = append(forms, v)
+			}
+		}
 		for _, jvm := range []bool{false, true} {
 			prefix := ""
+			if jvm && strings.ContainsAny(before, "\n\r") {
+				// The quotes of before were read a line at a time above;
+				// the JVM reads them across lines.
+				continue
+			}
 			if jvm {
 				// A startup line, whose quoted values go on across lines: a
 				// quote the value opens, or the quote before the option. (A
 				// quote before the option that the value closes leaves its
 				// own quote open: the JVM refuses that, and reads no value
-				// on the next line; so does a quote earlier in before.)
+				// on the next line; so does a quote earlier in before. An
+				// option on a later line of the startup line, after a line
+				// break outside quotes, is read as other text: a known
+				// limit.)
 				prefix = "Picked up JAVA_TOOL_OPTIONS: "
 				switch open := before[max(len(before)-1, 0):]; {
 				case strings.ContainsAny(before[:max(len(before)-1, 0)], `"'`):
 				case open == `"` || open == "'":
 					v := strings.ReplaceAll(value, open, "")
-					forms = append(forms, marker+v+"\n"+v+marker)
+					forms = append(forms, marker+v+"\n"+v+marker+open)
 				default:
 					forms = append(forms, `"`+marker+dq+"\n"+dq+marker+`"`, marker+"'"+sq+"\r\n"+marker+"'")
 				}

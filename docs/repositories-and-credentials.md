@@ -1105,11 +1105,17 @@ value ends (64 KiB at most; past that, what follows is masked up to the
 closing quote). Elsewhere, such as in a build file that a message quotes,
 a value ends with its line, also written as `-J-D` (a launcher's form,
 which the JVM itself refuses), and an element of a list ends at its
-closing quote (`["-Dp.password=***","-Dq=b"]`). The userinfo and the
+closing quote when another option or the list's end follows
+(`["-Dp.password=***","-Dq=b"]`). Quotes are read from the start of each
+line, so a quote that closes one never starts an option. The userinfo and the
 values are found in the text as it is written, so removing one never
 changes where the other ends. Where the reading is unsure, more is masked:
-a quote after a backslash closes nothing, and when the rest of the line
-leaves a quote open, the rest of the line is masked.
+a quote after a backslash closes nothing, and the rest of the line is
+masked when it leaves a quote open, or when a quote opened the option and
+what follows its value is not another JVM option (`"-Dp.password=a" "b"`):
+the JVM refuses both. An option on a later line of the startup line,
+after a line break outside quotes in the variable, is read as ordinary
+text.
 
 ## Mirrors
 

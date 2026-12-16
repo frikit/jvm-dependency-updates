@@ -39,7 +39,7 @@ func Partial(s string) string {
 // JAVA_TOOL_OPTIONS: ..."), or 0: the JVM reads a quoted value across
 // lines, so the lines that follow may still hold it.
 func pendingQuote(s string) byte {
-	_, q := properties(s)
+	_, q := properties(s, nil)
 	return q
 }
 
@@ -62,7 +62,7 @@ func secrets(s string, partial bool) []span {
 			spans = append(spans, span{start: m[2], end: m[3], mask: true})
 		}
 	}
-	props, _ := properties(s)
+	props, _ := properties(s, spans)
 	spans = append(spans, props...)
 	if partial {
 		if i := trailingURL(s); i >= 0 {
@@ -118,9 +118,9 @@ var credentialParams = []string{
 }
 
 // queryCredential matches a credential parameter of a query and its value,
-// which ends at &, #, whitespace, a double quote, a backquote or an angle
-// bracket.
-var queryCredential = regexp.MustCompile("(?i)[?&](?:" + strings.Join(quoteAll(credentialParams), "|") + ")=([^&#\\s\"`<>]*)")
+// which ends at &, #, whitespace (also a vertical tab), a quote, a
+// backquote or an angle bracket: build output quotes URLs in '...'.
+var queryCredential = regexp.MustCompile("(?i)[?&](?:" + strings.Join(quoteAll(credentialParams), "|") + ")=([^&#\\s\\v\"'`<>]*)")
 
 func quoteAll(words []string) []string {
 	out := make([]string, len(words))
@@ -152,14 +152,34 @@ func QueryCredential(name string) bool {
 // is unsure, more is masked: a quote after a backslash closes nothing, and
 // when the rest of the line (of the startup line: of its record) leaves a
 // quote open, which the JVM refuses, all of it is masked.
-func properties(s string) ([]span, byte) {
+func properties(s string, urls []span) ([]span, byte) {
 	var spans []span
 	var pending byte
+	// quote is the quote open at i, as a line reads from its start: a
+	// quote that closes one does not start an option.
+	// Quotes in the userinfo of URLs (urls, which Text removes) do not
+	// count, so that the text Text returns reads the same.
+	var quote byte
+	skip := 0
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c != '-' && c != '"' && c != '\'' || i > 0 && wordByte(s[i-1]) {
+		c := s[i]
+		before := quote
+		closes := quote != 0 && c == quote
+		switch {
+		case slices.ContainsFunc(urls, func(u span) bool { return u.start <= i && i < u.end }):
+			continue
+		case c == '\n' || c == '\r':
+			quote = 0
+		case closes:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		}
+		// A quote may open an option after a word too (x"-Dp.password=v").
+		if i < skip || closes || c != '-' && c != '"' && c != '\'' || c == '-' && i > 0 && wordByte(s[i-1]) {
 			continue
 		}
-		sp, next, open, ok := property(s, i)
+		sp, next, open, ok := property(s, i, before)
 		if !ok {
 			continue
 		}
@@ -169,7 +189,7 @@ func properties(s string) ([]span, byte) {
 		if open != 0 {
 			pending = open
 		}
-		i = max(next, i+1) - 1
+		skip = next
 	}
 	return spans, pending
 }
@@ -186,13 +206,13 @@ func jvmLine(s string, i int) bool {
 	return false
 }
 
-// property reads the option that may start at st. ok is false when it is
+// property reads the option that may start at st, inside quote (0 for
+// none). ok is false when it is
 // not a password-like -D option; else sp is its value (or more, see
 // properties), next where the scan goes on, and open the quote s ends
 // inside, if it ends inside the value of a startup line.
-func property(s string, st int) (sp span, next int, open byte, ok bool) {
+func property(s string, st int, quote byte) (sp span, next int, open byte, ok bool) {
 	jvm := jvmLine(s, st)
-	var quote byte
 	// ends reports whether the option ends at s[k]: whitespace outside
 	// quotes, or a line end, unless a startup line's quote goes on.
 	ends := func(k int) bool {
@@ -227,7 +247,7 @@ func property(s string, st int) (sp span, next int, open byte, ok bool) {
 	// The name, up to the first = outside or inside quotes.
 	var name []byte
 	for ; ; k++ {
-		if k == len(s) || ends(k) || len(name) > 1024 {
+		if k == len(s) || ends(k) {
 			return span{}, 0, 0, false
 		}
 		c := s[k]
@@ -246,10 +266,7 @@ func property(s string, st int) (sp span, next int, open byte, ok bool) {
 	if !secretName(string(name)) {
 		return span{}, 0, 0, false
 	}
-	// A name with whitespace in quotes ("-D -Dp.password=v") may hold an
-	// option that the quotes did not join in the JVM's reading: the scan
-	// reads the options inside it too.
-	again := strings.ContainsAny(string(name), " \t\n\r\f\v")
+
 	start := k + 1
 	// opened is the quote open at the =, which closed tells has closed.
 	opened, closed := quote, false
@@ -269,7 +286,7 @@ func property(s string, st int) (sp span, next int, open byte, ok bool) {
 		if opened != 0 && !closed {
 			closed = true
 			// An element of a list ends at its closing quote.
-			if !jvm && k+1 < len(s) && strings.IndexByte(",;)]}", s[k+1]) >= 0 {
+			if !jvm && !strings.ContainsAny(s[start:k], "\"'") && listNext(s, k+1) {
 				listEnd = true
 				break
 			}
@@ -278,7 +295,7 @@ func property(s string, st int) (sp span, next int, open byte, ok bool) {
 	end := k
 	if quote != 0 {
 		// The line, or the startup line's record, ends inside a quote.
-		return span{start: start, end: end, mask: true}, resume(again, st, end), openAt(jvm && end == len(s), quote), true
+		return span{start: start, end: end, mask: true}, end, openAt(jvm && end == len(s), quote), true
 	}
 	// The quote that opened the option and closes it stays after the mask.
 	suffix := ""
@@ -309,19 +326,58 @@ func property(s string, st int) (sp span, next int, open byte, ok bool) {
 		}
 	}
 	if quote != 0 {
-		return span{start: start, end: rest, mask: true}, resume(again, st, rest), openAt(jvm && rest == len(s), quote), true
+		return span{start: start, end: rest, mask: true}, rest, openAt(jvm && rest == len(s), quote), true
 	}
-	return span{start: start, end: end, mask: true, suffix: suffix}, resume(again, st, k), 0, true
+	if closed && !listEnd && rest > k && !optionNext(s, k) {
+		// "-Dp.password="a b or "-Dp.password=a" "b": a quote opened the
+		// option and what follows it is no option, which the JVM refuses;
+		// the writer may have meant it as part of the value, so the rest
+		// of the line is masked, and the quote closed after the mask.
+		return span{start: start, end: rest, mask: true, suffix: string(opened)}, rest, 0, true
+	}
+	return span{start: start, end: end, mask: true, suffix: suffix}, k, 0, true
 }
 
-// resume is where the scan goes on after an option from st to end: at its
-// end, or just after its start when again.
-func resume(again bool, st, end int) int {
-	if again {
-		return st + 1
+// listNext reports whether position j of s, after the closing quote of
+// an option, ends an element of a list: , or ; before another option, or
+// closing brackets before the end of the line, , or ;.
+func listNext(s string, j int) bool {
+	closers := j
+	for j < len(s) && strings.IndexByte(")]}", s[j]) >= 0 {
+		j++
 	}
-	return end
+	if j < len(s) && (s[j] == ',' || s[j] == ';') {
+		return optionNext(s, j+1)
+	}
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	return j > closers && (j == len(s) || s[j] == '\n' || s[j] == '\r')
 }
+
+// optionNext reports whether what follows position k of s, after
+// whitespace, is the end of the line or another JVM option, quoted or not
+// (jvmOptions).
+func optionNext(s string, k int) bool {
+	for k < len(s) && (s[k] == ' ' || s[k] == '\t' || s[k] == '\f' || s[k] == '\v') {
+		k++
+	}
+	if k == len(s) || s[k] == '\n' || s[k] == '\r' {
+		return true
+	}
+	if s[k] == '"' || s[k] == '\'' {
+		k++
+	}
+	return strings.HasPrefix(s[k:], "-") && slices.ContainsFunc(jvmOptions, func(o string) bool { return strings.HasPrefix(s[k+1:], o) })
+}
+
+// jvmOptions start the options that JAVA_TOOL_OPTIONS and the like may hold,
+// after their -: system properties, -X and -XX, agents, assertions, the
+// launcher's -J, and the long options (--add-opens and the like). Anything
+// else after a quoted -D option is not read as an option.
+var jvmOptions = []string{"D", "X", "J", "-", "javaagent:", "agentlib:", "agentpath:", "ea", "da", "esa", "dsa",
+	"enableassertions", "disableassertions", "enablesystemassertions", "disablesystemassertions",
+	"verbose", "server", "client", "cp", "classpath", "showversion", "splash:"}
 
 // openAt is quote when s ends inside it, else 0.
 func openAt(ends bool, quote byte) byte {
