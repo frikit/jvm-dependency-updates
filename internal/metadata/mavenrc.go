@@ -524,9 +524,15 @@ func shellExpand(s string, get func(string) string) (string, int, bool) {
 // not read and names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning.
 // From the batch language's rules; not run on Windows.
 func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
-	var local map[string]string // after setlocal
+	// The scopes setlocal opens, innermost last: endlocal ends the
+	// innermost, and those still open end with the file.
+	var locals []map[string]string
 	get := func(n string) string {
-		for _, vars := range []map[string]string{local, rc.vars} {
+		for i := len(locals); i >= 0; i-- {
+			vars := rc.vars
+			if i < len(locals) {
+				vars = locals[i]
+			}
 			for k, v := range vars {
 				if strings.EqualFold(k, n) {
 					return v
@@ -549,12 +555,12 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		switch {
 		case first == "setlocal" || strings.HasPrefix(first, "setlocal"):
 			if !block {
-				local = map[string]string{}
+				locals = append(locals, map[string]string{})
 			}
 			continue
 		case first == "endlocal":
-			if !block {
-				local = nil
+			if !block && len(locals) > 0 {
+				locals = locals[:len(locals)-1]
 			}
 			continue
 		case first == "goto" || first == "exit" || strings.HasPrefix(first, "goto:") || first == "if" || first == "for" || strings.HasPrefix(line, "("):
@@ -581,8 +587,8 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		vars := rc.vars
-		if local != nil {
-			vars = local
+		if len(locals) > 0 {
+			vars = locals[len(locals)-1]
 		}
 		vars[strings.ToUpper(k)] = batchExpand(v, get)
 	}

@@ -234,7 +234,7 @@ of here-documents (`<<WORD`, `<<-WORD`), and
 everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
 file). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
-ends. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
+ends; nested `setlocal` scopes end one at a time. A skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME`
 gets a warning, since Maven may then run with options jvmup did not see.
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.

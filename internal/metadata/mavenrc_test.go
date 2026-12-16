@@ -59,6 +59,10 @@ func TestReadMavenrc(t *testing.T) {
 			want: map[string]string{"OTHER": `a"b`}, warnings: []string{"~/.mavenrc line 1 sets"}},
 		{name: "Windows: a parenthesised if", goos: "windows", bat: "if defined CI (\r\n  set MAVEN_OPTS=-Dci=1\r\n)\r\nset MAVEN_ARGS=-q\r\n",
 			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{`%USERPROFILE%\mavenrc_pre.bat line 2`}},
+		// Each setlocal starts a scope that endlocal ends, nested; those
+		// still open end with the file (cmd's setlocal documentation).
+		{name: "Windows: nested setlocal", goos: "windows", bat: "setlocal\r\nset A=1\r\nsetlocal\r\nset MAVEN_OPTS=-Dinner=%A%\r\nendlocal\r\nset MAVEN_OPTS=-Douter=%A%\r\nendlocal\r\nset MAVEN_ARGS=-q\r\nsetlocal\r\nsetlocal\r\nendlocal\r\nset JAVA_HOME=C:\\jdk\r\n",
+			want: map[string]string{"MAVEN_ARGS": "-q"}},
 		{name: "Windows: setlocal", goos: "windows", env: map[string]string{"MAVEN_OPTS": "-Da=1"}, bat: "setlocal\r\nset X=2\r\nset MAVEN_OPTS=%MAVEN_OPTS% -Dx=%X%\r\nendlocal\r\nset MAVEN_ARGS=-q\r\n",
 			want: map[string]string{"MAVEN_ARGS": "-q"}},
 		{name: "Windows: after goto", goos: "windows", bat: "set MAVEN_ARGS=-q\r\ngoto :end\r\nset MAVEN_OPTS=-Dskipped=1\r\n:end\r\n",
