@@ -249,10 +249,14 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 		incomplete = "sbt-scalafmt " + plugin + " also asks the repositories COURSIER_REPOSITORIES lists, which jvmup does not read"
 	}
 	// creds[i] is what sbt-scalafmt before 2.6 sends to repos[i]: the
-	// first of the project's own credentials for its host
-	// (scalafmt-dynamic's CoursierDependencyDownloader in 3.10.0), on the
-	// first request; nil for none. Observed with sbt 1.12.15 and
-	// sbt-scalafmt 2.5.6: a subproject does not send the root project's.
+	// first of the project's own credentials whose host is the
+	// repository's, compared as written (scalafmt-dynamic's
+	// CoursierDependencyDownloader in 3.10.0), on the first request; nil
+	// for none. Observed with sbt 1.12.15 and sbt-scalafmt 2.5.6: a
+	// subproject does not send the root project's; with sbt 1.11.7 and
+	// sbt-scalafmt 2.5.6, credentials for LOCALHOST and then localhost sent
+	// the second. Only the repositories sbt-scalafmt passes from
+	// fullResolvers get them, not the Central coursier asks by default.
 	type set struct {
 		project string
 		repos   []model.Repository
@@ -261,21 +265,26 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 	var sets []set
 	add := func(project string, rs []rawRepo, cs []sbtCredential) {
 		r := repos(rs, false)
+		defaults := 0
 		if dynamic {
 			r = slices.DeleteFunc(r, func(r model.Repository) bool { return r.Ivy() })
 			if !coursierRepos {
-				r = slices.DeleteFunc(r, func(r model.Repository) bool { return r == model.MavenCentral })
+				// coursier's own Central, which it asks first, answers
+				// for the same URL from fullResolvers.
+				central := strings.TrimRight(model.MavenCentral.URL, "/")
+				r = slices.DeleteFunc(r, func(r model.Repository) bool { return strings.TrimRight(r.URL, "/") == central })
 				r = append([]model.Repository{model.MavenCentral}, r...)
+				defaults = 1
 			}
 		}
 		creds := make([]*sbtCredential, len(r))
-		for i := range r {
+		for i := defaults; i < len(r); i++ {
 			u, err := url.Parse(r[i].URL)
 			if !dynamic || err != nil {
 				continue
 			}
 			for j := range cs {
-				if strings.EqualFold(cs[j].Host, u.Hostname()) {
+				if cs[j].Host == u.Hostname() {
 					creds[i] = &cs[j]
 					break
 				}
@@ -339,12 +348,12 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 		if dynamic {
 			// scalafmt-dynamic's own coursier reads them; the credentials
 			// of a set go to its repositories alone, so a repository of
-			// another set gets another ID.
+			// another set has another scope.
 			rs = slices.Clone(rs)
 			for j := range rs {
 				rs[j].Client = model.ClientScalafmtDynamic
 				if i > 0 && withCreds {
-					rs[j].ID += " (" + s.project + ")"
+					rs[j].Scope = s.project
 				}
 				c := s.creds[j]
 				if c == nil || c.Username == "" {
@@ -354,7 +363,7 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 				if p.Build == nil {
 					p.Build = &model.BuildConfig{}
 				}
-				p.Build.Credentials = append(p.Build.Credentials, model.Credential{RepositoryID: rs[j].ID, Host: strings.ToLower(u.Host),
+				p.Build.Credentials = append(p.Build.Credentials, model.Credential{RepositoryID: rs[j].ID, RepositoryScope: rs[j].Scope, Host: strings.ToLower(u.Host),
 					Username: c.Username, Password: c.Password, Client: model.ClientScalafmtDynamic, CoursierRedirects: true,
 					Source: "sbt-scalafmt's credentials for host " + c.Host + " of project " + cmp.Or(s.project, "root")})
 			}

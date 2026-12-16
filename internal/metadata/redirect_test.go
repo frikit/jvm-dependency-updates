@@ -290,7 +290,8 @@ func TestUserinfoLookupNotSharedWithMirror(t *testing.T) {
 		fmt.Fprint(w, `<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`)
 	}))
 	t.Cleanup(srv.Close)
-	direct := model.Repository{ID: "corp", URL: srv.URL + "/m2/"}
+	// Declared with the userinfo the credential came from (#46).
+	direct := model.Repository{ID: "corp", URL: srv.URL + "/m2/", URLUserinfo: true}
 	mirrored := model.Repository{ID: "other", URL: "https://other.example.com/m2/"}
 	for _, order := range []string{"direct first", "mirror first"} {
 		t.Run(order, func(t *testing.T) {

@@ -286,14 +286,14 @@ func TestIntegrationScalafmtCredentials(t *testing.T) {
 			for _, m := range p.Modules {
 				if strings.HasPrefix(m.Name, "scalafmt") {
 					for _, r := range m.Repositories {
-						lookups[m.Name] = append(lookups[m.Name], r.ID+"@"+r.Client)
+						lookups[m.Name] = append(lookups[m.Name], r.ID+"/"+r.Scope+"@"+r.Client)
 					}
 				}
 			}
 			const dyn = "@" + model.ClientScalafmtDynamic
 			want := map[string][]string{
-				scalafmtModule:                  {"central" + dyn, "corp" + dyn},
-				"scalafmt (sbt-scalafmt, core)": {"central (core)" + dyn, "corp (core)" + dyn},
+				scalafmtModule:                  {"central/" + dyn, "corp/" + dyn},
+				"scalafmt (sbt-scalafmt, core)": {"central/core" + dyn, "corp/core" + dyn},
 			}
 			if !reflect.DeepEqual(lookups, want) {
 				t.Errorf("scalafmt lookups %v, want %v", lookups, want)

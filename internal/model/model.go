@@ -121,6 +121,9 @@ type Credential struct {
 	// Client, when set, gives the entry only to repositories read with
 	// that client (Repository.Client, ClientScalafmtDynamic).
 	Client string
+	// RepositoryScope, with RepositoryID, gives the entry only to the
+	// repository of that ID and Repository.Scope.
+	RepositoryScope string
 	// CoursierRedirects follows a coursier Authentication on a redirect: the
 	// credentials are dropped on every redirect, to the same host too, unless
 	// PassOnRedirect is set and the new location is https://, or http://
@@ -154,7 +157,7 @@ func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
-		c.Ivy == o.Ivy && c.Client == o.Client &&
+		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
 		c.FromURL == o.FromURL && c.Query == o.Query
 }
@@ -315,6 +318,11 @@ type Repository struct {
 	// which Project.Build holds: a declaration of the same repository
 	// without it is another lookup, which gets none.
 	URLUserinfo bool `json:"-"`
+	// Scope tells apart lookups of one repository ID and URL that send
+	// different credentials (Credential.RepositoryScope): sbt-scalafmt
+	// before 2.6 sends each project's own. It is not part of the model's
+	// JSON, which carries no credentials.
+	Scope string `json:"-"`
 }
 
 // Repository clients (Repository.Client).

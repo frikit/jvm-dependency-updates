@@ -3,6 +3,7 @@ package metadata
 import (
 	"encoding/hex"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -49,5 +50,29 @@ func TestScalafmtDynamicCredentials(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Two projects' scalafmt lookups of one repository ID and URL are told
+// apart by their scope: each sends its own project's credentials, and
+// neither reuses the other's answer (#43).
+func TestScalafmtDynamicScope(t *testing.T) {
+	hexOf := func(s string) []string { return []string{hex.EncodeToString([]byte(s))} }
+	srv, seen := ivyRepo(t, 401, `Basic realm="R"`)
+	creds := []model.Credential{
+		{RepositoryID: "corp", Host: "127.0.0.1", Username: "root", Password: "p", Client: model.ClientScalafmtDynamic, CoursierRedirects: true},
+		{RepositoryID: "corp", RepositoryScope: "core", Host: "127.0.0.1", Username: "core", Password: "q", Client: model.ClientScalafmtDynamic, CoursierRedirects: true},
+	}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.12.15", Build: &model.BuildConfig{Credentials: creds}})
+	repo := model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientScalafmtDynamic}
+	c.Versions(t.Context(), repo, "org.scalameta", "scalafmt-core_2.13")
+	repo.Scope = "core"
+	c.Versions(t.Context(), repo, "org.scalameta", "scalafmt-core_2.13")
+	repo.Scope = "other"
+	c.Versions(t.Context(), repo, "org.scalameta", "scalafmt-core_2.13")
+	// A lookup may make more than one request: compare the runs.
+	got := slices.CompactFunc(seen(), func(a, b []string) bool { return slices.Equal(a, b) })
+	if want := [][]string{hexOf("root:p"), hexOf("core:q"), nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Authorization %q, want %q", got, want)
 	}
 }

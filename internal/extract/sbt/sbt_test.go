@@ -438,6 +438,47 @@ func TestScalafmtPerRepositories(t *testing.T) {
 // 1.12.15 and sbt-scalafmt 2.5.6). Such projects get lookups of their own,
 // with credentials keyed to their repositories; sbt-scalafmt 2.6 and later
 // resolve with sbt's credentials (#43).
+// Each project's scalafmt lookups carry its scope, not a name that a
+// resolver could also have: the root's "corp (core)" and core's "corp" on
+// one URL keep their own credentials. The Central that scalafmt-dynamic's
+// coursier asks by default gets none: only the repositories sbt-scalafmt
+// passes from fullResolvers do (CoursierDependencyDownloader in
+// scalafmt-dynamic 3.10.0) (#43).
+func TestScalafmtProjectScope(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const corp = "https://corp.example.com/m2/"
+	central := rawRepo{ID: "public", URL: "https://repo1.maven.org/maven2/"}
+	modules := []rawModule{
+		{Name: "app", Root: true, Build: "file:/b/", Repositories: []rawRepo{{ID: "corp (core)", URL: corp}}},
+		{Name: "core", Build: "file:/b/", Repositories: []rawRepo{{ID: "corp", URL: corp}, central}},
+	}
+	own := map[string][]sbtCredential{
+		projectKey("file:/b/", "app"):  {{Host: "corp.example.com", Username: "root", Password: "p"}},
+		projectKey("file:/b/", "core"): {{Host: "corp.example.com", Username: "core", Password: "q"}, {Host: "repo1.maven.org", Username: "c", Password: "r"}},
+	}
+	raw := rawExport{SbtVersion: "1.12.15", Modules: modules}
+	raw.Meta.Dependencies = []rawDep{{Group: "org.scalameta", Name: "sbt-scalafmt", Version: "2.5.6"}}
+	p := toModel(dir, &raw)
+	addScalafmt(p, dir, &raw, own)
+	var creds []string
+	for _, c := range p.Build.Credentials {
+		creds = append(creds, c.RepositoryID+"/"+c.RepositoryScope+":"+c.Username)
+	}
+	// core's Central from fullResolvers is the Central coursier asks
+	// first, without credentials.
+	if want := []string{"corp (core)/:root", "corp/core:core"}; !reflect.DeepEqual(creds, want) {
+		t.Errorf("credentials %q, want %q", creds, want)
+	}
+	for _, m := range p.Modules {
+		if m.Name == "scalafmt (sbt-scalafmt, core)" && (len(m.Repositories) != 2 || m.Repositories[0].ID != "central" || m.Repositories[1].ID != "corp") {
+			t.Errorf("core's lookups %+v", m.Repositories)
+		}
+	}
+}
+
 func TestScalafmtProjectCredentials(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.11.5\n"), 0o644); err != nil {
@@ -473,9 +514,10 @@ func TestScalafmtProjectCredentials(t *testing.T) {
 			dyn := func(id, url string) model.Repository {
 				return model.Repository{ID: id, URL: url, Client: model.ClientScalafmtDynamic}
 			}
+			scoped := func(r model.Repository) model.Repository { r.Scope = "core"; return r }
 			want := map[string][]model.Repository{
 				scalafmtModule:                  {dyn("central", "https://repo1.maven.org/maven2/"), dyn("mine", mine.URL)},
-				"scalafmt (sbt-scalafmt, core)": {dyn("central (core)", "https://repo1.maven.org/maven2/"), dyn("mine (core)", mine.URL)},
+				"scalafmt (sbt-scalafmt, core)": {scoped(dyn("central", "https://repo1.maven.org/maven2/")), scoped(dyn("mine", mine.URL))},
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("lookups %+v, want %+v", got, want)
@@ -483,8 +525,11 @@ func TestScalafmtProjectCredentials(t *testing.T) {
 			if len(creds) != 1 {
 				t.Fatalf("credentials %d, want 1", len(creds))
 			}
+			// scalafmt-dynamic compares hosts as written: the CORP entry is
+			// not for corp (observed with sbt 1.11.7 and sbt-scalafmt 2.5.6,
+			// which sent the second of LOCALHOST and localhost).
 			c := creds[0]
-			if c.RepositoryID != "mine" || c.Host != "corp.example.com:8443" || c.Username != "root" || c.Realm != "" || c.Client != model.ClientScalafmtDynamic || !c.CoursierRedirects {
+			if c.RepositoryID != "mine" || c.RepositoryScope != "" || c.Host != "corp.example.com:8443" || c.Username != "second" || c.Realm != "" || c.Client != model.ClientScalafmtDynamic || !c.CoursierRedirects {
 				t.Errorf("credential %+v", c)
 			}
 		})

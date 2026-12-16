@@ -404,9 +404,9 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 // same repository may not, model.Repository's URLUserinfo and
 // QueryCredentials).
 type repoID struct {
-	client, layout, id, url string
-	userinfo                bool
-	query                   string
+	client, layout, id, scope, url string
+	userinfo                       bool
+	query                          string
 }
 
 func repoKey(repo model.Repository) repoID {
@@ -418,7 +418,7 @@ func repoKey(repo model.Repository) repoID {
 	if layout == "maven" {
 		layout = ""
 	}
-	return repoID{client, layout, repo.ID, strings.TrimRight(repo.URL, "/"), repo.URLUserinfo, repo.QueryCredentials}
+	return repoID{client, layout, repo.ID, repo.Scope, strings.TrimRight(repo.URL, "/"), repo.URLUserinfo, repo.QueryCredentials}
 }
 
 // effectiveURL is the URL that gave resp, after redirects, without the
