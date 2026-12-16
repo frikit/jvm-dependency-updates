@@ -77,6 +77,9 @@ type rawCross struct {
 }
 
 type rawMeta struct {
+	// UseCoursier is the meta-build's own useCoursier, which the build's
+	// does not set; nil where sbt has none.
+	UseCoursier        *bool     `json:"useCoursier"`
 	ScalaVersion       string    `json:"scalaVersion"`
 	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
 	SbtBinaryVersion   string    `json:"sbtBinaryVersion"`
@@ -180,12 +183,6 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			p.Build = &model.BuildConfig{Credentials: c}
 		}
 	}
-	if !opts.SkipBuildConfig && ivy(raw.Modules) {
-		if p.Build == nil {
-			p.Build = &model.BuildConfig{}
-		}
-		p.Build.Ivy = true
-	}
 	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok {
 		if p.Build == nil {
 			p.Build = &model.BuildConfig{}
@@ -193,21 +190,20 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		p.Build.ProxyProperties = props
 	}
 	// scalafmt is fetched like a plugin, from the meta-build's resolvers.
-	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories))
+	// sbt-scalafmt downloads it with coursier whatever useCoursier says
+	// (lmcoursier.CoursierDependencyResolution in sbt-scalafmt 2.6); the row
+	// joins the meta-build's module, and so its repositories, when there is
+	// one.
+	extract.AddScalafmt(p, dir, metaModule, repos(raw.Meta.Repositories, false))
 	return p, nil
 }
 
-// ivy reports whether every project resolves with Ivy (useCoursier :=
-// false), which sends credentials as ISO-8859-1 where coursier sends UTF-8.
-// A build that mixes the two is taken to use coursier.
-func ivy(modules []rawModule) bool {
-	for _, m := range modules {
-		if m.UseCoursier == nil || *m.UseCoursier {
-			return false
-		}
-	}
-	return len(modules) > 0
-}
+// ivy reports whether a project resolves with Ivy (useCoursier := false),
+// which sends credentials as ISO-8859-1, or UTF-8 when the challenge asks for
+// it, where coursier sends UTF-8. The meta-build has its own useCoursier: it
+// resolves the plugins with coursier when only the build sets it to false
+// (observed with sbt 1.11.7).
+func ivy(useCoursier *bool) bool { return useCoursier != nil && !*useCoursier }
 
 // metaModule names the module of sbt itself and its plugins.
 const metaModule = "project (sbt build)"
@@ -226,7 +222,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			Name:               m.Name,
 			ScalaVersion:       m.ScalaVersion,
 			ScalaBinaryVersion: m.ScalaBinaryVersion,
-			Repositories:       repos(m.Repositories),
+			Repositories:       repos(m.Repositories, ivy(m.UseCoursier)),
 		}
 		for _, d := range m.Dependencies {
 			mod.Dependencies = append(mod.Dependencies, dep(d, model.KindLibrary))
@@ -249,7 +245,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		Name:               metaModule,
 		ScalaVersion:       raw.Meta.ScalaVersion,
 		ScalaBinaryVersion: raw.Meta.ScalaBinaryVersion,
-		Repositories:       repos(raw.Meta.Repositories),
+		Repositories:       repos(raw.Meta.Repositories, ivy(raw.Meta.UseCoursier)),
 	}
 	if raw.SbtVersion != "" {
 		meta.Dependencies = append(meta.Dependencies, model.Dependency{
@@ -356,7 +352,9 @@ func crossVersion(c string) string {
 	}
 }
 
-func repos(rs []rawRepo) []model.Repository {
+// repos returns the repositories of a project; ivy marks them as read
+// through Ivy (model.Repository's ChallengeCharset).
+func repos(rs []rawRepo, ivy bool) []model.Repository {
 	var out []model.Repository
 	seen := map[string]bool{}
 	for _, r := range rs {
@@ -368,7 +366,7 @@ func repos(rs []rawRepo) []model.Repository {
 		if r.ID == "public" && strings.Contains(u, "repo1.maven.org") {
 			r.ID = "central"
 		}
-		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout})
+		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout, ChallengeCharset: ivy})
 	}
 	return out
 }

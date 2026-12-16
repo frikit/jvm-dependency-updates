@@ -184,6 +184,13 @@ println "done"
 			warnings: 1,
 		},
 		{
+			name:  "Groovy run by JBang",
+			file:  "run.groovy",
+			src:   "//DEPS com.example:lib:1.0\n@GrabResolver(name='corp', root='https://repo.example.com/m2')\n@Grab('com.example:other:2.0')\nprintln 1\n",
+			deps:  []string{"com.example:lib:1.0", "com.example:other:2.0"},
+			repos: []string{"https://repo.example.com/m2"},
+		},
+		{
 			name: "Kotlin script with the default repository",
 			file: "plot.main.kts",
 			src: `#!/usr/bin/env kotlin
@@ -230,9 +237,15 @@ println("ok")
 			if len(p.Warnings) != tc.warnings {
 				t.Errorf("warnings: %q", p.Warnings)
 			}
+			// Grape reads its repositories through Ivy (#37); JBang, also
+			// for a Groovy file with //DEPS, does not.
+			grape := (strings.HasSuffix(tc.file, ".groovy") || strings.HasSuffix(tc.file, ".gvy")) && !strings.Contains(tc.src, "//DEPS")
 			for _, r := range m.Repositories {
 				if strings.Contains(r.URL+r.ID, "pw@") {
 					t.Errorf("credentials in %+v", r)
+				}
+				if r.ChallengeCharset != grape {
+					t.Errorf("%s: ChallengeCharset %v, want %v", r.URL, r.ChallengeCharset, grape)
 				}
 			}
 		})
@@ -316,6 +329,11 @@ func TestEndToEnd(t *testing.T) {
 		"plot.main.kts": "@file:DependsOn(\"com.squareup.okhttp3:okhttp:4.12.0\")\n",
 	})
 	client := fakeClient(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
+		// Only the Grape script's lookups go through Ivy.
+		if r.ChallengeCharset != (g == "commons-io") {
+			t.Errorf("%s:%s: ChallengeCharset %v", g, a, r.ChallengeCharset)
+		}
+		r.ChallengeCharset = false
 		if r != model.MavenCentral {
 			t.Errorf("unexpected repository %+v", r)
 		}

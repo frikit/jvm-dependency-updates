@@ -177,6 +177,9 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 		{name: "Mill 1.0.0: realm not after a 408 that names none", realm: "Corp", status: 408, tool: "mill", version: "1.0.0", sent: []bool{false}, err: "HTTP 408"},
 		{name: "realm matches", realm: "Corp", status: 401, asked: "Corp", sent: []bool{false, true}},
 		{name: "optional realm matches on a 403", realm: "Corp", optional: true, status: 403, asked: "Corp", sent: []bool{false, true}},
+		// coursier (2.1.24 to 2.1.27, CacheUrl) asks once more now that the
+		// realm is known, again without the credentials, and gives up on
+		// the same answer; jvmup leaves that repeat out (#37).
 		{name: "realm differs", realm: "Corp", status: 401, asked: "Other", sent: []bool{false},
 			err: `credentials from bleep corp not sent: they are for realm "Corp" and the repository asked for realm "Other"`},
 		{name: "realm is case-sensitive", realm: "Corp", status: 401, asked: "corp", sent: []bool{false}, err: "not sent"},

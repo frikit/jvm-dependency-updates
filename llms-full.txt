@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.12.0
+VERSION=0.12.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.12.1-0.20261216120000-abcdef123456`.
+`0.12.2-0.20261216120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1662,8 +1662,12 @@ files. The realm is shown in messages only: jvmup sends the credentials
 with the first request to the host. When a host has several, the one without a
 realm, else the first realm in alphabetical order, is used. sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
-when every project does, the credentials go as Ivy sends them (see
+the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
+The plugins follow the meta-build's own `useCoursier`: a
+`useCoursier := false` in `build.sbt` does not reach `project/`, so sbt
+resolves the plugins with coursier unless `project/*.sbt` sets it too
+(observed with sbt 1.11.7).
 
 ### Credentials Mill resolves
 
@@ -1716,7 +1720,9 @@ Your build files are not changed.
   or `optional = true` is held back, as coursier does: the first request
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
-  challenge for exactly that realm. Mill 1.0.0 and 1.4.1 send them the
+  challenge for exactly that realm. (When the realm differs, coursier
+  asks once more, again without them, and keeps that answer; jvmup does
+  not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
   or 429; so does jvmup for those versions (checked with Mill 1.0.0,
@@ -1847,11 +1853,22 @@ own, and jvmup sends it the same way: see
   `ivysettings.xml` and the files it includes, with `${…}` properties
   expanded. They go to that host on any port, sent with the first request,
   so the realm is not used; with several entries for a host, the last wins.
+  (Ivy itself waits for the 401 and sends an entry only when its `realm`
+  is exactly the challenge's, or both have none.)
   An entry with a property jvmup cannot resolve is skipped with a warning.
   They are sent as ISO-8859-1, and once more as UTF-8 when the repository's
-  challenge asks for it, as Ivy does through the JDK (Ivy uses Apache
-  HttpClient instead when it is on Ant's classpath; jvmup does not follow
-  that).
+  challenge asks for it, as Ivy does through the JDK (observed with Ant
+  1.10.18 and Ivy 2.6.0 and 2.5.3).
+
+  Ivy uses Apache HttpClient instead when HttpClient 4 is on its class
+  path: `-lib`, `~/.ant/lib`, `$ANT_HOME/lib` or the `classpath` of the
+  Ivy `<taskdef>`. It then sends the user and password as US-ASCII, every
+  non-ASCII character as `?`, whatever the challenge asks for (observed
+  with Ant 1.10.18, Ivy 2.6.0 and 2.5.3, HttpClient 4.5.14). jvmup does not
+  read Ant's class path, much of which it cannot see (`-lib` on the command
+  line, `ANT_ARGS`, jars a build downloads first), so it sends as the JDK
+  does; a password with a non-ASCII character can then work in jvmup and
+  fail in the build.
 * **scala-cli.** The user and password written into a `//> using
   repository` URL (`https://user:pass@host/m2`), sent as written, percent
   escapes kept, as scala-cli 1.19.0 sends them; the URL in the model has
@@ -1955,9 +1972,13 @@ own, and jvmup sends it the same way: see
   case; a trailing slash matters). `user` and `password` are sent when both
   are given, as coursier does, and `headers` (a map of header names to
   values) with every request. An `Authorization` header replaces the user
-  and password. Unlike coursier with bleep's default
-  `passOnRedirect: true`, jvmup sends none of it to another host the
-  repository redirects to.
+  and password. As in coursier, all of it is dropped on a redirect, to the
+  same host too, unless `passOnRedirect` is `true` (bleep's default) and
+  the new location is `https://`, or `http://` with `httpsOnly: false`
+  (bleep's default is `true`); see [redirects](#redirects). A
+  `passOnRedirect` or `httpsOnly` that is not `true` or `false` makes
+  bleep reject `config.yaml`; jvmup skips that entry with a warning
+  (source: bleep 1.0.0-RC1 and RC2).
 
   `realm` and `optional: true` hold the entry back, user, password and
   headers, as coursier 2.1.26 (bleep 1.0.0-RC1) does. The first request
@@ -1966,6 +1987,8 @@ own, and jvmup sends it the same way: see
   repository that hides what it holds. An entry with a `realm` is sent
   only when that answer is a Basic challenge for exactly that realm (case
   counts); otherwise the error says which realm the repository asked for.
+  (coursier asks once more without them, now that it knows the realm, and
+  keeps that answer; jvmup does not repeat the request.)
   An `optional` that is not `true` or `false`, or a `realm` that is not a
   string, makes bleep reject `config.yaml`; jvmup skips that entry with a
   warning.
@@ -2007,13 +2030,14 @@ too, and one that works works.
 | Tool | Basic authentication | Header values | How it was checked |
 |---|---|---|---|
 | Gradle (8.5, 9.9.4) | US-ASCII: every non-ASCII character is `?` | ISO-8859-1; U+0080–U+009F and characters above U+00FF are `?` (Apache HttpCore) | observed on the wire; source (`HttpClientConfigurer`) |
-| Maven 3.9 and later (3.9.11, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?`; its `credentialEncoding` when set (below) | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
+| Maven 3.9 and later (3.9.11, 3.10.0, 3.10.1, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?`; its `credentialEncoding` when set (below) | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
 | Maven before 3.9 (3.8.8), and Maven 3.9 and later with `-Dmaven.resolver.transport=wagon` (Wagon) | UTF-8 | as Gradle | observed on the wire |
 | JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire, over HTTP/1.1 and over TLS with and without HTTP/2 |
 | sbt, Mill, scala-cli, bleep, Pants (coursier) | UTF-8 | UTF-8 | observed on the wire (sbt 1.11.7, scala-cli 1.19.0); source (coursier 2.1.27) |
-| sbt with `useCoursier := false` (Ivy) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with sbt 1.11.7 |
-| Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1 | as Gradle | source |
-| Groovy Grape, Ant with Ivy (the JDK's Basic authentication) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with Groovy 6.0.1 (Ivy 2.6.0) on JDK 21; source (JDK 21) |
+| sbt projects with `useCoursier := false` (Ivy) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with sbt 1.11.7; the plugins follow the meta-build's own `useCoursier` |
+| Leiningen 2.11–2.13, Clojure CLI (tools.deps 0.33), JBang 0.145, Kotlin scripts 2.5 (maven-resolver) | ISO-8859-1, whatever the challenge asks for | as Gradle | observed on the wire (Basic) with Leiningen 2.13.1, Clojure CLI 1.12.8 (tools.deps 0.33, over HTTPS: it refuses `http://`) and JBang 0.145.0; Kotlin scripts: source |
+| Groovy Grape, Ant with Ivy (the JDK's Basic authentication) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with Groovy 6.0.1 (Ivy 2.6.0) and Ant 1.10.18 (Ivy 2.6.0, 2.5.3) on JDK 21; source (JDK 21) |
+| Ant with Ivy and Apache HttpClient on its class path | US-ASCII, whatever the challenge asks for | — | observed on the wire (HttpClient 4.5.14); jvmup does not follow it (see [Ivy](#credentials-in-build-files)) |
 | bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
 | Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
 
@@ -2033,12 +2057,14 @@ in Ant and Groovy Grape) and sbt's Ivy wait for the repository's 401 and
 send UTF-8 when its `WWW-Authenticate: Basic` challenge has
 `charset="UTF-8"` (RFC 7617; name and value in any case). jvmup sends the
 credentials with the first request, as ISO-8859-1, and when such a
-challenge comes back, sends them once more as UTF-8. That applies to sbt
-builds whose every project has `useCoursier := false`, and to the
-`<credentials>` of Ant's Ivy settings. Gradle, Maven, coursier and JeKa
-ignore the charset, and so does jvmup for them. Groovy Grape follows it
-too, but jvmup cannot tell Grape's repositories from JBang's, so it does
-not.
+challenge comes back, sends them once more as UTF-8. That applies, from
+every source (also `JVMUP_REPO_<ID>_*`), to the repositories of sbt
+projects with `useCoursier := false` (of the meta-build when
+`project/*.sbt` sets it) and of Groovy Grape scripts, and to the
+`<credentials>` of Ant's Ivy settings. Gradle, Maven, coursier, JeKa and
+maven-resolver in JBang, Kotlin scripts, Leiningen and the Clojure CLI
+ignore the charset, and so does jvmup for them. A repository that a Grape
+script and a JBang script both declare is looked up once for each.
 
 **JeKa over HTTPS.** JeKa's client asks for HTTP/2 and uses it when the
 repository offers it. jvmup does the same over `https://`; when the
@@ -2063,7 +2089,7 @@ jvmup does too:
   `credentialEncoding` says, in Maven 3.9 and in 3.10 before 3.10.3
   (maven-resolver before 2.0.27); Maven 3.10.3 keeps `credentialEncoding`.
   The proxy's credentials are not affected (observed with 3.9.11, 3.9.16,
-  3.10.2 and 3.10.3).
+  3.10.0, 3.10.1, 3.10.2 and 3.10.3).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `MAVEN_OPTS`, `.mvn/jvm.config` and `JAVA_TOOL_OPTIONS`,
@@ -2100,9 +2126,10 @@ redirect to another host, port or scheme they are dropped, headers from
 Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does. Mill's credentials are dropped on any redirect,
-to the same host too, unless their `Authentication` passes them on (see
-[Mill](#credentials-mill-resolves)).
+there, as coursier does. Mill's and bleep's credentials are dropped on any
+redirect, to the same host too, unless their `Authentication` passes them
+on (see [Mill](#credentials-mill-resolves); bleep passes them on to
+`https://` by default).
 
 ### Userinfo in repository URLs
 
@@ -2137,6 +2164,8 @@ wire):
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
+| Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
+| Leiningen (2.13.1), Clojure CLI (1.12.8), JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; jvmup does not send it (below) |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
@@ -2179,7 +2208,7 @@ applies to it (see [troubleshooting](troubleshooting.md#the-gradle-wrapper-row-f
 |---|---|---|---|
 | Maven | yes (also `-s`, global settings, or Maven's effective settings) | repository ID | Maven 3.10.3 |
 | Clojure CLI, JBang | yes | repository ID | source (tools.deps, JBang use Maven Resolver) |
-| Ant, scripts | yes | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape do not, but jvmup cannot tell their repositories apart |
+| Ant, scripts | yes | repository ID | the resolver Ant tasks and JBang apply them; Ivy and Groovy Grape do not, but jvmup still applies them to Ivy's and Grape's repositories |
 | sbt 1.13.2 and later 1.x | yes | root URL or `central` | sbt 1.13.2 (coursier 2.1.27) |
 | sbt before 1.13.2 | no | | sbt 1.9.9 and 1.13.0 (coursier 2.1.7 and 2.1.23) |
 | sbt 2 | only with `COURSIER_MAVEN_SETTINGS` set | root URL or `central` | sbt 2.1.2 ([sbt/sbt#9821](https://github.com/sbt/sbt/issues/9821)) |
@@ -3429,7 +3458,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.12.0
+          VERSION: 0.12.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3494,8 +3523,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.12.0/jvmup_0.12.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.12.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.12.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.12.1/jvmup_0.12.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.12.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.12.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -5158,6 +5187,21 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.12.1 — 2026-12-16
+
+### Fixed
+
+- Groovy Grape: credentials for a Grape script's repositories, from any
+  source, are sent again as UTF-8 when the repository's 401 asks for
+  `charset="UTF-8"`, as Grape does; JBang and Kotlin scripts are
+  unchanged (#37).
+- sbt: plugins get coursier's UTF-8 credentials even when the build sets
+  `useCoursier := false`, unless `project/*.sbt` sets it too, and a build
+  that mixes Ivy and coursier projects is followed per project (#37).
+- bleep: credentials are passed on to a redirect's `https://` location by
+  default, as bleep does, and `passOnRedirect` and `httpsOnly` in
+  `config.yaml` are read (#37).
 
 ## 0.12.0 — 2026-12-16
 

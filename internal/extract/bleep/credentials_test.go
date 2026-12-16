@@ -69,6 +69,17 @@ authentications:
 				"https://ivy.example.com/ivy ivy.example.com : X-Token=s3cret-x realm=Corp Realm"},
 		},
 		{
+			// bleep passes them on to a redirect's location by default,
+			// over HTTPS only (#37).
+			name: "passOnRedirect and httpsOnly",
+			config: "authentications:\n  https://repo.example.com/libs-release:\n    user: alice\n    password: s3cret-a\n    passOnRedirect: false\n    httpsOnly: TRUE\n" +
+				"  https://ivy.example.com/ivy:\n    user: carol\n    password: s3cret-c\n    httpsOnly: False\n" +
+				"  \"https://user:pw@CORP.example.com:8443/maven/\":\n    user: bob\n    password: s3cret-b\n    passOnRedirect: maybe\n",
+			want: []string{"https://repo.example.com/libs-release repo.example.com alice:s3cret-a no-pass-on-redirect",
+				"https://ivy.example.com/ivy ivy.example.com carol:s3cret-c http-too"},
+			warnings: []string{"authentication for https://CORP.example.com:8443/maven/: passOnRedirect is not true or false; the authentication is not used"},
+		},
+		{
 			name: "unreadable realm or optional",
 			config: "authentications:\n  https://repo.example.com/libs-release:\n    user: alice\n    password: s3cret-a\n    optional: yes\n" +
 				"  https://ivy.example.com/ivy:\n    user: u\n    password: s3cret-p\n    realm: [s3cret-r]\n",
@@ -154,6 +165,16 @@ authentications:
 					}
 					if c.Optional {
 						line += " optional"
+					}
+					// bleep's defaults: passOnRedirect and httpsOnly true.
+					if !c.PassOnRedirect {
+						line += " no-pass-on-redirect"
+					}
+					if !c.HTTPSOnly {
+						line += " http-too"
+					}
+					if !c.CoursierRedirects {
+						t.Errorf("%s: not dropped on a redirect as coursier drops it", c.Source)
 					}
 					got = append(got, line)
 				}
@@ -278,6 +299,7 @@ func TestConfigEdgeCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []model.Credential{{RepositoryID: "https://repo.example.com/libs-release", Host: "repo.example.com", Username: "erin", Password: "s3cret-e",
+			CoursierRedirects: true, PassOnRedirect: true, HTTPSOnly: true,
 			Source: "bleep config.yaml authentication for https://repo.example.com/libs-release"}}
 		if p.Build == nil || !reflect.DeepEqual(p.Build.Credentials, want) {
 			t.Errorf("build %v", p.Build)

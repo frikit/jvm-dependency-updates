@@ -351,6 +351,12 @@ func (s *script) grape() error {
 	// Grape's default chain ends in Maven Central (defaultGrapeConfig.xml);
 	// @GrabResolver adds to it.
 	s.repos = append([]model.Repository{model.MavenCentral}, without(s.repos, model.MavenCentral)...)
+	// Grape reads them through Ivy and the JDK's Basic authentication,
+	// which follows the challenge's charset and sends no userinfo (observed
+	// with Groovy 6.0.1); JBang and Kotlin scripts do neither.
+	for i := range s.repos {
+		s.repos[i].ChallengeCharset = true
+	}
 	return nil
 }
 

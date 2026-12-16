@@ -109,9 +109,6 @@ func (c *Client) init() {
 	c.slots = make(chan struct{}, n)
 	c.lookups = make(map[key]*lookup)
 	var wo wireOptions
-	if c.opts.Build != nil {
-		wo.ivy = c.opts.Build.Ivy
-	}
 	c.retryableAsks = heldOnRetryable(c.opts.Tool, c.opts.ToolVersion)
 	c.retry = defaultRetrier(c.opts)
 	c.http.Timeout = c.opts.Timeout
@@ -320,7 +317,9 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		}
 	}
 	// The ID is part of the key: two IDs on one URL may carry different credentials.
-	k := key{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
+	// So is the way the tool reads it: Ivy and coursier may share a
+	// repository and send its credentials differently.
+	k := key{fmt.Sprint(repo.ChallengeCharset) + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -389,7 +388,7 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 // the repository asks for them, as coursier's CacheUrl does. hint explains a
 // 401 or 403.
 func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
-	w := c.wire.forRepo(repo.ID)
+	w := c.wire.forRepository(repo)
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none
 	// (extract.MoveUserinfo keeps it in the build's credentials), but a
