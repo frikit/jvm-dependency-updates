@@ -186,3 +186,46 @@ func TestBazelResolversCoursierCredentialsOverHTTP(t *testing.T) {
 		})
 	}
 }
+
+// coursier's own credentials stay held across a redirect to another host
+// (an entry is picked there with optional = true) and go, after the
+// target's challenge, to the target, as found for the target and its realm
+// (CacheUrl.scala v2.1.27, the redirection and challenge branches) (#44).
+func TestHeldCredentialsAcrossRedirect(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	const auth = "Basic dTpw"
+	for _, tc := range []struct {
+		name, coursier       string
+		wantFrom, wantTarget []string
+	}{
+		{"an entry for the target", "localhost u:p", []string{""}, []string{"", auth}},
+		{"an entry for the target's realm", "localhost(Realm) u:p", []string{""}, []string{"", auth}},
+		{"an entry for the first host only", "127.0.0.1 u:p", []string{""}, []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			t.Setenv("COURSIER_CREDENTIALS", tc.coursier)
+			target, seenTarget := heldServer(t, 401)
+			targetURL := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+			var mu sync.Mutex
+			var seenFrom []string
+			from := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seenFrom = append(seenFrom, r.Header.Get("Authorization"))
+				mu.Unlock()
+				http.Redirect(w, r, targetURL+r.URL.Path, http.StatusFound)
+			}))
+			t.Cleanup(from.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "scala-cli", ToolVersion: "1.19.0", Concurrency: 1})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: from.URL}, "org.example", "lib")
+			mu.Lock()
+			gotFrom := append([]string(nil), seenFrom...)
+			mu.Unlock()
+			gotTarget := seenTarget()
+			if !reflect.DeepEqual(gotFrom, tc.wantFrom) || !reflect.DeepEqual(gotTarget, tc.wantTarget) {
+				t.Errorf("first host %q, target %q; want %q, %q", gotFrom, gotTarget, tc.wantFrom, tc.wantTarget)
+			}
+		})
+	}
+}

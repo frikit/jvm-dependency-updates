@@ -206,9 +206,11 @@ func (c *Client) init() {
 				w = rw
 			}
 			scheme := strings.ToLower(req.URL.Scheme)
+			// A tool that resolves with coursier holds that entry back
+			// until the new location asks (optional = true; getOnce).
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
 				return w.authorize(req, sent, c.http2(req.URL))
-			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) {
+			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld {
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 			}
 		}
@@ -789,14 +791,27 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 	case !cred.sends() && c.settings.coursierHeld && c.asksForCredentials(resp.StatusCode):
 		// coursier's own credentials, held back by a tool that resolves
-		// with coursier.
-		if cc, ok := c.settings.coursierAfter(u, basicRealm(resp.Header.Values("WWW-Authenticate"))); ok {
+		// with coursier. After a redirect, coursier picks them for the
+		// URL that asks, an entry without a realm first (taken at the
+		// redirect), and asks that URL again (CacheUrl.scala v2.1.27).
+		asked := u
+		if resp.Request != nil && resp.Request.URL != nil {
+			asked = resp.Request.URL
+		}
+		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
+		cc, ok := c.settings.coursierAfter(asked, realm)
+		if asked.String() != u.String() {
+			if rc, found := c.settings.coursierFor(asked, ""); found {
+				cc, ok = rc, true
+			}
+		}
+		if ok {
 			if cc.Password != "" {
 				redact.Credentials(cc.Username, cc.Password)
 			}
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			if resp, err = c.send(ctx, w, u, cc); err != nil {
+			if resp, err = c.send(ctx, w, asked, cc); err != nil {
 				return nil, "", err
 			}
 			cred = cc

@@ -1117,7 +1117,10 @@ redirect to another host, port or scheme they are dropped, headers from
 Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does. Mill's and bleep's credentials are dropped on any
+there, as coursier does. For a tool that resolves with coursier (Mill,
+scala-cli, bleep, Pants, Bazel's coursier resolver) that entry waits for
+the new location to ask for credentials, as coursier's own entries do, and
+the entry for that location and its realm then goes to it. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
 on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
