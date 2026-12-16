@@ -2,6 +2,7 @@ package gradle
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 func TestDetect(t *testing.T) {
@@ -44,6 +46,63 @@ func TestBuildFailure(t *testing.T) {
 	_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log})
 	if err == nil || !strings.Contains(err.Error(), "late-message") || strings.Contains(err.Error(), "early-message") || !strings.Contains(log.String(), "early-message") {
 		t.Fatalf("unexpected log or error: %v", err)
+	}
+}
+
+// The tail of Gradle's output in an export error keeps no part of a token
+// whose URL the tail cut.
+func TestBuildFailureCutsTokenFromTail(t *testing.T) {
+	command := fakeTool(t, "print", "", "> Configure project :\nCould not GET 'https://user:"+strings.Repeat("T0K", 3000)+
+		"@repo.example/m2/a.pom'.\nBUILD FAILED in 1s\n")
+	_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command})
+	if err == nil || strings.Contains(err.Error(), "T0K") || !strings.Contains(err.Error(), "BUILD FAILED in 1s") {
+		t.Fatalf("error: %.2000v", err)
+	}
+}
+
+// A JVM startup line whose quoted password goes on across lines longer
+// than the tail keeps, and a build that ends inside userinfo with no @ yet,
+// leave the secret out of the error and the log (#46).
+func TestBuildFailureHidesSecretsTheTailCuts(t *testing.T) {
+	for _, tc := range []struct{ name, content, kept string }{
+		{"a value across lines", "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=\"first\n" +
+			strings.Repeat("S3CR3T-S3CR3T-S3CR3T-S3CR3T\n", 400) + "S3CR3T\" -Dhttps.proxyHost=proxy.example\nBUILD FAILED in 1s\n", "BUILD FAILED in 1s"},
+		{"userinfo cut short", "> Configure project :\nCould not GET 'https://user:S3CR3T", "Could not GET 'https://***"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := fakeTool(t, "print", "", tc.content)
+			var log bytes.Buffer
+			_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log})
+			if err == nil || strings.Contains(err.Error(), "S3CR3T") || !strings.Contains(err.Error(), tc.kept) {
+				t.Errorf("error: %.2000v", err)
+			}
+			if strings.Contains(log.String(), "S3CR3T") || !strings.Contains(log.String(), tc.kept) {
+				t.Errorf("log: %.2000q", log.String())
+			}
+		})
+	}
+}
+
+// A build script that resolves a repository password and prints it: the
+// verbose log is held until jvmup has read the credentials Gradle
+// resolved, then passed on, all of it, without the password; so is the
+// error. With jvmup export, which keeps no credentials, too (#46).
+func TestVerboseLogWithoutResolvedPassword(t *testing.T) {
+	const pass = "Scr1ptPassw0rd"
+	for _, skip := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		basic := base64.StdEncoding.EncodeToString([]byte("deployer:" + pass))
+		command := fakeTool(t, "credentials", "> Configure project :\nresolved "+pass+" for corp ("+basic+")\nBUILD FAILED\n",
+			`[{"id":"corp","url":"https://repo.example/m2","username":"deployer","password":"`+pass+`"}]`)
+		var log bytes.Buffer
+		_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log, SkipBuildConfig: skip})
+		if err == nil || strings.Contains(err.Error(), pass) || strings.Contains(err.Error(), basic) || !strings.Contains(err.Error(), "BUILD FAILED") {
+			t.Errorf("export %v: error %v", skip, err)
+		}
+		if l := log.String(); strings.Contains(l, pass) || strings.Contains(l, basic) || !strings.Contains(l, "resolved *** for corp") || !strings.Contains(l, "BUILD FAILED") {
+			t.Errorf("export %v: log %q", skip, l)
+		}
 	}
 }
 

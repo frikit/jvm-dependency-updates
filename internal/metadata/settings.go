@@ -259,8 +259,9 @@ type settings struct {
 	bazel *bazelSetup
 }
 
-func readSettings(opts Options) (settings, error) {
-	var s settings
+func readSettings(opts Options) (s settings, err error) {
+	// Whatever was read, its secrets are masked in all output.
+	defer func() { s.registerSecrets() }()
 	home := opts.HomeDir
 	if home == "" {
 		var err error
@@ -622,7 +623,7 @@ func (s *settings) effective(r model.Repository) (model.Repository, error) {
 
 func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 	for _, m := range s.coursierMirrors {
-		if mr, ok := m.replace(r); ok {
+		if mr, ok := m.replace(r, s.writtenURL(r)); ok {
 			return mr, nil
 		}
 	}
@@ -637,8 +638,13 @@ func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 		return model.Repository{ID: m.ID, URL: m.URL}, nil
 	}
 	if s.mirrorMode == coursierMirrors && !wrapperCheck(r) {
+		// Coursier compares the URL as written, its query included.
+		root := r.URL
+		if written := s.writtenURL(r); written != "" {
+			root = written
+		}
 		for _, m := range s.Mirrors {
-			if coursierMirrorOf(m.MirrorOf, r.URL) {
+			if coursierMirrorOf(m.MirrorOf, root) {
 				return use(m)
 			}
 		}
@@ -839,12 +845,56 @@ func (s *settings) urlUserinfo(r model.Repository, declared bool) (user, pass st
 	if !declared {
 		return "", "", false
 	}
-	for _, bc := range s.build {
-		if bc.FromURL != "" && bc.RepositoryID == r.ID && strings.TrimRight(bc.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/") {
-			return bc.Username, bc.Password, true
-		}
+	if bc, ok := s.fromURL(r); ok && (bc.Username != "" || bc.Password != "") {
+		return bc.Username, bc.Password, true
 	}
 	return "", "", false
+}
+
+// urlQuery returns the query, as written, of the URL of repository r,
+// whose credential parameters the model's URL lost
+// (model.Credential.Query), when r was declared, not a mirror standing in
+// for it.
+func (s *settings) urlQuery(r model.Repository, declared bool) (string, bool) {
+	if !declared {
+		return "", false
+	}
+	if bc, ok := s.fromURL(r); ok && bc.Query != "" {
+		return bc.Query, true
+	}
+	return "", false
+}
+
+// writtenURL is the URL of repository r as the build wrote it, with the
+// credential parameters of its query (model.Credential.Query) back in, or
+// "" when it had none.
+func (s *settings) writtenURL(r model.Repository) string {
+	bc, ok := s.fromURL(r)
+	if !ok || bc.Query == "" {
+		return ""
+	}
+	u := strings.TrimSpace(r.URL)
+	head, fragment, hasFragment := strings.Cut(u, "#")
+	head, _, _ = strings.Cut(head, "?")
+	written := head + "?" + bc.Query
+	if hasFragment {
+		written += "#" + fragment
+	}
+	return written
+}
+
+// fromURL returns the credential taken from the URL of repository r, when
+// this declaration of it had one (another of the same repository may not).
+func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
+	if !r.URLUserinfo && r.QueryCredentials == "" {
+		return model.Credential{}, false
+	}
+	for _, bc := range s.build {
+		if bc.FromURL != "" && bc.RepositoryID == r.ID && strings.TrimRight(bc.FromURL, "/") == strings.TrimRight(strings.TrimSpace(r.URL), "/") {
+			return bc, true
+		}
+	}
+	return model.Credential{}, false
 }
 
 func fromBuild(bc model.Credential) server {

@@ -9,6 +9,12 @@
 // An @ in a path or query is therefore read as the end of userinfo too, in
 // text shown to the user: hiding too much is safe there.
 //
+// Text also masks credential parameters of a URL's query
+// (?access_token=...) and the values of password-like system properties in
+// -D options (-Dhttps.proxyPassword=...), which the JVM prints when it
+// picks up JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or _JAVA_OPTIONS. Writer
+// does it to a build tool's output as it is written.
+//
 // Repository, for URLs that are looked up, keeps the host net/url reads
 // and refuses a URL whose host a password would give.
 package redact
@@ -23,8 +29,12 @@ import (
 )
 
 // userinfo matches a scheme and everything up to the last @ before the URL
-// ends at whitespace, a quote or an angle bracket.
-var userinfo = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*://)[^\\s\"'`<>]*@")
+// ends at whitespace, a double quote, a backquote or an angle bracket:
+// characters that userinfo never holds unescaped. A single quote does not
+// end it: RFC 3986 allows ' in userinfo (with ! $ & ( ) * + , ; =), so a
+// single-quoted URL followed at once by text with an @ is hidden up to
+// that @.
+var userinfo = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*://)[^\\s\"`<>]*@")
 
 // whole matches the userinfo of a string that is one URL: its schemes (none
 // for a scheme-relative //user@host, several for mvn:https://), and
@@ -32,10 +42,6 @@ var userinfo = regexp.MustCompile("([A-Za-z][A-Za-z0-9+.-]*://)[^\\s\"'`<>]*@")
 // applied to text: there // also starts Bazel labels such as
 // //app:lib,@maven//:guava.
 var whole = regexp.MustCompile(`(?s)^((?:[A-Za-z][A-Za-z0-9+.-]*:)*//).*@`)
-
-// Text removes user information from every URL in s, for messages that
-// quote build file text.
-func Text(s string) string { return userinfo.ReplaceAllString(s, "$1") }
 
 // HasUserinfo reports whether text s holds a URL with user information, as
 // Text reads it.
@@ -129,12 +135,52 @@ func Repository(raw string) (*url.URL, error) {
 		return nil, errors.New("invalid URL")
 	}
 	after := afterAuthority(raw)
-	if strings.Contains(raw, "@") && (u.Host == "" || strings.Contains(after, "@") && movedHost(u) || HasUserinfo(after)) {
+	if strings.Contains(raw, "@") && (u.Host == "" || strings.Contains(after, "@") && movedHost(u) || nestedUserinfo(after)) {
 		return nil, &RefusedError{URL: URL(raw)}
 	}
 	u.User = nil
 	return u, nil
 }
+
+// nestedUserinfo reports whether s, the path, query or fragment of a
+// repository URL, quotes a URL that may have userinfo. Each quoted URL is
+// read on its own, up to the next one: it may have userinfo when an @
+// follows it there, unless an apostrophe opened it and closes it after a
+// host name with a dot, and a port maybe, and then a path, query or
+// fragment, with no @ between:
+// https://h/m2?next='https://download.example:8443/m2'&to=ops@example.com
+// is searched.
+func nestedUserinfo(s string) bool {
+	ms := nestedScheme.FindAllStringIndex(s, -1)
+	for i, m := range ms {
+		end := len(s)
+		if i+1 < len(ms) {
+			end = ms[i+1][0]
+		}
+		rest := s[m[1]:end]
+		if !strings.Contains(rest, "@") {
+			continue
+		}
+		if m[0] == 0 || s[m[0]-1] != '\'' {
+			return true
+		}
+		q := strings.IndexByte(rest, '\'')
+		if q < 0 || strings.Contains(rest[:q], "@") {
+			return true
+		}
+		auth := strings.IndexAny(rest[:q], "/?#")
+		if auth < 0 || !dottedHost.MatchString(rest[:auth]) {
+			return true
+		}
+	}
+	return false
+}
+
+// nestedScheme starts a URL quoted in another.
+var nestedScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// dottedHost is a host name with a dot, and a port maybe.
+var dottedHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?$`)
 
 // movedHost reports whether the host of u, whose path, query or fragment
 // holds an @, may have come from a password: net/url found userinfo before

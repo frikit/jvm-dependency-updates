@@ -133,6 +133,11 @@ type Credential struct {
 	// (internal/metadata decides by tool). extract.MoveUserinfo puts them
 	// here, so that the model never carries them.
 	FromURL string
+	// Query, with FromURL, is the query of that repository's URL as
+	// written, credential parameters included (?access_token=...), which
+	// extract.MoveUserinfo takes out of the model's URL: the lookups send it
+	// in place of the URL's query, where the build tool puts it.
+	Query string
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
@@ -145,7 +150,7 @@ func (c Credential) Equal(o Credential) bool {
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
 		c.ChallengeCharset == o.ChallengeCharset &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
-		c.FromURL == o.FromURL
+		c.FromURL == o.FromURL && c.Query == o.Query
 }
 
 // Empty reports whether nothing would be sent: no username and no header.
@@ -180,6 +185,22 @@ type Module struct {
 	// listed repositories has is then unchecked with this reason, not
 	// missing: it may well be in one of the others.
 	RepositoriesIncomplete string `json:"repositoriesIncomplete,omitempty"`
+	// PluginRepositoriesIncomplete, when non-empty, says why the module's
+	// plugins and build dependencies may also resolve from plugin
+	// repositories that PluginRepositories leaves out: the build declared
+	// them, but jvmup does not search them (a URL whose host a password may
+	// have given). One that none of the listed plugin repositories has is
+	// then unchecked with this reason, not missing; with PluginRepositories
+	// empty, all of them are unchecked with it, and are never looked up in
+	// Repositories, which the build does not use for them.
+	PluginRepositoriesIncomplete string `json:"pluginRepositoriesIncomplete,omitempty"`
+	// RepositoriesIncompleteLibrariesOnly says that RepositoriesIncomplete
+	// is about the library repositories alone, and PluginRepositoriesIncomplete
+	// speaks for the plugin repositories. jvmup 0.10.10 to 0.12.1 wrote the
+	// reason of a refused plugin repository into RepositoriesIncomplete;
+	// without this, a check reads RepositoriesIncomplete as covering the
+	// plugin repositories too.
+	RepositoriesIncompleteLibrariesOnly bool `json:"repositoriesIncompleteLibrariesOnly,omitempty"`
 }
 
 // CrossBuild is the module evaluated at another crossScalaVersions entry.
@@ -280,6 +301,16 @@ type Repository struct {
 	// Project.Build, it is what the exporter learned for jvmup's own
 	// lookups and is not part of the JSON model.
 	ChallengeCharset bool `json:"-"`
+	// QueryCredentials names, comma-separated, the credential parameters
+	// the build wrote into the query of URL (?access_token=...), which the
+	// model leaves out; their values stay in Project.Build, which is never
+	// encoded. A model read back without them searches the repository
+	// without them, and says so.
+	QueryCredentials string `json:"queryCredentials,omitempty"`
+	// URLUserinfo says that the build wrote user information into URL,
+	// which Project.Build holds: a declaration of the same repository
+	// without it is another lookup, which gets none.
+	URLUserinfo bool `json:"-"`
 }
 
 // Ivy reports whether the repository has an Ivy layout: it lists revisions

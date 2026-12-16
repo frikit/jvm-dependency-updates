@@ -1,0 +1,169 @@
+package metadata
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// A repository URL with a query: each tool puts it where it was observed
+// to (a logging server, with access_token=SECRETTOK&x=1), and a credential
+// parameter that extract.MoveUserinfo took out of the model's URL goes
+// back, to that repository alone (#46).
+func TestRepositoryURLQueryOnTheWire(t *testing.T) {
+	const query = "access_token=SECRETTOK&x=1"
+	wagon := map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n"}
+	before := "/m2?" + query + "/g/a/maven-metadata.xml"
+	dropped := "/m2/g/a/maven-metadata.xml"
+	for _, tc := range []struct {
+		name, tool, version string
+		project             map[string]string
+		want                string
+	}{
+		{"Gradle 9.9.4", "gradle", "9.9.4", nil, dropped},
+		{"Maven 3.9.11", "maven", "3.9.11", nil, dropped},
+		{"Maven 3.9.11 with Wagon", "maven", "3.9.11", wagon, before},
+		{"Maven 3.8.8", "maven", "3.8.8", nil, before},
+		{"Maven 3.10.3", "maven", "3.10.3", nil, before},
+		{"Maven 4, not measured", "maven", "4.0.0", nil, dropped + "?" + query},
+		{"sbt 1.9.9", "sbt", "1.9.9", nil, before},
+		{"Mill 1.4.1", "mill", "1.4.1", nil, before},
+		{"a tool not measured", "bld", "", nil, dropped + "?" + query},
+	} {
+		for _, moved := range []bool{false, true} {
+			name := tc.name
+			if moved {
+				name += ", moved"
+			}
+			t.Run(name, func(t *testing.T) {
+				var mu sync.Mutex
+				var seen []string
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					seen = append(seen, r.URL.RequestURI())
+					mu.Unlock()
+					http.NotFound(w, r)
+				}))
+				t.Cleanup(srv.Close)
+				dir := t.TempDir()
+				writeFiles(t, dir, tc.project)
+				p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
+					{ID: "corp", URL: srv.URL + "/m2?" + query}}}}}
+				if moved {
+					extract.MoveUserinfo(&p)
+					if got, want := p.Modules[0].Repositories[0].URL, srv.URL+"/m2?x=1"; got != want {
+						t.Fatalf("URL %q, want %q", got, want)
+					}
+				}
+				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version, Build: p.Build})
+				c.Versions(t.Context(), p.Modules[0].Repositories[0], "g", "a")
+				// Another repository on the same URL gets no credential.
+				c.Versions(t.Context(), model.Repository{ID: "other", URL: p.Modules[0].Repositories[0].URL}, "g", "b")
+				mu.Lock()
+				defer mu.Unlock()
+				if len(seen) == 0 || seen[0] != tc.want {
+					t.Errorf("requests %q, want first %q", seen, tc.want)
+				}
+				if i := slices.IndexFunc(seen, func(s string) bool { return strings.Contains(s, "/b/") || strings.HasSuffix(s, "/b") }); i < 0 {
+					t.Errorf("requests %q, none for the other repository", seen)
+				} else if moved && slices.ContainsFunc(seen[i:], func(s string) bool { return strings.Contains(s, "SECRETTOK") }) {
+					t.Errorf("requests %q: the other repository got the token", seen)
+				}
+			})
+		}
+	}
+}
+
+// A repository that redirects to another origin: net/http puts the URL it
+// came from, query and all, in the Referer of the next request, and the
+// token with it. No request carries a Referer: not after one hop, nor after
+// two, nor for a query before the path (#46).
+func TestRedirectSendsNoReferer(t *testing.T) {
+	for _, tc := range []struct{ name, tool, version string }{
+		{"query after the path", "bld", ""},
+		{"query before the path", "maven", "3.10.3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var referers []string
+			note := func(r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if v := r.Header.Get("Referer"); v != "" {
+					referers = append(referers, v)
+				}
+			}
+			final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				note(r)
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(final.Close)
+			hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				note(r)
+				http.Redirect(w, r, final.URL+"/next?page=2", http.StatusFound)
+			}))
+			t.Cleanup(hop.Close)
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				note(r)
+				http.Redirect(w, r, hop.URL+"/hop?access_token=SECRETTOK", http.StatusFound)
+			}))
+			t.Cleanup(first.Close)
+			p := model.Project{Tool: tc.tool, ToolVersion: tc.version, Modules: []model.Module{{Name: "app", Repositories: []model.Repository{
+				{ID: "corp", URL: first.URL + "/m2?access_token=SECRETTOK"}}}}}
+			extract.MoveUserinfo(&p)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Build: p.Build})
+			c.Versions(t.Context(), p.Modules[0].Repositories[0], "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if len(referers) > 0 {
+				t.Errorf("Referer sent: %q", referers)
+			}
+		})
+	}
+}
+
+// Two declarations of one repository, one with a credential parameter in
+// its URL and one without, do not share a lookup: in either order each gets
+// what the server answers it, metadata and POM alike (#46).
+func TestQueryCredentialDeclarationsDoNotShareLookups(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.RequestURI(), "SECRETTOK") {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.RequestURI(), ".pom") {
+			w.Write([]byte(`<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1.0</version></project>`))
+			return
+		}
+		w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+	}))
+	t.Cleanup(srv.Close)
+	p := model.Project{Tool: "sbt", ToolVersion: "1.9.9", Modules: []model.Module{
+		{Name: "with", Repositories: []model.Repository{{ID: "corp", URL: srv.URL + "/m2?token=SECRETTOK"}}},
+		{Name: "without", Repositories: []model.Repository{{ID: "corp", URL: srv.URL + "/m2"}}}}}
+	extract.MoveUserinfo(&p)
+	with, without := p.Modules[0].Repositories[0], p.Modules[1].Repositories[0]
+	if with.URL != without.URL || with.ID != without.ID {
+		t.Fatalf("declarations %+v and %+v", with, without)
+	}
+	for _, order := range [][]model.Repository{{with, without}, {without, with}} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.9.9", Build: p.Build})
+		for _, r := range order {
+			versions, err := c.Versions(t.Context(), r, "g", "a")
+			pom, pomErr := c.pom(t.Context(), r, "g", "a", "1.0")
+			if r.QueryCredentials != "" {
+				if err != nil || len(versions) != 1 || pom == nil || pomErr != nil {
+					t.Errorf("with the token, first %q: %v, %v; POM %v, %v", order[0].QueryCredentials, versions, err, pom != nil, pomErr)
+				}
+			} else if versions != nil || pom != nil {
+				t.Errorf("without the token, first %q: %v, %v; POM %v, %v", order[0].QueryCredentials, versions, err, pom != nil, pomErr)
+			}
+		}
+	}
+}

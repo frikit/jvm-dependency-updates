@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\"-D ")
+string("tokeN")
+string("0")
+string("\r\"")

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -144,6 +145,10 @@ func (c *Client) init() {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
+		// net/http names the URL it came from, query and all, in a Referer:
+		// a token in the query would reach the next origin. The build
+		// tools' Java clients send none, and neither does jvmup.
+		req.Header.Del("Referer")
 		first := via[0].URL
 		sent, _ := req.Context().Value(sentKey{}).(server)
 		// A coursier Authentication (coursierRedirects) is dropped on every
@@ -319,7 +324,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	// The ID is part of the key: two IDs on one URL may carry different credentials.
 	// So is the way the tool reads it: Ivy and coursier may share a
 	// repository and send its credentials differently.
-	k := key{fmt.Sprint(repo.ChallengeCharset) + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact}
+	k := key{fmt.Sprint(repo.ChallengeCharset) + ":" + repoKey(repo), group, artifact}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -411,6 +416,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
+	}
+	// The pair sent, whatever its sources (JVMUP_REPO_<ID>_PASSWORD with
+	// a user from settings.xml), is masked in all output, as Basic too.
+	if cred.Password != "" {
+		redact.Credentials(cred.Username, cred.Password)
 	}
 	held := cred.held()
 	if held {
@@ -598,11 +608,16 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("expected an HTTP(S) or file repository URL")
 	}
-	dir := u.JoinPath(parts...)
+	w := c.wire.forRepository(repo)
+	query := u.RawQuery
+	if q, ok := c.settings.urlQuery(repo, declared); ok {
+		query = q
+	}
+	dir := w.under(u, query, true, parts...)
 	if ivy {
 		return c.listVersions(ctx, repo, declared, dir)
 	}
-	u = u.JoinPath(append(parts, "maven-metadata.xml")...)
+	u = w.under(u, query, false, append(parts, "maven-metadata.xml")...)
 	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
 		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u)
@@ -695,7 +710,6 @@ var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 // S3-style listings all link each revision as "<revision>/").
 func (c *Client) listVersions(ctx context.Context, repo model.Repository, declared bool, dir *url.URL) ([]string, error) {
 	listing := *dir
-	listing.Path = strings.TrimRight(listing.Path, "/") + "/"
 	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
 		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing), cause: err}
@@ -778,4 +792,12 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		return nil, nil
 	}
 	return rel, nil
+}
+
+// repoKey names what a lookup in repo is sent with: the ID (two IDs on one
+// URL may carry different credentials), the layout, the URL, and whether
+// this declaration had credentials in its URL (another of the same
+// repository may not, model.Repository.URLUserinfo).
+func repoKey(repo model.Repository) string {
+	return fmt.Sprint(repo.URLUserinfo) + ":" + repo.QueryCredentials + ":" + repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/")
 }

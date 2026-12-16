@@ -32,8 +32,8 @@ func TestMoveUserinfo(t *testing.T) {
 			CrossBuilds:        []model.CrossBuild{{ScalaVersion: "3.3.0", Dependencies: []model.Dependency{{UncheckedReason: "see https://u:s3cret@host.example/y"}}}},
 		}, {
 			Name: "lib",
-			// The same repository, declared without its userinfo: the
-			// credential is for both, they are one repository now.
+			// The same repository, declared without its userinfo: another
+			// lookup, which gets no credential (#46).
 			Repositories: []model.Repository{{ID: "maven", URL: "https://repo.example.com/maven/"}},
 		}},
 		Warnings: []string{"cannot read https://u:s3cret@w.example/x"},
@@ -110,6 +110,45 @@ func TestMoveUserinfoRefused(t *testing.T) {
 	}
 }
 
+// A refused plugin repository makes the module's plugin repositories
+// incomplete, not its library repositories; when it was the only one, the
+// field still says that plugin repositories were declared (#46).
+func TestMoveUserinfoRefusedPluginRepository(t *testing.T) {
+	bad := model.Repository{ID: "bad", URL: "https://user:12/s3cret@plugins.example.com/m2"}
+	p := &model.Project{Modules: []model.Module{
+		{Name: "only", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad}},
+		{Name: "one of two", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad, {ID: "ok", URL: "https://ok.example.com/"}}},
+		{Name: "two", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad, {ID: "bad2", URL: "https://u:Zq9?x@other.example.com/m2"}}},
+		{Name: "kept", Repositories: repos("lib"), PluginRepositories: []model.Repository{bad}, PluginRepositoriesIncomplete: "https://u:s3cret@x.example/ kept"},
+	}}
+	MoveUserinfo(p)
+	for i, want := range []string{
+		"jvmup did not search plugin repository https://plugins.example.com/m2: a password in its URL may have changed its host",
+		"jvmup did not search plugin repository https://plugins.example.com/m2: a password in its URL may have changed its host",
+		"jvmup did not search plugin repositories https://plugins.example.com/m2, https://other.example.com/m2: a password in their URLs may have changed their hosts",
+		"https://x.example/ kept",
+	} {
+		m := p.Modules[i]
+		if m.PluginRepositoriesIncomplete != want || m.RepositoriesIncomplete != "" || len(m.Repositories) != 1 {
+			t.Errorf("%s: plugin repositories incomplete %q, repositories incomplete %q", m.Name, m.PluginRepositoriesIncomplete, m.RepositoriesIncomplete)
+		}
+	}
+	if len(p.Modules[0].PluginRepositories) != 0 || len(p.Modules[1].PluginRepositories) != 1 {
+		t.Errorf("plugin repositories %v %v", p.Modules[0].PluginRepositories, p.Modules[1].PluginRepositories)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "s3cret") || strings.Contains(string(data), "Zq9") {
+		t.Errorf("the model holds the password: %s", data)
+	}
+}
+
+func repos(ids ...string) []model.Repository {
+	var rs []model.Repository
+	for _, id := range ids {
+		rs = append(rs, model.Repository{ID: id, URL: "https://" + id + ".example.com/m2"})
+	}
+	return rs
+}
+
 // Two repositories with the same ID and URL but different user information
 // are one repository once it is gone: neither gets it, and a warning says
 // why. Repository IDs lose user information too.
@@ -134,6 +173,40 @@ func TestMoveUserinfoConflict(t *testing.T) {
 	}
 }
 
+// Credential parameters of a URL's query leave the model too: the query as
+// written goes to the build's credentials, for that repository alone, with
+// the user information of the same URL (#46).
+func TestMoveUserinfoQueryCredentials(t *testing.T) {
+	p := &model.Project{Modules: []model.Module{{
+		Name: "app",
+		Repositories: []model.Repository{
+			{ID: "corp", URL: "https://repo.example.com/m2?access_token=s3cret&x=1"},
+			{ID: "both", URL: " https://u:p4ss@repo.example.com/b?X=2&Private_Token=s3cret#f "},
+			{ID: "plain", URL: "https://repo.example.com/p?x=1&monkey=2"},
+			{ID: "https://repo.example.com/id?sig=s3cret", URL: "https://repo.example.com/id"},
+		},
+		PluginRepositories: []model.Repository{{ID: "plugins", URL: "https://plugins.example.com/m2?token=s3cret"}},
+	}}}
+	MoveUserinfo(p)
+	m := p.Modules[0]
+	if got := []string{m.Repositories[0].URL, m.Repositories[1].URL, m.Repositories[2].URL, m.Repositories[3].ID, m.PluginRepositories[0].URL}; !slices.Equal(got, []string{
+		"https://repo.example.com/m2?x=1", "https://repo.example.com/b?X=2#f", "https://repo.example.com/p?x=1&monkey=2",
+		"https://repo.example.com/id?sig=***", "https://plugins.example.com/m2"}) {
+		t.Errorf("URLs %q", got)
+	}
+	want := []model.Credential{
+		{RepositoryID: "corp", FromURL: "https://repo.example.com/m2?x=1", Query: "access_token=s3cret&x=1", Source: "the repository URL"},
+		{RepositoryID: "both", Username: "u", Password: "p4ss", FromURL: "https://repo.example.com/b?X=2#f", Query: "X=2&Private_Token=s3cret", Source: "the repository URL"},
+		{RepositoryID: "plugins", FromURL: "https://plugins.example.com/m2", Query: "token=s3cret", Source: "the repository URL"},
+	}
+	if p.Build == nil || !slices.EqualFunc(p.Build.Credentials, want, model.Credential.Equal) {
+		t.Errorf("credentials %#v", p.Build)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "s3cret") {
+		t.Errorf("the model holds a token: %s", data)
+	}
+}
+
 // Every URL MoveUserinfo writes is free of user information, whatever the
 // input.
 func FuzzMoveUserinfo(f *testing.F) {
@@ -149,4 +222,100 @@ func FuzzMoveUserinfo(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A plugin repository and a library repository with the same ID and URL,
+// only one with a token: each declaration keeps whether it had
+// credentials, so they are two lookups and the token goes to its own
+// alone (#46).
+func TestMoveUserinfoCredentialFreeTwin(t *testing.T) {
+	for _, tc := range []struct{ name, with string }{
+		{"query", "https://repo.example.com/m2?token=s3cret"},
+		{"userinfo", "https://u:s3cret@repo.example.com/m2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &model.Project{Modules: []model.Module{{Name: "app",
+				Repositories:       []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2"}},
+				PluginRepositories: []model.Repository{{ID: "corp", URL: tc.with}},
+			}}}
+			MoveUserinfo(p)
+			if p.Build == nil || len(p.Build.Credentials) != 1 {
+				t.Fatalf("credentials %v", p.Build)
+			}
+			m := p.Modules[0]
+			if lib, plugin := m.Repositories[0], m.PluginRepositories[0]; lib.URL != plugin.URL || lib == plugin {
+				t.Errorf("declarations %+v and %+v are one lookup", lib, plugin)
+			}
+		})
+	}
+}
+
+// The model keeps which credential parameters a URL's query had, names
+// only; a saved model read back without them leaves a dependency its
+// repository lacks unchecked, not missing (#46).
+func TestMoveUserinfoQueryCredentialMarker(t *testing.T) {
+	p := &model.Project{Modules: []model.Module{{Name: "app",
+		Repositories:       []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?access_token=s3cret&x=1"}},
+		PluginRepositories: []model.Repository{{ID: "plugins", URL: "https://plugins.example.com/m2?Token=s3cret"}},
+	}}}
+	MoveUserinfo(p)
+	m := p.Modules[0]
+	if got := []string{m.Repositories[0].QueryCredentials, m.PluginRepositories[0].QueryCredentials}; !slices.Equal(got, []string{"access_token", "Token"}) {
+		t.Errorf("markers %q", got)
+	}
+	if m.RepositoriesIncomplete != "" || m.PluginRepositoriesIncomplete != "" {
+		t.Errorf("the export itself has the token: %q, %q", m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete)
+	}
+	data, err := json.Marshal(p)
+	if err != nil || strings.Contains(string(data), "s3cret") {
+		t.Fatalf("%v: %s", err, data)
+	}
+	var saved model.Project
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	MoveUserinfo(&saved)
+	m = saved.Modules[0]
+	if !strings.Contains(m.RepositoriesIncomplete, "repository corp") || !strings.Contains(m.RepositoriesIncomplete, "access_token") ||
+		!strings.Contains(m.PluginRepositoriesIncomplete, "repository plugins") {
+		t.Errorf("reasons %q, %q", m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete)
+	}
+	if !m.RepositoriesIncompleteLibrariesOnly {
+		t.Error("the library reason is not marked as the library list's alone")
+	}
+}
+
+// A query parameter whose value is a URL with credentials of its own
+// leaves the model with them, as a credential parameter does, and goes
+// back on the wire (#46).
+func TestMoveUserinfoNestedURLInQuery(t *testing.T) {
+	for _, raw := range []string{
+		"https://repo.example.com/m2?next=https://cdn.example.com/m2?token=S3CR3T1",
+		"https://repo.example.com/m2?x=1&next=https%3A%2F%2Fcdn.example.com%2Fm2%3Ftoken%3DS3CR3T1",
+		"https://repo.example.com/m2?next=https%3A%2F%2Fu%3AS3CR3T1%40cdn.example.com%2Fm2",
+	} {
+		p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: raw}}}}}
+		MoveUserinfo(p)
+		r := p.Modules[0].Repositories[0]
+		data, err := json.Marshal(p)
+		if err != nil || strings.Contains(string(data), "S3CR3T1") || strings.Contains(string(data), "cdn.example") {
+			t.Errorf("%s: %v: %s", raw, err, data)
+		}
+		if !strings.Contains(r.QueryCredentials, "next") || p.Build == nil || len(p.Build.Credentials) != 1 || !strings.Contains(p.Build.Credentials[0].Query, "S3CR3T1") {
+			t.Errorf("%s: repository %+v, build %+v", raw, r, p.Build)
+		}
+	}
+	// Raw user information in the nested URL: the repository is left out,
+	// as for any URL whose @ may have moved its host, and no output has
+	// the password.
+	p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://u:S3CR3T1@cdn.example.com/m2"}}}}}
+	MoveUserinfo(p)
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "S3CR3T1") || len(p.Modules[0].Repositories) != 0 {
+		t.Errorf("raw nested user information: %s", data)
+	}
+	p = &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://cdn.example.com/m2?x=1"}}}}}
+	MoveUserinfo(p)
+	if r := p.Modules[0].Repositories[0]; r.QueryCredentials != "" || !strings.Contains(r.URL, "cdn.example.com") {
+		t.Errorf("a nested URL without credentials: %+v", r)
+	}
 }

@@ -19,7 +19,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
@@ -166,6 +165,7 @@ type config struct {
 	failOnUpdates, strict, pre       bool
 	showCurrent, verbose, noColor    bool
 	export                           bool // jvmup export: nothing is looked up
+	progress                         bool // stderr is a terminal
 	include, exclude                 listFlag
 	concurrency                      int
 	timeout                          time.Duration
@@ -263,6 +263,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// From here on, no output holds a secret jvmup knows the value of
+	// (redact.Secret): not the messages on stderr, nor the report or the
+	// model on stdout.
+	redact.ForgetSecrets()
+	c.progress = isTerminal(stderr)
+	errOut := redact.NewValueWriter(stderr)
+	defer errOut.Close()
+	stderr = errOut
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 
@@ -270,7 +279,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var err error
 	tool := c.tool
 	if c.modelFile != "" {
-		p, err = readModel(c.modelFile)
+		if p, err = readModel(c.modelFile); err == nil {
+			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root})
+		}
 	} else {
 		p, tool, err = exportBuild(ctx, dir, &c, stderr)
 	}
@@ -312,9 +323,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if sub == "export" {
-		enc := json.NewEncoder(stdout)
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(p); err != nil || partialModel {
+		err := enc.Encode(p)
+		if err == nil {
+			_, err = stdout.Write(redact.JSON(b.Bytes()))
+		}
+		if err != nil || partialModel {
 			return 2
 		}
 		return 0
@@ -330,7 +346,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	})
 	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
-	if err := report.Write(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
+	if err := writeReport(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
 		if err != nil {
 			fmt.Fprintln(stderr, "jvmup:", err)
 		}
@@ -376,7 +392,30 @@ func writeFailure(stdout io.Writer, tool, dir, modelFile string, err error) {
 		}
 	}
 	r := &check.Report{Project: p, Results: []check.Result{}, Errors: []string{redact.Text(err.Error())}}
-	report.Write(stdout, r, "json", report.Options{})
+	writeReport(stdout, r, "json", report.Options{})
+}
+
+// colorSupported is report.ColorSupported; tests replace it.
+var colorSupported = report.ColorSupported
+
+// writeReport writes the report r in format to stdout without the secrets
+// jvmup knows the values of: in a JSON report, in its strings.
+func writeReport(stdout io.Writer, r *check.Report, format string, opts report.Options) error {
+	// Asked of stdout: on Windows that turns a console's escape processing
+	// on, which the buffer cannot.
+	if opts.Color && format != "markdown" && format != "json" {
+		opts.Color = colorSupported(stdout)
+	}
+	var b bytes.Buffer
+	if err := report.Write(&b, r, format, opts); err != nil {
+		return err
+	}
+	out := []byte(redact.Values(b.String()))
+	if format == "json" {
+		out = redact.JSON(b.Bytes())
+	}
+	_, err := stdout.Write(out)
+	return err
 }
 
 // exportBuild exports the build in dir and returns it with the name of the
@@ -401,18 +440,25 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	if c.tool != "" && !chosen.Detect(dir) {
 		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
 	}
+	// The secrets of the settings and option files the build reads are
+	// masked in its output too.
+	metadata.RegisterSecrets(metadata.Options{Tool: chosen.Name(), ProjectDir: dir})
 	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
+	var log *redact.Writer
 	if c.verbose {
 		// The build tool's output may quote a repository URL with its
-		// userinfo.
-		log := &redactingWriter{w: stderr}
-		defer log.flush()
+		// userinfo, or a JVM startup line a password.
+		log = redact.NewWriter(stderr)
 		opts.Log = log
 	}
-	if isTerminal(stderr) {
+	if c.progress {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
 	}
 	p, err := chosen.Extract(ctx, dir, opts)
+	if log != nil {
+		// A build that failed or was stopped may have been cut short.
+		log.Close(err != nil || ctx.Err() != nil)
+	}
 	if err != nil {
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
@@ -512,33 +558,4 @@ func isTerminal(w io.Writer) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
-
-// redactingWriter writes each line to w without the userinfo of the URLs it
-// quotes (redact.Text), for the build tool's output with --verbose. A line
-// waits for its end, or for flush.
-type redactingWriter struct {
-	mu  sync.Mutex
-	w   io.Writer
-	buf []byte
-}
-
-func (r *redactingWriter) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.buf = append(r.buf, p...)
-	if i := bytes.LastIndexByte(r.buf, '\n'); i >= 0 {
-		io.WriteString(r.w, redact.Text(string(r.buf[:i+1])))
-		r.buf = r.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-func (r *redactingWriter) flush() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.buf) > 0 {
-		io.WriteString(r.w, redact.Text(string(r.buf)))
-		r.buf = nil
-	}
 }

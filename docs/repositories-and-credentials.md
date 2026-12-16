@@ -992,8 +992,10 @@ one rule takes it out of every repository and plugin repository URL
 of every exported model and of every model `jvmup check --model` reads,
 and keeps the user and password, as written, with jvmup's other build
 credentials, which are never encoded. They go to that repository alone
-(the same ID and URL), never to another repository on its host or to a
-mirror that stands in for it. The model's warnings, errors and reasons,
+(the same ID and URL, declared with them), never to another repository on
+its host, to a mirror that stands in for it, or to a declaration of the
+same repository without them (a plugin repository declared with a token
+and a library repository declared without one are two lookups). The model's warnings, errors and reasons,
 the error of a failed export and the build tool's output that `-v` shows
 lose the userinfo of URLs they quote. So a model saved with `jvmup export`
 no longer holds these credentials: `jvmup check --model` then needs them
@@ -1002,6 +1004,47 @@ from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
 repositories with the same ID and URL but different userinfo are one
 repository once it is gone, so jvmup sends neither and warns; give them
 IDs of their own.
+
+Credentials in a URL's query leave the model the same way: the parameters
+`access_token`, `token`, `private_token`, `auth`, `password`, `passwd`,
+`secret`, `client_secret`, `apikey`, `api_key`, `api-key`, `key`, `sig`,
+`signature`, and the `X-Amz-` and `X-Goog-` signature and credential
+parameters, in any case. `https://repo.example/m2?access_token=T&x=1` is
+`https://repo.example/m2?x=1` in the model; the query as written stays
+with jvmup's build credentials, for that repository alone, and messages
+show `access_token=***`, also when the name is percent-encoded
+(`%74oken`). A parameter of any name whose value is itself a URL with
+credentials (`?next=https://cdn.example/m2?token=T`, written or
+percent-encoded) is one of them too: it leaves the model whole, and
+messages mask the credentials in it. Two declarations of one repository,
+one with such parameters and one without, are looked up apart, and a
+coursier mirror matches the URL as written, so a mirror of the bare URL
+leaves the one with the token alone. A model saved with `jvmup export` no longer holds the token,
+and nothing puts it back into the query, but the repository keeps the
+names of its credential parameters (`"queryCredentials": "access_token"`):
+`jvmup check --model` asks that repository without them, and a dependency
+that it alone could have is unchecked, not missing, with the reason
+`jvmup searched repository <ID> without the credential parameters of its
+URL`. Give it credentials the repository
+accepts another way, such as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`
+(many repositories take a token as the password of Basic authentication)
+or, for Maven, an `<httpHeaders>` header of its `settings.xml` server; or
+check the build itself rather than the saved model. Where the lookups put the query is
+the tool's, observed on the wire with `?access_token=T&x=1`:
+
+| Tool | The query in the URLs asked for |
+|---|---|
+| Gradle (9.9.4), Maven 3.9 (3.9.9, 3.9.11, 3.9.12, 3.9.16) with its default transport | left out: `/m2/com/example/lib/maven-metadata.xml` |
+| Maven before 3.9 (3.8.8), 3.9 with `maven.resolver.transport=wagon`, Maven 3.10 (3.10.2, 3.10.3, every transport), sbt (1.9.9, coursier and Ivy), Mill (1.4.1) | before the path, which lands in the query: `/m2?access_token=T&x=1/com/example/lib/maven-metadata.xml` |
+| the other tools, and Maven 4 (not measured) | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
+
+So with none of the measured tools does a token in the query reach a
+repository as a query of the file asked for; jvmup sends what the tool
+sends, and a lookup that fails fails as the build would. A redirect never
+carries the URL it came from in a `Referer`, nor its query with it: the
+tools' Java clients send none, and neither does jvmup. A coursier mirror
+whose `from` is the URL with its query still stands in for the
+repository, and gets none of the query.
 
 A user and password written into the URL (`https://user:pass@host/m2`) go
 to that repository as the tool sends them, whether jvmup exported the
@@ -1039,9 +1082,113 @@ that belongs to such a path as `%40`. This holds for every build tool and
 for `--model`: such a repository is left out of the model, with the
 warning. A refused repository is not replaced by a default such as Maven
 Central; dependencies found nowhere else are reported as not looked up.
+A URL quoted in the path or query of a repository URL is read on its own,
+up to the next one: it is refused when an `@` follows it there, unless an
+apostrophe opened it and closes it after a host name with a dot (a port
+allowed) and a path, so that
+`https://repo.example/m2?next='https://download.example:8443/m2'&to=ops@example.com`
+is searched.
+A refused plugin repository is not replaced by the library repositories
+either: when it was the module's only plugin repository, its plugins and
+build dependencies are unchecked with the reason, and the model keeps it
+in the module's `pluginRepositoriesIncomplete`, so `jvmup check --model`
+on an exported model does the same.
 
-In messages and the JSON report, where hiding too much is harmless,
-everything between `://` and the last `@` of a URL counts as userinfo.
+In messages, the `-v` output and the JSON report, where hiding too much is
+harmless, everything between `://` and the last `@` of a URL counts as
+userinfo. The URL ends at whitespace, a double quote, a backquote or an
+angle bracket, never at a single quote or a bracket: userinfo may hold
+`'`, `(`, `)` and the other characters RFC 3986 allows there (`! $ & * + , ; = :`,
+percent escapes), so `https://user:pa'ss@repo.example/m2` loses
+`user:pa'ss` whether it stands alone or in `"…"`, `'…'`, `(…)`, `<…>` or
+`maven(…)`. A single-quoted URL followed at once by more text with an `@`,
+as in `'https://a.example/m2','u@b.example'`, is hidden up to that `@`.
+The build tool's output is redacted as it is written, a line at a time,
+before anything cuts it short: the `-v` output and the end of it that an
+error quotes (Maven, Gradle, sbt and Mill). The end an error quotes
+leaves out the line its 8 KiB limit cut, so a URL whose scheme was cut
+away keeps no part of its userinfo. When the build failed or was stopped,
+its last line may end inside userinfo whose `@` never came
+(`https://user:tok`, or `https://user:first@second` cut before the last
+`@`): a URL at the very end of the output then loses all that follows its
+`://`. A line longer than 1 MiB is left out of that output, as
+`[jvmup: a line of more than 1 MiB left out]`, and the quotes in it still
+count for the lines that follow.
+
+The same output masks the values of password-like system properties in
+`-D` options, which the JVM prints as it starts when it picks up
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` (seen with
+Maven 3.10.3, Gradle 9.9.4, sbt 1.9.9 and Mill 1.4.1):
+`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`. A name counts
+when it holds `password`, `passwd`, `passphrase`, `secret`, `token` or
+`apikey` in any case, with any `-`, `_` or `.` between the words. The
+option is read as the JVM reads these variables (checked against the
+values JDK 21 and 25 report): quotes may stand anywhere in it, in the `-D`
+and the name too (`-"D"p.password=v`, `-D"p.password=a b"`,
+`-Dp.pass"word"=v`), and the value runs to whitespace outside quotes. In
+the line the JVM prints, a quoted value goes on across lines, as the JVM
+reads it (`-Dp.password="first` and `second"` on the next line), and
+the `-v` output and the end an error quotes hold such lines back until the
+value ends (64 KiB at most; past that, they are written, the lines that
+follow are still read as part of the record, and a value still open is
+masked up to its closing quote). Elsewhere, such as in a build file that a message quotes,
+a value ends with its line, also written as `-J-D` (a launcher's form,
+which the JVM itself refuses), and an element of a list ends at its
+closing quote when the list's separator and its next quoted element,
+another option or the list's end follow
+(`["-Dp.password=***","com.example.Main"]`). Any number of quotes may lead
+an option (`-""""Dp.password=v`, as JDK 21 and 25 read it). Quotes are read from the start of each
+line, so a quote that closes one never starts an option. The userinfo and the
+values are found in the text as it is written, so removing one never
+changes where the other ends. Where the reading is unsure, more is masked:
+a quote after a backslash closes nothing, and the rest of the line is
+masked when it leaves a quote open, or when a quote opened the option and
+what follows its value is not another JVM option (`"-Dp.password=a" "b"`):
+the JVM refuses both. The JVM also splits these variables at line breaks
+and prints them as they are, so the lines after the `Picked up` line that
+start with an option belong to it too, as do lines of whitespace alone
+between them (held back in the same way); a line of the variable that
+starts with anything else cannot be told from the output that follows,
+and is read as ordinary text. In a query, an apostrophe is part of a
+credential's value (`?token=first'second`), unless one opened the URL
+(`'https://…?token=…'`): then the last one before whitespace closes it.
+
+### Secrets jvmup knows
+
+Behind these patterns, jvmup masks every value it knows to be a secret,
+wherever it appears, in all its output: the build tool's output (`-v` and
+the end an error quotes), messages on stderr, and the strings of the
+report and of the model `jvmup export` prints (keys and structure stay as
+they are). It reads them before the build tool runs:
+
+* the passwords of `settings.xml` servers (decrypted) and proxies, and the
+  values of their headers;
+* coursier, sbt and `~/.netrc` credentials, and Gradle properties whose
+  name holds `password`, `passwd`, `passphrase`, `secret`, `token` or
+  `apikey`;
+* `JVMUP_REPO_<ID>_PASSWORD`, and the Basic authentication of it with
+  `JVMUP_REPO_<ID>_USERNAME` or the user another source gives;
+* for Maven, the `settings.xml` files every reading of
+  `.mvn/maven.config` selects (Maven before 3.9 splits it at white space,
+  later ones read a line as one argument) until the Maven version is known,
+  then those that version selects;
+* the values of password-like `-D` options in the environment's `*_OPTS`
+  and `*_OPTIONS` variables (`JAVA_TOOL_OPTIONS`, `MAVEN_OPTS`,
+  `GRADLE_OPTS`, `SBT_OPTS` and the like), `MAVEN_ARGS`,
+  `org.gradle.jvmargs`, and the project's `.mvn/jvm.config`,
+  `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts` and
+  `.mill-opts`;
+
+and, once the build is read, the build's own credentials and the
+userinfo and query credentials of its repository URLs. Gradle's output
+with `-v` is held until jvmup has read the credentials Gradle resolved for
+the build's repositories (for `jvmup export` too), then passed on without
+them. Each is masked as written, percent-encoded (upper- or lower-case hex)
+and percent-decoded (a query value with `+` as a space too),
+escaped as JSON, in base64, and as the Basic authentication of its user,
+and a value on several lines by each of its lines. A value shorter than 6
+bytes is left alone, since it would mask ordinary words, and so is a
+`${...}` placeholder.
 
 ## Mirrors
 

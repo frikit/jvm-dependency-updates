@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
@@ -32,8 +33,7 @@ func effectiveSettings(ctx context.Context, root, command, plugin string, settin
 	}
 	f.Close()
 	cmd := mavenCmd(ctx, root, command, settings, "-N", "-o", plugin+":effective-settings", "-DshowPasswords=true", "-Doutput="+output)
-	var discard logTail
-	cmd.Stdout, cmd.Stderr = &discard, &discard
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	note := func(why string) []byte {
 		if log != nil {
 			fmt.Fprintf(log, "jvmup: Maven's effective settings are not available (%s); reading the settings files instead\n", why)
@@ -75,9 +75,9 @@ var boilerplate = regexp.MustCompile(`^(?:To see the full stack trace|Re-run Mav
 
 // lastLines returns the last n lines of the output, redacted, without
 // Maven's closing boilerplate.
-func lastLines(tail logTail, n int) string {
+func lastLines(output string, n int) string {
 	var lines []string
-	for _, line := range strings.Split(strings.TrimRight(string(tail), "\r\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(output, "\r\n"), "\n") {
 		text := strings.TrimSpace(levels.ReplaceAllString(strings.TrimRight(line, "\r"), ""))
 		if levels.MatchString(line) && (text == "" || boilerplate.MatchString(text)) {
 			continue
@@ -92,27 +92,42 @@ func lastLines(tail logTail, n int) string {
 
 // keyLine keeps the line of Maven's output that says why the build could not
 // be read: the first [FATAL] line, else the first [ERROR] line that is not
-// one of Maven's generic ones.
+// one of Maven's generic ones. A line is redacted whole and only then cut
+// to keyLineLimit bytes, so a token that crosses the cut loses its userinfo
+// with the rest of its URL; a line longer than lineLimit, which is not
+// captured whole, is never the key line.
 type keyLine struct {
-	partial      []byte
+	partial []byte
+	// long is set when the line in partial was longer than lineLimit.
+	long         bool
 	fatal, error string
 }
+
+const (
+	// lineLimit is how many bytes of a line keyLine captures.
+	lineLimit = 8192
+	// keyLineLimit is how many bytes of the key line an error shows.
+	keyLineLimit = 1000
+)
 
 func (k *keyLine) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
+		end := i
 		if i < 0 {
-			if len(k.partial) < 8192 {
-				k.partial = append(k.partial, p[:min(len(p), 8192-len(k.partial))]...)
-			}
+			end = len(p)
+		}
+		if room := lineLimit - len(k.partial); end > room {
+			k.long = true
+			end = room
+		}
+		k.partial = append(k.partial, p[:end]...)
+		if i < 0 {
 			break
 		}
-		if len(k.partial) < 8192 {
-			k.partial = append(k.partial, p[:min(i, 8192-len(k.partial))]...)
-		}
-		k.add(string(k.partial))
-		k.partial = k.partial[:0]
+		k.add(string(k.partial), k.long)
+		k.partial, k.long = k.partial[:0], false
 		p = p[i+1:]
 	}
 	return n, nil
@@ -125,18 +140,24 @@ var (
 	generic = regexp.MustCompile(`^(?:Some problems were encountered|Error executing Maven|The build could not read|The project .* has \d+ errors?$|To see the full stack trace|Re-run Maven|For more information about the errors|\[Help \d+\])`)
 )
 
-func (k *keyLine) add(line string) {
+// add considers one line of output; long says that it was cut at
+// lineLimit.
+func (k *keyLine) add(line string, long bool) {
 	line = strings.TrimRight(line, "\r")
 	fatal := strings.HasPrefix(line, "[FATAL]")
-	if !fatal && !strings.HasPrefix(line, "[ERROR]") {
+	if long || !fatal && !strings.HasPrefix(line, "[ERROR]") {
 		return
 	}
-	text := strings.TrimSpace(help.ReplaceAllString(levels.ReplaceAllString(line, ""), ""))
+	text := redact.Text(strings.TrimSpace(help.ReplaceAllString(levels.ReplaceAllString(line, ""), "")))
 	if text == "" || generic.MatchString(text) {
 		return
 	}
-	if len(text) > 1000 {
-		text = text[:1000] + "..."
+	if len(text) > keyLineLimit {
+		cut := keyLineLimit
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "..."
 	}
 	if fatal && k.fatal == "" {
 		k.fatal = text
@@ -147,13 +168,13 @@ func (k *keyLine) add(line string) {
 
 func (k *keyLine) line() string {
 	if k.partial != nil {
-		k.add(string(k.partial))
-		k.partial = nil
+		k.add(string(k.partial), k.long)
+		k.partial, k.long = nil, false
 	}
 	if k.fatal != "" {
-		return redact.Text(k.fatal)
+		return k.fatal
 	}
-	return redact.Text(k.error)
+	return k.error
 }
 
 // unresolvable matches a key line about something Maven could not

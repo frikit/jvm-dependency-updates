@@ -16,6 +16,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -89,6 +90,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		}
 	}
 	settings := metadata.FindMavenSettings(root, home, known)
+	if known != "" {
+		// The secrets of the settings this Maven reads; those of every
+		// reading were taken before the version was known.
+		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root})
+	}
 	// fallback reports what the POM files on disk declare, with err, when
 	// Maven cannot give the model. started is false when Maven could not
 	// start at all.
@@ -110,20 +116,24 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	plugin := helpPluginFor(known)
 	output := filepath.Join(tmp, "effective.xml")
 	cmd := mavenCmd(ctx, root, command, settings, plugin+":effective-pom", "-Doutput="+output, "-Dverbose")
-	var tail logTail
+	var tail extract.Tail
 	var key keyLine
-	cmd.Stdout = io.MultiWriter(&tail, &key)
+	sinks := io.MultiWriter(&tail, &key)
 	if opts.Log != nil {
-		cmd.Stdout = io.MultiWriter(&tail, &key, opts.Log)
+		sinks = io.MultiWriter(&tail, &key, opts.Log)
 	}
-	cmd.Stderr = cmd.Stdout
-	if err := run(cmd); err != nil {
+	// Redacted before the tail cuts it (redact.Writer).
+	out := redact.NewWriter(sinks)
+	cmd.Stdout, cmd.Stderr = out, out
+	err = run(cmd)
+	out.Close(err != nil)
+	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail, tailLines))
+			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines))
 		}
 		// Maven could not load the build (an unreachable parent POM, say)
 		// or could not start.
-		return nil, fallback(buildError(root, command, err, key.line(), lastLines(tail, tailLines), settings), cmd.ProcessState != nil)
+		return nil, fallback(buildError(root, command, err, key.line(), lastLines(tail.String(), tailLines), settings), cmd.ProcessState != nil)
 	}
 
 	data, err := os.ReadFile(output)
@@ -267,20 +277,4 @@ func mavenCommand(root, override, goos string) string {
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-type logTail []byte
-
-func (tail *logTail) Write(p []byte) (int, error) {
-	const limit = 8192
-	n := len(p)
-	if n >= limit {
-		*tail = append((*tail)[:0], p[n-limit:]...)
-	} else {
-		if excess := len(*tail) + n - limit; excess > 0 {
-			*tail = (*tail)[:copy(*tail, (*tail)[excess:])]
-		}
-		*tail = append(*tail, p...)
-	}
-	return n, nil
 }

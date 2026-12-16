@@ -244,14 +244,27 @@ func parseCoursierMirrors(text, file string) ([]coursierMirror, []string) {
 // any, for *); a tree mirror replaces a root equal to or under one of from,
 // keeping the rest of its path, for Ivy repositories too. The mirror is
 // named by its host, like other repositories the build does not name.
-func (m coursierMirror) replace(r model.Repository) (model.Repository, bool) {
+//
+// written is r's URL as the build wrote it, when its query held credential
+// parameters that the model's URL lost (extract.MoveUserinfo), or "": then
+// coursier compares that URL, so only a from that is exactly it matches,
+// not the bare URL; the mirror gets none of its query.
+func (m coursierMirror) replace(r model.Repository, written string) (model.Repository, bool) {
 	root := strings.TrimSuffix(r.URL, "/")
+	exact := func(f string) bool {
+		if written != "" {
+			return strings.TrimSuffix(written, "/") == f
+		}
+		return root == f
+	}
 	for _, f := range m.from {
 		var to string
 		switch {
-		case m.tree && (root == f || strings.HasPrefix(root, f+"/")):
+		case m.tree && exact(f):
+			to = m.to
+		case m.tree && strings.HasPrefix(root, f+"/"):
 			to = m.to + root[len(f):]
-		case !m.tree && !r.Ivy() && (f == "*" || root == f):
+		case !m.tree && !r.Ivy() && (f == "*" || exact(f)):
 			to = m.to
 		default:
 			continue

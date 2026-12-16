@@ -2,7 +2,6 @@
 package gradle
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 //go:embed jvmup.init.gradle
@@ -60,17 +60,34 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out=" + output}
-	if opts.SkipBuildConfig {
-		args = append(args, "-Djvmup.credentials=false")
-	}
+	// The init script writes the credentials Gradle resolved for jvmup
+	// export too, which keeps none: they are masked in Gradle's output.
 	cmd := extract.Command(ctx, root, command, append(args, ":help")...)
-	var tail logTail
-	cmd.Stdout = &tail
+	var tail extract.Tail
+	var sinks io.Writer = &tail
+	var held *os.File
 	if opts.Log != nil {
-		cmd.Stdout = io.MultiWriter(&tail, opts.Log)
+		// The log is held until those credentials are known, then passed
+		// on without them.
+		f, err := os.OpenFile(filepath.Join(tmp, "gradle.log"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		held = f
+		sinks = io.MultiWriter(&tail, held)
 	}
-	cmd.Stderr = cmd.Stdout
+	// Redacted before the tail cuts it (redact.Writer).
+	out := redact.NewWriter(sinks)
+	cmd.Stdout, cmd.Stderr = out, out
 	runErr := run(cmd)
+	out.Close(runErr != nil)
+	registerSecrets(tmp)
+	if held != nil {
+		if err := forward(held, opts.Log); err != nil {
+			return nil, fmt.Errorf("pass on Gradle's output: %w", err)
+		}
+	}
 	if runErr != nil && ctx.Err() != nil {
 		runErr = ctx.Err()
 	}
@@ -80,7 +97,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// that only jvmup asks for. Their failure must not fail an export that
 		// worked before they were exported.
 		if err != nil || ctx.Err() != nil || len(main.extras.ForcedBuilds) == 0 {
-			return nil, fmt.Errorf("gradle export in %s: %w\n%s%s", root, runErr, bytes.TrimSpace(tail), hint("Gradle", tail))
+			// The build's output may quote a repository URL with its
+			// userinfo.
+			out := redact.Text(strings.TrimSpace(tail.String()))
+			return nil, fmt.Errorf("gradle export in %s: %w\n%s%s", root, runErr, out, hint("Gradle", out))
 		}
 		main.project.Warnings = append(main.project.Warnings, fmt.Sprintf(
 			"Gradle failed (%v) after the export, while configuring included builds %s for it; see the log with --verbose",
@@ -142,6 +162,37 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	return p, nil
 }
 
+// registerSecrets takes the credentials Gradle resolved for the builds'
+// repositories and the proxy passwords of its JVM, which the init script
+// wrote to dir, as values to mask in all output (redact.Secret).
+func registerSecrets(dir string) {
+	entries, _ := readCredentials(dir)
+	for _, e := range entries {
+		redact.Credentials(e.Username, e.Password)
+		if e.Password == "" {
+			// A token given as the user.
+			redact.Secret(e.Username)
+		}
+	}
+	if props, ok := extract.ReadProxyProperties(filepath.Join(dir, extract.ProxyFile)); ok {
+		for k, v := range props {
+			redact.Property(k, v)
+		}
+	}
+}
+
+// forward passes the log held in f on to w, without the values jvmup
+// knows to be secret (redact.Values).
+func forward(f *os.File, w io.Writer) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	v := redact.NewValueWriter(w)
+	_, err := io.Copy(v, f)
+	v.Close()
+	return err
+}
+
 // gradleCommand returns the command that runs Gradle in root and the
 // directory of the wrapper it runs: the override, the nearest wrapper
 // (gradlew.bat on Windows) by absolute path, in root or a parent directory
@@ -193,26 +244,9 @@ func parseModel(data []byte) (*model.Project, error) {
 	return &p, nil
 }
 
-// logTail keeps diagnostics bounded even when a build prints megabytes of output.
-type logTail []byte
-
-func (t *logTail) Write(p []byte) (int, error) {
-	const limit = 8192
-	n := len(p)
-	if n >= limit {
-		*t = append((*t)[:0], p[n-limit:]...)
-	} else {
-		if discard := len(*t) + n - limit; discard > 0 {
-			*t = (*t)[:copy(*t, (*t)[discard:])]
-		}
-		*t = append(*t, p...)
-	}
-	return n, nil
-}
-
 // hint is a line explaining a known cause of a failed run, or "".
-func hint(tool string, output []byte) string {
-	if h := extract.JDKHint(tool, string(output)); h != "" {
+func hint(tool string, output string) string {
+	if h := extract.JDKHint(tool, output); h != "" {
 		return "\n" + h
 	}
 	return ""

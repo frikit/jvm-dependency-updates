@@ -48,7 +48,7 @@ func (c *Client) pom(ctx context.Context, repo model.Repository, group, artifact
 			return nil, errors.New("invalid Maven coordinate")
 		}
 	}
-	k := pomKey{repo.Layout + ":" + repo.ID + ":" + strings.TrimRight(repo.URL, "/"), group, artifact, version}
+	k := pomKey{repoKey(repo), group, artifact, version}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -113,7 +113,11 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 		defer f.Close()
 		body = f
 	case u.Host != "" && (u.Scheme == "http" || u.Scheme == "https"):
-		u = u.JoinPath(parts...)
+		query := u.RawQuery
+		if q, ok := c.settings.urlQuery(repo, repo == configured); ok {
+			query = q
+		}
+		u = c.wire.forRepository(repo).under(u, query, false, parts...)
 		select {
 		case c.slots <- struct{}{}:
 		case <-ctx.Done():

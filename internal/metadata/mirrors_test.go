@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -68,7 +69,7 @@ func TestCoursierMirrorReplace(t *testing.T) {
 		{"tree is a path prefix, not a text prefix", tree, model.Repository{URL: "https://repo.example.org2/x"}, model.Repository{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := tc.m.replace(tc.r)
+			got, ok := tc.m.replace(tc.r, "")
 			if ok != tc.ok || (ok && !reflect.DeepEqual(got, tc.want)) {
 				t.Errorf("got %+v, %v", got, ok)
 			}
@@ -564,5 +565,51 @@ func TestPantsCoursierEnvironment(t *testing.T) {
 	s = read("bazel", nil)
 	if r, _ := s.route(central); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
 		t.Errorf("bazel: -Dscala-cli.config in COURSIER_OPTS not used: %+v", r)
+	}
+}
+
+// A coursier mirror whose from is a repository URL with a token in its
+// query still stands in for that repository once extract.MoveUserinfo has
+// taken the token out of the model's URL, and the token does not go to the
+// mirror (#46).
+func TestCoursierMirrorOfURLWithQueryCredential(t *testing.T) {
+	for _, tree := range []bool{false, true} {
+		m := coursierMirror{from: []string{"https://repo.example/m2?token=SECRETTOK&x=1"}, to: "https://mirror.example/m2", tree: tree}
+		p := model.Project{Modules: []model.Module{{Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example/m2?token=SECRETTOK&x=1"}}}}}
+		extract.MoveUserinfo(&p)
+		s := settings{coursierMirrors: []coursierMirror{m}, build: p.Build.Credentials}
+		got, err := s.mirrored(p.Modules[0].Repositories[0])
+		if err != nil || got.URL != "https://mirror.example/m2" {
+			t.Errorf("tree %v: got %+v, %v; want the mirror", tree, got, err)
+		}
+	}
+}
+
+// A mirror of the bare URL does not mirror a declaration that adds
+// credential parameters to it: coursier compares the URL as written (#46).
+// The same holds for the settings.xml mirrors coursier reads.
+func TestCoursierMirrorOfBareURLLeavesQueryDeclaration(t *testing.T) {
+	p := model.Project{Modules: []model.Module{{Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example/m2?token=SECRETTOK"}}}}}
+	extract.MoveUserinfo(&p)
+	r := p.Modules[0].Repositories[0]
+	for _, s := range []settings{
+		{coursierMirrors: []coursierMirror{{from: []string{"https://repo.example/m2"}, to: "https://mirror.example/m2"}}, build: p.Build.Credentials},
+		{coursierMirrors: []coursierMirror{{from: []string{"https://repo.example/m2"}, to: "https://mirror.example/m2", tree: true}}, build: p.Build.Credentials},
+		{mirrorMode: coursierMirrors, Mirrors: []mirror{{ID: "m", URL: "https://mirror.example/m2", MirrorOf: "https://repo.example/m2"}}, build: p.Build.Credentials},
+	} {
+		if got, err := s.mirrored(r); err != nil || got.URL != r.URL {
+			t.Errorf("%+v: got %+v, %v; want the repository itself", s.coursierMirrors, got, err)
+		}
+	}
+	// The settings.xml mirror of the URL as written replaces it.
+	s := settings{mirrorMode: coursierMirrors, Mirrors: []mirror{{ID: "m", URL: "https://mirror.example/m2", MirrorOf: "https://repo.example/m2?token=SECRETTOK"}}, build: p.Build.Credentials}
+	if got, err := s.mirrored(r); err != nil || got.URL != "https://mirror.example/m2" {
+		t.Errorf("settings.xml mirror of the written URL: got %+v, %v", got, err)
+	}
+	// A declaration without a query is mirrored as before.
+	bare := model.Repository{ID: "corp", URL: "https://repo.example/m2"}
+	s = settings{coursierMirrors: []coursierMirror{{from: []string{"https://repo.example/m2"}, to: "https://mirror.example/m2"}}, build: p.Build.Credentials}
+	if got, _ := s.mirrored(bare); got.URL != "https://mirror.example/m2" {
+		t.Errorf("bare declaration: %+v", got)
 	}
 }

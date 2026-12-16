@@ -182,7 +182,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	retiredSeen := map[string]string{}
 	var jobs []*lookup
 	var sources [][]*lookup
-	// incomplete holds, per result, its module's RepositoriesIncomplete.
+	// incomplete holds, per result, its module's RepositoriesIncomplete, or
+	// PluginRepositoriesIncomplete for a plugin or build dependency.
 	var incomplete []string
 	// crossSources holds, per result, the lookups of each cross artifact.
 	var crossSources [][][]*lookup
@@ -203,9 +204,23 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				slices.ContainsFunc(names, func(n string) bool { return matches(opts.Exclude, n) }) {
 				continue
 			}
-			repos := m.Repositories
-			if (d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep) && len(m.PluginRepositories) > 0 {
-				repos = m.PluginRepositories
+			repos, missingFrom := m.Repositories, m.RepositoriesIncomplete
+			// pluginsLeftOut is why the plugin repositories the build declared
+			// for this dependency are not all searched.
+			var pluginsLeftOut string
+			if d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep {
+				if pluginsLeftOut = m.PluginRepositoriesIncomplete; pluginsLeftOut != "" || len(m.PluginRepositories) > 0 {
+					// The plugin repositories alone, with their own reason:
+					// a library repository left out does not make one
+					// missing from them unchecked.
+					repos, missingFrom = m.PluginRepositories, pluginsLeftOut
+					// A model that does not say its library reason is the
+					// library list's alone may come from jvmup 0.10.10 to
+					// 0.12.1, which wrote a refused plugin repository there.
+					if missingFrom == "" && !m.RepositoriesIncompleteLibrariesOnly {
+						missingFrom = m.RepositoriesIncomplete
+					}
+				}
 			}
 			declaredRepos := len(repos)
 			repos = liveRepositories(repos, retiredSeen)
@@ -270,6 +285,9 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 				r.Reason = "dynamic version"
 			case strings.TrimSpace(d.Version) == "":
 				r.Reason = "no version declared"
+			case declaredRepos == 0 && pluginsLeftOut != "":
+				// Never looked up in the library repositories instead.
+				r.Reason = pluginsLeftOut
 			case declaredRepos == 0:
 				r.Reason = "no repositories declared"
 				if m.RepositoriesIncomplete != "" {
@@ -298,7 +316,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			}
 			report.Results = append(report.Results, r)
 			sources = append(sources, deps)
-			incomplete = append(incomplete, m.RepositoriesIncomplete)
+			incomplete = append(incomplete, missingFrom)
 			crossSources = append(crossSources, cross)
 			contents = append(contents, content)
 			crossContents = append(crossContents, crossContent)
