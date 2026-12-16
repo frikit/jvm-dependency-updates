@@ -145,6 +145,28 @@ func TestHTTPRepository(t *testing.T) {
 			t.Errorf("repositories %+v, build %+v", got, p.Build)
 		}
 	})
+	// tools.deps checks the URL as written, before it parses it: http:/m2
+	// is refused too, and jvmup asks none of the module's repositories.
+	t.Run("not a URL jvmup reads", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+		p := extractString(t, `{:deps {a/a {:mvn/version "1"}} :mvn/repos {"corp" {:url "http:/repo/m2"}}}`)
+		m := p.Modules[0]
+		if len(m.Repositories) != 0 || !strings.Contains(m.RepositoriesIncomplete, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
+			t.Errorf("repositories %+v, incomplete %q", m.Repositories, m.RepositoriesIncomplete)
+		}
+	})
+	// Plugin repositories count too: a model may carry them.
+	t.Run("plugin repositories", func(t *testing.T) {
+		t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")
+		os.Unsetenv("CLOJURE_CLI_ALLOW_HTTP_REPO")
+		p := &model.Project{Tool: "clojure", Modules: []model.Module{{Name: "m", Repositories: []model.Repository{model.MavenCentral},
+			PluginRepositories: []model.Repository{{ID: "corp", URL: "http://repo.example.com/m2"}}}}}
+		RefuseHTTP(p)
+		if m := p.Modules[0]; len(m.Repositories)+len(m.PluginRepositories) != 0 || len(p.Warnings) != 1 {
+			t.Errorf("module %+v, warnings %q", m, p.Warnings)
+		}
+	})
 	// Only Clojure CLI models.
 	p := &model.Project{Tool: "leiningen", Modules: []model.Module{{Name: "m", Repositories: []model.Repository{{ID: "corp", URL: "http://repo.example.com/m2"}}}}}
 	t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "")

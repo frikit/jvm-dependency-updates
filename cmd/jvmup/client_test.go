@@ -168,6 +168,19 @@ func TestBuildFileUserinfo(t *testing.T) {
 				if got := seen()[before:]; len(got) != 0 || !strings.Contains(r.stdout+r.stderr, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
 					t.Errorf("check --model asked: Authorization %q\n%s%s", got, r.stdout, r.stderr)
 				}
+				// The same with the http repository among the plugin
+				// repositories only, which a build dependency is looked up
+				// in (#43).
+				data = `{"schemaVersion": 1, "tool": "clojure", "modules": [{"name": "app", "dependencies": [{"group": "org.e2e", "artifact": "lib", "version": "1.0", "kind": "build"}],
+  "repositories": [{"id": "central", "url": "https://central.invalid/m2/"}], "pluginRepositories": [{"id": "corp", "url": "` + withUser + `"}]}]}`
+				if err := os.WriteFile(model, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				before = len(seen())
+				r = cli(t, "check", "--model", model, "--format", "json")
+				if got := seen()[before:]; len(got) != 0 || !strings.Contains(r.stdout+r.stderr, "CLOJURE_CLI_ALLOW_HTTP_REPO") {
+					t.Errorf("check --model with an http plugin repository asked: Authorization %q\n%s%s", got, r.stdout, r.stderr)
+				}
 				t.Setenv("CLOJURE_CLI_ALLOW_HTTP_REPO", "true")
 			}
 			r := cli(t, "export", "--tool", tc.tool, dir)
