@@ -1011,7 +1011,8 @@ turned into the artifact scala-cli resolves. The version of the
 `scala-cli` that resolves (`--command`, else the one on `PATH`), which
 decides how the lookups retry and send coursier's credentials, is read
 without running it: the `SCALA_CLI_VERSION` of a launcher script
-(`scala-cli.sh`), or the Homebrew Cellar folder it resolves to; otherwise
+(`scala-cli.sh`, or `scala-cli.bat` on Windows), or the Homebrew Cellar
+folder it resolves to; otherwise
 it is unknown and taken as the latest.
 
 ## Scripts (JBang, Kotlin, Groovy)
@@ -1409,12 +1410,16 @@ corp.pass-on-redirect=false
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
   for a version jvmup does not know), `false`
-  before
+  before, Pants' defaults (2.1.24 from Pants 2.31, older ones before)
+  included
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
   `true` for builds that do not resolve with coursier, Bazel's maven and
-  gradle resolvers included.
+  gradle resolvers included. A model records the Pants build's coursier
+  version (`coursierVersion`) and the Bazel build's resolver
+  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
+  a model written without them keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
@@ -1482,13 +1487,20 @@ options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
 files the `mvn` script sources, read from that script (following
 Homebrew's `bin/mvn`, which runs `libexec/bin/mvn`; Maven's own two when
-it names none), then `~/.mavenrc`. The script is `bin/mvn` of the Maven
-home `mvn -v` reported (a wrapper's distribution runs Maven's own) or
-that `--command` names, for the lookups' proxies, resolver options,
-settings files and `settings.security`, and for the `-s` the export passes
-to Maven, the files its fallback reads and the `JAVA_HOME` it records;
-when the home is not known, that of the `mvn` on `PATH`. The two differ only for Homebrew on Apple
-silicon. From each file it takes only lines that do
+it names none), then `~/.mavenrc`. The script is that of the Maven that
+runs the build, for every reader alike (the lookups' proxies, resolver
+options, credential scope, settings files and `settings.security`, the
+`-s` the export passes to Maven, the options and files its static
+fallback reads, and the `JAVA_HOME` it records): `bin/mvn` of the Maven
+home `mvn -v` reported or that `--command` names; else, when the build
+runs its Maven wrapper (`mvnw`, in the project or a parent up to the
+repository root, as the export runs it), `bin/mvn` of the distribution
+`maven-wrapper.properties` names when it is installed, else Apache
+Maven's own files, which both wrapper scripts of maven-wrapper 3.3.2 and
+the distribution they start source; else the script `--command` names;
+else that of the `mvn` on `PATH`. A model checked later has no command,
+so a wrapper in the project counts as the one that runs. The scripts
+differ only for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
 outside any block; in the batch files, `set NAME=value` and
@@ -3218,6 +3230,17 @@ rule's `PATH` holds no `test` (on Windows, no `test` or `test.exe` such
 as Git's; a `test.cmd` or `test.bat` is not found, and only absolute
 `PATH` entries count, as in Bazel 8.0.0's `repository_ctx.which`), it
 takes `JAVA_HOME` or `PATH` as before 6.8, and jvmup does the same.
+The same holds when Bazel has no java of its own (`bazel_nojdk`): `test
+-f` looks for `external/bazel_tools/jdk/bin/java` in Bazel's output base,
+and jvmup looks there too: the last `startup --output_base` of the
+`.bazelrc` files, else the MD5 of the workspace's path in the output user
+root (`startup --output_user_root`, else `_bazel_$USER` in
+`$TEST_TMPDIR`, `$XDG_CACHE_HOME/bazel` or `~/.cache/bazel` on Linux,
+`/var/tmp` on macOS; from Bazel 8.0.0's source). When that output base
+holds no `external/bazel_tools` (Bazel has not run in the workspace
+yet), or on Windows without
+`--output_base` (where Bazel hashes the folder as Windows spells it,
+not checked), jvmup takes Bazel's own release, which has the java.
 On Windows the embedded java is `java.exe`, which `test -f …/java` may
 not find even with a `test`; that was not checked (from the source; not
 run on Windows).
@@ -3298,11 +3321,14 @@ uses, come from the sources of coursier, sbt, lm-coursier, scala-cli
 (its `coursierDefault` at each release), bleep, Pants and
 rules_jvm_external. For Pants, the version is the one the `pants`
 launcher runs: `PANTS_VERSION` when it is set and not empty, else
-`[GLOBAL].pants_version` of the root `pants.toml`, as written (the
-launcher reads no other config file, whatever `PANTS_CONFIG_FILES` says;
-from scie-pants' source). Its coursier is `[coursier].version` (also from
-an rc file or `PANTS_COURSIER_VERSION`), else Pants' default; `jvmup
-export` does not carry it, so `check --model` takes the default. For Bazel, it is the coursier
+`[GLOBAL].pants_version` of the file `PANTS_TOML` names (relative to
+the build root), else of the root `pants.toml`, as written (the launcher
+reads no other config file, whatever `PANTS_CONFIG_FILES` says; from
+scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
+an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 from
+Pants 2.18, 2.1.24 from 2.31, older 2.0 and 2.1.0 milestones before 2.18;
+from each release's source up to 2.34); `jvmup export` records it as
+`coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the
@@ -3313,8 +3339,8 @@ version gets a warning and rules_jvm_external's own (from the sources of
 version its files do not tell, a model without one) is taken as the
 latest. For scala-cli, it is read, without running it, from the
 `scala-cli` of `--command` or on `PATH`: the `SCALA_CLI_VERSION` of a
-launcher script (`scala-cli.sh`), or the Homebrew Cellar folder it
-resolves to.
+launcher script (`scala-cli.sh`, or `scala-cli.bat` on Windows), or the
+Homebrew Cellar folder it resolves to.
 
 A `Retry-After` is followed up to 5 s (1 minute when `CI` is set to
 anything, even empty), or `COURSIER_MAX_HTTP_RETRY_AFTER`, else the system
@@ -4176,6 +4202,8 @@ easiest way to see real examples.
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). |
+| `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
+| `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
 | `warnings` | no | shown to the user: in the text and Markdown report as `Warning: …` lines, and on stderr (`jvmup: warning: …`) with `--format json` and `jvmup export` |
