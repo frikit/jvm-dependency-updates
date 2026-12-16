@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.10.9
+VERSION=0.10.10
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.10.10-0.20261215120000-abcdef123456`.
+`0.10.11-0.20261216120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -401,7 +401,7 @@ on the flags that only change the check or the report (`--format`,
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
 | `--concurrency N` | `16` | parallel repository requests |
 | `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
-| `-v` | off | stream the build tool's output to stderr |
+| `-v` | off | stream the build tool's output to stderr, line by line, without the userinfo of URLs it quotes |
 | `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
 
 ### Patterns
@@ -2056,14 +2056,31 @@ there, as coursier does. Mill's credentials are dropped on any redirect,
 to the same host too, unless their `Authentication` passes them on (see
 [Mill](#credentials-mill-resolves)).
 
+### Userinfo in repository URLs
+
 URLs are removed from error messages, and IDs never contain userinfo, so
-credentials do not appear in reports. Userinfo written into a repository
-URL in a build file is dropped from the model (and so from `jvmup export`),
-Mill's and scala-cli's included. sbt, Gradle and Maven report URLs as the
-build tool resolved them, userinfo included.
+credentials do not appear in reports. The model never carries the userinfo
+of a repository URL either, whichever build tool it comes from (sbt,
+Gradle and Maven models used to keep it, and `jvmup export` printed it):
+one rule takes it out of every repository and plugin repository URL
+of every exported model and of every model `jvmup check --model` reads,
+and keeps the user and password, as written, with jvmup's other build
+credentials, which are never encoded. They go to that repository alone
+(the same ID and URL), never to another repository on its host or to a
+mirror that stands in for it. The model's warnings, errors and reasons,
+the error of a failed export and the build tool's output that `-v` shows
+lose the userinfo of URLs they quote. So a model saved with `jvmup export`
+no longer holds these credentials: `jvmup check --model` then needs them
+from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
+`_PASSWORD`, as for the other credentials the build tool resolved. Two
+repositories with the same ID and URL but different userinfo are one
+repository once it is gone, so jvmup sends neither and warns; give them
+IDs of their own.
 
 A user and password written into the URL (`https://user:pass@host/m2`) go
-to that repository as the tool sends them (observed on the wire):
+to that repository as the tool sends them, whether jvmup exported the
+build or read a model with the userinfo still in its URLs (observed on the
+wire):
 
 | Tool | Userinfo |
 |---|---|
@@ -2076,8 +2093,9 @@ to that repository as the tool sends them (observed on the wire):
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
 and as `p%40ss` from Maven 3.8, Mill and scala-cli. `JVMUP_REPO_<ID>_*`
-always wins over userinfo. The other tools do not get userinfo from jvmup;
-give those credentials through the sources above.
+always wins over userinfo. The readers of the other tools take userinfo
+out of the URL themselves; give those credentials through the sources
+above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
 URL parsers read it: `https://host/path@v2` stays on `host`. A password
@@ -2089,9 +2107,10 @@ or to give the credentials as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
 It also refuses a URL that cannot be parsed and has an `@`, and one with
 an `@` after a host that has a port or follows userinfo, since these
 cannot be told apart from a password that moved the host; write an `@`
-that belongs to such a path as `%40`. A refused repository is not replaced
-by a default such as Maven Central; dependencies found nowhere else are
-reported as not looked up.
+that belongs to such a path as `%40`. This holds for every build tool and
+for `--model`: such a repository is left out of the model, with the
+warning. A refused repository is not replaced by a default such as Maven
+Central; dependencies found nowhere else are reported as not looked up.
 
 In messages and the JSON report, where hiding too much is harmless,
 everything between `://` and the last `@` of a URL counts as userinfo.
@@ -3216,7 +3235,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.10.9
+          VERSION: 0.10.10
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -3281,8 +3300,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.9/jvmup_0.10.9_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.10.9_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.9_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.10.10/jvmup_0.10.10_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.10.10_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.10.10_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -3443,7 +3462,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | Field | Required | Meaning |
 |---|---|---|
 | `id` | no | the build's name for it; used for credentials and mirrors. Must not contain credentials. |
-| `url` | yes | base URL (`https://`, `http://` or `file:`); userinfo is stripped from reports |
+| `url` | yes | base URL (`https://`, `http://` or `file:`). Userinfo (`https://user:password@host/m2`) is accepted but never kept: jvmup takes it out of every URL of a model it exports or reads, so `jvmup export` and reports never show it, and sends it to this repository as the `tool` sends it ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). A URL whose host a password may have given is left out with a warning. |
 | `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
 
@@ -3551,6 +3570,10 @@ build dir ─▶│ detect → run the build tool once → read temp JSON │─
    repository's credentials come from it); their parsers for
    EDN, Starlark and a YAML subset live in `internal/edn`,
    `internal/starlark` and `internal/yamlite`. `--model FILE` skips steps 1–2.
+   Every model, exported or read with `--model`, then goes through
+   `extract.MoveUserinfo`, which takes the userinfo out of its repository
+   URLs and keeps it in `Project.Build` (never encoded) for the lookups
+   ([userinfo](repositories-and-credentials.md#userinfo-in-repository-urls)).
 3. **Look up** (`internal/metadata`). For every distinct
    (repository, group, artifact) the client fetches `maven-metadata.xml`
    from the repositories the module declares, concurrently and once per run.
@@ -4939,6 +4962,26 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.10.10 — 2026-12-16
+
+### Fixed
+
+- `jvmup export`, reports, warnings, export errors and `-v` output no
+  longer show the user and password written into a repository URL for
+  Gradle, Maven and sbt builds, or in a `--model` file. The URL is written
+  without them and lookups still send them as each tool does (#33).
+
+### Changed
+
+- A model saved with `jvmup export` no longer carries URL credentials: a
+  later `check --model` takes them from `JVMUP_REPO_<ID>_*` or the other
+  credential sources, as for other credentials the build resolves (#33).
+- A repository URL whose host a password may have given (such as
+  `https://user:12/pass@host`) is left out with a warning, as the build
+  file readers already did; write an `@` in a path as `%40` (#33).
+- If two declarations of the same repository carry different user
+  information, jvmup sends neither and warns (#33).
 
 ## 0.10.9 — 2026-12-15
 

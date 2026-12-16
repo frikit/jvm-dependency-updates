@@ -51,6 +51,57 @@ func URLHasUserinfo(s string) bool { return userinfo.MatchString(s) || whole.Mat
 // a leading "//".
 func URL(raw string) string { return Text(whole.ReplaceAllString(raw, "$1")) }
 
+// SplitUserinfo splits the URL raw into the URL without its user
+// information and the user and password as written, percent escapes kept:
+// what net/url takes as user information (the authority, which follows
+// the scheme's "//" and ends at the first /, ? or #, up to its last @),
+// split at its first colon. ok is false when raw has none; bare is then
+// raw.
+func SplitUserinfo(raw string) (bare, user, pass string, ok bool) {
+	start := authorityStart(raw)
+	if start < 0 {
+		return raw, "", "", false
+	}
+	authority := raw[start:]
+	if j := strings.IndexAny(authority, "/?#"); j >= 0 {
+		authority = authority[:j]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return raw, "", "", false
+	}
+	user, pass, _ = strings.Cut(authority[:at], ":")
+	return raw[:start] + raw[start+at+1:], user, pass, true
+}
+
+// authorityStart is where the authority of URL s starts, as net/url reads
+// it: after "//" that follows the scheme and its colon, or that starts a
+// URL without a scheme; -1 when it has none.
+func authorityStart(s string) int {
+	rest := 0
+scheme:
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
+		case '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.':
+			if i == 0 {
+				break scheme
+			}
+		case c == ':':
+			if i > 0 {
+				rest = i + 1
+			}
+			break scheme
+		default:
+			break scheme
+		}
+	}
+	if !strings.HasPrefix(s[rest:], "//") {
+		return -1
+	}
+	return rest + 2
+}
+
 // RefusedError reports a repository URL that is not searched because a
 // password in it would move its host; URL is the URL, redacted.
 type RefusedError struct{ URL string }

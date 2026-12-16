@@ -31,6 +31,10 @@ build dir ─▶│ detect → run the build tool once → read temp JSON │─
    repository's credentials come from it); their parsers for
    EDN, Starlark and a YAML subset live in `internal/edn`,
    `internal/starlark` and `internal/yamlite`. `--model FILE` skips steps 1–2.
+   Every model, exported or read with `--model`, then goes through
+   `extract.MoveUserinfo`, which takes the userinfo out of its repository
+   URLs and keeps it in `Project.Build` (never encoded) for the lookups
+   ([userinfo](repositories-and-credentials.md#userinfo-in-repository-urls)).
 3. **Look up** (`internal/metadata`). For every distinct
    (repository, group, artifact) the client fetches `maven-metadata.xml`
    from the repositories the module declares, concurrently and once per run.

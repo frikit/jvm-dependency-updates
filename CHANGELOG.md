@@ -6,6 +6,26 @@ change behaviour.
 
 ## Unreleased
 
+## 0.10.10 — 2026-12-16
+
+### Fixed
+
+- `jvmup export`, reports, warnings, export errors and `-v` output no
+  longer show the user and password written into a repository URL for
+  Gradle, Maven and sbt builds, or in a `--model` file. The URL is written
+  without them and lookups still send them as each tool does (#33).
+
+### Changed
+
+- A model saved with `jvmup export` no longer carries URL credentials: a
+  later `check --model` takes them from `JVMUP_REPO_<ID>_*` or the other
+  credential sources, as for other credentials the build resolves (#33).
+- A repository URL whose host a password may have given (such as
+  `https://user:12/pass@host`) is left out with a warning, as the build
+  file readers already did; write an `@` in a path as `%40` (#33).
+- If two declarations of the same repository carry different user
+  information, jvmup sends neither and warns (#33).
+
 ## 0.10.9 — 2026-12-15
 
 ### Fixed

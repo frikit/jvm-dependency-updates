@@ -931,14 +931,31 @@ there, as coursier does. Mill's credentials are dropped on any redirect,
 to the same host too, unless their `Authentication` passes them on (see
 [Mill](#credentials-mill-resolves)).
 
+### Userinfo in repository URLs
+
 URLs are removed from error messages, and IDs never contain userinfo, so
-credentials do not appear in reports. Userinfo written into a repository
-URL in a build file is dropped from the model (and so from `jvmup export`),
-Mill's and scala-cli's included. sbt, Gradle and Maven report URLs as the
-build tool resolved them, userinfo included.
+credentials do not appear in reports. The model never carries the userinfo
+of a repository URL either, whichever build tool it comes from (sbt,
+Gradle and Maven models used to keep it, and `jvmup export` printed it):
+one rule takes it out of every repository and plugin repository URL
+of every exported model and of every model `jvmup check --model` reads,
+and keeps the user and password, as written, with jvmup's other build
+credentials, which are never encoded. They go to that repository alone
+(the same ID and URL), never to another repository on its host or to a
+mirror that stands in for it. The model's warnings, errors and reasons,
+the error of a failed export and the build tool's output that `-v` shows
+lose the userinfo of URLs they quote. So a model saved with `jvmup export`
+no longer holds these credentials: `jvmup check --model` then needs them
+from one of the sources above, such as `JVMUP_REPO_<ID>_USERNAME` and
+`_PASSWORD`, as for the other credentials the build tool resolved. Two
+repositories with the same ID and URL but different userinfo are one
+repository once it is gone, so jvmup sends neither and warns; give them
+IDs of their own.
 
 A user and password written into the URL (`https://user:pass@host/m2`) go
-to that repository as the tool sends them (observed on the wire):
+to that repository as the tool sends them, whether jvmup exported the
+build or read a model with the userinfo still in its URLs (observed on the
+wire):
 
 | Tool | Userinfo |
 |---|---|
@@ -951,8 +968,9 @@ to that repository as the tool sends them (observed on the wire):
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
 and as `p%40ss` from Maven 3.8, Mill and scala-cli. `JVMUP_REPO_<ID>_*`
-always wins over userinfo. The other tools do not get userinfo from jvmup;
-give those credentials through the sources above.
+always wins over userinfo. The readers of the other tools take userinfo
+out of the URL themselves; give those credentials through the sources
+above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
 URL parsers read it: `https://host/path@v2` stays on `host`. A password
@@ -964,9 +982,10 @@ or to give the credentials as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`.
 It also refuses a URL that cannot be parsed and has an `@`, and one with
 an `@` after a host that has a port or follows userinfo, since these
 cannot be told apart from a password that moved the host; write an `@`
-that belongs to such a path as `%40`. A refused repository is not replaced
-by a default such as Maven Central; dependencies found nowhere else are
-reported as not looked up.
+that belongs to such a path as `%40`. This holds for every build tool and
+for `--model`: such a repository is left out of the model, with the
+warning. A refused repository is not replaced by a default such as Maven
+Central; dependencies found nowhere else are reported as not looked up.
 
 In messages and the JSON report, where hiding too much is harmless,
 everything between `://` and the last `@` of a URL counts as userinfo.

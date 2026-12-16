@@ -1,0 +1,168 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
+)
+
+// The user and password of a repository URL, percent-encoded: "ué" and
+// "p@é€".
+const urlUserinfo = "u%C3%A9:p%40%C3%A9%E2%82%AC"
+
+// userinfoModel writes a model of tool whose repository and plugin
+// repository have userinfo in their URLs, and whose warnings quote one.
+func userinfoModel(t *testing.T, tool, toolVersion, repoURL string) string {
+	t.Helper()
+	withUser := strings.Replace(repoURL, "://", "://"+urlUserinfo+"@", 1)
+	m := map[string]any{"schemaVersion": 1, "tool": tool, "toolVersion": toolVersion,
+		"warnings": []string{"could not read " + withUser + "/x"},
+		"modules": []any{map[string]any{
+			"name":               "app",
+			"repositories":       []any{map[string]string{"id": "corp", "url": withUser + "/m2"}},
+			"pluginRepositories": []any{map[string]string{"id": "corp-plugins", "url": strings.Replace(repoURL, "://", "://pu:pp%41ss@", 1) + "/plugins"}},
+			"dependencies":       []any{map[string]string{"group": "org.e2e", "artifact": "lib", "version": "1.0"}},
+		}}}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// jvmup export never prints the user information of a repository URL (#33):
+// not in the model's URLs or IDs, nor in its warnings.
+func TestExportDropsUserinfo(t *testing.T) {
+	r := cli(t, "export", "--model", userinfoModel(t, "gradle", "9.9.4", "https://repo.example.com"))
+	if r.code != 0 {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	for _, secret := range []string{"%C3%A9", "pp%41ss", "@repo.example.com"} {
+		if strings.Contains(r.stdout+r.stderr, secret) {
+			t.Errorf("output contains %q:\n%s%s", secret, r.stdout, r.stderr)
+		}
+	}
+	var p struct {
+		Modules []struct {
+			Repositories, PluginRepositories []struct{ ID, URL string }
+		}
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &p); err != nil {
+		t.Fatal(err)
+	}
+	m := p.Modules[0]
+	if m.Repositories[0].URL != "https://repo.example.com/m2" || m.PluginRepositories[0].URL != "https://repo.example.com/plugins" {
+		t.Errorf("URLs %+v", m)
+	}
+	if redact.HasUserinfo(r.stdout + r.stderr) {
+		t.Errorf("output has userinfo:\n%s%s", r.stdout, r.stderr)
+	}
+}
+
+// A model with userinfo, as jvmup export wrote it before 0.11 and as other
+// adapters may write it, is still checked with those credentials, sent as
+// the build tool sends them; the bytes are those Gradle 9.9.4, Maven
+// 3.10.3 and Maven 3.8.8 sent to a logging repository for the same URL.
+func TestCheckModelWithUserinfo(t *testing.T) {
+	e2eHome(t, nil)
+	var mu sync.Mutex
+	seen := map[string][]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Basic ")
+		if !ok {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		b, _ := base64.StdEncoding.DecodeString(auth)
+		mu.Lock()
+		seen[r.URL.Path] = append(seen[r.URL.Path], hex.EncodeToString(b))
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ tool, version, want string }{
+		// Percent-decoded, US-ASCII ('?' for é and €).
+		{"gradle", "9.9.4", "753f3a70403f3f"},
+		// Percent-decoded, ISO-8859-1.
+		{"maven", "3.10.3", "75e93a7040e93f"},
+		// As written.
+		{"maven", "3.8.8", hex.EncodeToString([]byte(urlUserinfo))},
+		// Not sent.
+		{"sbt", "1.11.7", ""},
+	} {
+		t.Run(tc.tool+" "+tc.version, func(t *testing.T) {
+			mu.Lock()
+			clear(seen)
+			mu.Unlock()
+			r := cli(t, "check", "--model", userinfoModel(t, tc.tool, tc.version, srv.URL), "--format", "json", "--timeout", "10s")
+			if strings.Contains(r.stdout+r.stderr, "%C3") {
+				t.Errorf("output contains the userinfo:\n%s%s", r.stdout, r.stderr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			if got := seen["/m2/org/e2e/lib/maven-metadata.xml"]; !slices.Equal(got, want) {
+				t.Errorf("Authorization %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// An export that fails prints the build tool's error without the userinfo
+// of a URL it quotes, as Gradle quotes the repositories it searched.
+func TestExportErrorDropsUserinfo(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"settings.gradle": "rootProject.name = 'app'\n",
+		"gradlew":         "#!/bin/sh\necho '- maven(https://u:s3cret@host.example/gradle)' >&2\nexit 1\n",
+		"gradlew.bat":     "@echo off\r\necho - maven(https://u:s3cret@host.example/gradle) 1>&2\r\nexit /b 1\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"export", dir}, {"check", "--format", "json", dir}} {
+		r := cli(t, args...)
+		if r.code != 2 || strings.Contains(r.stdout+r.stderr, "s3cret") || !strings.Contains(r.stdout+r.stderr, "host.example/gradle") {
+			t.Errorf("%s: exit %d\n%s%s", args[0], r.code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// The build tool's output that --verbose shows loses the userinfo of the
+// URLs it quotes, line by line, however the writes split it.
+func TestRedactingWriter(t *testing.T) {
+	var out strings.Builder
+	w := &redactingWriter{w: &out}
+	for _, chunk := range []string{"> searched maven(http://u:s3", "cret@127.0.0.1/m2)\nok https://a@", "h/x", ""} {
+		if n, err := w.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if got := out.String(); got != "> searched maven(http://127.0.0.1/m2)\n" {
+		t.Errorf("before flush %q", got)
+	}
+	w.flush()
+	w.flush()
+	if got := out.String(); got != "> searched maven(http://127.0.0.1/m2)\nok https://h/x" {
+		t.Errorf("%q", got)
+	}
+}

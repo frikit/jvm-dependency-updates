@@ -117,6 +117,7 @@ func TestUncheckedAndMissing(t *testing.T) {
 		{"missing from incomplete", repos("gone"), library("a", "1"), "unchecked", "missing from declared repositories; repositoriesTask not read", 0, "repositoriesTask not read"},
 		{"found in incomplete", repos("ok", "gone"), library("a", "1"), "outdated", "", 0, "repositoriesTask not read"},
 		{"failed in incomplete", repos("fail"), library("a", "1"), "unchecked", "repository lookup failed", 1, "repositoriesTask not read"},
+		{"no repos, incomplete", nil, library("a", "1"), "unchecked", "no repositories declared; repository left out", 0, "repository left out"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := project(tc.d)

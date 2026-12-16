@@ -1,0 +1,152 @@
+package extract
+
+import (
+	"encoding/json"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// The user information of repository URLs moves to the build's
+// credentials, as written, for that repository (ID and URL) alone; the
+// model keeps no trace of it (#33).
+func TestMoveUserinfo(t *testing.T) {
+	p := &model.Project{
+		Tool: "gradle",
+		Modules: []model.Module{{
+			Name: "app",
+			Repositories: []model.Repository{
+				{ID: "maven", URL: "https://user:s3cret@repo.example.com/maven"},
+				{ID: "esc", URL: " https://u%40x:p%2Fs3cret@repo.example.com:8443/m2/ "},
+				{ID: "token", URL: "https://t0ken-s3cret@repo.example.com/t"},
+				{ID: "at", URL: "https://repo.example.com/path@v2"},
+				{ID: "plain", URL: "https://repo.example.com/plain"},
+				{ID: "empty", URL: "https://@repo.example.com/empty"},
+				{ID: "s3", URL: "s3://key:s3cret@bucket/m2"},
+			},
+			PluginRepositories: []model.Repository{{ID: "plugins", URL: "http://p:s3cret@plugins.example.com/m2"}},
+			Dependencies:       []model.Dependency{{Group: "g", Artifact: "a", Version: "1", UncheckedReason: "from https://u:s3cret@host.example/x"}},
+			CrossBuilds:        []model.CrossBuild{{ScalaVersion: "3.3.0", Dependencies: []model.Dependency{{UncheckedReason: "see https://u:s3cret@host.example/y"}}}},
+		}, {
+			Name: "lib",
+			// The same repository, declared without its userinfo: the
+			// credential is for both, they are one repository now.
+			Repositories: []model.Repository{{ID: "maven", URL: "https://repo.example.com/maven/"}},
+		}},
+		Warnings: []string{"cannot read https://u:s3cret@w.example/x"},
+		Errors:   []string{"failed at https://u:s3cret@e.example/x"},
+	}
+	MoveUserinfo(p)
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "s3cret") || strings.Contains(string(data), "%40x") {
+		t.Errorf("the model holds user information: %s", data)
+	}
+	var urls []string
+	for _, r := range append(p.Modules[0].Repositories, p.Modules[0].PluginRepositories...) {
+		urls = append(urls, r.URL)
+	}
+	want := []string{
+		"https://repo.example.com/maven",
+		"https://repo.example.com:8443/m2/",
+		"https://repo.example.com/t",
+		"https://repo.example.com/path@v2",
+		"https://repo.example.com/plain",
+		"https://repo.example.com/empty",
+		"s3://bucket/m2",
+		"http://plugins.example.com/m2",
+	}
+	if !slices.Equal(urls, want) {
+		t.Errorf("URLs\n%q, want\n%q", urls, want)
+	}
+	wantCreds := []model.Credential{
+		{RepositoryID: "maven", Username: "user", Password: "s3cret", FromURL: "https://repo.example.com/maven", Source: "the repository URL"},
+		{RepositoryID: "esc", Username: "u%40x", Password: "p%2Fs3cret", FromURL: "https://repo.example.com:8443/m2", Source: "the repository URL"},
+		{RepositoryID: "token", Username: "t0ken-s3cret", FromURL: "https://repo.example.com/t", Source: "the repository URL"},
+		{RepositoryID: "s3", Username: "key", Password: "s3cret", FromURL: "s3://bucket/m2", Source: "the repository URL"},
+		{RepositoryID: "plugins", Username: "p", Password: "s3cret", FromURL: "http://plugins.example.com/m2", Source: "the repository URL"},
+	}
+	if p.Build == nil || !slices.EqualFunc(p.Build.Credentials, wantCreds, model.Credential.Equal) {
+		t.Errorf("credentials %#v", p.Build)
+		if p.Build != nil {
+			for _, c := range p.Build.Credentials {
+				t.Logf("%s %q %q %s", c.RepositoryID, c.Username, c.Password, c.FromURL)
+			}
+		}
+	}
+	if len(p.Warnings) != 1 || len(p.Errors) != 1 || p.Modules[1].RepositoriesIncomplete != "" || p.Modules[0].RepositoriesIncomplete != "" {
+		t.Errorf("warnings %q errors %q", p.Warnings, p.Errors)
+	}
+}
+
+// A URL whose host a password may have given is left out with a warning
+// that does not quote the password, and the module's dependencies that no
+// other repository has are unchecked rather than missing.
+func TestMoveUserinfoRefused(t *testing.T) {
+	p := &model.Project{Modules: []model.Module{
+		{Name: "a", Repositories: []model.Repository{{ID: "bad", URL: "https://user:12/s3cret@repo.example.com/m2"}, {ID: "ok", URL: "https://ok.example.com/"}}},
+		{Name: "b", Repositories: []model.Repository{{ID: "bad", URL: "https://user:12/s3cret@repo.example.com/m2"}}, RepositoriesIncomplete: "kept"},
+	}}
+	MoveUserinfo(p)
+	if got := p.Modules[0].Repositories; len(got) != 1 || got[0].ID != "ok" || len(p.Modules[1].Repositories) != 0 {
+		t.Errorf("repositories %v %v", got, p.Modules[1].Repositories)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "https://repo.example.com/m2 is not searched") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	if got := p.Modules[0].RepositoriesIncomplete; got != "jvmup did not search repository https://repo.example.com/m2: a password in its URL may have changed its host" {
+		t.Errorf("incomplete %q", got)
+	}
+	if p.Modules[1].RepositoriesIncomplete != "kept" || p.Build != nil {
+		t.Errorf("module b %q, build %v", p.Modules[1].RepositoriesIncomplete, p.Build)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "s3cret") {
+		t.Errorf("the model holds the password: %s", data)
+	}
+}
+
+// Two repositories with the same ID and URL but different user information
+// are one repository once it is gone: neither gets it, and a warning says
+// why. Repository IDs lose user information too.
+func TestMoveUserinfoConflict(t *testing.T) {
+	p := &model.Project{Modules: []model.Module{
+		{Name: "a", Repositories: []model.Repository{{ID: "maven", URL: "https://a:s3cret1@repo.example.com/m2"}}},
+		{Name: "b", Repositories: []model.Repository{{ID: "maven", URL: "https://b:s3cret2@repo.example.com/m2"}}},
+		{Name: "c", Repositories: []model.Repository{{ID: "https://c:s3cret3@repo.example.com/x", URL: "https://repo.example.com/x"}}},
+	}}
+	MoveUserinfo(p)
+	if p.Build != nil {
+		t.Errorf("credentials %v", p.Build.Credentials)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "repository maven (https://repo.example.com/m2) is declared with different user information") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	if got := p.Modules[2].Repositories[0].ID; got != "https://repo.example.com/x" {
+		t.Errorf("ID %q", got)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "s3cret") {
+		t.Errorf("the model holds a password: %s", data)
+	}
+}
+
+// Every URL MoveUserinfo writes is free of user information, whatever the
+// input.
+func FuzzMoveUserinfo(f *testing.F) {
+	for _, s := range []string{"https://u:p@h/m2", "https://h/p@v", "https://u:1/p@h", "file://u@/x", "//u@h", "https://u:p@ss@h/x?q=a@b#f@g", "s3://k:s@b/x"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		p := &model.Project{Modules: []model.Module{{Name: "m", Repositories: []model.Repository{{ID: "r", URL: raw}}}}}
+		MoveUserinfo(p)
+		for _, r := range p.Modules[0].Repositories {
+			if u, err := url.Parse(strings.TrimSpace(r.URL)); err == nil && u.User != nil {
+				t.Errorf("%q gave %q", raw, r.URL)
+			}
+		}
+	})
+}

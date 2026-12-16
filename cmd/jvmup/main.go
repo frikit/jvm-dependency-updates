@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
@@ -282,7 +284,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = nil
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "jvmup:", err)
+		// The build tool's output may quote a repository URL with its
+		// userinfo.
+		fmt.Fprintln(stderr, "jvmup:", redact.Text(err.Error()))
 		// A JSON report is printed for every check that got this far, so a
 		// caller parses each run the same way; the exit code says it failed.
 		if sub == "check" && c.format == "json" {
@@ -290,13 +294,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	// The model never carries URL user information: it moves to the
+	// build's credentials, for the lookups, whether an exporter wrote the
+	// model or --model read it.
+	extract.MoveUserinfo(p)
 	// A partial model is reported with its errors, and the run still exits
 	// 2, so a script never takes it for a full check. Text and markdown
 	// reports print the errors and warnings themselves; JSON keeps them in
 	// the report, so people see them on stderr, as with export.
-	for i, e := range p.Errors {
-		p.Errors[i] = redact.Text(e)
-	}
 	partialModel := len(p.Errors) > 0
 	if sub == "export" || c.format == "json" {
 		for _, e := range p.Errors {
@@ -398,7 +403,11 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	}
 	opts := extract.Options{Command: c.command, SkipBuildConfig: c.export}
 	if c.verbose {
-		opts.Log = stderr
+		// The build tool's output may quote a repository URL with its
+		// userinfo.
+		log := &redactingWriter{w: stderr}
+		defer log.flush()
+		opts.Log = log
 	}
 	if isTerminal(stderr) {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
@@ -503,4 +512,33 @@ func isTerminal(w io.Writer) bool {
 	}
 	st, err := f.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// redactingWriter writes each line to w without the userinfo of the URLs it
+// quotes (redact.Text), for the build tool's output with --verbose. A line
+// waits for its end, or for flush.
+type redactingWriter struct {
+	mu  sync.Mutex
+	w   io.Writer
+	buf []byte
+}
+
+func (r *redactingWriter) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, p...)
+	if i := bytes.LastIndexByte(r.buf, '\n'); i >= 0 {
+		io.WriteString(r.w, redact.Text(string(r.buf[:i+1])))
+		r.buf = r.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+func (r *redactingWriter) flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.buf) > 0 {
+		io.WriteString(r.w, redact.Text(string(r.buf)))
+		r.buf = nil
+	}
 }

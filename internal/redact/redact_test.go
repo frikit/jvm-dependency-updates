@@ -199,3 +199,33 @@ func FuzzRedact(f *testing.F) {
 		}
 	})
 }
+
+// SplitUserinfo finds the user information net/url reads and keeps the rest
+// of the URL as written.
+func TestSplitUserinfo(t *testing.T) {
+	for _, tc := range []struct {
+		in, bare, user, pass string
+		ok                   bool
+	}{
+		{"https://u%40x:p%2Fy@host/m2", "https://host/m2", "u%40x", "p%2Fy", true},
+		{"https://u:p@ss@host/m2?q=a@b#f@g", "https://host/m2?q=a@b#f@g", "u", "p@ss", true},
+		{"https://user@host", "https://host", "user", "", true},
+		{"https://u:a:b@host:8443", "https://host:8443", "u", "a:b", true},
+		{"//tok@host/m2", "//host/m2", "tok", "", true},
+		{"HTTP://@host/", "HTTP://host/", "", "", true},
+		{"https://host/m2@x", "https://host/m2@x", "", "", false},
+		{"https://host?u@x", "https://host?u@x", "", "", false},
+		{"mvn:https://u@host/m2", "mvn:https://u@host/m2", "", "", false},
+		{"1x://u@host", "1x://u@host", "", "", false},
+		{"host/u@x", "host/u@x", "", "", false},
+	} {
+		bare, user, pass, ok := SplitUserinfo(tc.in)
+		if bare != tc.bare || user != tc.user || pass != tc.pass || ok != tc.ok {
+			t.Errorf("SplitUserinfo(%q) = %q %q %q %v", tc.in, bare, user, pass, ok)
+		}
+		// net/url agrees on what is user information.
+		if u, err := url.Parse(tc.in); err == nil && (u.User != nil) != tc.ok {
+			t.Errorf("%q: net/url reads user information %v", tc.in, u.User)
+		}
+	}
+}

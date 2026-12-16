@@ -519,3 +519,72 @@ object app extends JavaModule {
 	})
 	repo.onlyJvmupAsked(t)
 }
+
+// A user and password written into a repository URL never reach jvmup
+// export (#33), and a check of the build still sends them as the tool
+// does: Gradle and Maven send them, sbt does not.
+func TestIntegrationUserinfo(t *testing.T) {
+	integrationOnly(t)
+	repo := newPrivateRepo(t)
+	withUser := strings.Replace(repo.URL, "://", "://"+privUser+":"+privPass+"@", 1) + "/"
+	for _, tc := range []struct {
+		tool string
+		dir  func(t *testing.T) string
+		sent bool
+	}{
+		{"gradle", func(t *testing.T) string {
+			t.Setenv("GRADLE_USER_HOME", t.TempDir())
+			return writeBuild(t, map[string]string{
+				"settings.gradle":   "rootProject.name = 'app'\n",
+				"gradle.properties": "org.gradle.daemon=false\n",
+				"build.gradle": `plugins { id 'java' }
+repositories { maven { url = '` + withUser + `'; allowInsecureProtocol = true } }
+dependencies { implementation 'com.example.private:lib:1.0' }
+`,
+			})
+		}, true},
+		{"maven", func(t *testing.T) string {
+			return mavenBuild(t, `<repositories><repository><id>corp</id><url>`+withUser+`</url></repository></repositories>`)
+		}, true},
+		{"sbt", func(t *testing.T) string {
+			return writeBuild(t, map[string]string{
+				"project/build.properties": "sbt.version=1.9.9\n",
+				"build.sbt": `scalaVersion := "2.13.12"
+resolvers += ("corp" at "` + withUser + `").withAllowInsecureProtocol(true)
+libraryDependencies += "com.example.private" % "lib" % "1.0"
+`,
+			})
+		}, false},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			dir := tc.dir(t)
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"export", "--tool", tc.tool, dir}, &stdout, &stderr); code != 0 {
+				t.Fatalf("export: exit %d\n%s", code, stderr.String())
+			}
+			out := stdout.String() + stderr.String()
+			if strings.Contains(out, privPass) || strings.Contains(out, privUser) {
+				t.Fatalf("export prints the user information:\n%s", out)
+			}
+			if !strings.Contains(stdout.String(), `"url": "`+repo.URL+`/"`) {
+				t.Errorf("no repository %s/ in the model:\n%s", repo.URL, stdout.String())
+			}
+			stdout.Reset()
+			stderr.Reset()
+			run([]string{"check", "--tool", tc.tool, "--format", "json", "--include", "com.example.private:*", "--timeout", "10s", dir}, &stdout, &stderr)
+			if out := stdout.String() + stderr.String(); strings.Contains(out, privPass) {
+				t.Fatalf("check prints the password:\n%s", out)
+			}
+			var r privResult
+			if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
+				t.Fatalf("%v\n%s%s", err, stdout.String(), stderr.String())
+			}
+			if tc.sent {
+				wantOutdated(t, r)
+			} else {
+				wantRefused("no credentials found")(t, r)
+			}
+		})
+	}
+	repo.onlyJvmupAsked(t)
+}
