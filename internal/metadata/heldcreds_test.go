@@ -99,3 +99,22 @@ func TestHeldCredentials(t *testing.T) {
 		})
 	}
 }
+
+// sbt sends none of coursier's own credentials (observed with sbt 1.11.7
+// and 2.1.3): jvmup keeps sending them only over HTTPS for an sbt build,
+// as before (#44).
+func TestSbtCoursierCredentialsHTTPSOnly(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	t.Setenv("COURSIER_CREDENTIALS", "127.0.0.1 u:p")
+	for _, v := range []string{"1.11.7", "2.1.3"} {
+		s, seen := heldServer(t, 404)
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: v})
+		c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+		for _, a := range seen() {
+			if a != "" {
+				t.Errorf("sbt %s: sent %q over HTTP", v, a)
+			}
+		}
+	}
+}

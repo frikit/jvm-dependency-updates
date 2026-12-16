@@ -245,15 +245,18 @@ func coursierReleasesOnRetryable(tool, toolVersion, bazelRJE string, bazelCoursi
 }
 
 // coursierHTTPSOnly is the https-only default of coursier's credentials
-// for the tool's coursier: true from coursier 2.1.27 (sbt 2.1.1, Mill
-// 1.4.0, scala-cli 1.20.0), false before; true for a tool that does not
+// for the tool's coursier: true from coursier 2.1.27 (Mill 1.4.0,
+// scala-cli 1.20.0), false before; true for sbt, for a tool that does not
 // resolve with coursier, and for an unknown version.
 func coursierHTTPSOnly(tool, toolVersion string) bool {
 	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
 	switch tool {
 	case "sbt":
-		return !before("2.1.1")
+		// sbt sends none of coursier's credentials (sbt 1.11.7 and 2.1.3,
+		// with COURSIER_CREDENTIALS inline or as a file, and a file in
+		// COURSIER_CONFIG_DIR); jvmup keeps them to HTTPS.
+		return true
 	case "mill":
 		return !before("1.4.0")
 	case "scala-cli":

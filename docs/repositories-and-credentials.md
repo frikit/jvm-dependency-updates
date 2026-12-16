@@ -132,11 +132,11 @@ corp.pass-on-redirect=false
   (`http://nexus.internal:8081`, that scheme and port only).
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
-  is that of the build tool's coursier: `true` from coursier 2.1.27 (sbt
-  2.1.1, Mill 1.4.0, scala-cli 1.20.0, and for a version jvmup does not
-  know), `false` before
+  is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
+  1.4.0, scala-cli 1.20.0, and for a version jvmup does not know), `false`
+  before
   (scala-cli 1.19.0 sends them over HTTP, checked against a local server);
-  `true` for builds that do not resolve with coursier.
+  `true` for sbt builds and builds that do not resolve with coursier.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does).
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
@@ -148,10 +148,11 @@ corp.pass-on-redirect=false
   from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
   or 401 is asked again with them, a 408 five times without). For other
   builds, entries without a realm go with the first request. For an sbt
-  build too, although sbt does not send them: with sbt 1.11.7 and 2.1.3,
-  entries given by `COURSIER_CREDENTIALS`, inline or as a file, were not
-  sent, even after a 404 (checked against a local server). jvmup still
-  uses them for a host the build gives no credentials for.
+  build too, over HTTPS only, although sbt does not send them: with sbt
+  1.11.7 and 2.1.3, entries given by `COURSIER_CREDENTIALS`, inline or as
+  a file, or in `credentials.properties` of `COURSIER_CONFIG_DIR`, were
+  not sent, even after a 404 (checked against a local server). jvmup
+  still uses them for a host the build gives no credentials for.
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
