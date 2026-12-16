@@ -375,7 +375,13 @@ func (s *script) grape(g *grapeState) error {
 	// that resolver alone, which jvmup does not follow.
 	for i := range s.deps {
 		d := &s.deps[i]
-		if r := g.route(d.Group, d.Artifact, d.Version); r != "" && d.UncheckedReason == "" {
+		if d.UncheckedReason != "" {
+			continue
+		}
+		switch r, unknown := g.route(d.Group, d.Artifact, d.Version); {
+		case unknown != "":
+			d.UncheckedReason = "Grape's settings may send this module to another Ivy resolver: " + unknown
+		case r != "":
 			d.UncheckedReason = "Grape's settings send this module to Ivy resolver " + strconv.Quote(r) + " (<modules>), which jvmup does not follow"
 		}
 	}

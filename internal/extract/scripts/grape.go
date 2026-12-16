@@ -36,8 +36,9 @@ type grapeState struct {
 // route returns the resolver other than downloadGrapes that the settings'
 // <modules> send a grab to, or "": GrapeIvy makes downloadGrapes only the
 // default resolver, and Ivy asks a module's own resolver instead
-// (IvySettings.getResolverName in Ivy 2.5.3).
-func (g *grapeState) route(group, artifact, version string) string {
+// (IvySettings.getResolverName in Ivy 2.5.3). unknown says why the grab
+// may go elsewhere all the same.
+func (g *grapeState) route(group, artifact, version string) (resolver, unknown string) {
 	return g.settings.Route(group, artifact, version, "downloadGrapes")
 }
 

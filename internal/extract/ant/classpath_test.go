@@ -129,6 +129,23 @@ func TestIvyClient(t *testing.T) {
 		{"~/.ant/lib before ANT_HOME/lib", byAttr, map[string][]string{"anthome/lib/ivy.jar": ivy24, "home/.ant/lib/ivy.jar": ivy26, "home/.ant/lib/httpclient.jar": httpClient},
 			map[string]string{"ANT_HOME": "anthome"}, false, model.ClientIvyHTTPClient},
 		{"another taskdef", taskdef(`<taskdef name="x" classname="com.example.X" classpath="lib/httpclient.jar"/>`), map[string][]string{"lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		// A nested <include> or <exclude> counts only when its if and unless
+		// hold (PatternSet.NameEntry.valid in Ant 1.10) (#43).
+		{"exclude if, property unset", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib"><exclude name="**/httpclient*.jar" if="use.jdk"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"exclude if, property set", taskdef(`<property name="use.jdk" value="anything"/><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib"><exclude name="**/httpclient*.jar" if="use.jdk"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		{"exclude unless, property unset", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib"><exclude name="**/httpclient*.jar" unless="use.hc"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		{"exclude unless, property set", taskdef(`<property name="use.hc" value="x"/><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib"><exclude name="**/httpclient*.jar" unless="use.hc"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"include if false", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><pathelement location="lib/ivy.jar"/><fileset dir="hc"><include name="*.jar" if="false"/></fileset></classpath></taskdef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "hc/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		// Each taskdef has a loader of its own: HttpClient on another Ivy
+		// task's class path is not on the resolve task's (#43).
+		{"separate Ivy taskdefs", taskdef(`<taskdef name="resolve" classname="org.apache.ivy.ant.IvyResolve" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar"/>
+<taskdef name="report" classname="org.apache.ivy.ant.IvyReport" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar:lib/httpclient.jar"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

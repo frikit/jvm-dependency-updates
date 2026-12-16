@@ -210,23 +210,44 @@ func firstWith(entries []string, class string) string {
 }
 
 // ivyTaskClasspath returns the jars and folders of the class path of the
-// <taskdef> or <typedef> that loads Ivy's tasks.
+// <taskdef> or <typedef> that defines Ivy's resolve task: Ant gives each
+// definition a class loader of its own, and shares one only through
+// loaderref, where the first definition's class path makes the loader
+// (ClasspathUtils.Delegate.getClassLoader in Ant 1.10). Without one that
+// defines resolve, the first that defines an Ivy task counts.
 func (b *build) ivyTaskClasspath() []string {
-	var out []string
+	var ivy []*node
+	resolve := -1
 	for _, t := range b.taskdefs {
 		n := t.n
 		if !strings.Contains(n.attr("resource"), "org/apache/ivy") && !strings.Contains(n.attr("uri"), "org.apache.ivy") &&
 			!strings.HasPrefix(n.attr("classname"), "org.apache.ivy") {
 			continue
 		}
-		out = append(out, b.pathAttr(n.attr("classpath"))...)
-		if ref := n.attr("classpathref"); ref != "" {
-			out = append(out, b.pathRef(ref, map[string]bool{})...)
+		if resolve < 0 && (n.attr("classname") == "" || n.attr("classname") == "org.apache.ivy.ant.IvyResolve") {
+			resolve = len(ivy)
 		}
-		for _, c := range n.children {
-			if c.name == "classpath" {
-				out = append(out, b.pathElement(c, map[string]bool{})...)
+		ivy = append(ivy, n)
+	}
+	if len(ivy) == 0 {
+		return nil
+	}
+	n := ivy[max(resolve, 0)]
+	if ref := n.attr("loaderref"); ref != "" {
+		for _, first := range ivy {
+			if first.attr("loaderref") == ref {
+				n = first
+				break
 			}
+		}
+	}
+	out := b.pathAttr(n.attr("classpath"))
+	if ref := n.attr("classpathref"); ref != "" {
+		out = append(out, b.pathRef(ref, map[string]bool{})...)
+	}
+	for _, c := range n.children {
+		if c.name == "classpath" {
+			out = append(out, b.pathElement(c, map[string]bool{})...)
 		}
 	}
 	return out
@@ -291,6 +312,31 @@ func (b *build) pathElement(n *node, seen map[string]bool) []string {
 	return out
 }
 
+// holds reports whether the if and unless attributes of a pattern let it
+// count (PatternSet.NameEntry.valid, PropertyHelper.testIfCondition in Ant
+// 1.10): a value of true, on or yes holds, false, off or no does not, and
+// any other value names a property that must be set.
+func (b *build) holds(n *node) bool {
+	test := func(attr string) bool {
+		v, _ := b.props.expand(n.attr(attr))
+		switch strings.ToLower(v) {
+		case "true", "on", "yes":
+			return true
+		case "false", "off", "no":
+			return false
+		}
+		_, set := b.props.lookup(v, true)
+		return set
+	}
+	if v := n.attr("if"); v != "" && !test("if") {
+		return false
+	}
+	if v := n.attr("unless"); v != "" && test("unless") {
+		return false
+	}
+	return true
+}
+
 // fileset returns the files of a <fileset dir="..."> that its includes
 // select and its excludes do not (the includes and excludes attributes and
 // nested <include name> and <exclude name>); with no includes, every file.
@@ -311,14 +357,21 @@ func (b *build) fileset(n *node) []string {
 		return strings.FieldsFunc(expand(list), func(r rune) bool { return r == ',' || r == ' ' })
 	}
 	includes, excludes := split(n.attr("includes")), split(n.attr("excludes"))
+	// Includes that are all switched off select nothing, not everything
+	// (PatternSet.makeArray returns an empty list, not none).
+	declared := len(includes) > 0
 	for _, c := range n.children {
+		declared = declared || c.name == "include"
+		if !b.holds(c) {
+			continue
+		}
 		if name := expand(c.attr("name")); name != "" && c.name == "include" {
 			includes = append(includes, name)
 		} else if name != "" && c.name == "exclude" {
 			excludes = append(excludes, name)
 		}
 	}
-	if len(includes) == 0 {
+	if len(includes) == 0 && !declared {
 		includes = []string{"**"}
 	}
 	matches := func(patterns []string, rel string) bool {

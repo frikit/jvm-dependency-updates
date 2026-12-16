@@ -164,3 +164,33 @@ func TestGrapeModuleRoute(t *testing.T) {
 		t.Errorf("repositoriesIncomplete %q", m.RepositoriesIncomplete)
 	}
 }
+
+// A <modules> rule with a property that is not defined, or settings that
+// include a file jvmup cannot read, may send any grab elsewhere: such grabs
+// are unchecked, not looked up in the downloadGrapes chain (#43).
+func TestGrapeModuleRouteUnknown(t *testing.T) {
+	for _, tc := range []struct{ name, settings, reason string }{
+		{"property", `<modules><module organisation="${private.org}" resolver="private"/></modules>`, "${private.org}"},
+		{"defined property", `<property name="private.org" value="com.private"/><modules><module organisation="${private.org}" resolver="private"/></modules>`, ""},
+		{"include", `<include url="https://settings.example.com/ivysettings.xml"/>`, "https://settings.example.com/ivysettings.xml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(noGrapeConfig)
+			tmp := t.TempDir()
+			write(t, tmp, map[string]string{
+				"home/.groovy/grapeConfig.xml": `<ivysettings>` + tc.settings + `<resolvers><ibiblio name="private" m2compatible="true" root="https://private.example.com/m2/"/>
+<chain name="downloadGrapes"><ibiblio name="central" m2compatible="true"/></chain></resolvers></ivysettings>`,
+				"project/app.groovy": "@Grab('org.example:open:1.0.0')\nimport x\n",
+			})
+			userHome = func() (string, error) { return filepath.Join(tmp, "home"), nil }
+			p, err := Extractor{}.Extract(t.Context(), filepath.Join(tmp, "project"), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := module(t, p, "app.groovy").Dependencies[0]
+			if tc.reason == "" && d.UncheckedReason != "" || tc.reason != "" && !strings.Contains(d.UncheckedReason, tc.reason) {
+				t.Errorf("unchecked %q, want %q", d.UncheckedReason, tc.reason)
+			}
+		})
+	}
+}

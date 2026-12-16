@@ -42,14 +42,20 @@ type ivySettings struct {
 	named      map[string]located
 	ibiblio    map[*node]model.Repository
 	unreadable map[*node]bool
-	// routes are the <modules> rules that send modules to a resolver.
+	// routes are the <modules> rules that send modules to a resolver;
+	// unread names an included settings file jvmup could not read, whose
+	// rules may send any module elsewhere.
 	routes []moduleRoute
+	unread string
 }
 
 // moduleRoute is one <module> of Ivy's <modules>: modules that match go to
 // resolver.
 type moduleRoute struct {
 	organisation, name, revision, matcher, resolver string
+	// unresolved is the first property of the attributes that is not
+	// defined: the rule may match any module (IvySettings.Route).
+	unresolved string
 }
 
 // matches reports whether the rule applies to group:artifact:version. A
@@ -150,9 +156,23 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 		switch {
 		case c.name == "modules":
 			for _, m := range c.children {
-				if m.name == "module" && m.attr("resolver") != "" {
-					s.routes = append(s.routes, moduleRoute{m.attr("organisation"), m.attr("name"), m.attr("revision"), m.attr("matcher"), m.attr("resolver")})
+				if m.name != "module" || m.attr("resolver") == "" {
+					continue
 				}
+				// Ivy expands properties in the attributes
+				// (XmlSettingsParser.startElement).
+				var r moduleRoute
+				for _, a := range []struct {
+					to   *string
+					name string
+				}{{&r.organisation, "organisation"}, {&r.name, "name"}, {&r.revision, "revision"}, {&r.matcher, "matcher"}, {&r.resolver, "resolver"}} {
+					v, unresolved := s.props.expand(m.attr(a.name))
+					*a.to = v
+					if unresolved != "" && r.unresolved == "" {
+						r.unresolved = unresolved
+					}
+				}
+				s.routes = append(s.routes, r)
 			}
 		case c.name == "property":
 			if name := c.attr("name"); name != "" {
@@ -178,6 +198,14 @@ func (s *ivySettings) walk(file string, n *node, inResolvers bool) {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: Ivy resolver %q (%s) uses a layout jvmup cannot read; dependencies only available there are reported as not found",
 				file, c.line, c.attr("name"), c.name))
 		}
+	}
+}
+
+// unreadInclude records an included settings file jvmup could not read:
+// its <modules> may send any module to another resolver.
+func (s *ivySettings) unreadInclude(file string) {
+	if s.unread == "" {
+		s.unread = redact.URL(file)
 	}
 }
 
@@ -208,12 +236,14 @@ func (s *ivySettings) include(file string, n *node) {
 	target, unresolved := s.props.expand(raw)
 	if unresolved != "" {
 		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: cannot read included Ivy settings %s: unresolved %s", file, n.line, raw, unresolved))
+		s.unreadInclude(raw)
 		return
 	}
 	if n.attr("url") != "" {
 		u, err := url.Parse(target)
 		if err != nil || u.Scheme != "file" {
 			s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: included Ivy settings %s were not read", file, n.line, target))
+			s.unreadInclude(target)
 			return
 		}
 		target = fileURLPath(u, runtime.GOOS)
@@ -221,6 +251,7 @@ func (s *ivySettings) include(file string, n *node) {
 	target = resolvePath(file, target)
 	if _, err := os.Stat(target); err != nil {
 		s.warnings = append(s.warnings, fmt.Sprintf("%s:%d: included Ivy settings %s not found", file, n.line, target))
+		s.unreadInclude(target)
 		return
 	}
 	if err := s.read(target); err != nil {

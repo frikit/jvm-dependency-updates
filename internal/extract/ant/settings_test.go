@@ -138,9 +138,45 @@ func TestIvyModuleRoutes(t *testing.T) {
 		// Java's lookahead may match.
 		{"com.java", "x", "1", "lookahead"},
 	} {
-		if got := s.Route(tc.group, tc.artifact, tc.version, "downloadGrapes"); got != tc.want {
+		if got, _ := s.Route(tc.group, tc.artifact, tc.version, "downloadGrapes"); got != tc.want {
 			t.Errorf("Route(%s:%s:%s) = %q, want %q", tc.group, tc.artifact, tc.version, got, tc.want)
 		}
+	}
+	// Ivy expands properties in the attributes (XmlSettingsParser); a rule
+	// with one that is not defined, or settings jvmup could not read all
+	// of (an include over HTTPS), may send any module elsewhere (#43).
+	write(t, dir, map[string]string{"props.xml": `<ivysettings><property name="private.org" value="com.private"/>
+<resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers>
+<modules><module organisation="${private.org}" matcher="exact" resolver="private"/></modules></ivysettings>`,
+		"undefined.xml": `<ivysettings><resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers>
+<modules><module organisation="${undefined.org}" matcher="exact" resolver="unknown"/></modules></ivysettings>`,
+		"include.xml": `<ivysettings><include url="https://settings.example.com/ivysettings.xml"/>
+<resolvers><ibiblio name="a" m2compatible="true" root="https://a.example.com/m2/"/><chain name="downloadGrapes"><resolver ref="a"/></chain></resolvers></ivysettings>`})
+	props, err := ReadIvySettings(filepath.Join(dir, "props.xml"), nil, false, "downloadGrapes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, unknown := props.Route("com.private", "x", "1", "downloadGrapes"); got != "private" || unknown != "" {
+		t.Errorf("expanded rule: %q %q", got, unknown)
+	}
+	if got, unknown := props.Route("org.other", "x", "1", "downloadGrapes"); got != "" || unknown != "" {
+		t.Errorf("other module: %q %q", got, unknown)
+	}
+	undefined, err := ReadIvySettings(filepath.Join(dir, "undefined.xml"), nil, false, "downloadGrapes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ivy also reads Java's system properties, which jvmup does not know:
+	// the rule may match any module.
+	if _, unknown := undefined.Route("org.other", "x", "1", "downloadGrapes"); !strings.Contains(unknown, "${undefined.org}") {
+		t.Errorf("undefined property: %q", unknown)
+	}
+	inc, err := ReadIvySettings(filepath.Join(dir, "include.xml"), nil, false, "downloadGrapes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, unknown := inc.Route("org.other", "x", "1", "downloadGrapes"); !strings.Contains(unknown, "https://settings.example.com/ivysettings.xml") {
+		t.Errorf("unread include: %q", unknown)
 	}
 	// A matcher jvmup does not know may match anything.
 	custom := moduleRoute{organisation: "com.custom", matcher: "mine", resolver: "custom"}

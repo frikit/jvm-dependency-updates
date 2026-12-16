@@ -20,24 +20,37 @@ type IvySettings struct {
 	// Repositories leaves out (model.Module's RepositoriesIncomplete).
 	Incomplete string
 	routes     []moduleRoute
+	unread     string
 }
 
 // Route returns the resolver that the settings' <modules> send
 // group:artifact:version to, the first rule that matches in the order
 // Ivy's IvySettings.getResolverName takes them (moduleRoute.rank), or ""
-// when that is chain itself or there is none.
-func (s IvySettings) Route(group, artifact, version, chain string) string {
+// when that is chain itself or there is none. unknown says why the module
+// may go to another resolver all the same: a rule that uses a property
+// that is not defined, or settings jvmup could not read all of.
+func (s IvySettings) Route(group, artifact, version, chain string) (resolver, unknown string) {
+	// Ivy also reads Java's system properties: a rule with a property
+	// jvmup does not know may match any module, in any order.
+	for _, r := range s.routes {
+		if r.unresolved != "" {
+			return r.resolver, "a <modules> rule uses " + r.unresolved + ", which is not defined"
+		}
+	}
 	for pass := range 3 {
 		for _, r := range s.routes {
 			if r.rank(group, artifact) == pass && r.matches(group, artifact, version) {
 				if r.resolver == chain {
-					return ""
+					break
 				}
-				return r.resolver
+				return r.resolver, ""
 			}
 		}
 	}
-	return ""
+	if s.unread != "" {
+		return "", "the settings include " + s.unread + ", which jvmup could not read"
+	}
+	return "", ""
 }
 
 // ReadIvySettings reads the Ivy settings file as Ivy loads it (Groovy's
@@ -58,7 +71,7 @@ func ReadIvySettings(file string, vars map[string]string, skipCredentials bool, 
 	if err := s.read(file); err != nil {
 		return IvySettings{}, err
 	}
-	out := IvySettings{Repositories: s.repos, Credentials: s.credentials, Warnings: s.warnings, routes: s.routes}
+	out := IvySettings{Repositories: s.repos, Credentials: s.credentials, Warnings: s.warnings, routes: s.routes, unread: s.unread}
 	if chain == "" {
 		return out, nil
 	}
