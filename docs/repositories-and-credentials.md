@@ -1091,10 +1091,11 @@ wire):
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
-So `p%40ss` reaches the repository as `p@ss` from Gradle and Maven 3.9,
-and as `p%40ss` from Maven 3.8, Mill, scala-cli and Bazel. `JVMUP_REPO_<ID>_*`
-always wins over userinfo. The readers of the other tools take userinfo
-out of the URL themselves; give those credentials through the sources
+So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
+Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,
+scala-cli and Bazel. `JVMUP_REPO_<ID>_*` always wins over userinfo. For
+the tools that do not send it (sbt, Groovy Grape, Ant's Ivy, JeKa), jvmup
+does not send it either; give those credentials through the sources
 above.
 
 A repository is looked up at the host the URL names, as Java's and Go's
