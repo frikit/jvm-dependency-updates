@@ -6,6 +6,65 @@ change behaviour.
 
 ## Unreleased
 
+## 0.16.0 — 2026-12-16
+
+### Security
+
+- Maven 3.10 and later: when jvmup cannot tell what a `~/.mavenrc`,
+  `mavenrc` or `mavenrc_pre` file sets, it assumes
+  `maven.repository.credentialScope=strict`. Examples are a call to a
+  function the file defines, `eval`, `source`, or an assignment inside a
+  condition; in batch files, `call` or `goto`. Settings.xml credentials
+  then go only to the repositories they declare an origin for, and one
+  warning names the file and line (#44).
+
+### Changed
+
+- Credentials are held back as each tool's coursier holds them back.
+  scala-cli, Mill, Pants and Bazel's coursier resolver send coursier's own
+  credentials only after the repository asks. After a redirect, the entry
+  is the one for the URL that asks. sbt sends none of coursier's own
+  credentials, so jvmup sends none either. Bazel's `maven` and `gradle`
+  resolvers keep them HTTPS-only (#44).
+- Maven proxy credentials are sent only after a 407 with a Basic
+  challenge, as maven-resolver sends them, and are kept once accepted
+  (#44).
+- New optional model fields: `bazelResolver` (Bazel) and `coursierVersion`
+  (Pants). With them, `jvmup check --model` sends and retries as
+  `jvmup check` does. jvmup 0.15.0 and earlier ignore them (#44).
+
+### Fixed
+
+- sbt, scala-cli, bleep, Pants and Bazel retry as their coursier does.
+  That covers 5xx answers, refused or reset connections, unknown hosts,
+  timeouts, and a 200 whose body stalls. Waits, jitter and a 429's
+  pause per host follow the tool's coursier version, with coursier's retry
+  properties (sbt's shaded names too), within jvmup's own bounds. A host
+  inside a pause gets no request (#44).
+- Maven: the per-repository
+  `aether.transport.apache.useSystemProperties.<id>` key is read (#44).
+- Maven: `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` are read from the rc
+  files of the Maven that runs. That Maven is the one `--command` names
+  (a link to an installation's `bin/mvn` included), the Maven home, or
+  the wrapper's distribution. Only plain assignments are read, and
+  function bodies are skipped. `check --model` takes the Maven home and
+  rc files from `--command`. Secrets in the settings those rc files
+  select are masked (#44).
+- Mill: lookups follow the Mill that runs. That is the version a `mill`
+  on PATH or `--command` reports, `MILL_VERSION` with the project's
+  launcher, and the pin otherwise (#44).
+- Pants: the version the launcher runs (`PANTS_TOML` included) and the
+  coursier that `[coursier].version` or that Pants release selects decide
+  the retries and credentials (#44).
+- scala-cli: the version is read from the launcher's files, the Windows
+  `scala-cli.bat` included, without running it. Its JVM properties come
+  from its configuration and launcher, not `JAVA_TOOL_OPTIONS` (#44).
+- Bazel: proxy settings come from the `conf/net.properties` of the JDK
+  that runs rules_jvm_external's coursier. That is Bazel's embedded JDK
+  from rules_jvm_external 6.8. Before 6.8, or when the output base has no
+  embedded java, it is `JAVA_HOME` or the `java` on PATH (#44).
+- Docs: what jvmup cannot see of a running Mill daemon (#44).
+
 ## 0.15.1 — 2026-12-16
 
 ### Fixed
