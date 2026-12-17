@@ -129,8 +129,8 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   Mill builds. Not used: credentials from `-I` init scripts or `-P` on your
   own Gradle command line, `-D` options on the `jeka` or `./bld` command
   line, the tokens bleep gets from `gh`, `gcloud` or `glab` for its
-  `github://`, `artifactregistry://` and `gitlab://` resolvers, Gradle HTTP
-  header and AWS credentials, credentials of sbt before 1.3, passwords in Maven 4's
+  `github://`, `artifactregistry://` and `gitlab://` resolvers, Gradle AWS
+  credentials, credentials of sbt before 1.3, passwords in Maven 4's
   encryption format, scala-cli `config.json` credentials, and (with
   `--model`) anything but the files and variables jvmup reads; use
   `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
