@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -251,7 +252,9 @@ func firstScheme(values []string, scheme string) (Challenge, bool) {
 
 // httpClientDigest reports whether Apache HttpClient 4.5 can answer the
 // Digest challenge c for a GET: its qop, if any, lists auth, and Java has a
-// digest for its algorithm (MD5 by default; MD5-sess as MD5). Otherwise it
+// digest for its algorithm (MD5 by default; MD5-sess as MD5; any name or
+// alias of jdkDigests, as Ivy 2.6.0 over HttpClient 4.5.14 answered
+// SHA256 and sha3-256 with Digest on JDK 21.0.13). Otherwise it
 // tries the next scheme (DigestScheme.createDigestHeader,
 // HttpAuthenticator.generateAuthResponse).
 func httpClientDigest(c httpClientChallenge) bool {
@@ -275,12 +278,28 @@ func httpClientDigest(c httpClientChallenge) bool {
 	if !ok {
 		return true
 	}
-	switch strings.ToUpper(alg) {
-	case "MD5", "MD5-SESS", "MD2", "SHA", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512":
-		return true
-	}
-	return false
+	alg = strings.ToUpper(alg)
+	return alg == "MD5-SESS" || slices.Contains(jdkDigests, alg)
 }
+
+// jdkDigests are the names and aliases of the MessageDigest algorithms
+// MessageDigest.getInstance accepts (case ignored), in upper case: the
+// same in JDK 21.0.13 and 25 (#98).
+var jdkDigests = func() []string {
+	names := []string{"MD2", "MD5", "SHA", "SHA-1", "SHA1", "SHA-224", "SHA224", "SHA-256", "SHA256",
+		"SHA-384", "SHA384", "SHA-512", "SHA512", "SHA-512/224", "SHA512/224", "SHA-512/256", "SHA512/256",
+		"SHA3-224", "SHA3-256", "SHA3-384", "SHA3-512", "SHAKE128", "SHAKE128-256", "SHAKE256", "SHAKE256-512",
+		"1.2.840.113549.2.2", "1.2.840.113549.2.5", "1.3.14.3.2.26"}
+	for i := 1; i <= 12; i++ {
+		names = append(names, "2.16.840.1.101.3.4.2."+strconv.Itoa(i))
+	}
+	for _, n := range names {
+		if n[0] >= '0' && n[0] <= '9' {
+			names = append(names, "OID."+n)
+		}
+	}
+	return names
+}()
 
 // httpClientChallenge is a challenge as Apache HttpClient 4.5 reads it.
 type httpClientChallenge struct {

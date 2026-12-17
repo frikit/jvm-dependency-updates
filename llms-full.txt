@@ -3679,7 +3679,10 @@ Proxy credentials:
   other challenges as if those were not there (observed with JDK 21 and
   25). jvmup does the same and cannot send Negotiate, so when the build's
   JVM has a Kerberos login it may authenticate where jvmup's Basic
-  credentials are refused.
+  credentials are refused. That is the JDK's default order: jvmup does not
+  read `-Dhttp.auth.preference`, which makes the JDK answer the scheme it
+  names when it is offered (`negotiate` without checking for a Kerberos
+  login first, so it may then send nothing).
 * sbt and the other tools send no proxy credentials, and neither does
   jvmup.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:

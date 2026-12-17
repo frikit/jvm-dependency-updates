@@ -138,11 +138,49 @@ func TestIvyRealmAsIvyKeysIt(t *testing.T) {
 				srv, seen := ivyRepo(t, 401, tc.challenge)
 				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: tc.entries}})
 				c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: client}, "g", "a")
-				if got := seen(); len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
+				got := seen()
+				if len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
 					t.Errorf("Authorization %q, want %q first", got, want)
+				}
+				// When nothing is sent, no request carries credentials.
+				for _, a := range got {
+					if len(want) == 1 && a != nil {
+						t.Errorf("Authorization %q, want none", got)
+						break
+					}
 				}
 			})
 		}
+	}
+}
+
+// HttpClient answers a Digest challenge it can read leniently (a realm
+// given twice) for any algorithm Java has, aliases included, so Ivy sends
+// no Basic; an algorithm Java lacks falls back to Basic (#98; observed
+// with Ivy 2.6.0 and HttpClient 4.5.14 on JDK 21.0.13).
+func TestIvyHTTPClientDigestAlgorithms(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	creds := []model.Credential{{Host: "127.0.0.1", Realm: "d", Username: "u", Password: "1", Ivy: true, Source: "ivysettings.xml"}}
+	for _, tc := range []struct {
+		digest string
+		want   [][]string
+	}{
+		{`Digest realm="d", realm="d", nonce="n", algorithm=SHA256`, [][]string{nil}},
+		{`Digest realm="d", nonce="n", algorithm=sha3-256`, [][]string{nil}},
+		{`Digest realm="d", nonce="n", algorithm=SHA-999`, [][]string{nil, {hexOf("u:1")}}},
+	} {
+		t.Run(tc.digest, func(t *testing.T) {
+			srv, seen := ivyRepo(t, 401, tc.digest+"\n"+`Basic realm="d"`)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvyHTTPClient}, "g", "a")
+			got := seen()
+			if len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
+				t.Errorf("Authorization %q, want %q first", got, tc.want)
+			}
+			if len(tc.want) == 1 && (err == nil || !strings.Contains(err.Error(), "Digest")) {
+				t.Errorf("error %v, want it to name Digest", err)
+			}
+		})
 	}
 }
 
