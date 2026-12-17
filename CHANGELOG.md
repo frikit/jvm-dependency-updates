@@ -6,6 +6,18 @@ change behaviour.
 
 ## Unreleased
 
+## 0.29.1 — 2026-12-17
+
+### Security
+
+- Bazel: the messages that say the Bazel version is not known (an
+  `--action_env`, a non-ASCII variable or `~/.netrc`, a
+  `try-import-if-bazel-version` file, `BAZELRC`, and `--lockfile_mode=error`
+  with a lock file of another schema) show the version from
+  `USE_BAZEL_VERSION`, `.bazelversion` or a `.bazeliskrc` without the user
+  information of a URL in it, also a scheme-relative one (`//user:pass@host`);
+  the fallback-version messages now remove that one too (#69).
+
 ## 0.29.0 — 2026-12-17
 
 ### Changed

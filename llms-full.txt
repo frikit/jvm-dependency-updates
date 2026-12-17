@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.29.0
+VERSION=0.29.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.29.1-0.20261217120000-abcdef123456`.
+`0.29.2-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4675,7 +4675,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.29.0
+          VERSION: 0.29.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4740,8 +4740,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.29.0/jvmup_0.29.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.29.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.29.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.29.1/jvmup_0.29.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.29.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.29.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6481,6 +6481,18 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.29.1 — 2026-12-17
+
+### Security
+
+- Bazel: the messages that say the Bazel version is not known (an
+  `--action_env`, a non-ASCII variable or `~/.netrc`, a
+  `try-import-if-bazel-version` file, `BAZELRC`, and `--lockfile_mode=error`
+  with a lock file of another schema) show the version from
+  `USE_BAZEL_VERSION`, `.bazelversion` or a `.bazeliskrc` without the user
+  information of a URL in it, also a scheme-relative one (`//user:pass@host`);
+  the fallback-version messages now remove that one too (#69).
 
 ## 0.29.0 — 2026-12-17
 
