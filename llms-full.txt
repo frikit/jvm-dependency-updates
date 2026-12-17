@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.29.1
+VERSION=0.30.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.29.2-0.20261217120000-abcdef123456`.
+`0.30.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4687,7 +4687,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.29.1
+          VERSION: 0.30.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4752,8 +4752,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.29.1/jvmup_0.29.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.29.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.29.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.30.0/jvmup_0.30.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.30.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.30.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6493,6 +6493,29 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.30.0 — 2026-12-17
+
+### Fixed
+
+- Pants: a YAML `@file` read with a trail, or as a dict, stops the lookups
+  as Pants does when a nested map has an unquoted number, boolean or null
+  key (`{7: x}`), or when it holds an unquoted integer past 64 bits that
+  fits in 128 (#68).
+- Pants: `[scala].version_for_resolve` strings are read with Pants' own
+  dict grammar. A value it rejects (text after the `}`, `None`, `.5`,
+  `1e5`, an empty value) or an integer past 64 bits now stops the lookups,
+  as it stops Pants, instead of only leaving the Scala versions unknown
+  (#68).
+- Pants: TOML strings in `pants.toml` and rc files decode `\uXXXX` and
+  `\UXXXXXXXX` escapes. A backslash at the end of a line in a multi-line
+  basic string now drops the line break and the white space after it, as
+  in Pants (#68).
+
+### Changed
+
+- Pants: a `[scala].version_for_resolve` dict string nested more than
+  1000 levels deep is skipped with a warning (#68).
 
 ## 0.29.1 — 2026-12-17
 

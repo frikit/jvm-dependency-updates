@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.30.0 — 2026-12-17
+
+### Fixed
+
+- Pants: a YAML `@file` read with a trail, or as a dict, stops the lookups
+  as Pants does when a nested map has an unquoted number, boolean or null
+  key (`{7: x}`), or when it holds an unquoted integer past 64 bits that
+  fits in 128 (#68).
+- Pants: `[scala].version_for_resolve` strings are read with Pants' own
+  dict grammar. A value it rejects (text after the `}`, `None`, `.5`,
+  `1e5`, an empty value) or an integer past 64 bits now stops the lookups,
+  as it stops Pants, instead of only leaving the Scala versions unknown
+  (#68).
+- Pants: TOML strings in `pants.toml` and rc files decode `\uXXXX` and
+  `\UXXXXXXXX` escapes. A backslash at the end of a line in a multi-line
+  basic string now drops the line break and the white space after it, as
+  in Pants (#68).
+
+### Changed
+
+- Pants: a `[scala].version_for_resolve` dict string nested more than
+  1000 levels deep is skipped with a warning (#68).
+
 ## 0.29.1 — 2026-12-17
 
 ### Security
