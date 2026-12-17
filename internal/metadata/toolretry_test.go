@@ -37,7 +37,8 @@ func TestGradleRetries(t *testing.T) {
 		{"max.tentatives 4, backoff 0x64", "systemProp.org.gradle.internal.repository.max.tentatives=4\nsystemProp.org.gradle.internal.repository.initial.backoff=0x64\n",
 			[]string{"503", "503", "503", "503"}, 4, []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}, "(after 4 attempts"},
 		{"max.tentatives 0", "systemProp.org.gradle.internal.repository.max.tentatives=0\n", nil, 0, nil,
-			"not sent: Gradle 9.9.4 sends no request, as org.gradle.internal.repository.max.tentatives is 0"},
+			"not sent: Gradle 9.9.4 sends no request, as org.gradle.internal.repository.max.tentatives is not above 0"},
+		{"a negative backoff fails the retry", "systemProp.org.gradle.internal.repository.initial.backoff=-1\n", []string{"503", "503"}, 1, nil, "HTTP 503"},
 		{"max.tentatives not a number", "systemProp.org.gradle.internal.repository.max.tentatives=two\n", []string{"503", "503", "503", "503"}, 3, []time.Duration{s, 2 * s}, "(after 3 attempts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

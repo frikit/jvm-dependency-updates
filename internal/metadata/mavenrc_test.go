@@ -163,6 +163,7 @@ func TestMavenrcProxy(t *testing.T) {
 	t.Setenv("MAVEN_OPTS", "")
 	t.Setenv("MAVEN_ARGS", "")
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
 	// mvn sources ~/.mavenrc, mvn.cmd calls %USERPROFILE%\mavenrc_pre.bat.
 	rc, warning := map[string]string{".mavenrc": "export MAVEN_OPTS=\"-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128\"\nif true; then MAVEN_OPTS=x; fi\n"}, "~/.mavenrc line 2"
 	if runtime.GOOS == "windows" {
@@ -247,6 +248,7 @@ func TestMavenrcOfMavenHome(t *testing.T) {
 	t.Setenv("MAVEN_OPTS", "")
 	t.Setenv("MAVEN_ARGS", "")
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
 	rc := filepath.Join(etc, "mavenrc")
 	writeFiles(t, etc, map[string]string{"mavenrc": "MAVEN_OPTS=\"-Dhttp.proxyHost=sys.example -Dhttp.proxyPort=3128\"\nif\tfalse; then\n MAVEN_OPTS=x\nfi\n"})
 	writeFiles(t, mvnHome, map[string]string{"bin/mvn": "#!/bin/sh\nif [ -f " + rc + " ] ; then\n  . " + rc + "\nfi\n", "conf/settings.xml": "<settings/>"})

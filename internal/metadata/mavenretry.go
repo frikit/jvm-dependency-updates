@@ -222,8 +222,10 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string) {
 		}
 		return def
 	}
+	// The messages name the option, not its value, which may come from
+	// anywhere (a settings profile's interpolated property).
 	refuse := func(key, why string) {
-		p.refuse = fmt.Errorf("not sent: %s cannot load its HTTP transport: -D%s=%s names %s", p.tool, key, wagon[key], why)
+		p.refuse = fmt.Errorf("not sent: %s cannot load its HTTP transport: -D%s %s", p.tool, key, why)
 	}
 	const handlerKey = "maven.wagon.http.retryHandler.class"
 	handler, set := wagon[handlerKey]
@@ -246,7 +248,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string) {
 			}
 			for _, n := range names {
 				if !javaClassName(n) || wagonRelocated(n, pkg) {
-					refuse(key, fmt.Sprintf("a class it cannot load (%q)", n))
+					refuse(key, "names a class it cannot load")
 					return
 				}
 			}
@@ -258,14 +260,16 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string) {
 		p.immediate = 3
 	default:
 		if !javaClassName(handler) || wagonRelocated(handler, pkg) {
-			refuse(handlerKey, "a class it cannot load")
+			refuse(handlerKey, "names a class it cannot load")
 			return
 		}
-		// A class of the user's: jvmup cannot know what it retries.
-		p.immediateNote = fmt.Sprintf("not sent again: %s retries with the handler %s, which jvmup does not know", p.tool, handler)
-		return
+		// A class of the user's: jvmup cannot know what it retries; the
+		// status strategy below is set apart.
+		p.immediateNote = fmt.Sprintf("not sent again: %s retries with a handler class jvmup does not know (-D%s)", p.tool, handlerKey)
 	}
-	p.immediateOn = httpClientRetries(notRetried, pkg)
+	if p.immediateNote == "" {
+		p.immediateOn = httpClientRetries(notRetried, pkg)
+	}
 	const strategyKey = "maven.wagon.http.serviceUnavailableRetryStrategy.class"
 	var codes map[int]bool
 	switch s, set := wagon[strategyKey]; {
@@ -275,12 +279,24 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string) {
 	case s == "default":
 		codes = map[int]bool{503: true}
 	case !javaClassName(s) || wagonRelocated(s, pkg):
-		refuse(strategyKey, "a class it cannot load")
+		refuse(strategyKey, "names a class it cannot load")
 		return
 	}
 	if codes != nil {
-		p.attempts = max(count("maven.wagon.http.serviceUnavailableRetryStrategy.maxRetries", 5), 0) + 1
-		interval := time.Duration(max(count("maven.wagon.http.serviceUnavailableRetryStrategy.retryInterval", 1000), 0)) * time.Millisecond
+		// Both strategies take only a positive count and interval
+		// (Args.positive), else Wagon fails to load.
+		const retriesKey, intervalKey = "maven.wagon.http.serviceUnavailableRetryStrategy.maxRetries", "maven.wagon.http.serviceUnavailableRetryStrategy.retryInterval"
+		retries, ms := count(retriesKey, 5), count(intervalKey, 1000)
+		switch {
+		case retries <= 0:
+			refuse(retriesKey, "is not above 0")
+			return
+		case ms <= 0:
+			refuse(intervalKey, "is not above 0")
+			return
+		}
+		p.attempts = retries + 1
+		interval := time.Duration(ms) * time.Millisecond
 		p.kind = statusKinds(codes)
 		p.httpWait = func(*http.Response, time.Time, int) (time.Duration, string) { return interval, "" }
 	}
@@ -321,15 +337,16 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 			pkg = wagonShadedHTTPClient
 		}
 		mavenWagonPolicy(p, wagon, pkg)
-		if p.refuse == nil || before("3.9.0") {
-			return p
+		if p.refuse != nil && !before("3.9.0") {
+			// From Maven 3.9, a Wagon that cannot load leaves the native
+			// transport to read the repository (observed with 3.9.11,
+			// 3.9.16 and 3.10.3: a Wagon class that is not found, then the
+			// native transport's retries). jvmup would send its
+			// credentials, headers and proxies as Wagon's, so it sends
+			// nothing.
+			p.refuse = fmt.Errorf("%w; Maven then reads the repository with its native transport, which jvmup does not follow", p.refuse)
 		}
-		// From Maven 3.9, a Wagon that cannot load leaves the native
-		// transport to read the repository (observed with 3.9.11, 3.9.16
-		// and 3.10.3: a Wagon class that is not found, then the native
-		// transport's retries).
-		p = &retryPolicy{attempts: 1, tool: tool, hops: true}
-		p.kind = func(int) retryKind { return final }
+		return p
 	}
 	if mavenJDKTransport(v, transport) {
 		// The JDK's HttpClient sends a request again once, at once, after
@@ -356,6 +373,7 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 		prefix, namePrefix = "aether.connector.http.retryHandler.", "aether.connector.http.retryHandler."
 	}
 	refuse := func(key, why string) *retryPolicy {
+		// The option, not its value (see mavenWagonPolicy).
 		p.refuse = fmt.Errorf("not sent: %s refuses the repository, as %s %s", p.tool, key, why)
 		return p
 	}
@@ -381,7 +399,7 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 		for _, k := range keys(namePrefix, "name") {
 			if s, ok := props[k]; ok {
 				if s != "standard" && s != "default" {
-					return refuse(k, fmt.Sprintf("is %q, not standard or default", s))
+					return refuse(k, "is not standard or default")
 				}
 				break
 			}
@@ -402,7 +420,7 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 		})
 	}
 	if count < 0 && checks {
-		return refuse(countKey, fmt.Sprintf("is %d, below 0", count))
+		return refuse(countKey, "is below 0")
 	}
 	count = max(count, 0)
 	p.immediate = count
@@ -425,7 +443,7 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 		d   *int64
 	}{{"interval", &interval}, {"intervalMax", &intervalMax}} {
 		if k := get(o.key, millis(o.d)); *o.d < 0 {
-			return refuse(k, fmt.Sprintf("is %d, below 0", *o.d))
+			return refuse(k, "is below 0")
 		}
 	}
 	codes := "429,503"
@@ -442,7 +460,7 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 		}
 		n, ok := javaInteger(c)
 		if !ok {
-			return refuse(codesKey, fmt.Sprintf("is %q, not a list of HTTP statuses", codes))
+			return refuse(codesKey, "is not a list of HTTP statuses")
 		}
 		set[n] = true
 	}

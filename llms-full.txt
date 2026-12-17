@@ -4198,7 +4198,8 @@ times at once, the hop of a redirect chain that failed (a connection that
 is always closed is 12 requests). The system properties
 `org.gradle.internal.repository.max.tentatives` (attempts; 0 sends
 nothing, and jvmup says so) and `org.gradle.internal.repository.initial.backoff`
-(milliseconds, doubled for each wait) change this, read as
+(milliseconds, doubled for each wait; below 0 Gradle fails at its first
+wait, so a request is not asked again) change this, read as
 `Integer.getInteger` reads them, from the JVM Gradle resolves in (as the
 [proxy properties](#proxies): `systemProp.` in `gradle.properties`,
 `org.gradle.jvmargs`, `GRADLE_OPTS` and so on). Observed with Gradle 9.9.4
@@ -4255,7 +4256,8 @@ closed connections, then a 200 is 5 requests). The native transport
 waits the answer's `Retry-After` (seconds, or a date; a negative or past
 one means at once), else 5 s times the attempt: 5, 10 and 15 s. A wait
 over 300 s (`retryHandler.intervalMax`) is not waited for before Maven
-3.10.1: the answer stands; from 3.10.1 it is cut to 300 s.
+3.10.1: the answer stands; from 3.10.1 it is cut to 300 s. Each hop of a
+redirect chain has its own count of these attempts.
 
 Every transport asks again the request of the redirect chain that failed:
 after a 302 to another host that answers 503 or closes the connection,
@@ -4278,8 +4280,8 @@ number (spaces are not trimmed: `429, 503` is refused; empty entries are
 skipped); from Maven 3.9.3 a `retryHandler.name` (`aether.connector.http.`
 in 3.9, `aether.transport.apache.` in 3.10 and 4) other than `standard` or
 `default`. Maven 3.9 fails the build ("Internal error"), 3.10 and 4 the
-repository; jvmup reports the repository as not sent, saying which option
-(observed with 3.9.9, 3.9.16, 3.10.3 and 4.0.0-rc-7). jvmup reads them
+repository; jvmup reports the repository as not sent, naming the option
+but not its value (observed with 3.9.9, 3.9.16, 3.10.3 and 4.0.0-rc-7). jvmup reads them
 where Maven's session does: the properties of the active settings
 profiles, then `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`
 and `MAVEN_OPTS`, then the `-D` options of `.mvn/maven.config` and
@@ -4305,12 +4307,15 @@ HttpClient to `org.apache.maven.wagon.providers.http.httpclient`. The
 HttpClient handler classes `DefaultHttpRequestRetryHandler` and
 `StandardHttpRequestRetryHandler` are made with no arguments (3 more
 times; the count is not read); another class is the user's, and jvmup
-sends the request once, saying so. A class Wagon cannot load (a name with
-a space, an empty entry, an HttpClient class under the other package)
-breaks Wagon: Maven 3.8 then reads no repository, and jvmup sends nothing
-and says which option; Maven 3.9 and later read the repository with the
-native transport instead, and so does jvmup (observed with Maven 3.8.8,
-3.9.11, 3.9.16 and 3.10.3).
+sends the request once, saying so (the status strategy still applies). A
+class Wagon cannot load (a name with a space, an empty entry, an
+HttpClient class under the other package), or a strategy's `maxRetries`
+or `retryInterval` that is not above 0, breaks Wagon: Maven 3.8 then
+reads no repository, and jvmup sends nothing and names the option; Maven
+3.9 and later read the repository with the native transport instead,
+which jvmup does not follow (it would send the credentials, headers and
+proxies as Wagon's): it sends nothing and says so (observed with Maven
+3.8.8, 3.9.11, 3.9.16 and 3.10.3).
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200
@@ -4331,13 +4336,16 @@ wagon, native, auto"). An unknown version is taken as the latest.
 jvmup's bounds above hold for Maven too: it waits at most 15 s in all
 for one request (a 503 that stays is asked 3 times, after 5 and 10 s, not
 4), and once a request used up its retries, the next requests to that
-repository are asked once (per repository ID, as Maven's options are). As
+repository are asked once (per repository ID, as Maven's options are),
+without the re-sends at once too. As
 in Maven, the answer to ask again is decided on its headers and closed
 without reading its body. Go's HTTP client would send a request once more
 by itself when a connection it reused closes before the answer: jvmup
 keeps it from doing so over `http://`, and counts that send as one of the
 tool's over `https://` (where the connection may be HTTP/2), so only a
-count of 0 over `https://` may see one request more than Maven.
+count of 0 over `https://` may see one request more than Maven (and over
+HTTP/2, a server that refuses streams may see more, as net/http sends
+those again by itself).
 
 ## Timeouts and concurrency
 

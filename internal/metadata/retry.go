@@ -792,6 +792,9 @@ type lookupRetry struct {
 	resume  *http.Request
 	origin  string
 	resumed bool
+	// once: an earlier request to the host used up its retries, so the
+	// transport sends this one once (sendHop's immediate re-sends).
+	once bool
 }
 
 // lookupRetryKey marks a request's context with its lookupRetry.
@@ -897,7 +900,16 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	if l != nil {
 		b = l.b
 	}
+	if l != nil {
+		l.mu.Lock()
+		l.once = gaveUp
+		l.mu.Unlock()
+	}
 	attempt, httpFailures, netFailures, sends := 1, 0, 0, 0
+	// lastHop is the request of a redirect chain that last answered with a
+	// status to ask again: Maven counts the attempts of each hop apart
+	// (ServiceUnavailableRetryExec runs inside RedirectExec).
+	lastHop := ""
 	var deadline time.Time
 	giveUp := func() {
 		r.mu.Lock()
@@ -926,6 +938,11 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if err != nil {
 			f := classifyFailure(err)
 			if ctx.Err() != nil || f == notNetwork || p.errKind == nil || !p.errKind(f) {
+				var hop *retryError
+				if f != notNetwork && p.immediate > 0 && errors.As(err, &hop) {
+					// The transport's re-sends at once were used up.
+					giveUp()
+				}
 				return resp, hint, err
 			}
 			if gaveUp {
@@ -1023,6 +1040,14 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		note := ""
 		switch kind {
 		case failed:
+			if p.hops && resp.Request != nil {
+				if hop := resp.Request.URL.String(); hop != lastHop {
+					if lastHop != "" {
+						attempt, httpFailures = 1, 0
+					}
+					lastHop = hop
+				}
+			}
 			if attempt >= p.attempts {
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
 				if p.endless {

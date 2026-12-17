@@ -41,13 +41,18 @@ func gradleRetryPolicy(toolVersion string, props map[string]string) *retryPolicy
 		attempts = n
 	}
 	if n, ok := javaDecode(props[gradleBackoff]); ok {
-		backoffMS = max(n, 0)
+		backoffMS = n
 	}
 	d := time.Duration(backoffMS) * time.Millisecond
 	p := &retryPolicy{attempts: attempts, delay: d, errDelay: d, multiplier: 2, oneBackoff: true, tool: tool}
 	if attempts <= 0 {
-		p.refuse = fmt.Errorf("not sent: %s sends no request, as %s is %d", tool, gradleTentatives, attempts)
+		p.refuse = fmt.Errorf("not sent: %s sends no request, as %s is not above 0", tool, gradleTentatives)
 		return p
+	}
+	if backoffMS < 0 {
+		// Thread.sleep refuses a negative wait: the lookup fails after its
+		// first attempt.
+		p.attempts, p.delay, p.errDelay = 1, 0, 0
 	}
 	p.kind = func(status int) retryKind {
 		if status/100 == 5 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests {
