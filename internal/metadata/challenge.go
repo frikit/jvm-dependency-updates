@@ -722,8 +722,10 @@ func (h jdkHeader) sub(start, end int) (jdkHeader, bool) {
 // HttpURLConnection answers, as its AuthenticationHeader picks it.
 type urlConnChallenge struct {
 	// scheme is the scheme it answers, in lower case: "digest", "ntlm" or
-	// "basic"; "" for none.
+	// "basic", or the one -Dhttp.auth.preference names; "" for none.
 	scheme string
+	// preferred says that -Dhttp.auth.preference chose it.
+	preferred bool
 	// params are that challenge's keys and values.
 	params jdkHeader
 	// basic is the Basic challenge it read, answered or not; hasBasic
@@ -760,7 +762,15 @@ type urlConnChallenge struct {
 // a Kerberos login the JDK answers Negotiate, and jvmup, which cannot,
 // still sends Basic (AuthenticationHeader.parse,
 // NegotiateAuthentication.isSupported) (#98).
-func urlConnChallenges(values []string, disabled []string) urlConnChallenge {
+//
+// pref is the JVM's -Dhttp.auth.preference as the JDK reads it
+// (jdkAuthPreference), "" for none: when a challenge of that scheme is
+// offered and not disabled, the JDK answers it whatever the order above,
+// Negotiate without looking for a Kerberos login, so then it sends nothing
+// (observed with JDK 21.0.13 and 25: basic with Digest and Basic answers
+// Basic, negotiate with Negotiate and Basic sends nothing, ntlm with NTLM
+// and Basic answers NTLM, for a repository and a proxy) (#111).
+func urlConnChallenges(values []string, disabled []string, pref string) urlConnChallenge {
 	schemes := map[string]jdkHeader{}
 	put := func(h jdkHeader) {
 		k, _ := h.key(0)
@@ -789,6 +799,10 @@ func urlConnChallenges(values []string, disabled []string) urlConnChallenge {
 	}
 	out := urlConnChallenge{}
 	out.basic, out.hasBasic = schemes["basic"]
+	if h, ok := schemes[pref]; ok && pref != "" {
+		out.scheme, out.params, out.preferred = pref, h, true
+		return out
+	}
 	for _, s := range []string{"digest", "ntlm", "basic"} {
 		if h, ok := schemes[s]; ok {
 			out.scheme, out.params = s, h
@@ -796,6 +810,32 @@ func urlConnChallenges(values []string, disabled []string) urlConnChallenge {
 		}
 	}
 	return out
+}
+
+// jdkAuthPreference is the JVM's -Dhttp.auth.preference as
+// AuthenticationHeader reads it (JDK 21 and 25): a system property, not
+// one of net.properties, in lower case, with spnego and kerberos read as
+// negotiate; "" when it is not set. Header keys are header bytes, one
+// ISO-8859-1 character each, so the preference is compared as those bytes.
+func jdkAuthPreference(props map[string]jvmProperty) string {
+	p, ok := props["http.auth.preference"]
+	if !ok || isNetProperty(p) {
+		return ""
+	}
+	pref := strings.ToLower(p.value)
+	if pref == "spnego" || pref == "kerberos" {
+		return "negotiate"
+	}
+	b := make([]byte, 0, len(pref))
+	for _, r := range pref {
+		if r > 0xff {
+			// No header key holds it; a space ends every key, so " "
+			// names none.
+			return " "
+		}
+		b = append(b, byte(r))
+	}
+	return string(b)
 }
 
 // isBasic reports whether HttpURLConnection answers with Basic.

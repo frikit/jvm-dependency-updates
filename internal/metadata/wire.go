@@ -63,6 +63,9 @@ type wire struct {
 	// proxyDisabled are the schemes HttpURLConnection does not answer the
 	// proxy of a 407 with (proxyDef.disabledSchemes; forProxy).
 	proxyDisabled []string
+	// authPref is the scheme HttpURLConnection answers first when it is
+	// offered (-Dhttp.auth.preference; jdkAuthPreference), "" for none.
+	authPref string
 	// userinfo is how the tool sends a user and password written into
 	// the repository URL; userinfoFirst says that they win over the
 	// credentials configured for the repository.
@@ -172,6 +175,9 @@ type wireOptions struct {
 	// bazelResolver is the resolver of a Bazel build: coursier, maven or
 	// gradle.
 	bazelResolver string
+	// authPref is the -Dhttp.auth.preference of the JVM whose
+	// HttpURLConnection reads the challenges (settings.authPref).
+	authPref string
 }
 
 // wireFor returns the encoding of the tool at this version ("" if not
@@ -179,7 +185,7 @@ type wireOptions struct {
 // Pants), bld and Amper encode Basic authentication as UTF-8, and Bazel and
 // Please send the bytes of the file as they are.
 func wireFor(tool, toolVersion string, o wireOptions) wire {
-	w := wire{tool: toolName(tool)}
+	w := wire{tool: toolName(tool), authPref: o.authPref}
 	switch tool {
 	case "gradle":
 		// Apache HttpClient 4's BasicScheme with no charset: US-ASCII
@@ -521,7 +527,7 @@ func (w wire) asksForBasic(challenges []string, h2 bool) bool {
 		ok, _ := jdkBasic(challenges, h2)
 		return ok
 	case readURLConnection:
-		return urlConnChallenges(challenges, w.proxyDisabled).isBasic()
+		return urlConnChallenges(challenges, w.proxyDisabled, w.authPref).isBasic()
 	case readHTTPClient:
 		_, ok := httpClientChallenges(challenges)["basic"]
 		return ok
@@ -543,7 +549,7 @@ func (w wire) basicUTF8(challenges []string, h2 bool) bool {
 		_, utf8 := jdkBasic(challenges, h2)
 		return utf8
 	case readURLConnection:
-		return urlConnChallenges(challenges, w.proxyDisabled).utf8()
+		return urlConnChallenges(challenges, w.proxyDisabled, w.authPref).utf8()
 	}
 	c, ok := firstBasic(challenges)
 	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")

@@ -353,6 +353,7 @@ func (c *Client) init() {
 	if c.opts.Tool == "bazel" {
 		wo.bazelResolver = c.opts.BazelResolver
 	}
+	wo.authPref = c.settings.authPref
 	if c.opts.Tool == "bazel" && c.opts.Build != nil {
 		for _, r := range c.opts.Build.BazelResolvers {
 			if _, ok := c.bazel[r]; ok || r == c.opts.BazelResolver || r == model.BazelMixedResolvers {
@@ -703,6 +704,24 @@ func (e *proxyChallengeError) Error() string {
 		return e.text + " (" + unsentProxyScheme(e.challenges) + ")"
 	}
 	return e.text
+}
+
+// urlConnNote says why Ivy over the JDK sends cred to a repository that
+// offers Basic authentication: HttpURLConnection answers another scheme
+// (urlConnChallenges).
+func urlConnNote(cred server, c urlConnChallenge) string {
+	name := c.scheme
+	switch name {
+	case "digest", "negotiate", "kerberos":
+		name = strings.ToUpper(name[:1]) + name[1:]
+	case "ntlm":
+		name = "NTLM"
+	}
+	why := "which Ivy uses rather than Basic"
+	if c.preferred {
+		why = "which -Dhttp.auth.preference makes the JDK answer rather than Basic"
+	}
+	return fmt.Sprintf("credentials from %s not sent: the repository offers %s authentication, %s and jvmup cannot send", cred.source, name, why)
 }
 
 // unsentProxyScheme explains why jvmup did not answer a proxy's 407 whose
@@ -1270,7 +1289,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			// The JDK's HttpURLConnection, or Apache HttpClient, which
 			// answers a field that starts with Basic however the rest is
 			// written (#98).
-			jdk := urlConnChallenges(challenges, nil)
+			jdk := urlConnChallenges(challenges, nil, w.authPref)
 			realm, basic := jdk.realm(), jdk.isBasic()
 			hc := repo.Client == model.ClientIvyHTTPClient
 			var hcChallenges map[string]httpClientChallenge
@@ -1312,11 +1331,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			} else if !hc && jdk.hasBasic && !basic && jdk.scheme != "" {
 				// The JDK picks Digest, else NTLM, whatever its entries, and
 				// sent nothing (observed with Ivy 2.6.0; NTLM with JDK 21.0.13
-				// and 25).
-				if jdk.scheme == "ntlm" {
-					digestNote = strings.Replace(digestNote, "Digest", "NTLM", 1)
-				}
-				note, cred = digestNote, server{}
+				// and 25), or the scheme -Dhttp.auth.preference names
+				// (Negotiate without a Kerberos login sends nothing) (#111).
+				note, cred = urlConnNote(cred, jdk), server{}
 				break
 			}
 			if !basic || !ok {
@@ -1349,7 +1366,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			// Another URL (after a redirect) that asks again is answered
 			// again, unless the answer would be the same: the same host,
 			// port and realm.
-			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil).realm()) == realm {
+			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil, w.authPref).realm()) == realm {
 				break
 			}
 			cred = server{}

@@ -2671,7 +2671,9 @@ own, and jvmup sends it the same way: see
   keeps the last challenge, across `WWW-Authenticate` headers and within
   one, so after `Basic realm="R1"` and `Basic realm="R2"` it sends the
   entry for `R2`, in the charset that challenge asks for; it answers
-  Digest, else NTLM, before Basic; a parameter given twice counts once,
+  Digest, else NTLM, before Basic, unless `-Dhttp.auth.preference` names
+  another scheme that is offered (see [proxy credentials](#proxies));
+  a parameter given twice counts once,
   the first (`realm="public", REALM="private"` is `public`); a quoted
   string without its end runs to the end of the header; and a header
   without a scheme (`realm="x"`) fails the request, so nothing is sent
@@ -3858,10 +3860,22 @@ Proxy credentials:
   other challenges as if those were not there (observed with JDK 21 and
   25). jvmup does the same and cannot send Negotiate, so when the build's
   JVM has a Kerberos login it may authenticate where jvmup's Basic
-  credentials are refused. That is the JDK's default order: jvmup does not
-  read `-Dhttp.auth.preference`, which makes the JDK answer the scheme it
-  names when it is offered (`negotiate` without checking for a Kerberos
-  login first, so it may then send nothing).
+  credentials are refused.
+* `-Dhttp.auth.preference` changes that order: when the proxy or
+  repository offers the scheme it names (any case; `spnego` and `kerberos`
+  name Negotiate), and the disabled schemes above do not name it, the JDK
+  answers that one first. So `basic` gets Basic from a proxy or repository
+  that also offers Digest, and `negotiate` picks Negotiate without looking
+  for a Kerberos login, which then sends nothing (observed with JDK 21 and
+  25, Mill 1.4.1 and Ivy 2.6.0 through a logging proxy and repository).
+  jvmup reads it as the JDK does, for Mill and Bazel's coursier and for
+  Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`),
+  from the same places as the proxy properties; a scheme it cannot send
+  gets nothing, and the error says so. scala-cli's native launcher ignores
+  the property (checked with scala-cli 1.20.0), and jvmup takes Pants'
+  native coursier to do the same (not checked); so does Ivy over Apache
+  HttpClient, which prefers Digest, then Basic (checked with Ivy 2.6.0
+  and HttpClient 4.5.14).
 * sbt and the other tools send no proxy credentials, and neither does
   jvmup.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:

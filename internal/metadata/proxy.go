@@ -1132,6 +1132,15 @@ func jvmProxy(props map[string]jvmProperty, scheme, from string, ports []string,
 // checked).
 var jdkAuthSchemeTools = map[string]bool{"mill": true, "bazel": true}
 
+// jdkAuthPrefTools are the tools whose JVM's HttpURLConnection reads
+// -Dhttp.auth.preference (jdkAuthPreference): coursier's proxy
+// Authenticator in Mill (checked with 1.4.1 through a logging proxy) and
+// rules_jvm_external's coursier.jar, and Ivy over the JDK in Ant, Groovy
+// Grape and sbt (Ivy 2.6.0 checked). The native scala-cli answers Digest
+// whatever it says (checked with 1.20.0); Pants' native coursier is taken
+// to do the same (not checked) (#111).
+var jdkAuthPrefTools = map[string]bool{"mill": true, "ant": true, "scripts": true, "sbt": true}
+
 // basicDisabled reports whether the JDK's HttpURLConnection refuses Basic
 // authentication to an HTTP proxy for a repository of scheme
 // (jdkDisabledSchemes names it). name is the property.

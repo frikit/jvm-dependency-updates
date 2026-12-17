@@ -184,6 +184,45 @@ func TestIvyHTTPClientDigestAlgorithms(t *testing.T) {
 	}
 }
 
+// Over the JDK, Ivy answers the scheme -Dhttp.auth.preference names when the
+// repository offers it: Basic before Digest, nothing for Negotiate without
+// a Kerberos login. HttpClient does not read the property (#111; observed
+// with Ivy 2.6.0 over JDK 21.0.13 and over HttpClient 4.5.14).
+func TestIvyAuthPreference(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	creds := []model.Credential{
+		{Host: "127.0.0.1", Realm: "b", Username: "u", Password: "1", Ivy: true, Source: "ivysettings.xml"},
+		{Host: "127.0.0.1", Realm: "d", Username: "v", Password: "2", Ivy: true, Source: "ivysettings.xml"},
+	}
+	const digest = `Digest realm="d", nonce="n", algorithm=SHA-256`
+	for _, tc := range []struct {
+		name, opts, client, challenge string
+		want                          [][]string
+		note                          string
+	}{
+		{"Digest first", "", model.ClientIvy, digest + "\n" + `Basic realm="b"`, [][]string{nil}, "offers Digest authentication, which Ivy uses rather than Basic"},
+		{"basic preferred", "-Dhttp.auth.preference=Basic", model.ClientIvy, digest + "\n" + `Basic realm="b"`, [][]string{nil, {hexOf("u:1")}}, ""},
+		{"negotiate preferred", "-Dhttp.auth.preference=negotiate", model.ClientIvy, "Negotiate\n" + `Basic realm="b"`, [][]string{nil},
+			"offers Negotiate authentication, which -Dhttp.auth.preference makes the JDK answer rather than Basic"},
+		{"spnego is negotiate", "-Dhttp.auth.preference=SPNEGO", model.ClientIvy, "Negotiate\n" + `Basic realm="b"`, [][]string{nil}, "Negotiate"},
+		{"not offered", "-Dhttp.auth.preference=ntlm", model.ClientIvy, "Negotiate\n" + `Basic realm="b"`, [][]string{nil, {hexOf("u:1")}}, ""},
+		{"HttpClient ignores it", "-Dhttp.auth.preference=basic", model.ClientIvyHTTPClient, digest + "\n" + `Basic realm="b"`, [][]string{nil}, "Digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			srv, seen := ivyRepo(t, 401, tc.challenge)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
+			if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
+				t.Errorf("Authorization %q, want %q first", got, tc.want)
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+		})
+	}
+}
+
 // Ivy's entries never go to a repository the build reads otherwise, such as
 // one of the Resolver Ant tasks on the same host, and JVMUP_REPO_<ID>_*
 // still wins, sent at once.

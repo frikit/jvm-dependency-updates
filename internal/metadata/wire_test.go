@@ -453,6 +453,14 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		{name: "Mill CONNECT: Digest disabled for plain requests only", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{"CONNECT " + latin1}},
 		// scala-cli's native image reads no such property.
 		{name: "scala-cli: Digest disabled", tool: "scala-cli", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{latin1}},
+		// -Dhttp.auth.preference picks the scheme the JDK answers first;
+		// Negotiate then sends nothing without a Kerberos login. The native
+		// scala-cli ignores it (#111; observed with Mill 1.4.1, scala-cli
+		// 1.20.0 and JDK 21.0.13 and 25 through a logging proxy).
+		{name: "Mill: Basic preferred to Digest", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"http.auth.preference": "basic"}, want: []string{latin1, utf8}, ok: true},
+		{name: "Mill CONNECT: Basic preferred to Digest", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"http.auth.preference": "BASIC"}, want: []string{"CONNECT " + latin1, "CONNECT " + utf8}},
+		{name: "Mill: Negotiate preferred", tool: "mill", challenge: "Negotiate\n" + utf8Challenge, jvm: model.JVMProperties{"http.auth.preference": "spnego"}, want: []string{latin1}},
+		{name: "scala-cli ignores the preference", tool: "scala-cli", challenge: digestFirst, jvm: model.JVMProperties{"http.auth.preference": "basic"}, want: []string{latin1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ""

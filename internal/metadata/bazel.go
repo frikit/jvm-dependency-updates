@@ -1508,6 +1508,7 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 		s.proxyNotes = append(s.proxyNotes, notes...)
 	}
 	s.proxies = jvmProxies(props, "bazel")
+	s.authPref = jdkAuthPreference(props)
 	return nil
 }
 

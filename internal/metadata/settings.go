@@ -349,6 +349,11 @@ type settings struct {
 	// jdkRedirects is the http.maxRedirects of the tool's JVM, nil when
 	// jvmup did not read its properties (jdkRedirectLimit).
 	jdkRedirects *int
+	// authPref is the -Dhttp.auth.preference (jdkAuthPreference) of the
+	// JVM whose HttpURLConnection reads challenges: Ivy's (Ant, Groovy
+	// Grape, sbt) and that of coursier's proxy Authenticator on a JVM
+	// (Mill, Bazel); "" for the others.
+	authPref string
 	// mirrorMode is how the build tool applies settings.xml mirrors;
 	// tool names it in messages.
 	mirrorMode mirrorMode
@@ -1644,6 +1649,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 	limit := jdkRedirectLimit(props)
 	s.jdkRedirects = &limit
 	tool := opts.Tool
+	if jdkAuthPrefTools[tool] {
+		s.authPref = jdkAuthPreference(props)
+	}
 	lookupEnv, getenv := os.LookupEnv, os.Getenv
 	switch tool {
 	case "pants":

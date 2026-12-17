@@ -27,6 +27,13 @@ var ProxyKeys = []string{
 	"user.name", "java.home", "http.maxRedirects",
 }
 
+// JDKAuthKeys are the system properties with which the JDK's
+// HttpURLConnection chooses the challenge it answers: the schemes it does
+// not use with a proxy, and the scheme it answers first. The exporters of
+// tools that read through it (sbt's Ivy, coursier's proxy Authenticator in
+// Mill) write them with ProxyKeys.
+var JDKAuthKeys = []string{"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes", "http.auth.preference"}
+
 // CoursierRetryKeys are the system properties that tune coursier's retries
 // (coursier 2.1.25 and later), which the exporters of tools that resolve
 // with coursier write with ProxyKeys; sbt's shaded coursier reads them
@@ -51,7 +58,7 @@ var GradleRetryKeys = []string{"org.gradle.internal.repository.max.tentatives", 
 // ReadProxyProperties reads the proxy file the exporter wrote. ok is false
 // when there is none, or it is empty or cannot be decoded: jvmup then reads
 // the files and variables it knows instead. Keys other than ProxyKeys,
-// CoursierRetryKeys and GradleRetryKeys are dropped.
+// JDKAuthKeys, CoursierRetryKeys and GradleRetryKeys are dropped.
 func ReadProxyProperties(file string) (props model.JVMProperties, ok bool) {
 	data, err := os.ReadFile(file)
 	if err != nil || strings.TrimSpace(string(data)) == "" {
@@ -64,7 +71,7 @@ func ReadProxyProperties(file string) (props model.JVMProperties, ok bool) {
 	}
 	props = model.JVMProperties{}
 	for k, v := range all {
-		if slices.Contains(ProxyKeys, k) || slices.Contains(CoursierRetryKeys, k) || slices.Contains(GradleRetryKeys, k) {
+		if slices.Contains(ProxyKeys, k) || slices.Contains(JDKAuthKeys, k) || slices.Contains(CoursierRetryKeys, k) || slices.Contains(GradleRetryKeys, k) {
 			props[k] = v
 		}
 	}

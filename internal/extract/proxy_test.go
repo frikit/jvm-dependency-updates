@@ -23,6 +23,8 @@ func TestReadProxyProperties(t *testing.T) {
 			"JVMProperties[org.gradle.internal.repository.initial.backoff org.gradle.internal.repository.max.tentatives]"},
 		// The JDK's redirect limit, for sbt's Ivy (#97).
 		{"the JDK's redirect limit is kept", `{"http.maxRedirects":"3","http.keepAlive":"false"}`, true, "JVMProperties[http.maxRedirects]"},
+		{"the JDK's authentication settings are kept", `{"http.auth.preference":"basic","jdk.http.auth.tunneling.disabledSchemes":"","jdk.http.auth.proxying.disabledSchemes":"Digest","http.auth.digest.reEnabledAlgorithms":"MD5"}`, true,
+			"JVMProperties[http.auth.preference jdk.http.auth.proxying.disabledSchemes jdk.http.auth.tunneling.disabledSchemes]"},
 		{"empty file: the exporter wrote nothing", "", false, "JVMProperties[]"},
 		{"broken", `{"https.proxyPassword":"pw-secret"`, false, "JVMProperties[]"},
 		{"not an object", `null`, false, "JVMProperties[]"},
