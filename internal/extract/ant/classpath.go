@@ -2,6 +2,7 @@ package ant
 
 import (
 	"archive/zip"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -87,9 +88,11 @@ func (b *build) ivyClient() string {
 		// none either, leaves Ant unable to define the Ivy tasks: "failed to
 		// create task or type antlib:org.apache.ivy.ant:settings" (observed
 		// with Ant 1.10.15 and Ivy 2.5.3) (#70). Said only when jvmup read
-		// that class path whole and Ivy's own definition names Ivy.
+		// that class path whole, with no jar naming more in its manifest's
+		// Class-Path (which Ant's loader follows), and Ivy's own definition
+		// names Ivy.
 		if maker.n != ivy.n && b.gaps == 0 && !hasClass(core, ivyClass) && !hasClass(task, ivyClass) &&
-			hasClass(b.definitionClasspath(ivy.n), ivyClass) {
+			!manifestClassPath(task) && hasClass(b.definitionClasspath(ivy.n), ivyClass) {
 			b.warn(ivy.file, ivy.n.line, "Ivy's <%s> shares the class loader %q, which the <%s> at %s:%d makes first without Ivy on its class path: Ant cannot define the Ivy tasks and the build fails",
 				ivy.n.name, key, maker.n.name, maker.file, maker.n.line)
 		}
@@ -199,6 +202,38 @@ func jarsIn(dir string) []string {
 }
 
 func hasClass(entries []string, class string) bool { return firstWith(entries, class) != "" }
+
+// manifestClassPath reports whether a jar in entries names a Class-Path in
+// its manifest.
+func manifestClassPath(entries []string) bool {
+	for _, e := range entries {
+		r, err := zip.OpenReader(e)
+		if err != nil {
+			continue
+		}
+		found := false
+		for _, f := range r.File {
+			if f.Name != "META-INF/MANIFEST.MF" {
+				continue
+			}
+			if rc, err := f.Open(); err == nil {
+				data, _ := io.ReadAll(io.LimitReader(rc, 1<<20))
+				rc.Close()
+				for line := range strings.Lines(strings.ReplaceAll(string(data), "\r", "")) {
+					if len(line) > 11 && strings.EqualFold(line[:11], "Class-Path:") {
+						found = true
+					}
+				}
+			}
+			break
+		}
+		r.Close()
+		if found {
+			return true
+		}
+	}
+	return false
+}
 
 // firstWith returns the first jar or class folder that holds class.
 func firstWith(entries []string, class string) string {

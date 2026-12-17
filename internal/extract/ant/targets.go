@@ -8,25 +8,58 @@ import (
 // buildFile says how the build file being read came in: depth 0 is the
 // main file; index counts the files in the order Ant reads them; include
 // is true for an <include>d file, whose targets Ant knows only by prefix,
-// the <import> or <include>'s as attribute, else the file's project name,
-// followed by sep.
+// followed by sep. given is the prefix Ant was given for the file (its
+// current target prefix), which may hold projectNamePrefix; prefix is the
+// one it uses: given, else the file's project name, followed by sep.
 type buildFile struct {
-	depth, index int
-	include      bool
-	prefix, sep  string
+	depth, index       int
+	include            bool
+	given, prefix, sep string
 }
 
+// projectNamePrefix stands for the project name of the file being read in
+// a target prefix, as Ant's ProjectHelper.USE_PROJECT_NAME_AS_TARGET_PREFIX
+// does: the as of an <import> or <include> without one.
+const projectNamePrefix = "USE_PROJECT_NAME_AS_TARGET_PREFIX"
+
 // importedFile is how the file that n (an <import> or <include>) names
-// comes in from outer.
+// comes in from outer, with the prefix Ant's ImportTask gives it in Ant
+// 1.10.15: an <include> in an included file adds its as to the outer
+// prefix (outer.inner.), an <import> without as keeps the outer prefix
+// (#70).
 func importedFile(n *node, outer buildFile, p *props) buildFile {
 	f := buildFile{depth: outer.depth + 1, include: n.name == "include", sep: "."}
 	if s := n.attr("prefixSeparator"); s != "" {
 		f.sep, _ = p.expand(s)
 	}
-	if as, _ := p.expand(n.attr("as")); as != "" {
-		f.prefix = as + f.sep
+	as, _ := p.expand(n.attr("as"))
+	if as == "" {
+		as = projectNamePrefix
+	}
+	switch {
+	case f.include && outer.given != "":
+		f.given = outer.given + outer.sep + as
+	case f.include || as != projectNamePrefix:
+		f.given = as
+	default:
+		f.given = outer.given
 	}
 	return f
+}
+
+// setPrefix gives the file being read, whose project is named name, the
+// prefix Ant gives its targets (ProjectHelper2 in Ant 1.10.15).
+func (f *buildFile) setPrefix(name string) {
+	if name != "" && strings.HasSuffix(f.given, projectNamePrefix) {
+		f.given = strings.ReplaceAll(f.given, projectNamePrefix, name)
+	}
+	prefix := f.given
+	if prefix == "" {
+		prefix = name
+	}
+	if f.depth > 0 && prefix != "" {
+		f.prefix = prefix + f.sep
+	}
 }
 
 // target is a <target> or <extension-point>.
@@ -149,6 +182,21 @@ func (b *build) ivyTargets() []*target {
 }
 
 // enclosingTarget is the target that holds n, nil outside targets.
+// topLevel reports whether n runs as Ant reads the file: a task of the
+// project, also in a <sequential> or <parallel> there.
+func topLevel(n *node) bool {
+	for p := n.parent; p != nil; p = p.parent {
+		switch p.name {
+		case "project":
+			return true
+		case "sequential", "parallel":
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func (b *build) enclosingTarget(n *node) *target {
 	for p := n.parent; p != nil; p = p.parent {
 		if t, ok := b.targetOf[p]; ok {
@@ -176,7 +224,7 @@ func (b *build) enclosingTarget(n *node) *target {
 // Ant 1.10.15: "Reference shared not found.").
 func (b *build) loaderMaker(key string, ivy located) located {
 	for _, t := range b.taskdefs {
-		if t.n.parent != nil && t.n.parent.name == "project" && b.loaderKey(t.n) == key {
+		if topLevel(t.n) && b.loaderKey(t.n) == key {
 			return t
 		}
 	}
@@ -190,6 +238,7 @@ func (b *build) loaderMaker(key string, ivy located) located {
 			break
 		}
 	}
+	// Ivy's own target is always scanned and holds ivy, which has key.
 	for _, t := range order {
 		if !b.holds(t.n) && t != own {
 			continue
@@ -198,9 +247,6 @@ func (b *build) loaderMaker(key string, ivy located) located {
 			if b.enclosingTarget(d.n) == t && b.loaderKey(d.n) == key {
 				return d
 			}
-		}
-		if t == own {
-			break
 		}
 	}
 	return ivy

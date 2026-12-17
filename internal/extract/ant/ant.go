@@ -154,9 +154,7 @@ func (b *build) read(file string) error {
 	if err != nil {
 		return err
 	}
-	if b.file.depth > 0 && b.file.prefix == "" && root.attr("name") != "" {
-		b.file.prefix = root.attr("name") + b.file.sep
-	}
+	b.file.setPrefix(root.attr("name"))
 	if len(b.visited) == 1 {
 		b.defaultTarget = root.attr("default")
 		if dir := root.attr("basedir"); dir != "" {
