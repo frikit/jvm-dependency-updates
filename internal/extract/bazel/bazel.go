@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -996,8 +997,9 @@ var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/sourc
 // another, and at an out-of-date 7.0 or 7.1 graph, whatever overrides
 // rules_jvm_external; every lookup then fails. For a Bazel version jvmup
 // cannot tell, a lock file without lockFileVersion, or of an older schema
-// than a track N.x reads, is not used; another keeps its version, with a
-// warning when it is above the root's bazel_dep (#118).
+// than a track N.x or the latest release reads, is not used; another
+// keeps its version, with a warning when it is above the root's bazel_dep
+// (#118).
 //
 // bazel is the version Bazelisk picks; bazeliskStop, when Bazelisk runs
 // none, makes it a version jvmup cannot tell.
@@ -1038,7 +1040,10 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	if lock.LockFileVersion != nil {
 		have = *lock.LockFileVersion
 	}
-	want, known := lockFileVersion(bazel)
+	// Bazelisk takes the fork bazelbuild to be no fork (versions.go
+	// isFork).
+	selector := strings.TrimPrefix(bazel, "bazelbuild/")
+	want, known := lockFileVersion(selector)
 	known = known && bazeliskStop == ""
 	// shown names a Bazel version jvmup cannot tell.
 	shown := cmp.Or(redact.URL(bazel), "none set")
@@ -1085,11 +1090,16 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	case !known && bazeliskStop == "":
 		// Bazelisk's track N.x (or N.*) runs the newest release of Bazel
 		// N, which reads no older schema than the newest that jvmup knows
-		// in that track (#118).
-		if floor, ok := trackSchema(bazel); ok && have < floor {
+		// in that track, and latest (or no version) the latest release
+		// (#118).
+		if floor, ok := trackSchema(selector); ok && have < floor {
 			if relevant {
-				r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock is not of the schema Bazel %s reads (lockFileVersion %d, not %d or later), so Bazel does not use it; "+
-					"the rules_jvm_external version is the root module's bazel_dep", bazel, have, floor))
+				named := "Bazel " + bazel
+				if bazel == "" {
+					named = "the latest Bazel, as no version is set,"
+				}
+				r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock is not of the schema %s reads (lockFileVersion %d, not %d or later), so Bazel does not use it; "+
+					"the rules_jvm_external version is the root module's bazel_dep", named, have, floor))
 			}
 			return
 		}
@@ -1184,18 +1194,37 @@ var bazelTrack = regexp.MustCompile(`^(\d+)\.[x*]$`)
 // trackSchema is the newest lock file schema jvmup knows in the track
 // selector v, which the newest release of the track reads or a later one
 // (the schema of each track grows with its releases); ok is false when v
-// is no track, or one jvmup knows no release of.
+// is no track, or one jvmup knows no release of. latest, and no version,
+// are the latest release (Bazelisk 1.31.0), of the newest track jvmup
+// knows or a later one, cut from Bazel's main line after it, whose schema
+// only grows.
 func trackSchema(v string) (floor int, ok bool) {
-	m := bazelTrack.FindStringSubmatch(v)
-	if m == nil {
+	var track int
+	if v == "" || v == "latest" {
+		for series := range lockFileVersions {
+			major, _, _ := strings.Cut(series, ".")
+			track = max(track, atoi(major))
+		}
+	} else if m := bazelTrack.FindStringSubmatch(v); m != nil {
+		track = atoi(m[1])
+	} else {
 		return 0, false
 	}
 	for series, schema := range lockFileVersions {
-		if major, _, _ := strings.Cut(series, "."); major == m[1] && (!ok || schema > floor) {
+		if major, _, _ := strings.Cut(series, "."); atoi(major) == track && (!ok || schema > floor) {
 			floor, ok = schema, true
 		}
 	}
 	return floor, ok
+}
+
+// atoi is the number s, -1 when it is none.
+func atoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return -1
+	}
+	return n
 }
 
 // lockFileVersion is the lock file schema the Bazel release v reads; known

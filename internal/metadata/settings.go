@@ -417,7 +417,13 @@ func readSettings(opts Options) (s settings, err error) {
 	if opts.Tool == "bazel" {
 		s.bazel = newBazelSetup(opts, home)
 		s.warnings = append(s.warnings, s.bazel.warnings...)
-		if stop := cmp.Or(s.bazel.stop, s.bazel.fetchStop); stop != "" {
+		// The archive downloads come after the .bazelrc files and the
+		// lock file, whose stop returned above (#118).
+		stop := s.bazel.stop
+		if stop == "" {
+			stop = s.bazel.archiveNetrcStop()
+		}
+		if stop != "" {
 			s.stop = stop
 			return s, errors.New(stop)
 		}

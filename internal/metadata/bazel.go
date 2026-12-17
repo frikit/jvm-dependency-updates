@@ -48,11 +48,10 @@ type bazelSetup struct {
 	// warnings are .bazelrc problems, and stop why Bazelisk or Bazel stops
 	// at those files, or jvmup at the repository environment they give
 	// ("" when none does): every lookup then fails. Bazel reads the lock
-	// file after them (#118), and then fetches: fetchStop says why the
-	// archive downloads stop (archiveNetrcStop), "" when they do not.
-	warnings  []string
-	stop      string
-	fetchStop string
+	// file after them, and then fetches: archiveNetrcStop, which reads
+	// the .netrc of the downloads, comes last (#118).
+	warnings []string
+	stop     string
 	// uncertain says why jvmup cannot tell the repository environment: it
 	// then sends no ~/.netrc or coursier credentials (withheldFor).
 	uncertain []string
@@ -134,9 +133,6 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	b.lookupEnv = env
 	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
 	b.overrideCoursier()
-	if b.stop == "" {
-		b.fetchStop = b.archiveNetrcStop()
-	}
 	return b
 }
 

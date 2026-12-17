@@ -112,8 +112,8 @@ maven_install(artifacts = ["a:b:1"])
 
 // Without the exact Bazel version jvmup checks the lock file's schema
 // where it can: no Bazel reads one without lockFileVersion, and the newest
-// release of a track N.x reads no older schema than the newest jvmup
-// knows in it. Elsewhere it keeps the lock file's version and says that it
+// release of a track N.x, or the latest release, reads no older schema
+// than the newest jvmup knows in that track. Elsewhere it keeps the lock file's version and says that it
 // cannot tell whether Bazel reads it (#118).
 func TestLockedVersionUnknownBazel(t *testing.T) {
 	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
@@ -136,9 +136,15 @@ maven.install(artifacts = ["a:b:1"])
 	}{
 		{name: "none set", lock: registry(28, "7.1"), want: "7.1", warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7: " +
 			"another module may ask for it, or the lock may predate a MODULE.bazel change; `bazel mod deps` refreshes the lock file after MODULE.bazel changes; " + notKnown("none set", 28)},
-		{name: "latest and a Bazel 7.1 graph", bazel: "latest", lock: graph, want: "7.1",
-			warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7; " + notKnown("latest", 6)},
-		{name: "the bazel_dep's version", lock: registry(13, "6.7"), want: "6.7"},
+		// The latest release, also with no version set, reads no older
+		// schema than the newest release jvmup knows.
+		{name: "none set and an older schema", lock: registry(26, "7.1"), want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema the latest Bazel, as no version is set, reads (lockFileVersion 26, not 28 or later), so Bazel does not use it; " + bazelDep},
+		{name: "latest and a Bazel 7.1 graph", bazel: "latest", lock: graph, want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel latest reads (lockFileVersion 6, not 28 or later), so Bazel does not use it; " + bazelDep},
+		{name: "latest-1 and a Bazel 7.1 graph", bazel: "latest-1", lock: graph, want: "7.1",
+			warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7; " + notKnown("latest-1", 6)},
+		{name: "the bazel_dep's version", lock: registry(28, "6.7"), want: "6.7"},
 		{name: "no lockFileVersion", lock: unversioned, want: "6.7", warning: "MODULE.bazel.lock has no lockFileVersion, so Bazel does not use it; " + bazelDep},
 		{name: "no lockFileVersion, a known Bazel", bazel: "9.3.3", lock: unversioned, want: "6.7",
 			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion -1, not 28), so Bazel does not use it; " + bazelDep},
@@ -149,6 +155,11 @@ maven.install(artifacts = ["a:b:1"])
 		{name: "a track and its newest schema", bazel: "9.x", lock: registry(28, "7.1"), want: "7.1", warning: notKnown("9.x", 28)},
 		{name: "a track jvmup knows no release of", bazel: "6.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("6.x", 13)},
 		{name: "a fork's track", bazel: "fork/8.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("fork/8.x", 13)},
+		// Bazelisk takes bazelbuild to be no fork.
+		{name: "bazelbuild's track", bazel: "bazelbuild/8.x", lock: registry(13, "7.1"), want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel bazelbuild/8.x reads (lockFileVersion 13, not 28 or later), so Bazel does not use it; " + bazelDep},
+		{name: "bazelbuild's release", bazel: "bazelbuild/8.4.2", lock: registry(13, "7.1"), want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel bazelbuild/8.4.2 reads (lockFileVersion 13, not 18), so Bazel does not use it; " + bazelDep},
 		{name: "a release candidate", bazel: "8.4.0rc1", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("8.4.0rc1", 13)},
 		// After a Bazelisk stop the lock file is checked as for any version
 		// jvmup cannot tell, which a model keeps (#106).
