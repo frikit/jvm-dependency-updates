@@ -6,6 +6,28 @@ change behaviour.
 
 ## Unreleased
 
+## 0.28.0 — 2026-12-17
+
+### Changed
+
+- sbt: a dependency whose version comes from a constant of Play's sbt
+  plugin (`play.core.PlayVersion.pekkoVersion`, `pekkoHttpVersion`,
+  `current`, and `akkaVersion`/`akkaHttpVersion` before Play 3) is now
+  reported as `managed`, with `managedBy` naming the plugin
+  (`plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)`),
+  instead of an update of its own: Pekko and Akka refuse to start with
+  mixed module versions, so the update is the plugin's. jvmup reads the
+  constants from the meta-build and marks a dependency only when its
+  version equals one, the constant is the version of that module (Pekko's
+  own modules, not Pekko HTTP, Connectors or Management; Play's modules,
+  not play-json or the standalone WS client), and the build's sources name
+  the constant outside comments and strings (also through a renamed
+  `PlayVersion`). A literal version that happens to be the same stays
+  checked, and so does a module the build also pins with a literal of that
+  version (#77).
+- `managedBy` values that start with the word `plugin` now count as
+  managed, as `bom` and `platform` do (#77).
+
 ## 0.27.0 — 2026-12-17
 
 ### Added
