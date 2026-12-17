@@ -403,7 +403,10 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// empty body is no body on the wire: no Content-Length nor
 	// Transfer-Encoding for a GET (transferWriter.probeRequestBody). Over
 	// TLS the connection may be HTTP/2, where such a body would be sent as
-	// a DATA frame.
+	// a DATA frame after the headers of every GET, which no tool sends; so
+	// over HTTP/2 net/http's own re-sends of a refused stream or after a
+	// GOAWAY (up to 8 sends; http2 shouldRetryRequest gives them up only
+	// for a body it cannot replay) are counted but not prevented (#110).
 	// After an earlier request to the host used up its retries, this one
 	// is sent once.
 	p := l.p

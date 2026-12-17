@@ -3030,9 +3030,26 @@ without reading its body. Go's HTTP client would send a request once more
 by itself when a connection it reused closes before the answer: jvmup
 keeps it from doing so over `http://`, and counts that send as one of the
 tool's over `https://` (where the connection may be HTTP/2), so only a
-count of 0 over `https://` may see one request more than Maven (and over
-HTTP/2, a server that refuses streams may see more, as net/http sends
-those again by itself).
+count of 0 over `https://` may see one request more than Maven.
+
+**HTTP/2 refused streams.** Over HTTP/2 (`https://` only), Go's client
+sends a request again by itself when the server refuses its stream
+(`RST_STREAM` with `REFUSED_STREAM`) or closes the connection with a
+`GOAWAY` before taking it: up to 8 sends in all, the second at once and
+the later ones after about 1, 2, 4, 8, 16 and 32 s. jvmup counts these sends
+as the tool's, but cannot stop them: Go only gives up such a re-send for
+a request with a body it cannot replay, and then every HTTP/2 `GET`
+carries an empty `DATA` frame after its headers, which none of the tools
+sends (measured with Go 1.27: a server that refuses every stream saw 4
+requests in 4 s, and 1 request with such a body). So a server that
+refuses streams may see more requests from jvmup than from the tool. Of
+the tools jvmup follows, only those that read through the JDK's
+`HttpClient` speak HTTP/2 (JeKa, Maven 4's JDK transport and
+rules_jvm_external's maven resolver from 7.1); that client sends a
+refused stream once more, as it does a request whose connection was
+refused (`MultiExchange` in JDK 21). Maven 3 and Gradle (Apache
+HttpClient 4) and coursier (the JDK's `HttpURLConnection`) speak
+HTTP/1.1, where a server has no streams to refuse.
 
 #### The transport Maven uses
 
