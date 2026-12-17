@@ -778,7 +778,7 @@ func TestVerboseLogOnFailure(t *testing.T) {
 	}
 	l := log.String()
 	if !strings.Contains(l, "server launch failed") || !strings.Contains(l, "jvmup: the Mill daemon did not start; trying again\n") ||
-		!strings.HasSuffix(l, "fallback ran\nlog line\nfailed: --ticker false showNamed __.mvnDeps\n") {
+		!strings.HasSuffix(l, "fallback ran\nlog line\nfailed: --no-daemon --ticker false showNamed __.mvnDeps\n") {
 		t.Errorf("log %q", l)
 	}
 }

@@ -116,7 +116,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 	}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
-		stdout, stderr, err := runMill(ctx, dir, bin, log, append([]string{"--ticker", "false"}, args...)...)
+		stdout, stderr, err := runMill(ctx, dir, bin, log, append([]string{noDaemon, "--ticker", "false"}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
@@ -400,9 +400,16 @@ func proxyProperties(values map[string]string) model.JVMProperties {
 	return props
 }
 
+// noDaemon makes Mill 1.x run the command in its own process and exit, so
+// that jvmup leaves no Mill daemon behind; a daemon the user already runs
+// is neither used nor stopped. It must be Mill's first argument: the
+// launchers (./mill, mill.bat) keep only a first one in front of the -D
+// they add, and Mill 1.0 reads it only there.
+const noDaemon = "--no-daemon"
+
 // resolveTasks lists every task path of the build (`mill resolve __`).
 func resolveTasks(ctx context.Context, bin, dir string, log *heldLog) ([]string, error) {
-	stdout, stderr, err := runMill(ctx, dir, bin, log, "--ticker", "false", "resolve", "__")
+	stdout, stderr, err := runMill(ctx, dir, bin, log, noDaemon, "--ticker", "false", "resolve", "__")
 	if err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
 	}
@@ -912,11 +919,17 @@ func millCommand(dir, command, goos string) string {
 // probeMillVersion asks the Mill command for its version ("Mill Build Tool
 // version 1.4.1"). It returns "" if the command fails or prints something
 // else; the export then runs as usual.
+//
+// A plain --version starts a daemon (Mill 1.x) or server (Mill 0.11 and
+// 0.12) that outlives jvmup. -i, which must come first, runs without one in
+// every version: Mill 0.x reads it as --no-server, Mill 1.x as --no-daemon.
+// --no-daemon itself is unknown to Mill 0.x, which would then start its
+// server to run it as a task, and the probe is how Mill 0.x is refused.
 func probeMillVersion(ctx context.Context, bin, dir string) string {
-	cmd := extract.Command(ctx, dir, bin, "--version")
+	cmd := extract.Command(ctx, dir, bin, "-i", "--version")
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	// --version may start a Mill daemon that keeps stdout open.
+	// A launcher's child may still keep stdout open.
 	if err := run(cmd); err != nil {
 		return ""
 	}

@@ -300,7 +300,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 }
 
 // fakeMill returns a Mill command (the test binary, see TestMain) that prints
-// version for --version and records every other call in a marker file, then
+// version for -i --version and records every other call in a marker file, then
 // fails.
 func fakeMill(t *testing.T, version string) (bin, marker string) {
 	t.Helper()

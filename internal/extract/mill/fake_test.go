@@ -20,7 +20,7 @@ import (
 )
 
 // scriptedMill is the fake Mill of JVMUP_FAKE_MILL=script. It answers from
-// the files in JVMUP_FAKE_DIR: "version" for --version, "resolve" for
+// the files in JVMUP_FAKE_DIR: "version" for -i --version, "resolve" for
 // resolve __, "show" for the showNamed of the build, "fallback" for
 // showNamed __.mvnDeps and "meta" for the meta-build. A missing file makes
 // the call fail, writing "failed: <args>" on stderr; "launchfail-<name>"
@@ -41,15 +41,15 @@ func scriptedMill(args []string) int {
 	name := ""
 	rest := strings.Join(args, " ")
 	switch {
-	case rest == "--version":
+	case rest == "-i --version":
 		name = "version"
-	case rest == "--ticker false resolve __":
+	case rest == "--no-daemon --ticker false resolve __":
 		name = "resolve"
-	case rest == "--ticker false showNamed __.mvnDeps":
+	case rest == "--no-daemon --ticker false showNamed __.mvnDeps":
 		name = "fallback"
-	case rest == "--ticker false --meta-level 1 showNamed {mvnDeps,repositories}":
+	case rest == "--no-daemon --ticker false --meta-level 1 showNamed {mvnDeps,repositories}":
 		name = "meta"
-	case strings.HasPrefix(rest, "--ticker false showNamed "):
+	case strings.HasPrefix(rest, "--no-daemon --ticker false showNamed "):
 		name = "show"
 	case strings.HasPrefix(rest, "--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:") && strings.HasSuffix(rest, " jvmup.MillRepositories/write"):
 		name = "plugin"
@@ -298,10 +298,11 @@ func TestExtractWithFakeMill(t *testing.T) {
 	}
 	if got := callsOf(t, calls); !reflect.DeepEqual(got, []string{
 		// The command may not read the pin: it is asked which Mill it is.
-		"--version",
-		"--ticker false resolve __",
-		"--ticker false showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
-		"--ticker false --meta-level 1 showNamed {mvnDeps,repositories}",
+		// No call starts a Mill daemon (#81).
+		"-i --version",
+		"--no-daemon --ticker false resolve __",
+		"--no-daemon --ticker false showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
+		"--no-daemon --ticker false --meta-level 1 showNamed {mvnDeps,repositories}",
 		"--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:" + pluginVersion() + " jvmup.MillRepositories/write",
 	}) {
 		t.Errorf("calls %q", got)
@@ -363,7 +364,7 @@ func TestExtractFallbacks(t *testing.T) {
 		{
 			name:    "listing and fallback fail",
 			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n"},
-			err:     "mill showNamed __.mvnDeps: exit status 1\nlog line\nfailed: --ticker false showNamed __.mvnDeps",
+			err:     "mill showNamed __.mvnDeps: exit status 1\nlog line\nfailed: --no-daemon --ticker false showNamed __.mvnDeps",
 			calls:   3,
 		},
 		{
@@ -533,7 +534,7 @@ func TestMillVersionThatRuns(t *testing.T) {
 			if dist != "1.0.6" {
 				t.Errorf("mill-dist row %q, want the pinned 1.0.6", dist)
 			}
-			if n := slices.Index(callsOf(t, calls), "--version"); (n >= 0) != (tc.probes > 0) {
+			if n := slices.Index(callsOf(t, calls), "-i --version"); (n >= 0) != (tc.probes > 0) {
 				t.Errorf("calls %q", callsOf(t, calls))
 			}
 		})

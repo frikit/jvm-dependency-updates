@@ -43,6 +43,7 @@ func TestIntegrationLauncherInPathWithSpaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	noDaemonStarted(t, dir)
 	if p.Root != dir {
 		t.Errorf("root %q, want %q", p.Root, dir)
 	}
