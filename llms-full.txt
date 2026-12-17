@@ -3991,8 +3991,10 @@ to 9.3; with `--lockfile_mode=error` and no exact version in
 dependency unchecked with it, BOM-managed ones too (a model from an older
 jvmup has none and looks the dependencies up). When Bazelisk stops, `jvmup
 export` still reads the lock file, for a Bazel version it cannot tell:
-with `--lockfile_mode=error` the model's `stop` says that the version was
-not known, with Bazelisk's reason. `check --model` reports Bazelisk's own
+with `--lockfile_mode=error`, also when only the `BAZELRC` files the
+latest Bazel reads give it or a `try-import-if-bazel-version` may, the
+model's `stop` says that the version was not known, with Bazelisk's
+reason. `check --model` reports Bazelisk's own
 stop while Bazelisk still stops, and the model's once it does not; export
 the model again then.
 A Bazel 7.2 or later lock file records no module hashes: it shows the
