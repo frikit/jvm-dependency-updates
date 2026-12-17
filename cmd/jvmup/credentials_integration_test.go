@@ -30,7 +30,8 @@ import (
 // credential sources the tool reads itself pointed at temporary files
 // (GRADLE_USER_HOME, a Maven -s settings file in .mvn/maven.config), and
 // the model is then checked with a temporary home as the only source of
-// settings, as in credentials_test.go.
+// settings, as in credentials_test.go. sbt runs with all its folders and
+// user.home in a temporary one (exportSbt).
 
 const (
 	privUser = "corp-reader-5d1e"
@@ -315,10 +316,63 @@ func runCredCases(t *testing.T, repo *privateRepo, model string, export func(*te
 	}
 }
 
+// exportSbt exports the sbt build in dir with sbt's own folders in a
+// temporary one: its global base (~/.sbt/1.0, ~/.sbt/2), boot directory,
+// Ivy home (~/.ivy2, which holds .sbt.ivy.lock), coursier cache and
+// user.home, so the export writes nothing into the developer's home (#120).
+// The options apply to the export only: the check reads the case's home.
+func exportSbt(t *testing.T, dir string) string {
+	t.Helper()
+	// Not t.TempDir: the subtest's name has a space, at which the sbt
+	// script would split the options.
+	tmp, err := os.MkdirTemp("", "jvmup-sbt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	if strings.ContainsAny(tmp, " \t") {
+		t.Fatalf("temporary folder %q has a space, at which the sbt script would split SBT_OPTS", tmp)
+	}
+	cache := filepath.Join(tmp, "coursier")
+	opts := []string{
+		"-Duser.home=" + filepath.Join(tmp, "home"),
+		"-Dsbt.global.base=" + filepath.Join(tmp, "sbt-global"),
+		"-Dsbt.boot.directory=" + filepath.Join(tmp, "sbt-boot"),
+		"-Dsbt.ivy.home=" + filepath.Join(tmp, "ivy2"),
+		"-Dsbt.coursier.home=" + cache,
+		"-Dcoursier.cache=" + cache,
+		"-Dmaven.repo.local=" + filepath.Join(tmp, "m2"),
+	}
+	// The developer's SBT_OPTS (the test cache's pins, if any) come first,
+	// so these win.
+	env := map[string]string{
+		"SBT_OPTS":       strings.TrimSpace(os.Getenv("SBT_OPTS") + " " + strings.Join(opts, " ")),
+		"COURSIER_CACHE": cache,
+	}
+	old := map[string]string{}
+	for k, v := range env {
+		prev, had := os.LookupEnv(k)
+		t.Setenv(k, v)
+		if had {
+			old[k] = prev
+		}
+	}
+	model := exportModel(t, "sbt", dir)
+	for k := range env {
+		if prev, had := old[k]; had {
+			os.Setenv(k, prev)
+		} else {
+			os.Unsetenv(k)
+		}
+	}
+	return model
+}
+
 func TestIntegrationCredentialsSbt(t *testing.T) {
 	integrationOnly(t)
-	// The sbt versions of testdata/sbt1-basic and sbt2-basic, so nothing new
-	// is downloaded.
+	// The sbt versions of testdata/sbt1-basic and sbt2-basic. sbt runs with
+	// its own folders in a temporary one (exportSbt), so each run downloads
+	// sbt and the Scala libraries again.
 	for _, version := range []string{"1.9.9", "2.1.1"} {
 		t.Run("sbt "+version, func(t *testing.T) {
 			repo := newPrivateRepo(t)
@@ -330,7 +384,7 @@ credentials += Credentials(Path.userHome / ".sbt" / ".credentials")
 libraryDependencies += "com.example.private" % "lib" % "1.0"
 `,
 			})
-			model := exportModel(t, "sbt", dir)
+			model := exportSbt(t, dir)
 			sbtCredentials := "realm=corp\nhost=127.0.0.1\nuser=" + privUser + "\npassword=" + privPass + "\n"
 			runCredCases(t, repo, model, nil, nil, []credCase{
 				{"~/.sbt/.credentials", map[string]string{".sbt/.credentials": sbtCredentials}, nil, wantOutdated, false},
