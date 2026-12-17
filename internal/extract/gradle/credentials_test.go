@@ -159,14 +159,15 @@ func TestBuildCredentials(t *testing.T) {
 				Source: "Gradle's credentials for repository corp"}},
 		},
 		{
-			name: "header by host",
+			// Not by host: another repository there may be on another port.
+			name: "header by repository ID and URL",
 			modules: []model.Module{
-				{Repositories: []model.Repository{repo("maven", corp)}},
-				{Repositories: []model.Repository{repo("maven", other)}},
+				{Repositories: []model.Repository{repo("maven", "https://repo.example/m2/")}},
+				{Repositories: []model.Repository{repo("maven", "https://repo.example:8443/m2/")}},
 			},
-			entries: []repoCredential{header("maven", corp, "Authorization", "Bearer t")},
-			want: []model.Credential{{Host: "corp.example.com", Headers: map[string]string{"Authorization": "Bearer t"},
-				Source: "Gradle's credentials for repository maven"}},
+			entries: []repoCredential{header("maven", "https://repo.example/m2/", "Authorization", "Bearer t")},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://repo.example/m2", Host: "repo.example",
+				Headers: map[string]string{"Authorization": "Bearer t"}, Source: "Gradle's credentials for repository maven"}},
 		},
 		{
 			name: "same name, a header and a password",
@@ -174,7 +175,9 @@ func TestBuildCredentials(t *testing.T) {
 				{Repositories: []model.Repository{repo("maven", corp)}},
 				{Repositories: []model.Repository{repo("maven", corp2)}},
 			},
-			entries:  []repoCredential{header("maven", corp, "X-Token", "t"), cred("maven", corp2, "u", "p")},
+			entries: []repoCredential{header("maven", corp, "X-Token", "t"), cred("maven", corp2, "u", "p")},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
+				Headers: map[string]string{"X-Token": "t"}, Source: "Gradle's credentials for repository maven"}},
 			warnings: 1,
 		},
 		{
@@ -676,18 +679,20 @@ func TestIntegrationConfigurationFailureMasked(t *testing.T) {
 // A build that prints the values of the HTTP header and AWS credentials of
 // its repositories, set in the build or by credentials(HttpHeaderCredentials)
 // and credentials(AwsCredentials) from Gradle properties, and the password
-// of an Ivy repository: none is in the -v log, the error or the model,
+// of an Ivy repository and of a Maven repository with an
+// HttpHeaderAuthentication (#119): none is in the -v log, the error or the model,
 // whether the build succeeds or fails while Gradle configures it (#61).
 func TestIntegrationOtherCredentialsMasked(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g"}
+	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119"}
 	build := `repositories {
   maven { name = 'fixHdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials) { name = 'Authorization'; value = 'Bearer fixed-header-61a' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'fixAws'; url = 's3://bucket.example/m'; credentials(AwsCredentials) { accessKey = 'AKIAEXAMPLE'; secretKey = 'fixed-aws-61b'; sessionToken = 'fixed-session-61c' } }
   maven { name = 'propHdr'; url = 'https://repo.example/p'; credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } }
   ivy { name = 'ivyPw'; url = 'https://repo.example/ivy'; credentials { username = 'ivyuser'; password = 'ivy-password-61e' } }
+  maven { name = 'pwHdr'; url = 'https://repo.example/ph'; credentials { username = 'phuser'; password = 'pw-with-header-119' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'propAws'; url = 's3://bucket.example/p'; credentials(AwsCredentials) }
 }
 println "printed ` + strings.Join(secrets, " ") + `"
@@ -728,7 +733,7 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 					t.Errorf("%s is in the output:\n%s", s, text)
 				}
 			}
-			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** ***") {
+			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** ***") {
 				t.Errorf("log %q", log.String())
 			}
 		})

@@ -406,6 +406,10 @@ func TestAuthHint(t *testing.T) {
 			" (no credentials found; set JVMUP_REPO_MAVEN2_USERNAME and JVMUP_REPO_MAVEN2_PASSWORD)"},
 		{"skipped source", notes, 401, "corp", server{}, "",
 			" (COURSIER_CREDENTIALS ignored: entry 1 is not \"host user:password\"; no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD)"},
+		// Gradle sends nothing for HTTP header credentials without an
+		// HttpHeaderAuthentication, nor the Gradle properties (#119).
+		{"unsent, Gradle", gradle, 401, "mySecure", server{unsent: true, source: "Gradle's credentials for repository mySecure"}, "",
+			" (Gradle's credentials for repository mySecure are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }; add it, or set JVMUP_REPO_MYSECURE_USERNAME and JVMUP_REPO_MYSECURE_PASSWORD)"},
 		{"no ID", settings{}, 401, "", server{}, "", ""},
 		{"rejected", settings{}, 401, "corp", sent, "", " (credentials from settings.xml server corp were rejected)"},
 		{"forbidden", settings{}, 403, "corp", sent, "", " (credentials from settings.xml server corp have no access)"},

@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -318,5 +320,65 @@ func TestBuildCredentialsOnRedirect(t *testing.T) {
 				t.Error("an Authorization header was sent for header-only credentials")
 			}
 		})
+	}
+}
+
+// Gradle's HTTP header credentials go to the repository of their ID and URL
+// alone, not to one of the same name on the same host and another port,
+// and credentials Gradle does not send (Unsent) are never replaced by
+// coursier's entry for a 401's realm (#119).
+func TestGradleHeaderCredentialsBound(t *testing.T) {
+	t.Setenv("COURSIER_CREDENTIALS", "")
+	type seen struct{ token, auth atomic.Bool }
+	serve := func(s *seen, realm bool) *httptest.Server {
+		newServer := httptest.NewServer
+		if realm {
+			// coursier sends its entries over https only.
+			newServer = httptest.NewTLSServer
+		}
+		srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Token") != "" {
+				s.token.Store(true)
+			}
+			if r.Header.Get("Authorization") != "" {
+				s.auth.Store(true)
+			}
+			if realm {
+				w.Header().Set("WWW-Authenticate", `Basic realm="corp"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprint(w, fixture)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	var a, b, c seen
+	srvA, srvB, srvC := serve(&a, false), serve(&b, false), serve(&c, true)
+	uc, _ := url.Parse(srvC.URL)
+	t.Setenv("COURSIER_CREDENTIALS", uc.Host+"(corp) cu:cp")
+	build := &model.BuildConfig{Credentials: []model.Credential{
+		{RepositoryID: "maven", RepositoryURL: srvA.URL + "/m2", Host: strings.TrimPrefix(srvA.URL, "http://"),
+			Headers: map[string]string{"X-Token": "t"}, Source: "Gradle's credentials for repository maven"},
+		{RepositoryID: "corp", RepositoryURL: srvC.URL + "/m2", Unsent: true, Source: "Gradle's credentials for repository corp"},
+	}}
+	client := NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Build: build})
+	pool := x509.NewCertPool()
+	pool.AddCert(srvC.Certificate())
+	client.tlsConfig = &tls.Config{RootCAs: pool}
+	for _, r := range []model.Repository{{ID: "maven", URL: srvA.URL + "/m2/"}, {ID: "maven", URL: srvB.URL + "/m2/"}} {
+		if _, err := client.Versions(t.Context(), r, "g", "a"); err != nil {
+			t.Fatalf("%s: %v", r.URL, err)
+		}
+	}
+	if !a.token.Load() || b.token.Load() {
+		t.Errorf("header to its repository %v, to another port %v", a.token.Load(), b.token.Load())
+	}
+	_, err := client.Versions(t.Context(), model.Repository{ID: "corp", URL: srvC.URL + "/m2/"}, "g", "a")
+	if c.auth.Load() {
+		t.Error("coursier's credentials were sent for Gradle's unsent ones")
+	}
+	if err == nil || !strings.Contains(err.Error(), "HttpHeaderAuthentication") {
+		t.Errorf("error %v", err)
 	}
 }

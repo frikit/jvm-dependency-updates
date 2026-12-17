@@ -1656,6 +1656,15 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		return " (credentials from " + sent.source + " were rejected)"
 	}
 	parts := slices.Clone(s.notes)
+	if sent.unsent {
+		// Gradle holds the repository's HTTP header credentials but sends
+		// nothing (model.Credential's Unsent).
+		hint := sent.source + " are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }"
+		if id != "" {
+			hint += "; add it, or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+		}
+		return " (" + strings.Join(append(parts, hint), "; ") + ")"
+	}
 	if s.tool == "sbt" {
 		hint := "no credentials found; add them to sbt's `credentials` (credentials += Credentials(realm, host, user, password))"
 		if id != "" {

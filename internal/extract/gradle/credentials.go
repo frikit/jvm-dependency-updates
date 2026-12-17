@@ -111,7 +111,8 @@ func (c userPass) credential(source string) model.Credential {
 // of the build tree can share a name. A credential is keyed by repository
 // ID only when every repository with that ID gets the same one; otherwise it
 // is keyed by host when every repository on that host gets the same one, and
-// else it is not used, with a warning.
+// else it is not used, with a warning. An HTTP header (or unsent ones) is
+// keyed by the ID and URL of each repository that gets it instead of by host.
 func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Credential, []string) {
 	byURL := map[string]userPass{}
 	conflict := map[string]bool{}
@@ -182,7 +183,17 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			continue
 		}
 		for _, u := range urls {
-			if _, ok := credentialFor(u); !ok && !conflict[normURL(u)] {
+			c, ok := credentialFor(u)
+			if !ok && !conflict[normURL(u)] {
+				continue
+			}
+			// An HTTP header goes to this repository alone: Gradle binds it
+			// to the repository's host and port, and the host of another
+			// repository may be the same with another port.
+			if ok && id != "" && (c.headerName != "" || c.unsent) {
+				cred := c.credential("Gradle's credentials for repository " + id)
+				cred.RepositoryID, cred.RepositoryURL, cred.Host = id, u, host(u)
+				creds = append(creds, cred)
 				continue
 			}
 			h := host(u)

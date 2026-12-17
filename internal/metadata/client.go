@@ -1689,7 +1689,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
 		}
-	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
+	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !cred.unsent && !c.settings.noMavenSettings(repo):
 		if realm, _ := coursierRealm(resp.Header.Values("WWW-Authenticate")); realm != "" && !sc.mixed {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))

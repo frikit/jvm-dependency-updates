@@ -581,6 +581,12 @@ def repositoryCredentials(handlers, providers, problems, masked) {
                 if (repo instanceof MavenArtifactRepository) {
                     def credentials = headerAuthentication(repo) ? headerCredentials(repo, providers, problems) :
                         passwordCredentials(repo, providers, problems)
+                    // A username and password set in the build next to an
+                    // HttpHeaderAuthentication are not sent, only masked.
+                    if (headerAuthentication(repo) && repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                        def password = passwordCredentials(repo, providers, [])
+                        if (password) masked << password
+                    }
                     if (!credentials && !headerAuthentication(repo) && headerCredentials(repo, providers, [])) credentials = [unsent: true]
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
                 } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
