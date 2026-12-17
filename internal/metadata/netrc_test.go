@@ -28,6 +28,8 @@ import (
 // credentials; the maven and gradle resolvers always.
 // rules_jvm_external's coursier holds them back until a 4xx, as coursier's
 // own (#44); JVMUP_REPO_<ID>_USERNAME alone then goes with no password.
+// Its coursier (2.1.24 and older) asks once more without credentials when
+// a 401 names a realm and it has none to send (oldHops) (#104).
 func TestBazelNetrc(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION",
@@ -66,10 +68,10 @@ func TestBazelNetrc(t *testing.T) {
 		want      string // what the requests sent, user:password each
 		err       string // in the lookup's error
 	}{
-		{name: "coursier without use_credentials_from_home_netrc_file", netrc: file, want: ":",
+		{name: "coursier without use_credentials_from_home_netrc_file", netrc: file, want: ":,:",
 			err: "or a machine " + host + " entry in ~/.netrc with use_credentials_from_home_netrc_file = True"},
 		{name: "coursier with it, over http too", mode: "coursier", netrc: file, want: ":,nu:np"},
-		{name: "coursier before 4.5", mode: "coursier", rje: "4.2", netrc: file, want: ":"},
+		{name: "coursier before 4.5", mode: "coursier", rje: "4.2", netrc: file, want: ":,:"},
 		{name: "coursier: the last entry of a machine wins", mode: "coursier", netrc: file + "machine " + host + " login n2 password p2\n", want: ":,n2:p2"},
 		{name: "coursier: COURSIER_CREDENTIALS wins, over http too", mode: "coursier", netrc: file, env: map[string]string{"COURSIER_CREDENTIALS": host + " cu:cp"}, want: ":,cu:cp"},
 		{name: "coursier: JVMUP_REPO_* wins", mode: "coursier", netrc: file, env: map[string]string{"JVMUP_REPO_CORP_USERNAME": "envuser"}, want: "envuser:"},
@@ -95,12 +97,12 @@ func TestBazelNetrc(t *testing.T) {
 			files: map[string]string{".bazelversion": "8.x", ".bazelrc": "try-import-if-bazel-version >=8.7.0 %workspace%/iso.rc\n", "iso.rc": "build --repo_env=HOME=/isolated\n"},
 			err:   "jvmup stops: "},
 		{name: "coursier: HOME of the repository rule without .netrc", mode: "coursier", netrc: file,
-			files: map[string]string{".bazelrc": "build --repo_env=HOME=HOMEDIR/empty\n", "HOME/empty/x": ""}, want: ":"},
+			files: map[string]string{".bazelrc": "build --repo_env=HOME=HOMEDIR/empty\n", "HOME/empty/x": ""}, want: ":,:"},
 		{name: "coursier on Bazel 7: UTF-8 read as ISO-8859-1", mode: "coursier", files: map[string]string{".bazelversion": "7.7.3"},
 			netrc: "machine " + host + " login nu password né\n", want: ":,nu:nÃ©"},
 		{name: "coursier on Bazel 8: unchanged", mode: "coursier", files: map[string]string{".bazelversion": "8.9.0"},
 			netrc: "machine " + host + " login nu password né\n", want: ":,nu:né"},
-		{name: "a repository of another install", mode: "", resolver: "coursier", netrc: file, want: ":"},
+		{name: "a repository of another install", mode: "", resolver: "coursier", netrc: file, want: ":,:"},
 		// The maven and gradle resolvers answer a Basic 401 (observed with
 		// 7.2 through a logging repository): the first request goes
 		// without.
@@ -126,7 +128,7 @@ func TestBazelNetrc(t *testing.T) {
 			netrc: "# c\n" + file + "machine " + host + " login n2 password p2\n", want: ":,n2:p2"},
 		{name: "resolver: the pin JVM's user.home", mode: "resolver", resolver: "gradle", netrc: file,
 			env: map[string]string{"JDK_JAVA_OPTIONS": "-Duser.home=HOME/other"}, files: map[string]string{"HOME/other/.netrc": "machine " + host + " login o password op\n"}, want: ":,o:op"},
-		{name: "--model: none", nilBuild: true, netrc: file, want: ":"},
+		{name: "--model: none", nilBuild: true, netrc: file, want: ":,:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, dir := t.TempDir(), t.TempDir()
@@ -336,7 +338,8 @@ func TestBazelResolverPerRepository(t *testing.T) {
 	for _, id := range []string{"m", "g", "c"} {
 		c.Versions(t.Context(), model.Repository{ID: id, URL: s.URL + "/" + id}, "g", "a")
 	}
-	want := map[string][]string{"m": {":", "nu:n\xe9"}, "g": {":", "nu:n?"}, "c": {":"}}
+	// coursier 2.1.24 asks once more when the 401 names a realm (oldHops).
+	want := map[string][]string{"m": {":", "nu:n\xe9"}, "g": {":", "nu:n?"}, "c": {":", ":"}}
 	for id, w := range want {
 		if !slices.Equal(sent[id], w) {
 			t.Errorf("%s: sent %q, want %q", id, sent[id], w)
@@ -587,9 +590,9 @@ func TestBazelMixedResolvers(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	// With the scheme, coursier sends the entry over http whatever its
-	// https-only says.
-	t.Setenv("COURSIER_CREDENTIALS", "http://"+u.Host+" cu:cp\n"+u.Host+"(r) ru:rp")
+	// rules_jvm_external's coursier (2.1.24) sends an entry over http unless
+	// it says https-only, and reads no port in an inline entry (#104).
+	t.Setenv("COURSIER_CREDENTIALS", u.Hostname()+" cu:cp\n"+u.Hostname()+"(r) ru:rp")
 	for _, tc := range []struct {
 		name     string
 		resolver string
@@ -597,7 +600,7 @@ func TestBazelMixedResolvers(t *testing.T) {
 		want     map[string][]string
 	}{
 		{"maven and gradle installs share a repository", "coursier", &model.BuildConfig{RulesJVMExternal: "7.2", BazelResolvers: map[string]string{"shared": model.BazelMixedResolvers, "c": "coursier"}},
-			map[string][]string{"shared": {""}, "c": {"", "cu"}}},
+			map[string][]string{"shared": {"", ""}, "c": {"", "cu"}}},
 		{"maven installs only", "maven", &model.BuildConfig{RulesJVMExternal: "7.2", BazelResolvers: map[string]string{"shared": "maven"}},
 			map[string][]string{"shared": {""}}},
 	} {
@@ -620,7 +623,7 @@ func TestBazelMixedResolvers(t *testing.T) {
 	c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier", Build: &model.BuildConfig{RulesJVMExternal: "7.2",
 		BazelResolvers: map[string]string{"r": model.BazelMixedResolvers}}})
 	c.Versions(t.Context(), model.Repository{ID: "r", URL: redirect.URL + "/r"}, "g", "a")
-	if !slices.Equal(sent["shared"], []string{""}) {
+	if !slices.Equal(sent["shared"], []string{"", ""}) {
 		t.Errorf("after a redirect: sent %q", sent["shared"])
 	}
 }
@@ -690,7 +693,8 @@ func TestBazelNetrcThroughMirror(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 	}
-	if !slices.Equal(sent, []string{"", "nu", ""}) {
+	// b's lookup asks once more, as coursier 2.1.24 does (oldHops).
+	if !slices.Equal(sent, []string{"", "nu", "", ""}) {
 		t.Errorf("sent %q", sent)
 	}
 }

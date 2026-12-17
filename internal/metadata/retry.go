@@ -181,13 +181,19 @@ func coursierFor(tool, toolVersion, bazelRJE string, bazelCoursier bool, coursie
 	case "sbt":
 		// lm-coursier: coursier 2.0.15 (sbt 1.5) to 2.1.9 up to sbt 1.10.4
 		// (earlier sbt is taken to behave the same), 2.1.14 to
-		// 2.1.23 from 1.10.5 (observed with 1.11.7: a 503 is not
-		// retried); sbt 2.0.0 2.1.25-M25, 2.0.1 to 2.0.9 M26, 2.0.10 and
-		// later 2.1.26 and 2.1.27 (observed with 2.1.3: a 503 is retried
-		// after a second).
+		// 2.1.23 from 1.10.5 to 1.13.1 (observed with 1.11.7: a 503 is not
+		// retried), a coursier with 2.1.26's retries in 1.13.2
+		// (lm-coursier-shaded 2.1.16; observed: a 503 is retried after a
+		// second, a 429 without the credentials) (#104); sbt 2.0.0
+		// 2.1.25-M25, 2.0.1 to 2.0.9 M26, 2.0.10 and later 2.1.26 and 2.1.27
+		// (observed with 2.1.3: a 503 is retried after a second).
 		switch {
 		case before("1.10.5"):
 			return csSSL, named("sbt"), true
+		case before("1.13.2"):
+			return csNone, named("sbt"), true
+		case !strings.HasPrefix(v, "2."):
+			return cs226, named("sbt"), true
 		case before("2.0.0-RC1"):
 			return csNone, named("sbt"), true
 		case before("2.0.1"):
@@ -265,16 +271,6 @@ func coursierClass(v string) coursierRetry {
 		return csM26
 	}
 	return cs226
-}
-
-// coursierReleasesOnRetryable reports whether the tool's coursier sends
-// held-back credentials after a 408 or 429 as well: every one before
-// 2.1.26 (CacheUrl.is4xx; observed with Mill 1.0.0, 1.0.5 and 1.1.0 and
-// sbt 1.11.7, which do; Mill 1.3.1 and 1.4.1, sbt 2.1.3 and scala-cli
-// 1.19.0 do not).
-func coursierReleasesOnRetryable(tool, toolVersion, bazelRJE string, bazelCoursier bool, coursier string) bool {
-	cs, _, ok := coursierFor(tool, toolVersion, bazelRJE, bazelCoursier, coursier)
-	return ok && cs != cs226
 }
 
 // coursierHTTPSOnly is the https-only default of coursier's credentials

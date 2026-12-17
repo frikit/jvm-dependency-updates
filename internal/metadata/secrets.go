@@ -136,7 +136,9 @@ func projectSecrets(dir string) {
 // reads from ~/.netrc, also when jvmup withholds them (readSettings): the
 // build tool may still send them, and print them.
 func (s *settings) registerHeldSecrets() {
-	for _, c := range append(slices.Clip(s.coursier), s.netrcCoursier...) {
+	// Also the entries the tool does not send: sbt's coursier entries, and
+	// an inline value its coursier ignores (#104).
+	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.sbtCoursier, s.ignoredCoursier) {
 		if c.password != "" {
 			redact.Credentials(c.username, c.password)
 		}

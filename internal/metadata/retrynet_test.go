@@ -520,8 +520,8 @@ func TestPantsCoursierVersionPolicy(t *testing.T) {
 		if got := coursierHTTPSOnly("pants", "2.31.0", pinnedCoursier(opts)); got != tc.https {
 			t.Errorf("%q: https-only %v", tc.coursier, got)
 		}
-		if got := coursierReleasesOnRetryable("pants", "2.31.0", "", true, pinnedCoursier(opts)); got != tc.releases {
-			t.Errorf("%q: releases on 408 %v", tc.coursier, got)
+		if v, _ := toolCoursier("pants", "2.31.0", "", true, pinnedCoursier(opts)); coursierBefore(v, "2.1.26") != tc.releases {
+			t.Errorf("%q: releases on 408 %v", tc.coursier, !tc.releases)
 		}
 	}
 	if _, name, _ := coursierFor("pants", "2.31.0", "", true, "2.1.27"); name != "Pants 2.31.0 with coursier 2.1.27" {

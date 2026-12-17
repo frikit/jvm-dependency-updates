@@ -72,8 +72,10 @@ func readCredentials(file string) (creds []model.Credential, ok bool) {
 	if json.Unmarshal(data, &list) != nil {
 		return nil, false
 	}
+	// The host keeps its case: sbt's coursier and Ivy compare it in the
+	// same case (observed with sbt 1.13.1 and 1.13.2) (#104).
 	for i := range list {
-		list[i].Host = strings.ToLower(strings.TrimSpace(list[i].Host))
+		list[i].Host = strings.TrimSpace(list[i].Host)
 	}
 	// sbt keeps them in a hash map: sort them, so the entry used for a host
 	// with several (the first) is the same every run.

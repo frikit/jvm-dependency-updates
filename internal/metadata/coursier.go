@@ -29,6 +29,11 @@ type coursierCredential struct {
 	// 2.1.27), so a port or a scheme in it never matches.
 	written  string
 	hostOnly bool
+	// exact says that the tool's coursier reads the entry, which compares
+	// the host name in the same case (every coursier version; observed
+	// with Mill 1.1.10 and 1.4.1, and sbt 1.13.1 and 1.13.2), where jvmup's
+	// own use of the entries ignores case (#104).
+	exact bool
 }
 
 // coursierHost splits [scheme://]host[:port][/] as coursier does; other
@@ -38,12 +43,19 @@ var coursierHost = regexp.MustCompile(`^(?:([a-zA-Z][a-zA-Z0-9+.-]*)://)?(\[[^\]
 func newCoursierCredential(host, user, pass, source string) coursierCredential {
 	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, source: source, written: host}
 	if m := coursierHost.FindStringSubmatch(host); m != nil {
-		c.scheme, c.host, c.port = strings.ToLower(m[1]), m[2], m[3]
-	} else {
-		c.host = host
+		c.scheme, c.port = strings.ToLower(m[1]), m[3]
 	}
-	c.host = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(c.host, "["), "]"))
+	c.host = strings.ToLower(c.name())
 	return c
+}
+
+// name is the host name of the entry as written, without IPv6 brackets.
+func (c coursierCredential) name() string {
+	name := c.written
+	if m := coursierHost.FindStringSubmatch(c.written); m != nil {
+		name = m[2]
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
 }
 
 // usable reports whether the credential matches some URL: one with a
@@ -74,7 +86,8 @@ func defaultPort(scheme string) string {
 // is false, HTTP (DirectCredentials.matches before coursier 2.1.27, from
 // the bytecode of 2.1.24 to 2.1.26 and of the coursier in sbt 1.13.1 and
 // 2.1.0; observed with sbt 1.13.1 and 2.1.0, which never send an entry
-// for 127.0.0.1:<port>, and 1.13.2 and 2.1.1, which do) (#80).
+// for 127.0.0.1:<port>, and 1.13.2 and 2.1.1, which do) (#80). With exact,
+// the host name is compared in the same case, as coursier does (#104).
 func (c coursierCredential) matches(u *url.URL) bool {
 	if !c.auto || c.username == "" {
 		return false
@@ -85,9 +98,11 @@ func (c coursierCredential) matches(u *url.URL) bool {
 		if strings.Contains(host, ":") {
 			host = "[" + host + "]"
 		}
-		// That coursier compares the host as written, case included; sbt's
-		// exporter gives it in lower case, so jvmup ignores case.
-		return (scheme == "https" || scheme == "http" && !c.httpsOnly) && strings.EqualFold(c.written, host)
+		same := strings.EqualFold(c.written, host)
+		if c.exact {
+			same = c.written == host
+		}
+		return (scheme == "https" || scheme == "http" && !c.httpsOnly) && same
 	}
 	switch {
 	case c.scheme != "" && scheme != c.scheme:
@@ -103,7 +118,11 @@ func (c coursierCredential) matches(u *url.URL) bool {
 	if want == "" {
 		want = defaultPort(c.scheme)
 	}
-	return strings.EqualFold(u.Hostname(), c.host) && (want == "" || want == port)
+	same := strings.EqualFold(u.Hostname(), c.host)
+	if c.exact {
+		same = u.Hostname() == c.name()
+	}
+	return same && (want == "" || want == port)
 }
 
 // coursierConfigDirs returns the directories coursier reads credentials from
@@ -273,8 +292,30 @@ func parseCoursierProperties(text, source string) ([]coursierCredential, []strin
 var coursierInline = regexp.MustCompile(`^((?:[a-zA-Z][a-zA-Z0-9+.-]*://)?[a-zA-Z0-9.-]*(?::[0-9]+)?)(\(.*\))?[ ]+([^ :][^:]*):(.*)$`)
 
 // coursierOldInlineHost is the host of an inline COURSIER_CREDENTIALS line
-// for coursier 2.1.24 (scalafmt-dynamic): no scheme and no port.
+// for coursier before 2.1.27 (CredentialsParser): no scheme and no port.
 var coursierOldInlineHost = regexp.MustCompile(`^[a-zA-Z0-9.-]*$`)
+
+// oldInline applies the grammar of inline COURSIER_CREDENTIALS of coursier
+// before 2.1.27, whose host has no scheme and no port: one line with
+// either makes it ignore the whole value (CredentialsParser from 2.0.16 to
+// 2.1.26; observed with Mill 1.1.10 and sbt-scalafmt 2.5.6) (#80, #104).
+// The entries of such a value are returned as dropped, with a note.
+func oldInline(creds []coursierCredential) (kept, dropped []coursierCredential, note string) {
+	inline := func(cc coursierCredential) bool { return cc.source == "COURSIER_CREDENTIALS" }
+	if !slices.ContainsFunc(creds, func(cc coursierCredential) bool {
+		return inline(cc) && !coursierOldInlineHost.MatchString(cc.written)
+	}) {
+		return creds, nil, ""
+	}
+	for _, cc := range creds {
+		if inline(cc) {
+			dropped = append(dropped, cc)
+		} else {
+			kept = append(kept, cc)
+		}
+	}
+	return kept, dropped, "COURSIER_CREDENTIALS ignored: an entry has a scheme or a port, which coursier before 2.1.27 does not read"
+}
 
 // parseCoursierInline parses inline COURSIER_CREDENTIALS. As in coursier, one
 // malformed line makes the whole value ignored.
