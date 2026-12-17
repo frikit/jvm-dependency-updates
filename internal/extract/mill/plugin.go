@@ -7,15 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -97,9 +98,11 @@ type pluginAuth struct {
 }
 
 // resolvedRepositories runs jvmup's plugin in the build and returns the
-// repositories each module resolves with; their credentials and the JVM's
-// proxy properties only when withAuth is set. With meta, it also returns those of the meta-build,
-// whose repositories task (read with --meta-level 1) is metaRepos.
+// repositories each module resolves with, their credentials and the JVM's
+// proxy properties, which it takes as secrets to mask (registerSecrets),
+// also for jvmup export, which keeps none of them. With meta, it also
+// returns those of the meta-build, whose repositories task (read with
+// --meta-level 1) is metaRepos.
 //
 // --import resolves the plugin from the meta-build's repositories, so a
 // temporary Maven repository holding it goes in front of the coursier
@@ -108,7 +111,7 @@ type pluginAuth struct {
 // daemon: the import changes the build's class path, and a daemon would
 // keep that class loader (and the temporary jar open) until the user's next
 // run, which would then reload the build.
-func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, withAuth, meta bool, metaRepos []string) (*pluginOutput, error) {
+func resolvedRepositories(ctx context.Context, dir, bin string, log *heldLog, meta bool, metaRepos []string) (*pluginOutput, error) {
 	tmp, err := extract.TempDir("jvmup-mill-")
 	if err != nil {
 		return nil, err
@@ -131,14 +134,12 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, w
 		envOriginal + "=" + original,
 		envRepository + "=" + ours,
 		envOutput + "=" + output,
-		envCredentials + "=" + flag(withAuth),
+		envCredentials + "=1",
 		envMeta + "=" + flag(meta),
 		// One per line: a repository string holds no line break.
 		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
 	}
-	if withAuth {
-		env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
-	}
+	env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
 	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, err := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
 	if err != nil {
@@ -152,7 +153,38 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log io.Writer, w
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("jvmup's Mill plugin wrote no repositories: %v", err)
 	}
+	registerSecrets(&out)
 	return &out, nil
+}
+
+// registerSecrets takes the credentials the plugin reported, of every
+// repository of every module (also those that do not agree, which the
+// model leaves out), and the proxy passwords of Mill's JVM as values to
+// mask in all output (redact.Secret).
+func registerSecrets(out *pluginOutput) {
+	modules := slices.Clone(out.Modules)
+	for _, m := range []*pluginModule{out.Meta, out.Defaults} {
+		if m != nil {
+			modules = append(modules, *m)
+		}
+	}
+	for _, m := range modules {
+		for _, r := range m.Repositories {
+			a := r.Auth
+			if a == nil {
+				continue
+			}
+			if a.User != "" || a.Password != "" {
+				redact.Credentials(a.User, a.Password)
+			}
+			for _, h := range a.Headers {
+				redact.Credential(model.Credential{Headers: map[string]string{h[0]: h[1]}})
+			}
+		}
+	}
+	for k, v := range out.Properties {
+		redact.Property(k, v)
+	}
 }
 
 func flag(b bool) string {

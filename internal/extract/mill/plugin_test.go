@@ -16,6 +16,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // The embedded jar is built from the source next to it: a changed source
@@ -292,7 +293,8 @@ func TestExtractWithPlugin(t *testing.T) {
 		t.Errorf("plugin environment %s", env)
 	}
 
-	// jvmup export: the same repositories, no credentials asked for or kept.
+	// jvmup export: the same repositories; the credentials are asked for,
+	// to mask them in Mill's output, but not kept.
 	t.Setenv("COURSIER_REPOSITORIES", "central https://env.example/m2")
 	skipped, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, SkipBuildConfig: true})
 	if err != nil {
@@ -303,7 +305,7 @@ func TestExtractWithPlugin(t *testing.T) {
 	}
 	env = readFile(t, filepath.Join(os.Getenv("JVMUP_FAKE_DIR"), "plugin-env"))
 	if !strings.Contains(env, " central https://env.example/m2\n") || !strings.Contains(env, envOriginal+"=central https://env.example/m2\n") ||
-		!strings.Contains(env, envCredentials+"=0") || !strings.HasSuffix(env, envProperties+"=\n") {
+		!strings.Contains(env, envCredentials+"=1") || !strings.Contains(env, envProperties+"="+strings.Join(propertyKeys, ",")) {
 		t.Errorf("plugin environment %s", env)
 	}
 }
@@ -333,7 +335,7 @@ func TestResolvedRepositoriesErrors(t *testing.T) {
 		{"not json", "jvmup's Mill plugin wrote no repositories: ", ""},
 	} {
 		bin, _ := scripted(t, map[string]string{"plugin": tc.plugin})
-		_, err := resolvedRepositories(context.Background(), dir, bin, nil, true, false, nil)
+		_, err := resolvedRepositories(context.Background(), dir, bin, nil, false, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), tc.prefix) || !strings.Contains(err.Error(), tc.contains) || strings.Contains(err.Error(), "hidden-pw") {
 			t.Errorf("%s: error %v", tc.plugin, err)
 		}
@@ -724,5 +726,59 @@ func TestBuildHeaderFallbackRunningVersion(t *testing.T) {
 				t.Errorf("meta-build repositories %v, want %q", meta.Repositories, tc.repo)
 			}
 		})
+	}
+}
+
+// A build that prints the credentials Mill resolves for a repository, in
+// an early run and in the plugin's: the -v log is held until the plugin
+// has reported them, then passed on in order without them; with jvmup
+// export too, which keeps none (#61). Before, the log was written as Mill
+// ran, with only the secrets known before.
+func TestVerboseLogHeldUntilPluginReports(t *testing.T) {
+	const pass, token = "Late-Pw-5a1c", "Late-Tok-77e2"
+	plugin := `{"modules":[{"name":"","exact":true,"repositories":[{"type":"maven","root":"https://repo1.maven.org/maven2"},
+	    {"type":"maven","root":"https://corp.example/m2","auth":{"user":"reader","password":"` + pass + `","headers":[],"realm":""}},
+	    {"type":"maven","root":"https://tok.example/m2","auth":{"user":"","password":"","headers":[["Authorization","Bearer ` + token + `"]],"realm":""}}]}]}`
+	for _, skip := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+		bin, _ := scripted(t, map[string]string{
+			"resolve": "mvnDeps\n", "show": `{"mvnDeps":["g:a:1"]}`, "meta": `{}`, "plugin": plugin,
+			"stderr-resolve": "resolve read " + pass + " and " + token + "\n",
+			"stderr-plugin":  "plugin read " + pass + " (Bearer " + token + ")\n",
+		})
+		var log strings.Builder
+		p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log, SkipBuildConfig: skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := log.String()
+		if strings.Contains(l, pass) || strings.Contains(l, token) ||
+			!strings.Contains(l, "resolve read *** and ***\n") || !strings.Contains(l, "plugin read *** (***)\n") ||
+			strings.Index(l, "resolve read") > strings.Index(l, "plugin read") {
+			t.Errorf("export %v: log %q", skip, l)
+		}
+		if got := p.Build != nil && len(p.Build.Credentials) > 0; got == skip {
+			t.Errorf("export %v: credentials %v", skip, p.Build)
+		}
+	}
+}
+
+// A run that fails before the plugin runs still passes its output on, with
+// jvmup's own line about a daemon that did not start (#61).
+func TestVerboseLogOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{"launchfail-resolve": "always", "stderr-fallback": "fallback ran\n"})
+	var log strings.Builder
+	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log}); err == nil {
+		t.Fatal("no error")
+	}
+	l := log.String()
+	if !strings.Contains(l, "server launch failed") || !strings.Contains(l, "jvmup: the Mill daemon did not start; trying again\n") ||
+		!strings.HasSuffix(l, "fallback ran\nlog line\nfailed: --ticker false showNamed __.mvnDeps\n") {
+		t.Errorf("log %q", l)
 	}
 }

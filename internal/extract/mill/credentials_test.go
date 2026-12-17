@@ -19,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // Credentials written into a repository URL are the ones coursier sends:
@@ -428,5 +429,54 @@ object corp extends JavaModule {
 	}
 	if !reflect.DeepEqual(again.Modules, p.Modules) || len(again.Warnings) != 0 || again.Build != nil {
 		t.Errorf("with COURSIER_REPOSITORIES: modules %+v, warnings %q", again.Modules, again.Warnings)
+	}
+}
+
+// A real Mill build that reads a repository password and a header token
+// from variables whose names do not look like secrets, sets them in
+// repositoriesTask and prints them while Mill loads the build: the -v log
+// is held until jvmup's plugin has reported them, and holds neither, with
+// jvmup export too (#61). Before, it was written as Mill ran.
+func TestIntegrationVerboseLogHeld(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const pass, token = "mill-held-pw-5c2b", "mill-held-tok-8d4e"
+	t.Setenv("JVMUP_IT_CORP_PW", pass)
+	t.Setenv("JVMUP_IT_CORP_HDR", token)
+	dir := t.TempDir()
+	realMill(t, dir)
+	writeFiles(t, dir, map[string]string{
+		".mill-version": "1.4.1\n",
+		"build.mill": `package build
+import mill.*, javalib.*
+import coursier.core.Authentication
+import coursier.maven.MavenRepository
+
+object app extends JavaModule {
+  System.err.println("module read " + sys.env("JVMUP_IT_CORP_PW") + " and " + sys.env("JVMUP_IT_CORP_HDR"))
+  def mvnDeps = Seq(mvn"com.example.private:lib:1.0")
+  def repositoriesTask = Task.Anon {
+    super.repositoriesTask() :+ MavenRepository("https://corp.example.invalid/m2", authentication = Some(Authentication("u", sys.env("JVMUP_IT_CORP_PW")))) :+
+      MavenRepository("https://tok.example.invalid/m2", authentication = Some(Authentication(Some(""), None, Seq("Private-Token" -> sys.env("JVMUP_IT_CORP_HDR")), false, None, false, false)))
+  }
+}
+`,
+	})
+	for _, skip := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		var log bytes.Buffer
+		p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: &log, SkipBuildConfig: skip})
+		if err != nil {
+			t.Fatalf("%v\n%s", err, log.String())
+		}
+		exported, _ := json.Marshal(p)
+		if l := log.String(); strings.Contains(l+string(exported), pass) || strings.Contains(l+string(exported), token) || !strings.Contains(l, "module read *** and ***") {
+			t.Errorf("export %v: log %q", skip, l)
+		}
+		if skip != (p.Build == nil || len(p.Build.Credentials) == 0) {
+			t.Errorf("export %v: build %v", skip, p.Build)
+		}
 	}
 }
