@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bufio"
 	"cmp"
 	"crypto/md5"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -92,7 +94,12 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	case "maven", "gradle", "coursier":
 		b.resolver, b.resolverKnown = r, true
 	}
-	version, versionStop := bazelVersion(opts.ProjectDir, home, os.LookupEnv)
+	version, versionStop, versionWarning := bazelVersion(opts.ProjectDir, home, os.LookupEnv)
+	if versionStop != "" {
+		// Bazelisk stops before Bazel reads anything.
+		b.stop, b.lookupEnv = versionStop, os.LookupEnv
+		return b
+	}
 	b.major = bazelMajor(version)
 	b.version = version
 	rc := loadBazelrc(opts.ProjectDir, home, version, os.LookupEnv)
@@ -109,9 +116,8 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	}
 	// After the expansion, which adds its own.
 	b.warnings, b.stop, b.uncertain = rc.warnings, rc.stop, rc.uncertain
-	if versionStop != "" {
-		// Bazelisk stops before Bazel reads anything.
-		b.stop = versionStop
+	if versionWarning != "" {
+		b.warnings = append([]string{versionWarning}, b.warnings...)
 	}
 	if b.major > 0 && b.major < 8 {
 		env = bazelLatin1Env(env)
@@ -295,14 +301,15 @@ func bazelrcFiles(dir, home string) []string {
 // workspace dir, "" when none is set (the latest); stop is Bazelisk's
 // error when it runs no Bazel (USE_BAZEL_FALLBACK_VERSION=error:...).
 func BazelVersion(dir, home string) (version, stop string) {
-	return bazelVersion(dir, home, os.LookupEnv)
+	version, stop, _ = bazelVersion(dir, home, os.LookupEnv)
+	return version, stop
 }
 
 // BazelOptions returns the options the .bazelrc files give a build of the
 // workspace dir (its always, common and build lines, configs expanded), as
 // the lookups read them. Command-line options are not seen.
 func BazelOptions(dir, home string) []string {
-	version, _ := bazelVersion(dir, home, os.LookupEnv)
+	version, _, _ := bazelVersion(dir, home, os.LookupEnv)
 	return loadBazelrc(dir, home, version, os.LookupEnv).args()
 }
 
@@ -333,30 +340,28 @@ func (b *bazelSetup) coursierGetenv(name string) string {
 // .bazelversion, else USE_BAZEL_FALLBACK_VERSION. Each setting is the
 // first non-empty value of the environment, the nearest .bazeliskrc and
 // the home folder's .bazeliskrc. The version is "" when none is set (the
-// latest); stop is Bazelisk's error when it runs no Bazel at all.
-func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)) (version, stop string) {
+// latest); stop is Bazelisk's error when it runs no Bazel at all, and
+// warning the one Bazelisk logs for a warn: fallback.
+func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)) (version, stop, warning string) {
 	get, stop := bazeliskConfig(projectDir, home, lookupEnv)
 	if stop != "" {
-		return "", stop
+		return "", stop, ""
 	}
 	if v := get("USE_BAZEL_VERSION"); v != "" {
-		return v, ""
+		return v, "", ""
 	}
 	if file := findUp(projectDir, ".bazelversion"); file != "" {
-		data, err := os.ReadFile(file)
+		first, err := firstLine(file)
 		if err != nil {
-			return "", fmt.Sprintf("Bazelisk stops: could not get Bazel version: could not read %s: %v", file, err)
+			return "", fmt.Sprintf("Bazelisk stops: could not get Bazel version: %v", err), ""
 		}
-		// A bufio.Scanner line: without "\n" or a "\r" before it, not
-		// trimmed otherwise; an empty one falls through.
-		first, _, _ := strings.Cut(string(data), "\n")
-		if first = strings.TrimSuffix(first, "\r"); first != "" {
-			return first, ""
+		if first != "" {
+			return first, "", ""
 		}
 	}
 	format := get("USE_BAZEL_FALLBACK_VERSION")
 	if format == "" {
-		return "", ""
+		return "", "", ""
 	}
 	// MODE:VERSION, where a value without ":" is silent:VALUE and an empty
 	// version the latest.
@@ -366,14 +371,33 @@ func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)
 	}
 	v = cmp.Or(v, "latest")
 	switch mode {
-	case "silent", "warn":
-		return v, ""
+	case "silent":
+		return v, "", ""
+	case "warn":
+		return v, "", fmt.Sprintf("Bazelisk: used fallback version %q (USE_BAZEL_FALLBACK_VERSION=warn:...)", redact.Text(v))
 	case "error":
 		return "", fmt.Sprintf("Bazelisk stops: could not get Bazel version: not allowed to use fallback version %q "+
-			"(USE_BAZEL_FALLBACK_VERSION, with no USE_BAZEL_VERSION or .bazelversion)", v)
+			"(USE_BAZEL_FALLBACK_VERSION, with no USE_BAZEL_VERSION or .bazelversion)", redact.Text(v)), ""
 	}
 	return "", fmt.Sprintf("Bazelisk stops: could not get Bazel version: invalid fallback version format %q (effectively %q)",
-		format, mode+":"+v)
+		redact.Text(format), redact.Text(mode+":"+v)), ""
+}
+
+// firstLine is the first line of file as Bazelisk reads .bazelversion:
+// one bufio.Scanner line, without its "\n" or a "\r" before it and not
+// trimmed otherwise, an error past the scanner's 64 KiB.
+func firstLine(file string) (string, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", fmt.Errorf("could not read %s: %v", file, err)
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Scan()
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("could not read version from file %s: %v", file, err)
+	}
+	return scanner.Text(), nil
 }
 
 // bazeliskConfig is Bazelisk's layered configuration: a setting is the

@@ -2047,9 +2047,10 @@ repository rule, which Bazel builds from its own environment and the
   the fallback; the line is otherwise taken as it stands.
   `USE_BAZEL_FALLBACK_VERSION` is `silent:`, `warn:` or `error:` and a
   version, a bare version being `silent:`, and an empty version the
-  latest; with `error:`, or another mode, Bazelisk runs no Bazel and
-  every lookup fails with its reason, as it does when a `.bazeliskrc` or
-  `.bazelversion` it finds cannot be read. When none is set jvmup takes
+  latest; `warn:` adds Bazelisk's warning to the report. With `error:`,
+  or another mode, Bazelisk runs no Bazel and every lookup fails with its
+  reason, as it does when a `.bazeliskrc` or `.bazelversion` it finds
+  cannot be read (or a first line over 64 KiB). When none is set jvmup takes
   the latest, as for `latest`, `last_rc`, `last_green` and `rolling`. An
   exact version (`8.4.2`, `8.0.0rc3`,
   `5.0.0-pre.20210317.1`) or a series (`8.x`, `8.*`), with an optional

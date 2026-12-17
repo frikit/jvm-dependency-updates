@@ -371,9 +371,9 @@ func TestBazelVersion(t *testing.T) {
 	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
 	version := func() string {
 		t.Helper()
-		v, stop := bazelVersion(dir, home, lookup)
-		if stop != "" {
-			t.Errorf("stop %q", stop)
+		v, stop, warning := bazelVersion(dir, home, lookup)
+		if stop != "" || warning != "" {
+			t.Errorf("stop %q, warning %q", stop, warning)
 		}
 		return v
 	}
@@ -411,15 +411,25 @@ func TestBazelVersionBazelisk(t *testing.T) {
 		env                  map[string]string
 		files                map[string]string // ws/ is the workspace, home/ the home folder
 		version, stopPattern string
+		warning              string
 	}{
 		{name: "fallback in the workspace .bazeliskrc", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=silent:7.7.3\n"}, version: "7.7.3"},
-		{name: "fallback in the home .bazeliskrc", files: map[string]string{"home/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:7.7.3\n"}, version: "7.7.3"},
+		{name: "fallback in the home .bazeliskrc", files: map[string]string{"home/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:7.7.3\n"}, version: "7.7.3",
+			warning: `Bazelisk: used fallback version "7.7.3" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
 		{name: "the environment's fallback first", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "8.4.2"},
 			files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n"}, version: "8.4.2"},
 		{name: "the workspace fallback before the home one", files: map[string]string{
 			"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n", "home/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=error:\n"}, version: "7.7.3"},
 		{name: "a bare fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n"}, version: "7.7.3"},
-		{name: "a fallback with no version", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:\n"}, version: "latest"},
+		{name: "a fallback with no version", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:\n"}, version: "latest",
+			warning: `Bazelisk: used fallback version "latest" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
+		{name: "no warning past the fallback", files: map[string]string{"ws/.bazelversion": "8.4.2\n", "ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:7.7.3\n"}, version: "8.4.2"},
+		{name: "an error fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "error:https://user:secret@bazel.example/bazel"},
+			stopPattern: `not allowed to use fallback version "https://bazel.example/bazel"`},
+		{name: "an unknown fallback mode with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "https://user:secret@bazel.example/bazel"},
+			stopPattern: `invalid fallback version format "https://bazel.example/bazel" (effectively "https://bazel.example/bazel")`},
+		{name: "an overlong .bazelversion line", files: map[string]string{"ws/.bazelversion": strings.Repeat("8", 70000) + "\n"},
+			stopPattern: "Bazelisk stops: could not get Bazel version: could not read version from file"},
 		{name: "an empty fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=\n"}, version: ""},
 		{name: "a fork fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=silent:fork/7.7.3\n"}, version: "fork/7.7.3"},
 		{name: "an error fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=error:7.7.3\n"},
@@ -448,7 +458,10 @@ func TestBazelVersionBazelisk(t *testing.T) {
 			writeFiles(t, root, map[string]string{"ws/MODULE.bazel": "", "home/.keep": ""})
 			writeFiles(t, root, tc.files)
 			lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
-			v, stop := bazelVersion(filepath.Join(root, "ws"), filepath.Join(root, "home"), lookup)
+			v, stop, warning := bazelVersion(filepath.Join(root, "ws"), filepath.Join(root, "home"), lookup)
+			if strings.Contains(stop, "secret") || warning != tc.warning {
+				t.Errorf("stop %q, warning %q, want %q", stop, warning, tc.warning)
+			}
 			if v != tc.version {
 				t.Errorf("version %q, want %q", v, tc.version)
 			}
@@ -470,7 +483,7 @@ func TestBazelVersionUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	none := func(string) (string, bool) { return "", false }
-	if _, stop := bazelVersion(dir, "", none); !strings.Contains(stop, "Bazelisk stops: could not get Bazel version: could not read") {
+	if _, stop, _ := bazelVersion(dir, "", none); !strings.Contains(stop, "Bazelisk stops: could not get Bazel version: could not read") {
 		t.Errorf("stop %q", stop)
 	}
 }
@@ -487,6 +500,12 @@ func TestBazelVersionStop(t *testing.T) {
 	}
 	if v, stop := BazelVersion(dir, ""); v != "" || stop == "" {
 		t.Errorf("BazelVersion %q, %q", v, stop)
+	}
+	// A warn: fallback is a warning of the lookups.
+	writeFiles(t, dir, map[string]string{".bazelrc": "", ".bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:8.4.2\n"})
+	s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: dir})
+	if err != nil || !slices.Contains(s.warnings, `Bazelisk: used fallback version "8.4.2" (USE_BAZEL_FALLBACK_VERSION=warn:...)`) {
+		t.Errorf("warnings %q, error %v", s.warnings, err)
 	}
 }
 
