@@ -85,7 +85,9 @@ func (c coursierCredential) matches(u *url.URL) bool {
 		if strings.Contains(host, ":") {
 			host = "[" + host + "]"
 		}
-		return (scheme == "https" || scheme == "http" && !c.httpsOnly) && c.written == host
+		// That coursier compares the host as written, case included; sbt's
+		// exporter gives it in lower case, so jvmup ignores case.
+		return (scheme == "https" || scheme == "http" && !c.httpsOnly) && strings.EqualFold(c.written, host)
 	}
 	switch {
 	case c.scheme != "" && scheme != c.scheme:
@@ -269,6 +271,10 @@ func parseCoursierProperties(text, source string) ([]coursierCredential, []strin
 // coursierInline is coursier's CredentialsParser line: host[(realm)] user:password,
 // where host may carry a scheme and a port.
 var coursierInline = regexp.MustCompile(`^((?:[a-zA-Z][a-zA-Z0-9+.-]*://)?[a-zA-Z0-9.-]*(?::[0-9]+)?)(\(.*\))?[ ]+([^ :][^:]*):(.*)$`)
+
+// coursierOldInlineHost is the host of an inline COURSIER_CREDENTIALS line
+// for coursier 2.1.24 (scalafmt-dynamic): no scheme and no port.
+var coursierOldInlineHost = regexp.MustCompile(`^[a-zA-Z0-9.-]*$`)
 
 // parseCoursierInline parses inline COURSIER_CREDENTIALS. As in coursier, one
 // malformed line makes the whole value ignored.

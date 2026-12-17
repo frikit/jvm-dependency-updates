@@ -1,7 +1,9 @@
 package metadata
 
 import (
+	"fmt"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -38,7 +40,9 @@ func TestCoursierHostOnly(t *testing.T) {
 		{"repo.example", "http://repo.example/m2", true, false, false},
 		{"repo.example:8443", "https://repo.example:8443/m2", true, false, true},
 		{"https://repo.example", "https://repo.example/m2", true, false, true},
-		{"Repo.Example", "https://repo.example/m2", true, false, true},
+		// That coursier compares case too, but sbt's exporter gives the
+		// host in lower case, so jvmup ignores it.
+		{"Repo.Example", "https://repo.example/m2", true, true, true},
 		{"[::1]", "http://[::1]:8080/m2", false, true, true},
 		{"::1", "http://[::1]:8080/m2", false, false, true},
 	} {
@@ -76,30 +80,38 @@ func TestSbtHostPortCredential(t *testing.T) {
 		{"", "", true, ""},
 		{"1.13.2", model.ClientIvy, false, "sbt's Ivy matches credentials by host name alone"},
 	} {
-		t.Run(tc.version+" "+tc.client, func(t *testing.T) {
-			unsetRepoEnv(t, "corp")
-			fakeRetryClock(t)
-			var mu sync.Mutex
-			var seen []string
-			s := chainServer(t, "u", "p", `Basic realm="R"`, func() string { return "" }, &seen, &mu)
-			hostPort := strings.TrimPrefix(s.URL, "http://")
-			creds := []model.Credential{{Host: hostPort, Realm: "R", Username: "u", Password: "p", Source: "sbt's credentials for host " + hostPort, Optional: true}}
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version, Concurrency: 1,
-				Build: &model.BuildConfig{Credentials: creds}})
-			repo := model.Repository{ID: "corp", URL: s.URL + "/m2", Client: tc.client}
-			if got := c.SendsCredentials(repo); tc.client == "" && got != tc.sent {
-				t.Errorf("SendsCredentials: %v", got)
-			}
-			vs, err := c.Versions(t.Context(), repo, "org.example", "lib")
-			mu.Lock()
-			defer mu.Unlock()
-			if sent := slices.Contains(seen, "u:p"); sent != tc.sent {
-				t.Errorf("requests %q (%v, %v), sent %v", seen, vs, err, tc.sent)
-			}
-			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), hostPort+" (sbt's credentials for host "+hostPort+") not sent: "+tc.note)) {
-				t.Errorf("error %v", err)
-			}
-		})
+		// The same entry in a credentials file of ~/.sbt, which jvmup also
+		// reads, does not go either (#80).
+		for _, file := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s %s file=%v", tc.version, tc.client, file), func(t *testing.T) {
+				unsetRepoEnv(t, "corp")
+				fakeRetryClock(t)
+				var mu sync.Mutex
+				var seen []string
+				s := chainServer(t, "u", "p", `Basic realm="R"`, func() string { return "" }, &seen, &mu)
+				hostPort := strings.TrimPrefix(s.URL, "http://")
+				creds := []model.Credential{{Host: hostPort, Realm: "R", Username: "u", Password: "p", Source: "sbt's credentials for host " + hostPort, Optional: true}}
+				home := t.TempDir()
+				if file {
+					writeFile(t, filepath.Join(home, ".sbt", ".credentials"), "realm=R\nhost="+hostPort+"\nuser=u\npassword=p\n")
+				}
+				c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version, Concurrency: 1,
+					Build: &model.BuildConfig{Credentials: creds}})
+				repo := model.Repository{ID: "corp", URL: s.URL + "/m2", Client: tc.client}
+				if got := c.SendsCredentials(repo); tc.client == "" && got != tc.sent {
+					t.Errorf("SendsCredentials: %v", got)
+				}
+				vs, err := c.Versions(t.Context(), repo, "org.example", "lib")
+				mu.Lock()
+				defer mu.Unlock()
+				if sent := slices.Contains(seen, "u:p"); sent != tc.sent {
+					t.Errorf("requests %q (%v, %v), sent %v", seen, vs, err, tc.sent)
+				}
+				if tc.note != "" && (err == nil || !strings.Contains(err.Error(), hostPort+" (sbt's credentials for host "+hostPort+") not sent: "+tc.note)) {
+					t.Errorf("error %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -174,11 +186,17 @@ func TestScalafmtDynamicHops(t *testing.T) {
 			[]string{"B /s4 -", "B /s4 -", "B /s4 u2"}},
 		{"coursier's host with a port does not match", "{B}/s4", "{Bhost}(R2) u2:p2", false, false,
 			[]string{"B /s4 -", "B /s4 -"}},
+		// That coursier ignores the whole inline value when one line
+		// names a port or a scheme (observed with sbt-scalafmt 2.5.6).
+		{"an inline line with a port drops the others", "{A}/s1", "{Ahost} x:y\nlocalhost uB:pB", true, false,
+			[]string{"A /s1 uA", "B /s1b -", "B /s1b -"}},
+		{"an inline line with a scheme drops the others", "{A}/s1", "{A} x:y\nlocalhost uB:pB", true, false,
+			[]string{"A /s1 uA", "B /s1b -", "B /s1b -"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeRetryClock(t)
 			a, b, seen := hopRepos(t, hopRules)
-			r := strings.NewReplacer("{A}", a, "{B}", b, "{Bhost}", strings.TrimPrefix(b, "http://"))
+			r := strings.NewReplacer("{Ahost}", strings.TrimPrefix(a, "http://"), "{A}", a, "{B}", b, "{Bhost}", strings.TrimPrefix(b, "http://"))
 			t.Setenv("COURSIER_CREDENTIALS", r.Replace(tc.coursier))
 			repo := model.Repository{ID: "corp", URL: r.Replace(tc.start), Client: model.ClientScalafmtDynamic}
 			var creds []model.Credential

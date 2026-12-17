@@ -394,7 +394,17 @@ func readSettings(opts Options) (s settings, err error) {
 		// a local repository), so jvmup does not either; a 401 names them
 		// (authHint).
 		s.sbtCoursier, s.coursier, s.notes = s.coursier, nil, nil
+		// scalafmt-dynamic's coursier (2.1.24) reads an inline host of
+		// letters, digits, dots and hyphens only: one line with a scheme
+		// or a port makes it ignore the whole value (checked with
+		// sbt-scalafmt 2.5.6) (#80).
+		inlineOld := !slices.ContainsFunc(s.sbtCoursier, func(cc coursierCredential) bool {
+			return cc.source == "COURSIER_CREDENTIALS" && !coursierOldInlineHost.MatchString(cc.written)
+		})
 		for _, cc := range s.sbtCoursier {
+			if cc.source == "COURSIER_CREDENTIALS" && !inlineOld {
+				continue
+			}
 			cc.hostOnly = true
 			if !cc.httpsOnlySet {
 				cc.httpsOnly = false
@@ -926,7 +936,10 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			c = e
 		}
 	}
-	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly && !scalafmt {
+	// sbt's Ivy, and its coursier before 2.1.27, never match an entry for
+	// host:port, from a credentials file too (sbtHostMatches) (#80).
+	portAware := s.tool != "sbt" || !s.sbtHostOnly && !repo.ReadByIvy()
+	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && portAware && !ivyOnly && !scalafmt {
 		c = hc
 	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly && !scalafmt {
 		c = hc
