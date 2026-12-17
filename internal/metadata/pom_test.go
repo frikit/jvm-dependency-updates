@@ -135,12 +135,16 @@ func TestScalaLibrary(t *testing.T) {
 		"p/sjs/1/sjs-1.pom":         project("", dep(lang, "scala3-library_sjs1_3", "3.4.2", "")),
 		"p/prop/1/prop-1.pom": project(`<parent><groupId>p</groupId><artifactId>parent</artifactId><version>1</version></parent>`,
 			dep(lang, "scala-library", "${scala.version}", "")),
-		"p/parent/1/parent-1.pom":       `<project><properties><scala.version>2.13.17</scala.version></properties></project>`,
-		"p/testonly/1/testonly-1.pom":   project("", dep(lang, "scala3-library_3", "3.9.0", "test")),
-		"p/modules/1/modules-1.pom":     project("", dep("org.scala-lang.modules", "scala-xml_3", "2.4.0", ""), dep(lang, "scala-reflect", "2.13.18", "")),
-		"p/managed/1/managed-1.pom":     `<project><dependencyManagement><dependencies>` + dep(lang, "scala-library", "2.13.18", "") + `</dependencies></dependencyManagement></project>`,
-		"p/unknown/1/unknown-1.pom":     project("", dep(lang, "scala-library", "${nowhere}", "")),
-		"p/noversion/1/noversion-1.pom": project("", "<dependency><groupId>org.scala-lang</groupId><artifactId>scala-library</artifactId></dependency>"),
+		"p/parent/1/parent-1.pom":     `<project><properties><scala.version>2.13.17</scala.version></properties></project>`,
+		"p/testonly/1/testonly-1.pom": project("", dep(lang, "scala3-library_3", "3.9.0", "test")),
+		"p/range/1/range-1.pom":       project("", dep(lang, "scala-library", "[2.13.17,2.14)", "")),
+		"p/twice/1/twice-1.pom":       project("", dep(lang, "scala-library", "2.13.16", ""), dep(lang, "scala-library", "2.13.18", "")),
+		// A value that would break the report's rows is not a version.
+		"p/whitespace/1/whitespace-1.pom": project("", dep(lang, "scala-library", "2.13.18\tx\ny", ""), dep(lang, "scala3-library_3", "3.9.0 x", "")),
+		"p/modules/1/modules-1.pom":       project("", dep("org.scala-lang.modules", "scala-xml_3", "2.4.0", ""), dep(lang, "scala-reflect", "2.13.18", "")),
+		"p/managed/1/managed-1.pom":       `<project><dependencyManagement><dependencies>` + dep(lang, "scala-library", "2.13.18", "") + `</dependencies></dependencyManagement></project>`,
+		"p/unknown/1/unknown-1.pom":       project("", dep(lang, "scala-library", "${nowhere}", "")),
+		"p/noversion/1/noversion-1.pom":   project("", "<dependency><groupId>org.scala-lang</groupId><artifactId>scala-library</artifactId></dependency>"),
 		"p/broken/1/broken-1.pom": project(`<parent><groupId>p</groupId><artifactId>fails</artifactId><version>1</version></parent>`,
 			dep(lang, "scala-library", "${scala.version}", "")),
 		"p/java/1/java-1.pom": project("", dep("org.slf4j", "slf4j-api", "2.0.17", "")),
@@ -164,31 +168,35 @@ func TestScalaLibrary(t *testing.T) {
 	defer s.Close()
 	c := NewClient(Options{HomeDir: t.TempDir()})
 	for _, tc := range []struct {
-		artifact, want string
-		err            bool
+		artifact      string
+		scala3, scala string
+		err           bool
 	}{
-		{"scala3", "3.9.0", false},
-		{"scala2", "2.13.18", false},
-		{"both", "3.3.8", false},
-		{"stdlib3", "3.9.0", false},
-		{"sjs", "3.4.2", false},
-		{"prop", "2.13.17", false},
-		{"testonly", "", false},
-		{"modules", "", false},
-		{"managed", "", false},
-		{"unknown", "", false},
-		{"noversion", "", false},
-		{"broken", "", true},
-		{"java", "", false},
-		{"absent", "", false},
+		{"scala3", "3.9.0", "", false},
+		{"scala2", "", "2.13.18", false},
+		{"both", "3.3.8", "2.13.16", false},
+		{"stdlib3", "", "3.9.0", false},
+		{"sjs", "3.4.2", "", false},
+		{"prop", "", "2.13.17", false},
+		{"range", "", "2.13.17", false},
+		{"twice", "", "2.13.18", false},
+		{"whitespace", "", "", false},
+		{"testonly", "", "", false},
+		{"modules", "", "", false},
+		{"managed", "", "", false},
+		{"unknown", "", "", false},
+		{"noversion", "", "", false},
+		{"broken", "", "", true},
+		{"java", "", "", false},
+		{"absent", "", "", false},
 	} {
 		got, err := c.ScalaLibrary(t.Context(), repo(s.URL), "p", tc.artifact, "1")
-		if got != tc.want || (err != nil) != tc.err {
-			t.Errorf("%s: got %q, %v; want %q, error %v", tc.artifact, got, err, tc.want, tc.err)
+		if want := (ScalaLibraries{tc.scala3, tc.scala}); got != want || (err != nil) != tc.err {
+			t.Errorf("%s: got %+v, %v; want %+v, error %v", tc.artifact, got, err, want, tc.err)
 		}
 	}
-	if got, err := c.ScalaLibrary(t.Context(), model.Repository{URL: s.URL, Layout: "ivy"}, "p", "scala3", "1"); got != "" || err != nil {
-		t.Errorf("ivy: %q, %v", got, err)
+	if got, err := c.ScalaLibrary(t.Context(), model.Repository{URL: s.URL, Layout: "ivy"}, "p", "scala3", "1"); got != (ScalaLibraries{}) || err != nil {
+		t.Errorf("ivy: %+v, %v", got, err)
 	}
 	// The POM is shared with the other checks.
 	if _, err := c.Relocation(t.Context(), repo(s.URL), "p", "scala3", "1"); err != nil {
@@ -282,15 +290,15 @@ func TestScalaLibraryIntegration(t *testing.T) {
 		t.Skip("set JVMUP_INTEGRATION=1 for Maven Central")
 	}
 	c := NewClient(Options{HomeDir: t.TempDir()})
-	for _, tc := range []struct{ group, artifact, version, want string }{
-		{"com.softwaremill.sttp.client4", "core_3", "4.1.6", "3.9.0"},
-		{"com.softwaremill.sttp.client4", "core_3", "4.0.27", "3.3.8"},
-		{"com.softwaremill.sttp.client4", "core_2.13", "4.1.6", "2.13.18"},
-		{"org.slf4j", "slf4j-api", "2.0.17", ""},
+	for _, tc := range []struct{ group, artifact, version, scala3, scala string }{
+		{"com.softwaremill.sttp.client4", "core_3", "4.1.6", "3.9.0", ""},
+		{"com.softwaremill.sttp.client4", "core_3", "4.0.27", "3.3.8", ""},
+		{"com.softwaremill.sttp.client4", "core_2.13", "4.1.6", "", "2.13.18"},
+		{"org.slf4j", "slf4j-api", "2.0.17", "", ""},
 	} {
 		got, err := c.ScalaLibrary(t.Context(), model.MavenCentral, tc.group, tc.artifact, tc.version)
-		if got != tc.want || err != nil {
-			t.Errorf("%s:%s: got %q, %v; want %q", tc.artifact, tc.version, got, err, tc.want)
+		if want := (ScalaLibraries{tc.scala3, tc.scala}); got != want || err != nil {
+			t.Errorf("%s:%s: got %+v, %v; want %+v", tc.artifact, tc.version, got, err, want)
 		}
 	}
 }

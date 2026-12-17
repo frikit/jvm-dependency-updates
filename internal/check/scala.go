@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -20,13 +21,24 @@ func (s scalaRule) sbtFrom(v string) bool {
 	return s.tool == "sbt" && s.toolVersion != "" && version.Compare(s.toolVersion, v) >= 0
 }
 
+// knownMinor reports whether v names a Scala minor version: 3.3.7 does, the
+// launcher defaults "3" and "3.nightly" of scala-cli do not.
+func knownMinor(v string) bool {
+	parts := strings.SplitN(v, ".", 3)
+	return len(parts) >= 2 && parts[1] != "" && parts[1][0] >= '0' && parts[1][0] <= '9'
+}
+
 // applies reports whether an artifact used by a build on Scala build can
 // need a newer Scala: always on Scala 3, whose compiler cannot read the
 // TASTy of a later minor version; on Scala 2.13 only with sbt 1.10.0 or
 // later, which refuses a scala-library newer than scalaVersion (SIP-51).
 // Scala 2.12 and earlier stay forward compatible: sbt keeps scala-library at
-// scalaVersion.
+// scalaVersion. A build whose Scala minor version is not known is not
+// compared.
 func (s scalaRule) applies(build string) bool {
+	if !knownMinor(build) {
+		return false
+	}
 	switch scalaLine(build) {
 	case "3":
 		return true
@@ -36,25 +48,35 @@ func (s scalaRule) applies(build string) bool {
 	return false
 }
 
-// breaks reports whether an artifact whose POM depends on the Scala
-// standard library req cannot be used by a build on Scala build. On Scala 3
-// a later minor version always breaks it (its TASTy cannot be read); sbt
-// 2.1.0 and later also refuse a later patch version of scala3-library. On
-// Scala 2.13, sbt 1.10.0 and later refuse any later version.
-func (s scalaRule) breaks(req, build string) bool {
+// need returns the Scala version an artifact whose POM depends on the Scala
+// standard libraries libs needs, when a build on Scala build cannot use it,
+// else "". On Scala 3 a later minor version of either library always
+// breaks the build (its TASTy cannot be read); sbt 2.1.0 and later also
+// refuse a later patch version of scala3-library, the one they check. On
+// Scala 2.13, sbt 1.10.0 and later refuse any later scala-library.
+func (s scalaRule) need(libs metadata.ScalaLibraries, build string) string {
+	if !s.applies(build) {
+		return ""
+	}
 	switch scalaLine(build) {
 	case "3":
-		if scalaMajor(req) != "3" {
-			return false
+		need := ""
+		for _, v := range []string{libs.Scala3Library, libs.Library} {
+			if scalaMajor(v) == "3" && version.Compare(scalaSeries(v), scalaSeries(build)) > 0 &&
+				(need == "" || version.Compare(v, need) > 0) {
+				need = v
+			}
 		}
-		if s.sbtFrom("2.1.0-M1") && version.Compare(req, build) > 0 {
-			return true
+		if v := libs.Scala3Library; need == "" && s.sbtFrom("2.1.0-M1") && scalaMajor(v) == "3" && version.Compare(v, build) > 0 {
+			need = v
 		}
-		return version.Compare(scalaSeries(req), scalaSeries(build)) > 0
+		return need
 	case "2.13":
-		return s.sbtFrom("1.10.0") && scalaLine(req) == "2.13" && version.Compare(req, build) > 0
+		if v := libs.Library; scalaLine(v) == "2.13" && version.Compare(v, build) > 0 {
+			return v
+		}
 	}
-	return false
+	return ""
 }
 
 // scalaSeries is the major.minor of a Scala version: 3.9 for 3.9.0-RC1.
@@ -81,11 +103,12 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 		lookups []*lookup
 		scala   string
 	}
-	// slot finds the repository that offered v from lookups.
+	// slot finds the repository that offered v from lookups, the first
+	// that lists it; an Ivy repository has no POM to read.
 	slot := func(lookups []*lookup, v string) (key, bool) {
 		for _, job := range lookups {
-			if job.err == nil && !job.repo.Ivy() && slices.Contains(job.versions, v) {
-				return key{job.repo, job.group, job.artifact, v}, true
+			if job.err == nil && slices.Contains(job.versions, v) {
+				return key{job.repo, job.group, job.artifact, v}, !job.repo.Ivy()
 			}
 		}
 		return key{}, false
@@ -114,14 +137,14 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 	offered := func(r *Result) []string {
 		return slices.DeleteFunc([]string{r.Patch, r.Minor, r.Major}, func(v string) bool { return v == "" })
 	}
-	found := map[key]string{}
+	found := map[key]metadata.ScalaLibraries{}
 	var keys []key
 	for i := range results {
 		for _, t := range targets(i) {
 			for _, v := range offered(&results[i]) {
 				if k, ok := slot(t.lookups, v); ok {
 					if _, seen := found[k]; !seen {
-						found[k] = ""
+						found[k] = metadata.ScalaLibraries{}
 						keys = append(keys, k)
 					}
 				}
@@ -140,9 +163,9 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 				if ctx.Err() != nil {
 					continue
 				}
-				if req, err := client.ScalaLibrary(ctx, k.repo, k.group, k.artifact, k.version); err == nil && req != "" {
+				if libs, err := client.ScalaLibrary(ctx, k.repo, k.group, k.artifact, k.version); err == nil {
 					mu.Lock()
-					found[k] = req
+					found[k] = libs
 					mu.Unlock()
 				}
 			}
@@ -158,7 +181,7 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 			var needs []string
 			for _, t := range targets(i) {
 				k, ok := slot(t.lookups, v)
-				if req := found[k]; ok && req != "" && rule.breaks(req, t.scala) && !slices.Contains(needs, req) {
+				if req := rule.need(found[k], t.scala); ok && req != "" && !slices.Contains(needs, req) {
 					needs = append(needs, req)
 				}
 			}

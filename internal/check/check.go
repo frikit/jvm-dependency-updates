@@ -40,10 +40,10 @@ type MavenRequirementClient interface {
 
 // ScalaLibraryClient is implemented by metadata clients that can read the
 // Scala standard library a version's POM depends on (scala-library,
-// scala3-library_3). It returns "" when the POM names none or it cannot be
+// scala3-library_3). A field is "" when the POM names none or it cannot be
 // resolved.
 type ScalaLibraryClient interface {
-	ScalaLibrary(context.Context, model.Repository, string, string, string) (string, error)
+	ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error)
 }
 
 // ModuleStopClient is implemented by metadata clients that know the build
@@ -98,9 +98,10 @@ type Result struct {
 	// Maven version its plugin POM requires. Plugin rows only.
 	RequiresMaven map[string]string `json:"requiresMaven,omitempty"`
 	// RequiresScala maps each of Patch, Minor and Major that the build's
-	// Scala version cannot use to the Scala versions its POMs were built
-	// with (the scala-library or scala3-library_3 they depend on), one per
-	// artifact of the row that needs a newer Scala. Library rows only.
+	// Scala version cannot use to the distinct Scala versions its POMs were
+	// built with (the scala-library or scala3-library_3 they depend on), of
+	// the row's artifacts that need a newer Scala; they do not line up with
+	// CrossArtifacts. Library rows only.
 	RequiresScala map[string][]string `json:"requiresScala,omitempty"`
 }
 

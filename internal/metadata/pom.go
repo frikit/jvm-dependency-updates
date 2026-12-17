@@ -23,10 +23,10 @@ type pomDoc struct {
 	parent       struct{ group, artifact, version string }
 	relocation   *Relocation // as declared; empty fields are kept
 	prerequisite string      // <prerequisites><maven>, as declared
-	// scalaLibraries are the versions, as declared, of the Scala standard
-	// libraries the POM depends on outside test scope: scala-library and
+	// scalaLibraries are the Scala standard libraries the POM depends on
+	// outside test scope, versions as declared: scala-library and
 	// scala3-library_3 (or its Scala.js variant) of org.scala-lang.
-	scalaLibraries []string
+	scalaLibraries []struct{ artifact, version string }
 	properties     map[string]string
 }
 
@@ -206,7 +206,7 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 		artifact := strings.TrimSpace(d.Artifact)
 		if strings.TrimSpace(d.Group) == "org.scala-lang" && strings.TrimSpace(d.Scope) != "test" &&
 			(artifact == "scala-library" || strings.HasPrefix(artifact, "scala3-library_")) {
-			p.scalaLibraries = append(p.scalaLibraries, strings.TrimSpace(d.Version))
+			p.scalaLibraries = append(p.scalaLibraries, struct{ artifact, version string }{artifact, strings.TrimSpace(d.Version)})
 		}
 	}
 	return p, nil
@@ -238,32 +238,54 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	return lowerBound(value), nil
 }
 
-// ScalaLibrary returns the newest version of the Scala standard library
+// ScalaLibraries are the newest versions of the Scala standard library
+// that a POM depends on; "" for one it does not name.
+type ScalaLibraries struct {
+	// Scala3Library is scala3-library_3 (scala3-library_sjs1_3 for Scala.js).
+	Scala3Library string
+	// Library is scala-library: 2.x, or 3.x from Scala 3.8.
+	Library string
+}
+
+// scalaVersionSyntax is what a Scala version looks like: 3.9.0,
+// 2.13.18, 3.8.0-RC1.
+var scalaVersionSyntax = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.\-+]*)?$`)
+
+// ScalaLibrary returns the newest versions of the Scala standard library
 // that the POM of group:artifact:ver depends on: org.scala-lang's
-// scala-library or scala3-library_3 (scala3-library_sjs1_3 for Scala.js),
+// scala-library and scala3-library_3 (scala3-library_sjs1_3 for Scala.js),
 // outside test scope. sbt and Mill write the scalaVersion a library was
-// built with there. Properties are resolved as for MavenPrerequisite. It
-// returns "" when the POM is absent, names no such dependency or its version
-// cannot be resolved; an error only when a POM could not be read.
-func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string) (string, error) {
+// built with there. Properties are resolved as for MavenPrerequisite; a
+// range counts as its lower bound. A field is "" when the POM is absent,
+// names no such dependency or its version cannot be resolved or is not a
+// version; an error only when a POM could not be read.
+func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string) (ScalaLibraries, error) {
+	var found ScalaLibraries
 	if repo.Ivy() {
-		return "", nil
+		return found, nil
 	}
 	doc, err := c.pom(ctx, repo, group, artifact, ver)
 	if doc == nil || err != nil {
-		return "", err
+		return found, err
 	}
-	newest := ""
-	for _, declared := range doc.scalaLibraries {
-		value, err := c.resolve(ctx, repo, group, ver, doc, declared)
+	for _, lib := range doc.scalaLibraries {
+		value, err := c.resolve(ctx, repo, group, ver, doc, lib.version)
 		if err != nil {
-			return "", err
+			return ScalaLibraries{}, err
 		}
-		if v := lowerBound(value); v != "" && (newest == "" || version.Compare(v, newest) > 0) {
-			newest = v
+		v := lowerBound(value)
+		if !scalaVersionSyntax.MatchString(v) {
+			continue
+		}
+		newest := &found.Library
+		if lib.artifact != "scala-library" {
+			newest = &found.Scala3Library
+		}
+		if *newest == "" || version.Compare(v, *newest) > 0 {
+			*newest = v
 		}
 	}
-	return newest, nil
+	return found, nil
 }
 
 // resolve replaces the ${property} references in value, a value of doc,

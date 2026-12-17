@@ -85,9 +85,9 @@ func (c *pomClient) MavenPrerequisite(context.Context, model.Repository, string,
 	return "", nil
 }
 
-func (c *pomClient) ScalaLibrary(context.Context, model.Repository, string, string, string) (string, error) {
+func (c *pomClient) ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error) {
 	c.pomCalls++
-	return "", nil
+	return metadata.ScalaLibraries{}, nil
 }
 
 // A cross artifact that content filters exclude from every repository makes

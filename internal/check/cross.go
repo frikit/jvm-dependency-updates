@@ -109,12 +109,16 @@ func rows(m model.Module) []row {
 }
 
 // otherArtifacts returns the distinct physical coordinates in deps that
-// differ from d's, in order, and the lowest Scala version that uses d and
-// each of them: deps[i] is used by Scala scala[i], d by dScala.
+// differ from d's, in order, and for d and each of them the lowest Scala
+// version that uses it: deps[i] is used by Scala scala[i], d by dScala. A
+// Scala version whose binary suffix the artifact carries is preferred, so a
+// cats-core_3 that a Scala 2.13 build also uses (for2_13Use3) keeps its
+// Scala 3 version.
 func otherArtifacts(d model.Dependency, dScala string, deps []model.Dependency, scala []string) ([]model.Dependency, []string) {
 	type physical struct{ group, artifact, ivy string }
 	index := map[physical]int{{d.Group, d.Artifact, d.IvyModule}: 0}
 	var out []model.Dependency
+	artifacts := []string{d.Artifact}
 	lowest := []string{dScala}
 	for i, c := range deps {
 		k := physical{c.Group, c.Artifact, c.IvyModule}
@@ -122,14 +126,32 @@ func otherArtifacts(d model.Dependency, dScala string, deps []model.Dependency, 
 		if !seen {
 			index[k] = len(lowest)
 			out = append(out, c)
+			artifacts = append(artifacts, c.Artifact)
 			lowest = append(lowest, scala[i])
 			continue
 		}
-		if lowest[j] == "" || (scala[i] != "" && version.Compare(scala[i], lowest[j]) < 0) {
+		if lowerScala(artifacts[j], scala[i], lowest[j]) {
 			lowest[j] = scala[i]
 		}
 	}
 	return out, lowest
+}
+
+// lowerScala reports whether Scala v should replace current as the Scala
+// version of artifact: one whose binary suffix the artifact carries wins,
+// then the lower version.
+func lowerScala(artifact, v, current string) bool {
+	if v == "" {
+		return false
+	}
+	if current == "" {
+		return true
+	}
+	suffixed := func(s string) bool { return strings.HasSuffix(artifact, "_"+scalaLine(s)) }
+	if suffixed(v) != suffixed(current) {
+		return suffixed(v)
+	}
+	return version.Compare(v, current) < 0
 }
 
 // available collects the versions the lookups found and the repositories
