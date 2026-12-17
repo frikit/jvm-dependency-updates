@@ -155,8 +155,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return run("showNamed", selector)
 	}()
 	if err != nil && ctx.Err() != nil {
-		// Cancelled: no fallback, and the error names the run that was.
-		return nil, err
+		return nil, cancelled(ctx, err)
 	}
 	if err != nil {
 		warnings = append(warnings, "Mill task listing failed, exporting "+depsTask+" only: "+firstLine(err.Error()))
@@ -199,7 +198,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	plugins := false
 	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
 	if metaErr != nil && ctx.Err() != nil {
-		return nil, metaErr
+		return nil, cancelled(ctx, metaErr)
 	}
 	if metaErr != nil && (version == "" || strings.HasPrefix(version, "1.0.")) {
 		// Mill 1.0.x fails to show the tasks a build header sets: read it,
@@ -262,7 +261,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		// none: they are masked in Mill's output.
 		out, err := resolvedRepositories(ctx, dir, bin, version, log, metaErr == nil, metaRepos)
 		if err != nil && ctx.Err() != nil {
-			return nil, err
+			return nil, cancelled(ctx, err)
 		}
 		if err != nil {
 			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
@@ -384,6 +383,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		p.Warnings = append(p.Warnings, scalafmtWarning)
 	}
 	return p, nil
+}
+
+// cancelled is the error of an export cancelled in the Mill run that
+// failed with err: no fallback runs and nothing becomes a warning. It names
+// the run (the first line of err) without Mill's output, which may hold a
+// credential the plugin had not reported yet (redact.Secret).
+func cancelled(ctx context.Context, err error) error {
+	return fmt.Errorf("%s: %w", firstLine(err.Error()), ctx.Err())
 }
 
 // propertyKeys are the properties of Mill's JVM the plugin writes: the

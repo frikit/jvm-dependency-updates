@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -689,6 +690,10 @@ func TestExtractCancelled(t *testing.T) {
 			case err := <-done:
 				if err == nil {
 					t.Fatal("a cancelled export succeeded")
+				}
+				// It names the cancelled run, without Mill's output.
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), tc.call) || strings.Contains(err.Error(), "\n") {
+					t.Errorf("error %q", err)
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("Extract did not return after the cancel")

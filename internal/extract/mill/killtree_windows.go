@@ -1,10 +1,12 @@
 package mill
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // killTree makes a cancelled context end cmd's whole process tree:
@@ -18,7 +20,10 @@ func killTree(cmd *exec.Cmd) {
 		if os.Getenv("SystemRoot") == "" {
 			taskkill = "taskkill.exe"
 		}
-		kill := exec.Command(taskkill, "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+		// Go waits for the launcher (WaitDelay) only once Cancel returns.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		kill := exec.CommandContext(ctx, taskkill, "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
 		if err := kill.Run(); err != nil {
 			return cmd.Process.Kill()
 		}
