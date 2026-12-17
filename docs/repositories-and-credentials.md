@@ -1231,7 +1231,12 @@ own, and jvmup sends it the same way: see
   the properties set outside targets and in the targets that ran before
   it, in the order they ran, the first that sets one winning (an imported target that the main file overrides is not run; an
   included file's targets carry its prefix, nested includes both,
-  `outer.inner.name`). Of the definitions that run, the last one counts,
+  `outer.inner.name`). An Ivy task outside targets runs as Ant reads the
+  files, before any target, at its place among the other tasks outside
+  targets (an imported file's run at its `<import>`): a definition after
+  it comes too late. Of the definitions that run before the first Ivy
+  task, the last that registers that task (by its name and namespace: an
+  antlib's tasks in its `uri`, a `classname`'s under its `name`) counts,
   since it replaces the tasks an earlier one defined; one in a target that
   does not run counts for nothing. Each definition has a class loader of
   its own unless they share a `loaderref`; a shared loader is made by the

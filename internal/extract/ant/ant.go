@@ -139,6 +139,12 @@ type build struct {
 	// gaps counts the parts of a class path that jvmup could not read (an
 	// undefined property, a missing file or reference): see knownPath.
 	gaps int
+	// seq is each element's place in the order jvmup read them, which is
+	// the order Ant runs the tasks outside targets: an imported file's at
+	// its <import> (#115).
+	seq map[*node]int
+	// ivyNames caches ivyTaskNames.
+	ivyNames map[taskName]bool
 }
 
 type located struct {
@@ -178,6 +184,10 @@ func ivyNamespace(n *node) bool { return strings.Contains(n.space, "org.apache.i
 
 func (b *build) walk(file string, n *node) error {
 	for _, c := range n.children {
+		if b.seq == nil {
+			b.seq = map[*node]int{}
+		}
+		b.seq[c] = len(b.seq)
 		switch c.name {
 		case "property":
 			if c.parent.name != "project" && c.parent.name != "target" {

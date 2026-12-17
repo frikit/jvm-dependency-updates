@@ -218,3 +218,74 @@ func TestIvyPlanSkipsTargetThatDoesNotRun(t *testing.T) {
 		t.Errorf("client %q", got)
 	}
 }
+
+// An Ivy task outside targets runs as Ant reads the files, before any
+// target: a definition outside targets after it, also one in a file
+// imported after it, comes too late for it (#115).
+func TestIvyPlanTopLevelUse(t *testing.T) {
+	const resolve = `<ivy:resolve inline="true" organisation="a" module="b" revision="1"/>`
+	importHC := `<project name="other" xmlns:ivy="antlib:org.apache.ivy.ant">` + hcDef + `</project>`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"a definition after the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+resolve+hcDef+`<target name="r">`+ivyUse+`</target>`)}, model.ClientIvy},
+		{"a definition before the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+hcDef+resolve+`<target name="r"/>`)}, model.ClientIvyHTTPClient},
+		{"a file imported after the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+resolve+`<import file="other.xml"/><target name="r">`+ivyUse+`</target>`), "other.xml": importHC}, model.ClientIvy},
+		{"a file imported before the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+`<import file="other.xml"/>`+resolve+`<target name="r"/>`), "other.xml": importHC}, model.ClientIvyHTTPClient},
+		{"a definition in a target", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+resolve+`<target name="r">`+hcDef+ivyUse+`</target>`)}, model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(noClasspath)
+			dir := t.TempDir()
+			tc.files["ivy.xml"] = planIvyXML
+			write(t, dir, tc.files)
+			writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+			writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c := module(t, got, "ivy").Repositories[0].Client; c != tc.want {
+				t.Errorf("client %q, want %q", c, tc.want)
+			}
+		})
+	}
+}
+
+// Ivy's definition is the last that registers the task the build uses, by
+// its name and namespace, not the last that defines Ivy's resolve task
+// (observed with Ant 1.10.15 and Ivy 2.5.3) (#115).
+func TestIvyPlanTaskName(t *testing.T) {
+	for _, tc := range []struct {
+		name, build, want string
+	}{
+		{"another name after Ivy's namespace", planProject(`default="r"`,
+			jdkDef+`<taskdef name="hcresolve" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar:lib/httpclient.jar"/>`+
+				`<target name="r">`+ivyUse+`</target>`), model.ClientIvy},
+		{"the task of that name", planProject(`default="r"`,
+			jdkDef+`<taskdef name="hcresolve" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar:lib/httpclient.jar"/>`+
+				`<target name="r"><hcresolve/></target>`), model.ClientIvyHTTPClient},
+		{"another namespace", `<project default="r" xmlns:ivy="antlib:org.apache.ivy.ant" xmlns:x="urn:x">` +
+			`<taskdef name="resolve" uri="urn:x" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar"/>` + hcDef +
+			`<target name="r"><x:resolve/></target></project>`, model.ClientIvy},
+		{"an antlib in another namespace", `<project default="r" xmlns:x="urn:x">` +
+			`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="urn:x" classpath="lib/ivy.jar:lib/httpclient.jar"/>` + jdkDef +
+			`<target name="r"><x:resolve/></target></project>`, model.ClientIvyHTTPClient},
+		{"an antlib in the default namespace", `<project default="r">` +
+			`<taskdef resource="org/apache/ivy/ant/antlib.xml" classpath="lib/ivy.jar"/>` + hcDef +
+			`<target name="r"><resolve/></target></project>`, model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, _ := planClient(t, tc.build, nil); got != tc.want {
+				t.Errorf("client %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
