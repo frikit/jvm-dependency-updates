@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -30,6 +32,9 @@ type mavenFiles struct {
 	// itself.
 	args []string
 	rest string
+	// warnings are about what Maven does that jvmup does not: a property
+	// cycle in the -D options, on which Maven stops.
+	warnings []string
 	// envArgs is the variable whose arguments the launcher puts on
 	// Maven's command line: MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based
 	// wrapper.
@@ -547,8 +552,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		values = append(values, a.value)
 	}
 	interpolate := func(p string) string { return p }
+	cycle := func() string { return "" }
 	if interpolatesArgs(env.version) {
-		interpolate = mavenInterpolator(dir, home, env, configArgs, values)
+		interpolate, cycle = mavenInterpolator(dir, home, env, configArgs, values)
 	}
 	expand := func(p string) string {
 		p = interpolate(p)
@@ -585,6 +591,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		}
 		files.rest = strings.Join(rest, " ")
 	}
+	if name := cycle(); name != "" {
+		files.warnings = append(files.warnings, fmt.Sprintf("Maven stops on the property cycle through %q in the -D options of %s, %s or the JVM (\"recursive expression cycle\"); jvmup leaves ${%s} as written", name, fromConfig, files.envArgs, name))
+	}
 	if files.global == "" {
 		files.global = globalSettings(dir, home, env)
 	}
@@ -596,8 +605,12 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 // ~/.m2/settings-security.xml. For a Maven build the property is read from
 // -D options in .mvn/jvm.config, MAVEN_OPTS, .mvn/maven.config and
 // MAVEN_ARGS (from Maven 3.9), a later source winning and, within one, the
-// last option (checked with Maven 3.10.3). As in plexus-sec-dispatcher, a leading ~ is
-// the home directory. Other builds use the default file.
+// last option (checked with Maven 3.10.3). Maven 3.9.2 and later expand
+// ${...} in the value of the -D options of .mvn/maven.config and MAVEN_ARGS
+// as in a settings path (mavenInterpolator), not in a JVM option's
+// (observed with Maven 3.9.1, 3.9.9 and 3.10.3 and mvn --encrypt-password)
+// (#115). As in plexus-sec-dispatcher, a leading ~ is the home directory.
+// Other builds use the default file.
 func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	file := filepath.Join(home, ".m2", "settings-security.xml")
 	if !maven {
@@ -610,8 +623,12 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	addJVMProperties(jvm, jvmArgs(env.getenv("MAVEN_OPTS")), "")
 	p, ok := jvm["settings.security"]
 	property := p.value
-	cli := append(mavenConfigFile(dir, env), env.envArgValues(dir)...)
-	if v, set := defineOption(cli, "settings.security"); set {
+	config, args := mavenConfigFile(dir, env), env.envArgValues(dir)
+	if v, set := defineOption(slices.Concat(config, args), "settings.security"); set {
+		if interpolatesArgs(env.version) {
+			expand, _ := mavenInterpolator(dir, home, env, config, args)
+			v = expand(v)
+		}
 		property, ok = v, true
 	}
 	if !ok {
@@ -911,7 +928,11 @@ func mavenConfigFile(dir string, env mavenEnv) []string {
 
 // mavenInterpolator expands ${...} in an option value as Maven 3.9.2 and
 // later do for the build in dir (MavenCli.createInterpolator in 3.9.9):
-// session.topDirectory is dir, the folder Maven runs in;
+// session.topDirectory is dir, the folder Maven runs in, or the folder the
+// first -f or --file of the command line names, as an argument of its own
+// (Maven 3.9.9 and 3.10.3 look at the arguments before parsing them, so
+// -fpom.xml and --file=pom.xml do not count, nor do those of
+// .mvn/maven.config), or the folder of the file it names (topDirectory);
 // session.rootDirectory the nearest folder at or above it with a .mvn
 // folder (with none Maven stops, and jvmup leaves it as written); then the
 // -D options of .mvn/maven.config and the command line (config and cli,
@@ -923,7 +944,13 @@ func mavenConfigFile(dir string, env mavenEnv) []string {
 // in MAVEN_ARGS winning over .mvn/maven.config and MAVEN_OPTS, -D in a
 // parent's .mvn/jvm.config, session.topDirectory and session.rootDirectory
 // from a module) (#97).
-func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) func(string) string {
+//
+// A name whose value leads back to it stays as written; cycle returns the
+// first such name met, also among the -D options of config and cli that
+// nothing uses: Maven expands each of them and stops on a cycle ("recursive
+// expression cycle", observed with Maven 3.9.9, 3.10.3 and 4.0.0-rc-7, also
+// the -f cases above) (#115).
+func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) (expand func(string) string, cycle func() string) {
 	system := map[string]jvmProperty{}
 	// The JVM's own, which -D options replace; the launcher's last.
 	system["user.home"] = jvmProperty{value: home}
@@ -935,18 +962,19 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) fun
 	addJVMProperties(system, jvmArgs(env.getenv("MAVEN_OPTS")), "")
 	system["maven.multiModuleProjectDirectory"] = jvmProperty{value: env.baseDir(dir)}
 	user := defines(append(append([]string(nil), config...), cli...))
-	root := mvnFolder(dir)
+	top := topDirectory(dir, cli)
+	root := mvnFolder(top)
 	// A value that names itself stays as written there, each name is
 	// expanded once, and a value stops growing at 64 KiB: a few lines that
 	// name each other many times over cannot exhaust memory (#97).
 	const maxExpanded = 64 << 10
-	var expand func(s string) string
 	done := map[string]string{}
 	active := map[string]bool{}
+	var cyclic string
 	lookup := func(name string) (string, bool) {
 		switch name {
 		case "session.topDirectory":
-			return dir, dir != ""
+			return top, top != ""
 		case "session.rootDirectory":
 			return root, root != ""
 		}
@@ -962,6 +990,9 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) fun
 		}
 		if ok {
 			if active[name] {
+				if cyclic == "" {
+					cyclic = name
+				}
 				return "", false
 			}
 			active[name] = true
@@ -1000,7 +1031,43 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) fun
 		b.WriteString(s)
 		return b.String()
 	}
-	return expand
+	// Maven expands every -D option of the command line and
+	// .mvn/maven.config, used or not.
+	for _, name := range slices.Sorted(maps.Keys(user)) {
+		lookup(name)
+	}
+	return expand, func() string { return cyclic }
+}
+
+// topDirectory returns Maven's session.topDirectory for the build in dir
+// with the arguments args (MAVEN_ARGS, or MAVEN_CONFIG): the folder the
+// argument after the first -f or --file names, relative to dir, with
+// leading and trailing double quotes removed, or that of the file it names;
+// dir when there is none or it names nothing (Maven then stops) (observed
+// with Maven 3.9.9, 3.10.3 and 4.0.0-rc-7) (#115).
+func topDirectory(dir string, args []string) string {
+	for i, a := range args {
+		if a != "-f" && a != "--file" {
+			continue
+		}
+		if i+1 == len(args) || dir == "" {
+			return dir
+		}
+		p := strings.TrimSuffix(strings.TrimPrefix(args[i+1], `"`), `"`)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		fi, err := os.Stat(p)
+		switch {
+		case err != nil:
+			return dir
+		case fi.IsDir():
+			return filepath.Clean(p)
+		default:
+			return filepath.Dir(p)
+		}
+	}
+	return dir
 }
 
 // readsMvnDir reports whether the Maven of that version reads

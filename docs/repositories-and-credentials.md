@@ -376,8 +376,11 @@ files, as Maven reads them:
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
   path is resolved from the build root. When the Maven that runs is 3.9.2
   or later (or not known), `${...}` in the path is expanded as Maven
-  expands it: `${session.topDirectory}` is the folder jvmup runs in,
-  `${session.rootDirectory}` the nearest folder at or above it with a
+  expands it: `${session.topDirectory}` is the folder jvmup runs in, or
+  the folder that the first `-f` or `--file` in `MAVEN_ARGS` names, as a
+  word of its own (`-fsub`, `--file=sub` and those of `.mvn/maven.config`
+  do not move it), or the folder of the POM it names;
+  `${session.rootDirectory}` the nearest folder at or above that one with a
   `.mvn` folder (with none, Maven stops and jvmup leaves it as written);
   then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (or
   `MAVEN_CONFIG`), `MAVEN_ARGS` winning; then the `-D` options of
@@ -385,8 +388,12 @@ files, as Maven reads them:
   `${maven.multiModuleProjectDirectory}` (the base folder below),
   `${user.home}` and `${user.dir}`; then `${env.NAME}` for an environment
   variable (upper-case names only on Windows). A name none of them has stays
-  as written, and so does one whose value names itself; jvmup stops a
-  value from growing past 64 KiB. An older Maven takes the path as written, a folder named
+  as written, and so does one whose value leads back to itself: Maven
+  stops on such a cycle among the `-D` options of `.mvn/maven.config` and
+  `MAVEN_ARGS`, even one nothing uses, and on one a path names among its
+  JVM's properties, and jvmup warns (checked with Maven 3.9.9, 3.10.3 and
+  4.0.0-rc-7); jvmup stops a value from growing past 64 KiB. A relative
+  path stays relative to the folder jvmup runs in, also after `-f`. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
   `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
@@ -573,7 +580,10 @@ still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
   `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config` or `MAVEN_ARGS` (a
-  later one wins; a leading `~` is your home directory);
+  later one wins; a leading `~` is your home directory). From Maven 3.9.2,
+  `${...}` in the value of `.mvn/maven.config` and `MAVEN_ARGS` is expanded
+  as in a `-s` path; in `.mvn/jvm.config` and `MAVEN_OPTS` it stays as
+  written (checked with Maven 3.9.1, 3.9.9 and 3.10.3);
 * otherwise `~/.m2/settings-security.xml`.
 
 A `<relocation>` in that file is followed, as in Maven: a relative path is

@@ -583,6 +583,7 @@ func readSettings(opts Options) (s settings, err error) {
 	mavenEnv := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
 	mavenEnv.version = opts.ToolVersion
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
+	s.warnings = append(s.warnings, files.warnings...)
 	// The global settings are those of the Maven that ran the build, which
 	// --command may name, unless -gs names a file.
 	if opts.Tool == "maven" && opts.Build != nil && opts.Build.MavenHome != "" && files.globalFrom == "" {
