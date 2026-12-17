@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -68,6 +69,14 @@ func TestExpandValues(t *testing.T) {
 		"dict.json":    `{"jvm-default": "3.3.4"}`,
 		"dict.txt":     "+{'other': '2.12.20'}",
 		"dicts.yaml":   "scala:\n  versions:\n    jvm-default: 2.13.14\n",
+		// Lists with an item that is not a string (#51).
+		"repos.toml":  "repos = [\"https://repo.example/m2\", 7]\nnested = [\"https://repo.example/m2\", [\"x\"]]\n",
+		"repos.yaml":  "repos:\n  - https://repo.example/m2\n  - 7\nflags: [https://repo.example/m2, true]\nfloats: [https://repo.example/m2, 1.5e3]\nhex: [https://repo.example/m2, 0x1f]\nstrings: [https://repo.example/m2, '7', \"true\", 007, 1.2.3, 0X1f]\nscalar: 7\n",
+		"items.yaml":  "- https://repo.example/m2\n- 7\n- ~\n- true\n",
+		"nulls.json":  `{"repos": ["https://repo.example/m2"], "other": null}`,
+		"nulls.yaml":  "repos:\n  - https://repo.example/m2\nother:\n",
+		"nulls2.yaml": "repos:\n  - https://repo.example/m2\nother: [~]\n",
+		"nulls.txt":   "null",
 	})
 	scalar := func(v string) string {
 		s, found, err := expandScalar(root, v)
@@ -95,6 +104,11 @@ func TestExpandValues(t *testing.T) {
 		"@d.json:s.x":       "error: Pants stops: @d.json has no dict at s.x",
 		"@bad.json:a":       "error: Pants stops: @bad.json is not valid JSON",
 		"@list.json:a":      "error: Pants stops: @list.json does not hold a dict",
+		// With a trail Pants reads a plain YAML scalar by its type.
+		"@repos.yaml:scalar":  "error: Pants stops: @repos.yaml does not hold a string",
+		"@repos.yaml:strings": "error: Pants stops: @repos.yaml does not hold a string",
+		"@nulls.json:repos":   "error: Pants stops: @nulls.json holds a null, which Pants does not read",
+		"@nulls.txt:a":        "null",
 	} {
 		if got := scalar(in); got != want {
 			t.Errorf("scalar %s: %q, want %q", in, got, want)
@@ -133,8 +147,26 @@ func TestExpandValues(t *testing.T) {
 		"@open.txt": "error: Pants stops: @open.txt is not a valid string list",
 		// serde_yaml reads anchors and aliases, which jvmup does not: not a
 		// reason Pants stops for.
-		"@anchor.yaml:repos":  "error: @anchor.yaml uses YAML that jvmup does not read (line 1: anchors are not supported)",
-		"@twodocs.yaml:a":     "error: Pants stops: @twodocs.yaml is not valid YAML",
+		"@anchor.yaml:repos": "error: @anchor.yaml uses YAML that jvmup does not read (line 1: anchors are not supported)",
+		"@twodocs.yaml:a":    "error: Pants stops: @twodocs.yaml is not valid YAML",
+		// Pants stops at a list from a file with an item that is not a
+		// string (#51): fromfile.rs maps each item with FromVal.
+		"@repos.toml:repos":  "error: Pants stops: @repos.toml does not hold a list of strings",
+		"@repos.toml:nested": "error: Pants stops: @repos.toml does not hold a list of strings",
+		"@repos.yaml:repos":  "error: Pants stops: @repos.yaml does not hold a list of strings",
+		"@repos.yaml:flags":  "error: Pants stops: @repos.yaml does not hold a list of strings",
+		"@repos.yaml:floats": "error: Pants stops: @repos.yaml does not hold a list of strings",
+		"@repos.yaml:hex":    "error: Pants stops: @repos.yaml does not hold a list of strings",
+		// Quoted, leading zeros, not a number: strings to serde_yaml.
+		"@repos.yaml:strings": "=https://repo.example/m2,7,true,007,1.2.3,0X1f",
+		// Without a trail Pants reads a list of strings, and serde_yaml
+		// takes any scalar as a string.
+		"@items.yaml": "=https://repo.example/m2,7,~,true",
+		// A null anywhere fails the file for a trail: Pants' Val has no
+		// null.
+		"@nulls.json:repos":   "error: Pants stops: @nulls.json holds a null, which Pants does not read",
+		"@nulls.yaml:repos":   "error: Pants stops: @nulls.yaml holds a null, which Pants does not read",
+		"@nulls2.yaml:repos":  "error: Pants stops: @nulls2.yaml holds a null, which Pants does not read",
 		"%(env.HOME)s":        "+%(env.HOME)s",
 		"@@['not', 'a file']": "+@['not', 'a file']",
 	} {
@@ -167,6 +199,7 @@ func TestExpandValues(t *testing.T) {
 		"@d.toml:a.res":              "=scala-2.13=2.13.14",
 		"@?missing.json":             "",
 		"@list.json":                 "error: Pants stops: @list.json does not hold a dict",
+		"@nulls.json":                "error: Pants stops: @nulls.json holds a null, which Pants does not read",
 		"@d.json:s":                  "error: not understood",
 		"not a dict":                 "error: not understood",
 		"+ {'a': '1'}":               "error: not understood",
@@ -373,7 +406,7 @@ func TestInterpolation(t *testing.T) {
 			if strings.Contains(cfg.stop+strings.Join(cfg.warnings, "\n"), "pw-sentinel") {
 				t.Errorf("a configured value in a message: %q %q", cfg.stop, cfg.warnings)
 			}
-			if tc.name == "a DEFAULT value is the option's fallback" && (cfg.defaultResolve != "other" || cfg.scala["other"] != "2.12.20") {
+			if tc.name == "a DEFAULT value is the option's fallback" && (cfg.defaultResolve != "other" || cfg.scala.known["other"] != "2.12.20") {
 				t.Errorf("resolve %q scala %v", cfg.defaultResolve, cfg.scala)
 			}
 		})
@@ -418,7 +451,7 @@ func TestScalaVersionForResolve(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got []string
-			for k, v := range cfg.scala {
+			for k, v := range cfg.scala.known {
 				got = append(got, k+"="+v)
 			}
 			slices.Sort(got)
@@ -472,5 +505,125 @@ func TestInterpolationChainLinear(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("interpolation took over 20 s")
+	}
+}
+
+// A plain YAML scalar is a boolean, an integer or a float where serde_yaml
+// 0.9 reads it as one (visit_untagged_scalar), else a string.
+func TestYAMLTyped(t *testing.T) {
+	for v, want := range map[string]bool{
+		"true": true, "False": true, "TRUE": true, "yes": false, "tRUE": false,
+		"7": true, "-7": true, "+7": true, "0": true, "-0": true, "007": false, "-007": false, "+-7": false, "++7": false,
+		"0x1f": true, "0x1F": true, "-0x1f": true, "+0x1f": true, "0X1f": false, "0x": false, "0x+1": false, "0xg": false,
+		"0o17": true, "0o8": false, "0b101": true, "0b2": false,
+		"340282366920938463463374607431768211455": true, // u128 max
+		"0x" + strings.Repeat("f", 32):            true,
+		"0x1" + strings.Repeat("0", 32):           false, // past u128, not a float
+		"-0x8" + strings.Repeat("0", 31):          true,  // i128 min
+		"-0x8" + strings.Repeat("0", 30) + "1":    false,
+		"1.5":                                     true, "-1.5": true, "+1.5": true, "1.": true, ".5": true, "1e5": true, "1.5E-3": true, "0123.5": true,
+		".inf": true, "-.Inf": true, "+.INF": true, ".nan": true, "-.nan": false, "inf": false, "nan": false, "infinity": false,
+		"1e999": false, "1_000": false, "1.2.3": false, "2.13.14": false, ".": false, "e5": false, "1e": false, "": false,
+		"https://repo.example/m2": false, "jvm-default": false,
+	} {
+		if got := yamlTyped(v); got != want {
+			t.Errorf("yamlTyped(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// A [scala].version_for_resolve value jvmup cannot read leaves the Scala
+// version of the resolves it may set unknown: their scala_artifacts are
+// unchecked, not looked up with the default suffix (#51).
+func TestScalaVersionUnknown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, k := range []string{"PANTS_CONFIG_FILES", "PANTS_PANTSRC", "PANTS_PANTSRC_FILES", "PANTS_SCALA_VERSION_FOR_RESOLVE", "PANTS_JVM_DEFAULT_RESOLVE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	// A chain of placeholders past jvmup's 64 rounds.
+	var chain strings.Builder
+	chain.WriteString("[DEFAULT]\n")
+	for i := range 70 {
+		fmt.Fprintf(&chain, "c%d = '%%(c%d)s'\n", i, i+1)
+	}
+	chain.WriteString("c70 = '3.3.4'\n")
+	const past = "jvmup skips a value: placeholders that expand past what jvmup reads in config file pants.toml, section scala, key "
+	build := `scala_artifact(group = "g", artifact = "a", version = "1")
+scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
+`
+	for _, tc := range []struct {
+		name, toml, rc, env, want, stop string
+	}{
+		{name: "an entry left unread",
+			toml: chain.String() + "[scala.version_for_resolve]\njvm-default = '%(c0)s'\nother = '3.3.4'\n",
+			want: "g:a:1 (the Scala version of resolve jvm-default is not known: " + past + "version_for_resolve.jvm-default) @1\ng:b_3:1 name=b @2"},
+		{name: "an inline entry left unread",
+			toml: chain.String() + "[scala]\nversion_for_resolve = { other = '%(c0)s', jvm-default = '2.12.20' }\n",
+			want: "g:a_2.12:1 name=a @1\ng:b:1 (the Scala version of resolve other is not known: " + past + "version_for_resolve.other) @2"},
+		{name: "an added entry left unread",
+			toml: chain.String() + "[scala]\nversion_for_resolve = { jvm-default = '2.12.20', other = '2.12.20' }\n",
+			rc:   chain.String() + "[scala]\nversion_for_resolve.add = { other = '%(c0)s' }\n",
+			want: "g:a_2.12:1 name=a @1\ng:b:1 (the Scala version of resolve other is not known: jvmup skips a value: placeholders that expand past what jvmup reads in config file .pants.rc, section scala, key version_for_resolve.add.other) @2"},
+		{name: "a later table replaces an unread entry",
+			toml: chain.String() + "[scala.version_for_resolve]\njvm-default = '%(c0)s'\n",
+			rc:   "[scala]\nversion_for_resolve = { jvm-default = '3.3.4' }\n",
+			want: "g:a_3:1 name=a @1\ng:b_2.13:1 name=b @2"},
+		{name: "a later add sets an unread entry",
+			toml: chain.String() + "[scala.version_for_resolve]\njvm-default = '%(c0)s'\n",
+			env:  "+{'jvm-default': '3.3.4'}",
+			want: "g:a_3:1 name=a @1\ng:b_2.13:1 name=b @2"},
+		{name: "a string value left unread",
+			toml: chain.String() + "[scala]\nversion_for_resolve = '%(c0)s'\n",
+			want: "g:a:1 (the Scala version of resolve jvm-default is not known: " + past + "version_for_resolve) @1\ng:b:1 (the Scala version of resolve other is not known: " + past + "version_for_resolve) @2"},
+		{name: "an add after an unread string value",
+			toml: chain.String() + "[scala]\nversion_for_resolve = '%(c0)s'\n",
+			env:  "+{'other': '3.3.4'}",
+			want: "g:a:1 (the Scala version of resolve jvm-default is not known: " + past + "version_for_resolve) @1\ng:b_3:1 name=b @2"},
+		{name: "a value jvmup does not understand",
+			toml: "[scala]\nversion_for_resolve = { other = '3.3.4' }\n",
+			env:  "+{'other': '2.12.20'} trailing",
+			want: "g:a:1 (the Scala version of resolve jvm-default is not known: PANTS_SCALA_VERSION_FOR_RESOLVE: the value of [scala].version_for_resolve was not understood and was skipped) @1\ng:b:1 (the Scala version of resolve other is not known: PANTS_SCALA_VERSION_FOR_RESOLVE: the value of [scala].version_for_resolve was not understood and was skipped) @2"},
+		// Pants returns dict values as parsed; ScalaVersion.parse fails on
+		// one that is not a string.
+		{name: "a value that is not a string",
+			toml: "[scala]\nversion_for_resolve = { other = 3, jvm-default = '2.12.20' }\n",
+			want: "g:a_2.12:1 name=a @1\ng:b:1 (the Scala version of resolve other is not known: pants.toml: [scala].version_for_resolve gives other a value that is not a string) @2"},
+		{name: "a YAML number from a file",
+			toml: "[scala]\nversion_for_resolve = '@versions.yaml:scala'\n",
+			want: "g:a_2.13:1 name=a @1\ng:b:1 (the Scala version of resolve other is not known: pants.toml: [scala].version_for_resolve gives other a value that is not a string) @2"},
+		// Pants stops at a dict option of another TOML type (config.rs
+		// get_dict_from_section).
+		{name: "an array",
+			toml: "[scala]\nversion_for_resolve = ['3.3.4']\n",
+			stop: "Pants stops: pants.toml: Expected version_for_resolve to be a toml table or Python dict, but given an array."},
+		{name: "a number in DEFAULT",
+			toml: "[DEFAULT]\nversion_for_resolve = 3\n",
+			stop: "Pants stops: pants.toml: Expected version_for_resolve to be a toml table or Python dict, but given a number."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"pants.toml": tc.toml, "BUILD": build, "versions.yaml": "scala:\n  jvm-default: '2.13.16'\n  other: 3.3\n"}
+			if tc.rc != "" {
+				files[".pants.rc"] = tc.rc
+			}
+			write(t, dir, files)
+			if tc.env != "" {
+				t.Setenv("PANTS_SCALA_VERSION_FOR_RESOLVE", tc.env)
+			}
+			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if tc.stop != "" {
+				want = "g:a_2.13:1 name=a (" + tc.stop + ") @1\ng:b_2.13:1 name=b (" + tc.stop + ") @2"
+			}
+			if got := summary(p.Modules[0]); got != want {
+				t.Errorf("deps:\n%s\nwant\n%s\nwarnings %q", got, want, p.Warnings)
+			}
+		})
 	}
 }

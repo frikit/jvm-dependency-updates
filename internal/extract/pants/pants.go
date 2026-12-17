@@ -118,7 +118,7 @@ type config struct {
 	// it is): the Scala version of a scala_artifact in it is not known
 	// either.
 	resolveUnknown string
-	scala          map[string]string // resolve -> Scala version
+	scala          dictValue // resolve -> Scala version
 	warnings       []string
 	// stop is why Pants stops before it resolves ("" when it does not):
 	// every dependency is then unchecked with it.
@@ -305,8 +305,13 @@ func (cfg *config) scalaSuffix(c *starlark.Call, d *model.Dependency) {
 		d.UncheckedReason = "the default resolve, and so the Scala version, is not known: " + cfg.resolveUnknown
 		return
 	}
-	scala := cfg.scala[resolve]
+	scala, _, unknown := cfg.scala.get(resolve)
+	if unknown != "" {
+		d.UncheckedReason = fmt.Sprintf("the Scala version of resolve %s is not known: %s", resolve, unknown)
+		return
+	}
 	if scala == "" {
+		// ScalaSubsystem.version_for_resolve: an empty value is none.
 		scala = defaultScala
 	}
 	d.Name = d.Artifact
