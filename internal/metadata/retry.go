@@ -777,10 +777,13 @@ type lookupRetry struct {
 	b *budget
 	// resume is the hop of a redirect chain that answered with a status
 	// to ask again; the next attempt sends it in place of the first
-	// request of the chain, which start names (takeResume).
-	mu     sync.Mutex
-	resume *http.Request
-	start  string
+	// request of the chain, which origin names (takeResume). resumed
+	// tells that the attempt under way sent such a hop, so that a status
+	// it answers itself is asked there again too.
+	mu      sync.Mutex
+	resume  *http.Request
+	origin  string
+	resumed bool
 }
 
 // lookupRetryKey marks a request's context with its lookupRetry.
@@ -817,14 +820,20 @@ func chainKey(req *http.Request) string {
 
 // setResume records hop, the request of a redirect chain that answered
 // with a status to ask again, for the next attempt; nothing when hop is
-// the chain's first request.
+// the lookup's own first request.
 func (l *lookupRetry) setResume(hop *http.Request) {
-	if l == nil || hop == nil || hop.Response == nil {
+	if l == nil || hop == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.resume, l.start = hop, chainKey(hop)
+	if hop.Response == nil && !l.resumed {
+		return
+	}
+	if l.origin == "" {
+		l.origin = chainKey(hop)
+	}
+	l.resume = hop
 }
 
 // takeResume returns, for req, the first request of a redirect chain, the
@@ -837,11 +846,12 @@ func (l *lookupRetry) takeResume(req *http.Request) *http.Request {
 	}
 	l.mu.Lock()
 	hop := l.resume
-	if hop == nil || l.start != chainKey(req) {
+	if hop == nil || l.origin != chainKey(req) {
+		l.resumed = false
 		l.mu.Unlock()
 		return nil
 	}
-	l.resume, l.start = nil, ""
+	l.resume, l.resumed = nil, true
 	l.mu.Unlock()
 	next := hop.Clone(req.Context())
 	next.Response, next.Body, next.GetBody, next.ContentLength = nil, nil, nil, 0

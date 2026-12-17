@@ -439,6 +439,7 @@ func TestRetryRedirectHop(t *testing.T) {
 		{"Maven: closed", "maven", "3.10.3", []string{"close"}, 1, 2, nil},
 		{"Maven: 503", "maven", "3.10.3", []string{"503"}, 1, 2, []time.Duration{5 * s}},
 		{"Maven: 503, then closed", "maven", "3.10.3", []string{"503", "close"}, 1, 3, []time.Duration{5 * s}},
+		{"Maven: 503 twice", "maven", "3.10.3", []string{"503", "503"}, 1, 3, []time.Duration{5 * s, 10 * s}},
 		{"Maven 3.9: 503", "maven", "3.9.16", []string{"503"}, 1, 2, []time.Duration{5 * s}},
 		{"Wagon: closed", "maven", "3.8.8", []string{"close"}, 1, 2, nil},
 		{"Maven 4, JDK transport: closed", "maven", "4.0.0-rc-5", []string{"close"}, 1, 2, nil},
@@ -503,9 +504,11 @@ func TestMavenRetryOptionsRefused(t *testing.T) {
 			"not sent: Maven 3.8.8 (Wagon) cannot load its HTTP transport: -Dmaven.wagon.http.retryHandler.class="},
 		{"Wagon: a class with a space", "3.8.8", jvm(`"-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.net.UnknownHostException, java.io.IOException" -Dmaven.wagon.http.retryHandler.class=default`), 0,
 			`names a class it cannot load (" java.io.IOException")`},
-		{"Wagon: a class under the relocated package", "3.9.11", map[string]string{
-			".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n",
-			".mvn/jvm.config":   "-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.maven.wagon.providers.http.httpclient.NoHttpResponseException\n"}, 0, "cannot load"},
+		{"Wagon: a class under the relocated package", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.http.NoHttpResponseException"), 0, "cannot load"},
+		{"Wagon 3.9: the native transport reads it", "3.9.11", map[string]string{
+			".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Daether.connector.http.retryHandler.count=-1\n",
+			".mvn/jvm.config":   "-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.maven.wagon.providers.http.httpclient.NoHttpResponseException\n"}, 0,
+			"not sent: Maven 3.9.11 refuses the repository, as aether.connector.http.retryHandler.count is -1"},
 		{"Wagon: an empty strategy", "3.8.8", jvm("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), 0, "serviceUnavailableRetryStrategy.class="},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -559,6 +562,7 @@ func TestMavenWagonRetryHandler(t *testing.T) {
 		{"SocketException, trailing comma", "3.9.11", wagon39(def + "java.net.SocketException,"), reset5, 1, "metadata request failed"},
 		{"the list without default", "3.9.11", wagon39("-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.io.IOException"), close5, 4, "(after 4 attempts"},
 		{"a known handler class", "3.9.11", wagon39("-Dmaven.wagon.http.retryHandler.class=org.apache.http.impl.client.StandardHttpRequestRetryHandler -Dmaven.wagon.http.retryHandler.count=1"), close5, 4, "(after 4 attempts"},
+		{"Wagon 3.9 cannot load: the native transport", "3.10.3", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), []string{"503", "503", "503", "503", "503"}, 3, "Maven 3.10.3 would wait longer"},
 		{"a class jvmup does not know", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry"), close5, 1,
 			"(not sent again: Maven 3.8.8 (Wagon) retries with the handler com.example.Retry, which jvmup does not know)"},
 		{"a count as Integer.decode reads it", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.count=0x1"), close5, 2, "(after 2 attempts"},

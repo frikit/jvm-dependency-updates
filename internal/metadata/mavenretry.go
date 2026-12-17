@@ -321,7 +321,15 @@ func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id st
 			pkg = wagonShadedHTTPClient
 		}
 		mavenWagonPolicy(p, wagon, pkg)
-		return p
+		if p.refuse == nil || before("3.9.0") {
+			return p
+		}
+		// From Maven 3.9, a Wagon that cannot load leaves the native
+		// transport to read the repository (observed with 3.9.11, 3.9.16
+		// and 3.10.3: a Wagon class that is not found, then the native
+		// transport's retries).
+		p = &retryPolicy{attempts: 1, tool: tool, hops: true}
+		p.kind = func(int) retryKind { return final }
 	}
 	if mavenJDKTransport(v, transport) {
 		// The JDK's HttpClient sends a request again once, at once, after

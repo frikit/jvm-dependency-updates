@@ -4267,8 +4267,10 @@ HttpClient handler classes `DefaultHttpRequestRetryHandler` and
 times; the count is not read); another class is the user's, and jvmup
 sends the request once, saying so. A class Wagon cannot load (a name with
 a space, an empty entry, an HttpClient class under the other package)
-breaks Wagon, and Maven reads no repository; jvmup sends nothing and says
-which option (observed with Maven 3.8.8 and 3.9.11).
+breaks Wagon: Maven 3.8 then reads no repository, and jvmup sends nothing
+and says which option; Maven 3.9 and later read the repository with the
+native transport instead, and so does jvmup (observed with Maven 3.8.8,
+3.9.11, 3.9.16 and 3.10.3).
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200
