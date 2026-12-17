@@ -2,6 +2,7 @@ package sbt
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 func TestReadCredentials(t *testing.T) {
@@ -187,7 +189,7 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 					}
 				}
 				if tc.name == "build code" {
-					// jvmup export asks for no credentials, and its model is the same.
+					// jvmup export keeps no credentials, and its model is the same.
 					skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
 					if err != nil {
 						t.Fatal(err)
@@ -270,6 +272,79 @@ func TestIntegrationProxyProperties(t *testing.T) {
 			skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
 			if err != nil || skipped.Build != nil {
 				t.Errorf("SkipBuildConfig: %v, %v", skipped, err)
+			}
+		})
+	}
+}
+
+// A build that resolves a repository password jvmup does not read itself
+// (sys.env in build.sbt) and prints it: the -v log is held until jvmup has
+// read the credentials sbt resolved, then passed on without the password;
+// so is the error. With jvmup export, which keeps no credentials, too
+// (#52).
+func TestVerboseLogWithoutResolvedPassword(t *testing.T) {
+	const pass = "Scr1ptPassw0rd"
+	for _, skip := range []bool{false, true} {
+		for _, exit := range []string{"0", "1"} {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			basic := base64.StdEncoding.EncodeToString([]byte("deployer:" + pass))
+			command := fakeTool(t, "credentials", "[info] resolved "+pass+" for corp ("+basic+")\n[error] failed\n",
+				`[{"host":"repo.example","realm":"corp","username":"deployer","password":"`+pass+`"}]`)
+			t.Setenv("JVMUP_FAKE_EXIT", exit)
+			var log bytes.Buffer
+			_, err := Extractor{}.Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log, SkipBuildConfig: skip})
+			if err == nil || strings.Contains(err.Error(), pass) || strings.Contains(err.Error(), basic) || !strings.Contains(err.Error(), "resolved *** for corp") {
+				t.Errorf("export %v, exit %s: error %v", skip, exit, err)
+			}
+			if l := log.String(); strings.Contains(l, pass) || strings.Contains(l, basic) || !strings.Contains(l, "resolved *** for corp (***)") || !strings.Contains(l, "[error] failed") {
+				t.Errorf("export %v, exit %s: log %q", skip, exit, l)
+			}
+		}
+	}
+}
+
+// sbt prints a password that build.sbt takes from the environment, which
+// jvmup does not read: the -v log and the model hold no trace of it, with
+// jvmup export too (#52).
+func TestIntegrationVerboseLogResolvedPassword(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const password = "env-secret-0c5e"
+	t.Setenv("JVMUP_IT_SBT_PW", password)
+	for _, version := range []string{"1.9.9", "2.1.1"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string]string{
+				"project/build.properties": "sbt.version=" + version + "\n",
+				"build.sbt": "scalaVersion := \"2.13.12\"\n" +
+					"val corpPassword = { val p = sys.env(\"JVMUP_IT_SBT_PW\"); println(\"resolved \" + p); p }\n" +
+					"credentials += Credentials(\"corp\", \"repo.example\", \"deployer\", corpPassword)\n",
+			} {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, skip := range []bool{false, true} {
+				redact.ForgetSecrets()
+				t.Cleanup(redact.ForgetSecrets)
+				var log bytes.Buffer
+				p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: &log, SkipBuildConfig: skip})
+				if err != nil {
+					t.Fatalf("%v\n%s", err, log.String())
+				}
+				exported, _ := json.Marshal(p)
+				if l := log.String(); strings.Contains(l+string(exported), password) || !strings.Contains(l, "resolved ***") {
+					t.Errorf("export %v: log %q", skip, l)
+				}
+				if skip != (p.Build == nil) {
+					t.Errorf("export %v: build %v", skip, p.Build)
+				}
 			}
 		})
 	}

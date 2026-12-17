@@ -19,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 func TestReadCredentials(t *testing.T) {
@@ -509,5 +510,55 @@ func TestIntegrationProxyProperties(t *testing.T) {
 	exported, _ := json.Marshal(p)
 	if strings.Contains(string(exported)+log.String()+strings.Join(p.Warnings, "\n")+fmt.Sprintf("%v %+v %#v", p, p, p.Build), password) {
 		t.Error("the proxy password was printed")
+	}
+}
+
+// A build that prints a password it resolved for a repository and then
+// fails while Gradle configures it, in its settings script or in a
+// project's build script: the init script still writes the credentials
+// configured by then, so neither the -v log nor the error has the password
+// (#52).
+func TestIntegrationConfigurationFailureMasked(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	const password = "configure-secret-41c7"
+	for _, tc := range []struct{ name, settings, build string }{
+		{"settings script",
+			"pluginManagement { repositories { maven { name = 'corp'; url = uri('https://corp.example.invalid/m2')\n" +
+				"    credentials { username = 'u'; password = System.getenv('JVMUP_IT_CORP_PW') } } } }\n" +
+				"rootProject.name = 'failing'\nprintln \"resolved ${System.getenv('JVMUP_IT_CORP_PW')}\"\n" +
+				"throw new GradleException(\"settings failed with ${System.getenv('JVMUP_IT_CORP_PW')}\")\n",
+			""},
+		{"build script", "rootProject.name = 'failing'\n",
+			"repositories { maven { name = 'corp'; url = uri('https://corp.example.invalid/m2')\n" +
+				"    credentials { username = 'u'; password = System.getenv('JVMUP_IT_CORP_PW') } } }\n" +
+				"println \"resolved ${System.getenv('JVMUP_IT_CORP_PW')}\"\n" +
+				"throw new GradleException(\"build failed with ${System.getenv('JVMUP_IT_CORP_PW')}\")\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			dir, userHome := t.TempDir(), t.TempDir()
+			for name, content := range map[string]string{
+				filepath.Join(dir, "settings.gradle"):        tc.settings,
+				filepath.Join(dir, "build.gradle"):           tc.build,
+				filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
+			} {
+				if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("GRADLE_USER_HOME", userHome)
+			t.Setenv("JVMUP_IT_CORP_PW", password)
+			var log bytes.Buffer
+			_, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+			if err == nil || strings.Contains(err.Error(), password) || !strings.Contains(err.Error(), "failed with ***") {
+				t.Errorf("error %v", err)
+			}
+			if l := log.String(); strings.Contains(l, password) || !strings.Contains(l, "resolved ***") {
+				t.Errorf("log %q", l)
+			}
+		})
 	}
 }

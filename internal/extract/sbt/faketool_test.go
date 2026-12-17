@@ -29,8 +29,28 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeWrite())
 	case "sleep":
 		time.Sleep(5 * time.Minute)
+	case "credentials":
+		os.Exit(fakeCredentials())
 	}
 	os.Exit(0)
+}
+
+// fakeCredentials is a build that resolves a repository password and
+// prints it: like the plugin, it fills credentials.json next to the model
+// with JVMUP_FAKE_CONTENT when jvmup created the file, then prints
+// JVMUP_FAKE_PREFIX and exits with JVMUP_FAKE_EXIT.
+func fakeCredentials() int {
+	for _, arg := range os.Args[1:] {
+		if out, ok := strings.CutPrefix(arg, "jvmupExport "); ok {
+			file := filepath.Join(filepath.Dir(out), "credentials.json")
+			if _, err := os.Stat(file); err == nil {
+				os.WriteFile(file, []byte(os.Getenv("JVMUP_FAKE_CONTENT")), 0600)
+			}
+		}
+	}
+	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))
+	code, _ := strconv.Atoi(os.Getenv("JVMUP_FAKE_EXIT"))
+	return code
 }
 
 // fakeWrite writes JVMUP_FAKE_CONTENT to the path in the argument that starts

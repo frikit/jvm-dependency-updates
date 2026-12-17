@@ -141,8 +141,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	out := filepath.Join(tmp, "model.json")
 	// Created here, so the credentials the plugin writes are only ever in a
 	// file that only the user can read. The plugin writes none without it.
+	// They are asked for with jvmup export too, which keeps none: they are
+	// masked in sbt's output.
 	creds := filepath.Join(tmp, credentialsFile)
-	if opts.SkipBuildConfig || os.WriteFile(creds, nil, 0o600) != nil {
+	if os.WriteFile(creds, nil, 0o600) != nil {
 		creds = ""
 	}
 	projectCreds := filepath.Join(tmp, projectCredentialsFile)
@@ -152,7 +154,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// The same for the proxy properties of sbt's JVM, which may hold a
 	// proxy password.
 	proxy := filepath.Join(tmp, extract.ProxyFile)
-	if opts.SkipBuildConfig || os.WriteFile(proxy, nil, 0o600) != nil {
+	if os.WriteFile(proxy, nil, 0o600) != nil {
 		proxy = ""
 	}
 
@@ -174,16 +176,24 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.Stdin = nil
+	// sbt's output is held until the credentials sbt resolved are known,
+	// then redacted, for the log and the tail an error quotes: the build may
+	// print one that jvmup does not read itself (sys.env in build.sbt).
+	held, err := extract.HoldLog(tmp)
+	if err != nil {
+		return nil, err
+	}
+	defer held.Close()
+	cmd.Stdout, cmd.Stderr = held, held
+	err = run(cmd)
+	registerSecrets(creds, projectCreds, proxy)
 	var sinks io.Writer = &logBuf
 	if opts.Log != nil {
 		sinks = io.MultiWriter(opts.Log, &logBuf)
 	}
-	// The log and its tail, redacted before the tail cuts it
-	// (redact.Writer).
-	output := redact.NewWriter(sinks)
-	cmd.Stdout, cmd.Stderr = output, output
-	err = run(cmd)
-	output.Close(err != nil)
+	if err := held.Replay(sinks, err != nil); err != nil {
+		return nil, fmt.Errorf("pass on sbt's output: %w", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("sbt export failed: %v\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
 	}
@@ -197,21 +207,21 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	p := toModel(dir, &raw)
 	// Not asked for, or the file could not be created: none.
-	if creds != "" {
+	if creds != "" && !opts.SkipBuildConfig {
 		if c, ok := readCredentials(creds); !ok {
 			p.Warnings = append(p.Warnings, "sbt's repository credentials could not be read; jvmup uses the credential files it reads itself")
 		} else if len(c) > 0 {
 			p.Build = &model.BuildConfig{Credentials: c}
 		}
 	}
-	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok {
+	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok && !opts.SkipBuildConfig {
 		if p.Build == nil {
 			p.Build = &model.BuildConfig{}
 		}
 		p.Build.ProxyProperties = props
 	}
 	var own map[string][]sbtCredential
-	if projectCreds != "" {
+	if projectCreds != "" && !opts.SkipBuildConfig {
 		own = readProjectCredentials(projectCreds)
 	}
 	addScalafmt(p, dir, &raw, own)
@@ -518,6 +528,31 @@ func scalafmtArtifact(raw *rawExport, v string) (group, artifact string) {
 		}
 	}
 	return group, "scalafmt-core_" + scala
+}
+
+// registerSecrets takes the credentials sbt resolved (also each
+// project's own) and the proxy passwords of its JVM, which the plugin wrote
+// to the files creds, projectCreds and proxy ("" for none), as values to
+// mask in all output (redact.Secret).
+func registerSecrets(creds, projectCreds, proxy string) {
+	if creds != "" {
+		list, _ := readCredentials(creds)
+		for _, c := range list {
+			redact.Credentials(c.Username, c.Password)
+		}
+	}
+	if projectCreds != "" {
+		for _, list := range readProjectCredentials(projectCreds) {
+			for _, c := range list {
+				redact.Credentials(c.Username, c.Password)
+			}
+		}
+	}
+	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok {
+		for k, v := range props {
+			redact.Property(k, v)
+		}
+	}
 }
 
 // ivy reports whether a project resolves with Ivy (useCoursier := false),
