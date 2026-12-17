@@ -88,7 +88,7 @@ func (s *settings) registerSecrets() {
 	for _, c := range s.build {
 		redact.Credential(c)
 	}
-	for _, p := range append(append([]proxyDef{}, s.proxies...), s.jvmProxies...) {
+	for _, p := range slices.Concat(s.proxies, s.jvmProxies, s.ivyProxies) {
 		// Ivy's answer to the proxy (ivyUser) too (#111).
 		for _, u := range []*url.Userinfo{proxyUser(p), p.ivyUser} {
 			if u != nil {

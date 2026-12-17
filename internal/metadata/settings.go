@@ -333,6 +333,11 @@ type settings struct {
 	// environment proxy is used instead of proxies, the build tool's.
 	proxyEnv bool
 	proxies  []proxyDef
+	// ivyProxies, when not nil, take the place of proxies for the
+	// repositories read through Ivy over the JDK: Groovy Grape's, whose JVM
+	// starts with JAVA_OPTS, while the scripts tool's others run elsewhere
+	// (route) (#115).
+	ivyProxies []proxyDef
 	// jvmProxies are Maven's JVM proxies, for repositories that no
 	// settings.xml proxy serves (mavenUsesJVMProxies); mavenJVM decides
 	// for which, and whether they get credentials.
@@ -1778,6 +1783,15 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 	}
 	limit := jdkRedirectLimit(props)
+	if opts.Tool == "scripts" {
+		// Only Groovy Grape's repositories are read through Ivy over the
+		// JDK, in the JVM the groovy launcher starts (#115).
+		grape := jvmProxyProperties("grape", opts.ProjectDir, home, os.Getenv)
+		limit = jdkRedirectLimit(grape)
+		if !s.proxyEnv {
+			s.ivyProxies = jvmProxies(grape, "")
+		}
+	}
 	s.jdkRedirects = &limit
 	tool := opts.Tool
 	if jdkAuthPrefTools[tool] {

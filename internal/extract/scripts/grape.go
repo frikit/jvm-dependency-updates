@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/ant"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -96,8 +98,9 @@ func (g *grapeState) load() {
 // "default" and "relaxed" name packaged settings; a missing file gives the
 // packaged default), else grapeConfig.xml in grape.root, else in
 // groovy.root, else in ~/.groovy. The system properties are those of
-// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS, which the groovy
-// launcher passes on; -D options on its command line are not seen.
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS (also as
+// ~/.groovy/startup sets it), which the groovy launcher passes on; -D
+// options on its command line are not seen.
 func grapeConfig(root string) (file string, vars map[string]string, unseen string) {
 	props := groovyProperties()
 	home := props["user.home"]
@@ -146,9 +149,14 @@ func grapeConfig(root string) (file string, vars map[string]string, unseen strin
 // passes on: those of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS.
 func groovyProperties() map[string]string {
 	props, _ := extract.LauncherProperties(lookupEnv)
-	opts, _ := lookupEnv("JAVA_OPTS")
+	// JAVA_OPTS as ~/.groovy/startup, which the launcher sources first,
+	// leaves it (#115).
+	getenv, _ := metadata.GroovyGetenv(func(name string) string {
+		v, _ := lookupEnv(name)
+		return v
+	}, runtime.GOOS)
 	// The launcher splits JAVA_OPTS at white space, without quotes.
-	extract.SystemProperties(props, strings.Fields(opts))
+	extract.SystemProperties(props, strings.Fields(getenv("JAVA_OPTS")))
 	return props
 }
 

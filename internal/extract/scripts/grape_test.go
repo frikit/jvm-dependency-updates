@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,10 @@ func TestGrapeConfig(t *testing.T) {
 		{"groovy.root", map[string]string{"other/grapeConfig.xml": config}, map[string]string{"JAVA_TOOL_OPTIONS": "-Dgroovy.root=%s/other"}, mine, true, false, ""},
 		{"grape.config", map[string]string{"other/g/grapeConfig.xml": config}, map[string]string{"JDK_JAVA_OPTIONS": "-Dgrape.config=%s/other/g/grapeConfig.xml"}, mine, true, false, ""},
 		{"grape.config relative to the scripts", map[string]string{"project/conf/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=conf/grapeConfig.xml"}, mine, true, false, ""},
+		// The launcher sources ~/.groovy/startup, which sets JAVA_OPTS here
+		// (#115).
+		{"JAVA_OPTS from ~/.groovy/startup", map[string]string{"home/.groovy/startup": "JAVA_OPTS=\"$JAVA_OPTS -Dgrape.config=conf/grapeConfig.xml\"\n", "project/conf/grapeConfig.xml": config},
+			map[string]string{"HOME": "%s/home", "JAVA_OPTS": "-Xmx1g"}, mine, true, false, ""},
 		{"JAVA_OPTS wins", map[string]string{"other/g/grapeConfig.xml": config}, map[string]string{"JAVA_TOOL_OPTIONS": "-Dgrape.config=%s/none.xml", "JAVA_OPTS": "-Dgrape.config=%s/other/g/grapeConfig.xml"}, mine, true, false, ""},
 		// A grape.config Groovy cannot find gives its default settings, not ~/.groovy's.
 		{"a missing grape.config", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=%s/none.xml"}, central, false, false, ""},
@@ -90,6 +95,9 @@ func TestGrapeConfig(t *testing.T) {
 		{"a corrupt file", map[string]string{"home/.groovy/grapeConfig.xml": "<ivysettings>"}, nil, central, false, false, "so Groovy's default settings are used"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if strings.Contains(tc.name, "~/.groovy/startup") && runtime.GOOS == "windows" {
+				t.Skip("the Unix launcher's file")
+			}
 			tmp := t.TempDir()
 			files := map[string]string{"project/app.groovy": script}
 			for k, v := range tc.files {

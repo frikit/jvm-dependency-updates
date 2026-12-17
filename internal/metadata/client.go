@@ -181,7 +181,7 @@ func (c *Client) mixedRoutes(repo model.Repository) error {
 		if m.err != nil {
 			return "error"
 		}
-		rt, err := m.s.route(u, repo.ID)
+		rt, err := m.s.routeVia(u, repo.ID, repo.Client == model.ClientIvy)
 		if err != nil {
 			return "error"
 		}

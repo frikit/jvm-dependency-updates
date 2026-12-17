@@ -87,3 +87,27 @@ func AntSystemProperties(getenv func(string) string) map[string]string {
 	}
 	return out
 }
+
+// GroovyGetenv returns getenv with JAVA_OPTS as ~/.groovy/startup, which
+// the Unix groovy launcher sources first (startGroovy in Groovy 6.0.1),
+// leaves it, read as readAntrc reads Ant's files, and the warnings about
+// what jvmup could not read in it.
+func GroovyGetenv(getenv func(string) string, goos string) (func(string) string, []string) {
+	rc := mavenrc{vars: map[string]string{}, read: []string{"JAVA_OPTS"}, tool: "Groovy"}
+	if home := getenv("HOME"); home != "" && goos != "windows" {
+		if data, err := os.ReadFile(filepath.Join(home, ".groovy", "startup")); err == nil {
+			readShellRC(&rc, "~/.groovy/startup", string(data), func(name string) string {
+				if v, ok := rc.vars[name]; ok {
+					return v
+				}
+				return getenv(name)
+			})
+		}
+	}
+	return func(name string) string {
+		if v, ok := rc.vars[name]; ok && name == "JAVA_OPTS" {
+			return v
+		}
+		return getenv(name)
+	}, rc.warnings
+}

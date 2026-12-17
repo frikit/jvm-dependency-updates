@@ -1127,7 +1127,8 @@ own, and jvmup sends it the same way: see
   for a relative `Location`); over HttpClient it is not. Over the JDK, the
   20th redirect of a chain fails, or the `http.maxRedirects`th when the
   tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`,
-  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning; sbt's JVM
+  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning;
+  `JDK_JAVA_OPTIONS` and `JAVA_OPTS` for Groovy Grape; sbt's JVM
   as the export reads it); jvmup stops there too. Over HttpClient, Ivy
   follows 50 (see [redirects](#redirects)). For the clients of other tools
   without a limit named there, jvmup stops at the 10th. Each 401 the JDK
@@ -2386,6 +2387,14 @@ jvmup uses the proxy the build tool would use:
     Ant 1.10.15), read as Maven's rc files are, plain assignments only,
     with a warning for a line jvmup cannot follow; `ant --noconfig` is not
     seen;
+  * Groovy Grape (the repositories of a scripts build read through Ivy):
+    `JDK_JAVA_OPTIONS`, then `JAVA_OPTS`, which the `groovy` launcher
+    puts on its JVM's command line, split at white space, as
+    `~/.groovy/startup` (which the Unix launcher sources first) leaves it
+    (observed with Groovy 6.0.1: `http.proxyHost` and `http.maxRedirects`
+    in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
+    The scripts build's other repositories (JBang and the like) do not
+    take them;
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;

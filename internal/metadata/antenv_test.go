@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -101,5 +102,57 @@ func TestAntOptsFromAntrc(t *testing.T) {
 	props := AntSystemProperties(getenv)
 	if v, ok := props["ant.reuse.loader"]; !ok || v != "" || props["t"] != "1" {
 		t.Errorf("system properties %q", props)
+	}
+}
+
+// Groovy Grape's JVM starts with JAVA_OPTS, which ~/.groovy/startup may
+// set: its proxies and http.maxRedirects hold for the repositories read
+// through Ivy, not for the scripts tool's others (observed with Groovy
+// 6.0.1) (#115).
+func TestGrapeJavaOpts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("JAVA_OPTS", "-Dhttp.proxyHost=grape-proxy.example -Dhttp.proxyPort=3128 -Dhttp.maxRedirects=3")
+	u := &url.URL{Scheme: "http", Host: "repo.example", Path: "/m2/"}
+	s, err := readSettings(Options{Tool: "scripts", HomeDir: home, ProjectDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.routeFor(u, "", true); err != nil || r.http == nil || r.http.proxy.Host != "grape-proxy.example:3128" {
+		t.Errorf("Grape's route %+v, %v", r, err)
+	}
+	if r, err := s.routeFor(u, "", false); err != nil || r.http != nil {
+		t.Errorf("another script's route %+v, %v: JAVA_OPTS is Groovy's", r, err)
+	}
+	if s.jdkRedirects == nil || *s.jdkRedirects != 3 {
+		t.Errorf("redirect limit %v", s.jdkRedirects)
+	}
+	if !strings.Contains(s.proxyHintFor(u, "", true), "grape-proxy.example") {
+		t.Errorf("hint %q", s.proxyHintFor(u, "", true))
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".groovy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".groovy", "startup"), []byte("JAVA_OPTS=\"-Dhttp.maxRedirects=2\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err = readSettings(Options{Tool: "scripts", HomeDir: home, ProjectDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.routeFor(u, "", true); r.http != nil {
+		t.Errorf("route %+v: ~/.groovy/startup replaced JAVA_OPTS", r)
+	}
+	if *s.jdkRedirects != 2 {
+		t.Errorf("redirect limit %d", *s.jdkRedirects)
 	}
 }
