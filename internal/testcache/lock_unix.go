@@ -71,9 +71,10 @@ func claimHeld(path string) bool {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
 }
 
-// recordHeld reports whether a process holds or claims the entries file at
-// path now, or whether that cannot be told: a record nobody holds is of a
-// test process that has ended with its child.
+// recordHeld reports whether a running test process or its child holds the
+// entries file at path now, or whether that cannot be told. A record nobody
+// holds, or that a cleanup has claimed, is of a test process that has ended
+// with its child.
 func recordHeld(path string) bool {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -83,6 +84,12 @@ func recordHeld(path string) bool {
 		return true
 	}
 	defer f.Close()
+	fd := int(f.Fd())
+	if syscall.Flock(fd, syscall.LOCK_SH|syscall.LOCK_NB) != nil {
+		// Claimed.
+		return false
+	}
+	syscall.Flock(fd, syscall.LOCK_UN)
 	return !tryExclusive(f)
 }
 

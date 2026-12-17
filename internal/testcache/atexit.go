@@ -451,12 +451,14 @@ func removePass(entries []atExitEntry, inUse func(string) bool) (left, kept bool
 
 // removeOwn is removeEntries for a child with a record, rec in base, once
 // its test process has ended: two running test processes may share a fixed
-// path (#116). It leaves a match that a record a process holds now lists
-// (inUse), and checks and removes under a claim of rec, as a sweep does, so
-// that a registration of an overlapping path made meanwhile waits
-// (waitClaims); the claim is let go between passes. A record nobody holds
-// does not keep a match: its process has ended, or it has just been made,
-// and a registration made after the check waits for the claim. Then rec
+// path (#116). It leaves a match that a record a running test process or
+// its child holds now lists (inUse), and checks and removes under a claim of
+// rec, as a sweep does, so that a registration of an overlapping path made
+// meanwhile waits (waitClaims); the claim is let go between passes. A record
+// nobody holds, or that a cleanup has claimed, does not keep a match: its
+// process has ended (two that share a path may end together), or it has
+// just been made, and a registration made after the check waits for the
+// claim. Then rec
 // goes, unless a match was kept in the last pass or rec could not be
 // claimed (a sweep has it): it stays for a later sweep.
 func removeOwn(base, rec string, entries []atExitEntry, done bool, pause time.Duration) {

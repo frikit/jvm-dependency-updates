@@ -531,8 +531,8 @@ func TestSweepPathInUse(t *testing.T) {
 // Two running test processes may register the same fixed path (#116): the
 // child of the one that ends first leaves it, as the other's record lists
 // it, and keeps its own record for a later sweep; the child of the other
-// removes it, as no record held lists it any more. The helpers are this test
-// binary run again.
+// removes it, as no record held lists it any more, also when both end
+// together. The helpers are this test binary run again.
 func TestRemoveAtExitSharedPath(t *testing.T) {
 	base := useBase(t)
 	work := t.TempDir()
@@ -568,7 +568,68 @@ func TestRemoveAtExitSharedPath(t *testing.T) {
 	}
 	sweep(base, "", time.Now().Add(2*sweepGrace))
 	if recs := records(t, base); len(recs) != 0 {
-		t.Errorf("records %v left", recs)
+		t.Fatalf("records %v left", recs)
+	}
+	// Two that end together: the child that checks last removes the path,
+	// whatever the other's child is doing.
+	mkdirs(t, shared)
+	c, d := start("c"), start("d")
+	touch(t, filepath.Join(work, "c.stop"))
+	touch(t, filepath.Join(work, "d.stop"))
+	for _, cmd := range []*exec.Cmd{c, d} {
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if exists(shared) {
+		t.Error("both ended together, and the path was kept")
+	}
+}
+
+// A record that a cleanup has claimed is of a test process that has ended:
+// it keeps nothing from the child of another that ends with it (#116).
+func TestRemoveOwnClaimedRecord(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	base := filepath.Join(t.TempDir(), atExitName)
+	shared := t.TempDir()
+	line, _ := json.Marshal(atExitEntry{Dir: shared, Pattern: "."})
+	rec := func(name string) string {
+		rec := filepath.Join(base, name)
+		mkdirs(t, rec)
+		if err := os.WriteFile(filepath.Join(rec, entriesFile), append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	other, own := rec("other"), rec("own")
+	f, ok := claimRecord(filepath.Join(other, entriesFile))
+	if !ok {
+		t.Fatal("no claim")
+	}
+	defer f.Close()
+	if recordHeld(f.Name()) {
+		t.Error("a claimed record counts as held by a running test process")
+	}
+	removeOwn(base, own, []atExitEntry{{Dir: shared, Pattern: "."}}, true, time.Millisecond)
+	if exists(shared) || exists(own) {
+		t.Errorf("kept the path (%v) or the record (%v) for a record claimed", exists(shared), exists(own))
+	}
+	// One that a running test process holds keeps it.
+	mkdirs(t, shared)
+	own = rec("own")
+	held, err := holdRecord(filepath.Join(rec("live"), entriesFile), os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if !recordHeld(filepath.Join(base, "live", entriesFile)) {
+		t.Error("a held record does not count as held")
+	}
+	removeOwn(base, own, []atExitEntry{{Dir: shared, Pattern: "."}}, true, time.Millisecond)
+	if !exists(shared) || !exists(own) {
+		t.Errorf("removed the path (%v) or the record (%v) that a running process lists", !exists(shared), !exists(own))
 	}
 }
 

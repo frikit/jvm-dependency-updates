@@ -29,7 +29,10 @@ func claimHeld(path string) bool {
 	return strings.Contains(filepath.Base(path), ".claimed-") && openElsewhere(path)
 }
 
-// recordHeld reports whether a process holds or claims the entries file at
-// path now, or whether that cannot be told: a record nobody holds is of a
-// test process that has ended with its child.
-func recordHeld(path string) bool { return openElsewhere(path) }
+// recordHeld reports whether a running test process or its child holds the
+// entries file at path now, or whether that cannot be told. A record nobody
+// holds, or that a cleanup has claimed (renamed), is of a test process that
+// has ended with its child.
+func recordHeld(path string) bool {
+	return filepath.Base(path) == entriesFile && openElsewhere(path)
+}
