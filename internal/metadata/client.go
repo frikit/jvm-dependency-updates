@@ -456,6 +456,18 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	held := mode == preemptive && r.c.requestWire(req.Context()).proxyHeld
 	if held {
 		mode = challengeOnce
+		// Gradle keeps the proxy's answer for the next request of a
+		// repository only when the repository has credentials of its own:
+		// it shares an HttpContext between a repository's requests then,
+		// and gives each request a new one otherwise
+		// (ApacheCommonsHttpClient in Gradle 9.5; observed with Gradle
+		// 9.9.4 through a logging proxy: a repository without credentials
+		// was asked for the proxy's again at each request).
+		if b := r.c.settings.bazel; b != nil && b.resolver == "gradle" {
+			if has, _ := req.Context().Value(repoCredentialsKey{}).(bool); !has {
+				mode = challengeEach
+			}
+		}
 	}
 	withhold := mode == challengeEach
 	if mode == challengeOnce {
@@ -545,6 +557,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return resp, err
 }
+
+// repoCredentialsKey holds, in a request's context, whether the lookup has
+// credentials for its repository (Client.getOnce), sent or held back.
+type repoCredentialsKey struct{}
 
 // connectKey holds the connectMode of a CONNECT whose proxy credentials
 // wait for the proxy to ask.
@@ -1028,6 +1044,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
 	}
+	ctx = context.WithValue(ctx, repoCredentialsKey{}, cred.sends())
 	// The pair sent, whatever its sources (JVMUP_REPO_<ID>_PASSWORD with
 	// a user from settings.xml), is masked in all output, as Basic too.
 	if cred.Password != "" {
