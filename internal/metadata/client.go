@@ -126,6 +126,9 @@ type Client struct {
 	// retry repeats requests the build tool's coursier repeats; nil for
 	// none.
 	retry *retrier
+	// retryScalafmt repeats the requests of sbt-scalafmt's
+	// scalafmt-dynamic, as its own coursier does (scalafmtRetrier).
+	retryScalafmt *retrier
 	// bazel holds a client for each other resolver of a Bazel build whose
 	// repositories use different resolvers (model.BuildConfig's
 	// BazelResolvers): its repositories are looked up as their resolver
@@ -339,6 +342,7 @@ func (c *Client) init() {
 		home, _ = os.UserHomeDir()
 	}
 	c.retry = defaultRetrier(c.opts, &c.settings, home)
+	c.retryScalafmt = scalafmtRetrier(c.opts, home)
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
@@ -1123,8 +1127,12 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
 	ctx = withIvy(ctx, repo.ReadByIvy())
-	ctx = c.retry.withLookup(ctx)
-	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
+	r := c.retry
+	if c.retryScalafmt != nil && repo.Client == model.ClientScalafmtDynamic {
+		r = c.retryScalafmt
+	}
+	ctx = r.withLookup(ctx)
+	return r.do(ctx, u, func() (*http.Response, string, error) {
 		resp, hint, err := c.getOnce(ctx, repo, declared, u)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			return resp, hint, err

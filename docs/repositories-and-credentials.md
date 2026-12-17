@@ -282,7 +282,8 @@ corp.pass-on-redirect=false
   scala-cli 1.20.0 and Mill 1.4.1 against a local server; see
   [redirects](#redirects) for the hosts of a redirect chain). A 408
   or 429 is one with coursier before 2.1.26 (Mill before 1.3.0, scala-cli
-  before 1.18.0, sbt before 1.13.2, rules_jvm_external, Pants' default
+  before 1.18.0, sbt before 1.13.2, sbt 2 before 2.0.10,
+  rules_jvm_external, Pants' default
   coursier, sbt-scalafmt's scalafmt-dynamic), and is retried without them
   from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
   or 401 is asked again with them, a 408 five times without). Coursier
@@ -811,10 +812,11 @@ coursier takes them as coursier takes its own entries, and so does jvmup:
 they are matched by host, over HTTP too, and held back: the first request
 goes without them, and they are sent when the repository answers with a
 4xx that may ask for them; with a realm, only when that answer is a Basic
-challenge for exactly that realm. sbt before 1.13.2 (coursier before
-2.1.26) also sends them after a 408 or 429; sbt 1.13.2 and later and sbt
-2 retry those without them (checked against a local server with sbt
-1.11.7, 1.13.1, 1.13.2 and 2.1.3, which sent them over HTTP as well). sbt before 1.13.2 and sbt 2 before 2.0.10 (coursier before
+challenge for exactly that realm. sbt before 1.13.2 and sbt 2 before
+2.0.10 (coursier before 2.1.26) also send them after a 408 or 429; sbt
+1.13.2 and later 1.x and sbt 2.0.10 and later retry those without them
+(checked against a local server with sbt 1.11.7, 1.13.1, 1.13.2 and
+2.1.3, which sent them over HTTP as well). sbt before 1.13.2 and sbt 2 before 2.0.10 (coursier before
 2.1.26) send one more request without them when a 4xx names a realm the
 lookup had not seen: before the entry for that realm, and before giving
 up when there is none; jvmup does the same (observed with sbt 1.13.1 and

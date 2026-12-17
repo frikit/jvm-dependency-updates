@@ -1775,7 +1775,9 @@ func (s *settings) readBazelNetrc(opts Options, home string) {
 				s.netrcCoursier, s.netrcStop = nil, fmt.Sprintf("rules_jvm_external's coursier stops: it cannot read the ~/.netrc entry for machine %s as credentials", cc.written)
 				break
 			}
-			s.netrcCoursier[i].exact, s.netrcCoursier[i].hostOnly = true, old
+			// Sent over http too only by a coursier before 2.1.27, whose
+			// https-only default is false.
+			s.netrcCoursier[i].exact, s.netrcCoursier[i].hostOnly, s.netrcCoursier[i].httpsOnly = true, old, !old
 		}
 	}
 	if resolver || b.resolver == "maven" {

@@ -245,9 +245,9 @@ type settings struct {
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
 	hosts             map[string]server
-	// hostsWritten is the host of each entry of hosts as the file gives
-	// it, which sbt compares in the same case (hostFile).
-	hostsWritten map[string]string
+	// hostsExact holds the same entries by host as the file gives it,
+	// which sbt compares in the same case (hostFile).
+	hostsExact map[string]server
 	// coursierHeld: the tool's coursier sends coursier's credentials only
 	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
 	coursierHeld bool
@@ -432,8 +432,9 @@ func readSettings(opts Options) (s settings, err error) {
 	// The tool's coursier compares an entry's host in the same case and,
 	// before 2.1.27, as written, with no port or scheme, and reads no
 	// inline line with either (toolCoursier; observed with Mill 1.1.10 and
-	// 1.4.1) (#104).
-	if s.coursierHeld && (s.bazel == nil || s.bazel.resolverKnown) {
+	// 1.4.1) (#104). A Bazel model that does not say which resolver is
+	// taken as coursier's here too, only its https-only default stays.
+	if s.coursierHeld {
 		old := s.coursierOlder(credScope{}, "2.1.27")
 		if old {
 			var note string
@@ -575,7 +576,7 @@ func readSettings(opts Options) (s settings, err error) {
 		return s, err
 	}
 	s.hosts = make(map[string]server)
-	s.hostsWritten = make(map[string]string)
+	s.hostsExact = make(map[string]server)
 	for _, f := range entries {
 		if f.IsDir() || !strings.Contains(f.Name(), "credentials") {
 			continue
@@ -587,7 +588,7 @@ func readSettings(opts Options) (s settings, err error) {
 		if host != "" {
 			cred.source = "sbt credentials file " + f.Name()
 			s.hosts[strings.ToLower(host)] = cred
-			s.hostsWritten[strings.ToLower(host)] = host
+			s.hostsExact[host] = cred
 		}
 	}
 	return s, nil
@@ -1279,10 +1280,11 @@ func (s *settings) ivyEntries() bool {
 // host: in the same case for sbt, which compares it so (sbtHostMatches),
 // else in any case.
 func (s *settings) hostFile(host string) (server, bool) {
-	hc, ok := s.hosts[strings.ToLower(host)]
-	if ok && s.tool == "sbt" && s.hostsWritten[strings.ToLower(host)] != host {
-		return server{}, false
+	if s.tool == "sbt" {
+		hc, ok := s.hostsExact[host]
+		return hc, ok
 	}
+	hc, ok := s.hosts[strings.ToLower(host)]
 	return hc, ok
 }
 
@@ -1328,6 +1330,16 @@ func (s *settings) sbtPortNote(repo model.Repository, u *url.URL) string {
 			return fmt.Sprintf("%s (%s) not sent: %s matches credentials by host name alone, without a port; write the host as %s", bc.Host, bc.Source, reader, u.Hostname())
 		case strings.EqualFold(bc.Host, u.Hostname()) || strings.EqualFold(bc.Host, u.Host) && !s.sbtHostOnly() && !repo.ReadByIvy():
 			return fmt.Sprintf("%s (%s) not sent: %s compares the host in the same case; write it as in the repository's URL", bc.Host, bc.Source, reader)
+		}
+	}
+	// An entry of a credentials file of ~/.sbt for the host in another
+	// case (hostFile).
+	for _, h := range slices.Sorted(maps.Keys(s.hostsExact)) {
+		if _, ok := s.hostFile(u.Hostname()); ok {
+			break
+		}
+		if strings.EqualFold(h, u.Hostname()) {
+			return fmt.Sprintf("%s (%s) not sent: sbt compares the host in the same case; write it as in the repository's URL", h, s.hostsExact[h].source)
 		}
 	}
 	return ""

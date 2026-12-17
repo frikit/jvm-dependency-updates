@@ -302,8 +302,8 @@ repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own
 credentials are dropped. It compares their host, as written, with the
 URL's host, on any port and in the same case, sends them over HTTP too
-unless they say `https-only=true`, sends them after a 408 or 429 too,
-whatever the sbt version, and asks once more without credentials when a
+unless they say `https-only=true`, sends them after a 408 or 429 too and
+retries no HTTP answer, whatever the sbt version, and asks once more without credentials when a
 4xx names a realm it had not seen; a 401 there names coursier's
 credentials, not sbt's. In inline `COURSIER_CREDENTIALS`, one line
 whose host has a scheme or a port makes it ignore every line, as jvmup

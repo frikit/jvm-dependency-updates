@@ -33,7 +33,7 @@ import (
 func TestBazelNetrc(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION",
-		"XDG_CONFIG_HOME", "LOCALAPPDATA")
+		"XDG_CONFIG_HOME", "LOCALAPPDATA", "COURSIER_URL", "COURSIER_SHA256")
 	var got []string
 	challenge := ""
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +310,7 @@ func TestBazelNetrcStopScope(t *testing.T) {
 // use_credentials_from_home_netrc_file.
 func TestBazelResolverPerRepository(t *testing.T) {
 	clearProxyEnv(t)
-	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
 	var mu sync.Mutex
 	sent := map[string][]string{}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -569,7 +569,7 @@ func TestNetrcBound(t *testing.T) {
 // on a redirect. The maven and gradle resolvers never read them.
 func TestBazelMixedResolvers(t *testing.T) {
 	clearProxyEnv(t)
-	unsetEnv(t, "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
+	unsetEnv(t, "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
 	var mu sync.Mutex
 	sent := map[string][]string{}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -660,7 +660,7 @@ func TestBazelNetrcModuleStop(t *testing.T) {
 // host, and a repository without it shares no lookup with it.
 func TestBazelNetrcThroughMirror(t *testing.T) {
 	clearProxyEnv(t)
-	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_EXTRA_MIRRORS")
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_EXTRA_MIRRORS", "COURSIER_URL", "COURSIER_SHA256")
 	var mu sync.Mutex
 	var sent []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

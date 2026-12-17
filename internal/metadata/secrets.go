@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,7 +78,7 @@ func (s *settings) registerSecrets() {
 		}
 	}
 	s.registerHeldSecrets()
-	for _, h := range s.hosts {
+	for _, h := range slices.Concat(slices.Collect(maps.Values(s.hosts)), slices.Collect(maps.Values(s.hostsExact))) {
 		if h.Password != "" {
 			redact.Credentials(h.Username, h.Password)
 		}

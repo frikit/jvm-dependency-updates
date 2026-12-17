@@ -2,9 +2,13 @@ package metadata
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -207,7 +211,11 @@ func TestSbtHostCase(t *testing.T) {
 						if sent != (host == "localhost") {
 							t.Errorf("requests %q, error %v", seen(), err)
 						}
-						if host == "LOCALHOST" && !file && (err == nil || !strings.Contains(err.Error(), "LOCALHOST (sbt's credentials for host LOCALHOST) not sent: ") ||
+						source := "sbt's credentials for host LOCALHOST"
+						if file {
+							source = "sbt credentials file .credentials"
+						}
+						if host == "LOCALHOST" && (err == nil || !strings.Contains(err.Error(), "LOCALHOST ("+source+") not sent: ") ||
 							!strings.Contains(err.Error(), "compares the host in the same case")) {
 							t.Errorf("error %v", err)
 						}
@@ -320,18 +328,23 @@ func TestScalafmtEmptyCoursierCredentials(t *testing.T) {
 // case (from coursier's sources) (#104).
 func TestBazelNetrcOldCoursier(t *testing.T) {
 	clearProxyEnv(t)
-	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
 	unsetRepoEnv(t, "corp")
 	for _, tc := range []struct {
 		machine string
+		latest  bool // a coursier 2.1.27 in its place (COURSIER_URL)
 		sent    bool
 		err     string
 	}{
-		{"{host}", false, "rules_jvm_external's coursier stops: it cannot read the ~/.netrc entry for machine {host} as credentials"},
-		{"LOCALHOST", false, ""},
-		{"localhost", true, ""},
+		{"{host}", false, false, "rules_jvm_external's coursier stops: it cannot read the ~/.netrc entry for machine {host} as credentials"},
+		{"LOCALHOST", false, false, ""},
+		{"localhost", false, true, ""},
+		// coursier 2.1.27 reads the port, and sends an entry without a
+		// scheme over HTTPS only: no stop, nothing over http.
+		{"{host}", true, false, ""},
+		{"localhost", true, false, ""},
 	} {
-		t.Run(tc.machine, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s latest=%v", tc.machine, tc.latest), func(t *testing.T) {
 			fakeRetryClock(t)
 			s, seen := heldServer(t, 401)
 			repoURL := strings.Replace(s.URL, "127.0.0.1", "localhost", 1)
@@ -340,7 +353,12 @@ func TestBazelNetrcOldCoursier(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			writeFiles(t, home, map[string]string{".netrc": "machine " + r.Replace(tc.machine) + " login nu password np\n"})
-			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier",
+			dir := t.TempDir()
+			if tc.latest {
+				writeFiles(t, dir, map[string]string{".bazelrc": "common --repo_env=COURSIER_URL=https://github.com/coursier/coursier/releases/download/v2.1.27/coursier.jar\n" +
+					"common --repo_env=COURSIER_SHA256=abc\n"})
+			}
+			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: dir, BazelResolver: "coursier",
 				Build: &model.BuildConfig{RulesJVMExternal: "7.2", BazelNetrc: map[string]string{"corp": "coursier"}}})
 			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repoURL}, "g", "a")
 			sent := false
@@ -355,4 +373,93 @@ func TestBazelNetrcOldCoursier(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Bazel model that does not say which resolver is read with
+// rules_jvm_external's coursier (2.1.24) rules, but for its https-only
+// default: an inline value with a scheme or a port is ignored whole
+// (#104).
+func TestBazelUnknownResolverOldGrammar(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
+	unsetRepoEnv(t, "corp")
+	fakeRetryClock(t)
+	s, seen := heldServer(t, 404)
+	t.Setenv("COURSIER_CREDENTIALS", s.URL+" u:p")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1})
+	c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+	for _, a := range seen() {
+		if a != "" {
+			t.Errorf("requests %q", seen())
+		}
+	}
+}
+
+// Two credentials files of ~/.sbt for one host in two cases: each goes to
+// the URL in its case, for sbt (#104).
+func TestSbtCredentialFilesBothCases(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	unsetRepoEnv(t, "corp")
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".sbt", ".credentials"), "realm=Realm\nhost=LOCALHOST\nuser=upper\npassword=p\n")
+	writeFile(t, filepath.Join(home, ".sbt", "b.credentials"), "realm=Realm\nhost=localhost\nuser=lower\npassword=p\n")
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.13.2", Concurrency: 1})
+	for host, want := range map[string]string{"LOCALHOST": "upper", "localhost": "lower"} {
+		cred, _ := c.settings0(t).repoCredentials(model.Repository{ID: "corp"}, credScope{}, &url.URL{Scheme: "http", Host: host + ":8080"}, true)
+		if cred.Username != want {
+			t.Errorf("%s: %q, want %q", host, cred.Username, want)
+		}
+	}
+	// A 401 names the entry in the other case.
+	fakeRetryClock(t)
+	srv, _ := heldServer(t, 401)
+	home2 := t.TempDir()
+	writeFile(t, filepath.Join(home2, ".sbt", ".credentials"), "realm=Realm\nhost=LOCALHOST\nuser=upper\npassword=p\n")
+	c = NewClient(Options{HomeDir: home2, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.13.2", Concurrency: 1})
+	_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)}, "org.example", "lib")
+	if err == nil || !strings.Contains(err.Error(), "LOCALHOST (sbt credentials file .credentials) not sent: sbt compares the host in the same case") {
+		t.Errorf("error %v", err)
+	}
+}
+
+// sbt-scalafmt's scalafmt-dynamic retries no HTTP answer, as its coursier
+// 2.1.24, whatever the sbt version: a 408 that stays is asked once without
+// and once with coursier's entry (#104).
+func TestScalafmtRetries(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	unsetRepoEnv(t, "corp")
+	t.Setenv("COURSIER_CREDENTIALS", "127.0.0.1 u:p")
+	for _, version := range []string{"1.13.2", "2.1.3"} {
+		t.Run(version, func(t *testing.T) {
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.Header.Get("Authorization"))
+				mu.Unlock()
+				w.WriteHeader(http.StatusRequestTimeout)
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: version, Concurrency: 1})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL, Client: model.ClientScalafmtDynamic}, "org.example", "lib")
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) != 2 || seen[0] != "" || seen[1] == "" {
+				t.Errorf("requests %q", seen)
+			}
+		})
+	}
+}
+
+// settings0 is the client's settings, once read.
+func (c *Client) settings0(t *testing.T) *settings {
+	t.Helper()
+	c.once.Do(c.init)
+	if c.initErr != nil {
+		t.Fatal(c.initErr)
+	}
+	return &c.settings
 }

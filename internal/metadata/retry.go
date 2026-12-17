@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -312,6 +313,12 @@ func retryPolicyFor(tool, toolVersion string, lookupEnv func(string) (string, bo
 	if !ok {
 		return nil
 	}
+	return classPolicy(cs, name, tool, lookupEnv, props)
+}
+
+// classPolicy is the retry policy of coursier retry behaviour cs, named
+// name in messages, in the JVM of tool.
+func classPolicy(cs coursierRetry, name, tool string, lookupEnv func(string) (string, bool), props map[string]string) *retryPolicy {
 	if tool == "sbt" {
 		props = sbtCoursierProperties(props)
 	}
@@ -1204,5 +1211,29 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 	if p == nil {
 		return nil
 	}
+	return &retrier{policy: p, sleep: retrySleep, now: retryNow, jitter: retryJitter}
+}
+
+// scalafmtRetrier is the retrier of the lookups of sbt-scalafmt's
+// scalafmt-dynamic in an sbt build: its own coursier (2.1.24), which
+// retries no HTTP answer, whatever the sbt version (#104).
+func scalafmtRetrier(opts Options, home string) *retrier {
+	if opts.Tool != "sbt" {
+		return nil
+	}
+	props := map[string]string{}
+	if opts.Build != nil && opts.Build.ProxyProperties != nil {
+		maps.Copy(props, opts.Build.ProxyProperties)
+	} else {
+		lookupEnv := toolEnv(opts)
+		getenv := func(k string) string {
+			v, _ := lookupEnv(k)
+			return v
+		}
+		for k, v := range jvmProxyProperties(opts.Tool, opts.ProjectDir, home, getenv) {
+			props[k] = v.value
+		}
+	}
+	p := classPolicy(coursierClass(scalafmtCoursier), "sbt-scalafmt's scalafmt-dynamic (coursier "+scalafmtCoursier+")", "sbt", toolEnv(opts), props)
 	return &retrier{policy: p, sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
