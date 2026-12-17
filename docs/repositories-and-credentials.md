@@ -309,12 +309,26 @@ files, as Maven reads them:
 * **Maven builds** also take `-s` / `--settings` and `-gs` /
   `--global-settings` from `.mvn/maven.config` and `MAVEN_ARGS`. A file
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
-  path is resolved from the build root; `${maven.multiModuleProjectDirectory}`,
-  `${session.rootDirectory}` and `${user.home}` are expanded when the Maven
-  that runs is 3.9.2 or later (or not known), which expands them; an older
-  Maven takes them as written, a folder named `${user.home}` in the build
-  root, and so does jvmup (checked with Maven 3.8.8, 3.9.0, 3.9.9 and
-  3.10.3). `.mvn/maven.config` is read as the Maven that runs reads it (see
+  path is resolved from the build root. When the Maven that runs is 3.9.2
+  or later (or not known), `${...}` in the path is expanded as Maven
+  expands it: `${session.topDirectory}` is the folder jvmup runs in,
+  `${session.rootDirectory}` the nearest folder at or above it with a
+  `.mvn` folder (with none, Maven stops and jvmup leaves it as written);
+  then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (or
+  `MAVEN_CONFIG`), `MAVEN_ARGS` winning; then the `-D` options of
+  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config` and `MAVEN_OPTS`,
+  `${maven.multiModuleProjectDirectory}` (the base folder below),
+  `${user.home}` and `${user.dir}`; then `${env.NAME}` for an environment
+  variable (upper-case names only on Windows). A name none of them has stays
+  as written. An older Maven takes the path as written, a folder named
+  `${user.home}` in the build root, and so does jvmup (checked with Maven
+  3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
+  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
+  the nearest folder at or above the build with a `.mvn` folder, else the
+  build itself; a JAR-based wrapper's Unix `mvnw` searches from its own
+  folder, so in a module below it the wrapper's `.mvn` counts (checked
+  with Maven 3.9.9's `mvn` and maven-wrapper 3.3.2, from a module).
+  `.mvn/maven.config` is read as the Maven that runs reads it (see
   [below](#how-mvnmavenconfig-is-read)).
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. When jvmup runs Maven, that is the installation Maven
@@ -429,7 +443,16 @@ removed, nothing else being special; jvmup splits it the same way. The Unix
 script of earlier versions and of Maven 4.0.0-rc-7, and a JAR-based
 wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
 quotes, so there a path cannot contain one (checked with the scripts of
-Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7).
+Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
+the arguments as it joins those of `.mvn/maven.config` (below): `-s
+"/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
+Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
+rest of the command line, which no file is, and Maven stops. Those
+unquoted scripts (Maven 3 before 3.10.1, and the wrapper's `mvnw`) also
+let the shell expand `*`, `?` and `[...]` in the variable against the
+folder Maven runs in: `-s conf/*.xml` names the file it matches, and stays
+as written when it matches none. jvmup reads both the same way (observed
+with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
 
 #### How `.mvn/maven.config` is read
 

@@ -510,12 +510,9 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 		addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")
 	}
 	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
-	var config, args []string
-	if dir != "" {
-		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
-	}
-	args = env.envArgValues()
-	_, from := env.envArgs()
+	config := mavenConfigFile(dir, env)
+	args := env.envArgValues(dir)
+	_, from := env.envArgs(dir)
 	for _, name := range slices.Concat(netPropertyKeys, mavenTransportKeys, mavenProxyAuthKeys) {
 		if v, ok := defineOption(config, name); ok {
 			props[name] = jvmProperty{v, ".mvn/maven.config"}
@@ -550,11 +547,8 @@ func mavenSystemProperties(dir string, env mavenEnv, keep func(string) bool) map
 			out[k] = p.value
 		}
 	}
-	var config, args []string
-	if dir != "" {
-		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
-	}
-	args = env.envArgValues()
+	config := mavenConfigFile(dir, env)
+	args := env.envArgValues(dir)
 	for _, source := range [][]string{config, args} {
 		for k, v := range defines(source) {
 			if keep(k) {
