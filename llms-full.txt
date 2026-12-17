@@ -4919,6 +4919,11 @@ fails with HTTP 407 too. For Bazel, `https_proxy`'s credentials are never
 sent, as in rules_jvm_external. When the error adds `its credentials are
 not sent, as -Djdk.http.auth.tunneling.disabledSchemes ... disables Basic
 authentication`, remove `Basic` from that option: Mill fails the same way.
+For Ivy (Ant, Groovy Grape, sbt's Ivy) over the JDK, give
+`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`, also for https
+repositories; over Apache HttpClient, a `<credentials>` entry for the
+proxy's host, in lower case, and its realm, next to one for the
+repository's host.
 
 `... has white space in its host name` means a proxy host property has a
 space or a line break around it, often at the end of a `gradle.properties`
