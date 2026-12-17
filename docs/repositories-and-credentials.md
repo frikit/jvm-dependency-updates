@@ -1851,7 +1851,8 @@ or more, or parts that together change at least four times in 16 or more
 characters (a UUID). This is a guess: `maven-releases-2024`, `maven2` and
 `log4j` are not tokens, nor is a token of letters only, one shorter than
 10 characters, or one of 16 to 23 that changes once
-(`0123456789abcdefgh`). The output, still shown so that a load error can be
+(`0123456789abcdefgh`): a rule that found those would also mask ordinary
+segments such as `releases20240101`, `v1alpha2` or a GitHub owner's name. The output, still shown so that a load error can be
 read, ends with a line that says so:
 
 ```
