@@ -54,8 +54,8 @@ type proxyDef struct {
 type proxyChallenge int
 
 const (
-	// preemptive: with every request (coursier, sbt, Wagon), unless the tool
-	// holds them back (wire.proxyHeld: Gradle, and Bazel's maven and gradle
+	// preemptive: with every request (Wagon), unless the tool holds them
+	// back (wire.proxyHeld: Gradle, and Bazel's maven and gradle
 	// resolvers).
 	preemptive proxyChallenge = iota
 	// challengeOnce: after the proxy answered a request without them with
@@ -69,6 +69,15 @@ const (
 	// -Dhttp(s).proxyUser; observed with Maven 3.10.3: a proxy that does
 	// not ask never sees them).
 	challengeEach
+	// challengeJVM: after the proxy's first 407 that HttpURLConnection
+	// answers with Basic (urlConnChallenges), in the charset that
+	// challenge asks for, then with every later request through that
+	// proxy, to any repository: the JVM's authentication cache, keyed by
+	// the proxy's host and port, which HttpURLConnection fills once the
+	// proxy took the credentials. coursier's proxy Authenticator (observed
+	// with Mill 1.4.1 and scala-cli 1.20.0, and rules_jvm_external 6.7,
+	// through a logging proxy; JDK 21.0.13 and 25 for a CONNECT too) (#111).
+	challengeJVM
 )
 
 // socks reports whether d is a SOCKS proxy.
@@ -1004,12 +1013,12 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			from := scheme + ".proxyHost"
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
-				d.proxy.User = coursierProxyAuth(props, props[from].value, d.proxy.Port())
+				d.proxy.User, d.challenge = coursierProxyAuth(props, props[from].value, d.proxy.Port()), challengeJVM
 			}
 		case set("proxyHost"):
 			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
-				d.proxy.User = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port())
+				d.proxy.User, d.challenge = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port()), challengeJVM
 			}
 		case set("socksProxyHost") && tool != "gradle":
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)

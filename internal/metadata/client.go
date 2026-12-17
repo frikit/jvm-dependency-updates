@@ -254,6 +254,11 @@ func (c *Client) init() {
 			}
 			return pc
 		}
+		if _, text, ok := strings.Cut(resp.Status, " "); tracked && resp.StatusCode != http.StatusOK && ok {
+			// The proxy took the credentials and refused the tunnel: the
+			// error net/http gives, marked as an answer (roundTrip).
+			return &proxyRefusedError{text}
+		}
 		return nil
 	}
 	c.useProxy = newUseProxyTransport(t)
@@ -544,6 +549,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 	}
+	// HttpURLConnection too, and then keeps them for the proxy, whatever
+	// the repository.
+	if mode == challengeJVM {
+		mode, held, asked = challengeOnce, true, "\x00"+d.proxy.Host
+	}
 	withhold := mode == challengeEach
 	if mode == challengeOnce {
 		_, before := r.c.proxyAsked.Load(asked)
@@ -612,7 +622,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			answer = r.c.proxyAnswer(req.Context(), "https", pc.challenges, false)
 		}
 		resp, err := resend(r.base(with(connectSent, answer)))
-		settle(err == nil || errors.As(err, &pc), err != nil)
+		// A proxy that answers otherwise than 407 took the credentials,
+		// also when it refuses the tunnel (HttpURLConnection keeps them
+		// then too; observed with JDK 21.0.13 and 25 and a 502).
+		var refused *proxyRefusedError
+		settle(err == nil || errors.As(err, &pc) || errors.As(err, &refused), err != nil && refused == nil)
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
@@ -685,6 +699,13 @@ const (
 	// connectSent: with them.
 	connectSent
 )
+
+// proxyRefusedError is a proxy's answer other than 200 or 407 to a CONNECT
+// whose credentials wait for the proxy to ask. Its message is the one
+// net/http gives.
+type proxyRefusedError struct{ text string }
+
+func (e *proxyRefusedError) Error() string { return e.text }
 
 // proxyChallengeError is a proxy's 407 to a CONNECT, with its challenges.
 // Its message is the one net/http gives.
