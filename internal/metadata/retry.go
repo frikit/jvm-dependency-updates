@@ -121,6 +121,9 @@ type retryPolicy struct {
 	// immediateNote, when set, says why a request that got no answer was
 	// not sent again (a retry handler jvmup does not know).
 	immediateNote string
+	// oneBackoff: the waits after an HTTP status and after a failure are
+	// one backoff, counted by the attempt (Gradle).
+	oneBackoff bool
 	// hops: an HTTP status is asked again of the hop of a redirect chain
 	// that answered with it, not of the repository (Maven's HttpClient);
 	// coursier starts the chain over.
@@ -526,11 +529,13 @@ type retrier struct {
 	// forRepo, when set, is the policy for the repository with that ID
 	// (Maven reads its retry settings per repository).
 	forRepo func(id string) *retryPolicy
-	sleep   func(ctx context.Context, d time.Duration) error
-	now     func() time.Time
-	jitter  func(limit time.Duration) time.Duration
-	mu      sync.Mutex
-	hosts   map[string]*hostState
+	// noIvy: a repository read through Ivy is asked once (withIvy).
+	noIvy  bool
+	sleep  func(ctx context.Context, d time.Duration) error
+	now    func() time.Time
+	jitter func(limit time.Duration) time.Duration
+	mu     sync.Mutex
+	hosts  map[string]*hostState
 }
 
 // hostState is coursier's HostThrottle state of a host, and whether a
@@ -556,6 +561,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // policyFor is the policy of the request whose context is ctx.
 func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
+	if ivy, _ := ctx.Value(repoIvyKey{}).(bool); ivy && r.noIvy {
+		return nil
+	}
 	if r.forRepo != nil {
 		id, _ := ctx.Value(repoIDKey{}).(string)
 		return r.forRepo(id)
@@ -923,7 +931,11 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			if gaveUp {
 				return nil, "", &retryError{err, " (not retried: an earlier request to this host was, without success)"}
 			}
-			wait := backoff(p.errDelay, p.multiplier, netFailures, p.errMaxDelay)
+			n := netFailures
+			if p.oneBackoff {
+				n = attempt - 1
+			}
+			wait := backoff(p.errDelay, p.multiplier, n, p.errMaxDelay)
 			note := ""
 			switch {
 			case attempt >= p.attempts:
@@ -933,6 +945,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			}
 			if note != "" {
 				giveUp()
+				// The note counts the tool's attempts, not the re-sends
+				// at once of the last one.
+				var hop *retryError
+				if errors.As(err, &hop) && p.immediate > 0 {
+					err = hop.err
+				}
 				return nil, "", &retryError{err, note}
 			}
 			if err := r.sleep(ctx, wait); err != nil {
@@ -1022,7 +1040,11 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 					break
 				}
 			} else {
-				wait = backoff(p.delay, p.multiplier, httpFailures, p.maxDelay)
+				n := httpFailures
+				if p.oneBackoff {
+					n = attempt - 1
+				}
+				wait = backoff(p.delay, p.multiplier, n, p.maxDelay)
 				if ra, ok := retryAfter(resp, now); ok && p.retryAfter {
 					wait = min(ra, p.maxRetryAfter)
 				}
@@ -1150,6 +1172,12 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 		for k, v := range jvmProxyProperties(opts.Tool, opts.ProjectDir, home, getenv) {
 			props[k] = v.value
 		}
+	}
+	switch opts.Tool {
+	case "gradle":
+		return &retrier{policy: gradleRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
+	case "leiningen", "clojure", "scripts", "ant":
+		return resolverRetrier(opts.Tool)
 	}
 	p := retryPolicyFor(opts.Tool, toolCoursierVersion(opts, s), lookupEnv, props, rje, coursier, pinnedCoursier(opts))
 	if p == nil {

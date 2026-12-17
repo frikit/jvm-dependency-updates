@@ -97,7 +97,8 @@ func TestRetriesNetworkFailures(t *testing.T) {
 		{"reset always, Mill 1.0.6", "mill", "1.0.6", "reset", 99, 2, nil, "metadata request failed"},
 		{"reset once, Bazel", "bazel", "", "reset", 1, 2, nil, ""},
 		{"reset once, Pants", "pants", "", "reset", 1, 2, nil, ""},
-		{"reset once, Gradle: asked once", "gradle", "9.9.4", "reset", 1, 1, nil, "metadata request failed"},
+		{"reset once, Gradle 9.9.4: its HttpClient's re-send", "gradle", "9.9.4", "reset", 1, 2, nil, ""},
+		{"reset always, Gradle 9.9.4", "gradle", "9.9.4", "reset", 99, 12, []time.Duration{time.Second, 2 * time.Second}, "(after 3 attempts, as Gradle 9.9.4 makes)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slept := fakeRetryClock(t)

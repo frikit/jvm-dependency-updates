@@ -2669,7 +2669,47 @@ answers without an error. As in coursier, no request goes to a host while
 its pause runs: one whose pause is longer than jvmup waits fails without
 being sent, saying so. The error says why it stopped, for example
 `metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
-makes)`. Gradle builds are asked once.
+makes)`. Gradle, Maven and the other tools that resolve with
+maven-resolver follow below.
+
+#### Gradle
+
+For Gradle builds, jvmup asks again as Gradle does: 3 attempts in all,
+after 1 and 2 s, for an HTTP 5xx, 408 or 429, or a connection that is
+refused, reset or closed before the answer, or times out (not an unknown
+host or a TLS failure); a `Retry-After` is not read. Each attempt starts
+over at the repository's URL, and Gradle's Apache HttpClient sends a
+request whose connection closed or was reset before the answer 3 more
+times at once, the hop of a redirect chain that failed (a connection that
+is always closed is 12 requests). The system properties
+`org.gradle.internal.repository.max.tentatives` (attempts; 0 sends
+nothing, and jvmup says so) and `org.gradle.internal.repository.initial.backoff`
+(milliseconds, doubled for each wait) change this, read as
+`Integer.getInteger` reads them, from the JVM Gradle resolves in (as the
+[proxy properties](#proxies): `systemProp.` in `gradle.properties`,
+`org.gradle.jvmargs`, `GRADLE_OPTS` and so on). Observed with Gradle 9.9.4
+against a server that logs each request, for each status, closed, reset
+and refused connections, a redirect and both properties; other versions
+are taken as the same. Gradle stops asking a repository for the rest of
+the build once a request to it failed this way; jvmup asks the next
+requests to it once, as for the other tools.
+
+#### Leiningen, the Clojure CLI, scripts and Ant
+
+Leiningen, the Clojure CLI, JBang and Kotlin scripts, and the Maven
+Resolver Ant Tasks resolve with maven-resolver's Apache transport, whose
+defaults jvmup follows as for Maven's native transport below: a request
+whose connection closed or was reset before the answer is sent 3 more
+times at once, and an HTTP 429 or 503 is asked again 3 times, after the
+`Retry-After` or 5, 10 and 15 s, of the hop of a redirect chain that
+answered it. The script runner's resolver (JBang 0.145.0, which presents
+itself as Maven 3.10.2) also asks a 502 and a 504 again. Observed with
+Leiningen 2.13.1 and JBang 0.145.0 against a server that logs each
+request; the Clojure CLI is taken as Leiningen (tools.deps uses resolver
+1.9 too), Kotlin scripts as JBang, and the Ant tasks (2.0.0, resolver 2.0)
+as Maven 3.10.0, from their sources. jvmup reads none of their retry
+options. Repositories these tools read through Ivy (Groovy Grape, Ant's
+Ivy tasks) are asked once.
 
 #### Maven
 

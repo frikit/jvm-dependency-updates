@@ -42,10 +42,14 @@ var CoursierRetryKeys = func() []string {
 	return keys
 }()
 
+// GradleRetryKeys are the system properties that tune Gradle's retries,
+// which the Gradle exporter writes with ProxyKeys.
+var GradleRetryKeys = []string{"org.gradle.internal.repository.max.tentatives", "org.gradle.internal.repository.initial.backoff"}
+
 // ReadProxyProperties reads the proxy file the exporter wrote. ok is false
 // when there is none, or it is empty or cannot be decoded: jvmup then reads
-// the files and variables it knows instead. Keys other than ProxyKeys and
-// CoursierRetryKeys are dropped.
+// the files and variables it knows instead. Keys other than ProxyKeys,
+// CoursierRetryKeys and GradleRetryKeys are dropped.
 func ReadProxyProperties(file string) (props model.JVMProperties, ok bool) {
 	data, err := os.ReadFile(file)
 	if err != nil || strings.TrimSpace(string(data)) == "" {
@@ -58,7 +62,7 @@ func ReadProxyProperties(file string) (props model.JVMProperties, ok bool) {
 	}
 	props = model.JVMProperties{}
 	for k, v := range all {
-		if slices.Contains(ProxyKeys, k) || slices.Contains(CoursierRetryKeys, k) {
+		if slices.Contains(ProxyKeys, k) || slices.Contains(CoursierRetryKeys, k) || slices.Contains(GradleRetryKeys, k) {
 			props[k] = v
 		}
 	}

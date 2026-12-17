@@ -561,12 +561,13 @@ def writePrivate(File file, String text) {
 
 // The proxy system properties of this JVM, which Gradle's downloads use,
 // wherever Gradle took them from (GRADLE_OPTS, org.gradle.jvmargs,
-// systemProp.*). jvmup reads the same keys (extract.ProxyKeys).
+// systemProp.*), and those of its retries. jvmup reads the same keys
+// (extract.ProxyKeys, extract.GradleRetryKeys).
 def proxyProperties() {
     ['https.proxyHost', 'https.proxyPort', 'http.proxyHost', 'http.proxyPort', 'http.nonProxyHosts',
      'https.proxyUser', 'https.proxyPassword', 'http.proxyUser', 'http.proxyPassword',
      'proxyHost', 'proxyPort', 'socksProxyHost', 'socksProxyPort', 'socksNonProxyHosts', 'socksProxyVersion', 'user.name',
-     'java.home'].collectEntries {
+     'java.home', 'org.gradle.internal.repository.max.tentatives', 'org.gradle.internal.repository.initial.backoff'].collectEntries {
         def value = System.getProperty(it)
         value == null ? [:] : [(it): value]
     }
