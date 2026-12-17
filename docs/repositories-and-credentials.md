@@ -1458,7 +1458,11 @@ check the build itself rather than the saved model. When jvmup has such
 credentials for the repository (from any source above, or those of a
 `settings.xml` mirror that stands in for it), the lookup may succeed with
 them, so there is no such reason: a dependency the repository lacks is
-missing. Some of those go only when the repository asks for them, such
+missing. So may an entry for another host, when the tool picks the
+credentials of each host a redirect leads to (coursier's entries for
+Mill, scala-cli, bleep, Pants and Bazel's coursier, sbt's credentials,
+Ivy's over the JDK; see [redirects](#redirects)): a repository without
+credentials of its own that redirects to that host gets the entry there. Some of those go only when the repository asks for them, such
 as a coursier entry or sbt credential for a realm, which goes only to a
 challenge for that realm: a lookup that finds nothing with a request that
 sent no credentials (after a redirect, the last one) fails instead (`not found, perhaps for want of

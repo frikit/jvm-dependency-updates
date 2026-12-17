@@ -659,7 +659,9 @@ func (c *Client) Warnings() []string {
 // entries for its host, ~/.netrc as Bazel reads it, the user information
 // of its URL as the tool sends it), or those of a mirror that stands in for it, as getOnce picks them; a
 // credential held back until the repository asks (a realm, Ivy's, a tool
-// that resolves with coursier) counts too.
+// that resolves with coursier) counts too, and so does one for another
+// host when the tool picks the credentials of each host a redirect leads
+// to (coursier, Ivy over the JDK).
 func (c *Client) SendsCredentials(repo model.Repository) bool {
 	c.once.Do(c.init)
 	if c.initErr != nil {
@@ -680,23 +682,22 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 	if cred, _ := c.settings.repoCredentials(eff, sc, u, declared); cred.sends() {
 		return true
 	}
-	// Ivy over the JDK answers a 401 with the entry for its realm.
-	if c.ivyJDK(eff) {
-		if _, _, realms := c.settings.ivyFor(u, ""); len(realms) > 0 {
-			return true
-		}
+	// Ivy over the JDK answers a 401 with the entry for its realm, and
+	// after a redirect the entry of the host that asks: an entry for any
+	// host may go (#80).
+	if c.ivyJDK(eff) && c.settings.ivyEntries() {
+		return true
 	}
 	// A tool's coursier picks its entries for the URL that asks, also
-	// those for a realm (autoFor): whether a realm's entry goes depends on
-	// the challenge, which only the lookup sees; a lookup that found
-	// nothing without sending any credentials says so (Versions). For other
-	// tools, coursier's entries with a realm answer the challenge that names
-	// it.
+	// those for a realm (autoFor), and after a redirect those of the new
+	// host (coursierHops): whether one goes depends on the challenges and
+	// redirects, which only the lookup sees, so an entry for any host
+	// counts; a lookup that found nothing without sending any credentials
+	// says so (Versions) (#80). For other tools, coursier's entries with a
+	// realm answer the challenge that names it.
 	if c.coursierLoop(eff) {
-		for _, cc := range c.settings.autoCredentials(sc) {
-			if cc.matches(u) {
-				return true
-			}
+		if slices.ContainsFunc(c.settings.autoCredentials(sc), coursierCredential.usable) {
+			return true
 		}
 	} else if !c.settings.noMavenSettings(eff) {
 		var entries []coursierCredential

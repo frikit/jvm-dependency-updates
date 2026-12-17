@@ -46,6 +46,16 @@ func newCoursierCredential(host, user, pass, source string) coursierCredential {
 	return c
 }
 
+// usable reports whether the credential matches some URL: one with a
+// user, picked by host, whose host, compared as written (hostOnly), is a
+// host name or an IPv6 address in brackets, not host:port or a URL.
+func (c coursierCredential) usable() bool {
+	if !c.auto || c.username == "" {
+		return false
+	}
+	return !c.hostOnly || !strings.Contains(c.written, "/") && (!strings.Contains(c.written, ":") || strings.HasPrefix(c.written, "["))
+}
+
 func defaultPort(scheme string) string {
 	switch scheme {
 	case "https":

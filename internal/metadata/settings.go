@@ -1188,6 +1188,14 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 	return cred, ok, realms
 }
 
+// ivyEntries reports whether Ivy over the JDK has an entry for some host
+// (ivyFor): sbt's credentials for sbt, Ivy's <credentials> otherwise.
+func (s *settings) ivyEntries() bool {
+	return slices.ContainsFunc(s.build, func(bc model.Credential) bool {
+		return (s.tool == "sbt" && sbtHostCredential(bc) || s.tool != "sbt" && bc.Ivy) && !bc.Empty()
+	})
+}
+
 // sbtHostMatches reports whether sbt's credential bc is for u's host as
 // sbt reads repo: by host name, and also as host:port for sbt's coursier
 // from 2.1.27 (sbtHostOnly); sbt's Ivy never takes host:port (ivyFor;

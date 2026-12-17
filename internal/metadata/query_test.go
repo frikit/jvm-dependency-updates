@@ -225,8 +225,10 @@ func TestSendsCredentials(t *testing.T) {
 		{"mill", model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, true},
 		{"ant", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2", Client: model.ClientIvy}, true},
 		{"ant", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2", Client: model.ClientIvyHTTPClient}, true},
-		{"ant", model.Repository{ID: "held-52", URL: "https://held.example/m2", Client: model.ClientIvy}, false},
-		{"ant", model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true, Client: model.ClientIvy}, false},
+		// The entry for ivy.example may go after a redirect there (#80).
+		{"ant", model.Repository{ID: "held-52", URL: "https://held.example/m2", Client: model.ClientIvy}, true},
+		{"ant", model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true, Client: model.ClientIvy}, true},
+		{"ant", model.Repository{ID: "held-52", URL: "https://held.example/m2", Client: model.ClientIvyHTTPClient}, false},
 		{"maven", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2"}, false},
 	} {
 		c := NewClient(Options{HomeDir: home, ProjectDir: project, Tool: tc.tool, Build: ivyBuild})
@@ -325,7 +327,7 @@ func TestQueryLostRealm(t *testing.T) {
 
 // sbt's own credentials are picked by sbt's coursier or Ivy at each
 // request, so an entry for the repository's host may go, whatever its
-// realm (#53).
+// realm (#53), and one for another host after a redirect (#80).
 func TestSendsCredentialsSbt(t *testing.T) {
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
 	unsetRepoEnv(t, "corp")
@@ -339,11 +341,18 @@ func TestSendsCredentialsSbt(t *testing.T) {
 		{model.Repository{ID: "corp", URL: "https://sbt.example/m2"}, true},
 		{model.Repository{ID: "corp", URL: "http://sbt.example/m2"}, true},
 		{model.Repository{ID: "corp", URL: "https://sbt.example/m2", Client: model.ClientIvy}, true},
-		{model.Repository{ID: "corp", URL: "https://other.example/m2"}, false},
-		{model.Repository{ID: "corp", URL: "https://other.example/m2", Client: model.ClientIvy}, false},
+		{model.Repository{ID: "corp", URL: "https://other.example/m2"}, true},
+		{model.Repository{ID: "corp", URL: "https://other.example/m2", Client: model.ClientIvy}, true},
 	} {
 		if got := c.SendsCredentials(tc.repo); got != tc.want {
 			t.Errorf("%s %s: %v", tc.repo.URL, tc.repo.Client, got)
+		}
+	}
+	// Without any entry, nothing may go.
+	c = NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7"})
+	for _, client := range []string{"", model.ClientIvy} {
+		if c.SendsCredentials(model.Repository{ID: "corp", URL: "https://other.example/m2", Client: client}) {
+			t.Errorf("no entries, client %q: true", client)
 		}
 	}
 }
