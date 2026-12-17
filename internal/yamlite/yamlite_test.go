@@ -200,3 +200,74 @@ func TestDuplicateKeys(t *testing.T) {
 		})
 	}
 }
+
+// With LibYAML, what libyaml refuses and SnakeYAML reads fails: a ':'
+// followed by one of ,?[]{} in a flow plain scalar, a flow key whose ':'
+// is on a later line, and a key whose ':' is more than 1024 bytes after
+// its start (checked with Pants 2.33.2, #122). Without it they are read.
+func TestLibYAML(t *testing.T) {
+	long := func(n int, s string) string { return strings.Repeat(s, n) }
+	for _, tc := range []struct{ name, in, want string }{
+		{"empty value in a flow map", "{a:}\n", "found unexpected ':'"},
+		{"empty value in a flow list", "[a:]\n", "found unexpected ':'"},
+		{"before a comma", "[a:,b]\n", "found unexpected ':'"},
+		{"before a flow list", "{a:[x]}\n", "found unexpected ':'"},
+		{"before a question mark", "{a:?}\n", "found unexpected ':'"},
+		{"before a question mark and text", "[a:?x]\n", "found unexpected ':'"},
+		{"before a flow map", "[a:{b}]\n", "found unexpected ':'"},
+		{"second colon", "[a::]\n", "found unexpected ':'"},
+		{"after a blank", "[a :]\n", "found unexpected ':'"},
+		{"after a blank, before a comma", "[a :,b]\n", "found unexpected ':'"},
+		{"in a value", "x: [r, a:]\n", "found unexpected ':'"},
+		{"split key in a flow list", "[a\n  : x]\n", "different lines"},
+		{"split key in a flow map", "{a\n  : x}\n", "different lines"},
+		{"split quoted key", "[\"a\"\n  : x]\n", "different lines"},
+		{"long block key", long(1025, "a") + ": x\n", "within 1024 bytes"},
+		{"long block key in bytes", long(513, "é") + ": x\n", "within 1024 bytes"},
+		{"blanks before the colon count", long(1020, "a") + "     : x\n", "within 1024 bytes"},
+		{"long quoted block key", "\"" + long(1023, "a") + "\": x\n", "within 1024 bytes"},
+		{"long key in a list item", "- " + long(1025, "a") + ": x\n", "within 1024 bytes"},
+		{"long flow key", "{x: [r], " + long(1025, "a") + ": s}\n", "within 1024 bytes"},
+		{"long flow list key", "[" + long(1025, "a") + ": s]\n", "within 1024 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Without the option (bleep, Amper, Mill) these are read, but
+			// for a flow collection right after the ':', which never was.
+			_, err := ParseWith([]byte(tc.in), Options{DuplicateKeys: true})
+			if fails := strings.Contains(tc.in, ":[") || strings.Contains(tc.in, ":{"); (err != nil) != fails {
+				t.Errorf("without LibYAML: %v", err)
+			}
+			_, err = ParseWith([]byte(tc.in), Options{DuplicateKeys: true, LibYAML: true})
+			var e *Error
+			if !errors.As(err, &e) || !strings.Contains(e.Msg, tc.want) || e.Unsupported() {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	// What libyaml reads (Pants 2.33.2 gives these values).
+	for _, tc := range []struct{ name, in, want string }{
+		{"colon inside a scalar", "[a:b, a::b, a:b:c, a:-, a:#c, 'x']\n", `[a:b@1 a::b@1 a:b:c@1 a:-@1 a:#c@1 "x"@1]`},
+		{"url", "[http://x.example/r]\n", "[http://x.example/r@1]"},
+		{"blank before a colon in a scalar", "[a :b]\n", "[a :b@1]"},
+		{"scalar folded over lines", "[a\n  :b]\n", "[a :b@1]"},
+		{"quote after a colon", "[a:\"x\"]\n", `[a:"x"@1]`},
+		{"key with two colons", "{x: [r], a::b: s}\n", "{x@1=[r@1]@1 a::b@1=s@1}"},
+		{"adjacent value after a quoted key", "{\"a\":[r]}\n", "{a@1=[r@1]@1}"},
+		{"pair in a flow list", "[a: b, c:\td]\n", "[{a@1=b@1}@1 {c@1=d@1}@1]"},
+		{"colon at the end of a line", "[a:\n  ]\n", "[{a@1=@1}@1]"},
+		{"key and colon on one line, value on the next", "{a:\n  b}\n", "{a@1=b@1}"},
+		{"block key of 1024 bytes", long(1024, "a") + ": x\n", "{" + long(1024, "a") + "@1=x@1}"},
+		{"block key of 1024 bytes in é", long(512, "é") + ": x\n", "{" + long(512, "é") + "@1=x@1}"},
+		{"flow key of 1024 bytes", "{" + long(1024, "a") + ": x}\n", "{" + long(1024, "a") + "@1=x@1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := ParseWith([]byte(tc.in), Options{LibYAML: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := dump(n); !strings.HasPrefix(got, tc.want) {
+				t.Errorf("got  %s\nwant %s", got, tc.want)
+			}
+		})
+	}
+}

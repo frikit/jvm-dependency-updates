@@ -8,6 +8,7 @@ package yamlite
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -90,11 +91,12 @@ type line struct {
 }
 
 type parser struct {
-	raw   []string // source lines, for block scalars
-	lines []line
-	pos   int
-	depth int
-	dupes bool
+	raw     []string // source lines, for block scalars
+	lines   []line
+	pos     int
+	depth   int
+	dupes   bool
+	libyaml bool
 }
 
 // Options change how ParseWith reads a document.
@@ -102,7 +104,19 @@ type Options struct {
 	// DuplicateKeys keeps every entry of a map whose key repeats, in file
 	// order, instead of failing (Get returns the first).
 	DuplicateKeys bool
+	// LibYAML also refuses what libyaml (0.2.5, which serde_yaml reads
+	// with) refuses and SnakeYAML reads: in a flow collection, a ':' in a
+	// plain scalar followed by one of ,?[]{} ("[a:]", "{a:?}", "[a :,b]";
+	// "found unexpected ':'"), and a key whose ':' is on a later line
+	// ("[a\n  : x]"); and a key whose ':' is more than 1024 bytes after its
+	// start ("could not find expected ':'"), libyaml's limits on a simple
+	// key.
+	LibYAML bool
 }
+
+// maxSimpleKey is how many bytes after its start libyaml looks for the ':'
+// of a key.
+const maxSimpleKey = 1024
 
 // maxDepth limits nesting, so that hostile input such as "- - - ..." or
 // "[[[..." cannot take quadratic time or exhaust the stack.
@@ -158,7 +172,7 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 	if len(lines) == 0 {
 		return &Node{Kind: Scalar, Line: 1}, nil
 	}
-	p := &parser{raw: raws, lines: lines, dupes: o.DuplicateKeys}
+	p := &parser{raw: raws, lines: lines, dupes: o.DuplicateKeys, libyaml: o.LibYAML}
 	n, err := p.block(lines[0].indent)
 	if err != nil {
 		return nil, err
@@ -319,6 +333,9 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		if !ok {
 			return nil, &Error{l.num, "expected a map key"}
 		}
+		if p.libyaml && keyColon(l.text) > maxSimpleKey {
+			return nil, &Error{l.num, "could not find expected ':' within 1024 bytes of a key"}
+		}
 		quoted := l.text[0] == '"' || l.text[0] == '\''
 		if seen[key] && !p.dupes {
 			return nil, &Error{l.num, fmt.Sprintf("duplicate key %q", key)}
@@ -380,6 +397,20 @@ func splitKey(text string) (key, rest string, ok bool, err error) {
 	return "", "", false, nil
 }
 
+// keyColon is the offset in text of the ':' after the key splitKey finds.
+func keyColon(text string) int {
+	i := 0
+	if text[0] == '"' || text[0] == '\'' {
+		i, _ = quoteEnd(text)
+	}
+	for ; i < len(text); i++ {
+		if text[i] == ':' && (i+1 == len(text) || text[i+1] == ' ' || text[i+1] == '\t') {
+			break
+		}
+	}
+	return i
+}
+
 // emptyKey reports whether text starts with a ':' that marks a value, with
 // no key before it (": x"). libyaml and SnakeYAML fail on it in a block
 // map; the one case libyaml reads, a document of one such entry, fails
@@ -405,15 +436,17 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	case '@', '`':
 		return nil, &Error{num, fmt.Sprintf("a plain scalar cannot start with %q", text[0])}
 	case '[', '{':
+		var breaks []int
 		for !flowClosed(text) {
 			l := p.peek()
 			if l == nil || l.indent < indent || l.indent == indent && l.text[0] != ']' && l.text[0] != '}' {
 				return nil, &Error{num, "unterminated flow collection"}
 			}
+			breaks = append(breaks, len(text))
 			text += " " + l.text
 			p.pos++
 		}
-		f := &flow{s: text, line: num, dupes: p.dupes}
+		f := &flow{s: text, line: num, dupes: p.dupes, libyaml: p.libyaml, breaks: breaks}
 		n, err := f.parse()
 		if err != nil {
 			return nil, err
@@ -556,11 +589,14 @@ func unquote(s string) (string, error) {
 
 // flow parses a flow collection held on one logical line.
 type flow struct {
-	s     string
-	i     int
-	line  int
-	depth int
-	dupes bool
+	s       string
+	i       int
+	line    int
+	depth   int
+	dupes   bool
+	libyaml bool
+	// breaks are the offsets in s where the source lines were joined.
+	breaks []int
 }
 
 func (f *flow) space() {
@@ -570,6 +606,22 @@ func (f *flow) space() {
 }
 
 func (f *flow) err(msg string) error { return &Error{f.line, msg} }
+
+// simpleKey checks, for LibYAML, that the ':' at the reader's position is
+// on the line of the key that starts at start, and at most 1024 bytes
+// after it: else libyaml does not take it as the key's.
+func (f *flow) simpleKey(start int) error {
+	if !f.libyaml {
+		return nil
+	}
+	if i, _ := slices.BinarySearch(f.breaks, start); i < len(f.breaks) && f.breaks[i] < f.i {
+		return f.err("a key and its ':' on different lines")
+	}
+	if f.i-start > maxSimpleKey {
+		return f.err("could not find expected ':' within 1024 bytes of a key")
+	}
+	return nil
+}
 
 func (f *flow) parse() (*Node, error) {
 	if f.depth++; f.depth > maxDepth {
@@ -590,6 +642,7 @@ func (f *flow) parse() (*Node, error) {
 				f.i++
 				return n, nil
 			}
+			start := f.i
 			item, err := f.parse()
 			if err != nil {
 				return nil, err
@@ -599,6 +652,9 @@ func (f *flow) parse() (*Node, error) {
 				// "[key: value]": a map of one entry.
 				if item.Kind != Scalar {
 					return nil, f.err("complex keys are not supported")
+				}
+				if err := f.simpleKey(start); err != nil {
+					return nil, err
 				}
 				f.i++
 				v, err := f.pairValue()
@@ -621,6 +677,7 @@ func (f *flow) parse() (*Node, error) {
 				f.i++
 				return n, nil
 			}
+			start := f.i
 			k, err := f.parse()
 			if err != nil {
 				return nil, err
@@ -634,6 +691,9 @@ func (f *flow) parse() (*Node, error) {
 			f.space()
 			v := &Node{Kind: Scalar, Line: f.line}
 			if f.i < len(f.s) && f.s[f.i] == ':' {
+				if err := f.simpleKey(start); err != nil {
+					return nil, err
+				}
 				f.i++
 				if v, err = f.pairValue(); err != nil {
 					return nil, err
@@ -681,6 +741,9 @@ func (f *flow) parse() (*Node, error) {
 		c := f.s[f.i]
 		if c == ',' || c == ']' || c == '}' || c == '[' || c == '{' {
 			break
+		}
+		if f.libyaml && c == ':' && f.i+1 < len(f.s) && strings.IndexByte(",?[]{}", f.s[f.i+1]) >= 0 {
+			return nil, f.err("found unexpected ':' in a plain scalar")
 		}
 		if c == ':' && (f.i+1 == len(f.s) || strings.IndexByte(" \t,]}", f.s[f.i+1]) >= 0) {
 			break
