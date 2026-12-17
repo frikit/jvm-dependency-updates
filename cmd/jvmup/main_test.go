@@ -424,18 +424,19 @@ func TestCheckMavenModelCommand(t *testing.T) {
 func TestModelSelectorsReachLookups(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "model.json")
-	if err := os.WriteFile(file, []byte(`{"schemaVersion":1,"tool":"bazel","bazelResolver":"maven","coursierVersion":"2.1.24","modules":[]}`), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"schemaVersion":1,"tool":"bazel","bazelResolver":"maven","coursierVersion":"2.1.24","rulesJvmExternal":"6.7","modules":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p, err := readModel(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := lookupOptions(p, 1, time.Second); o.BazelResolver != "maven" || o.CoursierVersion != "2.1.24" {
+	if o := lookupOptions(p, 1, time.Second); o.BazelResolver != "maven" || o.CoursierVersion != "2.1.24" || o.RulesJVMExternal != "6.7" {
 		t.Errorf("options %+v", o)
 	}
 	data, err := json.Marshal(p)
-	if err != nil || !strings.Contains(string(data), `"bazelResolver":"maven"`) || !strings.Contains(string(data), `"coursierVersion":"2.1.24"`) {
+	if err != nil || !strings.Contains(string(data), `"bazelResolver":"maven"`) || !strings.Contains(string(data), `"coursierVersion":"2.1.24"`) ||
+		!strings.Contains(string(data), `"rulesJvmExternal":"6.7"`) {
 		t.Errorf("export %s %v", data, err)
 	}
 	data, _ = json.Marshal(&model.Project{SchemaVersion: 1, Tool: "bazel"})

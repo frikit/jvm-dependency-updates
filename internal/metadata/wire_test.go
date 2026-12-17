@@ -890,6 +890,50 @@ func ivyClient(ivy bool) string {
 	return ""
 }
 
+// The maven resolver's one JDK HttpClient keeps the proxy's answer per
+// proxy: after one 407, the first request for another repository carries
+// the credentials at once (JDK 21's AuthenticationFilter cache; observed
+// with JDK 21.0.13's HttpClient and rules_jvm_external 7.2's
+// Authenticator through a logging proxy). The gradle resolver keeps
+// jvmup's rule of each repository on its own (#50).
+func TestBazelResolverProxyAnswerKept(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	latin1, ascii := wireHex(latin1Bytes, "pu", "pp"), wireHex(asciiBytes, "pu", "pp")
+	for _, tc := range []struct {
+		resolver, jdkOptions, netrc string
+		want                        []string
+	}{
+		{"maven", "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", "machine HOST login pu password pp\n", []string{"", latin1, latin1, latin1}},
+		{"gradle", "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=pu -Dhttp.proxyPassword=pp", "", []string{"", ascii, ascii, "", ascii}},
+	} {
+		t.Run(tc.resolver, func(t *testing.T) {
+			want := latin1
+			if tc.resolver == "gradle" {
+				want = ascii
+			}
+			p, seen := wireProxy(t, `Basic realm="p"`, want)
+			pu, _ := url.Parse(p.URL)
+			fix := strings.NewReplacer("HOST", pu.Hostname(), "PORT", pu.Port()).Replace
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".netrc": fix(tc.netrc)})
+			t.Setenv("JDK_JAVA_OPTIONS", fix(tc.jdkOptions))
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1,
+				BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+			for _, r := range []struct{ id, url, artifact string }{
+				{"a", "http://a.example.invalid/m2/", "x"}, {"a", "http://a.example.invalid/m2/", "y"}, {"b", "http://b.example.invalid/m2/", "z"},
+			} {
+				if _, err := c.Versions(t.Context(), model.Repository{ID: r.id, URL: r.url}, "g", r.artifact); err != nil {
+					t.Errorf("%s: %v", r.id, err)
+				}
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A Bazel build's lookups encode credentials as its resolver does
 // (observed with rules_jvm_external 7.2 on Bazel 8.9.0 through a logging
 // proxy and repository): the gradle resolver as Gradle, US-ASCII (é goes

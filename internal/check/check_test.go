@@ -646,6 +646,40 @@ func TestStaleCountAndMirrorInErrorLine(t *testing.T) {
 	}
 }
 
+// buildStopSource stops before anything resolves.
+type buildStopSource struct{ source }
+
+func (buildStopSource) ModuleStop(model.Module) string { return "the tool stops" }
+func (buildStopSource) BuildStop() string              { return "the tool stops" }
+
+// A build tool that stops before it resolves anything leaves every row
+// unchecked, versionless BOM-managed ones too, and the report has the
+// reason as an error, once (#50).
+func TestBuildStop(t *testing.T) {
+	repo := []model.Repository{model.MavenCentral}
+	p := &model.Project{Modules: []model.Module{
+		{Name: "a", Dependencies: []model.Dependency{{Group: "g", Artifact: "bom", Version: "1.0", Kind: model.KindBOM},
+			{Group: "g", Artifact: "managed", ManagedBy: "bom g:bom"}}, Repositories: repo},
+		{Name: "b", Dependencies: []model.Dependency{{Group: "g", Artifact: "lib", Version: "1.0"}}, Repositories: repo,
+			// A row its cross build alone declares stops too.
+			CrossBuilds: []model.CrossBuild{{ScalaVersion: "3.3.4", Dependencies: []model.Dependency{{Group: "g", Artifact: "cross", ManagedBy: "bom g:bom"}}}}},
+	}}
+	asked := false
+	client := buildStopSource{func(context.Context, model.Repository, string, string) ([]string, error) {
+		asked = true
+		return []string{"1.0"}, nil
+	}}
+	r := Run(t.Context(), p, Options{MetadataClient: client})
+	if len(r.Results) != 4 || asked || !slices.Equal(r.Errors, []string{"the tool stops"}) {
+		t.Fatalf("results %+v, errors %q, looked up %v", r.Results, r.Errors, asked)
+	}
+	for _, res := range r.Results {
+		if res.Status != "unchecked" || res.Reason != "the tool stops" {
+			t.Errorf("result %+v", res)
+		}
+	}
+}
+
 // stopSource stops before one module resolves.
 type stopSource struct{ source }
 

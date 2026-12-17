@@ -208,6 +208,31 @@ func TestBuildStop(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Pants stops: x") {
 		t.Errorf("error %v", err)
 	}
+	// Every module stops, BOM-managed rows included (#50).
+	if got, stop := c.ModuleStop(model.Module{Name: "any"}), c.BuildStop(); got != "Pants stops: x" || stop != got {
+		t.Errorf("module stop %q, build stop %q", got, stop)
+	}
+}
+
+// A stop of Bazel itself, such as the .netrc of its archive downloads,
+// stops every module, not only those whose coursier reads ~/.netrc (#50).
+func TestBazelBuildStop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example\nport 443\n"})
+	c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier", Build: &model.BuildConfig{}})
+	want := "Bazel stops: ~/.netrc has an unexpected token on line 2"
+	if got := c.ModuleStop(model.Module{Name: "maven"}); got != want || c.BuildStop() != want {
+		t.Errorf("module stop %q, build stop %q", got, c.BuildStop())
+	}
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password p\n"})
+	c = NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier", Build: &model.BuildConfig{}})
+	if got := c.ModuleStop(model.Module{Name: "maven"}); got != "" || c.BuildStop() != "" {
+		t.Errorf("a good ~/.netrc: module stop %q, build stop %q", got, c.BuildStop())
+	}
 }
 
 // A ~/.netrc that stops rules_jvm_external's coursier fails the lookups of
@@ -382,6 +407,10 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/named/"):
 			to := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 			http.Redirect(w, r, to+"/target/"+strings.TrimPrefix(r.URL.Path, "/named/"), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/both/") && user != "":
+			// Asks, then sends the client on to another host that asks too.
+			to := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+			http.Redirect(w, r, to+"/target/"+strings.TrimPrefix(r.URL.Path, "/both/"), http.StatusFound)
 		case user == "":
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
 			w.WriteHeader(http.StatusUnauthorized)
@@ -395,21 +424,32 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	// One entry for both servers: 127.0.0.1, on two ports.
 	u, _ := url.Parse(s.URL)
+	origin := "machine " + u.Hostname() + " login nu password p\n"
 	for _, tc := range []struct {
-		path, netrc string
-		want        []string
+		name, path, netrc, resolver, rje string
+		want                             []string
 	}{
-		{"same", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"away", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"named", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"named", "machine localhost login lu password lp\n", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		// Each host along the chain that asks gets its own entry (#50).
+		{"both ask", "both", origin + "machine localhost login lu password lp\n", "maven", "", []string{"/both/g/a/maven-metadata.xml ", "/both/g/a/maven-metadata.xml nu",
+			"/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		// Before 7.1 maven-resolver's own transport sends the entry of the
+		// repository's host only.
+		{"7.0, the target's only", "named", "machine localhost login lu password lp\n", "maven", "7.0", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"same", "same", origin, "maven", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"away", "away", origin, "maven", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"named", "named", origin, "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"named, both", "named", origin + "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		// An entry for the target alone answers its 401 too (#50).
+		{"named, the target's only", "named", "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		// Gradle gets the entry of the repository's host only.
+		{"gradle, the target's only", "named", "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
-			writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password p\n" + tc.netrc})
+		t.Run(tc.name, func(t *testing.T) {
+			writeFiles(t, home, map[string]string{".netrc": tc.netrc})
 			mu.Lock()
 			sent = nil
 			mu.Unlock()
-			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2",
+			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: cmp.Or(tc.rje, "7.2"),
 				BazelNetrc: map[string]string{"r": "resolver"}}})
 			c.Versions(t.Context(), model.Repository{ID: "r", URL: s.URL + "/" + tc.path}, "g", "a")
 			mu.Lock()
@@ -574,9 +614,56 @@ func TestBazelArchiveNetrc(t *testing.T) {
 	if err := lookup(); err == nil || !strings.Contains(err.Error(), "Bazel stops: $NETRC has an unexpected token on line 2") {
 		t.Errorf("$NETRC: %v", err)
 	}
+	// A $NETRC naming no file stops every fetch; it does not fall back to
+	// ~/.netrc (observed with Bazel 7.7.1 and 9.3.3).
+	t.Setenv("NETRC", filepath.Join(home, "missing.netrc"))
+	if err := lookup(); err == nil || !strings.Contains(err.Error(), "Bazel stops: $NETRC cannot be read") {
+		t.Errorf("a missing $NETRC: %v", err)
+	}
 	unsetEnv(t, "NETRC")
 	if err := lookup(); err != nil && strings.Contains(err.Error(), "stops") {
 		t.Errorf("a good ~/.netrc: %v", err)
+	}
+}
+
+// A $NETRC that is set is read as given: an empty or relative one names
+// a file in the folder of the repository being fetched, which does not
+// exist yet (observed with Bazel 7.7.1 and 9.3.3); only an unset one falls
+// back to ~/.netrc, which may be missing.
+func TestBazelArchiveNetrcSet(t *testing.T) {
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password p\n", "good.netrc": "machine b.example login u password p\n"})
+	// An output base whose files a path from external/<repository> reaches.
+	ob := t.TempDir()
+	writeFiles(t, ob, map[string]string{"good.netrc": "machine b.example login u password p\n", "bad.netrc": "machine a.example\nport 443\n"})
+	for _, tc := range []struct {
+		name       string
+		env        map[string]string
+		stop       string
+		outputBase string
+	}{
+		{"empty", map[string]string{"NETRC": "", "HOME": home, "USERPROFILE": home}, "Bazel stops: $NETRC is set but empty", ob},
+		// A relative path that leaves the repository's folder names a file
+		// of the output base (observed with Bazel 9.3.3: ../../x read, and
+		// stopped at, <output base>/x).
+		{"up to the output base", map[string]string{"NETRC": "../../good.netrc"}, "", ob},
+		{"up to a bad file", map[string]string{"NETRC": "../../bad.netrc"}, "Bazel stops: $NETRC has an unexpected token on line 2", ob},
+		{"up to no file", map[string]string{"NETRC": "../../none.netrc"}, "Bazel stops: $NETRC cannot be read", ob},
+		{"up, no output base known", map[string]string{"NETRC": "../../good.netrc"}, "jvmup stops: $NETRC is a relative path", ""},
+		{"down and up, still inside", map[string]string{"NETRC": "x/../good.netrc"}, "Bazel stops: $NETRC is a relative path", ob},
+		{"relative", map[string]string{"NETRC": "good.netrc", "HOME": home, "USERPROFILE": home}, "Bazel stops: $NETRC is a relative path", ob},
+		{"missing", map[string]string{"NETRC": filepath.Join(home, "missing.netrc")}, "Bazel stops: $NETRC cannot be read", ob},
+		{"a folder", map[string]string{"NETRC": home}, "Bazel stops: $NETRC cannot be read", ob},
+		{"good", map[string]string{"NETRC": filepath.Join(home, "good.netrc")}, "", ob},
+		{"unset, no ~/.netrc", map[string]string{"HOME": filepath.Join(home, "none"), "USERPROFILE": filepath.Join(home, "none")}, "", ob},
+		{"unset, no home", map[string]string{}, "", ob},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &bazelSetup{outputBase: tc.outputBase, lookupEnv: func(name string) (string, bool) { v, ok := tc.env[name]; return v, ok }}
+			if got := b.archiveNetrcStop(); tc.stop == "" && got != "" || !strings.HasPrefix(got, tc.stop) {
+				t.Errorf("stop %q, want %q", got, tc.stop)
+			}
+		})
 	}
 }
 

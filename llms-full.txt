@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.26.0
+VERSION=0.27.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.26.1-0.20261217120000-abcdef123456`.
+`0.27.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1464,9 +1464,16 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   `http_archive` downloads read the file too, whatever the installs say,
   and stop at the same tokens, so every lookup fails, naming the line but
   not the token, which may be part of a password (observed with 8.9.0).
-  When `$NETRC` names another file, which those downloads read instead,
-  that file decides whether every lookup fails, and a `~/.netrc` that
-  stops the rule leaves only the dependencies of the installs that read
+  When `$NETRC` is set, those downloads read the file it names instead,
+  and that file decides whether every lookup fails. Bazel reads it as
+  given, with no fallback to `~/.netrc`: a file that does not exist stops
+  every fetch, and so does an empty or relative `$NETRC`, which Bazel
+  reads from the folder of the repository it fetches (observed with Bazel
+  7.7.1 and 9.3.3). A relative path that leaves that folder
+  (`../../.netrc`) names a file of Bazel's output base, which jvmup reads
+  there (observed with 9.3.3); where jvmup does not know the output base,
+  every lookup fails. With `$NETRC` unset, a missing `~/.netrc` stops
+  nothing. With `$NETRC` set, a `~/.netrc` that stops the rule leaves only the dependencies of the installs that read
   it unchecked, also where they share every repository with installs
   that do not (observed with 8.9.0: only that install's fetch failed).
   Bazel before 8 passes a
@@ -1500,7 +1507,13 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   observed with JDK 21 and 25, and with Maven 3.10.3's HttpClient). They
   answer the URL that asked, with the entry of its host: after a
   redirect, jvmup sends the entry of the host that answered with the 401,
-  if it has one, and nothing to the URL that redirected. From 7.1 the maven resolver
+  if it has one, and nothing to the URL that redirected. From 7.1 the
+  maven resolver does that also when the repository's own host has no
+  entry, and answers each other host that asks along a redirect chain
+  with that host's entry (its Authenticator answers any host; checked with
+  JDK 21's HttpClient and that Authenticator). Before 7.1 its transport,
+  and the gradle resolver, take only the entry of the repository's host,
+  so they send nothing to a host whose repository has none. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 
@@ -3498,6 +3511,11 @@ repository rule, which Bazel builds from its own environment and the
   to 65536 options, as configs that keep naming the next one twice do),
   every lookup fails too, as part of the options could send other
   credentials or proxies than all of them.
+* A stop of the whole build (the `.bazelrc` files above, Bazelisk, the
+  `.netrc` of Bazel's archive downloads, a lock file Bazel refuses) is
+  one error of the report, and every dependency is unchecked with it,
+  also those a BOM manages, which are otherwise reported as managed.
+  jvmup looks nothing up then.
 * `--repo_env=NAME=VALUE` sets a variable, `--repo_env=NAME` takes the
   value of Bazel's environment if it has one, and `--repo_env==NAME`
   removes it (Bazel 9). Before Bazel 9 `--action_env=NAME=VALUE` sets it
@@ -3561,7 +3579,9 @@ and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
-takes the latest when it cannot tell. Bazel picks a later version than
+takes the latest when it cannot tell. `jvmup export` records it as
+`rulesJvmExternal`, so `check --model` follows the same version (a model
+written without it takes the latest). Bazel picks a later version than
 the root module's `bazel_dep` when another module asks for one; jvmup
 takes the version Bazel selected from `MODULE.bazel.lock` (added in
 0.17.0) when the root
@@ -3651,6 +3671,11 @@ proxy and repository):
   ISO-8859-1, or UTF-8 when that Basic challenge has `charset="UTF-8"`, the
   gradle resolver as
   US-ASCII (`é` goes as `?`) whatever it asks for (observed with 7.2).
+  Once a proxy accepted them, the maven resolver's JDK client sends them
+  with every later request through that proxy, for every repository (its
+  authentication cache is per proxy; observed with JDK 21's HttpClient),
+  and jvmup does the same; for the gradle resolver jvmup keeps them per
+  repository.
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
 
@@ -3686,6 +3711,10 @@ rules_jvm_external runs coursier on `JAVA_HOME`, else the `java` on
 set to anything (in the environment or a `--repo_env`); jvmup reads that
 JDK's `net.properties`, following a `java` on `PATH` through its links to
 the JDK (macOS's `/usr/bin/java` is not a link, so there none is read).
+It finds that `java` as `repository_ctx.which` does: a file its owner may
+execute in an absolute `PATH` entry, so a relative entry or a `java`
+without the owner's execute permission is skipped (Bazel 8.0.0's
+`StarlarkBaseExternalContext` and `UnixFileSystem`).
 From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
 `net.properties` is the JDK's default: Bazel refuses an install base with
 a changed file ("corrupt installation"), so there is nothing to read
@@ -4517,7 +4546,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.26.0
+          VERSION: 0.27.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4582,8 +4611,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.26.0/jvmup_0.26.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.26.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.26.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.27.0/jvmup_0.27.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.27.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.27.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4668,6 +4697,7 @@ easiest way to see real examples.
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
+| `rulesJvmExternal` | no | with `"tool": "bazel"`, the rules_jvm_external version the build names (`bazel_dep`, an override, the lock file, or `WORKSPACE`). It decides which proxies, mirrors and retries the lookups follow, as for `jvmup check`: before 6.8 coursier runs in `JAVA_HOME`'s JDK (or the `java` on `PATH`), whose `net.properties` may name a proxy. A model without it takes the latest version. Not a secret; `jvmup export` writes it. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
@@ -6314,6 +6344,49 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.27.0 — 2026-12-17
+
+### Added
+
+- Bazel: a model records the rules_jvm_external version
+  (`rulesJvmExternal`), so `jvmup check --model` follows it as `jvmup
+  check` does. Before, a saved model of a 6.7 build took the latest
+  version, whose coursier runs in Bazel's own JDK, and missed a proxy in
+  `JAVA_HOME`'s `net.properties` (#50).
+
+### Changed
+
+- Bazel: a stop of the whole build (a `.bazelrc` Bazel stops at,
+  Bazelisk, the `.netrc` of Bazel's archive downloads, a lock file Bazel
+  refuses) is one error of the report, and every dependency is unchecked
+  with Bazel's reason, also those a BOM manages, which were reported as
+  managed. jvmup looks nothing up then (#50).
+- Bazel's maven resolver: once a proxy accepted the credentials from
+  `~/.netrc`, they go with every later request through that proxy, for
+  every repository, as the JDK's HttpClient keeps them per proxy. Before,
+  jvmup kept them per repository and waited for a new 407 (#50).
+
+### Fixed
+
+- Bazel: a `$NETRC` that is set is read as given, as Bazel's archive
+  downloads read it. A file that does not exist, an empty `$NETRC` or a
+  relative path now stops every lookup with Bazel's reason, rather than
+  reading as an empty file or falling back to `~/.netrc`. A relative path
+  that leaves the repository's folder (`../../.netrc`) is read from
+  Bazel's output base, as Bazel reads it (observed with Bazel 7.7.1 and
+  9.3.3) (#50).
+- Bazel's maven resolver (rules_jvm_external 7.1 and later): after a
+  redirect to another host, a 401 is answered with that host's `~/.netrc`
+  entry also when the repository's own host has none, and each host along
+  a redirect chain that asks gets its own entry, as the resolver's
+  Authenticator does (#50).
+- Bazel: rules_jvm_external's `java` on `PATH` (before 6.8, or without
+  Bazel's own java) and the `test` command are found as
+  `repository_ctx.which` finds them: relative `PATH` entries and files
+  without the owner's execute permission are skipped (#50).
+- Bazel: the rules_jvm_external version is read from the path of an
+  archive URL only, never from its query (#50).
 
 ## 0.26.0 — 2026-12-17
 

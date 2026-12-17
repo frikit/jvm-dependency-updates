@@ -46,9 +46,10 @@ type Options struct {
 	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
 	// still wins over them.
 	Build *model.BuildConfig
-	// BazelResolver and CoursierVersion are the model's
-	// (model.Project.BazelResolver and CoursierVersion), "" when not known.
-	BazelResolver, CoursierVersion string
+	// BazelResolver, CoursierVersion and RulesJVMExternal are the model's
+	// (model.Project.BazelResolver, CoursierVersion and RulesJVMExternal),
+	// "" when not known. Build's RulesJVMExternal wins when it has one.
+	BazelResolver, CoursierVersion, RulesJVMExternal string
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,
@@ -407,6 +408,13 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
+	if b := r.c.settings.bazel; b != nil && b.resolver == "maven" {
+		// The JDK's HttpClient of the maven resolver, one for every
+		// repository, keeps the proxy's answer per proxy and scheme
+		// (AuthenticationFilter's cache in JDK 21; observed: after one
+		// 407, a request to another host carried it at once).
+		asked = strings.ToLower(req.URL.Scheme) + "\x00" + d.proxy.Host
+	}
 	// The maven and gradle resolvers of rules_jvm_external (wire.proxyHeld)
 	// send them as Maven's native transport does.
 	// The JDK's HttpClient answers the first 407 in the charset it asks for.
@@ -953,6 +961,18 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
+	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
+	// later, its HttpDownloader on the JDK's HttpClient) answers the 401 of
+	// any host with that host's ~/.netrc entry: also when the repository's
+	// own host has none, as after a redirect to another host, and again for
+	// each other host that asks along a redirect chain (observed with JDK
+	// 21's HttpClient and that Authenticator: an entry for the redirect's
+	// target alone went to it). Before 7.1 maven-resolver's own transport
+	// takes the entry of the repository's host (RemoteRepositoryFactory),
+	// and the gradle resolver gives Gradle that entry only
+	// (GradleResolver.createRepository).
+	jdkNetrc := sc.netrc == "resolver" && !sc.mixed && c.settings.bazel != nil && c.settings.bazel.resolver == "maven" && !c.settings.bazel.before("7.1")
+	netrcAsked := jdkNetrc && !cred.sends() && resp.StatusCode == http.StatusUnauthorized
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -1044,7 +1064,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			cred = server{}
 		}
-	case held && cred.afterBasic:
+	case held && cred.afterBasic, netrcAsked:
 		// URL userinfo for Leiningen, the Clojure CLI and JBang
 		// (wire.userinfoAfterBasic) and ~/.netrc for Bazel's maven and
 		// gradle resolvers go after a 401 that asks for Basic
@@ -1056,33 +1076,45 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// 9110's protection space): after a redirect elsewhere, jvmup
 		// sends nothing. The resolvers answer with the ~/.netrc entry of
 		// the host that asks, if it has one (resolverNetrc).
-		challenges := resp.Header.Values("WWW-Authenticate")
-		at := effectiveURL(resp, u)
-		if resp.StatusCode != http.StatusUnauthorized || !w.asksForBasic(challenges) {
-			cred = server{}
-			break
-		}
-		if cred.netrcHost {
-			var ok bool
-			if cred, ok = c.settings.resolverNetrc(at); !ok {
+		w0 := w
+		for hops := 0; ; hops++ {
+			challenges := resp.Header.Values("WWW-Authenticate")
+			at := effectiveURL(resp, u)
+			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges) {
+				if hops == 0 {
+					cred = server{}
+				}
 				break
 			}
-			if cred.Password != "" {
-				redact.Credentials(cred.Username, cred.Password)
+			// The JDK answers another origin's 401 after a redirect, never
+			// the same origin twice.
+			if hops > 0 && (!jdkNetrc || sameOrigin(at, u) || hops > maxCoursierHops) {
+				break
 			}
-		} else if !sameOrigin(at, u) {
-			cred = server{}
-			break
+			if cred.netrcHost || netrcAsked || hops > 0 {
+				var ok bool
+				if cred, ok = c.settings.resolverNetrc(at); !ok {
+					break
+				}
+				if cred.Password != "" {
+					redact.Credentials(cred.Username, cred.Password)
+				}
+			} else if !sameOrigin(at, u) {
+				cred = server{}
+				break
+			}
+			// Each challenge says its own charset.
+			w = w0
+			if utf, changed := w0.followChallenge(cred, challenges); changed {
+				w = utf
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, at, cred); err != nil {
+				return nil, "", err
+			}
+			u = at
 		}
-		if utf, changed := w.followChallenge(cred, challenges); changed {
-			w = utf
-		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		if resp, err = c.send(ctx, w, at, cred); err != nil {
-			return nil, "", err
-		}
-		u = at
 	case held:
 		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
 		realm := b.Params["realm"]
@@ -1630,13 +1662,24 @@ func scopeOf(ctx context.Context) credScope {
 }
 
 // ModuleStop says why the build tool stops before it resolves the
-// dependencies of module m, "" when it does not: rules_jvm_external's
-// coursier stops at a ~/.netrc it cannot parse for each install that reads
-// it, whichever repositories the install shares with others.
+// dependencies of module m, "" when it does not: a stop of the whole build
+// (BuildStop) stops every module, and rules_jvm_external's coursier stops
+// at a ~/.netrc it cannot parse for each install that reads it, whichever
+// repositories the install shares with others.
 func (c *Client) ModuleStop(m model.Module) string {
-	c.once.Do(c.init)
+	if stop := c.BuildStop(); stop != "" {
+		return stop
+	}
 	if c.initErr != nil || c.settings.netrcStop == "" || !slices.Contains(c.settings.bazelNetrcModules, m.Name) {
 		return ""
 	}
 	return c.settings.netrcStop
+}
+
+// BuildStop says why the build tool stops before it resolves anything, ""
+// when it does not: for Bazel, Bazelisk's error, a .bazelrc Bazel stops
+// at, the .netrc of its archive downloads or a lock file it refuses.
+func (c *Client) BuildStop() string {
+	c.once.Do(c.init)
+	return c.settings.stop
 }

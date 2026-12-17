@@ -53,6 +53,14 @@ type ModuleStopClient interface {
 	ModuleStop(model.Module) string
 }
 
+// BuildStopClient is implemented by metadata clients that know the build
+// tool stops before it resolves anything: the reason is an error of the
+// report, and every dependency is unchecked with it (ModuleStop says so
+// for each module).
+type BuildStopClient interface {
+	BuildStop() string
+}
+
 // WarningClient is a MetadataClient with configuration warnings for the
 // report.
 type WarningClient interface {
@@ -197,6 +205,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		report.Errors = append(report.Errors, "no project supplied")
 		return report
 	}
+	if sc, ok := opts.MetadataClient.(BuildStopClient); ok {
+		if reason := sc.BuildStop(); reason != "" {
+			report.Errors = append(report.Errors, reason)
+		}
+	}
 	cache := make(map[coordinate]*lookup)
 	// retiredSeen collects the retired repositories left out, for one
 	// warning each.
@@ -216,19 +229,19 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// its artifact and then each cross artifact.
 	var scalaOf [][]string
 	for _, m := range p.Modules {
+		var stop string
 		if sc, ok := opts.MetadataClient.(ModuleStopClient); ok {
-			if reason := sc.ModuleStop(m); reason != "" {
-				m.Dependencies = slices.Clone(m.Dependencies)
-				for i := range m.Dependencies {
-					if m.Dependencies[i].UncheckedReason == "" {
-						m.Dependencies[i].UncheckedReason = reason
-					}
-					// Nothing of the module resolves, its BOMs included.
-					m.Dependencies[i].ManagedBy = ""
-				}
-			}
+			stop = sc.ModuleStop(m)
 		}
 		for _, row := range rows(m) {
+			if stop != "" {
+				// Nothing of the module resolves, its BOMs included, nor
+				// the rows its cross builds alone declare.
+				if row.dep.UncheckedReason == "" {
+					row.dep.UncheckedReason = stop
+				}
+				row.dep.ManagedBy = ""
+			}
 			d := row.dep
 			// Filters match the physical coordinate and the reported name
 			// (org.gradle:gradle for the wrapper's gradle-tooling-api).

@@ -560,6 +560,7 @@ func TestBazelRoutes(t *testing.T) {
 		files         map[string]string // in the project; OTHER/ is another folder
 		u             *url.URL
 		want          string
+		unix          bool // only where files have executable bits
 	}{
 		{name: "coursier: https_proxy", env: map[string]string{"https_proxy": "http://127.0.0.1:3128"}, u: central,
 			want: "http://127.0.0.1:3128 from -Dhttps.proxyHost (https_proxy, through rules_jvm_external)"},
@@ -589,6 +590,10 @@ func TestBazelRoutes(t *testing.T) {
 		// and 7.3) (#44).
 		{name: "coursier 6.7: JAVA_HOME's net.properties", rje: "6.7", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
 		{name: "coursier 6.7: the java on PATH", rje: "6.7", env: map[string]string{"PATH": "OTHER/bin"}, files: jdk, u: central, want: fromJDK},
+		// repository_ctx.which skips relative PATH entries and files that
+		// are not executable (Bazel 8.0.0 StarlarkBaseExternalContext) (#50).
+		{name: "coursier 6.7: no java in a relative PATH entry", rje: "6.7", env: map[string]string{"PATH": "bin"}, files: with(jdk, map[string]string{"bin/java": "", "conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"}), u: central, want: ""},
+		{name: "coursier 6.7: no java that is not executable", rje: "6.7", env: map[string]string{"PATH": "OTHER/xbin"}, files: with(jdk, map[string]string{"OTHER/xbin/java": ""}), u: central, want: "", unix: true},
 		{name: "coursier 6.8: Bazel's embedded JDK", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"}, files: withTest(jdk), u: central, want: ""},
 		// rules_jvm_external looks for the embedded java with test (#44).
 		{name: "coursier 6.8: no test on PATH, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
@@ -634,6 +639,9 @@ func TestBazelRoutes(t *testing.T) {
 			want: "http://j.example:443 from -Dhttps.proxyHost (JDK_JAVA_OPTIONS)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.unix && runtime.GOOS == "windows" {
+				t.Skip("no executable bits")
+			}
 			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
 			// The java on PATH is followed to its JDK through links.
 			other, _ = filepath.EvalSymlinks(other)
@@ -646,7 +654,7 @@ func TestBazelRoutes(t *testing.T) {
 				content = strings.ReplaceAll(content, "OTHER", filepath.ToSlash(other))
 				if rest, ok := strings.CutPrefix(name, "OTHER/"); ok {
 					writeFiles(t, other, map[string]string{rest: content})
-					if strings.HasPrefix(rest, "tbin/") {
+					if strings.HasPrefix(rest, "tbin/") || strings.HasPrefix(rest, "bin/") {
 						os.Chmod(filepath.Join(other, rest), 0o755)
 					}
 				} else if rest, ok := strings.CutPrefix(name, "HOME/"); ok {
@@ -658,6 +666,8 @@ func TestBazelRoutes(t *testing.T) {
 			for k, v := range tc.env {
 				t.Setenv(k, fix(v))
 			}
+			// A relative PATH entry names a folder of the project.
+			t.Chdir(dir)
 			resolver := tc.resolver
 			if resolver == "" {
 				resolver = "coursier"
@@ -674,6 +684,51 @@ func TestBazelRoutes(t *testing.T) {
 			}
 			if want := fix(tc.want); got != want {
 				t.Errorf("route %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A saved model carries the rules_jvm_external version (rulesJvmExternal):
+// jvmup check --model of a 6.7 build reads JAVA_HOME's net.properties, as
+// jvmup check does, rather than taking the latest version, whose coursier
+// runs in Bazel's embedded JDK (#50). The build's own version wins.
+func TestBazelSavedModelRulesJVMExternal(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+		"COURSIER_OPTS", "USE_BAZEL_VERSION", "RJE_COURSIER_USE_JAVA_HOME")
+	// A test command for rules_jvm_external to find the embedded java with.
+	bin := t.TempDir()
+	writeFiles(t, bin, map[string]string{"test": ""})
+	os.Chmod(filepath.Join(bin, "test"), 0o755)
+	t.Setenv("PATH", bin)
+	jdk := t.TempDir()
+	writeFiles(t, jdk, map[string]string{"conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"})
+	t.Setenv("JAVA_HOME", jdk)
+	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
+	for _, tc := range []struct {
+		name  string
+		opts  Options
+		proxy bool
+	}{
+		{"a saved model of a 6.7 build", Options{RulesJVMExternal: "6.7"}, true},
+		{"a saved model without the version", Options{}, false},
+		{"the build's version wins", Options{RulesJVMExternal: "7.3", Build: &model.BuildConfig{RulesJVMExternal: "6.7"}}, true},
+		{"the model's when the build has none", Options{RulesJVMExternal: "6.7", Build: &model.BuildConfig{}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := tc.opts
+			opts.HomeDir, opts.Tool, opts.ProjectDir, opts.BazelResolver = t.TempDir(), "bazel", t.TempDir(), "coursier"
+			s, err := readSettings(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := s.route(central, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.http != nil && r.http.proxy.Host == "n.example:3128"; got != tc.proxy {
+				t.Errorf("JAVA_HOME's net.properties proxy: %v, want %v", got, tc.proxy)
 			}
 		})
 	}
@@ -806,6 +861,11 @@ func TestBazelWhich(t *testing.T) {
 	}
 	exe := put("exe", "test", 0o755)
 	plain := put("plain", "test", 0o644)
+	// Only the owner's bit counts (Bazel 8.0.0 UnixFileSystem) (#50).
+	group := put("group", "test", 0o654)
+	if err := os.Chmod(filepath.Join(group, "test"), 0o654); err != nil {
+		t.Fatal(err)
+	}
 	cmd := put("cmd", "test.cmd", 0o755)
 	winExe := put("winexe", "test.exe", 0o755)
 	put("rel", "test", 0o755)
@@ -816,6 +876,8 @@ func TestBazelWhich(t *testing.T) {
 	}{
 		{"linux", exe, true},
 		{"linux", plain, false},
+		{"linux", group, false},
+		{"linux", group + string(filepath.ListSeparator) + exe, true},
 		{"linux", "rel", false},
 		{"linux", winExe, false},
 		{"windows", cmd, false},

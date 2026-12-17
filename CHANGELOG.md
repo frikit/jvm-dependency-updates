@@ -6,6 +6,49 @@ change behaviour.
 
 ## Unreleased
 
+## 0.27.0 — 2026-12-17
+
+### Added
+
+- Bazel: a model records the rules_jvm_external version
+  (`rulesJvmExternal`), so `jvmup check --model` follows it as `jvmup
+  check` does. Before, a saved model of a 6.7 build took the latest
+  version, whose coursier runs in Bazel's own JDK, and missed a proxy in
+  `JAVA_HOME`'s `net.properties` (#50).
+
+### Changed
+
+- Bazel: a stop of the whole build (a `.bazelrc` Bazel stops at,
+  Bazelisk, the `.netrc` of Bazel's archive downloads, a lock file Bazel
+  refuses) is one error of the report, and every dependency is unchecked
+  with Bazel's reason, also those a BOM manages, which were reported as
+  managed. jvmup looks nothing up then (#50).
+- Bazel's maven resolver: once a proxy accepted the credentials from
+  `~/.netrc`, they go with every later request through that proxy, for
+  every repository, as the JDK's HttpClient keeps them per proxy. Before,
+  jvmup kept them per repository and waited for a new 407 (#50).
+
+### Fixed
+
+- Bazel: a `$NETRC` that is set is read as given, as Bazel's archive
+  downloads read it. A file that does not exist, an empty `$NETRC` or a
+  relative path now stops every lookup with Bazel's reason, rather than
+  reading as an empty file or falling back to `~/.netrc`. A relative path
+  that leaves the repository's folder (`../../.netrc`) is read from
+  Bazel's output base, as Bazel reads it (observed with Bazel 7.7.1 and
+  9.3.3) (#50).
+- Bazel's maven resolver (rules_jvm_external 7.1 and later): after a
+  redirect to another host, a 401 is answered with that host's `~/.netrc`
+  entry also when the repository's own host has none, and each host along
+  a redirect chain that asks gets its own entry, as the resolver's
+  Authenticator does (#50).
+- Bazel: rules_jvm_external's `java` on `PATH` (before 6.8, or without
+  Bazel's own java) and the `test` command are found as
+  `repository_ctx.which` finds them: relative `PATH` entries and files
+  without the owner's execute permission are skipped (#50).
+- Bazel: the rules_jvm_external version is read from the path of an
+  archive URL only, never from its query (#50).
+
 ## 0.26.0 — 2026-12-17
 
 ### Added

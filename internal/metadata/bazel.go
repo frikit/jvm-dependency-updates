@@ -86,8 +86,9 @@ func (b *bazelSetup) overrideCoursier() {
 
 // newBazelSetup reads the Bazel version and the .bazelrc files of a build.
 func newBazelSetup(opts Options, home string) *bazelSetup {
-	b := &bazelSetup{rje: "", resolver: "coursier"}
-	if opts.Build != nil {
+	// A saved model (jvmup check --model) has no Build, only its own.
+	b := &bazelSetup{rje: strings.TrimSpace(opts.RulesJVMExternal), resolver: "coursier"}
+	if opts.Build != nil && strings.TrimSpace(opts.Build.RulesJVMExternal) != "" {
 		b.rje = strings.TrimSpace(opts.Build.RulesJVMExternal)
 	}
 	switch r := opts.BazelResolver; r {
@@ -140,9 +141,43 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 // "port" token failed every fetch, and with $NETRC naming a good file only
 // the install that reads ~/.netrc failed). jvmup takes
 // the build to fetch: every lookup fails with Bazel's reason.
+//
+// A $NETRC that is set is read as given, also when it is empty (get_auth
+// tests "NETRC" in the environment): a file that does not exist stops
+// every fetch, and an empty or relative path names a file in the folder of
+// the repository being fetched, which does not exist yet, so it stops too
+// (observed with Bazel 7.7.1 and 9.3.3: FileNotFoundException for the
+// file, for external/<repository>, and for external/<repository>/<path>).
+// A relative path that leaves that folder (../../.netrc) names a file of
+// the output base (bazelOutputBase).
+// A ~/.netrc that does not exist is no file (read_user_netrc).
 func (b *bazelSetup) archiveNetrcStop() string {
-	name, file := "$NETRC", b.getenv("NETRC")
-	if file == "" {
+	name := "$NETRC"
+	var text string
+	var err error
+	if file, set := b.lookupEnv("NETRC"); set {
+		switch {
+		case file == "":
+			return "Bazel stops: $NETRC is set but empty, so Bazel reads the folder of the repository it fetches as the file"
+		case !filepath.IsAbs(file):
+			// From the repository's folder, <output base>/external/<name>
+			// (StarlarkBaseExternalContext's path): a path that stays in it
+			// names nothing yet, one that leaves it a file of the output
+			// base.
+			const repo = "\x00repository"
+			rel := filepath.Clean(filepath.Join("external", repo, file))
+			if strings.HasPrefix(rel, filepath.Join("external", repo)) || strings.HasPrefix(rel, "..") {
+				return "Bazel stops: $NETRC is a relative path, which Bazel reads from the folder of the repository it fetches, where there is no such file"
+			}
+			if b.outputBase == "" {
+				return "jvmup stops: $NETRC is a relative path, which Bazel reads from the folder of the repository it fetches, and jvmup does not know Bazel's output base; set an absolute path"
+			}
+			file = filepath.Join(b.outputBase, rel)
+		}
+		var data []byte
+		data, err = os.ReadFile(file)
+		text = string(data)
+	} else {
 		home := "HOME"
 		if runtime.GOOS == "windows" {
 			home = "USERPROFILE"
@@ -151,9 +186,9 @@ func (b *bazelSetup) archiveNetrcStop() string {
 		if dir == "" {
 			return ""
 		}
-		name, file = "~/.netrc", netrc.Path(dir)
+		name = "~/.netrc"
+		text, err = netrc.Read(netrc.Path(dir))
 	}
-	text, err := netrc.Read(file)
 	if err != nil {
 		return fmt.Sprintf("Bazel stops: %s cannot be read", name)
 	}
@@ -1372,7 +1407,8 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 // coursierJavaHome is the JDK whose java runs rules_jvm_external's
 // coursier, when it is not Bazel's own (its _java_path): before 6.8, and
 // from 6.8 with RJE_COURSIER_USE_JAVA_HOME set to anything, JAVA_HOME,
-// else the java on PATH; from 6.8 otherwise Bazel's embedded JDK, whose
+// else the java repository_ctx.which finds on PATH (an executable file in
+// an absolute entry; bazelWhichPath); from 6.8 otherwise Bazel's embedded JDK, whose
 // net.properties is the JDK's default, as Bazel refuses an install base
 // with a changed file ("corrupt installation"), so "" here. A java on PATH
 // that is not a link into a JDK (as macOS's /usr/bin/java) gives "".
@@ -1391,24 +1427,15 @@ func (b *bazelSetup) coursierJavaHome() string {
 	if javaHome, ok := b.lookupEnv("JAVA_HOME"); ok {
 		return javaHome
 	}
-	name := "java"
-	if runtime.GOOS == "windows" {
-		name = "java.exe"
+	// repository_ctx.which("java"), as for test.
+	java := bazelWhichPath(b.getenv("PATH"), "java", runtime.GOOS)
+	if java == "" {
+		return ""
 	}
-	for _, dir := range filepath.SplitList(b.getenv("PATH")) {
-		if dir == "" {
-			continue
-		}
-		java := filepath.Join(dir, name)
-		if fi, err := os.Stat(java); err != nil || fi.IsDir() {
-			continue
-		}
-		if real, err := filepath.EvalSymlinks(java); err == nil {
-			java = real
-		}
-		return filepath.Dir(filepath.Dir(java))
+	if real, err := filepath.EvalSymlinks(java); err == nil {
+		java = real
 	}
-	return ""
+	return filepath.Dir(filepath.Dir(java))
 }
 
 // hasEmbeddedJava reports whether Bazel's embedded java is there, as
@@ -1526,12 +1553,17 @@ func (b *bazelSetup) hasTest() bool {
 	return bazelWhich(b.getenv("PATH"), "test", runtime.GOOS)
 }
 
-// bazelWhich reports whether repository_ctx.which finds program on path,
-// as Bazel 8.0.0 does (StarlarkBaseExternalContext.which): in the
-// absolute entries of PATH only, an executable file of that name, then of
-// that name with the executable extension, ".exe" on Windows (a test.cmd
-// or test.bat is not found).
-func bazelWhich(path, program, goos string) bool {
+// bazelWhich reports whether repository_ctx.which finds program on path
+// (bazelWhichPath).
+func bazelWhich(path, program, goos string) bool { return bazelWhichPath(path, program, goos) != "" }
+
+// bazelWhichPath is the file repository_ctx.which finds for program on
+// path, as Bazel 8.0.0 finds it (StarlarkBaseExternalContext.which): in
+// the absolute entries of PATH only, a file of that name its owner may
+// execute (the 0100 bit, as UnixFileSystem.isExecutable reads it), then
+// of that name with the executable extension, ".exe" on Windows (a
+// test.cmd or test.bat is not found); "" when there is none.
+func bazelWhichPath(path, program, goos string) string {
 	names := []string{program}
 	if goos == "windows" {
 		names = append(names, program+".exe")
@@ -1541,13 +1573,15 @@ func bazelWhich(path, program, goos string) bool {
 			if !filepath.IsAbs(dir) {
 				continue
 			}
-			fi, err := os.Stat(filepath.Join(dir, n))
-			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o111 != 0) {
-				return true
+			file := filepath.Join(dir, n)
+			fi, err := os.Stat(file)
+			// Bazel's UnixFileSystem.isExecutable: the owner's bit.
+			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o100 != 0) {
+				return file
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // pinProperties are the Java properties of the JVM that
