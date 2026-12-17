@@ -43,6 +43,21 @@ func scriptedMill(args []string) int {
 	if os.Getenv("JVMUP_FAKE_BAT") == "1" {
 		args = millBat(args)
 	}
+	// Mill 1.x stops before it runs anything when the build's mill-opts
+	// hold another flag for running without a daemon than the command line.
+	// Mill 0.12.17 (a file "mill0") puts them in front of the command line
+	// and reads --no-daemon as a task.
+	if i := flagIndex(args); i >= 0 {
+		_, err := os.Stat(filepath.Join(dir, "mill0"))
+		switch opt := optsFlag("."); {
+		case err == nil && opt == "--no-daemon":
+			fmt.Fprintln(os.Stderr, "Cannot resolve --no-daemon. Try `mill resolve _` to see what's available.")
+			return 1
+		case err != nil && opt != "" && opt != args[i]:
+			fmt.Fprintln(os.Stderr, "Only one of -i/--interactive, --no-daemon or --no-server may be given")
+			return 1
+		}
+	}
 	// Mill reads the flag that runs it without a daemon after --ticker
 	// false too, an old Mill on Windows gets none (see taskArgs), and a Mill
 	// of unknown version gets -i (see noDaemon); the answers are found with
@@ -657,6 +672,7 @@ func TestExtractThroughMillBat(t *testing.T) {
 // (#83).
 func TestExtractCancelled(t *testing.T) {
 	for _, tc := range []struct{ stage, call string }{
+		{"version", "-i --version"},
 		{"resolve", "resolve __"},
 		{"show", "showNamed {"},
 		{"meta", "--meta-level 1"},
@@ -730,5 +746,65 @@ func TestUnknownVersionRunsWithI(t *testing.T) {
 		if !strings.HasPrefix(c, "-i ") {
 			t.Errorf("call %q without -i first", c)
 		}
+	}
+}
+
+// A Mill of unknown version whose mill-opts hold --no-daemon runs each
+// command with -i first, which Mill 0.x reads too: with --no-daemon first,
+// Mill 0.12.17 starts its server. Mill 1.x refuses -i next to the
+// mill-opts' flag before it runs anything, and the command runs again with
+// --no-daemon (#99).
+func TestUnknownVersionWithNoDaemonInMillOpts(t *testing.T) {
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			saved := hostOS
+			hostOS = goos
+			t.Cleanup(func() { hostOS = saved })
+			if goos == "windows" {
+				t.Setenv("JVMUP_FAKE_BAT", "1")
+			}
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"build.mill": "package build\n", ".mill-opts": "--no-daemon\n"})
+			bin, calls := scripted(t, map[string]string{"resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`})
+			var log bytes.Buffer
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolVersion != "" || len(p.Modules) == 0 {
+				t.Errorf("tool version %q, modules %+v", p.ToolVersion, p.Modules)
+			}
+			got := callsOf(t, calls)
+			if got[0] != "-i --version" {
+				t.Errorf("first call %q", got[0])
+			}
+			runs := got[1:]
+			if len(runs) == 0 || len(runs)%2 != 0 {
+				t.Fatalf("calls %q", got)
+			}
+			for i := 0; i < len(runs); i += 2 {
+				first, again := runs[i], runs[i+1]
+				if !strings.HasPrefix(first, "-i --ticker false ") || again != "--no-daemon"+strings.TrimPrefix(first, "-i") {
+					t.Errorf("calls %q, %q: want -i first, then --no-daemon", first, again)
+				}
+			}
+			if !strings.Contains(log.String(), "trying again with --no-daemon") {
+				t.Errorf("log %q", log.String())
+			}
+		})
+	}
+}
+
+// A Mill 0.x refusal, or any other failure, of a run with -i is not taken
+// for Mill 1.x's: the command does not run again with --no-daemon (#99).
+func TestNoDaemonRetryOnlyOnRefusal(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
+	bin, calls := scripted(t, map[string]string{"mill0": "", "resolve": resolved})
+	if _, _, err := runMill(context.Background(), dir, bin, nil, "-i", "--ticker", "false", "resolve", "__"); err == nil {
+		t.Fatal("no error")
+	}
+	if got := callsOf(t, calls); len(got) != 1 {
+		t.Errorf("calls %q", got)
 	}
 }
