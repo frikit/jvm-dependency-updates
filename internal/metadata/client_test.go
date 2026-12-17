@@ -548,6 +548,12 @@ func TestRelocationInterpolation(t *testing.T) {
 	}))
 	defer s.Close()
 	const parent = `<parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>1</version></parent>`
+	// Each property repeats the next 16 times: 16^9 bytes if fully expanded.
+	bomb := "<properties>"
+	for i := range 9 {
+		bomb += fmt.Sprintf("<p%d>%s</p%d>", i, strings.Repeat(fmt.Sprintf("${p%d}", i+1), 16), i)
+	}
+	bomb += "<p9>x</p9></properties>"
 	for _, tc := range []struct {
 		head, relocation string
 		want             *Relocation
@@ -564,12 +570,19 @@ func TestRelocationInterpolation(t *testing.T) {
 		{"<properties><relver>2.0</relver></properties>", "<artifactId>new</artifactId><version>${relver}</version>", &Relocation{"com.example", "new", "2.0"}, false},
 		{"<properties><a>${project.version}-x</a></properties>", "<artifactId>new</artifactId><version>${a}</version>", &Relocation{"com.example", "new", "1-x"}, false},
 		{parent, "<artifactId>new</artifactId><version>${parentprop}.1</version>", &Relocation{"com.example", "new", "3.0.1"}, true},
+		{"<properties><major>2</major><minor>3</minor><patch>4</patch></properties>", "<artifactId>new</artifactId><version>${major}.${minor}.${patch}</version>", &Relocation{"com.example", "new", "2.3.4"}, false},
+		// a property wins over an unprefixed built-in, not over a project.* one
+		{"<properties><artifactId>foo</artifactId><version>9</version></properties>", "<artifactId>${artifactId}-o</artifactId><version>${version}</version>", &Relocation{"com.example", "foo-o", "9"}, false},
+		{"<properties><artifactId>foo</artifactId></properties>", "<artifactId>${project.artifactId}-q</artifactId>", &Relocation{"com.example", "lib-q", "1"}, false},
+		{parent, "<artifactId>${artifactId}-l</artifactId>", &Relocation{"com.example", "lib-l", "1"}, true},
 		// a property value is checked as the field's own text is
 		{"<properties><relver>2.0|x</relver></properties>", "<artifactId>new</artifactId><version>${relver}</version>", nil, false},
 		{"<properties><g>com.example&#9;x</g></properties>", "<groupId>${g}</groupId>", nil, false},
 		// a value that cannot be resolved keeps the original, as before
 		{"", "<artifactId>new</artifactId><version>${nope}-new</version>", &Relocation{"com.example", "new", "1"}, false},
 		{"", "<groupId>${nope}</groupId>", nil, false},
+		{"<properties><a>${b}</a><b>${a}</b></properties>", "<artifactId>new</artifactId><version>${a}</version>", &Relocation{"com.example", "new", "1"}, false},
+		{bomb, "<artifactId>new</artifactId><version>${p0}</version>", &Relocation{"com.example", "new", "1"}, false},
 		{parent, "<artifactId>new</artifactId><version>${nope}</version>", &Relocation{"com.example", "new", "1"}, true},
 		{`<parent><groupId>com.example</groupId><artifactId>broken</artifactId><version>1</version></parent>`,
 			"<artifactId>new</artifactId><version>${parentprop}.1</version>", &Relocation{"com.example", "new", "1"}, true},

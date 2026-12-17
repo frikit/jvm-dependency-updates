@@ -1968,14 +1968,17 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 	}
 	// Placeholders are resolved as Maven does, also those mixed with text
 	// (${project.version}-new): from built-in values, the POM's properties
-	// and its parents'. The text around a placeholder must be valid. An
-	// omitted value, or one that cannot be resolved (Maven would keep the
-	// ${...} text), keeps the original.
+	// and its parents'. The text around a placeholder must use only the
+	// characters the field allows (${major}.${minor} is fine). An omitted
+	// value, or one that cannot be resolved (Maven would keep the ${...}
+	// text), keeps the original.
 	ok := true
-	value := func(v, original string, valid func(string) bool) string {
+	value := func(v, original string, chars func(string) bool) string {
 		v = strings.TrimSpace(v)
-		if rest := pomProperty.ReplaceAllString(v, ""); rest != "" && !valid(rest) {
-			ok = false
+		for _, text := range pomProperty.Split(v, -1) {
+			if text != "" && !chars(text) {
+				ok = false
+			}
 		}
 		if v == "" {
 			return original
@@ -1989,9 +1992,9 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		return v
 	}
 	rel := &Relocation{
-		Group:    value(doc.relocation.Group, group, validID),
-		Artifact: value(doc.relocation.Artifact, artifact, validID),
-		Version:  value(doc.relocation.Version, version, validVersion),
+		Group:    value(doc.relocation.Group, group, mavenID.MatchString),
+		Artifact: value(doc.relocation.Artifact, artifact, mavenID.MatchString),
+		Version:  value(doc.relocation.Version, version, versionChars),
 	}
 	if !ok || *rel == (Relocation{group, artifact, version}) || !rel.valid() {
 		return nil, nil
@@ -2014,10 +2017,11 @@ func (r Relocation) valid() bool {
 
 func validID(s string) bool { return s != ".." && mavenID.MatchString(s) }
 
-func validVersion(s string) bool {
-	if s == "" || s == ".." {
-		return false
-	}
+func validVersion(s string) bool { return s != "" && s != ".." && versionChars(s) }
+
+// versionChars reports whether s has only characters Maven allows in a
+// version.
+func versionChars(s string) bool {
 	for _, c := range s {
 		if strings.ContainsRune(`\/:"<>|?*`, c) || !unicode.IsPrint(c) {
 			return false

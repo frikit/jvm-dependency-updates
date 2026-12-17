@@ -285,15 +285,23 @@ func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group,
 	return found, nil
 }
 
+// maxResolved bounds the length of a value while its references are
+// replaced, so that properties that repeat each other cannot grow it
+// without end. No version or coordinate comes near it.
+const maxResolved = 4096
+
 // resolve replaces the ${property} references in value, a value of doc,
 // the POM of group:artifact:version, from the POM and up to four parent
-// POMs in the same repository. It returns "" when a reference cannot be
-// resolved, with the error of a parent POM that could not be read.
+// POMs in the same repository, in Maven's order: project.version and the
+// other project.* and pom.* values first, then the properties, then the
+// unprefixed version, groupId and artifactId. It returns "" when a
+// reference cannot be resolved or the value grows past maxResolved, with
+// the error of a parent POM that could not be read.
 func (c *Client) resolve(ctx context.Context, repo model.Repository, group, artifact, version string, doc *pomDoc, value string) (string, error) {
 	// chain holds the POM and the parents read so far.
 	chain := []*pomDoc{doc}
 	var readErr error
-	lookup := func(name string) (string, bool) {
+	property := func(name string) (string, bool) {
 		for i := 0; ; i++ {
 			if i == len(chain) {
 				last := chain[i-1]
@@ -307,35 +315,60 @@ func (c *Client) resolve(ctx context.Context, repo model.Repository, group, arti
 				}
 				chain = append(chain, parent)
 			}
-			p := chain[i]
-			// Built-in values are the requested POM's, also in a parent's properties.
-			if i == 0 {
-				switch name {
-				case "project.version", "pom.version", "version":
-					return version, true
-				case "project.groupId", "pom.groupId", "groupId":
-					return group, true
-				case "project.artifactId", "pom.artifactId", "artifactId":
-					return artifact, true
-				case "project.parent.version", "parent.version":
-					return p.parent.version, p.parent.version != ""
-				}
-			}
-			if v, ok := p.properties[name]; ok {
+			if v, ok := chain[i].properties[name]; ok {
 				return v, true
 			}
 		}
+	}
+	lookup := func(name string) (string, bool) {
+		// Built-in values are the requested POM's, also in a parent's properties.
+		switch name {
+		case "project.version", "pom.version":
+			return version, true
+		case "project.groupId", "pom.groupId":
+			return group, true
+		case "project.artifactId", "pom.artifactId":
+			return artifact, true
+		case "project.parent.version", "pom.parent.version":
+			return doc.parent.version, doc.parent.version != ""
+		}
+		if v, ok := property(name); ok || readErr != nil {
+			return v, ok
+		}
+		switch name {
+		case "version":
+			return version, true
+		case "groupId":
+			return group, true
+		case "artifactId":
+			return artifact, true
+		case "parent.version":
+			return doc.parent.version, doc.parent.version != ""
+		}
+		return "", false
 	}
 	for range 10 {
 		if !strings.Contains(value, "${") {
 			break
 		}
-		value = pomProperty.ReplaceAllStringFunc(value, func(m string) string {
-			if v, ok := lookup(m[2 : len(m)-1]); ok {
-				return v
+		var b strings.Builder
+		last := 0
+		for _, m := range pomProperty.FindAllStringSubmatchIndex(value, -1) {
+			b.WriteString(value[last:m[0]])
+			if v, ok := lookup(value[m[2]:m[3]]); ok {
+				b.WriteString(v)
+			} else {
+				b.WriteString(value[m[0]:m[1]])
 			}
-			return m
-		})
+			last = m[1]
+			if b.Len() > maxResolved {
+				return "", readErr
+			}
+		}
+		b.WriteString(value[last:])
+		if value = b.String(); len(value) > maxResolved {
+			return "", readErr
+		}
 	}
 	if strings.Contains(value, "${") {
 		return "", readErr
