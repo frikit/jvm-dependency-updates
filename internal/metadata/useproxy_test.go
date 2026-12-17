@@ -41,6 +41,9 @@ func TestIvyJDKRedirectLimit(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s %s %d", tc.client, tc.toolOptions, tc.redirects), func(t *testing.T) {
 			t.Setenv("JAVA_TOOL_OPTIONS", tc.toolOptions)
+			// Ant's own, read after it.
+			t.Setenv("JDK_JAVA_OPTIONS", "")
+			t.Setenv("ANT_OPTS", "")
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n, _ := strconv.Atoi(r.URL.Query().Get("n"))
 				if n < tc.redirects {
@@ -104,6 +107,8 @@ func TestIvyJDKRedirectLimitFromSbt(t *testing.T) {
 func TestIvyJDKRedirectBudgetCountsAuth(t *testing.T) {
 	unsetRepoEnv(t, "corp")
 	t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.maxRedirects=3")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("ANT_OPTS", "")
 	creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "iu", Password: "ip", Ivy: true, Source: "ivysettings.xml"}}
 	for _, tc := range []struct {
 		client           string

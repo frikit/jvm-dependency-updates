@@ -50,6 +50,11 @@ func TestMavenSettingsInterpolation(t *testing.T) {
 			env: map[string]string{"MAVEN_ARGS": "-s ${session.rootDirectory}/r.xml"}, want: "mod/${session.rootDirectory}/r.xml"},
 		{name: "MAVEN_BASEDIR", module: true, files: map[string]string{"b/.mvn/jvm.config": "-Dsd=@b\n", ".mvn/jvm.config": "-Dsd=@p\n"},
 			env: map[string]string{"MAVEN_BASEDIR": "@b", "MAVEN_ARGS": "-s ${sd}/s.xml"}, want: "b/s.xml"},
+		{name: "user.home from MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Duser.home=@h", "MAVEN_ARGS": "-s ${user.home}/s.xml"}, want: "h/s.xml"},
+		{name: "a cycle stays", env: map[string]string{"MAVEN_ARGS": "-Da=x${b} -Db=${a} -s ${a}/s.xml"}, want: "x${a}/s.xml"},
+		// Ten names, each named ten times by the one before: expanded once
+		// each, and cut at 64 KiB.
+		{name: "many references", env: map[string]string{"MAVEN_ARGS": "-Dp0=${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1} -Dp1=${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2} -Dp2=${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3} -Dp3=${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4} -Dp4=${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5} -Dp5=${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6} -Dp6=${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7} -Dp7=${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8} -Dp8=${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9} -Dp9=${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10} -Dp10=${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11} -Dp11=${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12} -Dp12=y -s ${p0}/s.xml"}, want: "*"},
 		{name: "3.9.1 expands nothing", version: "3.9.1", env: map[string]string{"SDIR": "@s", "MAVEN_ARGS": "-s ${env.SDIR}/s.xml"}, want: "${env.SDIR}/s.xml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +77,12 @@ func TestMavenSettingsInterpolation(t *testing.T) {
 				version = "3.9.9"
 			}
 			env := mavenEnv{getenv: func(k string) string { return at(tc.env[k]) }, lookPath: noMvn, version: version, goos: tc.goos}
+			if tc.want == "*" {
+				if got := mavenSettingsFiles(true, dir, home, env).user; len(got) > 70<<10 || !strings.Contains(got, "yyyyyyyyyy") {
+					t.Errorf("user settings of %d bytes: %.80q", len(got), got)
+				}
+				return
+			}
 			want := filepath.Join(root, filepath.FromSlash(tc.want))
 			if got := mavenSettingsFiles(true, dir, home, env); got.user != want {
 				t.Errorf("user settings %q, want %q", got.user, want)
@@ -139,10 +150,18 @@ func TestMavenArgsGlob(t *testing.T) {
 		{name: "3.10.3 does not", env: mavenEnv{version: "3.10.3"}, value: "-s s*.xml", want: "s*.xml"},
 		{name: "the wrapper does", env: mavenEnv{version: "3.10.3", config: true}, value: "-s s*.xml", want: "s.xml"},
 		{name: "not on Windows", env: mavenEnv{version: "3.9.9", goos: "windows"}, value: "-s s*.xml", want: "s*.xml"},
+		// sh leaves out names that start with a dot.
+		{name: "hidden", env: mavenEnv{version: "3.9.9"}, value: "-s *.xml", want: "s.xml", matches: []string{".a.xml", "s.xml"}},
+		// The second name is an argument of its own for Maven.
+		{name: "two names", env: mavenEnv{version: "3.9.9"}, value: "-s *.xml -B", want: "s.xml", rest: "t.xml -B", matches: []string{"s.xml", "t.xml"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, home := t.TempDir(), t.TempDir()
-			writeFiles(t, dir, map[string]string{"s.xml": "<settings/>"})
+			files := map[string]string{"s.xml": "<settings/>"}
+			for _, m := range tc.matches {
+				files[m] = "<settings/>"
+			}
+			writeFiles(t, dir, files)
 			name := "MAVEN_ARGS"
 			if tc.env.config {
 				name = "MAVEN_CONFIG"

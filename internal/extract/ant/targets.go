@@ -215,6 +215,8 @@ type plan struct {
 	steps []step
 	order []*target
 	ivy   int
+	// reached is whether a target that uses an Ivy task runs.
+	reached bool
 }
 
 type step struct {
@@ -243,15 +245,26 @@ func (b *build) plan() (plan, bool) {
 	if t := b.targets[b.defaultTarget]; t != nil {
 		roots = append([]*target{t}, roots...)
 	}
-	var order []*target
+	// The first root whose run reaches a target that uses an Ivy task, its
+	// if and unless holding; else the first whose order holds one.
+	var fallback *plan
 	for _, r := range roots {
 		o := b.runOrder(r)
-		if slices.ContainsFunc(o, func(t *target) bool { return slices.Contains(ivyTargets, t) }) {
-			order = o
-			break
+		if !slices.ContainsFunc(o, func(t *target) bool { return slices.Contains(ivyTargets, t) }) {
+			continue
+		}
+		pl, ok := b.planFor(o, ivyTargets)
+		if ok && pl.reached {
+			return pl, true
+		}
+		if fallback == nil {
+			fallback = &pl
 		}
 	}
-	if pl, ok := b.planFor(order, ivyTargets); ok {
+	if fallback != nil && fallback.ivy >= 0 {
+		return *fallback, true
+	}
+	if pl, ok := b.planFor(nil, ivyTargets); ok {
 		return pl, true
 	}
 	first := -1
@@ -278,12 +291,12 @@ func (b *build) plan() (plan, bool) {
 // ends it.
 func (b *build) planFor(order, ivyTargets []*target) (plan, bool) {
 	pl := plan{order: order, ivy: -1}
-	ran := map[*node]bool{}
+	var ran []*node
 	add := func(d located, in *node) {
 		pl.steps = append(pl.steps, step{d, b.props.ran(ran, in, d.n.offset)})
 	}
 	for _, d := range b.taskdefs {
-		if topLevel(d.n) {
+		if topLevel(runsAs(d.n)) {
 			add(d, nil)
 		}
 	}
@@ -300,8 +313,9 @@ func (b *build) planFor(order, ivyTargets []*target) (plan, bool) {
 				add(d, t.n)
 			}
 		}
-		ran[t.n] = true
+		ran = append(ran, t.n)
 		if stop >= 0 {
+			pl.reached = true
 			break
 		}
 	}
@@ -318,6 +332,20 @@ func (b *build) planFor(order, ivyTargets []*target) (plan, bool) {
 		pl.ivy = resolve
 	}
 	return pl, pl.ivy >= 0
+}
+
+// runsAs is the task that runs n: n itself, or for an element nested in
+// a task (<xslt><factory><attribute>, <condition><scriptcondition>) that
+// task, the outermost below a project, target, sequential or parallel.
+func runsAs(n *node) *node {
+	for n.parent != nil {
+		switch n.parent.name {
+		case "project", "target", "sequential", "parallel":
+			return n
+		}
+		n = n.parent
+	}
+	return n
 }
 
 // firstIvyTask is where the first Ivy task in n starts.

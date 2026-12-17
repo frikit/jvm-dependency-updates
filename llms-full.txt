@@ -1837,7 +1837,8 @@ files, as Maven reads them:
   `${maven.multiModuleProjectDirectory}` (the base folder below),
   `${user.home}` and `${user.dir}`; then `${env.NAME}` for an environment
   variable (upper-case names only on Windows). A name none of them has stays
-  as written. An older Maven takes the path as written, a folder named
+  as written, and so does one whose value names itself; jvmup stops a
+  value from growing past 64 KiB. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
   `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
@@ -1967,8 +1968,10 @@ Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
 rest of the command line, which no file is, and Maven stops. Those
 unquoted scripts (Maven 3 before 3.10.1, and the wrapper's `mvnw`) also
 let the shell expand `*`, `?` and `[...]` in the variable against the
-folder Maven runs in: `-s conf/*.xml` names the file it matches, and stays
-as written when it matches none. jvmup reads both the same way (observed
+folder Maven runs in: `-s conf/*.xml` names the first file it matches,
+the others following as arguments of their own, leaves out names that
+start with a dot unless the pattern does, and stays as written when it
+matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
 
 #### How `.mvn/maven.config` is read
@@ -2641,10 +2644,10 @@ own, and jvmup sends it the same way: see
   those in targets as Ant runs the targets: each target's `depends`
   first, left to right and depth first, and only targets that run, those
   the default target runs when it runs a target that uses an Ivy task,
-  else those the first target that uses an Ivy task runs, up to the first
+  else those of the first target that uses an Ivy task and runs, up to the first
   Ivy task, skipping a target whose `if` or `unless` does not hold with
   the properties set outside targets and in the targets that ran before
-  it (an imported target that the main file overrides is not run; an
+  it, in the order they ran, the first that sets one winning (an imported target that the main file overrides is not run; an
   included file's targets carry its prefix, nested includes both,
   `outer.inner.name`). Of the definitions that run, the last one counts,
   since it replaces the tasks an earlier one defined; one in a target that
@@ -2659,7 +2662,8 @@ own, and jvmup sends it the same way: see
   `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
   `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
   `classpathref`, and XSLT's `<factory><attribute
-  classloaderforpath="id">`, also make when they run. A definition with
+  classloaderforpath="id">`, also make when they run, also outside
+  targets (in a `<condition>`, say), but not in a `<macrodef>`. A definition with
   the same `loaderref` in a target Ant does not run by default, whose
   class path would give Ivy the other client, gets a warning: run by name
   first (`ant other …`), it makes the loader. When the

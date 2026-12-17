@@ -35,15 +35,25 @@ func (p *props) define(name, value string) {
 	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at})
 }
 
-// ran returns the properties set once the targets ran says ran have run,
-// and, of target in, those set before at: those set outside targets, and
-// in a target only once it runs, up to where it is (#97).
-func (p *props) ran(ran map[*node]bool, in *node, at int64) *props {
+// ran returns the properties set once the targets in ran have run, in
+// that order, and, of target in, those set before at: first those set
+// outside targets, then those of each target in the order it ran, since
+// the first that sets a property wins (#97).
+func (p *props) ran(ran []*node, in *node, at int64) *props {
 	q := &props{}
-	for _, s := range p.sources {
-		if s.target == nil || ran[s.target] || s.target == in && s.at < at {
-			q.sources = append(q.sources, s)
+	add := func(keep func(propSource) bool) {
+		for _, s := range p.sources {
+			if keep(s) {
+				q.sources = append(q.sources, s)
+			}
 		}
+	}
+	add(func(s propSource) bool { return s.target == nil })
+	for _, t := range ran {
+		add(func(s propSource) bool { return s.target == t })
+	}
+	if in != nil {
+		add(func(s propSource) bool { return s.target == in && s.at < at })
 	}
 	return q
 }

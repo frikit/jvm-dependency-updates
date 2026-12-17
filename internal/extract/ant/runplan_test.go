@@ -107,6 +107,19 @@ func TestIvyLoaderIfProperties(t *testing.T) {
 			}
 		})
 	}
+	// Of two targets that set a property, the one that runs first wins,
+	// wherever it is written.
+	for _, tc := range []struct{ depends, want string }{
+		{"dep,x", model.ClientIvyHTTPClient},
+		{"x,dep", model.ClientIvy},
+	} {
+		build := planProject(`default="r"`, `<target name="x"><property name="cp" value="lib/ivy.jar"/></target>`+
+			`<target name="dep"><property name="cp" value="lib/ivy.jar:lib/httpclient.jar"/></target>`+
+			`<target name="r" depends="`+tc.depends+`"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}"/>`+ivyUse+`</target>`)
+		if got, _ := planClient(t, build, nil); got != tc.want {
+			t.Errorf("depends %s: client %q, want %q", tc.depends, got, tc.want)
+		}
+	}
 	// In the same target, a property counts for a definition written after
 	// it, here in a fileset's include if.
 	fileset := `<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant"><classpath><fileset dir="lib">` +
@@ -145,6 +158,12 @@ func TestIvyLoaderScriptAndXSLT(t *testing.T) {
 			model.ClientIvy},
 		{"xslt", planProject(`default="r"`, reuse+cp+`<target name="setup"><xslt in="a.xml" out="b.xml" style="s.xsl" failOnError="false"><factory><attribute name="x" classloaderforpath="cp"/></factory></xslt></target><target name="r" depends="setup">`+ivy+ivyUse+`</target>`),
 			model.ClientIvy},
+		{"xslt at the top level", planProject(`default="r"`, reuse+cp+`<xslt in="a.xml" out="b.xml" style="s.xsl" failOnError="false"><factory><attribute name="x" classloaderforpath="cp"/></factory></xslt><target name="r">`+ivy+ivyUse+`</target>`),
+			model.ClientIvy},
+		{"scriptcondition at the top level", planProject(`default="r"`, reuse+cp+`<condition property="c"><scriptcondition language="groovy" classpathref="cp">x</scriptcondition></condition><target name="r">`+ivy+ivyUse+`</target>`),
+			model.ClientIvy},
+		{"xslt in a macrodef", planProject(`default="r"`, reuse+cp+`<macrodef name="m"><sequential><xslt in="a.xml" out="b.xml" style="s.xsl"><factory><attribute name="x" classloaderforpath="cp"/></factory></xslt></sequential></macrodef><target name="r">`+ivy+ivyUse+`</target>`),
+			model.ClientIvyHTTPClient},
 		{"xslt without ant.reuse.loader", planProject(`default="r"`, cp+`<target name="setup"><xslt in="a.xml" out="b.xml" style="s.xsl"><factory><attribute name="x" classloaderforpath="cp"/></factory></xslt></target><target name="r" depends="setup">`+ivy+ivyUse+`</target>`),
 			model.ClientIvyHTTPClient},
 	} {
@@ -188,5 +207,14 @@ func TestIvyLoaderRunByName(t *testing.T) {
 				t.Errorf("warnings %q, want the warning: %v", warnings, tc.warn)
 			}
 		})
+	}
+}
+
+// Without a default target, the first target that uses an Ivy task and
+// runs: one whose if does not hold is passed over for the next.
+func TestIvyPlanSkipsTargetThatDoesNotRun(t *testing.T) {
+	build := planProject(``, `<target name="a" if="not.set">`+hcDef+ivyUse+`</target><target name="b">`+jdkDef+ivyUse+`</target>`)
+	if got, _ := planClient(t, build, nil); got != model.ClientIvy {
+		t.Errorf("client %q", got)
 	}
 }

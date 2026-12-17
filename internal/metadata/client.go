@@ -1365,7 +1365,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u *url.URL, resp *http.Response, cred server, note string) (_ *http.Response, hint string, err error) {
 	// The JDK and sbt's Ivy answer a challenge for UTF-8 with UTF-8.
 	if resp.StatusCode == http.StatusUnauthorized && cred.sends() {
-		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2); changed {
+		// The JDK counts this 401 too against its redirect limit (#97).
+		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2); changed && jdkHop(ctx, c.maxRedirects(repo)) {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if resp, err = c.send(ctx, utf, u, cred); err != nil {

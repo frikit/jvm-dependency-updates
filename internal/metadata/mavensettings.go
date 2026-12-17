@@ -106,8 +106,8 @@ func (e mavenEnv) splitEnvArgs(s, dir string) []argToken {
 
 // globArgs expands the file name patterns (*, ? and [...]) in args as sh
 // does for an unquoted variable, against dir: a word that names files
-// becomes their names, sorted, and stays as written when it names none.
-// raw keeps the word as written, for the launcher to expand again.
+// becomes their names, sorted, without those that start with a dot where
+// the pattern does not, and stays as written when it names none.
 func globArgs(args []argToken, dir string) []argToken {
 	var out []argToken
 	for _, a := range args {
@@ -120,26 +120,40 @@ func globArgs(args []argToken, dir string) []argToken {
 			pattern = filepath.Join(dir, pattern)
 		}
 		matches, _ := filepath.Glob(pattern)
+		matches = slices.DeleteFunc(matches, func(m string) bool { return dotHidden(pattern, m) })
 		if len(matches) == 0 {
 			out = append(out, a)
 			continue
 		}
-		for i, m := range matches {
+		for _, m := range matches {
 			if !filepath.IsAbs(a.value) {
 				if rel, err := filepath.Rel(dir, m); err == nil {
 					m = rel
 				}
 			}
-			raw := a.raw
-			if i > 0 {
-				// The launcher expands the word again; the other names
-				// come from it.
-				raw = ""
-			}
-			out = append(out, argToken{m, raw})
+			// Each name stands for itself: -s may take the first and leave
+			// the others to Maven.
+			out = append(out, argToken{m, m})
 		}
 	}
 	return out
+}
+
+// dotHidden reports whether the name match of the pattern has a part
+// that starts with a dot where the pattern's part does not: sh leaves such
+// names out ("*" does not match ".x").
+func dotHidden(pattern, match string) bool {
+	p := strings.Split(filepath.ToSlash(pattern), "/")
+	m := strings.Split(filepath.ToSlash(match), "/")
+	if len(p) != len(m) {
+		return false
+	}
+	for i := range p {
+		if strings.HasPrefix(m[i], ".") && !strings.HasPrefix(p[i], ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanTokens is cleanArgs for arguments as written: an argument that
@@ -805,29 +819,50 @@ func mavenConfigFile(dir string, env mavenEnv) []string {
 // from a module) (#97).
 func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) func(string) string {
 	system := map[string]jvmProperty{}
+	// The JVM's own, which -D options replace; the launcher's last.
+	system["user.home"] = jvmProperty{value: home}
+	system["user.dir"] = jvmProperty{value: dir}
 	addJVMProperties(system, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "")
 	if text, ok := jvmConfig(dir, env); ok {
 		addJVMProperties(system, jvmArgs(text), "")
 	}
 	addJVMProperties(system, jvmArgs(env.getenv("MAVEN_OPTS")), "")
 	system["maven.multiModuleProjectDirectory"] = jvmProperty{value: env.baseDir(dir)}
-	system["user.home"] = jvmProperty{value: home}
-	system["user.dir"] = jvmProperty{value: dir}
 	user := defines(append(append([]string(nil), config...), cli...))
 	root := mvnFolder(dir)
-	var expand func(s string, depth int) string
-	lookup := func(name string, depth int) (string, bool) {
+	// A value that names itself stays as written there, each name is
+	// expanded once, and a value stops growing at 64 KiB: a few lines that
+	// name each other many times over cannot exhaust memory (#97).
+	const maxExpanded = 64 << 10
+	var expand func(s string) string
+	done := map[string]string{}
+	active := map[string]bool{}
+	lookup := func(name string) (string, bool) {
 		switch name {
 		case "session.topDirectory":
 			return dir, dir != ""
 		case "session.rootDirectory":
 			return root, root != ""
 		}
-		if v, ok := user[name]; ok {
-			return expand(v, depth+1), true
+		if v, ok := done[name]; ok {
+			return v, true
 		}
-		if p, ok := system[name]; ok {
-			return expand(p.value, depth+1), true
+		v, ok := user[name]
+		if !ok {
+			var p jvmProperty
+			if p, ok = system[name]; ok {
+				v = p.value
+			}
+		}
+		if ok {
+			if active[name] {
+				return "", false
+			}
+			active[name] = true
+			v = expand(v)
+			delete(active, name)
+			done[name] = v
+			return v, true
 		}
 		if n, ok := strings.CutPrefix(name, "env."); ok && (env.goos != "windows" || n == strings.ToUpper(n)) {
 			if v := env.getenv(n); v != "" {
@@ -836,12 +871,9 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) fun
 		}
 		return "", false
 	}
-	expand = func(s string, depth int) string {
-		if depth > 10 {
-			return s
-		}
+	expand = func(s string) string {
 		var b strings.Builder
-		for {
+		for b.Len() <= maxExpanded {
 			start := strings.Index(s, "${")
 			if start < 0 {
 				break
@@ -852,7 +884,7 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) fun
 			}
 			end += start + 2
 			b.WriteString(s[:start])
-			if v, ok := lookup(s[start+2:end], depth); ok {
+			if v, ok := lookup(s[start+2 : end]); ok && b.Len()+len(v) <= maxExpanded {
 				b.WriteString(v)
 			} else {
 				b.WriteString(s[start : end+1])
@@ -862,7 +894,7 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) fun
 		b.WriteString(s)
 		return b.String()
 	}
-	return func(s string) string { return expand(s, 0) }
+	return expand
 }
 
 // readsMvnDir reports whether the Maven of that version reads
