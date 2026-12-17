@@ -480,6 +480,16 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 		{"named, the target's only", "named", "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
 		// Gradle gets the entry of the repository's host only.
 		{"gradle, the target's only", "named", "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		// The gradle resolver and the maven resolver before 7.1 bind it to
+		// that host: another host gets nothing, even with an entry of its
+		// own; Gradle binds it to the port the repository's URL names,
+		// maven-resolver 1.9 to any port (#90; observed with Gradle 9.9.4).
+		{"gradle, named, both", "named", origin + "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"7.0, named, both", "named", origin + "machine localhost login lu password lp\n", "maven", "7.0", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"gradle, same", "same", origin, "gradle", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"7.0, same", "same", origin, "maven", "7.0", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"gradle, away: another port", "away", origin, "gradle", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"7.0, away: another port", "away", origin, "maven", "7.0", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFiles(t, home, map[string]string{".netrc": tc.netrc})
@@ -495,6 +505,38 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 				t.Errorf("sent %q, want %q", sent, tc.want)
 			}
 		})
+	}
+}
+
+// Where the gradle resolver and the maven resolver before 7.1 send the
+// ~/.netrc entry of the repository's host after a redirect: Gradle on the
+// port the repository's URL names, any port when it names none (observed
+// with Gradle 9.9.4: http://a/m2/ sent it to http://a:8081/,
+// http://a:8080/m2/ did not), maven-resolver 1.9 on any port; any scheme,
+// the host's case ignored, never another host (#90).
+func TestNetrcBound(t *testing.T) {
+	for _, tc := range []struct {
+		resolver, repo, at string
+		want               bool
+	}{
+		{"gradle", "http://a.example/m2/", "http://a.example:8081/x", true},
+		{"gradle", "http://a.example/m2/", "https://A.EXAMPLE/x", true},
+		{"gradle", "http://a.example:8080/m2/", "http://a.example:8081/x", false},
+		{"gradle", "http://a.example:8080/m2/", "http://A.example:8080/x", true},
+		{"gradle", "http://a.example:80/m2/", "http://a.example/x", true},
+		{"gradle", "http://a.example:080/m2/", "http://a.example/x", true},
+		{"gradle", "https://a.example:443/m2/", "http://a.example/x", false},
+		{"gradle", "http://a.example/m2/", "http://b.example/x", false},
+		{"maven", "http://a.example:8080/m2/", "https://a.example:8443/x", true},
+		{"maven", "http://a.example/m2/", "http://b.example/x", false},
+	} {
+		c := &Client{}
+		c.settings.bazel = &bazelSetup{resolver: tc.resolver}
+		repo, _ := url.Parse(tc.repo)
+		at, _ := url.Parse(tc.at)
+		if got := c.netrcBound(repo, at); got != tc.want {
+			t.Errorf("%s: %s to %s: %v, want %v", tc.resolver, tc.repo, tc.at, got, tc.want)
+		}
 	}
 }
 

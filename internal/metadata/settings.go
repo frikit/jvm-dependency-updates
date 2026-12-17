@@ -82,7 +82,9 @@ type server struct {
 	// Bazel's maven and gradle resolvers (the JDK's HttpClient, Gradle).
 	afterBasic bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
-	// redirect, the entry of the host that asks answers.
+	// redirect, the entry of the host that asks answers for the maven
+	// resolver from 7.1, this one only where it is bound for the others
+	// (Client.netrcBound).
 	netrcHost bool
 }
 

@@ -913,16 +913,42 @@ func (c *Client) ivyJDK(repo model.Repository) bool {
 // the default port of the scheme included: RFC 9110's protection space of
 // credentials that belong to a URL.
 func sameOrigin(a, b *url.URL) bool {
-	port := func(u *url.URL) string {
-		if p := u.Port(); p != "" {
-			return p
-		}
-		if strings.EqualFold(u.Scheme, "https") {
-			return "443"
-		}
-		return "80"
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && urlPort(a) == urlPort(b)
+}
+
+// urlPort is the port of u, the default port of its scheme when it names
+// none.
+func urlPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
 	}
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+// netrcBound reports whether rules_jvm_external's gradle resolver, or its
+// maven resolver before 7.1, sends the ~/.netrc entry of the repository
+// at u to at, which answered a request for u with a 401 after a redirect.
+// They give the repository the entry of its host, and their Apache
+// HttpClient 4 binds it to that host, in any scheme: Gradle on the port
+// the repository's URL names, any port when it names none
+// (HttpClientConfigurer.useCredentials with the URL's host and port in
+// Gradle 8.13 and 9.5; observed with Gradle 9.9.4 through a logging
+// server), maven-resolver 1.9 on any port (HttpTransporter's AuthScope
+// with ANY_PORT in 1.9.27, which rules_jvm_external 7.0 uses). Another
+// host gets nothing, also when it has an entry of its own.
+func (c *Client) netrcBound(u, at *url.URL) bool {
+	if !strings.EqualFold(u.Hostname(), at.Hostname()) {
+		return false
+	}
+	if b := c.settings.bazel; b == nil || b.resolver != "gradle" || u.Port() == "" {
+		return true
+	}
+	want, err := strconv.Atoi(u.Port())
+	got, _ := strconv.Atoi(urlPort(at))
+	return err == nil && want == got
 }
 
 // get requests u from repository repo, as getOnce, again for as long as
@@ -1141,8 +1167,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// HttpClient answer the request that got it. The userinfo goes
 		// only to the scheme, host and port the repository names (RFC
 		// 9110's protection space): after a redirect elsewhere, jvmup
-		// sends nothing. The resolvers answer with the ~/.netrc entry of
-		// the host that asks, if it has one (resolverNetrc).
+		// sends nothing. From 7.1 the maven resolver answers with the
+		// ~/.netrc entry of the host that asks, if it has one
+		// (resolverNetrc); the gradle resolver and the maven resolver
+		// before 7.1 with the entry of the repository's host, only where
+		// their HTTP client binds it (netrcBound).
 		w0 := w
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
@@ -1158,7 +1187,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			if hops > 0 && (!jdkNetrc || sameOrigin(at, u) || hops > maxCoursierHops) {
 				break
 			}
-			if cred.netrcHost || netrcAsked || hops > 0 {
+			if jdkNetrc && (cred.netrcHost || netrcAsked || hops > 0) {
 				var ok bool
 				if cred, ok = c.settings.resolverNetrc(at); !ok {
 					break
@@ -1166,7 +1195,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				if cred.Password != "" {
 					redact.Credentials(cred.Username, cred.Password)
 				}
-			} else if !sameOrigin(at, u) {
+			} else if cred.netrcHost && !c.netrcBound(u, at) || !cred.netrcHost && !sameOrigin(at, u) {
 				cred = server{}
 				break
 			}
