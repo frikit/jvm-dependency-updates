@@ -104,6 +104,9 @@ func TestMavenSettingsFiles(t *testing.T) {
 		{name: "3.10.0: quotes kept", maven: true, version: "3.10.0",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
 			want: want{user: `build:"a`}},
+		{name: "4.0.0-rc-7: quotes kept", maven: true, version: "4.0.0-rc-7",
+			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
+			want: want{user: `build:"a`}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
 			want:  want{user: "home:.m2/settings.xml"}},
@@ -192,9 +195,10 @@ func TestJARWrapperMavenConfig(t *testing.T) {
 }
 
 // A JAR-based wrapper's mvnw reads .mvn/jvm.config itself for every Maven
-// version, and replaces no ${MAVEN_PROJECTBASEDIR} in it, unlike Maven's
-// mvn script, which reads it from Maven 3.3.1 (checked with Maven 3.2.5 and
-// 3.9.9 under maven-wrapper 3.3.2, and Maven 3.10.3's mvn) (#70).
+// version, and replaces no ${MAVEN_PROJECTBASEDIR} in it; Maven's mvn script
+// reads it from Maven 3.3.1, and replaces it from 3.10.0 (checked with Maven
+// 3.2.5 and 3.9.9 under maven-wrapper 3.3.2, and Maven 3.3.9, 3.9.9, 3.10.0
+// and 3.10.3's mvn) (#70).
 func TestJARWrapperJVMConfig(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml\n-DsocksProxyHost=socks.example\n-Dbase=$MAVEN_PROJECTBASEDIR/x"})
@@ -207,7 +211,9 @@ func TestJARWrapperJVMConfig(t *testing.T) {
 		{"3.2.5", true, "$MAVEN_PROJECTBASEDIR/x", "${MAVEN_PROJECTBASEDIR}/sec.xml"},
 		{"3.9.9", true, "$MAVEN_PROJECTBASEDIR/x", "${MAVEN_PROJECTBASEDIR}/sec.xml"},
 		{"3.2.5", false, "", ""},
-		{"3.9.9", false, dir + "/x", dir + "/sec.xml"},
+		{"3.9.9", false, "$MAVEN_PROJECTBASEDIR/x", "${MAVEN_PROJECTBASEDIR}/sec.xml"},
+		{"3.10.0", false, dir + "/x", dir + "/sec.xml"},
+		{"", false, dir + "/x", dir + "/sec.xml"},
 	} {
 		env := mavenEnv{config: tc.config, goos: "linux", version: tc.version, getenv: none}
 		inv := readMavenInvocation(dir, env)

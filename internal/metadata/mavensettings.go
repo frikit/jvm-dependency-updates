@@ -78,19 +78,20 @@ func (e mavenEnv) envArgs() ([]argToken, string) {
 
 // splitEnvArgs splits MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based wrapper,
 // as the launcher puts it on Maven's command line: the mvn script of Maven
-// 3.10.1 and later parses quotes in MAVEN_ARGS, earlier ones and the
-// wrapper's mvnw (maven-wrapper 3.3.2, $MAVEN_CONFIG) split at white space
-// (checked with the scripts of Maven 3.9.16, 3.10.0, 3.10.1 and 3.10.3, and
-// with Maven 3.9.9 and 3.10.3: MAVEN_ARGS='-s "/a b/s.xml"') (#70).
+// 3.10.1 and later 3.x parses quotes in MAVEN_ARGS, earlier ones, Maven
+// 4.0.0-rc-7's and the wrapper's mvnw (maven-wrapper 3.3.2, $MAVEN_CONFIG)
+// split at white space (checked with the scripts of Maven 3.9.16, 3.10.0,
+// 3.10.1, 3.10.3 and 4.0.0-rc-7, and with Maven 3.9.9 and 3.10.3:
+// MAVEN_ARGS='-s "/a b/s.xml"') (#70).
 func (e mavenEnv) splitEnvArgs(s string) []argToken {
 	return splitMavenArgs(s, e.goos, !e.config && parsesQuotes(e.version))
 }
 
 // parsesQuotes reports whether the Unix mvn script of the Maven version
-// parses quotes in MAVEN_ARGS, as 3.10.1 and later do; an unknown version
-// is taken as a current one.
+// parses quotes in MAVEN_ARGS, as 3.10.1 and later 3.x do, not Maven 4; an
+// unknown version is taken as a current one.
 func parsesQuotes(mavenVersion string) bool {
-	return mavenVersion == "" || version.Compare(mavenVersion, "3.10.1") >= 0
+	return mavenVersion == "" || version.Compare(mavenVersion, "3.10.1") >= 0 && version.Compare(mavenVersion, "4.0.0-alpha-1") < 0
 }
 
 // envArgValues are the values of envArgs.
@@ -626,11 +627,12 @@ func interpolatesArgs(mavenVersion string) bool {
 
 // jvmConfig returns the options of .mvn/jvm.config in dir as Maven's JVM
 // gets them, false when it does not: the mvn script of Maven 3.3.1 and
-// later reads the file and replaces ${MAVEN_PROJECTBASEDIR} and
-// $MAVEN_PROJECTBASEDIR in it; a JAR-based wrapper's mvnw and mvnw.cmd read
-// it themselves for every Maven version and replace nothing (maven-wrapper
-// 3.3.2; checked with Maven 3.2.5 and 3.9.9 under that wrapper and with
-// Maven 3.10.3's mvn) (#70).
+// later reads the file, and from 3.10.0 (mvn and mvn.cmd; Maven 4's own
+// parser too) replaces ${MAVEN_PROJECTBASEDIR} and $MAVEN_PROJECTBASEDIR in
+// it; a JAR-based wrapper's mvnw and mvnw.cmd read it themselves for every
+// Maven version and replace nothing (maven-wrapper 3.3.2). Checked with
+// Maven 3.2.5 and 3.9.9 under that wrapper, and Maven 3.3.9, 3.9.9, 3.10.0
+// and 3.10.3's mvn (#70).
 func jvmConfig(dir string, env mavenEnv) (string, bool) {
 	if dir == "" || !env.config && !readsMvnDir(env.version) {
 		return "", false
@@ -639,7 +641,7 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if env.config {
+	if env.config || env.version != "" && version.Compare(env.version, "3.10.0") < 0 {
 		return string(data), true
 	}
 	return strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data)), true
