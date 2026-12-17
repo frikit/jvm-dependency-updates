@@ -1788,7 +1788,12 @@ it with the main build's settings, so the export fails), or one that only
 `:help` configures and that failed after the main build reported (the
 export is kept, with a warning); then only what those builds read is
 masked, not what the main build reads, and the line at the end names them
-(`jvmup: Gradle failed before included build lib reported ...`). A stopped
+(`jvmup: Gradle failed before included build lib reported ...`). An
+included build whose settings had run when the main build failed in its
+own configuration did not fail: what it reads is masked too, but the line
+does not name it (`jvmup: Gradle failed before it reported ...`). A build
+is matched to its export by its settings directory, also when its settings
+script moves its root project (`rootProject.projectDir = file("core")`). A stopped
 run's error names the stop (`context canceled`), not the signal that ended
 the tool. jvmup then also masks the values that the build definition reads
 by a literal name:

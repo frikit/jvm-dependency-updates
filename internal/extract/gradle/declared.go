@@ -15,6 +15,11 @@ import (
 type exportExtras struct {
 	// BuildDirectories are the settings directory and every project directory.
 	BuildDirectories []string `json:"buildDirectories"`
+	// SettingsDir is the build's settings directory, which its includer's
+	// IncludedBuilds and Gradle's started-<hash>.json name: its root
+	// project may live elsewhere (rootProject.projectDir = file("core")).
+	// When it is absent, the root project's directory stands for it.
+	SettingsDir string `json:"settingsDir"`
 	// IncludedBuilds are the builds this build includes, by name and directory.
 	IncludedBuilds []includedBuild `json:"includedBuilds"`
 	// ForcedBuilds are the included builds that only jvmup's request for

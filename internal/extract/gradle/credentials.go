@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -65,12 +64,8 @@ func readEntries(dir, pattern string) (entries []repoCredential, ok bool) {
 // readFiles reads the files in dir that match pattern, each a JSON list of
 // T. ok is false when one could not be read or decoded.
 func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
-	files, err := filepath.Glob(filepath.Join(dir, pattern))
-	if err != nil {
-		return nil, false
-	}
 	ok = true
-	for _, file := range files {
+	for _, file := range matchingFiles(dir, pattern) {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			ok = false
@@ -217,7 +212,7 @@ type credentialProblem struct {
 // problemWarnings reads the problems files in dir and turns them into
 // warnings for the Gradle version that wrote them.
 func problemWarnings(dir, gradleVersion string) []string {
-	files, _ := filepath.Glob(filepath.Join(dir, "problems*.json"))
+	files := matchingFiles(dir, "problems*.json")
 	what := "Gradle"
 	if gradleVersion != "" {
 		what += " " + gradleVersion

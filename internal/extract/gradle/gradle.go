@@ -96,7 +96,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// that wrote no export reported nothing (its settings script failed
 	// while Gradle configured the main build's settings, or a build that
 	// only jvmup's :help configures failed): what those read is masked,
-	// but not what the main build reads.
+	// but not what the main build reads. The note names only those that
+	// did not finish without a failure of their own (unreportedBuilds).
 	var unreported string
 	if runErr != nil {
 		if ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile)) {

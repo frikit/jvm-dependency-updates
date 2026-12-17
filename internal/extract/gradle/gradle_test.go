@@ -276,11 +276,15 @@ func TestUnreportedIncludedBuild(t *testing.T) {
 
 // The builds that Gradle started to configure and that wrote no export,
 // named as the main build's export names them, else after their
-// directory, or buildSrc, also in a folder whose name holds [ ] (#101).
+// directory, or buildSrc, also in a folder whose name holds [ ] (#101). A
+// build exported with its root project moved is matched by its settings
+// directory; one that finished without a failure of its own is masked but
+// not named (#117).
 func TestUnreportedBuilds(t *testing.T) {
 	// A folder name that filepath.Glob would read as a pattern.
 	out, base := filepath.Join(t.TempDir(), "team[1]"), t.TempDir()
 	done, renamed, other, buildSrc := filepath.Join(base, "done"), filepath.Join(base, "renamed"), filepath.Join(base, "other"), filepath.Join(base, "app", "buildSrc")
+	moved, quiet := filepath.Join(base, "moved"), filepath.Join(base, "quiet")
 	write := func(name string, v any) {
 		data, err := json.Marshal(v)
 		if err != nil {
@@ -288,10 +292,13 @@ func TestUnreportedBuilds(t *testing.T) {
 		}
 		writeFile(t, filepath.Join(out, name), string(data))
 	}
-	for i, d := range []string{done, renamed, other, buildSrc} {
+	for i, d := range []string{done, renamed, other, buildSrc, moved, quiet} {
 		write(fmt.Sprintf("started-%d.json", i), map[string]string{"dir": d})
 	}
 	write("started-bad.json", map[string]string{})
+	write("finished-5.json", map[string]string{"dir": quiet})
+	write("nested-1.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": filepath.Join(moved, "core"), "settingsDir": moved,
+		"modules": []map[string]string{{"name": ":"}}})
 	write("model.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": base, "modules": []map[string]string{{"name": ":"}},
 		"includedBuilds": []map[string]string{{"name": "lib", "dir": renamed}}})
 	write("nested-0.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": done, "modules": []map[string]string{{"name": ":"}}})
@@ -299,7 +306,7 @@ func TestUnreportedBuilds(t *testing.T) {
 	if want := []string{"included build lib", "included build other", "buildSrc"}; !slices.Equal(names, want) {
 		t.Errorf("names %q, want %q", names, want)
 	}
-	if want := []string{renamed, other, buildSrc}; !slices.Equal(dirs, want) {
+	if want := []string{renamed, other, buildSrc, quiet}; !slices.Equal(dirs, want) {
 		t.Errorf("dirs %q, want %q", dirs, want)
 	}
 	if names, dirs := unreportedBuilds(t.TempDir()); names != nil || dirs != nil {
@@ -931,6 +938,38 @@ func TestIntegrationComposite(t *testing.T) {
 	// Configured only because jvmup asks for its :help task.
 	wantDependency(t, modules[":legacy:api"], "joda-time", "joda-time", "2.10", "api", "library")
 	wantDependency(t, modules[":unused"], "org.yaml", "snakeyaml", "2.0", "implementation", "library")
+}
+
+// An included build whose settings script moves its root project
+// (rootProject.projectDir = file('core')) is found by its settings
+// directory: it is named after the includer's name for it, and no warning
+// says that it was not configured (#117).
+func TestIntegrationIncludedBuildMovedRoot(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	base, userHome := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(base, "app", "settings.gradle"), "rootProject.name = 'app'\nincludeBuild('../lib')\n")
+	writeFile(t, filepath.Join(base, "app", "build.gradle"), "")
+	writeFile(t, filepath.Join(base, "lib", "settings.gradle"), "rootProject.name = 'lib'\nrootProject.projectDir = file('core')\n")
+	writeFile(t, filepath.Join(base, "lib", "core", "build.gradle"), "plugins { id 'java' }\ngroup = 'com.example'\n"+
+		"repositories { mavenCentral() }\ndependencies { implementation 'org.slf4j:slf4j-api:2.0.0' }\n")
+	writeFile(t, filepath.Join(userHome, "gradle.properties"), "org.gradle.daemon=false\n")
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	p, err := (Extractor{}).Extract(t.Context(), filepath.Join(base, "app"), extract.Options{Log: os.Stderr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := strings.Join(p.Warnings, "\n"); strings.Contains(w, "was not configured") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	for _, m := range p.Modules {
+		if m.Name == ":lib" && m.Build == ":lib" {
+			wantDependency(t, m, "org.slf4j", "slf4j-api", "2.0.0", "implementation", "library")
+			return
+		}
+	}
+	t.Errorf("no module :lib in %+v", p.Modules)
 }
 
 // What a stopped or failed Gradle run masks, without the init script's

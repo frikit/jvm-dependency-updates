@@ -47,7 +47,12 @@ func TestReadCredentials(t *testing.T) {
 		{"unrelated files ignored", map[string]string{"model.json": `{}`, "nested-abc.json": `{}`}, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			// A folder name that filepath.Glob would read as a pattern, as
+			// TMPDIR may hold (#117).
+			dir := filepath.Join(t.TempDir(), "tmp[1]")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			for name, content := range tc.files {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
 					t.Fatal(err)
@@ -254,7 +259,12 @@ func TestProblemWarnings(t *testing.T) {
 			[]string{"the problems Gradle had reading repository credentials could not be read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			// A folder name that filepath.Glob would read as a pattern, as
+			// TMPDIR may hold (#117).
+			dir := filepath.Join(t.TempDir(), "tmp[1]")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			for name, content := range tc.files {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
 					t.Fatal(err)
@@ -721,5 +731,33 @@ func TestIntegrationIncludedBuildFailureMasked(t *testing.T) {
 				t.Errorf("log %q", l)
 			}
 		})
+	}
+}
+
+// The main build fails in its own build script after Gradle ran the
+// settings of an included build that only a dependency substitution
+// would configure: that build did not fail, and the note does not name it
+// (Gradle 9.9.4: its buildFinished runs without a failure) (#117).
+func TestIntegrationMainBuildFailureDoesNotNameIncludedBuild(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	base, userHome := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(base, "app", "settings.gradle"), "rootProject.name = 'app'\n"+
+		"includeBuild('../lib') { dependencySubstitution { substitute module('com.example:lib') using project(':') } }\n")
+	writeFile(t, filepath.Join(base, "app", "build.gradle"), "throw new GradleException('app failed')\n")
+	writeFile(t, filepath.Join(base, "lib", "settings.gradle"), "rootProject.name = 'lib'\n")
+	writeFile(t, filepath.Join(base, "lib", "build.gradle"), "group = 'com.example'\n")
+	writeFile(t, filepath.Join(userHome, "gradle.properties"), "org.gradle.daemon=false\n")
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	var log bytes.Buffer
+	_, err := (Extractor{}).Extract(t.Context(), filepath.Join(base, "app"), extract.Options{Log: &log})
+	if err == nil || !strings.Contains(err.Error(), "app failed") {
+		t.Fatalf("error %v", err)
+	}
+	if l := log.String(); strings.Contains(l, "included build lib") || !strings.Contains(l, "jvmup: Gradle failed before it reported") {
+		t.Errorf("log %q", l)
 	}
 }

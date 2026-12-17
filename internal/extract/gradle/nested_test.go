@@ -14,6 +14,7 @@ import (
 
 type testBuild struct {
 	root     string
+	settings string            // the settings directory, when it is not root
 	included map[string]string // name -> directory
 	modules  map[string]string // project path -> group:name
 	deps     map[string][]string
@@ -40,7 +41,11 @@ func writeExport(t *testing.T, file string, b testBuild) {
 		}
 		modules = append(modules, map[string]any{"name": path, "coordinates": b.modules[path], "dependencies": deps})
 	}
-	data, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "root": b.root, "modules": modules, "includedBuilds": included})
+	export := map[string]any{"schemaVersion": 1, "tool": "gradle", "root": b.root, "modules": modules, "includedBuilds": included}
+	if b.settings != "" {
+		export["settingsDir"] = b.settings
+	}
+	data, err := json.Marshal(export)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +58,17 @@ func TestMergeNested(t *testing.T) {
 	root := filepath.FromSlash("/work/app")
 	dir := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
 	shared := filepath.FromSlash("/work/shared")
-	tmp := t.TempDir()
+	// A folder name that filepath.Glob would read as a pattern (#117).
+	tmp := filepath.Join(t.TempDir(), "out[1]")
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
 	output := filepath.Join(tmp, "model.json")
 	writeExport(t, output, testBuild{
-		root:     root,
-		included: map[string]string{"build-logic": dir("build-logic"), "libs": dir("libs"), "shared": shared, "skipped": dir("skipped")},
-		modules:  map[string]string{":": ":app", ":app": "com.example:app"},
+		root: root,
+		included: map[string]string{"build-logic": dir("build-logic"), "libs": dir("libs"), "shared": shared, "skipped": dir("skipped"),
+			"moved": dir("moved")},
+		modules: map[string]string{":": ":app", ":app": "com.example:app"},
 		deps: map[string][]string{":app": {
 			"com.example:core:1.0", "com.example:shared:2.0", "com.example:managed:", "org.example:other:1.0",
 		}},
@@ -72,6 +82,10 @@ func TestMergeNested(t *testing.T) {
 		"e": {root: dir("libs/buildSrc"), modules: map[string]string{":": ":buildSrc"}},
 		"f": {root: shared, modules: map[string]string{":": "com.example:shared"}},
 		"g": {root: filepath.FromSlash("/elsewhere/orphan"), modules: map[string]string{":": "orphan:orphan"}},
+		// Its settings script moves the root project (rootProject.projectDir
+		// = file("core")): it is named and found by its settings directory,
+		// as the includer names it (#117).
+		"h": {root: dir("moved/core"), settings: dir("moved"), modules: map[string]string{":": "com.example:moved"}},
 	}
 	for name, b := range nested {
 		writeExport(t, filepath.Join(tmp, "nested-"+name+".json"), b)
@@ -88,7 +102,7 @@ func TestMergeNested(t *testing.T) {
 		names = append(names, m.Name+"="+m.Build)
 	}
 	want := []string{":=", ":app=", ":build-logic=:build-logic", ":buildSrc=:buildSrc", ":libs=:libs", ":libs:core=:libs",
-		":libs:buildSrc=:libs:buildSrc", ":libs:deep=:libs:deep", ":orphan=:orphan", ":shared=:shared"}
+		":libs:buildSrc=:libs:buildSrc", ":libs:deep=:libs:deep", ":moved=:moved", ":orphan=:orphan", ":shared=:shared"}
 	if !slices.Equal(names, want) {
 		t.Errorf("modules\n got %v\nwant %v", names, want)
 	}

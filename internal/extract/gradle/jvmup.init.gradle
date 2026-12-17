@@ -13,7 +13,8 @@ import org.gradle.api.initialization.resolve.RepositoriesMode
 import org.gradle.api.provider.Property
 
 // Included builds and buildSrc receive the same init script. Each build
-// writes its own file; jvmup merges them.
+// writes its own file, named after its settings directory, which
+// IncludedBuild.projectDir names too; jvmup merges them.
 def nested = gradle.parent != null
 def exportFile = { File dir ->
     def out = new File(System.getProperty('jvmup.out'))
@@ -579,7 +580,10 @@ def proxyProperties() {
 // configured by then go to secretsFile, for jvmup to mask in the output
 // alone. buildFinished runs after such a failure too (Gradle 8.5 to 9.9; jvmup
 // runs without the configuration cache). A project that failed refuses its
-// repositories then, so each project's are kept as it is evaluated.
+// repositories then, so each project's are kept as it is evaluated. An
+// included build or buildSrc runs its own buildFinished, without a failure
+// when another build of the tree failed: it writes what it resolved the same
+// way, and a finished-<hash>.json file that tells jvmup it did not fail.
 def configuredSettings = null
 def projectRepositories = []
 def exported = false
@@ -605,16 +609,21 @@ gradle.afterProject { project ->
 }
 try {
     gradle.buildFinished { result ->
-        if (exported || result.failure == null || configuredSettings == null || System.getProperty('jvmup.credentials') == 'false') return
+        if (exported || (result.failure == null && !nested) || configuredSettings == null || System.getProperty('jvmup.credentials') == 'false') return
         try {
             def settings = configuredSettings
+            def out = new File(System.getProperty('jvmup.out'))
             def handlers = [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories,
                             settings.buildscript.repositories] + projectRepositories
             def masked = []
             def credentials = repositoryCredentials(handlers, settings.providers, [], masked)
             if (credentials) writePrivate(secretsFile(settings.settingsDir), JsonOutput.toJson(credentials))
             if (masked) writePrivate(maskedFile(settings.settingsDir), JsonOutput.toJson(masked.unique()))
-            if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
+            if (!nested) writePrivate(new File(out.parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
+            if (nested && result.failure == null) {
+                new File(out.parentFile, 'finished-' + settings.settingsDir.canonicalPath.md5() + '.json')
+                    .setText(JsonOutput.toJson([dir: settings.settingsDir.absolutePath]), 'UTF-8')
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -687,6 +696,9 @@ gradle.settingsEvaluated { settings ->
                      root: gradle.rootProject.projectDir.absolutePath, modules: modules,
                      // Read by jvmup to find the build's own files; not part of the model.
                      buildDirectories: ([settings.settingsDir] + gradle.rootProject.allprojects*.projectDir)*.absolutePath.unique(),
+                     // Read by jvmup to match this build to its includer's includedBuilds and
+                     // to Gradle's started-<hash>.json: the root project may live elsewhere.
+                     settingsDir: settings.settingsDir.absolutePath,
                      includedBuilds: gradle.includedBuilds.collect { [name: it.name, dir: it.projectDir.absolutePath] },
                      forcedBuilds: forced*.name]
         // -Djvmup.credentials=false leaves them out. jvmup asks for them
@@ -709,6 +721,6 @@ gradle.settingsEvaluated { settings ->
             if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
             exported = true
         }
-        exportFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(model), 'UTF-8')
+        exportFile(settings.settingsDir).setText(JsonOutput.toJson(model), 'UTF-8')
     }
 }
