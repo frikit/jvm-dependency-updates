@@ -2,7 +2,7 @@
 
 | Dependency | Kind | Current | Patch | Minor | Major | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| org.test:cats-core [compile] | library | 2.9.0 | 2.9.1 | 2.13.0 | | outdated (corp failed) |
+| org.test:cats-core [compile] | library | 2.9.0 | 2.9.1 | 2.13.0 (needs Scala 2.13.18, 3.9.0) | | outdated (corp failed) |
 | org.test:scala3-library (Scala 3.3.1) | language | 3.3.1 | | | | current |
 | org.test:maven-compiler-plugin [build] | plugin | 3.11.0 | 3.11.1 | 3.15.0 (needs Maven 3.9.0) | 4.0.0 (needs Maven 4.0.0-rc-6) | outdated |
 | org.test:hibernate-core | library | 5.6.15.Final | | | 7.4.17.Final (moved to org.hibernate.orm:hibernate-core) | outdated |

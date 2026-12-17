@@ -132,10 +132,13 @@ break a quoted launcher path with spaces and split arguments at `=`.
   in-flight call and a per-run cache keyed by repository ID, URL, group and
   artifact.
 * POMs are read only for offered versions: the newest version's, for
-  [relocations](version-rules.md#relocations), and, in a Maven build, each
+  [relocations](version-rules.md#relocations); in a Maven build, each
   offered plugin version's and up to four parents', for
-  [the Maven version a plugin needs](version-rules.md#maven-version-of-plugin-updates).
-  Each POM is read once per run and shared by both checks.
+  [the Maven version a plugin needs](version-rules.md#maven-version-of-plugin-updates);
+  and, for a Scala library in a module with a Scala version, each offered
+  version's (parents only for a `${property}`), for
+  [the Scala version it was built with](version-rules.md#scala-version-of-library-updates).
+  Each POM is read once per run and shared by all three checks.
 * Credentials and mirrors: see
   [repositories and credentials](repositories-and-credentials.md). URLs are
   removed from error text so credentials never reach a report.

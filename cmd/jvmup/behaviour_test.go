@@ -141,17 +141,18 @@ type jsonRow struct {
 	Dependency struct {
 		Group, Artifact, Name, Version, Kind string
 	} `json:"dependency"`
-	Status             string            `json:"status"`
-	Reason             string            `json:"reason"`
-	Patch              string            `json:"patch"`
-	Minor              string            `json:"minor"`
-	Major              string            `json:"major"`
-	Latest             string            `json:"latest"`
-	RepositoryID       string            `json:"repositoryId"`
-	FailedRepositories []string          `json:"failedRepositories"`
-	ScalaVersions      []string          `json:"scalaVersions"`
-	CrossArtifacts     []string          `json:"crossArtifacts"`
-	RequiresMaven      map[string]string `json:"requiresMaven"`
+	Status             string              `json:"status"`
+	Reason             string              `json:"reason"`
+	Patch              string              `json:"patch"`
+	Minor              string              `json:"minor"`
+	Major              string              `json:"major"`
+	Latest             string              `json:"latest"`
+	RepositoryID       string              `json:"repositoryId"`
+	FailedRepositories []string            `json:"failedRepositories"`
+	ScalaVersions      []string            `json:"scalaVersions"`
+	CrossArtifacts     []string            `json:"crossArtifacts"`
+	RequiresMaven      map[string]string   `json:"requiresMaven"`
+	RequiresScala      map[string][]string `json:"requiresScala"`
 	Relocation         *struct {
 		Group, Artifact, Version string
 	} `json:"relocation"`
@@ -639,6 +640,46 @@ func TestRelocationAndRequiresMaven(t *testing.T) {
 		if p := checkJSON(t, "--model", path).row(t, "maven-x-plugin"); p.RequiresMaven != nil {
 			t.Errorf("%s: %+v", path, p)
 		}
+	}
+}
+
+// Library updates built with a newer Scala than the build's can use.
+func TestRequiresScala(t *testing.T) {
+	e2eHome(t, nil)
+	scala := func(lib, v string) string {
+		return "<dependencies><dependency><groupId>org.scala-lang</groupId><artifactId>" + lib +
+			"</artifactId><version>" + v + "</version></dependency></dependencies>"
+	}
+	repo := newFakeRepo(t, repoFiles(
+		meta("com.example", "core_3", "4.0.15", "4.0.27", "4.1.6"),
+		pom("com.example", "core_3", "4.0.27", scala("scala3-library_3", "3.3.8")),
+		pom("com.example", "core_3", "4.1.6", scala("scala3-library_3", "3.9.0")),
+	))
+	write := func(toolVersion, scalaVersion string) string {
+		mod := moduleOf("m", []obj{repoOf("r", repo.URL+"/")}, dep("com.example", "core_3", "4.0.15", "name", "core"))
+		mod["scalaVersion"] = scalaVersion
+		m := modelOf(mod)
+		m["tool"], m["toolVersion"] = "sbt", toolVersion
+		return writeJSON(t, m)
+	}
+	path := write("1.13.2", "3.3.7")
+	if r := checkJSON(t, "--model", path).row(t, "core_3"); !reflect.DeepEqual(r.RequiresScala, map[string][]string{"4.1.6": {"3.9.0"}}) || r.Patch != "4.0.27" {
+		t.Errorf("sbt 1: %+v", r)
+	}
+	for format, want := range map[string]string{
+		"text":     "-> 4.0.27  -> 4.1.6 (needs Scala 3.9.0)",
+		"markdown": "| 4.0.27 | 4.1.6 (needs Scala 3.9.0) |",
+	} {
+		if out := cli(t, "--model", path, "--format", format).stdout; !strings.Contains(out, want) {
+			t.Errorf("%s lacks %q:\n%s", format, want, out)
+		}
+	}
+	// sbt 2.1 also refuses a later patch of scala3-library.
+	if r := checkJSON(t, "--model", write("2.1.3", "3.3.7")).row(t, "core_3"); !reflect.DeepEqual(r.RequiresScala, map[string][]string{"4.0.27": {"3.3.8"}, "4.1.6": {"3.9.0"}}) {
+		t.Errorf("sbt 2: %+v", r)
+	}
+	if r := checkJSON(t, "--model", write("1.13.2", "3.9.0")).row(t, "core_3"); r.RequiresScala != nil {
+		t.Errorf("Scala 3.9: %+v", r)
 	}
 }
 

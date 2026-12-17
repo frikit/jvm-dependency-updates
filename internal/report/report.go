@@ -371,12 +371,16 @@ func moved(r check.Result, v string) string {
 	return v + " (moved to " + to + ")"
 }
 
-// offered is a version cell: the version with its relocation and the Maven
-// version it needs when that is newer than the build's.
+// offered is a version cell: the version with its relocation, the Maven
+// version it needs when that is newer than the build's, and the Scala
+// versions it was built with when the build's Scala cannot use them.
 func offered(r check.Result, v string) string {
 	s := moved(r, v)
 	if maven := r.RequiresMaven[v]; v != "" && maven != "" {
 		s += " (needs Maven " + maven + ")"
+	}
+	if scala := r.RequiresScala[v]; v != "" && len(scala) > 0 {
+		s += " (needs Scala " + strings.Join(scala, ", ") + ")"
 	}
 	return s
 }
