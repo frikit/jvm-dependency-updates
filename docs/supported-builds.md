@@ -276,7 +276,8 @@ of another TOML type (`default_resolve = 7`) stops Pants, as in its
 table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it, and
 a value of another TOML type (an array, a number) stops Pants. A
 `scala_artifact` is unchecked when the Scala version of its resolve is
-not known: an entry that is not a string (Pants fails on it), an entry
+not known: an entry that is not a string (Pants fails on it; `false`,
+`0` and an empty list or table give the default version), an entry
 jvmup skips past its placeholder limits, or a value jvmup cannot read,
 which may set any resolve. Command-line flags are not read.
 

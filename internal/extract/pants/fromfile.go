@@ -295,9 +295,12 @@ func parseFromfile(v string) (*fromfileRequest, string) {
 // fileValue is a value read from a JSON, YAML or TOML file.
 type fileValue struct {
 	kind byte // 's' string, 'l' list, 'd' dict, 'n' null, 'o' other
-	str  string
-	list []fileValue
-	dict map[string]fileValue
+	// falsy is set for an 'o' value Python takes as false: False or a
+	// number equal to 0.
+	falsy bool
+	str   string
+	list  []fileValue
+	dict  map[string]fileValue
 }
 
 // fileType is json, yaml or toml by the file's extension, else "".
@@ -373,6 +376,10 @@ func jsonValue(v any) fileValue {
 	switch v := v.(type) {
 	case nil:
 		return fileValue{kind: 'n'}
+	case bool:
+		return fileValue{kind: 'o', falsy: !v}
+	case float64:
+		return fileValue{kind: 'o', falsy: v == 0}
 	case string:
 		return fileValue{kind: 's', str: v}
 	case []any:
@@ -411,7 +418,7 @@ func yamlValue(n *yamlite.Node, typed bool) fileValue {
 	case n.Value == "" || n.Value == "~" || n.Value == "null" || n.Value == "Null" || n.Value == "NULL":
 		return fileValue{kind: 'n'}
 	case yamlTyped(n.Value):
-		return fileValue{kind: 'o'}
+		return fileValue{kind: 'o', falsy: falseOrZero(n.Value)}
 	}
 	return fileValue{kind: 's', str: n.Value}
 }
@@ -490,6 +497,39 @@ func yamlInt(v string) bool {
 	return n.BitLen() <= 128
 }
 
+// falseOrZero reports whether the text of a boolean or a number in TOML,
+// YAML, JSON or Python stands for false or 0.
+func falseOrZero(v string) bool {
+	switch v {
+	case "false", "False", "FALSE":
+		return true
+	}
+	u := strings.TrimLeft(v, "+-")
+	for _, p := range []string{"0x", "0o", "0b"} {
+		if rest, ok := strings.CutPrefix(u, p); ok {
+			return rest != "" && strings.Trim(rest, "0_") == ""
+		}
+	}
+	f, err := strconv.ParseFloat(strings.ReplaceAll(u, "_", ""), 64)
+	return err == nil && f == 0
+}
+
+// falsy reports whether Python takes v as false: None, False, 0, or an
+// empty list or dict (a string is never asked).
+func (v fileValue) isFalsy() bool {
+	switch v.kind {
+	case 'n':
+		return true
+	case 'l':
+		return len(v.list) == 0
+	case 'd':
+		return len(v.dict) == 0
+	case 's':
+		return v.str == ""
+	}
+	return v.falsy
+}
+
 // hasNull reports whether v holds a null anywhere.
 func hasNull(v fileValue) bool {
 	switch v.kind {
@@ -542,7 +582,7 @@ func tomlTree(m map[string]tomlValue) fileValue {
 			}
 			put(&root, v.path, out)
 		case v.raw:
-			put(&root, v.path, fileValue{kind: 'o', str: v.str})
+			put(&root, v.path, fileValue{kind: 'o', str: v.str, falsy: falseOrZero(v.str)})
 		default:
 			put(&root, v.path, fileValue{kind: 's', str: v.str})
 		}
@@ -723,9 +763,16 @@ func parseDictEdit(s string) (dictEdit, bool) {
 		if en.Key.Kind != starlark.String {
 			return e, false
 		}
-		if en.Value.Kind == starlark.String {
-			e.items[en.Key.Str] = fileValue{kind: 's', str: en.Value.Str}
-		} else {
+		switch v := en.Value; v.Kind {
+		case starlark.String:
+			e.items[en.Key.Str] = fileValue{kind: 's', str: v.Str}
+		case starlark.None:
+			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: true}
+		case starlark.Bool, starlark.Number:
+			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: falseOrZero(v.Str)}
+		case starlark.List, starlark.Tuple, starlark.Dict:
+			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: len(v.Items) == 0 && len(v.Entries) == 0 && v.Unknown == ""}
+		default:
 			e.items[en.Key.Str] = fileValue{kind: 'o'}
 		}
 	}

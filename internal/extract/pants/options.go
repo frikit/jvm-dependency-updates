@@ -387,8 +387,13 @@ func dictOption(srcs []optionSource, key string) (dictValue, []string) {
 			out = dictValue{known: map[string]string{}, unknown: map[string]string{}}
 		}
 		for k, v := range e.items {
-			if v.kind == 's' {
+			if v.kind == 's' || v.isFalsy() {
+				// ScalaSubsystem.version_for_resolve: a value Python takes
+				// as false is none, and the default version is used.
 				out.known[k] = v.str
+				if v.kind != 's' {
+					out.known[k] = ""
+				}
 				delete(out.unknown, k)
 			} else {
 				delete(out.known, k)
@@ -413,8 +418,13 @@ func dictOption(srcs []optionSource, key string) (dictValue, []string) {
 				for _, p := range v.path {
 					tree = tree.dict[p]
 				}
+				// A key beside add that interpolation left unread still
+				// makes the table a replacement.
+				beside := slices.ContainsFunc(slices.Collect(maps.Values(src.unread)), func(u unreadValue) bool {
+					return len(u.path) > len(v.path) && slices.Equal(u.path[:len(v.path)], v.path) && u.path[len(v.path)] != "add"
+				})
 				action := byte('=')
-				if add, ok := tree.dict["add"]; ok && len(tree.dict) == 1 && add.kind == 'd' {
+				if add, ok := tree.dict["add"]; ok && len(tree.dict) == 1 && add.kind == 'd' && !beside {
 					action = '+'
 					apply(src, dictEdit{'+', add.dict})
 				} else {
@@ -428,12 +438,6 @@ func dictOption(srcs []optionSource, key string) (dictValue, []string) {
 					}
 					rel := u.path[len(v.path):]
 					if action == '+' {
-						if rel[0] != "add" {
-							// A key beside add: Pants replaces the dict
-							// with this table.
-							unknownAll(u.warning)
-							break
-						}
 						if len(rel) < 2 {
 							continue
 						}
