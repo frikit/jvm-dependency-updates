@@ -86,8 +86,9 @@ func (b *bazelSetup) overrideCoursier() {
 
 // newBazelSetup reads the Bazel version and the .bazelrc files of a build.
 func newBazelSetup(opts Options, home string) *bazelSetup {
-	b := &bazelSetup{rje: "", resolver: "coursier"}
-	if opts.Build != nil {
+	// A saved model (jvmup check --model) has no Build, only its own.
+	b := &bazelSetup{rje: strings.TrimSpace(opts.RulesJVMExternal), resolver: "coursier"}
+	if opts.Build != nil && strings.TrimSpace(opts.Build.RulesJVMExternal) != "" {
 		b.rje = strings.TrimSpace(opts.Build.RulesJVMExternal)
 	}
 	switch r := opts.BazelResolver; r {

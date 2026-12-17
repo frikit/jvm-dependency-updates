@@ -545,10 +545,11 @@ func detectByFiles(dir string) string {
 
 // lookupOptions are the options of the lookups for model p: its tool and
 // build root, the build config of a check that ran the build, and the
-// non-secret selectors a model keeps (bazelResolver, coursierVersion).
+// non-secret selectors a model keeps (bazelResolver, coursierVersion,
+// rulesJvmExternal).
 func lookupOptions(p *model.Project, concurrency int, timeout time.Duration) metadata.Options {
 	return metadata.Options{Concurrency: concurrency, Timeout: timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build,
-		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion}
+		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion, RulesJVMExternal: p.RulesJVMExternal}
 }
 
 func readModel(path string) (*model.Project, error) {

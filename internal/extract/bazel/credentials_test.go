@@ -173,9 +173,15 @@ http_archive(
 ` + workspace, "", "coursier", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, _ := run(t, map[string]string{tc.file: tc.content})
+			p, dir := run(t, map[string]string{tc.file: tc.content})
 			if p.Build.RulesJVMExternal != tc.version || p.BazelResolver != tc.resolver {
 				t.Errorf("version %q resolver %q, want %q %q", p.Build.RulesJVMExternal, p.BazelResolver, tc.version, tc.resolver)
+			}
+			// The model carries the version too, also from jvmup export,
+			// which writes no build configuration (#50).
+			skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
+			if err != nil || p.RulesJVMExternal != tc.version || skipped.Build != nil || skipped.RulesJVMExternal != tc.version {
+				t.Errorf("model version %q, exported %q (%v)", p.RulesJVMExternal, skipped.RulesJVMExternal, err)
 			}
 			got := strings.Join(p.Warnings, "\n")
 			if tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {

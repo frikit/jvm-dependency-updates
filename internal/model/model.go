@@ -35,6 +35,11 @@ type Project struct {
 	// before it was recorded): it decides how the lookups send coursier's
 	// credentials, and their proxies and mirrors.
 	BazelResolver string `json:"bazelResolver,omitempty"`
+	// RulesJVMExternal is the rules_jvm_external version of a Bazel build
+	// (BuildConfig.RulesJVMExternal), "" when not known: it decides which
+	// JDK's net.properties and which proxy rules the lookups follow, so
+	// jvmup check --model takes it as jvmup check does. Not a secret.
+	RulesJVMExternal string `json:"rulesJvmExternal,omitempty"`
 	// CoursierVersion is the coursier a Pants build runs ([coursier].version
 	// without its "v", else the default of its Pants version), "" when not
 	// known: it decides how the lookups retry and send coursier's

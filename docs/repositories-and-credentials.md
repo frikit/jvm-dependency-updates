@@ -2193,7 +2193,9 @@ and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
-takes the latest when it cannot tell. Bazel picks a later version than
+takes the latest when it cannot tell. `jvmup export` records it as
+`rulesJvmExternal`, so `check --model` follows the same version (a model
+written without it takes the latest). Bazel picks a later version than
 the root module's `bazel_dep` when another module asks for one; jvmup
 takes the version Bazel selected from `MODULE.bazel.lock` (added in
 0.17.0) when the root

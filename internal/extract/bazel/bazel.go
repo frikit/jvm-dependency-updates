@@ -197,7 +197,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		in.resolver = cmp.Or(in.resolver, "coursier")
 	}
 	resolver := r.resolver()
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver, RulesJVMExternal: r.rje}
 	for _, in := range r.installs {
 		p.Modules = append(p.Modules, in.finish())
 	}

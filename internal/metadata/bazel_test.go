@@ -679,6 +679,51 @@ func TestBazelRoutes(t *testing.T) {
 	}
 }
 
+// A saved model carries the rules_jvm_external version (rulesJvmExternal):
+// jvmup check --model of a 6.7 build reads JAVA_HOME's net.properties, as
+// jvmup check does, rather than taking the latest version, whose coursier
+// runs in Bazel's embedded JDK (#50). The build's own version wins.
+func TestBazelSavedModelRulesJVMExternal(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+		"COURSIER_OPTS", "USE_BAZEL_VERSION", "RJE_COURSIER_USE_JAVA_HOME")
+	// A test command for rules_jvm_external to find the embedded java with.
+	bin := t.TempDir()
+	writeFiles(t, bin, map[string]string{"test": ""})
+	os.Chmod(filepath.Join(bin, "test"), 0o755)
+	t.Setenv("PATH", bin)
+	jdk := t.TempDir()
+	writeFiles(t, jdk, map[string]string{"conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"})
+	t.Setenv("JAVA_HOME", jdk)
+	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
+	for _, tc := range []struct {
+		name  string
+		opts  Options
+		proxy bool
+	}{
+		{"a saved model of a 6.7 build", Options{RulesJVMExternal: "6.7"}, true},
+		{"a saved model without the version", Options{}, false},
+		{"the build's version wins", Options{RulesJVMExternal: "7.3", Build: &model.BuildConfig{RulesJVMExternal: "6.7"}}, true},
+		{"the model's when the build has none", Options{RulesJVMExternal: "6.7", Build: &model.BuildConfig{}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := tc.opts
+			opts.HomeDir, opts.Tool, opts.ProjectDir, opts.BazelResolver = t.TempDir(), "bazel", t.TempDir(), "coursier"
+			s, err := readSettings(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := s.route(central, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.http != nil && r.http.proxy.Host == "n.example:3128"; got != tc.proxy {
+				t.Errorf("JAVA_HOME's net.properties proxy: %v, want %v", got, tc.proxy)
+			}
+		})
+	}
+}
+
 // rules_jvm_external's coursier reads coursier's mirror files with every
 // version (2.0.16 in 4.5, 2.1.2 in 5.3, 2.1.24 in 6.7), named by
 // COURSIER_MIRRORS or by -Dcoursier.mirrors in COURSIER_OPTS or
