@@ -280,10 +280,12 @@ func TestBazelResolverPerRepository(t *testing.T) {
 }
 
 // The maven and gradle resolvers answer a 401 with a machine's entry only
-// when a header field starts with a Basic challenge, read as the JDK's
-// HttpClient reads it, and the maven resolver in UTF-8 when any challenge
-// of that field asks for it (#56; observed with JDK 21.0.13 and 25 through
-// a logging repository).
+// when a header field starts with a Basic challenge: the maven resolver as
+// the JDK's HttpClient reads it, in UTF-8 when that challenge asks for it
+// (#56; observed with JDK 21.0.13 and 25 through a logging repository),
+// the gradle resolver as Apache HttpClient 4.5 reads it, the field's text
+// up to its first white space (observed with Maven 3.10.3's HttpClient
+// through a logging proxy).
 func TestBazelNetrcChallenge(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
@@ -293,9 +295,9 @@ func TestBazelNetrcChallenge(t *testing.T) {
 		maven, gradle string // what each sends after the 401, "" for nothing
 	}{
 		{`Basic realm="r"`, latin1, ascii},
-		{`Basic realm="r", Digest charset=UTF-8`, utf8, ascii},
 		{"Basic\trealm=\"r\", charset=UTF-8", utf8, ascii},
-		{`Basic="x"`, latin1, ascii},
+		{`Basic="x"`, latin1, ""},
+		{`Basic,realm="r"`, latin1, ""},
 		{`Basic realm="unterminated`, latin1, ascii},
 		{`Negotiate, Basic realm="r"`, "", ""},
 		{`, Basic realm="r"`, "", ""},
@@ -343,9 +345,11 @@ func TestBazelNetrcChallenge(t *testing.T) {
 	}
 }
 
-// After a redirect, the maven resolver's ~/.netrc entry answers the 401 of
-// the URL that asked, on the repository's scheme, host and port only, and
-// never goes to the URL that redirected (#56).
+// After a redirect, the maven resolver answers the 401 of the URL that
+// asked with the ~/.netrc entry of its host, whatever its port, and
+// sends nothing to the URL that redirected (#56; rules_jvm_external 7.2's
+// HttpDownloader follows redirects and its Authenticator looks the entry
+// up by the requesting host).
 func TestBazelNetrcAfterRedirect(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
@@ -375,6 +379,9 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 			http.Redirect(w, r, "/target/"+strings.TrimPrefix(r.URL.Path, "/same/"), http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/away/"):
 			http.Redirect(w, r, other.URL+"/target/"+strings.TrimPrefix(r.URL.Path, "/away/"), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/named/"):
+			to := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+			http.Redirect(w, r, to+"/target/"+strings.TrimPrefix(r.URL.Path, "/named/"), http.StatusFound)
 		case user == "":
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
 			w.WriteHeader(http.StatusUnauthorized)
@@ -388,15 +395,17 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	// One entry for both servers: 127.0.0.1, on two ports.
 	u, _ := url.Parse(s.URL)
-	writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password p\n"})
 	for _, tc := range []struct {
-		path string
-		want []string
+		path, netrc string
+		want        []string
 	}{
-		{"same", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"away", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"same", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"away", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"named", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"named", "machine localhost login lu password lp\n", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
+			writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password p\n" + tc.netrc})
 			mu.Lock()
 			sent = nil
 			mu.Unlock()

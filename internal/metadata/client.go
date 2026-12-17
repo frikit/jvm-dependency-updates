@@ -963,13 +963,27 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// gradle resolvers go after a 401 that asks for Basic
 		// authentication as the tool reads it (wire.asksForBasic), in the
 		// charset it asks for when the tool follows that, to the URL that
-		// answered with the 401, and only to the scheme, host and port the
-		// repository names (RFC 9110's protection space): after a
-		// redirect elsewhere, jvmup sends nothing. Apache HttpClient and
-		// the JDK's HttpClient answer the request that got the 401.
+		// answered with the 401: Apache HttpClient and the JDK's
+		// HttpClient answer the request that got it. The userinfo goes
+		// only to the scheme, host and port the repository names (RFC
+		// 9110's protection space): after a redirect elsewhere, jvmup
+		// sends nothing. The resolvers answer with the ~/.netrc entry of
+		// the host that asks, if it has one (resolverNetrc).
 		challenges := resp.Header.Values("WWW-Authenticate")
 		at := effectiveURL(resp, u)
-		if resp.StatusCode != http.StatusUnauthorized || !sameOrigin(at, u) || !w.asksForBasic(challenges) {
+		if resp.StatusCode != http.StatusUnauthorized || !w.asksForBasic(challenges) {
+			cred = server{}
+			break
+		}
+		if cred.netrcHost {
+			var ok bool
+			if cred, ok = c.settings.resolverNetrc(at); !ok {
+				break
+			}
+			if cred.Password != "" {
+				redact.Credentials(cred.Username, cred.Password)
+			}
+		} else if !sameOrigin(at, u) {
 			cred = server{}
 			break
 		}

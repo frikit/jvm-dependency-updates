@@ -81,6 +81,9 @@ type server struct {
 	// realm: the userinfo of maven-resolver's tools, and ~/.netrc for
 	// Bazel's maven and gradle resolvers (the JDK's HttpClient, Gradle).
 	afterBasic bool
+	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
+	// redirect, the entry of the host that asks answers.
+	netrcHost bool
 }
 
 // String and GoString leave the secrets out of %v.
@@ -154,6 +157,18 @@ func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
 // held reports whether the credentials wait for the repository to ask.
 func (c server) held() bool {
 	return c.sends() && (c.realm != "" || c.optional || c.ivy || c.afterBasic)
+}
+
+// resolverNetrc is the ~/.netrc entry of u's host that Bazel's maven and
+// gradle resolvers send after a 401 asking for Basic authentication:
+// their Authenticator looks it up by the host that asks
+// (getRequestingHost in rules_jvm_external 7.2's HttpDownloader).
+func (s *settings) resolverNetrc(u *url.URL) (server, bool) {
+	e, ok := s.netrcResolver[u.Hostname()]
+	if !ok {
+		return server{}, false
+	}
+	return server{Username: s.netrcUser(e), Password: e.Password, source: "~/.netrc", afterBasic: true, netrcHost: true}, true
 }
 
 // mavenProxy is a settings.xml <proxy>.
@@ -860,8 +875,8 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// ~/.netrc (Bazel's maven and gradle resolvers), matched by host name,
 	// comes first: every other source overrides it.
 	if netrcMode == "resolver" && !ivyOnly && !scalafmt {
-		if e, ok := s.netrcResolver[u.Hostname()]; ok {
-			c = server{Username: s.netrcUser(e), Password: e.Password, source: "~/.netrc", afterBasic: true}
+		if e, ok := s.resolverNetrc(u); ok {
+			c = e
 		}
 	}
 	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly && !scalafmt {
@@ -938,7 +953,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic = "", false, false, false, false
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost = "", false, false, false, false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""

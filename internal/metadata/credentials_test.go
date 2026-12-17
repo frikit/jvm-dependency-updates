@@ -510,10 +510,11 @@ func TestGradleCredentialsInClient(t *testing.T) {
 
 // Challenges are split where RFC 9110 splits them: a comma inside a
 // quoted parameter belongs to it, so a Digest realm naming Basic is no
-// Basic challenge. As in the JDK's HttpClient, Basic counts when it starts
-// a header field, read up to its first space, comma or '=', and the
-// field's charset parameter, in any of its challenges, asks for UTF-8
-// (#56; observed with JDK 21.0.13 and 25 through a logging repository).
+// Basic challenge. As in the JDK's HttpClient, Basic counts when it is the
+// first key of a header field (up to its first space or comma, an '='
+// starting it anew), and the charset of that Basic challenge asks for
+// UTF-8 (#56; observed with JDK 21.0.13 and 25 through a logging
+// repository).
 func TestJDKBasicChallenge(t *testing.T) {
 	for _, tc := range []struct {
 		headers     []string
@@ -532,6 +533,7 @@ func TestJDKBasicChallenge(t *testing.T) {
 		{headers: []string{`Basic realm="unterminated`}, basic: true},
 		{headers: []string{`Basic realm="r" junk`}, basic: true},
 		{headers: []string{`Basic="x"`}, basic: true},
+		{headers: []string{`Basic=basic=x`}, basic: true},
 		{headers: []string{`Basic,realm=x`}, basic: true},
 		{headers: []string{"Basic\trealm=\"r\", charset=UTF-8"}, basic: true, utf8: true},
 		{headers: []string{"\tBasic realm=r"}, basic: true},
@@ -539,15 +541,17 @@ func TestJDKBasicChallenge(t *testing.T) {
 		{headers: []string{`Basic;x`}},
 		{headers: []string{`Basic/x r=1`}},
 		{headers: []string{`=Basic`}},
+		{headers: []string{`Basic=x=y`}},
 		{headers: []string{`, Basic realm=x`}},
 		{headers: []string{`"Basic"`}},
 		{headers: []string{`(Basic realm=r`}},
 		{headers: []string{`Negotiate, Basic realm="p"`}},
 		{headers: []string{`Digest realm="p", Basic = "x"`}},
-		// The charset of the field Basic starts, from any challenge.
-		{headers: []string{`Basic realm="r", Digest charset=UTF-8`}, basic: true, utf8: true},
-		{headers: []string{`Basic realm="r", charset="UTF-8", realm=x`}, basic: true, utf8: true},
+		// The charset of the Basic challenge that starts the field the JDK
+		// answers.
 		{headers: []string{`Digest charset=UTF-8, Basic realm=x`, `Basic realm="r"`}, basic: true},
+		{headers: []string{`Digest realm="d", Basic charset=UTF-8`, `Basic realm="r"`}, basic: true},
+		{headers: []string{`Basic charset=ISO-8859-1, charset=UTF-8`}, basic: true},
 	} {
 		basic, utf8 := jdkBasic(tc.headers)
 		if basic != tc.basic {

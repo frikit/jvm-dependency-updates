@@ -1,9 +1,6 @@
 package metadata
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // Challenge is one authentication challenge of a WWW-Authenticate or
 // Proxy-Authenticate header field, as RFC 9110 (section 11.3) writes it:
@@ -306,10 +303,12 @@ func httpClientChallenges(values []string) map[string]Challenge {
 // each once (case ignored), for messages.
 func schemeNames(values []string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, v := range values {
 		_, names := scanField(v)
 		for _, n := range names {
-			if !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, n) }) {
+			if k := strings.ToLower(n); !seen[k] {
+				seen[k] = true
 				out = append(out, n)
 			}
 		}
@@ -320,12 +319,10 @@ func schemeNames(values []string) []string {
 // jdkBasic reads the challenges of a 401 or 407 as the JDK's HttpClient
 // (java.net.http) does (AuthenticationFilter.response in JDK 21 and 25):
 // it answers the first header field whose first key is Basic, malformed or
-// not, and in UTF-8 when that field has charset=UTF-8, in any of its
-// challenges (HeaderParser.findValue reads the whole field). A Basic
-// challenge after another one in its field is not read. Observed with JDK
-// 21.0.13 and 25 through a logging repository and proxy. The field's
-// parameters are those ParseChallenges reads; the first challenge with a
-// charset gives it.
+// not, so a Basic challenge after another one in its field is not read.
+// It answers in UTF-8 when the Basic challenge that starts that field is
+// well formed and has charset=UTF-8. Observed with JDK 21.0.13 and 25
+// through a logging repository and proxy.
 func jdkBasic(values []string) (ok, utf8 bool) {
 	for _, v := range values {
 		// Http1HeaderParser turns a tab into a space (HTTP/1.1).
@@ -333,29 +330,40 @@ func jdkBasic(values []string) (ok, utf8 bool) {
 		if !jdkKeyBasic(v) {
 			continue
 		}
-		for _, c := range parseField(v) {
-			if cs, ok := c.Params["charset"]; ok {
-				return true, strings.EqualFold(cs, "UTF-8")
-			}
-		}
-		return true, false
+		cs := parseField(v)
+		return true, len(cs) > 0 && cs[0].Scheme == "basic" && !cs[0].Malformed && strings.EqualFold(cs[0].Params["charset"], "UTF-8")
 	}
 	return false, false
 }
 
 // jdkKeyBasic reports whether the first key of a header field is Basic, as
 // the JDK's HeaderParser.parse reads it: the field, trimmed (String.trim),
-// up to its first space, comma or '='; no key when a quote comes first.
-// So ", Basic" and "(Basic" have none, and "Basic=x" has Basic.
+// up to its first space or comma, where each '=' before them starts the
+// key anew from the text after the one before ("Basic=x=y" has the key
+// x), and a quote ends it ("Basic=\"x\"" has Basic, "\"Basic\"" none).
+// So ", Basic" and "(Basic" have no key Basic.
 func jdkKeyBasic(v string) bool {
 	s := strings.TrimFunc(v, func(r rune) bool { return r <= ' ' })
-	end := strings.IndexAny(s, " ,=\"")
-	if end >= 0 && s[end] == '"' {
-		return false
+	key, set, beg := "", false, 0
+	basic := func() bool {
+		// Five bytes: Java lower-cases no other character to these letters.
+		return set && len(key) == 5 && strings.EqualFold(key, "basic")
 	}
-	if end >= 0 {
-		s = s[:end]
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '=':
+			key, set, beg = s[beg:i], true, i+1
+		case '"':
+			return basic()
+		case ' ', ',':
+			if !set {
+				key, set = s[beg:i], true
+			}
+			return basic()
+		}
 	}
-	// Five bytes: Java lower-cases no other character to these letters.
-	return len(s) == 5 && strings.EqualFold(s, "basic")
+	if !set {
+		key, set = s, true
+	}
+	return basic()
 }

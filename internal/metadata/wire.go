@@ -57,10 +57,9 @@ type wire struct {
 	// proxyHeld says that the proxy's credentials wait for a Basic 407:
 	// the first request goes without them.
 	proxyHeld bool
-	// jdkChallenges says that the tool reads the challenges of a 401 and
-	// a 407 as the JDK's HttpClient does (jdkBasic): only a Basic
-	// challenge that starts its header field.
-	jdkChallenges bool
+	// reader is how the tool reads the challenges of a 401 and a 407
+	// (asksForBasic).
+	reader challengeReader
 	// userinfo is how the tool sends a user and password written into
 	// the repository URL; userinfoFirst says that they win over the
 	// credentials configured for the repository.
@@ -75,6 +74,26 @@ type wire struct {
 	// query is where the tool puts the query of a repository URL.
 	query queryMode
 }
+
+// challengeReader is how a tool reads the challenges of a 401 or a 407
+// for Basic authentication.
+type challengeReader int
+
+const (
+	// readStrict: the first Basic challenge, well formed, as RFC 9110
+	// writes it (firstBasic).
+	readStrict challengeReader = iota
+	// readHTTPClient: Apache HttpClient 4.5 (Maven's native transport,
+	// maven-resolver's Apache transport, Gradle): a header field whose
+	// text up to its first white space is Basic, malformed or not
+	// (httpClientChallenges; AuthenticationStrategyImpl.getChallenges in
+	// 4.5.14). Observed with Maven 3.10.3 through a logging proxy:
+	// Basic realm="p (no end quote) and a parameter twice are answered,
+	// Negotiate, Basic realm="p" and Basic="x" are not.
+	readHTTPClient
+	// readJDK: the JDK's HttpClient (jdkBasic).
+	readJDK
+)
 
 // queryMode is where a tool puts the query of a repository URL
 // (https://host/m2?x=1) in the URLs it asks for below that repository.
@@ -187,6 +206,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// ISO-8859-1 by default (observed with 3.9.11 and 3.10.3), and
 			// its options per repository (forRepo).
 			w.maven = &mavenWire{version: toolVersion, props: o.maven}
+			// Its native transport's Apache HttpClient reads the
+			// challenges of a proxy that waits for them.
+			w.reader = readHTTPClient
 		}
 	case "sbt":
 		// coursier and Ivy both leave userinfo out (observed with sbt
@@ -206,17 +228,14 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// with the gradle resolver of 7.2: é goes as ? to the
 			// repository after its 401 and to the proxy after its 407).
 			w.basic, w.header, w.proxy, w.proxyHeld = asciiBytes, httpcoreBytes, asciiBytes, true
-			// Gradle's Apache HttpClient also reads only the challenge
-			// that starts each field (AuthenticationStrategyImpl in
-			// HttpClient 4.5); jvmup reads them as the maven resolver
-			// does, so it never sends credentials the JDK's would not.
-			w.jdkChallenges = true
+			// Gradle's Apache HttpClient reads the challenges.
+			w.reader = readHTTPClient
 		case "maven":
 			// The JDK's HttpClient (from 7.1): after a 401 or 407,
 			// ISO-8859-1, or UTF-8 when the Basic challenge asks for it
 			// (observed with 7.2).
 			w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
-			w.challenge, w.proxyChallenge, w.proxyHeld, w.jdkChallenges = true, true, true, true
+			w.challenge, w.proxyChallenge, w.proxyHeld, w.reader = true, true, true, readJDK
 		default:
 			// coursier's proxy Authenticator, as Mill's.
 			w.proxy, w.proxyChallenge = latin1Bytes, true
@@ -250,6 +269,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// (observed with the same versions): Apache HttpClient answers a
 		// challenge, and the repository is asked without first.
 		w.userinfoAfterBasic = true
+		w.reader = readHTTPClient
 	case "ant":
 		// The Maven Resolver Ant Tasks: ISO-8859-1. Ivy's repositories are
 		// marked by the exporter (forRepository).
@@ -325,9 +345,9 @@ func (w wire) forRepository(repo model.Repository) wire {
 	w = w.forRepo(repo.ID)
 	switch repo.Client {
 	case model.ClientIvy:
-		w.basic, w.challenge, w.userinfo = latin1Bytes, true, userinfoNone
+		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readStrict
 	case model.ClientIvyHTTPClient:
-		w.basic, w.challenge, w.userinfo = asciiBytes, false, userinfoNone
+		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readStrict
 	}
 	return w
 }
@@ -464,11 +484,14 @@ func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
 }
 
 // asksForBasic reports whether the challenges of a 401 or 407 ask the tool
-// for Basic authentication: the first Basic challenge, well formed
-// (firstBasic), or as the JDK's HttpClient reads them (jdkChallenges).
+// for Basic authentication, as it reads them (w.reader).
 func (w wire) asksForBasic(challenges []string) bool {
-	if w.jdkChallenges {
+	switch w.reader {
+	case readJDK:
 		ok, _ := jdkBasic(challenges)
+		return ok
+	case readHTTPClient:
+		_, ok := httpClientChallenges(challenges)["basic"]
 		return ok
 	}
 	_, ok := firstBasic(challenges)
@@ -477,12 +500,12 @@ func (w wire) asksForBasic(challenges []string) bool {
 
 // basicUTF8 reports whether the Basic challenge asks for UTF-8 credentials
 // (charset="UTF-8", RFC 7617): the parameter name and value ignore case
-// and the value may be quoted. Only the Basic challenge's own parameter
-// counts, as the JDK's Authenticator reads it (Ivy, coursier's proxy
-// Authenticator), or any challenge's of its field as the JDK's HttpClient
-// reads it (jdkChallenges).
+// and the value may be quoted, and only the Basic challenge's own
+// parameter counts: that of the first Basic challenge (the JDK's
+// Authenticator: Ivy, coursier's proxy Authenticator), or of the one the
+// JDK's HttpClient answers (readJDK).
 func (w wire) basicUTF8(challenges []string) bool {
-	if w.jdkChallenges {
+	if w.reader == readJDK {
 		_, utf8 := jdkBasic(challenges)
 		return utf8
 	}

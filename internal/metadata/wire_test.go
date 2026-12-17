@@ -943,16 +943,18 @@ func TestBazelResolverWire(t *testing.T) {
 			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"CONNECT "}},
 		{name: "maven: nothing without a Basic 407", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: "none",
 			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{""}},
-		// Both resolvers read only a Basic challenge that starts its
-		// field, and the maven resolver the charset of any challenge of
-		// that field, as the JDK's HttpClient does (#56; observed with JDK
-		// 21.0.13 and 25 through a logging proxy).
+		// Both resolvers read only a Basic challenge that starts its field,
+		// as the JDK's HttpClient and Apache HttpClient do (#56; observed
+		// with JDK 21.0.13 and 25 and with Maven 3.10.3 through a logging
+		// proxy).
 		{name: "maven: nothing for Basic after Negotiate", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: `Negotiate, Basic realm="p"`,
 			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{""}},
 		{name: "gradle: nothing for Basic after Negotiate", resolver: "gradle", challenge: `Negotiate, Basic realm="p"`,
 			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, want: []string{""}},
-		{name: "maven: UTF-8 from another challenge of the field", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: `Basic realm="p", Digest charset=UTF-8`,
-			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"", wireHex(utf8Bytes, wireUser, wirePass)}},
+		{name: "maven: the key Basic before =", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: `Basic="p"`,
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"", latin1}},
+		{name: "gradle: no scheme Basic before =", resolver: "gradle", challenge: `Basic="p"`,
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, want: []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			challenge := cmp.Or(tc.challenge, `Basic realm="p"`)
