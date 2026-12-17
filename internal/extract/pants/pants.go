@@ -249,16 +249,6 @@ func jvmOptions(opts []string) model.JVMProperties {
 	return props
 }
 
-// pythonValue evaluates a Python literal, as Pants accepts in string-valued
-// list and dict options.
-func pythonValue(s string) (starlark.Value, bool) {
-	f, err := starlark.Parse("option", []byte("f("+s+")"))
-	if err != nil || len(f.Calls) != 1 || len(f.Calls[0].Args) != 1 {
-		return starlark.Value{}, false
-	}
-	return f.Calls[0].Args[0], true
-}
-
 func (cfg *config) artifact(file string, c *starlark.Call) model.Dependency {
 	// Pants targets take keyword arguments only.
 	kw := func(name string, _ int) (starlark.Value, bool) { return c.Arg(name, -1) }

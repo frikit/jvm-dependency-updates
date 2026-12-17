@@ -455,7 +455,9 @@ func dictOption(srcs []optionSource, key string) (dictValue, []string) {
 				if err != nil {
 					w := skipped(src, key, err)
 					warnings = append(warnings, w)
-					unknownAll(w)
+					if !strings.HasPrefix(w, stopPrefix) {
+						unknownAll(w)
+					}
 				}
 				for _, e := range edits {
 					apply(src, e)

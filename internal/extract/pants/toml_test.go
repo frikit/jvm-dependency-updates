@@ -56,8 +56,13 @@ func TestReadTOML(t *testing.T) {
 		{"multi-line literal crlf", "a = '''\r\nx\r\n'''\r\nb = 1\r\n", `a="x\r\n" b="1"`},
 		{"crlf", "[a]\r\nb = \"x\"\r\nc = [\r\n  \"y\",\r\n]\r\n", `a.b="x" a.c=["y"]`},
 		{"unicode", "[a]\nnom = \"日本\"\n", `a.nom="日本"`},
-		// Not decoded: \u escapes and line-ending backslashes stay as written.
-		{"unicode escape kept", `a = "\u00e9"` + "\n", `a="\\u00e9"`},
+		// \u and \U escapes, and a line-ending backslash in a multi-line
+		// basic string, as in TOML 1.0 (Pants reads them so, #68).
+		{"unicode escapes", `a = "\u00e9\U0001F600"` + "\n", `a="é😀"`},
+		{"bad unicode escapes kept", `a = "\uzzzz\u+0e9\uD800"` + "\n", `a="\\uzzzz\\u+0e9\\uD800"`},
+		{"literal string keeps \\u", `a = '\u00e9'` + "\n", `a="\\u00e9"`},
+		{"line-ending backslash", "a = \"\"\"x \\  \r\n\n   y\\\n\"\"\"\nb = 1\n", `a="x y" b="1"`},
+		{"backslash in a one-line string", `a = "x\ y"` + "\n", `a="x\\ y"`},
 		{"repeated key keeps the last", "a = 1\na = 2\n", `a="2"`},
 		{"deep but allowed", "a = " + strings.Repeat("[", maxTOMLDepth) + strings.Repeat("]", maxTOMLDepth) + "\n", `a=[]`},
 	} {

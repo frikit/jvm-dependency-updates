@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.29.1
+VERSION=0.30.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.29.2-0.20261217120000-abcdef123456`.
+`0.30.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -985,11 +985,18 @@ of another TOML type (`default_resolve = 7`) stops Pants, as in its
 `config.rs`. `[scala].version_for_resolve` is a dict: a
 table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it, and
 a value of another TOML type (an array, a number) stops Pants. A
-`scala_artifact` is unchecked when the Scala version of its resolve is
-not known: an entry that is not a string (Pants fails on it; `false`,
-`0` and an empty list or table give the default version), an entry
-jvmup skips past its placeholder limits, or a value jvmup cannot read,
-which may set any resolve. Command-line flags are not read.
+dict string Pants' grammar does not accept stops Pants (checked with
+Pants 2.33.2): an empty value (also a set but empty
+`PANTS_SCALA_VERSION_FOR_RESOLVE`), text after the `}`, a space between
+`+` and `{`, an unquoted key, Python's `None`, `.5`, `1e5` (an exponent
+needs its sign: `1.0e+5`), or an integer past 64 bits, on which Pants
+fails. jvmup reads a dict string nested at most 1000 levels deep and
+skips a deeper one with a warning. A `scala_artifact` is unchecked when the Scala version of its
+resolve is not known: an entry that is not a string (Pants fails on it;
+`false`, `0` and an empty list or table give the default version), an
+entry jvmup skips past its placeholder limits, or a value jvmup cannot
+read (a YAML file it does not read), which may set any resolve.
+Command-line flags are not read.
 
 As in Pants (read in the 2.34 sources), the strings of the config and rc
 files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
@@ -1013,7 +1020,12 @@ trail starts at the last `:`, as in Pants). A file Pants cannot use for an
 option jvmup reads stops Pants too, with the same result. This includes
 a list at a trail with an item that is not a string (a
 number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
-file with a trail, or read as a dict, that holds a `null` anywhere. A
+file with a trail, or read as a dict, that holds a `null` anywhere. Such a
+YAML file also stops Pants when it holds, anywhere, a key
+of a nested map that is an unquoted number, boolean or null (`{7: x}`;
+the top-level keys are read as strings), or an unquoted integer past 64
+bits that fits in 128 (from 2^64, or below -2^63; checked with Pants
+2.33.2). A
 YAML list read without a trail takes every item as a string, as
 Pants' YAML reader does. YAML that Pants
 reads and jvmup does not (anchors, aliases, tags) is skipped with a
@@ -4675,7 +4687,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.29.1
+          VERSION: 0.30.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4740,8 +4752,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.29.1/jvmup_0.29.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.29.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.29.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.30.0/jvmup_0.30.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.30.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.30.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6481,6 +6493,29 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.30.0 — 2026-12-17
+
+### Fixed
+
+- Pants: a YAML `@file` read with a trail, or as a dict, stops the lookups
+  as Pants does when a nested map has an unquoted number, boolean or null
+  key (`{7: x}`), or when it holds an unquoted integer past 64 bits that
+  fits in 128 (#68).
+- Pants: `[scala].version_for_resolve` strings are read with Pants' own
+  dict grammar. A value it rejects (text after the `}`, `None`, `.5`,
+  `1e5`, an empty value) or an integer past 64 bits now stops the lookups,
+  as it stops Pants, instead of only leaving the Scala versions unknown
+  (#68).
+- Pants: TOML strings in `pants.toml` and rc files decode `\uXXXX` and
+  `\UXXXXXXXX` escapes. A backslash at the end of a line in a multi-line
+  basic string now drops the line break and the white space after it, as
+  in Pants (#68).
+
+### Changed
+
+- Pants: a `[scala].version_for_resolve` dict string nested more than
+  1000 levels deep is skipped with a warning (#68).
 
 ## 0.29.1 — 2026-12-17
 

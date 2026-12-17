@@ -5,7 +5,9 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // tomlValue is a string or a list of strings; other TOML values keep their
@@ -340,6 +342,29 @@ func (t *tomlReader) str() (string, error) {
 				b.WriteString(r)
 				t.pos += 2
 				continue
+			}
+			// \uXXXX and \UXXXXXXXX: a Unicode scalar value.
+			if n := map[byte]int{'u': 4, 'U': 8}[e]; n > 0 && t.pos+2+n <= len(t.src) {
+				if v, err := strconv.ParseUint(t.src[t.pos+2:t.pos+2+n], 16, 32); err == nil && utf8.ValidRune(rune(v)) && !strings.ContainsAny(t.src[t.pos+2:t.pos+2+n], "+-") {
+					b.WriteRune(rune(v))
+					t.pos += 2 + n
+					continue
+				}
+			}
+			// In a multi-line string a \ at the end of a line drops the line
+			// break and the white space after it.
+			if len(delim) == 3 {
+				rest := strings.TrimLeft(t.src[t.pos+1:], " \t")
+				if strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n") {
+					t.pos = len(t.src) - len(rest)
+					for t.pos < len(t.src) && strings.IndexByte(" \t\r\n", t.src[t.pos]) >= 0 {
+						if t.src[t.pos] == '\n' {
+							t.line++
+						}
+						t.pos++
+					}
+					continue
+				}
 			}
 			b.WriteByte(c)
 			t.pos++

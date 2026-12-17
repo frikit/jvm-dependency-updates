@@ -1,6 +1,7 @@
 package pants
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,6 +69,7 @@ func TestExpandValues(t *testing.T) {
 		"twodocs.yaml": "a: 1\n---\nb: 2\n",
 		"dict.json":    `{"jvm-default": "3.3.4"}`,
 		"dict.txt":     "+{'other': '2.12.20'}",
+		"big.txt":      "{'a': 99999999999999999999}",
 		"dicts.yaml":   "scala:\n  versions:\n    jvm-default: 2.13.14\n",
 		// Lists with an item that is not a string (#51).
 		"repos.toml":  "repos = [\"https://repo.example/m2\", 7]\nnested = [\"https://repo.example/m2\", [\"x\"]]\n",
@@ -202,9 +204,11 @@ func TestExpandValues(t *testing.T) {
 		"@?missing.json":             "",
 		"@list.json":                 "error: Pants stops: @list.json does not hold a dict",
 		"@nulls.json":                "error: Pants stops: @nulls.json holds a null, which Pants does not read",
-		"@d.json:s":                  "error: not understood",
-		"not a dict":                 "error: not understood",
-		"+ {'a': '1'}":               "error: not understood",
+		"@d.json:s":                  "error: Pants stops: @d.json is not a valid dict",
+		"@big.txt":                   "error: Pants stops: @big.txt is a dict with an integer past 64 bits, on which Pants fails",
+		"not a dict":                 "error: Pants stops: not a valid dict",
+		"+ {'a': '1'}":               "error: Pants stops: not a valid dict",
+		"{'a': None}":                "error: Pants stops: not a valid dict",
 	} {
 		if got := dict(in); got != want {
 			t.Errorf("dict %s: %q, want %q", in, got, want)
@@ -553,6 +557,7 @@ func TestScalaVersionUnknown(t *testing.T) {
 	}
 	chain.WriteString("c70 = '3.3.4'\n")
 	const past = "jvmup skips a value: placeholders that expand past what jvmup reads in config file pants.toml, section scala, key "
+	const deep = "pants.toml: the value of [scala].version_for_resolve was skipped: jvmup skips a value: @deep.txt is a dict nested deeper than 1000 levels, past what jvmup reads"
 	build := `scala_artifact(group = "g", artifact = "a", version = "1")
 scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 `
@@ -584,10 +589,31 @@ scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 			toml: chain.String() + "[scala]\nversion_for_resolve = '%(c0)s'\n",
 			env:  "+{'other': '3.3.4'}",
 			want: "g:a:1 (the Scala version of resolve jvm-default is not known: " + past + "version_for_resolve) @1\ng:b_3:1 name=b @2"},
-		{name: "a value jvmup does not understand",
-			toml: "[scala]\nversion_for_resolve = { other = '3.3.4' }\n",
+		// Pants stops at a dict string its grammar does not accept
+		// (Problem parsing ... dict value), and panics at an integer past
+		// 64 bits; checked with Pants 2.33.2 (#68).
+		{name: "a dict string Pants does not parse",
+			toml: "",
 			env:  "+{'other': '2.12.20'} trailing",
-			want: "g:a:1 (the Scala version of resolve jvm-default is not known: PANTS_SCALA_VERSION_FOR_RESOLVE: the value of [scala].version_for_resolve was not understood and was skipped) @1\ng:b:1 (the Scala version of resolve other is not known: PANTS_SCALA_VERSION_FOR_RESOLVE: the value of [scala].version_for_resolve was not understood and was skipped) @2"},
+			stop: "Pants stops: PANTS_SCALA_VERSION_FOR_RESOLVE: [scala].version_for_resolve: not a valid dict"},
+		{name: "None, which Pants' grammar does not have",
+			toml: "[scala]\nversion_for_resolve = \"{'jvm-default': '3.3.4', 'other': None}\"\n",
+			stop: "Pants stops: pants.toml: [scala].version_for_resolve: not a valid dict"},
+		{name: "an integer past 64 bits",
+			toml: "[scala]\nversion_for_resolve = \"{'jvm-default': '3.3.4', 'other': [99999999999999999999]}\"\n",
+			stop: "Pants stops: pants.toml: [scala].version_for_resolve: a dict with an integer past 64 bits, on which Pants fails"},
+		// TOML escapes and a line-ending backslash are decoded before the
+		// dict is parsed (checked with Pants 2.33.2).
+		{name: "TOML escapes in a dict string",
+			toml: "[scala]\nversion_for_resolve = \"\"\"{'jvm\\u002ddefault': \\\n  '3.3.4', 'other': '2.12.20'}\"\"\"\n",
+			want: "g:a_3:1 name=a @1\ng:b_2.12:1 name=b @2"},
+		// Nesting past jvmup's limit is skipped, not a reason Pants stops.
+		{name: "a dict nested past jvmup's limit",
+			toml: "[scala]\nversion_for_resolve = '@deep.txt'\n",
+			want: "g:a:1 (the Scala version of resolve jvm-default is not known: " + deep + ") @1\ng:b:1 (the Scala version of resolve other is not known: " + deep + ") @2"},
+		{name: "a dict in DEFAULT Pants does not parse",
+			toml: "[DEFAULT]\nversion_for_resolve = \"{'a': 1e5}\"\n",
+			stop: "Pants stops: pants.toml: [scala].version_for_resolve: not a valid dict"},
 		// Pants returns dict values as parsed; ScalaVersion.parse fails on
 		// one that is not a string.
 		{name: "a value that is not a string",
@@ -603,7 +629,7 @@ scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 			want: "g:a_2.13:1 name=a @1\ng:b_2.13:1 name=b @2"},
 		{name: "Python values taken as false",
 			toml: "[scala]\nversion_for_resolve = { other = '3.3.4', jvm-default = '3.3.4' }\n",
-			env:  "+{'other': None, 'jvm-default': 0}",
+			env:  "+{'other': fAlSe, 'jvm-default': -0.0e+5}",
 			want: "g:a_2.13:1 name=a @1\ng:b_2.13:1 name=b @2"},
 		{name: "Python values taken as true",
 			toml: "[scala]\nversion_for_resolve = { other = '3.3.4', jvm-default = '3.3.4' }\n",
@@ -633,7 +659,8 @@ scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			files := map[string]string{"pants.toml": tc.toml, "BUILD": build, "versions.yaml": "scala:\n  jvm-default: '2.13.16'\n  other: 3.3\n"}
+			files := map[string]string{"pants.toml": tc.toml, "BUILD": build, "versions.yaml": "scala:\n  jvm-default: '2.13.16'\n  other: 3.3\n",
+				"deep.txt": "{'a': " + strings.Repeat("[", maxDictDepth) + strings.Repeat("]", maxDictDepth) + "}"}
 			if tc.rc != "" {
 				files[".pants.rc"] = tc.rc
 			}
@@ -653,5 +680,189 @@ scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 				t.Errorf("deps:\n%s\nwant\n%s\nwarnings %q", got, want, p.Warnings)
 			}
 		})
+	}
+}
+
+// Pants reads a typed YAML file as a map of its untagged Val: it stops at
+// a key below the top-level map that is not a string, and at an integer
+// past 64 bits that fits in 128 (#68). Each case was run through Pants
+// 2.33.2 (help-advanced coursier with repos = "@case.yaml:repos").
+func TestYAMLValuesPantsRefuses(t *testing.T) {
+	const repos = "repos:\n  - https://repo.example/m2\n"
+	for _, tc := range []struct {
+		name, yaml, stop string
+	}{
+		{"an integer key in a flow map", repos + "extra: {7: x}\n", "has a map key that is not a string at line 3"},
+		{"a quoted key in a flow map", repos + "extra: {\"7\": x}\n", ""},
+		{"an integer key", repos + "extra:\n  7: x\n", "has a map key that is not a string at line 4"},
+		{"a boolean key", repos + "extra:\n  true: x\n", "has a map key that is not a string at line 4"},
+		{"a float key", repos + "extra:\n  1.5: x\n", "has a map key that is not a string at line 4"},
+		{"a hex key", repos + "extra:\n  0x10: x\n", "has a map key that is not a string at line 4"},
+		{"an infinite key", repos + "extra:\n  .inf: x\n", "has a map key that is not a string at line 4"},
+		{"a null key", repos + "extra:\n  ~: x\n", "has a map key that is not a string at line 4"},
+		{"a null word key", repos + "extra:\n  null: x\n", "has a map key that is not a string at line 4"},
+		{"a key past 128 bits", repos + "extra:\n  340282366920938463463374607431768211456: x\n", "has a map key that is not a string at line 4"},
+		{"a key in a map in a list", repos + "extra:\n  - 7: x\n", "has a map key that is not a string at line 4"},
+		{"a single-quoted key", repos + "extra:\n  '7': x\n", ""},
+		{"leading zeros: a string key", repos + "extra:\n  007: x\n", ""},
+		{"top-level keys are strings", repos + "7: x\ntrue: y\n~: z\n", ""},
+		{"u64 max", repos + "big: 18446744073709551615\n", ""},
+		{"i64 min", repos + "big: -9223372036854775808\n", ""},
+		{"2^64", repos + "big: 18446744073709551616\n", "has an integer past 64 bits at line 3"},
+		{"+2^64", repos + "big: +18446744073709551616\n", "has an integer past 64 bits at line 3"},
+		{"2^64 in hex", repos + "big: 0x10000000000000000\n", "has an integer past 64 bits at line 3"},
+		{"below i64 min", repos + "big: -9223372036854775809\n", "has an integer past 64 bits at line 3"},
+		{"below i64 min in hex", repos + "big: -0x8000000000000001\n", "has an integer past 64 bits at line 3"},
+		{"u128 max", repos + "big: 340282366920938463463374607431768211455\n", "has an integer past 64 bits at line 3"},
+		{"i128 min", repos + "big: -170141183460469231731687303715884105728\n", "has an integer past 64 bits at line 3"},
+		{"2^128: a float", repos + "big: 340282366920938463463374607431768211456\n", ""},
+		{"below i128 min: a float", repos + "big: -170141183460469231731687303715884105729\n", ""},
+		{"quoted", repos + "big: \"18446744073709551616\"\n", ""},
+		{"leading zero: a string", repos + "big: 018446744073709551616\n", ""},
+		{"nested in a list", repos + "big:\n  - a: [18446744073709551616]\n", "has an integer past 64 bits at line 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, map[string]string{"case.yaml": tc.yaml})
+			edits, err := expandList(root, "@case.yaml:repos")
+			want := "=https://repo.example/m2"
+			if tc.stop != "" {
+				want = "error: Pants stops: @case.yaml " + tc.stop + ", which Pants does not read"
+			}
+			got := ""
+			if err != nil {
+				got = "error: " + err.Error()
+			} else if len(edits) == 1 {
+				got = string(edits[0].action) + strings.Join(edits[0].items, ",")
+			}
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+	// Without a trail Pants reads a list of strings: any scalar is one.
+	root := t.TempDir()
+	write(t, root, map[string]string{"list.yaml": "- https://repo.example/m2\n- 18446744073709551616\n"})
+	if edits, err := expandList(root, "@list.yaml"); err != nil || len(edits) != 1 || strings.Join(edits[0].items, ",") != "https://repo.example/m2,18446744073709551616" {
+		t.Errorf("list without a trail: %v, %v", edits, err)
+	}
+	// A dict option reads the whole file as typed.
+	write(t, root, map[string]string{"dict.yaml": "jvm-default: '3.3.4'\nother: {1: x}\n"})
+	if _, err := expandDict(root, "@dict.yaml"); err == nil || err.Error() != "Pants stops: @dict.yaml has a map key that is not a string at line 2, which Pants does not read" {
+		t.Errorf("dict: %v", err)
+	}
+}
+
+// Pants' dict_edit grammar (parse.rs). Each case was run through Pants
+// 2.33.2 as [scala].version_for_resolve (#68): "syntax" for its "Problem
+// parsing ... dict value", "int" for its panic on an integer past 64 bits.
+func TestParseDictEdit(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"+{'jvm-default': '2.13'} trailing", "syntax"},
+		{"{'a': '2.13',}", "=a=s:2.13"},
+		{"{,}", "="},
+		{"{ , }", "="},
+		{"{}", "="},
+		{"  {'a':'1'}  ", "=a=s:1"},
+		{" +{'a': '1'}", "+a=s:1"},
+		{"+ {'a': '1'}", "syntax"},
+		{"+\n{'a': '1'}", "syntax"},
+		{"", "syntax"},
+		{"   ", "syntax"},
+		{"{\"a\": '1'}", "=a=s:1"},
+		{"{ 'a' :\n'1' , }", "=a=s:1"},
+		{"{'a\nb': '1'}", "=a\nb=s:1"},
+		{"{'a':'1','a':'2'}", "=a=s:2"},
+		{"{a: '1'}", "syntax"},
+		{"{1: '2'}", "syntax"},
+		{"{'a': 1,, }", "syntax"},
+		{"{'a': 'x' 'y'}", "syntax"},
+		{"{'a': '1' 'b': 99999999999999999999}", "syntax"},
+		// Values.
+		{"{'a': tRuE, 'b': FALSE}", "=a=o b=o:false"},
+		{"{'a': true }", "=a=o"},
+		{"{'a': truex}", "syntax"},
+		{"{'a': None}", "syntax"},
+		{"{'a': 1.0e+5}", "=a=o"},
+		{"{'a': 1.e+5}", "=a=o"},
+		{"{'a': 1.}", "=a=o"},
+		{"{'a': 1.0e5}", "syntax"},
+		{"{'a': 1e5}", "syntax"},
+		{"{'a': .5}", "syntax"},
+		{"{'a': 1.0e+999}", "=a=o"},
+		{"{'a': -0.0e+5}", "=a=o:false"},
+		{"{'a': 1_000}", "=a=o"},
+		{"{'a': 1_}", "syntax"},
+		{"{'a': 1_0.5_5e-1_0}", "=a=o"},
+		{"{'a': -1, 'b': +1, 'c': 0}", "=a=o b=o c=o:false"},
+		{"{'a': 9223372036854775807}", "=a=o"},
+		{"{'a': -9223372036854775808}", "=a=o"},
+		{"{'a': 9223372036854775808}", "int"},
+		{"{'a': 99999999999999999999}", "int"},
+		{"{'a': [99999999999999999999]}", "int"},
+		{"{'a': 99999999999999999999.5}", "=a=o"},
+		{"{'a': -99999999999999999999.}", "=a=o"},
+		{"{'a': [1, 'x',], 'b': (1,), 'c': [,]}", "=a=l:2 b=l:1 c=l:0"},
+		{"{'a': [, ]}", "=a=l:0"},
+		{"{'a': [ , ]}", "syntax"},
+		{"{'a': ( , )}", "syntax"},
+		{"{'a': ( 1 , [ 'x' ] ) }", "=a=l:2"},
+		{"{'a': {'b': 1}, 'c': {}}", "=a=d:1 c=d:0"},
+		{"{'a':\t{'b': '1'}}", "=a=d:1"},
+		// Python escapes.
+		{"{'a': '\\xzz'}", "syntax"},
+		{"{'a': '\\d'}", "=a=s:\\d"},
+		{"{'a': '\\101'}", "=a=s:A"},
+		{"{'a': '\\x+f'}", "=a=s:\x0f"},
+	} {
+		e, err := parseDictEdit(tc.in)
+		got := ""
+		switch {
+		case errors.Is(err, errDictSyntax):
+			got = "syntax"
+		case errors.Is(err, errDictInt):
+			got = "int"
+		case err != nil:
+			got = err.Error()
+		default:
+			var items []string
+			for k, v := range e.items {
+				item := k + "=" + string(v.kind)
+				switch v.kind {
+				case 's':
+					item += ":" + v.str
+				case 'l':
+					item += fmt.Sprintf(":%d", len(v.list))
+				case 'd':
+					item += fmt.Sprintf(":%d", len(v.dict))
+				}
+				if v.kind == 'o' && v.isFalsy() {
+					item += ":false"
+				}
+				items = append(items, item)
+			}
+			slices.Sort(items)
+			got = string(e.action) + strings.Join(items, " ")
+		}
+		if got != tc.want {
+			t.Errorf("parseDictEdit(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Deep nesting stops at jvmup's limit, not at the stack (#68).
+func TestParseDictEditDepth(t *testing.T) {
+	ok := "{'a': " + strings.Repeat("[", maxDictDepth-1) + strings.Repeat("]", maxDictDepth-1) + "}"
+	if _, err := parseDictEdit(ok); err != nil {
+		t.Errorf("%d levels: %v", maxDictDepth, err)
+	}
+	for _, s := range []string{
+		"{'a': " + strings.Repeat("[", maxDictDepth) + strings.Repeat("]", maxDictDepth) + "}",
+		"{'a': " + strings.Repeat("(", 1<<20),
+		strings.Repeat("{'a': ", 1<<20),
+	} {
+		if _, err := parseDictEdit(s); !errors.Is(err, errDictDepth) {
+			t.Errorf("%.20s...: %v", s, err)
+		}
 	}
 }
