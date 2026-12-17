@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.22.0
+VERSION=0.22.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.22.1-0.20261217120000-abcdef123456`.
+`0.22.2-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4383,7 +4383,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.22.0
+          VERSION: 0.22.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4448,8 +4448,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.22.0/jvmup_0.22.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.22.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.22.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.22.1/jvmup_0.22.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.22.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.22.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6172,6 +6172,29 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.22.1 — 2026-12-17
+
+### Fixed
+
+- Integration tests: a Mill daemon is no longer stopped shortly before the
+  `go test -timeout` deadline, which could fail a test still running Mill
+  then. A child process of the test process now waits for that process to
+  end, however it ends, and only then stops the daemons the test process
+  left (#60).
+- Integration tests: after a `go test -timeout` panic or a signal, the
+  private coursier cache in the temp folder (used when the tests' shared
+  cache cannot be) and the tests' copies of the fixtures are removed once
+  the test process has ended. Before this they stayed in the temp folder
+  (#60).
+
+### Added
+
+- Integration tests: a test runs the real Gradle wrapper with a temporary
+  Gradle user home whose `gradle.properties` sets
+  `systemProp.org.gradle.daemon=true`, and checks that no daemon is left. It
+  copies a Gradle distribution already on the machine into that home and
+  downloads none; with none to copy it is skipped (#60).
 
 ## 0.22.0 — 2026-12-17
 
