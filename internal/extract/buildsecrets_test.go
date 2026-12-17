@@ -64,10 +64,11 @@ func TestMaskValuesFileNameAndURLPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	pathURL := "https://dl.example/AbCd1234EfGh5678/org/repo/maven/"
+	encodedURL := "https://dl.example/AbCd1234%45fGh5678/maven/"
 	plain := []string{cwd, "https://repo.example/artifactory/libs-release-local", "https://repo.example/content/groups/public/", "https://repo.example:8443"}
-	MaskValues(append([]string{name, pathURL, filepath.Join("relative", "Rel-Path-Valu3-76")}, plain...)...)
-	in := name + " " + pathURL + "com/example/ " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
-	want := "*** ***com/example/ *** " + strings.Join(plain, " ")
+	MaskValues(append([]string{name, pathURL, encodedURL, filepath.Join("relative", "Rel-Path-Valu3-76")}, plain...)...)
+	in := name + " " + pathURL + "com/example/ " + encodedURL + " " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
+	want := "*** ***com/example/ *** *** " + strings.Join(plain, " ")
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

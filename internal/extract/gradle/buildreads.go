@@ -164,6 +164,13 @@ func maskBuildReads(roots ...string) {
 		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
 	}
 	extract.MaskReadValues(env, props, sysProps)
+	// -Dorg.gradle.project.<name> in GRADLE_OPTS and the like sets the
+	// Gradle property <name>.
+	for k, v := range sysProps {
+		if name, ok := strings.CutPrefix(k, "org.gradle.project."); ok {
+			gradleValues[name] = append(gradleValues[name], v)
+		}
+	}
 
 	// The Gradle properties read: by a literal name, and those with a
 	// value that a Groovy build script names.
@@ -203,14 +210,24 @@ func includedBuilds(roots []string) []string {
 	for len(queue) > 0 && len(builds) < 256 {
 		dir := filepath.Clean(queue[0])
 		queue = queue[1:]
+		// A linked build is walked at its target: WalkDir does not follow
+		// a link at its root.
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
 		if seen[dir] {
 			continue
 		}
 		seen[dir] = true
 		builds = append(builds, dir)
 		for _, name := range []string{"settings.gradle", "settings.gradle.kts"} {
-			data, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil || len(data) > maxBuildFile {
+			path := filepath.Join(dir, name)
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
 				continue
 			}
 			for _, m := range includeBuildRead.FindAllSubmatch(data, -1) {

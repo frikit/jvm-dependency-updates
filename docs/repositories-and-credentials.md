@@ -1662,12 +1662,14 @@ environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 `System.getProperty(...)`, as `-D` options in `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, `SBT_OPTS`, `GRADLE_OPTS`, `.jvmopts`,
 `.sbtopts`, `org.gradle.jvmargs`, Mill's `mill-jvm-opts` (`.mill-jvm-opts`,
-`.config/mill-jvm-opts` or the build header) or a `systemProp.` set them)
+`.config/mill-jvm-opts` or the build header, each read; `${VAR}` in them
+is not expanded) or a `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
 `val token: String by project`, and a bare name in a Groovy build script
 such as `password = corpPassword`, from the `gradle.properties` of each
-build and of the Gradle user home and `ORG_GRADLE_PROJECT_<name>`; the
+build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
+`-Dorg.gradle.project.<name>`; the
 project's own `version`, `group`, `description`, `status` and `buildDir`
 are left out). The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and

@@ -22,8 +22,9 @@ const maxBuildFile = 1 << 20
 // reported the credentials Mill resolved. Values come from the environment
 // and from the -D options of Mill's JVM: JAVA_TOOL_OPTIONS,
 // JDK_JAVA_OPTIONS, JAVA_OPTS, and mill-jvm-opts (.mill-jvm-opts,
-// .config/mill-jvm-opts or the build header, which Mill 1.4.1 reads in
-// that order; all are read here).
+// .config/mill-jvm-opts or the build header: Mill 1.4.1 takes the first
+// that exists; the values of each are masked here, so that one Mill does
+// not use cannot hide one it does).
 func maskBuildReads(dir string) {
 	var env, props []string
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -54,6 +55,10 @@ func maskBuildReads(dir string) {
 	})
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
 	extract.SystemProperties(sysProps, extract.JVMOptions(os.Getenv("JAVA_OPTS")))
-	extract.SystemProperties(sysProps, launcherOptions(dir, "mill-jvm-opts"))
 	extract.MaskReadValues(env, props, sysProps)
+	for _, opt := range launcherOptions(dir, "mill-jvm-opts") {
+		one := map[string]string{}
+		extract.SystemProperties(one, []string{opt})
+		extract.MaskReadValues(nil, props, one)
+	}
 }

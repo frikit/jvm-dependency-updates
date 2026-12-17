@@ -96,15 +96,19 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	defer func() {
 		if failed && !reported {
 			maskBuildReads(dir)
-			log.note(strings.TrimSuffix(extract.UnreportedNote("Mill", ctx.Err() != nil), "\n"))
+			note := extract.UnreportedNote("Mill", ctx.Err() != nil)
+			log.note(strings.TrimSuffix(note, "\n"))
 			if err != nil {
-				// A stop keeps context.Canceled or DeadlineExceeded in the
-				// chain, as cancelled gives it, with the text masked.
-				msg := redact.Text(err.Error())
+				// The tail it quotes was redacted before these were known,
+				// and may end inside a value Mill was stopped in. A stop
+				// keeps one line naming the run, as cancelled gives it, with
+				// context.Canceled or DeadlineExceeded in the chain; its note
+				// is in the log.
+				msg := redact.Partial(err.Error())
 				if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
 					err = fmt.Errorf("%s: %w", strings.TrimSuffix(msg, ": "+cerr.Error()), cerr)
 				} else {
-					err = errors.New(msg)
+					err = errors.New(msg + "\n" + strings.TrimSuffix(note, "\n"))
 				}
 			}
 		}

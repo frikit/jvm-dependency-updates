@@ -844,7 +844,7 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	files := map[string]string{
 		"app/settings.gradle.kts":                       "pluginManagement { includeBuild(\"build-logic\") }\nincludeBuild(\"../lib\")\nincludeBuild(\"missing\")\n",
 		"app/gradle.properties":                         "version=1.2.3-76\ngroup=com.example.app76\nkotlinPw=Kotlin-Valu3-76\nunusedPw=Unused-Valu3-76\n",
-		"app/build.gradle.kts":                          "val kotlinPw: String by project\nval s = properties[\"indexedPw\"]\n",
+		"app/build.gradle.kts":                          "val kotlinPw: String by project\nval s = properties[\"indexedPw\"] + findProperty(\"optsPw\")\n",
 		"app/legacy.gradle":                             "repositories { maven { credentials { password = groovyPw; username = \"${envUser}\" } } }\nversion = version\ngroup = group\n",
 		"app/src/main/kotlin/App.kt":                    "fun main() { System.getenv(\"JVMUP_T_APP_ENV\") }\n",
 		"app/build-logic/settings.gradle.kts":           "rootProject.name = \"build-logic\"\n",
@@ -863,19 +863,23 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	for name, value := range map[string]string{"JVMUP_T_APP_ENV": "App-Valu3-76", "JVMUP_T_CONVENTION": "Convention-Valu3-76", "JVMUP_T_NESTED": "Nested-Valu3-76"} {
 		t.Setenv(name, value)
 	}
-	for _, name := range []string{"JAVA_OPTS", "GRADLE_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+	for _, name := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
 		t.Setenv(name, "")
 	}
+	t.Setenv("GRADLE_OPTS", "-Dorg.gradle.project.optsPw=Opts-Valu3-76")
 	maskBuildReads(root)
-	in := "Kotlin-Valu3-76 Groovy-Valu3-76 Indexed-Valu3-76 Env-User-Valu3-76 Lib-Valu3-76 Nested-Valu3-76 Convention-Valu3-76 Nested-Prop-76 | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76"
-	want := "*** *** *** *** *** *** *** *** | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76"
+	in := "Opts-Valu3-76 Kotlin-Valu3-76 Groovy-Valu3-76 Indexed-Valu3-76 Env-User-Valu3-76 Lib-Valu3-76 Nested-Valu3-76 Convention-Valu3-76 Nested-Prop-76 | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76"
+	want := "*** *** *** *** *** *** *** *** *** | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76"
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
 
 func TestIncludedBuilds(t *testing.T) {
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(base, "a", "settings.gradle"), "includeBuild('../b')\nincludeBuild file('c')\nincludeBuild(\"$dynamic\")\n")
 	writeFile(t, filepath.Join(base, "b", "settings.gradle.kts"), "includeBuild(\"../a\")\n")
 	writeFile(t, filepath.Join(base, "a", "c", "build.gradle"), "")
@@ -883,5 +887,24 @@ func TestIncludedBuilds(t *testing.T) {
 	want := []string{filepath.Join(base, "a"), filepath.Join(base, "b"), filepath.Join(base, "a", "c")}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// An included build that is a link to a folder is read at its target,
+// which WalkDir would not enter (#76).
+func TestMaskBuildReadsLinkedIncludedBuild(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	base, userHome := t.TempDir(), t.TempDir()
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	writeFile(t, filepath.Join(base, "app", "settings.gradle"), "includeBuild '../linked'\n")
+	writeFile(t, filepath.Join(base, "target", "build.gradle"), "println System.getenv('JVMUP_T_LINKED')\n")
+	if err := os.Symlink(filepath.Join(base, "target"), filepath.Join(base, "linked")); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	t.Setenv("JVMUP_T_LINKED", "Linked-Valu3-76")
+	maskBuildReads(filepath.Join(base, "app"))
+	if got := redact.Values("Linked-Valu3-76"); got != "***" {
+		t.Errorf("got %q", got)
 	}
 }

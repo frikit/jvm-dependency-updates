@@ -2,6 +2,7 @@ package mill
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ import (
 var millBuild = map[string]string{
 	".mill-version":             "1.4.1\n",
 	".mill-jvm-opts":            "-Dfile.pw=File-Prop-76\n# -Dcommented=x\n",
-	"build.mill":                "//| mill-jvm-opts: [\"-Dheader.pw=Header-Prop-76\"]\npackage build\nobject app extends JavaModule { def pw = Task { sys.env(\"JVMUP_T_MILL_PW\") + Task.env(\"JVMUP_T_TASK_PW\") } }\n",
+	"build.mill":                "//| mill-jvm-opts: [\"-Dheader.pw=Header-Prop-76\", \"-Dfile.pw=Header-File-76\"]\npackage build\nobject app extends JavaModule { def pw = Task { sys.env(\"JVMUP_T_MILL_PW\") + Task.env(\"JVMUP_T_TASK_PW\") } }\n",
 	"core/package.mill":         "package build.core\nval pw = sys.props(\"file.pw\") + sys.props(\"header.pw\")\n",
 	"mill-build/src/Meta.scala": "object Meta { val pw = System.getenv(\"JVMUP_T_META_PW\") }\n",
 	"app/src/Main.scala":        "object Main { val x = sys.env(\"JVMUP_T_APP_ENV\") }\n",
@@ -42,7 +43,9 @@ func TestMaskBuildReads(t *testing.T) {
 	writeFiles(t, dir, millBuild)
 	setMillSecrets(t)
 	maskBuildReads(dir)
-	if got, want := redact.Values(millSecrets+" App-Valu3-76 Out-Valu3-76"), "*** *** *** *** *** App-Valu3-76 Out-Valu3-76"; got != want {
+	// The header's file.pw, which Mill does not use with .mill-jvm-opts,
+	// does not hide the file's.
+	if got, want := redact.Values(millSecrets+" Header-File-76 App-Valu3-76 Out-Valu3-76"), "*** *** *** *** *** *** App-Valu3-76 Out-Valu3-76"; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
@@ -64,7 +67,7 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 		// The plugin's run fails before it reports: the export goes on.
 		{"plugin failed", map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "core.mvnDeps\n", "show": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`,
 			"stderr-plugin": "[error] read " + millSecrets + "\n", "plugin": "ERROR"}, false, false},
-		{"stopped", map[string]string{"version": "Mill Build Tool version 1.4.1\n", "stderr-resolve": "[error] read " + millSecrets + "\n", "hang-resolve": ""}, true, true},
+		{"stopped", map[string]string{"version": "Mill Build Tool version 1.4.1\n", "stderr-resolve": "[error] read " + millSecrets + "\n[error] cut Mill-Val", "hang-resolve": ""}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			redact.ForgetSecrets()
@@ -85,7 +88,15 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 				t.Fatalf("error %v", err)
 			}
 			const masked = "[error] read *** *** *** *** ***\n"
-			if err != nil && (strings.Contains(err.Error(), "Valu3") || strings.Contains(err.Error(), "-Prop-")) {
+			if err != nil && (strings.Contains(err.Error(), "Valu3") || strings.Contains(err.Error(), "-Prop-") || strings.Contains(err.Error(), "Mill-Val")) {
+				t.Errorf("error %v", err)
+			}
+			// A failed run's error ends with the note; a stopped run's is one
+			// line that keeps the deadline, and its note is in the log (#83).
+			if err != nil && !tc.stopped && !strings.HasSuffix(err.Error(), strings.TrimSuffix(extract.UnreportedNote("Mill", false), "\n")) {
+				t.Errorf("error %v", err)
+			}
+			if err != nil && tc.stopped && (!errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "\n")) {
 				t.Errorf("error %v", err)
 			}
 			l := log.String()

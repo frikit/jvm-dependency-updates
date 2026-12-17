@@ -92,7 +92,16 @@ func plainValue(v string) bool {
 	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return false
 	}
-	return !slices.ContainsFunc(strings.Split(u.EscapedPath(), "/"), tokenSegment)
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		// A token with a percent-encoded character is still one.
+		if decoded, err := url.PathUnescape(seg); err == nil {
+			seg = decoded
+		}
+		if tokenSegment(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 // tokenSegment reports whether a segment of a URL path may be a token, as
