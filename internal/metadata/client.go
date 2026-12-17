@@ -226,7 +226,8 @@ func (c *Client) init() {
 		}
 		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
 			_, text, _ := strings.Cut(resp.Status, " ")
-			return &proxyChallengeError{text: text, challenges: resp.Header.Values("Proxy-Authenticate"), sent: m == connectSent}
+			ch := resp.Header.Values("Proxy-Authenticate")
+			return &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).asksForBasic(ch)}
 		}
 		return nil
 	}
@@ -414,7 +415,7 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 			if !errors.As(err, &pc) {
 				return resp, err
 			}
-			if !offersBasic(pc.challenges) {
+			if !pc.basic {
 				return nil, pc
 			}
 			if held {
@@ -440,7 +441,7 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp, err := send(!withhold)
 	sent := !withhold
-	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && offersBasic(resp.Header.Values("Proxy-Authenticate")) {
+	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).asksForBasic(resp.Header.Values("Proxy-Authenticate")) {
 		if held {
 			r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
 		}
@@ -482,68 +483,30 @@ type proxyChallengeError struct {
 	text       string
 	challenges []string
 	sent       bool
+	// basic says that the challenges ask the tool for Basic
+	// authentication (wire.asksForBasic).
+	basic bool
 }
 
 func (e *proxyChallengeError) Error() string {
-	if !e.sent && !offersBasic(e.challenges) {
+	if !e.sent && !e.basic {
 		return e.text + " (" + unsentProxyScheme(e.challenges) + ")"
 	}
 	return e.text
 }
 
-// challengeSchemes are the authentication schemes of challenges, which
-// may hold several each ("Negotiate, Basic realm=\"x\"").
-func challengeSchemes(challenges []string) []string {
-	var out []string
-	for _, ch := range challenges {
-		for _, part := range splitOutsideQuotes(ch) {
-			first, _, _ := strings.Cut(strings.TrimSpace(part), " ")
-			if first != "" && !strings.Contains(first, "=") {
-				out = append(out, first)
-			}
-		}
-	}
-	return out
-}
-
-// splitOutsideQuotes splits a challenge header at the commas outside its
-// quoted strings (RFC 9110 section 11.6.1: a realm may hold a comma).
-func splitOutsideQuotes(h string) []string {
-	var parts []string
-	quoted, escaped, start := false, false, 0
-	for i := 0; i < len(h); i++ {
-		switch {
-		case escaped:
-			escaped = false
-		case quoted && h[i] == '\\':
-			escaped = true
-		case h[i] == '"':
-			quoted = !quoted
-		case h[i] == ',' && !quoted:
-			parts = append(parts, h[start:i])
-			start = i + 1
-		}
-	}
-	return append(parts, h[start:])
-}
-
-// offersBasic reports whether challenges offer Basic authentication.
-func offersBasic(challenges []string) bool {
-	for _, s := range challengeSchemes(challenges) {
-		if strings.EqualFold(s, "Basic") {
-			return true
-		}
-	}
-	return false
-}
-
-// unsentProxyScheme explains why jvmup did not answer a proxy's 407.
+// unsentProxyScheme explains why jvmup did not answer a proxy's 407 whose
+// challenges ask for no Basic authentication as the tool reads them
+// (wire.asksForBasic).
 func unsentProxyScheme(challenges []string) string {
-	schemes := challengeSchemes(challenges)
-	if len(schemes) == 0 {
+	names := schemeNames(challenges)
+	switch {
+	case slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, "Basic") }):
+		return "the proxy's Basic challenge is malformed or not where the build tool reads one, so the build tool does not answer it, and neither does jvmup"
+	case len(names) == 0:
 		return "the proxy names no authentication scheme; jvmup sends only Basic credentials"
 	}
-	return "the proxy asks for " + strings.Join(schemes, " or ") + " authentication, not Basic, the only scheme jvmup answers with; the build tool does not send Basic credentials to it either"
+	return "the proxy asks for " + strings.Join(names, " or ") + " authentication, not Basic, the only scheme jvmup answers with; the build tool does not send Basic credentials to it either"
 }
 
 // wireKey holds the encoding of a request's credentials (Client.get) in its
@@ -582,7 +545,7 @@ func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http
 	if !ok || rt.http == nil || rt.http.proxy.User == nil {
 		return
 	}
-	if !w.proxyChallenge || !basicUTF8(resp.Header.Values("Proxy-Authenticate")) {
+	if !w.proxyChallenge || !w.basicUTF8(resp.Header.Values("Proxy-Authenticate")) {
 		return
 	}
 	user := rt.http.proxy.User.Username()
@@ -939,7 +902,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// host with an entry (HttpClientHandler.hasCredentialsConfigured in
 		// Ivy 2.5.3), which held && cred.ivy says.
 		challenges := resp.Header.Values("WWW-Authenticate")
-		realm, basic := basicChallenge(challenges)
+		b, basic := firstBasic(challenges)
+		realm := b.Params["realm"]
 		hc := repo.Client == model.ClientIvyHTTPClient
 		var hcChallenges map[string]Challenge
 		if hc {
@@ -994,19 +958,37 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		u = at
 	case held && cred.afterBasic:
-		// URL userinfo for Leiningen, the Clojure CLI and JBang goes after a
-		// 401 with a Basic challenge (wire.userinfoAfterBasic), and only to
-		// the scheme, host and port the repository names (RFC 9110's
-		// protection space): after a redirect elsewhere, jvmup sends
-		// nothing.
+		// URL userinfo for Leiningen, the Clojure CLI and JBang
+		// (wire.userinfoAfterBasic) and ~/.netrc for Bazel's maven and
+		// gradle resolvers go after a 401 that asks for Basic
+		// authentication as the tool reads it (wire.asksForBasic), in the
+		// charset it asks for when the tool follows that, to the URL that
+		// answered with the 401: Apache HttpClient and the JDK's
+		// HttpClient answer the request that got it. The userinfo goes
+		// only to the scheme, host and port the repository names (RFC
+		// 9110's protection space): after a redirect elsewhere, jvmup
+		// sends nothing. The resolvers answer with the ~/.netrc entry of
+		// the host that asks, if it has one (resolverNetrc).
+		challenges := resp.Header.Values("WWW-Authenticate")
 		at := effectiveURL(resp, u)
-		if resp.StatusCode != http.StatusUnauthorized || !sameOrigin(at, u) {
+		if resp.StatusCode != http.StatusUnauthorized || !w.asksForBasic(challenges) {
 			cred = server{}
 			break
 		}
-		if _, basic := basicChallenge(resp.Header.Values("WWW-Authenticate")); !basic {
+		if cred.netrcHost {
+			var ok bool
+			if cred, ok = c.settings.resolverNetrc(at); !ok {
+				break
+			}
+			if cred.Password != "" {
+				redact.Credentials(cred.Username, cred.Password)
+			}
+		} else if !sameOrigin(at, u) {
 			cred = server{}
 			break
+		}
+		if utf, changed := w.followChallenge(cred, challenges); changed {
+			w = utf
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -1015,10 +997,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		u = at
 	case held && !dropped:
-		challenges := resp.Header.Values("WWW-Authenticate")
-		realm := basicRealm(challenges)
-		if !c.asksForCredentials(resp.StatusCode) ||
-			cred.basic401 && (resp.StatusCode != http.StatusUnauthorized || !jdkBasicChallenge(challenges)) {
+		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
+		realm := b.Params["realm"]
+		if !c.asksForCredentials(resp.StatusCode) {
 			cred = server{}
 			break
 		}
@@ -1026,13 +1007,6 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			note = heldNote(cred, realm)
 			cred = server{}
 			break
-		}
-		// A tool that waits for the challenge answers it in the charset it
-		// asks for at once (the JDK's HttpClient).
-		if cred.basic401 && w.challenge {
-			if utf, changed := w.followChallenge(cred, challenges); changed {
-				w = utf
-			}
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -1050,8 +1024,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if !c.asksForCredentials(resp.StatusCode) {
 			break
 		}
-		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
-		cc, ok := c.settings.coursierAfter(asked, realm, sc)
+		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
+		cc, ok := c.settings.coursierAfter(asked, b.Params["realm"], sc)
 		if redirected && !sc.mixed {
 			if rc, found := c.settings.coursierFor(asked, ""); found {
 				cc, ok = rc, true
@@ -1069,7 +1043,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			cred = cc
 		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
-		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" && !sc.mixed {
+		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
+		if realm := b.Params["realm"]; realm != "" && !sc.mixed {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
@@ -1100,7 +1075,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u, repo.ID)
-		if ch := resp.Header.Values("Proxy-Authenticate"); !offersBasic(ch) && c.settings.withholdsProxyAuth(u, repo.ID) {
+		if ch := resp.Header.Values("Proxy-Authenticate"); !w.asksForBasic(ch) && c.settings.withholdsProxyAuth(u, repo.ID) {
 			if hint == "" {
 				hint = " ()"
 			}
@@ -1209,19 +1184,6 @@ func ivyNote(cred server, realms []string, realm string, basic bool) string {
 		asked = fmt.Sprintf("asked for realm %q", realm)
 	}
 	return fmt.Sprintf("credentials from %s not sent: Ivy sends an entry only for exactly the realm of the challenge; the entries for this host are for %s and the repository %s", cred.source, strings.Join(quoted, ", "), asked)
-}
-
-// basicChallenge returns the realm of the first Basic Challenge, "" when it
-// names none, and whether there is one.
-func basicChallenge(challenges []string) (realm string, ok bool) {
-	c, ok := firstBasic(challenges)
-	return c.Params["realm"], ok
-}
-
-// basicRealm returns the realm of a Basic challenge.
-func basicRealm(challenges []string) string {
-	realm, _ := basicChallenge(challenges)
-	return realm
 }
 
 func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool, group, artifact string) ([]string, error) {

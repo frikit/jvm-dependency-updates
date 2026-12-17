@@ -279,6 +279,148 @@ func TestBazelResolverPerRepository(t *testing.T) {
 	}
 }
 
+// The maven and gradle resolvers answer a 401 with a machine's entry only
+// when a header field starts with a Basic challenge: the maven resolver as
+// the JDK's HttpClient reads it, in UTF-8 when that challenge asks for it
+// (#56; observed with JDK 21.0.13 and 25 through a logging repository),
+// the gradle resolver as Apache HttpClient 4.5 reads it, the field's text
+// up to its first white space (observed with Maven 3.10.3's HttpClient
+// through a logging proxy).
+func TestBazelNetrcChallenge(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
+	const latin1, utf8, ascii = "nu:n\xe9", "nu:n\xc3\xa9", "nu:n?"
+	for _, tc := range []struct {
+		challenge     string
+		maven, gradle string // what each sends after the 401, "" for nothing
+	}{
+		{`Basic realm="r"`, latin1, ascii},
+		{"Basic\trealm=\"r\", charset=UTF-8", utf8, ascii},
+		{`Basic="x"`, latin1, ""},
+		{`Basic,realm="r"`, latin1, ""},
+		{`Basic realm="unterminated`, latin1, ascii},
+		{`Negotiate, Basic realm="r"`, "", ""},
+		{`, Basic realm="r"`, "", ""},
+		{`Basic;realm="r"`, "", ""},
+		{`Digest realm="r", Basic = "x"`, "", ""},
+	} {
+		t.Run(tc.challenge, func(t *testing.T) {
+			var mu sync.Mutex
+			sent := map[string][]string{}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, pass, _ := r.BasicAuth()
+				mu.Lock()
+				repo := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0]
+				sent[repo] = append(sent[repo], user+":"+pass)
+				mu.Unlock()
+				if user == "" {
+					w.Header().Set("WWW-Authenticate", tc.challenge)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+			}))
+			defer s.Close()
+			u, _ := url.Parse(s.URL)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password né\n"})
+			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier", Build: &model.BuildConfig{RulesJVMExternal: "7.2",
+				BazelResolvers: map[string]string{"m": "maven", "g": "gradle"},
+				BazelNetrc:     map[string]string{"m": "resolver", "g": "resolver"}}})
+			for _, id := range []string{"m", "g"} {
+				c.Versions(t.Context(), model.Repository{ID: id, URL: s.URL + "/" + id}, "g", "a")
+			}
+			for id, after := range map[string]string{"m": tc.maven, "g": tc.gradle} {
+				want := []string{":"}
+				if after != "" {
+					want = append(want, after)
+				}
+				if !slices.Equal(sent[id], want) {
+					t.Errorf("%s: sent %q, want %q", id, sent[id], want)
+				}
+			}
+		})
+	}
+}
+
+// After a redirect, the maven resolver answers the 401 of the URL that
+// asked with the ~/.netrc entry of its host, whatever its port, and
+// sends nothing to the URL that redirected (#56; rules_jvm_external 7.2's
+// HttpDownloader follows redirects and its Authenticator looks the entry
+// up by the requesting host).
+func TestBazelNetrcAfterRedirect(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION")
+	var mu sync.Mutex
+	var sent []string
+	record := func(r *http.Request) string {
+		user, _, _ := r.BasicAuth()
+		mu.Lock()
+		sent = append(sent, r.URL.Path+" "+user)
+		mu.Unlock()
+		return user
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if record(r) == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(fixture))
+	}))
+	defer other.Close()
+	var s *httptest.Server
+	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := record(r)
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/same/"):
+			http.Redirect(w, r, "/target/"+strings.TrimPrefix(r.URL.Path, "/same/"), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/away/"):
+			http.Redirect(w, r, other.URL+"/target/"+strings.TrimPrefix(r.URL.Path, "/away/"), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/named/"):
+			to := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+			http.Redirect(w, r, to+"/target/"+strings.TrimPrefix(r.URL.Path, "/named/"), http.StatusFound)
+		case user == "":
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.Write([]byte(fixture))
+		}
+	}))
+	defer s.Close()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	// One entry for both servers: 127.0.0.1, on two ports.
+	u, _ := url.Parse(s.URL)
+	for _, tc := range []struct {
+		path, netrc string
+		want        []string
+	}{
+		{"same", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"away", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"named", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"named", "machine localhost login lu password lp\n", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password p\n" + tc.netrc})
+			mu.Lock()
+			sent = nil
+			mu.Unlock()
+			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2",
+				BazelNetrc: map[string]string{"r": "resolver"}}})
+			c.Versions(t.Context(), model.Repository{ID: "r", URL: s.URL + "/" + tc.path}, "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(sent, tc.want) {
+				t.Errorf("sent %q, want %q", sent, tc.want)
+			}
+		})
+	}
+}
+
 // A repository listed by installs with different resolvers gets no
 // resolver's own credentials: coursier's (COURSIER_CREDENTIALS) only go
 // to repositories of coursier installs, also after a 401 with a realm and

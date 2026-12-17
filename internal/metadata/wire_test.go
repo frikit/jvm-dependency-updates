@@ -943,6 +943,18 @@ func TestBazelResolverWire(t *testing.T) {
 			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"CONNECT "}},
 		{name: "maven: nothing without a Basic 407", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: "none",
 			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{""}},
+		// Both resolvers read only a Basic challenge that starts its field,
+		// as the JDK's HttpClient and Apache HttpClient do (#56; observed
+		// with JDK 21.0.13 and 25 and with Maven 3.10.3 through a logging
+		// proxy).
+		{name: "maven: nothing for Basic after Negotiate", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: `Negotiate, Basic realm="p"`,
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{""}},
+		{name: "gradle: nothing for Basic after Negotiate", resolver: "gradle", challenge: `Negotiate, Basic realm="p"`,
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, want: []string{""}},
+		{name: "maven: the key Basic before =", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: `Basic="p"`,
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"", latin1}},
+		{name: "gradle: no scheme Basic before =", resolver: "gradle", challenge: `Basic="p"`,
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, want: []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			challenge := cmp.Or(tc.challenge, `Basic realm="p"`)
@@ -950,7 +962,7 @@ func TestBazelResolverWire(t *testing.T) {
 				challenge = ""
 			}
 			last := strings.TrimPrefix(tc.want[len(tc.want)-1], "CONNECT ")
-			if tc.https && len(tc.want) == 1 {
+			if len(tc.want) == 1 {
 				last = "never"
 			}
 			p, seen := wireProxy(t, challenge, last)
@@ -971,7 +983,7 @@ func TestBazelResolverWire(t *testing.T) {
 				// The proxy refuses the tunnel (403) once it lets it through.
 				repo = "https://repo.example.invalid/m2/"
 			}
-			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repo}, "g", "a"); err != nil && !tc.https {
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repo}, "g", "a"); err != nil && !tc.https && len(tc.want) > 1 {
 				t.Errorf("error %v", err)
 			}
 			if got := seen(); !slices.Equal(got, tc.want) {

@@ -104,7 +104,21 @@ func TestProxyChallengeSchemes(t *testing.T) {
 		// A quoted comma does not start a challenge (#44).
 		{"Digest with Basic in its realm", `Digest realm="p, Basic x", nonce="n"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
 		{"Negotiate only", `Negotiate`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Negotiate authentication"},
-		{"Negotiate or Basic", `Negotiate, Basic realm="p"`, false, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}, ""},
+		// A parameter named Basic is no challenge (#56).
+		{"Digest with a parameter named Basic", `Digest realm="p", Basic = "x"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
+		// HttpClient answers a field that starts with Basic and white
+		// space, whatever follows, and nothing else (#56; observed with
+		// Maven 3.10.3 through a logging proxy).
+		{"Basic without the end of its quote", `Basic realm="p`, false, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}, ""},
+		{"Basic with a parameter twice", `Basic realm="p", realm="q"`, false, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}, ""},
+		{"Basic and a tab", "Basic\trealm=\"p\"", false, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}, ""},
+		{"Basic after a malformed Digest", `Digest realm="p" nonce="n", Basic realm="b"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
+		{"Basic glued to a parameter", `Basic;realm="p"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "Basic challenge is malformed"},
+		{"Basic before =", `Basic="x"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "Basic challenge is malformed"},
+		// HttpClient keys each field by its text up to the first white
+		// space ("negotiate,"), so it never sees this Basic challenge
+		// (#56; observed with Maven 3.10.3 through a logging proxy).
+		{"Negotiate or Basic", `Negotiate, Basic realm="p"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "Basic challenge is malformed or not where the build tool reads one"},
 		{"rejected", `Basic realm="p"`, true, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml", meta + "b/maven-metadata.xml su:sp"}, "HTTP 407"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,6 +155,8 @@ func TestProxyChallengeSchemesConnect(t *testing.T) {
 	}{
 		{"Digest only", `Digest realm="p", nonce="n"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
 		{"Digest with Basic in its realm", `Digest realm="p, Basic x", nonce="n"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
+		{"Digest with a parameter named Basic", `Digest realm="p", Basic = "x"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
+		{"Digest and a malformed Basic", `Digest realm="p", Basic realm="b`, false, []string{"CONNECT tunnel"}, "Basic challenge is malformed"},
 		{"Basic", `Basic realm="p"`, false, []string{"CONNECT tunnel", "CONNECT tunnel su:sp"}, ""},
 		{"rejected", `Basic realm="p"`, true, []string{"CONNECT tunnel", "CONNECT tunnel su:sp", "CONNECT tunnel", "CONNECT tunnel su:sp"}, "Proxy Authentication Required"},
 	} {
@@ -199,8 +215,11 @@ func TestChallengeSchemesQuoted(t *testing.T) {
 		{`Digest realm="a, Basic b", nonce="n"`, []string{"Digest"}},
 		{`Digest realm="a \", Basic b", nonce="n", Basic realm="c"`, []string{"Digest", "Basic"}},
 		{`Negotiate, Basic realm="x"`, []string{"Negotiate", "Basic"}},
+		// A parameter whose name is a scheme is no challenge (#56).
+		{`Digest realm="p", Basic = "x"`, []string{"Digest"}},
+		{`NTLM, ntlm, Negotiate`, []string{"NTLM", "Negotiate"}},
 	} {
-		if got := challengeSchemes([]string{tc.h}); !reflect.DeepEqual(got, tc.want) {
+		if got := schemeNames([]string{tc.h}); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.h, got, tc.want)
 		}
 	}

@@ -115,13 +115,20 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   unchecked; an absolute `-Duser.home` names the directory. The resolvers read the file with their
   own parser: a file it cannot parse gives no credentials at all, which a
   401 then says. They send a machine's entry only after a 401 that asks
-  for Basic authentication (a header value that starts with `Basic`, as
-  the JDK's HttpClient reads it; jvmup reads quoted parameters whole, so a
-  `Basic` inside a Digest realm is no challenge): the maven resolver as
-  ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`, the
-  gradle resolver as
-  US-ASCII whatever the challenge asks for (observed with 7.2 through a
-  logging repository, over TLS for Gradle). From 7.1 the maven resolver
+  for Basic authentication in a header value that starts with `Basic`,
+  so not `Negotiate, Basic realm="x"` nor `, Basic`, and a `Basic` inside
+  a quoted Digest realm is no challenge. The maven resolver reads it as
+  the JDK's HttpClient does: the value's first key, up to a space or a
+  comma, is `Basic` (`Basic="x"` counts, `Basic;x` does not); it sends
+  the entry as ISO-8859-1, or UTF-8 when that Basic challenge has
+  `charset="UTF-8"`. The gradle resolver reads it as Apache HttpClient
+  does: the value's text up to its first white space is `Basic`; it sends
+  the entry as US-ASCII whatever the challenge asks for (observed with 7.2
+  through a logging repository, over TLS for Gradle; the readings
+  observed with JDK 21 and 25, and with Maven 3.10.3's HttpClient). They
+  answer the URL that asked, with the entry of its host: after a
+  redirect, jvmup sends the entry of the host that answered with the 401,
+  if it has one, and nothing to the URL that redirected. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 
@@ -1325,6 +1332,11 @@ reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
+Leiningen, the Clojure CLI and JBang send the userinfo after a 401 whose
+`WWW-Authenticate` header starts with `Basic` and white space, as Apache
+HttpClient 4.5 reads it (also a Basic challenge without its end quote,
+not `Negotiate, Basic realm="x"` in one header), and only to the
+repository's own scheme, host and port.
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
 Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,
@@ -1654,7 +1666,12 @@ jvmup uses the proxy the build tool would use:
   a 407 that offers Basic, sends them from then on only once the proxy
   accepted them, and again only after a 407 once it rejected them. A
   proxy that asks for Digest or Negotiate only gets no credentials from
-  jvmup, and the error says so. A proxy with an undefined
+  jvmup, and the error says so. HttpClient reads only the challenge that
+  starts each `Proxy-Authenticate` header, up to its first white space,
+  and jvmup does the same: `Negotiate, Basic realm="p"` in one header,
+  `Basic="x"` and a parameter named `Basic` (`Digest realm="p", Basic =
+  "x"`) get no credentials, while `Basic realm="p` without its end quote
+  does (observed with Maven 3.10.3 through a logging proxy). A proxy with an undefined
   `${env.X}`, or with a password that cannot be decrypted, is skipped.
   Maven's default transport ignores `-Dhttps.proxyHost` in `MAVEN_OPTS`,
   and so does jvmup. A repository that no `settings.xml` proxy serves goes
@@ -2139,10 +2156,9 @@ proxy and repository):
   with 7.2: credentials to an http repository's proxy, none on a
   CONNECT). jvmup does the same.
 * Both resolvers send the proxy's credentials only after a 407 that asks
-  for Basic authentication (a header value that starts with `Basic`, as
-  the JDK's HttpClient reads it; jvmup reads quoted parameters whole, so a
-  `Basic` inside a Digest realm is no challenge): the maven resolver as
-  ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`, the
+  for Basic authentication, read as for a 401 (see
+  [~/.netrc](#1-netrc-bazel)): the maven resolver as
+  ISO-8859-1, or UTF-8 when that Basic challenge has `charset="UTF-8"`, the
   gradle resolver as
   US-ASCII (`é` goes as `?`) whatever it asks for (observed with 7.2).
   The repository's credentials follow the same rules (see

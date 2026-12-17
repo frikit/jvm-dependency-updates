@@ -218,13 +218,21 @@ func TestUserinfoAfterChallenge(t *testing.T) {
 			{"a Basic challenge", `Basic realm="r"`, 401, [][]string{nil, {latin1}}},
 			{"served without", "", 404, [][]string{nil}},
 			{"another scheme", `Bearer realm="r"`, 401, [][]string{nil}},
+			// Apache HttpClient 4.5 reads the field that starts with Basic,
+			// malformed or not, and no Basic after another scheme in its
+			// field (#56; observed with Maven 3.10.3's HttpClient).
+			{"Basic without the end of its quote", `Basic realm="r`, 401, [][]string{nil, {latin1}}},
+			{"Basic after another scheme", `Negotiate, Basic realm="r"`, 401, [][]string{nil}},
 		} {
 			t.Run(tool+" "+tc.name, func(t *testing.T) {
 				srv, seen := ivyRepo(t, tc.status, tc.challenge)
 				withUser := strings.Replace(srv.URL, "://", "://u%C3%A9:p%C3%A9%E2%82%AC@", 1) + "/m2/"
 				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool})
 				c.Versions(t.Context(), model.Repository{ID: "corp", URL: withUser}, "g", "a")
-				if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
+				// Nothing sent means nothing sent later either.
+				got := seen()
+				sentLater := len(tc.want) == 1 && len(got) > 1 && got[1] != nil
+				if len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) || sentLater {
 					t.Errorf("Authorization %q, want %q first", got, tc.want)
 				}
 			})
