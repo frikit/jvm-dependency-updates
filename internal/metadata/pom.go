@@ -222,7 +222,8 @@ var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
 // versions-maven-plugin also reads. Properties are resolved from the POM and
 // up to four parent POMs in the same repository. It returns "" when the POM
 // is absent, declares no prerequisite (prerequisites are not inherited) or
-// the value cannot be resolved; an error only when a POM could not be read.
+// the value cannot be resolved or is not a version; an error only when a POM
+// could not be read.
 func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string) (string, error) {
 	if repo.Ivy() {
 		return "", nil
@@ -247,10 +248,6 @@ type ScalaLibraries struct {
 	Library string
 }
 
-// scalaVersionSyntax is what a Scala version looks like: 3.9.0,
-// 2.13.18, 3.8.0-RC1.
-var scalaVersionSyntax = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.\-+]*)?$`)
-
 // ScalaLibrary returns the newest versions of the Scala standard library
 // that the POM of group:artifact:ver depends on: org.scala-lang's
 // scala-library and scala3-library_3 (scala3-library_sjs1_3 for Scala.js),
@@ -274,7 +271,7 @@ func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group,
 			return ScalaLibraries{}, err
 		}
 		v := lowerBound(value)
-		if !scalaVersionSyntax.MatchString(v) {
+		if v == "" {
 			continue
 		}
 		newest := &found.Library
@@ -344,8 +341,14 @@ func (c *Client) resolve(ctx context.Context, repo model.Repository, group, vers
 	return value, nil
 }
 
+// versionSyntax is what a Maven or Scala version looks like: 3.9.0,
+// 4.0.0-rc-6, 2.13.18, 3.8.0-RC1.
+var versionSyntax = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.\-+]*)?$`)
+
 // lowerBound returns the version itself, or the lower bound of a range such
-// as [3.9.0,); "" when there is none or it does not start with a digit.
+// as [3.9.0,); "" when there is none or it is not a version, such as text
+// with a tab, a newline or a table separator in it, which would break the
+// label it is printed in.
 func lowerBound(v string) string {
 	v = strings.TrimSpace(v)
 	if strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(") {
@@ -355,7 +358,7 @@ func lowerBound(v string) string {
 		}
 		v = strings.TrimSpace(v)
 	}
-	if v == "" || v[0] < '0' || v[0] > '9' || strings.ContainsAny(v, " ,[]()") {
+	if !versionSyntax.MatchString(v) {
 		return ""
 	}
 	return v

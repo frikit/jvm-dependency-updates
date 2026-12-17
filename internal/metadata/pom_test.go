@@ -42,6 +42,13 @@ func TestMavenPrerequisite(t *testing.T) {
 		"p/recursive/1/recursive-1.pom": `<project><prerequisites><maven>${a}</maven></prerequisites>
 			<properties><a>${b}</a><b>${a}</b></properties></project>`,
 		"p/invalid/1/invalid-1.pom": `not xml`,
+		// Text that is not a version, such as a tab, a newline or a table
+		// separator inside it, is no label.
+		"p/tab/1/tab-1.pom":         "<project><prerequisites><maven>3.9\t0</maven></prerequisites></project>",
+		"p/newline/1/newline-1.pom": "<project><prerequisites><maven>3.9.0\n|x|</maven></prerequisites></project>",
+		"p/escaped/1/escaped-1.pom": `<project><prerequisites><maven>[3.9&#9;0,)</maven></prerequisites></project>`,
+		"p/pipe/1/pipe-1.pom": `<project><prerequisites><maven>${m}</maven></prerequisites>
+			<properties><m>3.9.0|x</m></properties></project>`,
 	}
 	var mu sync.Mutex
 	requests := map[string]int{}
@@ -81,6 +88,10 @@ func TestMavenPrerequisite(t *testing.T) {
 		{"cycle", "1", "", false},
 		{"recursive", "1", "", false},
 		{"invalid", "1", "", true},
+		{"tab", "1", "", false},
+		{"newline", "1", "", false},
+		{"escaped", "1", "", false},
+		{"pipe", "1", "", false},
 		{"status", "1", "", true},
 		{"absent", "1", "", false},
 	} {
@@ -253,6 +264,8 @@ func TestLowerBound(t *testing.T) {
 		"3.9.0": "3.9.0", " 3.6.3 ": "3.6.3", "[3.9.0,)": "3.9.0", "[3.9.0, 4)": "3.9.0",
 		"(3.5,)": "3.5", "[3.8.1]": "3.8.1", "(,3.0]": "", "": "", "${x}": "", "latest": "",
 		"4.0.0-rc-6": "4.0.0-rc-6", "3.0 or later": "",
+		"3.9\t0": "", "3.9.0\n| x |": "", "[3.9\t0,)": "", "3.9.0|x": "", "3.9.0\x1b[31m": "",
+		"3.9.0\nx": "", "3.x": "", "\t3.9.0\n": "3.9.0",
 	} {
 		if got := lowerBound(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)

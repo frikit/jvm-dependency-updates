@@ -1309,7 +1309,11 @@ org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0
   without it nothing is read or labelled.
 * `${property}` values are resolved from the plugin's POM and up to four
   parent POMs in the same repository; a version range such as `[3.9.0,)`
-  counts as its lower bound.
+  counts as its lower bound. A value that is not a version, such as text
+  with a tab or a newline in it, gives no label.
+* The POM is read from the first repository that lists the version, the one
+  it is offered from; a version whose first repository has the Ivy layout
+  is not labelled.
 * Only `<prerequisites>` is read. Plugins that state their requirement only
   in the jar's `META-INF/maven/plugin.xml` (`requiredMavenVersion`), such as
   quarkus-maven-plugin and openapi-generator-maven-plugin, are not labelled,
