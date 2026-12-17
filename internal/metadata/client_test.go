@@ -513,6 +513,11 @@ func TestRelocationSyntax(t *testing.T) {
 		{"<version>..</version>", nil},
 		// a bad field drops the whole relocation, not only that field
 		{"<artifactId>lib2</artifactId><version>2.0|x</version>", nil},
+		// a placeholder keeps the original; the text around it is checked
+		{"<artifactId>lib2</artifactId><version>${project.version}</version>", &Relocation{"com.example", "lib2", "1"}},
+		{"<groupId>${project.groupId}</groupId><artifactId>lib2</artifactId>", &Relocation{"com.example", "lib2", "1"}},
+		{"<artifactId>lib2</artifactId><version>${project.version}|x</version>", nil},
+		{"<groupId>${project.groupId}&#9;x</groupId><artifactId>lib2</artifactId>", nil},
 	} {
 		relocation = tc.relocation
 		got, err := NewClient(Options{HomeDir: t.TempDir()}).Relocation(t.Context(), repo(s.URL), "com.example", "lib", "1")

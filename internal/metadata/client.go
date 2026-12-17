@@ -1856,19 +1856,25 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 	if doc == nil || err != nil || doc.relocation == nil {
 		return nil, err
 	}
-	// An omitted or unresolved value (${project.version}) keeps the original.
-	value := func(v, original string) string {
-		if v = strings.TrimSpace(v); v == "" || strings.Contains(v, "${") {
+	// An omitted or unresolved value (${project.version}) keeps the
+	// original; the text around a placeholder must still be valid.
+	ok := true
+	value := func(v, original string, valid func(string) bool) string {
+		v = strings.TrimSpace(v)
+		if rest := pomProperty.ReplaceAllString(v, ""); rest != "" && !valid(rest) {
+			ok = false
+		}
+		if v == "" || strings.Contains(v, "${") {
 			return original
 		}
 		return v
 	}
 	rel := &Relocation{
-		Group:    value(doc.relocation.Group, group),
-		Artifact: value(doc.relocation.Artifact, artifact),
-		Version:  value(doc.relocation.Version, version),
+		Group:    value(doc.relocation.Group, group, validID),
+		Artifact: value(doc.relocation.Artifact, artifact, validID),
+		Version:  value(doc.relocation.Version, version, validVersion),
 	}
-	if *rel == (Relocation{group, artifact, version}) || !rel.valid() {
+	if !ok || *rel == (Relocation{group, artifact, version}) || !rel.valid() {
 		return nil, nil
 	}
 	return rel, nil
@@ -1884,15 +1890,16 @@ var mavenID = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
 // character. Maven itself refuses a relocation with a control character, a
 // slash, a backslash, a colon or "..".
 func (r Relocation) valid() bool {
-	if !mavenID.MatchString(r.Group) || !mavenID.MatchString(r.Artifact) || r.Version == "" {
+	return validID(r.Group) && validID(r.Artifact) && validVersion(r.Version)
+}
+
+func validID(s string) bool { return s != ".." && mavenID.MatchString(s) }
+
+func validVersion(s string) bool {
+	if s == "" || s == ".." {
 		return false
 	}
-	for _, s := range []string{r.Group, r.Artifact, r.Version} {
-		if s == ".." {
-			return false
-		}
-	}
-	for _, c := range r.Version {
+	for _, c := range s {
 		if strings.ContainsRune(`\/:"<>|?*`, c) || !unicode.IsPrint(c) {
 			return false
 		}
