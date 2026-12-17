@@ -290,3 +290,45 @@ func TestBazelNetrcChallengeHTTP2(t *testing.T) {
 		})
 	}
 }
+
+// coursier retries once with the same credentials when a 401 names a realm
+// it had not seen with them, realm="" too (Some("") in CacheUrl's
+// nothingLeftToTry, coursier 2.1.27, from the source), and stops at once
+// when the challenge names none (#74).
+func TestCoursierEmptyRealmRetry(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	for _, tc := range []struct {
+		challenge string
+		sent      int
+	}{
+		{`Basic realm=""`, 2},
+		{`Basic`, 1},
+		{`Basic realm=r`, 1},
+	} {
+		t.Run(tc.challenge, func(t *testing.T) {
+			fakeRetryClock(t)
+			t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+			t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			var mu sync.Mutex
+			asked := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if u, p, ok := r.BasicAuth(); ok && u == "u" && p == "p" {
+					mu.Lock()
+					asked[r.URL.Path]++
+					mu.Unlock()
+				}
+				w.Header().Set("WWW-Authenticate", tc.challenge)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer srv.Close()
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "scala-cli", ToolVersion: "1.20.0", Concurrency: 1})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if n := asked["/m2/g/a/maven-metadata.xml"]; n != tc.sent {
+				t.Errorf("maven-metadata.xml asked %d times with the credentials, want %d (%v)", n, tc.sent, asked)
+			}
+		})
+	}
+}

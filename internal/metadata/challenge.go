@@ -628,8 +628,9 @@ func coursierRealm(values []string) (realm string, named bool) {
 		return "", false
 	}
 	rest := strings.TrimLeft(v[5:], " ")
+	m := newCoursierParams(rest)
 	for p := 0; p < len(rest); {
-		name, value, end, ok := coursierParam(rest, p)
+		name, value, end, ok := m.find(p)
 		if !ok {
 			return "", false
 		}
@@ -641,34 +642,72 @@ func coursierRealm(values []string) (realm string, named bool) {
 	return "", false
 }
 
-// coursierParam finds the next match of coursier's parameter pattern
-// \s*(\S+?)="([^"]*)"\s*(?:,|$) in s from p, as java.util.regex's find
-// does: the first start that matches, the shortest name that does.
-func coursierParam(s string, p int) (name, value string, end int, ok bool) {
-	space := func(c byte) bool { return strings.IndexByte(" \t\n\x0b\f\r", c) >= 0 }
-	for start := p; start < len(s); start++ {
-		i := start
-		for i < len(s) && space(s[i]) {
-			i++
+// coursierParams finds the matches of coursier's parameter pattern
+// \s*(\S+?)="([^"]*)"\s*(?:,|$) in s as java.util.regex's find does (the
+// first start that matches, the shortest name that does), in time linear
+// in s: whether a name may end at j depends on what follows j only.
+type coursierParams struct {
+	s string
+	// nonSpace[k] and space[k] are the first index from k of a byte that
+	// is not white space (\s) and of one that is, len(s) for none.
+	nonSpace, space []int
+	// nextEnd[k] is the first j from k where a name may end: s[j:] is
+	// ="…" then white space and a comma or the end; len(s)+1 for none.
+	nextEnd []int
+	// quote and end are, for such a j, the closing quote and the end of
+	// the match.
+	quote, end []int
+}
+
+func newCoursierParams(s string) coursierParams {
+	n := len(s)
+	isSpace := func(c byte) bool { return strings.IndexByte(" \t\n\x0b\f\r", c) >= 0 }
+	m := coursierParams{s: s, nonSpace: make([]int, n+1), space: make([]int, n+1), nextEnd: make([]int, n+2),
+		quote: make([]int, n+1), end: make([]int, n+1)}
+	nextQuote := make([]int, n+1)
+	m.nonSpace[n], m.space[n], nextQuote[n], m.nextEnd[n+1] = n, n, n, n+1
+	for k := n - 1; k >= 0; k-- {
+		m.nonSpace[k], m.space[k], nextQuote[k] = k, k, k
+		if isSpace(s[k]) {
+			m.nonSpace[k] = m.nonSpace[k+1]
+		} else {
+			m.space[k] = m.space[k+1]
 		}
-		for j := i + 1; j <= len(s) && !space(s[j-1]); j++ {
-			if !strings.HasPrefix(s[j:], `="`) {
-				continue
-			}
-			q := strings.IndexByte(s[j+2:], '"')
-			if q < 0 {
-				break
-			}
-			t := j + 2 + q + 1
-			for t < len(s) && space(s[t]) {
-				t++
-			}
-			if t == len(s) {
-				return s[i:j], s[j+2 : j+2+q], t, true
-			}
-			if s[t] == ',' {
-				return s[i:j], s[j+2 : j+2+q], t + 1, true
-			}
+		if s[k] != '"' {
+			nextQuote[k] = nextQuote[k+1]
+		}
+	}
+	for j := n; j >= 0; j-- {
+		m.nextEnd[j] = m.nextEnd[j+1]
+		if j+2 > n || s[j] != '=' || s[j+1] != '"' {
+			continue
+		}
+		q := nextQuote[j+2]
+		if q == n {
+			continue
+		}
+		t := m.nonSpace[q+1]
+		switch {
+		case t == n:
+			m.quote[j], m.end[j], m.nextEnd[j] = q, t, j
+		case s[t] == ',':
+			m.quote[j], m.end[j], m.nextEnd[j] = q, t+1, j
+		}
+	}
+	return m
+}
+
+// find returns the first match from p.
+func (m coursierParams) find(p int) (name, value string, end int, ok bool) {
+	for start := p; start < len(m.s); start++ {
+		i := m.nonSpace[start]
+		if i == len(m.s) {
+			break
+		}
+		// The shortest name: the first end after i, if no white space
+		// comes before it.
+		if j := m.nextEnd[i+1]; j <= m.space[i] && j <= len(m.s) {
+			return m.s[i:j], m.s[j+2 : m.quote[j]], m.end[j], true
 		}
 	}
 	return "", "", 0, false
