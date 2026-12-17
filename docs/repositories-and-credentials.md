@@ -2355,6 +2355,10 @@ not use another, and with `--lockfile_mode=error` it stops at one, as
 every lookup does then. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
+`jvmup export` records each of these lock file stops in the model as
+`stop`, so `check --model` stops the same way: one report error, and every
+dependency unchecked with it, BOM-managed ones too (a model from an older
+jvmup has none and looks the dependencies up).
 A Bazel 7.2 or later lock file records no module hashes: it shows the
 selection of the last Bazel run (Bazel drops the `source.json` of a
 version it no longer selects when it next resolves; observed with
