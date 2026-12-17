@@ -273,8 +273,13 @@ last source that sets it, and only that value is read: an `@file` that
 another source or a hidden `[DEFAULT]` names is never opened, and a value
 of another TOML type (`default_resolve = 7`) stops Pants, as in its
 `config.rs`. `[scala].version_for_resolve` is a dict: a
-table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it.
-Command-line flags are not read.
+table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it, and
+a value of another TOML type (an array, a number) stops Pants. A
+`scala_artifact` is unchecked when the Scala version of its resolve is
+not known: an entry that is not a string (Pants fails on it; `false`,
+`0` and an empty list or table give the default version), an entry
+jvmup skips past its placeholder limits, or a value jvmup cannot read,
+which may set any resolve. Command-line flags are not read.
 
 As in Pants (read in the 2.34 sources), the strings of the config and rc
 files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
@@ -295,7 +300,12 @@ JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
 `@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file (the
 trail starts at the last `:`, as in Pants). A file Pants cannot use for an
-option jvmup reads stops Pants too, with the same result. YAML that Pants
+option jvmup reads stops Pants too, with the same result. This includes
+a list at a trail with an item that is not a string (a
+number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
+file with a trail, or read as a dict, that holds a `null` anywhere. A
+YAML list read without a trail takes every item as a string, as
+Pants' YAML reader does. YAML that Pants
 reads and jvmup does not (anchors, aliases, tags) is skipped with a
 warning instead. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that

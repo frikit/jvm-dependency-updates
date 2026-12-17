@@ -150,7 +150,7 @@ func TestConfig(t *testing.T) {
 		if got := strings.Join(ids, ","); got != c.repos {
 			t.Errorf("%s: repos %s, want %s", c.name, got, c.repos)
 		}
-		if got := cfg.scala[cfg.defaultResolve]; got != c.scala {
+		if got := cfg.scala.known[cfg.defaultResolve]; got != c.scala {
 			t.Errorf("%s: scala %q, want %q", c.name, got, c.scala)
 		}
 	}
@@ -336,8 +336,10 @@ func TestConfigWarnings(t *testing.T) {
 	if repoIDs(model.Module{Repositories: cfg.repos}) != "https://maven-central.storage-download.googleapis.com/maven2,central" {
 		t.Errorf("repos %+v", cfg.repos)
 	}
-	if len(cfg.scala) != 0 {
-		t.Errorf("scala %v", cfg.scala)
+	// The dict jvmup does not understand leaves every resolve's Scala
+	// version unknown.
+	if len(cfg.scala.known) != 0 || cfg.scala.all != "pants.toml: the value of [scala].version_for_resolve was not understood and was skipped" {
+		t.Errorf("scala %+v", cfg.scala)
 	}
 	if _, err := readConfig(filepath.Join(dir, "missing.toml")); err == nil {
 		t.Error("missing file: no error")

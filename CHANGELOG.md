@@ -6,6 +6,22 @@ change behaviour.
 
 ## Unreleased
 
+## 0.18.0 — 2026-12-17
+
+### Fixed
+
+- Pants: a list read with `@file.toml:key` (or from JSON or YAML at a
+  trail) that has an item other than a string, such as `7` or `true`, now
+  stops the lookups as Pants does, instead of dropping the item and
+  querying the rest. At a trail, unquoted YAML numbers and booleans count
+  as such, and a `null` anywhere in the file stops too (#51).
+- Pants: a `[scala].version_for_resolve` entry that interpolation leaves
+  unread, that is not a string, or a value jvmup cannot read now leaves
+  the `scala_artifact`s of the affected resolves unchecked, instead of
+  looking up the default Scala suffix (`_2.13`); `false`, `0` and empty
+  values still give the default version, as in Pants. A `version_for_resolve`
+  that is an array or a number stops the lookups, as in Pants (#51).
+
 ## 0.17.0 — 2026-12-17
 
 ### Security

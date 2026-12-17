@@ -3,6 +3,7 @@ package pants
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +23,7 @@ type optionSource struct {
 	root string
 	// unread are the keys whose value jvmup dropped as past its limits,
 	// with the warning.
-	unread map[string]string
+	unread map[string]unreadValue
 }
 
 // envOptions are the options jvmup reads, by the variable that sets them
@@ -74,7 +75,7 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 			return optionSource{}, err
 		}
 		m, err := readTOML(path, string(data))
-		var unread map[string]string
+		var unread map[string]unreadValue
 		if err == nil {
 			var w []string
 			w, unread = interpolate(name, m, seeds)
@@ -197,8 +198,8 @@ func scalarOption(srcs []optionSource, key string, str bool) (value string, ok b
 		var v tomlValue
 		found := false
 		for j := len(keys) - 1; j >= 0 && !found; j-- {
-			if w, dropped := src.unread[keys[j]]; dropped {
-				return "", false, w, warnings
+			if u, dropped := src.unread[keys[j]]; dropped {
+				return "", false, u.warning, warnings
 			}
 			v, found = src.values[keys[j]]
 		}
@@ -260,8 +261,8 @@ func listOption(srcs []optionSource, key string, def []string, strict bool) (lis
 	for _, src := range srcs {
 		for _, k := range src.keys(key) {
 			for _, uk := range []string{k, k + ".add", k + ".remove"} {
-				if w, ok := src.unread[uk]; ok {
-					warnings = append(warnings, w)
+				if u, ok := src.unread[uk]; ok {
+					warnings = append(warnings, u.warning)
 				}
 			}
 			if w := src.listShape(k); w != "" {
@@ -340,29 +341,75 @@ func (src optionSource) listShape(key string) string {
 	return ""
 }
 
+// dictValue is the value of a dict option of strings, and what jvmup does
+// not know of it.
+type dictValue struct {
+	known map[string]string
+	// unknown are the keys whose value jvmup could not read, or that is not
+	// a string, with why.
+	unknown map[string]string
+	// all says why the value of every other key is not known ("" when it
+	// is): a value jvmup could not read replaced or edited the dict.
+	all string
+}
+
+// get is the value of key: found is false when the dict has none, unknown
+// says why it is not known.
+func (d dictValue) get(key string) (value string, found bool, unknown string) {
+	if v, ok := d.known[key]; ok {
+		return v, true, ""
+	}
+	if w, ok := d.unknown[key]; ok {
+		return "", false, w
+	}
+	return "", false, d.all
+}
+
 // dictOption is the value of a dict option of strings, as Pants builds
 // it: each source's edits in order, an edit replacing the dict or adding
 // to it. In a config file a TOML table replaces it, unless it is just
-// {add = {...}}, which adds; a string is an edit (expandDict). A config
-// file's [DEFAULT] edits come before those of the option's section.
-// Values that are not strings are left out.
-func dictOption(srcs []optionSource, key string) (map[string]string, []string) {
+// {add = {...}}, which adds; a string is an edit (expandDict); a value of
+// another TOML type stops Pants (config.rs get_dict_from_section). A config
+// file's [DEFAULT] edits come before those of the option's section. A
+// value that is not a string, an entry interpolation left unread, and a
+// value jvmup cannot read are not known (Pants returns dict values as
+// parsed, DictOption, and a Scala version that is not a string fails
+// ScalaVersion.parse).
+func dictOption(srcs []optionSource, key string) (dictValue, []string) {
 	var warnings []string
-	out := map[string]string{}
-	apply := func(e dictEdit) {
+	out := dictValue{known: map[string]string{}, unknown: map[string]string{}}
+	notString := func(src optionSource, k string) string {
+		section, option, _ := strings.Cut(key, ".")
+		return fmt.Sprintf("%s: [%s].%s gives %s a value that is not a string", src.where(key), section, option, k)
+	}
+	apply := func(src optionSource, e dictEdit) {
 		if e.action == '=' {
-			out = map[string]string{}
+			out = dictValue{known: map[string]string{}, unknown: map[string]string{}}
 		}
 		for k, v := range e.items {
-			if v.kind == 's' {
-				out[k] = v.str
+			if v.kind == 's' || v.isFalsy() {
+				// ScalaSubsystem.version_for_resolve: a value Python takes
+				// as false is none, and the default version is used.
+				out.known[k] = v.str
+				if v.kind != 's' {
+					out.known[k] = ""
+				}
+				delete(out.unknown, k)
 			} else {
-				delete(out, k)
+				delete(out.known, k)
+				out.unknown[k] = notString(src, k)
 			}
 		}
 	}
+	unknownAll := func(w string) {
+		out = dictValue{known: map[string]string{}, unknown: map[string]string{}, all: w}
+	}
 	for _, src := range srcs {
 		for _, k := range src.keys(key) {
+			if u, ok := src.unread[k]; ok {
+				unknownAll(u.warning)
+				continue
+			}
 			v, ok := src.values[k]
 			switch {
 			case !ok:
@@ -371,20 +418,47 @@ func dictOption(srcs []optionSource, key string) (map[string]string, []string) {
 				for _, p := range v.path {
 					tree = tree.dict[p]
 				}
-				if add, ok := tree.dict["add"]; ok && len(tree.dict) == 1 && add.kind == 'd' {
-					apply(dictEdit{'+', add.dict})
+				// A key beside add that interpolation left unread still
+				// makes the table a replacement.
+				beside := slices.ContainsFunc(slices.Collect(maps.Values(src.unread)), func(u unreadValue) bool {
+					return len(u.path) > len(v.path) && slices.Equal(u.path[:len(v.path)], v.path) && u.path[len(v.path)] != "add"
+				})
+				action := byte('=')
+				if add, ok := tree.dict["add"]; ok && len(tree.dict) == 1 && add.kind == 'd' && !beside {
+					action = '+'
+					apply(src, dictEdit{'+', add.dict})
 				} else {
-					apply(dictEdit{'=', tree.dict})
+					apply(src, dictEdit{'=', tree.dict})
+				}
+				// The entries interpolation left unread.
+				for _, uk := range slices.Sorted(maps.Keys(src.unread)) {
+					u := src.unread[uk]
+					if len(u.path) <= len(v.path) || !slices.Equal(u.path[:len(v.path)], v.path) {
+						continue
+					}
+					rel := u.path[len(v.path):]
+					if action == '+' {
+						if len(rel) < 2 {
+							continue
+						}
+						rel = rel[1:]
+					}
+					delete(out.known, rel[0])
+					out.unknown[rel[0]] = u.warning
 				}
 			case v.isList || v.raw:
-				warnings = append(warnings, skipped(src, key, errNotUnderstood))
+				// Pants quotes the value; jvmup names its type only.
+				_, option, _ := strings.Cut(key, ".")
+				warnings = append(warnings, fmt.Sprintf(stopPrefix+"%s: Expected %s to be a toml table or Python dict, but given %s.", src.where(key), option, v.kind()))
 			default:
 				edits, err := expandDict(src.root, v.str)
 				if err != nil {
-					warnings = append(warnings, skipped(src, key, err))
+					w := skipped(src, key, err)
+					warnings = append(warnings, w)
+					unknownAll(w)
 				}
 				for _, e := range edits {
-					apply(e)
+					apply(src, e)
 				}
 			}
 		}

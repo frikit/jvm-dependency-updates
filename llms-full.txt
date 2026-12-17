@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.17.0
+VERSION=0.18.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.17.1-0.20261217120000-abcdef123456`.
+`0.18.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -916,8 +916,13 @@ last source that sets it, and only that value is read: an `@file` that
 another source or a hidden `[DEFAULT]` names is never opened, and a value
 of another TOML type (`default_resolve = 7`) stops Pants, as in its
 `config.rs`. `[scala].version_for_resolve` is a dict: a
-table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it.
-Command-line flags are not read.
+table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it, and
+a value of another TOML type (an array, a number) stops Pants. A
+`scala_artifact` is unchecked when the Scala version of its resolve is
+not known: an entry that is not a string (Pants fails on it; `false`,
+`0` and an empty list or table give the default version), an entry
+jvmup skips past its placeholder limits, or a value jvmup cannot read,
+which may set any resolve. Command-line flags are not read.
 
 As in Pants (read in the 2.34 sources), the strings of the config and rc
 files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
@@ -938,7 +943,12 @@ JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
 `@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file (the
 trail starts at the last `:`, as in Pants). A file Pants cannot use for an
-option jvmup reads stops Pants too, with the same result. YAML that Pants
+option jvmup reads stops Pants too, with the same result. This includes
+a list at a trail with an item that is not a string (a
+number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
+file with a trail, or read as a dict, that holds a `null` anywhere. A
+YAML list read without a trail takes every item as a string, as
+Pants' YAML reader does. YAML that Pants
 reads and jvmup does not (anchors, aliases, tags) is skipped with a
 warning instead. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
@@ -4276,7 +4286,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.17.0
+          VERSION: 0.18.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4341,8 +4351,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.17.0/jvmup_0.17.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.17.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.17.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.18.0/jvmup_0.18.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.18.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.18.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6060,6 +6070,22 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.18.0 — 2026-12-17
+
+### Fixed
+
+- Pants: a list read with `@file.toml:key` (or from JSON or YAML at a
+  trail) that has an item other than a string, such as `7` or `true`, now
+  stops the lookups as Pants does, instead of dropping the item and
+  querying the rest. At a trail, unquoted YAML numbers and booleans count
+  as such, and a `null` anywhere in the file stops too (#51).
+- Pants: a `[scala].version_for_resolve` entry that interpolation leaves
+  unread, that is not a string, or a value jvmup cannot read now leaves
+  the `scala_artifact`s of the affected resolves unchecked, instead of
+  looking up the default Scala suffix (`_2.13`); `false`, `0` and empty
+  values still give the default version, as in Pants. A `version_for_resolve`
+  that is an array or a number stops the lookups, as in Pants (#51).
 
 ## 0.17.0 — 2026-12-17
 

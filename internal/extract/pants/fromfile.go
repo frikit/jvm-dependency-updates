@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io/fs"
 	stdmaps "maps"
+	"math"
+	"math/big"
 	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
@@ -34,6 +37,13 @@ const (
 	maxInterpolated     = 1 << 20
 	maxInterpolatedFile = 8 << 20
 )
+
+// unreadValue is a value interpolate dropped as past jvmup's limits: its
+// key's parts and the warning.
+type unreadValue struct {
+	path    []string
+	warning string
+}
 
 // errInterpolationLimit is for a value past jvmup's limits: not a reason
 // Pants stops.
@@ -89,7 +99,7 @@ func userName() string {
 // overflow its stack; checked with Pants 2.33.2): jvmup drops the value
 // and returns why Pants stops. A value past jvmup's limits is dropped too,
 // and named in unread with the warning.
-func interpolate(file string, values map[string]tomlValue, seeds map[string]string) (warnings []string, unread map[string]string) {
+func interpolate(file string, values map[string]tomlValue, seeds map[string]string) (warnings []string, unread map[string]unreadValue) {
 	// The string values of each section, read once.
 	strs := map[string]map[string]string{}
 	for _, v := range values {
@@ -109,7 +119,7 @@ func interpolate(file string, values map[string]tomlValue, seeds map[string]stri
 	}
 	section("DEFAULT", defaults)
 	maps := map[string]*sectionVars{}
-	unread = map[string]string{}
+	unread = map[string]unreadValue{}
 	budget := maxInterpolatedFile
 	// In order: which value the budget runs out at does not change.
 	for _, k := range slices.Sorted(stdmaps.Keys(values)) {
@@ -152,7 +162,7 @@ func interpolate(file string, values map[string]tomlValue, seeds map[string]stri
 			}
 			w := fmt.Sprintf(prefix+"%v in config file %s, section %s, key %s", err, file, v.path[0], strings.Join(v.path[1:], "."))
 			if prefix != stopPrefix {
-				unread[k] = w
+				unread[k] = unreadValue{path: v.path, warning: w}
 			}
 			warnings = append(warnings, w)
 			continue
@@ -284,10 +294,13 @@ func parseFromfile(v string) (*fromfileRequest, string) {
 
 // fileValue is a value read from a JSON, YAML or TOML file.
 type fileValue struct {
-	kind byte // 's' string, 'l' list, 'd' dict, 'o' other
-	str  string
-	list []fileValue
-	dict map[string]fileValue
+	kind byte // 's' string, 'l' list, 'd' dict, 'n' null, 'o' other
+	// falsy is set for an 'o' value Python takes as false: False or a
+	// number equal to 0.
+	falsy bool
+	str   string
+	list  []fileValue
+	dict  map[string]fileValue
 }
 
 // fileType is json, yaml or toml by the file's extension, else "".
@@ -320,8 +333,13 @@ func (r *fromfileRequest) read(root string) (string, bool, error) {
 	return string(data), true, nil
 }
 
-// deserialize parses a JSON, YAML or TOML file.
-func deserialize(path, content string) (fileValue, error) {
+// deserialize parses a JSON, YAML or TOML file. typed is how Pants reads
+// a file with a trail, or a dict (fromfile.rs read_value_from_file: a map of
+// its untagged Val): a plain YAML scalar is then a null, boolean, integer or
+// float when it reads as one (serde_yaml 0.9 visit_untagged_scalar), and a
+// null anywhere fails the file, as Val has no null. Without (a list of
+// strings) every YAML scalar is a string (serde_yaml deserialize_str).
+func deserialize(path, content string, typed bool) (fileValue, error) {
 	bad := func() (fileValue, error) {
 		return fileValue{}, fmt.Errorf(stopPrefix+"@%s is not valid %s", path, strings.ToUpper(fileType(path)))
 	}
@@ -344,7 +362,7 @@ func deserialize(path, content string) (fileValue, error) {
 		if err != nil {
 			return bad()
 		}
-		return yamlValue(n), nil
+		return yamlValue(n, typed), nil
 	default:
 		m, err := readTOML(path, content)
 		if err != nil {
@@ -356,6 +374,12 @@ func deserialize(path, content string) (fileValue, error) {
 
 func jsonValue(v any) fileValue {
 	switch v := v.(type) {
+	case nil:
+		return fileValue{kind: 'n'}
+	case bool:
+		return fileValue{kind: 'o', falsy: !v}
+	case float64:
+		return fileValue{kind: 'o', falsy: v == 0}
 	case string:
 		return fileValue{kind: 's', str: v}
 	case []any:
@@ -374,24 +398,153 @@ func jsonValue(v any) fileValue {
 	return fileValue{kind: 'o'}
 }
 
-func yamlValue(n *yamlite.Node) fileValue {
+func yamlValue(n *yamlite.Node, typed bool) fileValue {
 	switch {
-	case n.Null():
-		return fileValue{kind: 'o'}
+	case n == nil:
+		return fileValue{kind: 'n'}
 	case n.Kind == yamlite.List:
 		out := fileValue{kind: 'l'}
 		for _, it := range n.Items {
-			out.list = append(out.list, yamlValue(it))
+			out.list = append(out.list, yamlValue(it, typed))
 		}
 		return out
 	case n.Kind == yamlite.Map:
 		out := fileValue{kind: 'd', dict: map[string]fileValue{}}
 		for _, e := range n.Entries {
-			out.dict[e.Key] = yamlValue(e.Value)
+			out.dict[e.Key] = yamlValue(e.Value, typed)
 		}
 		return out
+	case !typed || n.Quoted:
+	case n.Value == "" || n.Value == "~" || n.Value == "null" || n.Value == "Null" || n.Value == "NULL":
+		return fileValue{kind: 'n'}
+	case yamlTyped(n.Value):
+		return fileValue{kind: 'o', falsy: falseOrZero(n.Value)}
 	}
 	return fileValue{kind: 's', str: n.Value}
+}
+
+// yamlNumber matches what Rust's f64 parser reads, but for inf and NaN
+// (serde_yaml parse_f64 drops values that are not finite).
+var yamlNumber = regexp.MustCompile(`^-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// yamlTyped reports whether a plain YAML scalar reads as a boolean, an
+// integer or a float in serde_yaml 0.9 (visit_untagged_scalar: parse_bool,
+// visit_int, parse_f64), not as a string.
+func yamlTyped(v string) bool {
+	switch v {
+	case "true", "True", "TRUE", "false", "False", "FALSE":
+		return true
+	}
+	if yamlInt(v) {
+		return true
+	}
+	// digits_but_not_number: leading zeros and digits are a string.
+	if d := strings.TrimLeft(v, "+-"); len(d) > 1 && d[0] == '0' && strings.Trim(d, "0123456789") == "" && len(v)-len(d) <= 1 {
+		return false
+	}
+	u := v
+	if rest, ok := strings.CutPrefix(v, "+"); ok {
+		if strings.HasPrefix(rest, "+") || strings.HasPrefix(rest, "-") {
+			return false
+		}
+		u = rest
+	}
+	switch {
+	case u == ".inf" || u == ".Inf" || u == ".INF" || v == "-.inf" || v == "-.Inf" || v == "-.INF" || v == ".nan" || v == ".NaN" || v == ".NAN":
+		return true
+	case !yamlNumber.MatchString(u):
+		return false
+	}
+	f, err := strconv.ParseFloat(u, 64)
+	return err == nil && !math.IsInf(f, 0)
+}
+
+// yamlInt reports whether serde_yaml reads v as an integer of up to 128
+// bits: decimal, or 0x, 0o and 0b with an optional sign, no leading zeros
+// in decimal.
+func yamlInt(v string) bool {
+	neg := false
+	u := v
+	switch {
+	case strings.HasPrefix(v, "+"):
+		u = v[1:]
+	case strings.HasPrefix(v, "-"):
+		u, neg = v[1:], true
+	}
+	base := 10
+	for _, p := range []struct {
+		prefix string
+		base   int
+	}{{"0x", 16}, {"0o", 8}, {"0b", 2}} {
+		if rest, ok := strings.CutPrefix(u, p.prefix); ok {
+			u, base = rest, p.base
+			break
+		}
+	}
+	if u == "" || strings.Trim(strings.ToLower(u), "0123456789abcdef"[:base]) != "" {
+		return false
+	}
+	if base == 10 && len(u) > 1 && u[0] == '0' {
+		return false
+	}
+	n, ok := new(big.Int).SetString(u, base)
+	if !ok {
+		return false
+	}
+	if neg {
+		return n.Cmp(new(big.Int).Lsh(big.NewInt(1), 127)) <= 0
+	}
+	return n.BitLen() <= 128
+}
+
+// falseOrZero reports whether the text of a boolean or a number in TOML,
+// YAML, JSON or Python stands for false or 0.
+func falseOrZero(v string) bool {
+	switch v {
+	case "false", "False", "FALSE":
+		return true
+	}
+	u := strings.TrimLeft(v, "+-")
+	for _, p := range []string{"0x", "0o", "0b"} {
+		if rest, ok := strings.CutPrefix(u, p); ok {
+			return rest != "" && strings.Trim(rest, "0_") == ""
+		}
+	}
+	f, err := strconv.ParseFloat(strings.ReplaceAll(u, "_", ""), 64)
+	return err == nil && f == 0
+}
+
+// falsy reports whether Python takes v as false: None, False, 0, or an
+// empty list or dict (a string is never asked).
+func (v fileValue) isFalsy() bool {
+	switch v.kind {
+	case 'n':
+		return true
+	case 'l':
+		return len(v.list) == 0
+	case 'd':
+		return len(v.dict) == 0
+	case 's':
+		return v.str == ""
+	}
+	return v.falsy
+}
+
+// hasNull reports whether v holds a null anywhere.
+func hasNull(v fileValue) bool {
+	switch v.kind {
+	case 'n':
+		return true
+	case 'l':
+		return slices.ContainsFunc(v.list, hasNull)
+	case 'd':
+		for _, it := range v.dict {
+			if hasNull(it) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tomlTree rebuilds the tables of a TOML document.
@@ -422,9 +575,14 @@ func tomlTree(m map[string]tomlValue) fileValue {
 			for _, s := range v.list {
 				out.list = append(out.list, fileValue{kind: 's', str: s})
 			}
+			if v.nonString {
+				// Numbers, booleans, dates, arrays or tables: only that one
+				// is there is kept, not where.
+				out.list = append(out.list, fileValue{kind: 'o'})
+			}
 			put(&root, v.path, out)
 		case v.raw:
-			put(&root, v.path, fileValue{kind: 'o', str: v.str})
+			put(&root, v.path, fileValue{kind: 'o', str: v.str, falsy: falseOrZero(v.str)})
 		default:
 			put(&root, v.path, fileValue{kind: 's', str: v.str})
 		}
@@ -459,7 +617,11 @@ func (r *fromfileRequest) value(root string) (fileValue, bool, error) {
 		return fileValue{}, found, err
 	}
 	if r.hasTrail && fileType(r.path) != "" {
-		v, err := deserialize(r.path, content)
+		v, err := deserialize(r.path, content, true)
+		if err == nil && hasNull(v) {
+			// serde fails the whole file: no Val variant takes a null.
+			err = fmt.Errorf(stopPrefix+"@%s holds a null, which Pants does not read", r.path)
+		}
 		if err == nil {
 			v, err = r.follow(v)
 		}
@@ -512,7 +674,7 @@ func expandList(root, v string) ([]listEdit, error) {
 			}
 			fv = fileValue{kind: 's', str: content}
 			if fileType(r.path) != "" {
-				if fv, err = deserialize(r.path, content); err != nil {
+				if fv, err = deserialize(r.path, content, false); err != nil {
 					return nil, err
 				}
 				if fv.kind != 'l' {
@@ -601,9 +763,16 @@ func parseDictEdit(s string) (dictEdit, bool) {
 		if en.Key.Kind != starlark.String {
 			return e, false
 		}
-		if en.Value.Kind == starlark.String {
-			e.items[en.Key.Str] = fileValue{kind: 's', str: en.Value.Str}
-		} else {
+		switch v := en.Value; v.Kind {
+		case starlark.String:
+			e.items[en.Key.Str] = fileValue{kind: 's', str: v.Str}
+		case starlark.None:
+			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: true}
+		case starlark.Bool, starlark.Number:
+			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: falseOrZero(v.Str)}
+		case starlark.List, starlark.Tuple, starlark.Dict:
+			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: len(v.Items) == 0 && len(v.Entries) == 0 && v.Unknown == ""}
+		default:
 			e.items[en.Key.Str] = fileValue{kind: 'o'}
 		}
 	}
