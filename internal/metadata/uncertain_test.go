@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -29,7 +30,14 @@ func TestBazelUncertainEnvironment(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password np\n", "env.bazelrc": "common --repo_env=HOME=" + home + "\n"})
+	// A backslash in an rc file escapes the next character, and on Windows
+	// the rule reads USERPROFILE.
+	homeVar := "HOME"
+	if runtime.GOOS == "windows" {
+		homeVar = "USERPROFILE"
+	}
+	envRC := "common --repo_env=" + homeVar + "=" + filepath.ToSlash(home) + "\n"
+	writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password np\n", "env.bazelrc": envRC})
 	const ignored = "common --noincompatible_repo_env_ignores_action_env\n"
 	for _, tc := range []struct {
 		name, version, rc, bazelrc string
@@ -57,7 +65,7 @@ func TestBazelUncertainEnvironment(t *testing.T) {
 			writeFiles(t, dir, map[string]string{".bazelversion": tc.version + "\n", ".bazelrc": tc.rc})
 			if tc.bazelrc != "" {
 				// Relative to the workspace, where Bazel runs.
-				writeFiles(t, dir, map[string]string{"env.bazelrc": "common --repo_env=HOME=" + home + "\n"})
+				writeFiles(t, dir, map[string]string{"env.bazelrc": envRC})
 				t.Setenv("BAZELRC", tc.bazelrc)
 			} else {
 				unsetEnv(t, "BAZELRC")
