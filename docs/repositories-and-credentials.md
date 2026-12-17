@@ -2524,7 +2524,76 @@ answers without an error. As in coursier, no request goes to a host while
 its pause runs: one whose pause is longer than jvmup waits fails without
 being sent, saying so. The error says why it stopped, for example
 `metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
-makes)`. Maven and Gradle builds are asked once.
+makes)`. Gradle builds are asked once.
+
+#### Maven
+
+For Maven builds, jvmup asks again as Maven's transport does, for the
+Maven version that runs the build:
+
+| Maven | Transport | Asked again at once | Asked again after a wait |
+|---|---|---|---|
+| 3.8 | Wagon | no answer: 3 more times | none |
+| 3.9.0 to 3.9.4 | native | no answer: 3 more times | none |
+| 3.9.5 to 3.10.1, 4.0 | native | no answer: 3 more times | HTTP 429, 503: 3 more times |
+| 3.10.2 and later | native | no answer: 3 more times | HTTP 429, 502, 503, 504: 3 more times |
+| 3.9 and later with `-Dmaven.resolver.transport=wagon` | Wagon | no answer: 3 more times | none |
+
+"No answer" is a connection that closed or was reset before the
+answer's headers came (also before the TLS handshake, which the JDK
+reports as a reset), not a refused connection, an unknown host, a TLS
+failure or a timeout, and not a body that breaks off. Each attempt of an
+HTTP status gets its 3 tries at once of its own (a 503, then three
+closed connections, then a 200 is 5 requests). The native transport
+waits the answer's `Retry-After` (seconds, or a date; a negative or past
+one means at once), else 5 s times the attempt: 5, 10 and 15 s. A wait
+over 300 s (`retryHandler.intervalMax`) is not waited for before Maven
+3.10.1: the answer stands; from 3.10.1 it is cut to 300 s.
+
+The native transport's options change these, for one repository with the
+repository ID as a suffix (the mirror's ID when a mirror stands in,
+`…count.my-repo`) or for all: `retryHandler.count` (from Maven 3.9.1),
+`retryHandler.interval` and `retryHandler.intervalMax` (milliseconds),
+and `retryHandler.serviceUnavailable` (a list of statuses), under
+`aether.connector.http.` in Maven 3.9 and `aether.transport.http.` in
+3.10 and 4 (3.10 ignores the 3.9 names). A value Maven cannot read (not a
+number, or with spaces around it) leaves the default. jvmup reads them
+where Maven's session does: the properties of the active settings
+profiles, then `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config` and `MAVEN_OPTS`,
+then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (Maven 3.9
+and later), a later one winning. Wagon reads
+the system properties `maven.wagon.http.retryHandler.count` (3) and
+`maven.wagon.http.serviceUnavailableRetryStrategy.class`: `standard`
+asks 408, 429, 500, 502, 503 and 504 again, `default` only 503, up to
+`…serviceUnavailableRetryStrategy.maxRetries` (5) more times,
+`…retryInterval` (1000 ms) apart; from the same places, but not from
+settings profiles.
+
+Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
+Maven loses that answer: it fails the transfer even when it is a 200
+(Maven 3.8.8: "transfer failed"; 3.10.3 with Wagon: an empty file). jvmup
+takes the 429 as the answer and does not wait.
+
+This was checked against a server that logs each request, with Maven
+3.8.8, 3.9.4, 3.9.9, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3, for
+closed and reset connections (also behind TLS), each status, `Retry-After`
+in seconds and as a date, the options above and the repository-ID suffix.
+The other versions, and Maven 4 (4.0.0-rc-7 runs maven-resolver 2.0.23,
+whose retries are those of Maven 3.10.0), come from the sources of
+maven-resolver, Wagon 3.5.3 and Apache HttpClient 4.5.14. Maven 3.9 and
+3.10 offer no JDK `HttpClient` transport
+(`-Dmaven.resolver.transport=jdk` fails: "Supported transports are:
+wagon, native, auto"). An unknown version is taken as the latest.
+
+jvmup's bounds above hold for Maven too: it waits at most 15 s in all
+for one request (a 503 that stays is asked 3 times, after 5 and 10 s, not
+4), and once a request used up its retries, the next requests to that
+repository are asked once (per repository ID, as Maven's options are). As
+in Maven, the answer to ask again is decided on its headers and closed
+without reading its body. Go's HTTP client also sends a request once more by
+itself when a connection it reused closes before the answer, outside
+the count above, so against such a server jvmup may send one request
+more than Maven.
 
 ## Timeouts and concurrency
 

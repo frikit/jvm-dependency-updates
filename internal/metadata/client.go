@@ -324,6 +324,9 @@ func (c *Client) init() {
 		env.version = c.opts.ToolVersion
 		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
 		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))
+		// Maven retries as its transport does: the resolver's options as
+		// its session has them, Wagon's from the system properties.
+		c.retry = mavenRetrier(c.opts.ToolVersion, wo.maven, mavenSystemProperties(c.opts.ProjectDir, env, mavenWagonKey))
 	}
 	if c.opts.Tool == "bazel" {
 		wo.bazelResolver = c.opts.BazelResolver
@@ -865,8 +868,8 @@ func sameOrigin(a, b *url.URL) bool {
 }
 
 // get requests u from repository repo, as getOnce, again for as long as
-// the build tool's coursier would when the answer is one worth trying
-// again (retryPolicy).
+// the build tool's coursier, or Maven's transport, would when the answer
+// is one worth trying again (retryPolicy).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
 	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
@@ -877,11 +880,12 @@ func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, 
 		// The body of a 200 is read here, so a read that fails (a
 		// repository that stalls after its headers) is retried as
 		// coursier retries its read timeouts (Downloader.scala v2.1.27
-		// L1117-1125), not decoded half.
+		// L1117-1125), not decoded half; Maven does not retry it
+		// (bodyError).
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBody+1))
 		if err != nil {
 			resp.Body.Close()
-			return nil, "", err
+			return nil, "", &bodyError{err}
 		}
 		if len(body) > maxBufferedBody {
 			resp.Body = struct {
