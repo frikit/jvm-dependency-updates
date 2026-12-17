@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.18.0
+VERSION=0.19.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.18.1-0.20261217120000-abcdef123456`.
+`0.19.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4320,7 +4320,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.18.0
+          VERSION: 0.19.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4385,8 +4385,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.18.0/jvmup_0.18.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.18.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.18.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.19.0/jvmup_0.19.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.19.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.19.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6104,6 +6104,58 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.19.0 — 2026-12-17
+
+### Changed
+
+- `jvmup check --model`: a repository whose URL lost its credential
+  parameters in a saved model no longer makes a dependency unchecked when
+  jvmup has other credentials for it that the tool sends there
+  (`JVMUP_REPO_<ID>_*`, a `settings.xml` server, coursier or sbt
+  entries, `~/.netrc` as Bazel's resolvers read it, Ivy's `<credentials>`, a coursier entry held back
+  until the repository asks, the userinfo of its URL, or those of a
+  mirror). Those may let the lookup succeed, so a dependency the repository lacks is missing, also when the
+  saved model already holds that reason (#52).
+- `jvmup export` on an sbt build now asks sbt for the repository
+  credentials and proxy properties it resolved, to mask them in sbt's
+  output. The model still keeps none of them (#52).
+
+### Fixed
+
+- A repository whose query quotes a URL with userinfo
+  (`?next=https://u:pw@cdn.example/m2`) is now named as declared in its
+  warning and reason, without that userinfo, instead of by the inner
+  host. The message says that a URL in its path or query has user
+  information; an `@` in the repository's path is shown as `%40`, and a
+  list of refused plugin repositories gives each its own reason (#52).
+
+### Security
+
+- sbt's output with `-v` is now held until jvmup has read the credentials
+  (each project's own too) and proxy passwords sbt resolved, then passed on without them; the end
+  of the output an error quotes is masked too. A password that
+  `build.sbt` takes from `sys.env` no longer reaches the log, unless the
+  build fails while sbt loads it and the variable's name does not look
+  like a password (#52).
+- Gradle's and sbt's output is held as written and redacted once the
+  resolved credentials are known, so a password that a pattern would
+  have cut in two (`?token=` inside it) is masked whole (#52).
+- The values of environment variables named like a password or a token
+  (`CORP_PASSWORD`, `NEXUS_TOKEN`) are now masked in all output, as
+  build code may read and print them (#52).
+- A Gradle build that prints a resolved password and then fails while
+  Gradle configures it (settings script or build script) no longer keeps
+  the password in the `-v` log or the error (#52).
+- The Basic authentication of a pair with non-ASCII characters is also
+  masked in ISO-8859-1 (as Maven 3.9 and later, Ivy and Gradle send it)
+  and in US-ASCII, and so is the Basic authentication `token:` of a
+  token given as the user alone (#52).
+- A line of a JVM startup record (`Picked up JAVA_TOOL_OPTIONS: ...`)
+  that holds an option after other words now belongs to the record, so a
+  quoted password value that continues across lines is masked in full
+  (#52). A message line that names an option (`[info] ...`,
+  `WARNING: Use --enable-native-access=...`) is not part of the record.
 
 ## 0.18.0 — 2026-12-17
 
