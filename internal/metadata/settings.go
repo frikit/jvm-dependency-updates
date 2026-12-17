@@ -381,11 +381,19 @@ func readSettings(opts Options) (s settings, err error) {
 		if home == "" {
 			home, _ = os.UserHomeDir()
 		}
-		if _, bazelisk, warning := bazelVersion(opts.ProjectDir, home, os.LookupEnv); bazelisk != "" || stop != "" {
+		if _, bazelisk, warning := bazelVersion(opts.ProjectDir, home, os.LookupEnv); bazelisk != "" {
 			if warning != "" {
 				s.warnings = append(s.warnings, warning)
 			}
-			stop = cmp.Or(bazelisk, stop)
+			stop = bazelisk
+		} else if stop != "" {
+			// Then Bazel's client reads the .bazelrc files (blaze.cc
+			// ParseOptionsOrDie, before it starts the server that reads
+			// the lock file): their stop comes before the lock file's,
+			// and without a home folder ~/.bazelrc is left out (#118).
+			b := newBazelSetup(opts, home)
+			s.warnings = append(s.warnings, b.warnings...)
+			stop = cmp.Or(b.stop, stop)
 		}
 	}
 	if stop != "" {
@@ -409,9 +417,9 @@ func readSettings(opts Options) (s settings, err error) {
 	if opts.Tool == "bazel" {
 		s.bazel = newBazelSetup(opts, home)
 		s.warnings = append(s.warnings, s.bazel.warnings...)
-		if s.bazel.stop != "" {
-			s.stop = s.bazel.stop
-			return s, errors.New(s.bazel.stop)
+		if stop := cmp.Or(s.bazel.stop, s.bazel.fetchStop); stop != "" {
+			s.stop = stop
+			return s, errors.New(stop)
 		}
 		lookupEnv = s.bazel.lookupEnv
 	}

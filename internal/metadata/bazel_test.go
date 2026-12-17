@@ -655,6 +655,73 @@ func TestBazeliskStopFirst(t *testing.T) {
 	}
 }
 
+// Bazel's client reads the .bazelrc files before it starts the server
+// that reads the lock file (blaze.cc ParseOptionsOrDie, Bazel 9.3.3's
+// source), and the server fetches after it: a .bazelrc stop comes before
+// the lock file's that a model or a check keeps, and the archive
+// downloads' .netrc stop after it (#118).
+func TestBazelrcStopBeforeLockStop(t *testing.T) {
+	unsetEnv(t, "USE_BAZEL_FALLBACK_VERSION", "BAZELRC", "NETRC")
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	const lockStop = "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel."
+	for _, tc := range []struct {
+		name, bazelrc, rc, netrc string
+		opts                     Options
+		stop, warning            string
+	}{
+		{name: "a saved model and BAZELRC", bazelrc: "missing.bazelrc", opts: Options{Stop: lockStop},
+			stop: "Bazel stops: Unable to read .bazelrc file '%s' (BAZELRC)"},
+		{name: "jvmup check and BAZELRC", bazelrc: "missing.bazelrc", opts: Options{Stop: lockStop, Build: &model.BuildConfig{Stop: lockStop}},
+			stop: "Bazel stops: Unable to read .bazelrc file '%s' (BAZELRC)"},
+		{name: "a missing import", rc: "import %workspace%/missing.bazelrc\n", opts: Options{Stop: lockStop},
+			stop: "Bazel stops: the .bazelrc import %s cannot be read"},
+		// A .bazelrc warning still shows with the lock file's stop.
+		{name: "a .bazelrc warning", rc: "build --repo_env=COURSIER_URL=https://repo.example/coursier.jar --repo_env=COURSIER_SHA256=abc\n", opts: Options{Stop: lockStop}, stop: lockStop,
+			warning: "COURSIER_URL names no coursier version jvmup can read"},
+		{name: "the archive downloads' .netrc", netrc: "machine a.example\nport 443\n", opts: Options{Stop: lockStop}, stop: lockStop},
+		{name: "no lock stop", netrc: "machine a.example\nport 443\n", stop: "Bazel stops: ~/.netrc has"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, home := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			files := map[string]string{".bazelrc": tc.rc}
+			writeFiles(t, dir, files)
+			if tc.netrc != "" {
+				writeFiles(t, home, map[string]string{".netrc": tc.netrc})
+			}
+			if tc.bazelrc != "" {
+				t.Setenv("BAZELRC", tc.bazelrc)
+			}
+			opts := tc.opts
+			opts.HomeDir, opts.Tool, opts.ProjectDir = home, "bazel", dir
+			want := tc.stop
+			if strings.Contains(want, "%s") {
+				want = fmt.Sprintf(want, filepath.Join(dir, "missing.bazelrc"))
+			}
+			s, err := readSettings(opts)
+			if err == nil || !strings.HasPrefix(err.Error(), want) || s.stop != err.Error() {
+				t.Errorf("error %v, stop %q, want %q", err, s.stop, want)
+			}
+			if b := newBazelSetup(opts, home); !slices.Equal(s.warnings, b.warnings) || tc.warning != "" && (len(s.warnings) != 1 || !strings.HasPrefix(s.warnings[0], tc.warning)) {
+				t.Errorf("warnings %q, want those of the .bazelrc files, %q", s.warnings, b.warnings)
+			}
+		})
+	}
+	// Without a home folder the stop of the files Bazel reads still comes
+	// first, ~/.bazelrc left out.
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelrc": "import %workspace%/missing.bazelrc\n"})
+	if _, err := readSettings(Options{Tool: "bazel", ProjectDir: dir, Stop: lockStop}); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Errorf("without a home folder: %v", err)
+	}
+	if _, err := readSettings(Options{Tool: "bazel", ProjectDir: t.TempDir(), Stop: lockStop}); err == nil || err.Error() != lockStop {
+		t.Errorf("without a home folder, no .bazelrc stop: %v", err)
+	}
+}
+
 // After a Bazelisk stop the .bazelrc options are those of a Bazel version
 // jvmup cannot tell, with no BAZELRC files, which Bazel reads from 9.0
 // only; latest are the latest Bazel's, and uncertain says why still others
