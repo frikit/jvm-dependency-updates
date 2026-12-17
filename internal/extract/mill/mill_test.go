@@ -300,7 +300,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 }
 
 // fakeMill returns a Mill command (the test binary, see TestMain) that prints
-// version for --version and records every other call in a marker file, then
+// version for -i --version and records every other call in a marker file, then
 // fails.
 func fakeMill(t *testing.T, version string) (bin, marker string) {
 	t.Helper()
@@ -410,5 +410,67 @@ func TestRepositoryUserinfoDropped(t *testing.T) {
 	}
 	if len(warnings) != 1 || strings.Contains(warnings[0], "s3cret") || !strings.Contains(warnings[0], "https://other.example.com/m2/ is not searched") {
 		t.Errorf("warnings %q", warnings)
+	}
+}
+
+// Mill stops when the build's mill-opts hold another flag for running
+// without a daemon than the command line's (Mill 1.0.6 and 1.4.1), so a
+// flag of the build's own is reused (#81).
+func TestNoDaemonFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"none", map[string]string{"build.mill": "package build\n"}, "--no-daemon"},
+		{"other options", map[string]string{".mill-opts": "# comment\n--jobs\n4\n"}, "--no-daemon"},
+		{".mill-opts", map[string]string{".mill-opts": "# comment\r\n  -i  \r\n"}, "-i"},
+		{".config/mill-opts", map[string]string{".config/mill-opts": "--interactive\n"}, "--interactive"},
+		{"commented out", map[string]string{".mill-opts": "#-i\n"}, "--no-daemon"},
+		{"header list", map[string]string{"build.mill": "//| mill-version: 1.4.1\n//| mill-opts: [\"--jobs\", \"4\", \"--no-server\"]\npackage build\n"}, "--no-server"},
+		{"header string", map[string]string{"build.mill": "//| mill-opts: -i\npackage build\n"}, "-i"},
+		{"after the header", map[string]string{"build.mill": "package build\n//| mill-opts: -i\n"}, "--no-daemon"},
+		{"build.mill.yaml", map[string]string{"build.mill.yaml": "mill-version: 1.4.1\nmill-opts:\n  - --no-daemon\n"}, "--no-daemon"},
+		{"build.sc header", map[string]string{"build.sc": "//| mill-opts: [--interactive]\n"}, "--interactive"},
+		{"not a map", map[string]string{"build.mill": "//| - -i\npackage build\n"}, "--no-daemon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			if got := noDaemon(dir); got != tc.want {
+				t.Errorf("noDaemon = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The flag for running without a daemon comes first, except on Windows,
+// where it follows --ticker false for Mill 1.0.5 and later and is left out
+// for older ones (#81).
+func TestTaskArgs(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-opts": "-i\n"})
+	for _, tc := range []struct {
+		goos, version, dir, want string
+	}{
+		{"linux", "1.4.1", "", "--no-daemon --ticker false resolve __"},
+		{"darwin", "1.0.0", dir, "-i --ticker false resolve __"},
+		{"windows", "1.4.1-native", "", "--ticker false --no-daemon resolve __"},
+		{"windows", "1.0.5", dir, "--ticker false -i resolve __"},
+		{"windows", "1.0.4-jvm", "", "--ticker false resolve __"},
+		{"windows", "1.0.0", dir, "--ticker false resolve __"},
+		{"windows", "", "", "--no-daemon --ticker false resolve __"},
+	} {
+		saved := hostOS
+		hostOS = tc.goos
+		d := tc.dir
+		if d == "" {
+			d = t.TempDir()
+		}
+		got := strings.Join(taskArgs(d, tc.version, "resolve", "__"), " ")
+		hostOS = saved
+		if got != tc.want {
+			t.Errorf("%s %s: %q, want %q", tc.goos, tc.version, got, tc.want)
+		}
 	}
 }

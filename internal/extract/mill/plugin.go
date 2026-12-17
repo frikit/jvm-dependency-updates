@@ -140,7 +140,7 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log *heldLog, me
 		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
 	}
 	env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
-	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
+	args := []string{noDaemon(dir), "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, runErr := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
 	// What the plugin wrote is masked even when Mill failed after it.
 	data, err := os.ReadFile(output)

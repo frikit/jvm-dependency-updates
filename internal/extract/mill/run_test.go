@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 		os.WriteFile(os.Getenv("JVMUP_FAKE_PID"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
 		fmt.Println("Mill Build Tool version 1.4.1")
 	case "probe":
-		if len(os.Args) > 1 && os.Args[1] == "--version" {
+		if len(os.Args) > 2 && os.Args[1] == "-i" && os.Args[2] == "--version" {
 			fmt.Println("Mill Build Tool version " + os.Getenv("JVMUP_FAKE_VERSION"))
 			os.Exit(0)
 		}

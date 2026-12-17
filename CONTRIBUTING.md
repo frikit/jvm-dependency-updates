@@ -76,13 +76,15 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   use your cache. A `COURSIER_CACHE` you set is replaced for the run. Tests that run Maven
   against a test repository give it a local repository of their own (a
   `mvnw` in the build passes it to your Maven on its command line), and the
-  tests that run Mill keep its daemon in the build's own `out` folder and
-  stop it when they end. A `go test -timeout` panic or a signal skips the
-  tests' cleanups, so a child process of each test process waits for it to
-  end and then stops those Mill daemons and removes the private cache and
-  the tests' copies of the fixtures (`testcache.RemoveAtExit`); a daemon
-  left some other way stops itself after a minute without a client
-  (`MILL_SERVER_TIMEOUT_MILLIS=60000`). Gradle runs without a daemon
+  tests that run Mill (jvmup itself starts no Mill daemon; tests that run
+  Mill directly, as a user does, do) keep its daemon in the build's own
+  `out` folder and stop it when they end. A `go test -timeout` panic or a
+  signal skips the tests' cleanups, so a child process of each test process
+  waits for it to end and then stops those Mill daemons and removes the
+  private cache and the tests' copies of the fixtures
+  (`testcache.RemoveAtExit`); a daemon left some other way stops itself
+  after a minute without a client (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
+  Gradle runs without a daemon
   (`-Dorg.gradle.daemon=false` in `GRADLE_OPTS`; the Gradle exporter's
   tests also pass `--no-daemon`, since a Gradle wrapper takes
   `systemProp.org.gradle.daemon=true` from your `gradle.properties` over
