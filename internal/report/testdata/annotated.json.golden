@@ -45,7 +45,13 @@
       ],
       "crossArtifacts": [
         "org.test:cats-core_3"
-      ]
+      ],
+      "requiresScala": {
+        "2.13.0": [
+          "2.13.18",
+          "3.9.0"
+        ]
+      }
     },
     {
       "module": "core",

@@ -208,6 +208,34 @@ func TestRelocationNote(t *testing.T) {
 	}
 }
 
+func TestScalaRequirementNote(t *testing.T) {
+	row := check.Result{Module: "app", Status: "outdated", Patch: "4.0.27", Minor: "4.1.6", Latest: "4.1.6",
+		Dependency:    model.Dependency{Group: "com.example", Artifact: "core_3", Name: "core", Version: "4.0.15", Kind: model.KindLibrary},
+		RequiresScala: map[string][]string{"4.1.6": {"3.9.0"}}}
+	r := &check.Report{Project: &model.Project{Tool: "sbt", ToolVersion: "1.13.2"}, Results: []check.Result{row}}
+	for format, want := range map[string]string{
+		"text":     "4.0.15   -> 4.0.27  -> 4.1.6 (needs Scala 3.9.0)  -\n",
+		"markdown": "| 4.0.15 | 4.0.27 | 4.1.6 (needs Scala 3.9.0) | | outdated |",
+		"json":     "\"requiresScala\": {\n        \"4.1.6\": [\n          \"3.9.0\"\n        ]\n      }",
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, r, format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%s: missing %q in\n%s", format, want, b.String())
+		}
+	}
+	row.RequiresScala["4.1.6"] = []string{"2.13.18", "3.9.0"}
+	row.RequiresMaven = map[string]string{"4.1.6": "3.9.0"}
+	if got := offered(row, row.Minor); got != "4.1.6 (needs Maven 3.9.0) (needs Scala 2.13.18, 3.9.0)" {
+		t.Error(got)
+	}
+	if got := offered(row, row.Patch); got != "4.0.27" {
+		t.Error(got)
+	}
+}
+
 func TestMavenRequirementNote(t *testing.T) {
 	row := check.Result{Module: "app", Status: "outdated", Patch: "3.11.1", Minor: "3.15.0", Major: "4.0.0", Latest: "4.0.0",
 		Dependency:    model.Dependency{Group: "org.apache.maven.plugins", Artifact: "maven-compiler-plugin", Version: "3.11.0", Kind: model.KindPlugin, Scope: "build"},

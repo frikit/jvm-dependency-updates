@@ -38,6 +38,14 @@ type MavenRequirementClient interface {
 	MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error)
 }
 
+// ScalaLibraryClient is implemented by metadata clients that can read the
+// Scala standard library a version's POM depends on (scala-library,
+// scala3-library_3). A field is "" when the POM names none or it cannot be
+// resolved.
+type ScalaLibraryClient interface {
+	ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error)
+}
+
 // ModuleStopClient is implemented by metadata clients that know the build
 // tool stops before it resolves one module: every dependency of that
 // module is then unchecked with the reason.
@@ -89,6 +97,12 @@ type Result struct {
 	// Maven than the build runs (Project.ToolVersion of a Maven build) to the
 	// Maven version its plugin POM requires. Plugin rows only.
 	RequiresMaven map[string]string `json:"requiresMaven,omitempty"`
+	// RequiresScala maps each of Patch, Minor and Major that the build's
+	// Scala version cannot use to the distinct Scala versions its POMs were
+	// built with (the scala-library or scala3-library_3 they depend on), of
+	// the row's artifacts that need a newer Scala; they do not line up with
+	// CrossArtifacts. Library rows only.
+	RequiresScala map[string][]string `json:"requiresScala,omitempty"`
 }
 
 type Report struct {
@@ -198,6 +212,9 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// repository. Lookups are shared by coordinate, filters are not.
 	var contents [][]*model.RepositoryContent
 	var crossContents [][][]*model.RepositoryContent
+	// scalaOf holds, per result, the Scala version of the build that uses
+	// its artifact and then each cross artifact.
+	var scalaOf [][]string
 	for _, m := range p.Modules {
 		if sc, ok := opts.MetadataClient.(ModuleStopClient); ok {
 			if reason := sc.ModuleStop(m); reason != "" {
@@ -339,6 +356,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			crossSources = append(crossSources, cross)
 			contents = append(contents, content)
 			crossContents = append(crossContents, crossContent)
+			scalaOf = append(scalaOf, row.scala)
 		}
 	}
 	client := opts.MetadataClient
@@ -347,8 +365,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	}
 	fetch(ctx, client, jobs, opts.Concurrency)
 	latest := make([]*lookup, len(sources))
-	// answered holds, per result, the lookups its own versions came from.
+	// answered holds, per result, the lookups its own versions came from,
+	// and answeredCross those of each of its cross artifacts.
 	answered := make([][]*lookup, len(sources))
+	answeredCross := make([][][]*lookup, len(sources))
 	for i, deps := range sources {
 		deps = served(deps, contents[i])
 		answered[i] = deps
@@ -358,6 +378,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			for j, c := range crossSources[i] {
 				cross[j] = served(c, crossContents[i][j])
 			}
+			answeredCross[i] = cross
 			latest[i] = evaluateCross(&report.Results[i], deps, cross, opts.AllowPreRelease)
 		case len(deps) > 0:
 			latest[i] = evaluate(&report.Results[i], deps, opts.AllowPreRelease)
@@ -390,6 +411,15 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	if mc, ok := client.(MavenRequirementClient); ok && p.Tool == "maven" && strings.TrimSpace(p.ToolVersion) != "" {
 		poms.Go(func() {
 			mavenRequirements(ctx, mc, strings.TrimSpace(p.ToolVersion), report.Results, answered, opts.Concurrency)
+		})
+	}
+	if sc, ok := client.(ScalaLibraryClient); ok {
+		artifacts := make([][][]*lookup, len(answered))
+		for i := range answered {
+			artifacts[i] = append([][]*lookup{answered[i]}, answeredCross[i]...)
+		}
+		poms.Go(func() {
+			scalaRequirements(ctx, sc, scalaRule{p.Tool, strings.TrimSpace(p.ToolVersion)}, report.Results, artifacts, scalaOf, opts.Concurrency)
 		})
 	}
 	poms.Wait()

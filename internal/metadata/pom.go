@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // pomDoc holds the parts of a POM that the checks use.
@@ -22,7 +23,11 @@ type pomDoc struct {
 	parent       struct{ group, artifact, version string }
 	relocation   *Relocation // as declared; empty fields are kept
 	prerequisite string      // <prerequisites><maven>, as declared
-	properties   map[string]string
+	// scalaLibraries are the Scala standard libraries the POM depends on
+	// outside test scope, versions as declared: scala-library and
+	// scala3-library_3 (or its Scala.js variant) of org.scala-lang.
+	scalaLibraries []struct{ artifact, version string }
+	properties     map[string]string
 }
 
 type pomKey struct {
@@ -166,7 +171,11 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 		Parent       gav      `xml:"parent"`
 		Relocation   *gav     `xml:"distributionManagement>relocation"`
 		Prerequisite string   `xml:"prerequisites>maven"`
-		Properties   struct {
+		Dependencies []struct {
+			gav
+			Scope string `xml:"scope"`
+		} `xml:"dependencies>dependency"`
+		Properties struct {
 			Entries []struct {
 				XMLName xml.Name
 				Value   string `xml:",chardata"`
@@ -193,6 +202,13 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 	for _, e := range doc.Properties.Entries {
 		p.properties[e.XMLName.Local] = strings.TrimSpace(e.Value)
 	}
+	for _, d := range doc.Dependencies {
+		artifact := strings.TrimSpace(d.Artifact)
+		if strings.TrimSpace(d.Group) == "org.scala-lang" && strings.TrimSpace(d.Scope) != "test" &&
+			(artifact == "scala-library" || strings.HasPrefix(artifact, "scala3-library_")) {
+			p.scalaLibraries = append(p.scalaLibraries, struct{ artifact, version string }{artifact, strings.TrimSpace(d.Version)})
+		}
+	}
 	return p, nil
 }
 
@@ -215,6 +231,68 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	if doc == nil || err != nil || doc.prerequisite == "" {
 		return "", err
 	}
+	value, err := c.resolve(ctx, repo, group, version, doc, doc.prerequisite)
+	if value == "" {
+		return "", err
+	}
+	return lowerBound(value), nil
+}
+
+// ScalaLibraries are the newest versions of the Scala standard library
+// that a POM depends on; "" for one it does not name.
+type ScalaLibraries struct {
+	// Scala3Library is scala3-library_3 (scala3-library_sjs1_3 for Scala.js).
+	Scala3Library string
+	// Library is scala-library: 2.x, or 3.x from Scala 3.8.
+	Library string
+}
+
+// scalaVersionSyntax is what a Scala version looks like: 3.9.0,
+// 2.13.18, 3.8.0-RC1.
+var scalaVersionSyntax = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.\-+]*)?$`)
+
+// ScalaLibrary returns the newest versions of the Scala standard library
+// that the POM of group:artifact:ver depends on: org.scala-lang's
+// scala-library and scala3-library_3 (scala3-library_sjs1_3 for Scala.js),
+// outside test scope. sbt and Mill write the scalaVersion a library was
+// built with there. Properties are resolved as for MavenPrerequisite; a
+// range counts as its lower bound. A field is "" when the POM is absent,
+// names no such dependency or its version cannot be resolved or is not a
+// version; an error only when a POM could not be read.
+func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string) (ScalaLibraries, error) {
+	var found ScalaLibraries
+	if repo.Ivy() {
+		return found, nil
+	}
+	doc, err := c.pom(ctx, repo, group, artifact, ver)
+	if doc == nil || err != nil {
+		return found, err
+	}
+	for _, lib := range doc.scalaLibraries {
+		value, err := c.resolve(ctx, repo, group, ver, doc, lib.version)
+		if err != nil {
+			return ScalaLibraries{}, err
+		}
+		v := lowerBound(value)
+		if !scalaVersionSyntax.MatchString(v) {
+			continue
+		}
+		newest := &found.Library
+		if lib.artifact != "scala-library" {
+			newest = &found.Scala3Library
+		}
+		if *newest == "" || version.Compare(v, *newest) > 0 {
+			*newest = v
+		}
+	}
+	return found, nil
+}
+
+// resolve replaces the ${property} references in value, a value of doc,
+// the POM of group:artifact:version, from the POM and up to four parent
+// POMs in the same repository. It returns "" when a reference cannot be
+// resolved, with the error of a parent POM that could not be read.
+func (c *Client) resolve(ctx context.Context, repo model.Repository, group, version string, doc *pomDoc, value string) (string, error) {
 	// chain holds the POM and the parents read so far.
 	chain := []*pomDoc{doc}
 	var readErr error
@@ -249,7 +327,6 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 			}
 		}
 	}
-	value := doc.prerequisite
 	for range 10 {
 		if !strings.Contains(value, "${") {
 			break
@@ -264,7 +341,7 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	if strings.Contains(value, "${") {
 		return "", readErr
 	}
-	return lowerBound(value), nil
+	return value, nil
 }
 
 // lowerBound returns the version itself, or the lower bound of a range such

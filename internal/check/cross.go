@@ -15,6 +15,9 @@ type row struct {
 	dep           model.Dependency
 	cross         []model.Dependency
 	scalaVersions []string
+	// scala holds, for dep and then for each of cross, the lowest Scala
+	// version of the builds that use that artifact ("" when not known).
+	scala []string
 }
 
 // declaration identifies a dependency across Scala versions: the same group,
@@ -43,7 +46,7 @@ func rows(m model.Module) []row {
 	out := make([]row, 0, len(m.Dependencies))
 	if len(m.CrossBuilds) == 0 {
 		for _, d := range m.Dependencies {
-			out = append(out, row{dep: d})
+			out = append(out, row{dep: d, scala: []string{m.ScalaVersion}})
 		}
 		return out
 	}
@@ -56,6 +59,7 @@ func rows(m model.Module) []row {
 	type uses struct {
 		versions []string
 		deps     []model.Dependency
+		scala    []string // the Scala version of each of deps
 	}
 	in := map[declaration]*uses{}
 	var extra []declaration
@@ -74,6 +78,7 @@ func rows(m model.Module) []row {
 				u.versions = append(u.versions, cb.ScalaVersion)
 			}
 			u.deps = append(u.deps, d)
+			u.scala = append(u.scala, cb.ScalaVersion)
 		}
 	}
 	all := 1 + len(m.CrossBuilds)
@@ -84,11 +89,11 @@ func rows(m model.Module) []row {
 		return versions
 	}
 	for _, d := range m.Dependencies {
-		r := row{dep: d}
+		r := row{dep: d, scala: []string{m.ScalaVersion}}
 		versions := []string{m.ScalaVersion}
 		if u := in[declared(d)]; u != nil {
 			versions = append(versions, u.versions...)
-			r.cross = otherArtifacts(d, u.deps)
+			r.cross, r.scala = otherArtifacts(d, m.ScalaVersion, u.deps, u.scala)
 		}
 		r.scalaVersions = label(versions)
 		out = append(out, r)
@@ -96,25 +101,57 @@ func rows(m model.Module) []row {
 	for _, k := range extra {
 		u := in[k]
 		d := u.deps[0]
-		out = append(out, row{dep: d, cross: otherArtifacts(d, u.deps[1:]), scalaVersions: label(u.versions)})
+		r := row{dep: d, scalaVersions: label(u.versions)}
+		r.cross, r.scala = otherArtifacts(d, u.scala[0], u.deps[1:], u.scala[1:])
+		out = append(out, r)
 	}
 	return out
 }
 
 // otherArtifacts returns the distinct physical coordinates in deps that
-// differ from d's, in order.
-func otherArtifacts(d model.Dependency, deps []model.Dependency) []model.Dependency {
+// differ from d's, in order, and for d and each of them the lowest Scala
+// version that uses it: deps[i] is used by Scala scala[i], d by dScala. A
+// Scala version whose binary suffix the artifact carries is preferred, so a
+// cats-core_3 that a Scala 2.13 build also uses (for2_13Use3) keeps its
+// Scala 3 version.
+func otherArtifacts(d model.Dependency, dScala string, deps []model.Dependency, scala []string) ([]model.Dependency, []string) {
 	type physical struct{ group, artifact, ivy string }
-	seen := map[physical]bool{{d.Group, d.Artifact, d.IvyModule}: true}
+	index := map[physical]int{{d.Group, d.Artifact, d.IvyModule}: 0}
 	var out []model.Dependency
-	for _, c := range deps {
+	artifacts := []string{d.Artifact}
+	lowest := []string{dScala}
+	for i, c := range deps {
 		k := physical{c.Group, c.Artifact, c.IvyModule}
-		if !seen[k] {
-			seen[k] = true
+		j, seen := index[k]
+		if !seen {
+			index[k] = len(lowest)
 			out = append(out, c)
+			artifacts = append(artifacts, c.Artifact)
+			lowest = append(lowest, scala[i])
+			continue
+		}
+		if lowerScala(artifacts[j], scala[i], lowest[j]) {
+			lowest[j] = scala[i]
 		}
 	}
-	return out
+	return out, lowest
+}
+
+// lowerScala reports whether Scala v should replace current as the Scala
+// version of artifact: one whose binary suffix the artifact carries wins,
+// then the lower version.
+func lowerScala(artifact, v, current string) bool {
+	if v == "" {
+		return false
+	}
+	if current == "" {
+		return true
+	}
+	suffixed := func(s string) bool { return strings.HasSuffix(artifact, "_"+scalaLine(s)) }
+	if suffixed(v) != suffixed(current) {
+		return suffixed(v)
+	}
+	return version.Compare(v, current) < 0
 }
 
 // available collects the versions the lookups found and the repositories

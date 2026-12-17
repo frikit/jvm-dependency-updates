@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.25.0
+VERSION=0.26.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.25.1-0.20261217120000-abcdef123456`.
+`0.26.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -556,6 +556,14 @@ status, with or without `--show-current`, and the summary counts them:
   `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
   `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
   [version rules](version-rules.md#maven-version-of-plugin-updates)).
+* `requiresScala`: for a Scala library, maps each offered version that the
+  build's Scala cannot use to the distinct Scala versions its POMs were
+  built with, e.g. `{ "4.1.6": ["3.9.0"] }`. A cross-built row lists those
+  of the artifacts that need a newer Scala; the list does not line up with
+  `crossArtifacts`.
+  Text and Markdown show it after the version: `4.1.6 (needs Scala 3.9.0)`.
+  Omitted when there is none (see
+  [version rules](version-rules.md#scala-version-of-library-updates)).
 * `summary` counts every row by status: `outdated`, `current`,
   `unchecked`, `missing` and `managed`, and the `errors`. `unchecked` and
   `missing` are counted apart (before 0.7.0 `summary.unchecked` counted
@@ -1243,6 +1251,58 @@ org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0
 `org.scala-lang:scala-library`, `scala-reflect`, `scala-compiler` and
 `scalap` stay on their binary line: 2.12.x is only offered 2.12.y, never 2.13
 or 3. `scala3-library` follows the normal rules.
+
+## Scala version of library updates
+
+A Scala library version is built with one Scala version, and its POM
+depends on that Scala's standard library (`scala3-library_3`, or
+`scala-library` 3.x from Scala 3.8; `scala-library` 2.13.x for Scala 2.13).
+When that is newer than the build can use, the update does not compile:
+`com.softwaremill.sttp.client4:core_3` 4.1.6 depends on `scala3-library_3`
+3.9.0, and a Scala 3.3.7 build fails with "TASTy signature has wrong
+version". In a build whose module has a Scala version (sbt, Mill,
+scala-cli, Bleep), `jvmup` reads the POM of each offered version (patch,
+minor and major) of a library whose artifact carries that Scala's suffix
+(`_3`, `_2.13`), and labels the versions the build's Scala cannot use:
+
+```
+com.softwaremill.sttp.client4:core  4.0.15  -> 4.0.27  -> 4.1.6 (needs Scala 3.9.0)  -
+```
+
+* **Scala 3**: a library built with a later minor version (3.9.0 for a 3.3.x
+  build) is labelled with every build tool: the compiler cannot read its
+  TASTy. A later patch version (3.3.8 for 3.3.7) compiles with sbt 1.x and
+  is not labelled, except with sbt 2.1.0 and later, which refuse a
+  `scala3-library` newer than `scalaVersion` (a later patch of
+  `scala-library` 3.x alone is not checked by sbt and not labelled). A
+  Scala version without a minor, such as scala-cli's `3` or `3.nightly`, is
+  not compared.
+* **Scala 2.13**: with sbt 1.10.0 and later (sbt 2 too), any later version
+  (2.13.18 for 2.13.12) is labelled: sbt refuses a `scala-library` newer than
+  `scalaVersion` (SIP-51). sbt before 1.10.0 keeps `scala-library` at
+  `scalaVersion` instead; there, and with the other build tools, 2.13
+  updates are not labelled.
+* **Scala 2.12** and older lines are forward compatible and never labelled.
+* The update is still offered and the row stays outdated, as with
+  [the Maven version of plugin updates](#maven-version-of-plugin-updates):
+  the label tells you to upgrade Scala first, or to pick the unlabelled
+  version in another column. Older versions in the same column that the
+  build's Scala can use are not looked for.
+* In a [cross-built module](#cross-built-scala-modules) each artifact is
+  compared with the Scala version that uses it, so `cats-core` on 2.13.12 and
+  3.3.7 can read `2.13.0 (needs Scala 2.13.18, 3.9.0)`. A `_3` artifact that
+  a Scala 2.13 build also uses (`for2_13Use3`) is compared with the Scala 3
+  build's version.
+* Only the POM's own `<dependencies>` count, outside test scope; a
+  `${property}` is resolved as for the Maven prerequisite. A POM that cannot
+  be read, names no Scala library or uses one of another line (a `_2.13`
+  library in a Scala 3 build) leaves the update unlabelled. Plugins and Java
+  libraries are not read, nor is a version whose first repository listing
+  it has the Ivy layout. Setting sbt's
+  `allowUnsafeScalaLibUpgrade := true` turns sbt's error into a warning; the
+  label stays.
+* JSON output carries `requiresScala`, mapping each labelled version to the
+  distinct Scala versions it was built with.
 
 ## Cross-built Scala modules
 
@@ -4457,7 +4517,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.25.0
+          VERSION: 0.26.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4522,8 +4582,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.25.0/jvmup_0.25.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.25.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.25.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.26.0/jvmup_0.26.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.26.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.26.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -4606,7 +4666,7 @@ easiest way to see real examples.
 |---|---|---|
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
-| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). |
+| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
@@ -4620,7 +4680,7 @@ easiest way to see real examples.
 |---|---|---|
 | `name` | yes | module name shown in the report |
 | `build` | no | the nested build the module belongs to, such as a Gradle included build (`:build-logic`) or `:buildSrc`; absent for the main build |
-| `scalaVersion`, `scalaBinaryVersion` | no | informational |
+| `scalaVersion`, `scalaBinaryVersion` | no | `scalaVersion` is the Scala version the module builds with: library updates built with a newer Scala than it can use are labelled ([version rules](../version-rules.md#scala-version-of-library-updates)); `scalaBinaryVersion` is informational |
 | `crossBuilds` | no | the module evaluated at its other Scala versions (sbt `crossScalaVersions`); see [cross builds](#cross-builds) |
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
@@ -4736,7 +4796,8 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`failedRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
+`failedRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`,
+`requiresScala`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 
@@ -4915,10 +4976,13 @@ break a quoted launcher path with spaces and split arguments at `=`.
   in-flight call and a per-run cache keyed by repository ID, URL, group and
   artifact.
 * POMs are read only for offered versions: the newest version's, for
-  [relocations](version-rules.md#relocations), and, in a Maven build, each
+  [relocations](version-rules.md#relocations); in a Maven build, each
   offered plugin version's and up to four parents', for
-  [the Maven version a plugin needs](version-rules.md#maven-version-of-plugin-updates).
-  Each POM is read once per run and shared by both checks.
+  [the Maven version a plugin needs](version-rules.md#maven-version-of-plugin-updates);
+  and, for a Scala library in a module with a Scala version, each offered
+  version's (parents only for a `${property}`), for
+  [the Scala version it was built with](version-rules.md#scala-version-of-library-updates).
+  Each POM is read once per run and shared by all three checks.
 * Credentials and mirrors: see
   [repositories and credentials](repositories-and-credentials.md). URLs are
   removed from error text so credentials never reach a report.
@@ -5086,6 +5150,8 @@ Since 0.5.0: sbt `crossScalaVersions` are checked, showing only updates
 published for all of them.
 Since 0.6.0: Maven plugin updates that need a newer Maven than the build's
 are labelled with the version they need (`2.26.0 (needs Maven 3.9.0)`).
+Since 0.26.0: Scala library updates built with a newer Scala than the
+build's are labelled the same way (`4.1.6 (needs Scala 3.9.0)`).
 
 **Policy**
 
@@ -6248,6 +6314,23 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.26.0 — 2026-12-17
+
+### Added
+
+- Scala library updates built with a newer Scala than the build can use
+  are labelled with the Scala version they need:
+  `core 4.0.15 -> 4.0.27 -> 4.1.6 (needs Scala 3.9.0)`. jvmup reads the
+  `scala3-library_3` or `scala-library` dependency in the POM of each
+  offered version of a `_3` or `_2.13` library. On Scala 3 a later minor
+  version is labelled with every build tool (its TASTy cannot be read),
+  and with sbt 2.1 and later a later patch of `scala3-library` too; on
+  Scala 2.13, with sbt 1.10 and later, any later version (SIP-51). A
+  Scala version without a minor (scala-cli's `3`) is not compared.
+  Cross-built rows compare each artifact with its own Scala version. The
+  update is still offered; JSON output carries `requiresScala` (checked
+  with sbt 1.13.2 and 2.1.3) (#63).
 
 ## 0.25.0 — 2026-12-17
 

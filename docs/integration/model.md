@@ -58,7 +58,7 @@ easiest way to see real examples.
 |---|---|---|
 | `schemaVersion` | yes | `1`. A newer version than the binary supports is rejected. |
 | `tool` | yes | `sbt`, `mill`, `maven`, `gradle`, or your adapter's name |
-| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). |
+| `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
@@ -72,7 +72,7 @@ easiest way to see real examples.
 |---|---|---|
 | `name` | yes | module name shown in the report |
 | `build` | no | the nested build the module belongs to, such as a Gradle included build (`:build-logic`) or `:buildSrc`; absent for the main build |
-| `scalaVersion`, `scalaBinaryVersion` | no | informational |
+| `scalaVersion`, `scalaBinaryVersion` | no | `scalaVersion` is the Scala version the module builds with: library updates built with a newer Scala than it can use are labelled ([version rules](../version-rules.md#scala-version-of-library-updates)); `scalaBinaryVersion` is informational |
 | `crossBuilds` | no | the module evaluated at its other Scala versions (sbt `crossScalaVersions`); see [cross builds](#cross-builds) |
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
@@ -188,7 +188,8 @@ To add a **built-in** exporter instead, see
 
 The model is what adapters write. What `jvmup check --format json` prints
 about it (status, update levels, `repositoryId`, `relocation`,
-`failedRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`) is described in
+`failedRepositories`, `scalaVersions`, `crossArtifacts`, `requiresMaven`,
+`requiresScala`) is described in
 [usage](../usage.md#json); new result fields are added the same way, as
 optional fields.
 

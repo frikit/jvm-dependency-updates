@@ -15,7 +15,7 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files")
 
 // annotated has a row of every status and every annotation: failed
-// repositories, Scala labels, needs Maven, relocation, managed, Gradle
+// repositories, Scala labels, needs Maven and Scala, relocation, managed, Gradle
 // plugin markers, build dependencies and the default kind.
 func annotated() *check.Report {
 	p := &model.Project{SchemaVersion: 1, Tool: "maven", ToolVersion: "3.8.8", Warnings: []string{"pom.xml: profile dev not read"},
@@ -29,6 +29,7 @@ func annotated() *check.Report {
 	cats.Patch, cats.Minor, cats.Latest, cats.RepositoryID = "2.9.1", "2.13.0", "2.13.0", "central"
 	cats.FailedRepositories = []string{"corp"}
 	cats.CrossArtifacts = []string{"org.test:cats-core_3"}
+	cats.RequiresScala = map[string][]string{"2.13.0": {"2.13.18", "3.9.0"}}
 	scala3 := row("scala3-library_3", "3.3.1", "current")
 	scala3.Dependency.Name, scala3.Dependency.Kind, scala3.RepositoryID = "scala3-library", model.KindScala, "central"
 	scala3.ScalaVersions = []string{"3.3.1"}

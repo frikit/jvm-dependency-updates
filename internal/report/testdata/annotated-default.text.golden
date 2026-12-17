@@ -1,7 +1,7 @@
 core
-  Dependency                    Current       Patch     Minor      Major
-  org.test:cats-core [compile]  2.9.0         -> 2.9.1  -> 2.13.0  -  (corp failed)
-  org.test:hibernate-core       5.6.15.Final  -         -          -> 7.4.17.Final (moved to org.hibernate.orm:hibernate-core)
+  Dependency                    Current       Patch     Minor                                   Major
+  org.test:cats-core [compile]  2.9.0         -> 2.9.1  -> 2.13.0 (needs Scala 2.13.18, 3.9.0)  -  (corp failed)
+  org.test:hibernate-core       5.6.15.Final  -         -                                       -> 7.4.17.Final (moved to org.hibernate.orm:hibernate-core)
 
   Plugins
   Dependency                              Current  Patch      Minor                          Major

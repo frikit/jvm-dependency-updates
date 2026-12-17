@@ -183,6 +183,14 @@ status, with or without `--show-current`, and the summary counts them:
   `{ "2.26.0": "3.9.0" }`. Text and Markdown show it after the version:
   `2.26.0 (needs Maven 3.9.0)`. Omitted when there is none (see
   [version rules](version-rules.md#maven-version-of-plugin-updates)).
+* `requiresScala`: for a Scala library, maps each offered version that the
+  build's Scala cannot use to the distinct Scala versions its POMs were
+  built with, e.g. `{ "4.1.6": ["3.9.0"] }`. A cross-built row lists those
+  of the artifacts that need a newer Scala; the list does not line up with
+  `crossArtifacts`.
+  Text and Markdown show it after the version: `4.1.6 (needs Scala 3.9.0)`.
+  Omitted when there is none (see
+  [version rules](version-rules.md#scala-version-of-library-updates)).
 * `summary` counts every row by status: `outdated`, `current`,
   `unchecked`, `missing` and `managed`, and the `errors`. `unchecked` and
   `missing` are counted apart (before 0.7.0 `summary.unchecked` counted

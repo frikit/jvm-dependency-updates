@@ -116,6 +116,97 @@ func TestMavenPrerequisite(t *testing.T) {
 	}
 }
 
+func TestScalaLibrary(t *testing.T) {
+	dep := func(g, a, v, scope string) string {
+		return "<dependency><groupId>" + g + "</groupId><artifactId>" + a + "</artifactId><version>" + v + "</version><scope>" + scope + "</scope></dependency>"
+	}
+	project := func(extra string, deps ...string) string {
+		return "<project>" + extra + "<dependencies>" + strings.Join(deps, "") + "</dependencies></project>"
+	}
+	const lang = "org.scala-lang"
+	poms := map[string]string{
+		// sbt 1 with scalaVersion 3.9.0, as sttp client4 core_3 4.1.6.
+		"p/scala3/1/scala3-1.pom": project("", dep(lang, "scala3-library_3", "3.9.0", ""), dep("p", "other_3", "1", "")),
+		"p/scala2/1/scala2-1.pom": project("", dep(lang, "scala-library", "2.13.18", "compile")),
+		// The Scala 3 library before 3.8 next to an explicit Scala 2 one.
+		"p/both/1/both-1.pom": project("", dep(lang, "scala-library", "2.13.16", ""), dep(lang, "scala3-library_3", "3.3.8", "")),
+		// From Scala 3.8 the standard library is scala-library 3.x.
+		"p/stdlib3/1/stdlib3-1.pom": project("", dep(lang, "scala-library", "3.9.0", "")),
+		"p/sjs/1/sjs-1.pom":         project("", dep(lang, "scala3-library_sjs1_3", "3.4.2", "")),
+		"p/prop/1/prop-1.pom": project(`<parent><groupId>p</groupId><artifactId>parent</artifactId><version>1</version></parent>`,
+			dep(lang, "scala-library", "${scala.version}", "")),
+		"p/parent/1/parent-1.pom":     `<project><properties><scala.version>2.13.17</scala.version></properties></project>`,
+		"p/testonly/1/testonly-1.pom": project("", dep(lang, "scala3-library_3", "3.9.0", "test")),
+		"p/range/1/range-1.pom":       project("", dep(lang, "scala-library", "[2.13.17,2.14)", "")),
+		"p/twice/1/twice-1.pom":       project("", dep(lang, "scala-library", "2.13.16", ""), dep(lang, "scala-library", "2.13.18", "")),
+		// A value that would break the report's rows is not a version.
+		"p/whitespace/1/whitespace-1.pom": project("", dep(lang, "scala-library", "2.13.18\tx\ny", ""), dep(lang, "scala3-library_3", "3.9.0 x", "")),
+		"p/modules/1/modules-1.pom":       project("", dep("org.scala-lang.modules", "scala-xml_3", "2.4.0", ""), dep(lang, "scala-reflect", "2.13.18", "")),
+		"p/managed/1/managed-1.pom":       `<project><dependencyManagement><dependencies>` + dep(lang, "scala-library", "2.13.18", "") + `</dependencies></dependencyManagement></project>`,
+		"p/unknown/1/unknown-1.pom":       project("", dep(lang, "scala-library", "${nowhere}", "")),
+		"p/noversion/1/noversion-1.pom":   project("", "<dependency><groupId>org.scala-lang</groupId><artifactId>scala-library</artifactId></dependency>"),
+		"p/broken/1/broken-1.pom": project(`<parent><groupId>p</groupId><artifactId>fails</artifactId><version>1</version></parent>`,
+			dep(lang, "scala-library", "${scala.version}", "")),
+		"p/java/1/java-1.pom": project("", dep("org.slf4j", "slf4j-api", "2.0.17", "")),
+	}
+	var mu sync.Mutex
+	requests := map[string]int{}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		mu.Lock()
+		requests[path]++
+		mu.Unlock()
+		switch {
+		case strings.Contains(path, "fails"):
+			w.WriteHeader(http.StatusInternalServerError)
+		case poms[path] != "":
+			fmt.Fprint(w, poms[path])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	for _, tc := range []struct {
+		artifact      string
+		scala3, scala string
+		err           bool
+	}{
+		{"scala3", "3.9.0", "", false},
+		{"scala2", "", "2.13.18", false},
+		{"both", "3.3.8", "2.13.16", false},
+		{"stdlib3", "", "3.9.0", false},
+		{"sjs", "3.4.2", "", false},
+		{"prop", "", "2.13.17", false},
+		{"range", "", "2.13.17", false},
+		{"twice", "", "2.13.18", false},
+		{"whitespace", "", "", false},
+		{"testonly", "", "", false},
+		{"modules", "", "", false},
+		{"managed", "", "", false},
+		{"unknown", "", "", false},
+		{"noversion", "", "", false},
+		{"broken", "", "", true},
+		{"java", "", "", false},
+		{"absent", "", "", false},
+	} {
+		got, err := c.ScalaLibrary(t.Context(), repo(s.URL), "p", tc.artifact, "1")
+		if want := (ScalaLibraries{tc.scala3, tc.scala}); got != want || (err != nil) != tc.err {
+			t.Errorf("%s: got %+v, %v; want %+v, error %v", tc.artifact, got, err, want, tc.err)
+		}
+	}
+	if got, err := c.ScalaLibrary(t.Context(), model.Repository{URL: s.URL, Layout: "ivy"}, "p", "scala3", "1"); got != (ScalaLibraries{}) || err != nil {
+		t.Errorf("ivy: %+v, %v", got, err)
+	}
+	// The POM is shared with the other checks.
+	if _, err := c.Relocation(t.Context(), repo(s.URL), "p", "scala3", "1"); err != nil {
+		t.Error(err)
+	}
+	if n := requests["p/scala3/1/scala3-1.pom"]; n != 1 {
+		t.Errorf("POM requested %d times", n)
+	}
+}
+
 func TestPOMReadSharedByConcurrentCallers(t *testing.T) {
 	var mu sync.Mutex
 	n := 0
@@ -189,6 +280,25 @@ func TestMavenPrerequisiteIntegration(t *testing.T) {
 		got, err := c.MavenPrerequisite(t.Context(), model.MavenCentral, tc.group, tc.artifact, tc.version)
 		if got != tc.want || err != nil {
 			t.Errorf("%s:%s: got %q, %v; want %q", tc.artifact, tc.version, got, err, tc.want)
+		}
+	}
+}
+
+// Published POMs do not change, so pinned versions keep their Scala library.
+func TestScalaLibraryIntegration(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 for Maven Central")
+	}
+	c := NewClient(Options{HomeDir: t.TempDir()})
+	for _, tc := range []struct{ group, artifact, version, scala3, scala string }{
+		{"com.softwaremill.sttp.client4", "core_3", "4.1.6", "3.9.0", ""},
+		{"com.softwaremill.sttp.client4", "core_3", "4.0.27", "3.3.8", ""},
+		{"com.softwaremill.sttp.client4", "core_2.13", "4.1.6", "", "2.13.18"},
+		{"org.slf4j", "slf4j-api", "2.0.17", "", ""},
+	} {
+		got, err := c.ScalaLibrary(t.Context(), model.MavenCentral, tc.group, tc.artifact, tc.version)
+		if want := (ScalaLibraries{tc.scala3, tc.scala}); got != want || err != nil {
+			t.Errorf("%s:%s: got %+v, %v; want %+v", tc.artifact, tc.version, got, err, want)
 		}
 	}
 }

@@ -118,6 +118,58 @@ org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0
 `scalap` stay on their binary line: 2.12.x is only offered 2.12.y, never 2.13
 or 3. `scala3-library` follows the normal rules.
 
+## Scala version of library updates
+
+A Scala library version is built with one Scala version, and its POM
+depends on that Scala's standard library (`scala3-library_3`, or
+`scala-library` 3.x from Scala 3.8; `scala-library` 2.13.x for Scala 2.13).
+When that is newer than the build can use, the update does not compile:
+`com.softwaremill.sttp.client4:core_3` 4.1.6 depends on `scala3-library_3`
+3.9.0, and a Scala 3.3.7 build fails with "TASTy signature has wrong
+version". In a build whose module has a Scala version (sbt, Mill,
+scala-cli, Bleep), `jvmup` reads the POM of each offered version (patch,
+minor and major) of a library whose artifact carries that Scala's suffix
+(`_3`, `_2.13`), and labels the versions the build's Scala cannot use:
+
+```
+com.softwaremill.sttp.client4:core  4.0.15  -> 4.0.27  -> 4.1.6 (needs Scala 3.9.0)  -
+```
+
+* **Scala 3**: a library built with a later minor version (3.9.0 for a 3.3.x
+  build) is labelled with every build tool: the compiler cannot read its
+  TASTy. A later patch version (3.3.8 for 3.3.7) compiles with sbt 1.x and
+  is not labelled, except with sbt 2.1.0 and later, which refuse a
+  `scala3-library` newer than `scalaVersion` (a later patch of
+  `scala-library` 3.x alone is not checked by sbt and not labelled). A
+  Scala version without a minor, such as scala-cli's `3` or `3.nightly`, is
+  not compared.
+* **Scala 2.13**: with sbt 1.10.0 and later (sbt 2 too), any later version
+  (2.13.18 for 2.13.12) is labelled: sbt refuses a `scala-library` newer than
+  `scalaVersion` (SIP-51). sbt before 1.10.0 keeps `scala-library` at
+  `scalaVersion` instead; there, and with the other build tools, 2.13
+  updates are not labelled.
+* **Scala 2.12** and older lines are forward compatible and never labelled.
+* The update is still offered and the row stays outdated, as with
+  [the Maven version of plugin updates](#maven-version-of-plugin-updates):
+  the label tells you to upgrade Scala first, or to pick the unlabelled
+  version in another column. Older versions in the same column that the
+  build's Scala can use are not looked for.
+* In a [cross-built module](#cross-built-scala-modules) each artifact is
+  compared with the Scala version that uses it, so `cats-core` on 2.13.12 and
+  3.3.7 can read `2.13.0 (needs Scala 2.13.18, 3.9.0)`. A `_3` artifact that
+  a Scala 2.13 build also uses (`for2_13Use3`) is compared with the Scala 3
+  build's version.
+* Only the POM's own `<dependencies>` count, outside test scope; a
+  `${property}` is resolved as for the Maven prerequisite. A POM that cannot
+  be read, names no Scala library or uses one of another line (a `_2.13`
+  library in a Scala 3 build) leaves the update unlabelled. Plugins and Java
+  libraries are not read, nor is a version whose first repository listing
+  it has the Ivy layout. Setting sbt's
+  `allowUnsafeScalaLibUpgrade := true` turns sbt's error into a warning; the
+  label stays.
+* JSON output carries `requiresScala`, mapping each labelled version to the
+  distinct Scala versions it was built with.
+
 ## Cross-built Scala modules
 
 An sbt module with other `crossScalaVersions` is checked for each of them

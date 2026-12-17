@@ -6,6 +6,23 @@ change behaviour.
 
 ## Unreleased
 
+## 0.26.0 — 2026-12-17
+
+### Added
+
+- Scala library updates built with a newer Scala than the build can use
+  are labelled with the Scala version they need:
+  `core 4.0.15 -> 4.0.27 -> 4.1.6 (needs Scala 3.9.0)`. jvmup reads the
+  `scala3-library_3` or `scala-library` dependency in the POM of each
+  offered version of a `_3` or `_2.13` library. On Scala 3 a later minor
+  version is labelled with every build tool (its TASTy cannot be read),
+  and with sbt 2.1 and later a later patch of `scala3-library` too; on
+  Scala 2.13, with sbt 1.10 and later, any later version (SIP-51). A
+  Scala version without a minor (scala-cli's `3`) is not compared.
+  Cross-built rows compare each artifact with its own Scala version. The
+  update is still offered; JSON output carries `requiresScala` (checked
+  with sbt 1.13.2 and 2.1.3) (#63).
+
 ## 0.25.0 — 2026-12-17
 
 ### Fixed

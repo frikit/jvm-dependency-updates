@@ -85,6 +85,11 @@ func (c *pomClient) MavenPrerequisite(context.Context, model.Repository, string,
 	return "", nil
 }
 
+func (c *pomClient) ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error) {
+	c.pomCalls++
+	return metadata.ScalaLibraries{}, nil
+}
+
 // A cross artifact that content filters exclude from every repository makes
 // the whole row unchecked, with no cross artifacts.
 func TestCrossArtifactExcludedByContent(t *testing.T) {
