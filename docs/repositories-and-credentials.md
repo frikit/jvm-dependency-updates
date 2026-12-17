@@ -2183,8 +2183,9 @@ repository rule, which Bazel builds from its own environment and the
   (which reaches the repository rule before Bazel 9) without
   `--[no]incompatible_repo_env_ignores_action_env`, a non-ASCII value
   jvmup reads, or a non-ASCII `~/.netrc` for the coursier resolver. Set
-  an exact version then. Bazel before 8 passes a non-ASCII value on
-  with each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
+  an exact version then. These messages show the version without the
+  user information of a URL in it. Bazel before 8 passes a non-ASCII
+  value on with each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
   as `Ã©`; observed in `http_proxy`, `COURSIER_OPTS`, `JAVA_TOOL_OPTIONS`
   and `JDK_JAVA_OPTIONS` with Bazel 6.5.0 and 7.7.3), and jvmup does the
   same.

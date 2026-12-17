@@ -84,6 +84,31 @@ const millIdleTimeout = "60000"
 // scala-cli and Gradle's scripts read them too.
 var javaOptions = []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS"}
 
+// TempRoot points the temporary folder (TMPDIR, TMP and TEMP, which
+// Windows reads, and GOTMPDIR, which t.TempDir reads first) at a new
+// folder in it that holds an empty file for each of
+// names, and returns a function that removes that folder. Code that looks
+// for a file in the folders above its own, as Bazelisk does for
+// .bazelversion and .bazeliskrc, then finds the empty file before one of
+// the developer's above the temporary folder, such as a .bazeliskrc in the
+// Windows user profile (#69). Call it in TestMain, before Run.
+func TempRoot(names ...string) (done func(), err error) {
+	root, err := os.MkdirTemp("", "jvmup-test-")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o644); err != nil {
+			os.RemoveAll(root)
+			return nil, err
+		}
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
+		os.Setenv(name, root)
+	}
+	return func() { os.RemoveAll(root) }, nil
+}
+
 // Use points the coursier-based tools at the tests' own cache and returns a
 // function to call when the package's tests have run. Call it in TestMain,
 // and stop when it returns an error: then no cache of the tests' own can be

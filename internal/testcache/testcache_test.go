@@ -149,6 +149,49 @@ func TestUseStopsOnArgumentFile(t *testing.T) {
 	}
 }
 
+// TempRoot makes the temporary folder a new one holding the empty files it
+// is given, so that a search upwards from a test's folder ends there, and
+// removes it at the end; it leaves nothing when a file cannot be made (#69).
+func TestTempRoot(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, base)
+	}
+	// t.TempDir takes GOTMPDIR before the temporary folder.
+	t.Setenv("GOTMPDIR", t.TempDir())
+	done, err := TempRoot(".bazelversion", ".bazeliskrc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := os.TempDir()
+	if filepath.Dir(root) != base {
+		t.Fatalf("temporary folder %q, not in %q", root, base)
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
+		if os.Getenv(name) != root {
+			t.Errorf("%s=%q", name, os.Getenv(name))
+		}
+	}
+	for _, name := range []string{".bazelversion", ".bazeliskrc"} {
+		if data, err := os.ReadFile(filepath.Join(root, name)); err != nil || len(data) != 0 {
+			t.Errorf("%s: %q %v", name, data, err)
+		}
+	}
+	done()
+	if exists(root) {
+		t.Error("kept the folder")
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, base)
+	}
+	if _, err := TempRoot("missing/file"); err == nil {
+		t.Error("no error for a file that cannot be made")
+	}
+	if entries, _ := os.ReadDir(base); len(entries) != 0 {
+		t.Errorf("left %v", entries)
+	}
+}
+
 // Only JVMUP_INTEGRATION=1 changes anything.
 func TestUseOnlyForLocalIntegrationRuns(t *testing.T) {
 	base := plainDir(t)

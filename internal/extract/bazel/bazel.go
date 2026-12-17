@@ -23,6 +23,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -1032,7 +1033,7 @@ func (r *reader) lockedVersion(file string) {
 	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	switch {
 	case !known && mode == "error":
-		shown := bazel
+		shown := redact.URL(bazel)
 		if shown == "" {
 			shown = "none set"
 		}

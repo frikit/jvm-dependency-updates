@@ -21,10 +21,25 @@ import (
 // TestMain keeps the developer's own coursier and Gradle credentials out of
 // every test in this package.
 func TestMain(m *testing.M) {
+	// A .bazelversion or .bazeliskrc above the temporary folder stays out
+	// of the tests' workspaces (#69).
+	removeRoot, err := testcache.TempRoot(".bazelversion", ".bazeliskrc")
+	if err != nil {
+		panic(err)
+	}
 	empty, err := os.MkdirTemp("", "jvmup-metadata-test")
 	if err != nil {
 		panic(err)
 	}
+	// An empty home folder of its own: Bazel's lookups read ~/.netrc from
+	// HOME (and USERPROFILE on Windows) as well as from Options.HomeDir
+	// (#69). It goes with the temporary folder.
+	home, err := os.MkdirTemp("", "home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
 	for _, name := range []string{"COURSIER_CONFIG_DIR", "GRADLE_USER_HOME", "XDG_CONFIG_HOME", "APPDATA"} {
 		os.Setenv(name, empty)
 	}
@@ -32,6 +47,9 @@ func TestMain(m *testing.M) {
 	// The developer's Bazelisk settings too.
 	os.Unsetenv("USE_BAZEL_VERSION")
 	os.Unsetenv("USE_BAZEL_FALLBACK_VERSION")
+	// And the rc files and ~/.netrc Bazel reads from the environment.
+	os.Unsetenv("BAZELRC")
+	os.Unsetenv("NETRC")
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }
@@ -44,6 +62,7 @@ func TestMain(m *testing.M) {
 	}
 	code := testcache.Run(m)
 	os.RemoveAll(empty)
+	removeRoot()
 	os.Exit(code)
 }
 

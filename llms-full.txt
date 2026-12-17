@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.29.0
+VERSION=0.29.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.29.1-0.20261217120000-abcdef123456`.
+`0.29.2-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -3614,8 +3614,9 @@ repository rule, which Bazel builds from its own environment and the
   (which reaches the repository rule before Bazel 9) without
   `--[no]incompatible_repo_env_ignores_action_env`, a non-ASCII value
   jvmup reads, or a non-ASCII `~/.netrc` for the coursier resolver. Set
-  an exact version then. Bazel before 8 passes a non-ASCII value on
-  with each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
+  an exact version then. These messages show the version without the
+  user information of a URL in it. Bazel before 8 passes a non-ASCII
+  value on with each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
   as `Ã©`; observed in `http_proxy`, `COURSIER_OPTS`, `JAVA_TOOL_OPTIONS`
   and `JDK_JAVA_OPTIONS` with Bazel 6.5.0 and 7.7.3), and jvmup does the
   same.
@@ -4674,7 +4675,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.29.0
+          VERSION: 0.29.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4739,8 +4740,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.29.0/jvmup_0.29.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.29.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.29.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.29.1/jvmup_0.29.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.29.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.29.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6016,6 +6017,13 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 
 * Unit tests use local `httptest` servers for repositories; never call the
   real internet from a unit test.
+* Your own Bazel and Bazelisk settings stay out of the Bazel tests: the
+  `TestMain` of `internal/metadata` and `internal/extract/bazel` clears
+  `USE_BAZEL_VERSION`, `USE_BAZEL_FALLBACK_VERSION`, `BAZELRC` and
+  `NETRC` and gives the tests an empty home folder, and
+  `testcache.TempRoot` moves the temp folder (also `GOTMPDIR`) into a new
+  one holding an empty `.bazelversion` and `.bazeliskrc`, so a test
+  workspace in `t.TempDir()` never finds one of yours in a folder above it.
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
   build tools on `PATH` and download dependencies on first run. The variable
   is for this repository's tests only; the binary does not read it.
@@ -6473,6 +6481,18 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.29.1 — 2026-12-17
+
+### Security
+
+- Bazel: the messages that say the Bazel version is not known (an
+  `--action_env`, a non-ASCII variable or `~/.netrc`, a
+  `try-import-if-bazel-version` file, `BAZELRC`, and `--lockfile_mode=error`
+  with a lock file of another schema) show the version from
+  `USE_BAZEL_VERSION`, `.bazelversion` or a `.bazeliskrc` without the user
+  information of a URL in it, also a scheme-relative one (`//user:pass@host`);
+  the fallback-version messages now remove that one too (#69).
 
 ## 0.29.0 — 2026-12-17
 

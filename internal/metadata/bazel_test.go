@@ -428,6 +428,11 @@ func TestBazelVersionBazelisk(t *testing.T) {
 			stopPattern: `not allowed to use fallback version "https://bazel.example/bazel"`},
 		{name: "an unknown fallback mode with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "https://user:secret@bazel.example/bazel"},
 			stopPattern: `invalid fallback version format "https://bazel.example/bazel" (effectively "https://bazel.example/bazel")`},
+		// A scheme-relative URL too (#69).
+		{name: "a scheme-relative error fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "error://user:secret@bazel.example/bazel"},
+			stopPattern: `not allowed to use fallback version "//bazel.example/bazel"`},
+		{name: "a scheme-relative warn fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "warn://user:secret@bazel.example/bazel"},
+			version: "//user:secret@bazel.example/bazel", warning: `Bazelisk: used fallback version "//bazel.example/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
 		{name: "an overlong .bazelversion line", files: map[string]string{"ws/.bazelversion": strings.Repeat("8", 70000) + "\n"},
 			stopPattern: "Bazelisk stops: could not get Bazel version: could not read version from file"},
 		{name: "an empty fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=\n"}, version: ""},
@@ -1111,5 +1116,85 @@ func TestBazelUnknownVersion(t *testing.T) {
 	b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
 	if _, stop := b.coursierNetrc(); !strings.HasPrefix(stop, "jvmup stops: ~/.netrc is not ASCII") {
 		t.Errorf("netrc stop %q", stop)
+	}
+}
+
+// A version selector jvmup cannot read is shown without the user
+// information of a URL in it, in each message that names it (#69).
+func TestBazelUnknownVersionRedacted(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC", "COURSIER_OPTS", "BAZELRC")
+	for _, tc := range []struct{ name, version, shown string }{
+		{"a URL", "https://user:Secr3tPw69@repo.example/bazel", `"https://repo.example/bazel"`},
+		{"a scheme-relative URL", "//user:Secr3tPw69@repo.example/bazel", `"//repo.example/bazel"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testBazelUnknownVersionRedacted(t, tc.version, tc.shown) })
+	}
+}
+
+func testBazelUnknownVersionRedacted(t *testing.T, version, shown string) {
+	check := func(what, msg, prefix string) {
+		t.Helper()
+		if !strings.HasPrefix(msg, prefix) || strings.Contains(msg, "Secr3tPw69") || !strings.Contains(msg, shown) {
+			t.Errorf("%s: %q, want %q... with %s", what, msg, prefix, shown)
+		}
+	}
+	setup := func(t *testing.T, files map[string]string) (home, dir string) {
+		home, dir = t.TempDir(), t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		files[".bazelversion"] = version + "\n"
+		writeFiles(t, dir, files)
+		return home, dir
+	}
+
+	t.Run("a non-ASCII variable", func(t *testing.T) {
+		t.Setenv("http_proxy", "http://usér:p@proxy.example:3128")
+		home, dir := setup(t, map[string]string{})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("stop", b.stop, "jvmup stops: http_proxy is not ASCII")
+	})
+	t.Run("a non-ASCII ~/.netrc", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{})
+		writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password pé\n"})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		_, stop := b.coursierNetrc()
+		check("netrc stop", stop, "jvmup stops: ~/.netrc is not ASCII")
+	})
+	t.Run("--action_env", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{".bazelrc": "build --action_env=HOME=/legacy\n"})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("stop", b.stop, "jvmup stops: --action_env")
+	})
+	t.Run("try-import-if-bazel-version", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{".bazelrc": "try-import-if-bazel-version >=9.0.0 %workspace%/ge9.rc\n", "ge9.rc": "build --repo_env=G=g\n"})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("stop", b.stop, "jvmup stops: ")
+	})
+	t.Run("BAZELRC", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{"env.bazelrc": "build --repo_env=E=e\n"})
+		t.Setenv("BAZELRC", "env.bazelrc")
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("uncertain", strings.Join(b.uncertain, "\n"), "BAZELRC is set")
+	})
+}
+
+// Bazelisk 1.31.0 reads the nearest .bazelversion and .bazeliskrc only,
+// and an empty .bazelversion falls through to USE_BAZEL_FALLBACK_VERSION.
+// TestMain therefore puts empty ones at the top of the temporary folder:
+// files of the developer's above it stay out of every test (#69).
+func TestBazelVersionStopsAtTheTempRoot(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	for _, name := range []string{".bazelversion", ".bazeliskrc"} {
+		file := findUp(dir, name)
+		if data, err := os.ReadFile(file); file == "" || err != nil || len(data) != 0 || filepath.Dir(file) != os.TempDir() {
+			t.Errorf("%s: %q (%q, %v), want an empty file in %q", name, file, data, err, os.TempDir())
+		}
+	}
+	none := func(string) (string, bool) { return "", false }
+	writeFiles(t, dir, map[string]string{".bazelversion": "7.4.1\n", ".bazeliskrc": "USE_BAZEL_VERSION=8.x\n",
+		"sub/.bazelversion": "\n", "sub/.bazeliskrc": "# none\n"})
+	if v, stop, warning := bazelVersion(filepath.Join(dir, "sub"), home, none); v != "" || stop != "" || warning != "" {
+		t.Errorf("version %q, stop %q, warning %q", v, stop, warning)
 	}
 }
