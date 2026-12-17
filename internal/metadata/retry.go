@@ -108,6 +108,17 @@ type retryPolicy struct {
 	throttleMax   time.Duration
 	endless       bool   // the tool tries again without end
 	tool          string // "Mill 1.4.1", for messages
+	// immediate are the times Maven's Apache HttpClient sends a request
+	// that got no answer again at once (its retry handler's count): after
+	// a connection that closed or was reset before the answer's headers;
+	// not after a refused connection, an unknown host, a TLS failure or a
+	// timeout, nor once the body of an answer is being read. They count
+	// again from 0 for each attempt of an HTTP status.
+	immediate int
+	// httpWait, when set, is the wait before the attempt that follows the
+	// n-th (from 1) answer to retry, in place of delay and retryAfter; a
+	// note that is not empty says why the tool does not retry it.
+	httpWait func(resp *http.Response, now time.Time, n int) (wait time.Duration, note string)
 }
 
 // maxRetryWait bounds how long jvmup waits between the attempts of one
@@ -499,11 +510,14 @@ func classifyFailure(err error) netFailure {
 // for each rate-limited host.
 type retrier struct {
 	policy *retryPolicy
-	sleep  func(ctx context.Context, d time.Duration) error
-	now    func() time.Time
-	jitter func(limit time.Duration) time.Duration
-	mu     sync.Mutex
-	hosts  map[string]*hostState
+	// forRepo, when set, is the policy for the repository with that ID
+	// (Maven reads its retry settings per repository).
+	forRepo func(id string) *retryPolicy
+	sleep   func(ctx context.Context, d time.Duration) error
+	now     func() time.Time
+	jitter  func(limit time.Duration) time.Duration
+	mu      sync.Mutex
+	hosts   map[string]*hostState
 }
 
 // hostState is coursier's HostThrottle state of a host, and whether a
@@ -527,7 +541,16 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (r *retrier) host(u *url.URL) *hostState {
+// policyFor is the policy of the request whose context is ctx.
+func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
+	if r.forRepo != nil {
+		id, _ := ctx.Value(repoIDKey{}).(string)
+		return r.forRepo(id)
+	}
+	return r.policy
+}
+
+func (r *retrier) host(p *retryPolicy, u *url.URL) *hostState {
 	key := strings.ToLower(u.Scheme + "://" + u.Host)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -536,7 +559,7 @@ func (r *retrier) host(u *url.URL) *hostState {
 	}
 	h := r.hosts[key]
 	if h == nil {
-		h = &hostState{pause: r.policy.throttleDelay}
+		h = &hostState{pause: p.throttleDelay}
 		r.hosts[key] = h
 	}
 	return h
@@ -596,8 +619,7 @@ func (b *budget) late() bool { return b.now().Sub(b.start) >= maxRetryTime }
 // one that asked for too long a pause, or whose pause outlasts what jvmup
 // or the tool waits, fails without being sent, and so does one to a host
 // that used up an earlier request's retries.
-func (r *retrier) holdOff(ctx context.Context, h *hostState, gaveUp bool, b *budget, deadline *time.Time) error {
-	p := r.policy
+func (r *retrier) holdOff(ctx context.Context, p *retryPolicy, h *hostState, gaveUp bool, b *budget, deadline *time.Time) error {
 	for {
 		r.mu.Lock()
 		now := r.now()
@@ -628,36 +650,80 @@ func (r *retrier) holdOff(ctx context.Context, h *hostState, gaveUp bool, b *bud
 	}
 }
 
-// sendOnce runs send, again at once where the JDK or coursier would: once
-// after a connection that failed after the request went out (resend), and
-// for coursier before 2.1.13 up to 3 more times after a TLS failure; not
-// once jvmup starts no further attempt.
-func (r *retrier) sendOnce(ctx context.Context, b *budget, send func() (*http.Response, string, error)) (*http.Response, string, error) {
-	p := r.policy
+// sendOnce runs send, again at once where the JDK, coursier or Maven
+// would: once after a connection that failed after the request went out
+// (resend), for coursier before 2.1.13 up to 3 more times after a TLS
+// failure, and for Maven up to its retry handler's count after a
+// connection that closed before the answer (immediate); not once jvmup
+// starts no further attempt.
+func (r *retrier) sendOnce(ctx context.Context, p *retryPolicy, b *budget, send func() (*http.Response, string, error)) (*http.Response, string, error) {
 	resp, hint, err := send()
-	ssl, resent := p.sslRetries, false
-	for err != nil && ctx.Err() == nil && !b.late() {
-		switch f := classifyFailure(err); {
+	ssl, resent, immediate, sends := p.sslRetries, false, p.immediate, 1
+	for err != nil && ctx.Err() == nil {
+		var body *bodyError
+		f := classifyFailure(err)
+		again := f == resetFail && p.resend && !resent || f == tlsFail && ssl > 0 ||
+			f == resetFail && immediate > 0 && !errors.As(err, &body)
+		if !again {
+			break
+		}
+		if b.late() {
+			if p.immediate > 0 {
+				return resp, hint, mavenNote(p, err, sends, fmt.Sprintf("jvmup starts none after %v, %s would try again", maxRetryTime, p.tool))
+			}
+			break
+		}
+		switch {
 		case f == resetFail && p.resend && !resent:
 			resent = true
 		case f == tlsFail && ssl > 0:
 			ssl--
 		default:
-			return resp, hint, err
+			immediate--
 		}
+		sends++
 		resp, hint, err = send()
 	}
-	return resp, hint, err
+	if ctx.Err() != nil {
+		return resp, hint, err
+	}
+	return resp, hint, mavenNote(p, err, sends, "")
 }
+
+// mavenNote explains a request that Maven's retry handler sent more than
+// once and that still got no answer.
+func mavenNote(p *retryPolicy, err error, sends int, why string) error {
+	switch {
+	case err == nil || p.immediate == 0 || sends < 2 && why == "":
+		return err
+	case why == "":
+		return &retryError{err, fmt.Sprintf(" (after %d attempts, as %s makes)", sends, p.tool)}
+	case sends < 2:
+		return &retryError{err, " (" + why + ")"}
+	}
+	return &retryError{err, fmt.Sprintf(" (after %d attempts; %s)", sends, why)}
+}
+
+// bodyError is a failure to read the body of an answer whose headers came:
+// Maven does not send such a request again (its HttpClient retries only
+// until the headers), while coursier does.
+type bodyError struct{ err error }
+
+func (e *bodyError) Error() string { return e.err.Error() }
+func (e *bodyError) Unwrap() error { return e.err }
 
 // do runs send until its answer is not one to try again, the policy's
 // attempts or jvmup's waits run out, or ctx ends. The note explains a last
 // answer that was retried, for the error message.
 func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Response, string, error)) (*http.Response, string, error) {
-	if r == nil || r.policy == nil {
+	if r == nil {
 		return send()
 	}
-	p, h := r.policy, r.host(u)
+	p := r.policyFor(ctx)
+	if p == nil {
+		return send()
+	}
+	h := r.host(p, u)
 	r.mu.Lock()
 	gaveUp := h.gaveUp
 	r.mu.Unlock()
@@ -675,7 +741,7 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	var lastErr error
 	lateNote := fmt.Sprintf(" (after %%d attempts; jvmup starts none after %v, %s would try again)", maxRetryTime, p.tool)
 	for {
-		if err := r.holdOff(ctx, h, gaveUp, b, &deadline); err != nil {
+		if err := r.holdOff(ctx, p, h, gaveUp, b, &deadline); err != nil {
 			return nil, "", err
 		}
 		// Counted apart from the failures: a 429 leaves attempt as it is.
@@ -687,7 +753,7 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			return lastResp, lastHint + fmt.Sprintf(lateNote, sends), nil
 		}
 		sends++
-		resp, hint, err := r.sendOnce(ctx, b, send)
+		resp, hint, err := r.sendOnce(ctx, p, b, send)
 		if err != nil {
 			f := classifyFailure(err)
 			if ctx.Err() != nil || f == notNetwork || p.errKind == nil || !p.errKind(f) {
@@ -781,9 +847,20 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 				}
 				break
 			}
-			wait = backoff(p.delay, p.multiplier, httpFailures, p.maxDelay)
-			if ra, ok := retryAfter(resp, now); ok && p.retryAfter {
-				wait = min(ra, p.maxRetryAfter)
+			if p.httpWait != nil {
+				var why string
+				if wait, why = p.httpWait(resp, now, httpFailures+1); why != "" {
+					note = " (" + why + ")"
+					if attempt > 1 {
+						note = fmt.Sprintf(" (after %d attempts; %s)", attempt, why)
+					}
+					break
+				}
+			} else {
+				wait = backoff(p.delay, p.multiplier, httpFailures, p.maxDelay)
+				if ra, ok := retryAfter(resp, now); ok && p.retryAfter {
+					wait = min(ra, p.maxRetryAfter)
+				}
 			}
 			httpFailures++
 			attempt++

@@ -118,7 +118,8 @@ break a quoted launcher path with spaces and split arguments at `=`.
   are errors that are reported per repository. For a build that resolves
   with coursier (sbt, Mill, scala-cli, bleep, Pants, Bazel), an HTTP error
   or a network failure is asked again as the coursier of that tool's
-  version does, within jvmup's own bounds (`retry.go`,
+  version does, and for Maven as its transport does (`mavenretry.go`),
+  within jvmup's own bounds (`retry.go`,
   [retries](repositories-and-credentials.md#retries)).
 * Falls back to the directory listing when metadata is missing (only direct
   child directories that start with a digit count).

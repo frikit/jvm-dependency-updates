@@ -521,7 +521,13 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 // these, are added by the caller (resolverProfileProperties). -D options
 // typed on the mvn command line are not seen.
 func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
-	keep := resolverKey
+	return mavenSystemProperties(dir, env, resolverKey)
+}
+
+// mavenSystemProperties are the system properties of Maven's JVM that keep
+// selects, from the same places as mavenResolverProperties: the JVM's
+// options, then the -D options of .mvn/maven.config and MAVEN_ARGS.
+func mavenSystemProperties(dir string, env mavenEnv, keep func(string) bool) map[string]string {
 	out := map[string]string{}
 	for k, p := range mavenJVMProperties(dir, env) {
 		if keep(k) {

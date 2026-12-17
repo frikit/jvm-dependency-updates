@@ -337,7 +337,7 @@ func TestRetryHoldOff(t *testing.T) {
 	slept := fakeRetryClock(t)
 	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true, ""), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	u, _ := url.Parse("https://repo.example/m2/x")
-	h := r.host(u)
+	h := r.host(r.policy, u)
 	h.notBefore = retryNow().Add(3 * time.Second)
 	ok := func() (*http.Response, string, error) {
 		return &http.Response{StatusCode: 200, Body: http.NoBody, Header: http.Header{}}, "", nil
