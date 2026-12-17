@@ -412,3 +412,62 @@ func TestAntrcClassPath(t *testing.T) {
 		t.Errorf("warnings %q", got.Warnings)
 	}
 }
+
+// Ant expands a <property>'s value when it sets the property, with the
+// properties set by then, and keeps it: outside targets those set before
+// it outside targets, in a target those set when the target runs; a
+// reference to a property set later stays as written (observed with Ant
+// 1.10.15 and <echo>) (#115).
+func TestPropertyExpandedWhenSet(t *testing.T) {
+	for _, tc := range []struct{ depends, want string }{
+		{"x,y", model.ClientIvyHTTPClient},
+		{"y,x", model.ClientIvy},
+	} {
+		build := planProject(`default="r"`, `<target name="x"><property name="hc" value="lib/httpclient.jar"/></target>`+
+			`<target name="y"><property name="cp" value="lib/ivy.jar:${hc}"/></target>`+
+			`<target name="r" depends="`+tc.depends+`"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}"/>`+ivyUse+`</target>`)
+		if got, _ := planClient(t, build, nil); got != tc.want {
+			t.Errorf("depends %s: client %q, want %q", tc.depends, got, tc.want)
+		}
+	}
+	// Outside targets: a property of a target, or one set later, is not set
+	// yet.
+	build := planProject(`default="r"`, `<target name="x"><property name="hc" value="lib/httpclient.jar"/></target>`+
+		`<property name="cp" value="lib/ivy.jar:${hc}"/><property name="late" value="${later}"/><property name="later" value="lib/httpclient.jar"/>`+
+		`<target name="r" depends="x"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}:${late}"/>`+ivyUse+`</target>`)
+	if got, _ := planClient(t, build, nil); got != model.ClientIvy {
+		t.Errorf("outside targets: client %q", got)
+	}
+	// A dependency's version names a property whose value names one set
+	// later: it stays unresolved.
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"build.xml": `<project xmlns:resolver="antlib:org.apache.maven.resolver.ant">` +
+		`<property name="v" value="${version}"/><property name="version" value="1.0"/>` +
+		`<resolver:resolve><dependencies><dependency groupId="com.example" artifactId="lib" version="${v}"/></dependencies></resolver:resolve></project>`})
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := module(t, got, "build.xml").Dependencies[0]; d.UncheckedReason != "unresolved property ${version}" {
+		t.Errorf("dependency %+v", d)
+	}
+}
+
+// Ivy expands a variable's value again, also one Ant set with a reference
+// it could not resolve then (observed with Ant 1.10.15 and Ivy 2.5.3: <echo>
+// showed the reference, Ivy's requests the expanded URL) (#115).
+func TestIvyExpandsAntValuesAgain(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml":       `<project><property name="repo" value="${ivy.repo.root}/m2/"/></project>`,
+		"ivysettings.xml": `<ivysettings><property name="ivy.repo.root" value="https://repo.example.com"/><resolvers><ibiblio name="r" m2compatible="true" root="${repo}"/></resolvers><settings defaultResolver="r"/></ivysettings>`,
+		"ivy.xml":         planIvyXML,
+	})
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := urls(module(t, got, "ivy").Repositories); len(u) != 1 || u[0] != "https://repo.example.com/m2/" {
+		t.Errorf("repositories %q", u)
+	}
+}

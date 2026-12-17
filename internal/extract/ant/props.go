@@ -20,6 +20,10 @@ type props struct {
 	// place in that target's file.
 	in *node
 	at int64
+	// ivy is set while Ivy reads its settings and ivy.xml: Ivy expands the
+	// value of a variable again (IvyPatternHelper.substituteVariables in
+	// Ivy 2.5.3), also a final one Ant set.
+	ivy bool
 }
 
 type propSource struct {
@@ -29,10 +33,34 @@ type propSource struct {
 	// property set in a target exists only once the target ran.
 	target *node
 	at     int64
+	// final marks a value Ant fixed when it set the property: it is not
+	// expanded again when used, a ${...} left in it staying as written
+	// (#115). raw is a <property> element's value as written, which ran
+	// expands with the properties set when its target runs.
+	final bool
+	raw   string
 }
 
 func (p *props) define(name, value string) {
 	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at})
+}
+
+// defineElement defines the property of a <property name value> element,
+// whose value raw Ant expands when it sets the property, with the
+// properties set by then, and keeps (observed with Ant 1.10.15: a value
+// naming a property set later, or only in a target, stays as written)
+// (#115). Outside targets Ant sets it as it reads the file, after the
+// properties set before it outside targets, which is what jvmup expands it
+// with. In a target it is expanded with every property so far, as jvmup
+// reads the files, and again as the target runs in a plan (ran).
+func (p *props) defineElement(name, raw string) {
+	if p.in == nil {
+		v, _ := p.ran(nil, nil, 0).expandExact(raw)
+		p.sources = append(p.sources, propSource{name: name, value: v, final: true, raw: raw})
+		return
+	}
+	v, _ := p.expandExact(raw)
+	p.sources = append(p.sources, propSource{name: name, value: v, target: p.in, at: p.at, raw: raw})
 }
 
 // ran returns the properties set once the targets in ran have run, in
@@ -43,9 +71,15 @@ func (p *props) ran(ran []*node, in *node, at int64) *props {
 	q := &props{}
 	add := func(keep func(propSource) bool) {
 		for _, s := range p.sources {
-			if keep(s) {
-				q.sources = append(q.sources, s)
+			if !keep(s) {
+				continue
 			}
+			if s.target != nil && s.raw != "" {
+				// Set as the target runs, with what is set by then.
+				s.value, _ = q.expandExact(s.raw)
+				s.final = true
+			}
+			q.sources = append(q.sources, s)
 		}
 	}
 	add(func(s propSource) bool { return s.target == nil })
@@ -101,24 +135,30 @@ func (p *props) addFile(path string) {
 // space unless exact is set: Ant keeps it, but in versions, URLs and paths
 // it is a typo, while a password may end in a space.
 func (p *props) lookup(name string, exact bool) (string, bool) {
-	v, ok := p.lookupExact(name)
-	if ok && !exact {
-		v = strings.TrimRight(v, " \t\f")
-	}
+	v, ok, _ := p.lookupFinal(name, exact)
 	return v, ok
 }
 
-func (p *props) lookupExact(name string) (string, bool) {
+// lookupFinal is lookup, and whether the value is final (propSource.final).
+func (p *props) lookupFinal(name string, exact bool) (string, bool, bool) {
+	v, ok, final := p.lookupExact(name)
+	if ok && !exact {
+		v = strings.TrimRight(v, " \t\f")
+	}
+	return v, ok, final
+}
+
+func (p *props) lookupExact(name string) (string, bool, bool) {
 	for _, s := range p.sources {
 		if s.file != nil {
 			if v, _, ok := extract.PropertyExact(s.file, name); ok {
-				return v, true
+				return v, true, false
 			}
 		} else if s.name == name {
-			return s.value, true
+			return s.value, true, s.final
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // expand replaces ${name} references. It returns the first reference it
@@ -156,8 +196,16 @@ func (p *props) expandDepth(s string, depth int, exact bool) (string, string) {
 		}
 		ref := s[i : i+end+1]
 		name := ref[2 : len(ref)-1]
-		v, ok := p.lookup(name, exact)
-		if ok && depth < 10 {
+		v, ok, final := p.lookupFinal(name, exact)
+		if ok && final && !p.ivy {
+			// Kept as Ant set it; a reference left in it names what was
+			// not set then.
+			if at := strings.Index(v, "${"); at >= 0 && unresolved == "" {
+				if end := strings.IndexByte(v[at:], '}'); end > 0 {
+					unresolved = v[at : at+end+1]
+				}
+			}
+		} else if ok && depth < 10 {
 			var inner string
 			v, inner = p.expandDepth(v, depth+1, exact)
 			if inner != "" && unresolved == "" {

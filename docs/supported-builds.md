@@ -839,6 +839,14 @@ coordinates are checked.
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
+* **Properties**: a `<property>`'s value is expanded as Ant expands it,
+  when Ant sets the property, and kept: outside targets with the
+  properties set before it outside targets, in a target with those set
+  when the target runs, so a reference to a property set later stays as
+  written (`${name}`, unresolved); Ivy expands such a value again in
+  `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
+  `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
+  properties too, the first winning over every other.
 
 ## scala-cli
 

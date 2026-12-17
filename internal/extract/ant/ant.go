@@ -68,6 +68,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	ivyFile := filepath.Join(root, "ivy.xml")
 	_, ivyErr := os.Stat(ivyFile)
 	if ivyErr == nil || len(b.ivyDeps) > 0 {
+		b.props.ivy = true
 		settings := &ivySettings{props: b.props, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
 		settingsFile := b.ivySettings
 		if settingsFile == "" {
@@ -88,6 +89,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 				return nil, err
 			}
 		}
+		b.props.ivy = false
 		deps = append(deps, b.ivyDeps...)
 		p.Warnings = append(p.Warnings, settings.warnings...)
 		// Ivy reads its repositories with the JDK's HTTP client or with
@@ -249,8 +251,7 @@ func (b *build) walk(file string, n *node) error {
 					v = c.attr("location")
 				}
 				// Kept exact: the value may end up in a password.
-				v, _ = b.props.expandExact(v)
-				b.props.define(name, v)
+				b.props.defineElement(name, v)
 			}
 			b.props.in, b.props.at = nil, 0
 			continue
