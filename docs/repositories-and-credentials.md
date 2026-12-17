@@ -2226,8 +2226,10 @@ Proxy credentials:
   credentials of its own (a username and password, or an HTTP header), and
   waits for a new 407 at each request to a repository without, or with
   only a user and password in its URL (observed with Gradle 9.9.4 through
-  a logging proxy). jvmup does the same, so a proxy that never asks never
-  sees them, and a 407 it does not answer says why.
+  a logging proxy). jvmup does the same, per repository name and URL, so a
+  proxy that never asks never sees them, and a 407 it does not answer says
+  why. The export does not pass HTTP header credentials on, so jvmup waits
+  for a new 407 at each request to a repository that has only those.
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
   (next section).
 * The JDK sends Basic proxy credentials on an https tunnel only when
