@@ -247,6 +247,9 @@ maven.install(artifacts = ["a:b:1"])
 		{name: "Bazel 8.9 and its own lock", bazel: "8.9.0", module: module, lock: registry, rc: "common --lockfile_mode=error\n", version: "6.7"},
 		{name: "an unknown Bazel version", bazel: "8.x", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
 			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (8.x); set an exact version in .bazelversion or USE_BAZEL_VERSION"},
+		// Without the user information of a URL (#69).
+		{name: "a URL as the Bazel version", bazel: "https://user:Secr3tPw69@repo.example/bazel", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
+			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (https://repo.example/bazel); set an exact version in .bazelversion or USE_BAZEL_VERSION"},
 		{name: "another schema without error mode", bazel: "7.1.2", module: module, lock: graph(3, module), version: "6.7",
 			warning: "MODULE.bazel.lock is not of the schema Bazel 7.1.2 reads (lockFileVersion 3, not 6), so Bazel does not use it; the rules_jvm_external version is the root module's bazel_dep"},
 		{name: "an override and an out-of-date lock", bazel: "7.1.2", module: override, lock: graph(6, module), rc: "common --lockfile_mode=error\n",

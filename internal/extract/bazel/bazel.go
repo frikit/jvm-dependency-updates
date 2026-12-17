@@ -1032,7 +1032,7 @@ func (r *reader) lockedVersion(file string) {
 	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	switch {
 	case !known && mode == "error":
-		shown := bazel
+		shown := buildfiles.Redact(bazel)
 		if shown == "" {
 			shown = "none set"
 		}

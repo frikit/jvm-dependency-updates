@@ -1113,3 +1113,56 @@ func TestBazelUnknownVersion(t *testing.T) {
 		t.Errorf("netrc stop %q", stop)
 	}
 }
+
+// A version selector jvmup cannot read is shown without the user
+// information of a URL in it, in each message that names it (#69).
+func TestBazelUnknownVersionRedacted(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC", "COURSIER_OPTS", "BAZELRC")
+	const version = "https://user:Secr3tPw69@repo.example/bazel"
+	const shown = `"https://repo.example/bazel"`
+	check := func(what, msg, prefix string) {
+		t.Helper()
+		if !strings.HasPrefix(msg, prefix) || strings.Contains(msg, "Secr3tPw69") || !strings.Contains(msg, shown) {
+			t.Errorf("%s: %q, want %q... with %s", what, msg, prefix, shown)
+		}
+	}
+	setup := func(t *testing.T, files map[string]string) (home, dir string) {
+		home, dir = t.TempDir(), t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		files[".bazelversion"] = version + "\n"
+		writeFiles(t, dir, files)
+		return home, dir
+	}
+
+	t.Run("a non-ASCII variable", func(t *testing.T) {
+		t.Setenv("http_proxy", "http://usér:p@proxy.example:3128")
+		home, dir := setup(t, map[string]string{})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("stop", b.stop, "jvmup stops: http_proxy is not ASCII")
+	})
+	t.Run("a non-ASCII ~/.netrc", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{})
+		writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password pé\n"})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		_, stop := b.coursierNetrc()
+		check("netrc stop", stop, "jvmup stops: ~/.netrc is not ASCII")
+	})
+	t.Run("--action_env", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{".bazelrc": "build --action_env=HOME=/legacy\n"})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("stop", b.stop, "jvmup stops: --action_env")
+	})
+	t.Run("try-import-if-bazel-version", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{".bazelrc": "try-import-if-bazel-version >=9.0.0 %workspace%/ge9.rc\n", "ge9.rc": "build --repo_env=G=g\n"})
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("stop", b.stop, "jvmup stops: ")
+	})
+	t.Run("BAZELRC", func(t *testing.T) {
+		home, dir := setup(t, map[string]string{"env.bazelrc": "build --repo_env=E=e\n"})
+		t.Setenv("BAZELRC", "env.bazelrc")
+		b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, home)
+		check("uncertain", strings.Join(b.uncertain, "\n"), "BAZELRC is set")
+	})
+}

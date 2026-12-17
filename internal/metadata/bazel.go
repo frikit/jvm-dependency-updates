@@ -110,7 +110,7 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 		for _, name := range bazelEnvNames {
 			if v, ok := env(name); ok && !isASCII(v) {
 				rc.fail("jvmup stops: %s is not ASCII, which Bazel before 8 passes on differently, and the Bazel version %q is not known; "+
-					"set an exact version in .bazelversion or USE_BAZEL_VERSION", name, version)
+					"set an exact version in .bazelversion or USE_BAZEL_VERSION", name, redact.Text(version))
 				break
 			}
 		}
@@ -285,7 +285,7 @@ func loadBazelrc(dir, home, version string, lookupEnv func(string) (string, bool
 	if env, _ := lookupEnv("BAZELRC"); env != "" {
 		switch major := bazelMajor(version); {
 		case major == -1:
-			uncertain = fmt.Sprintf("BAZELRC is set, which Bazel reads from 9.0 only, and the Bazel version %q is not known", version)
+			uncertain = fmt.Sprintf("BAZELRC is set, which Bazel reads from 9.0 only, and the Bazel version %q is not known", redact.Text(version))
 		case major == 0 || major >= 9:
 			for _, f := range strings.Split(env, ",") {
 				if f == "" {
@@ -730,7 +730,7 @@ func readBazelrc(files []string, workspace, version string) *bazelrc {
 					// whether Bazel reads it. A missing file changes nothing.
 					if _, err := os.Stat(path); err == nil {
 						rc.fail("jvmup stops: %s: try-import-if-bazel-version %s %s may apply, and the exact Bazel version is not known (%q); "+
-							"set one in .bazelversion or USE_BAZEL_VERSION", file, words[1], target, version)
+							"set one in .bazelversion or USE_BAZEL_VERSION", file, words[1], target, redact.Text(version))
 						return
 					}
 					continue
@@ -1177,7 +1177,7 @@ func (rc *bazelrc) repoEnv(major int, client func(string) (string, bool)) func(s
 	if major == -1 && len(action) > 0 && !ignoreSet {
 		// Bazel 9 ignores --action_env here, Bazel 8 and earlier do not.
 		rc.fail("jvmup stops: --action_env sets the repository environment before Bazel 9 only, and the Bazel version %q is not known; "+
-			"set an exact version in .bazelversion or USE_BAZEL_VERSION", rc.version)
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", redact.Text(rc.version))
 		return base
 	}
 	if !ignoreAction {
@@ -1709,7 +1709,7 @@ func (b *bazelSetup) coursierNetrc() (creds []coursierCredential, stop string) {
 		text = latin1Chars(text)
 	} else if b.major == -1 && !isASCII(text) {
 		return nil, fmt.Sprintf("jvmup stops: ~/.netrc is not ASCII, which Bazel before 8 reads differently, and the Bazel version %q is not known; "+
-			"set an exact version in .bazelversion or USE_BAZEL_VERSION", b.version)
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", redact.Text(b.version))
 	}
 	entries, err := netrc.ParseStarlark(text)
 	if err != nil {
