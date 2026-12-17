@@ -80,6 +80,10 @@ func TestParseRuntime(t *testing.T) {
 // wins), the JVM's properties from jvm.config and MAVEN_OPTS, the
 // environment, and settings.xml: the local repository and the profiles.
 func TestNewSession(t *testing.T) {
+	// The JVM's options set user.home too; a developer's must not move
+	// the default repository.
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
 	root := t.TempDir()
 	home := t.TempDir()
 	for _, k := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
