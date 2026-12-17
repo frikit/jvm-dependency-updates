@@ -1291,9 +1291,11 @@ again and waits too); at a challenge, the entry in hand goes, or else the
 one for that location and its realm. So in a chain from host A, which
 asks for its entry and redirects, to host B, which asks for its own, each
 gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
-2.1.3 against a local server, also for a chain back to A). sbt sends none
+2.1.3 against a local server, also for a chain back to A). Like
+coursier, jvmup does not follow a redirect from `https://` to `http://`
+for these tools: the lookup fails. sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
-with the entry of the host that asks. Mill's and bleep's credentials are dropped on any
+with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
 on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
@@ -1356,8 +1358,8 @@ credentials for the repository (from any source above, or those of a
 them, so there is no such reason: a dependency the repository lacks is
 missing. Some of those go only when the repository asks for them, such
 as a coursier entry or sbt credential for a realm, which goes only to a
-challenge for that realm: a lookup that finds nothing without having sent
-any credentials fails instead (`not found, perhaps for want of
+challenge for that realm: a lookup that finds nothing with a request that
+sent no credentials (after a redirect, the last one) fails instead (`not found, perhaps for want of
 credentials`), and the dependency is unchecked. Where the lookups put the query is
 the tool's, observed on the wire with `?access_token=T&x=1`:
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -168,17 +169,18 @@ func TestSbtCoursierHops(t *testing.T) {
 		name, start, coursier string
 		creds                 []model.Credential
 		want                  []string
+		found                 bool
 	}{
 		{"the realm of the challenge", "{B}/s4", "", []model.Credential{sbt("localhost", "R1", "u1"), sbt("localhost", "R2", "u2")},
-			[]string{"B /s4 -", "B /s4 u2"}},
+			[]string{"B /s4 -", "B /s4 u2"}, true},
 		{"an entry without a realm comes before the realm's", "{B}/s3", "", []model.Credential{sbt("localhost", "R", "uR"), sbt("localhost", "", "u0")},
-			[]string{"B /s3 -", "B /s3 u0"}},
+			[]string{"B /s3 -", "B /s3 u0"}, false},
 		{"each host its own entry", "{A}/s1r", "", []model.Credential{sbt("127.0.0.1", "RA", "uA"), sbt("localhost", "RB", "uB")},
-			[]string{"A /s1r -", "A /s1r uA", "B /s1rb -", "B /s1rb uB"}},
+			[]string{"A /s1r -", "A /s1r uA", "B /s1rb -", "B /s1rb uB"}, true},
 		{"each host its own entry, without realms", "{A}/s1", "", []model.Credential{sbt("127.0.0.1", "", "uA"), sbt("localhost", "", "uB")},
-			[]string{"A /s1 -", "A /s1 uA", "B /s1b -", "B /s1b uB"}},
+			[]string{"A /s1 -", "A /s1 uA", "B /s1b -", "B /s1b uB"}, true},
 		{"coursier's entry for the target is not sent", "{A}/s6", "{B} uB:pB", nil,
-			[]string{"A /s6 -", "B /s6b -"}},
+			[]string{"A /s6 -", "B /s6b -"}, false},
 	} {
 		for _, version := range []string{"1.11.7", "2.1.3"} {
 			t.Run(version+": "+tc.name, func(t *testing.T) {
@@ -188,9 +190,12 @@ func TestSbtCoursierHops(t *testing.T) {
 				t.Setenv("COURSIER_CREDENTIALS", r.Replace(tc.coursier))
 				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: version, Concurrency: 1,
 					Build: &model.BuildConfig{Credentials: tc.creds}})
-				c.Versions(t.Context(), model.Repository{ID: "corp", URL: r.Replace(tc.start)}, "org.example", "lib")
-				if got := seen(); !reflect.DeepEqual(got[:min(len(got), len(tc.want))], tc.want) {
-					t.Errorf("requests %q, want %q first", got, tc.want)
+				vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: r.Replace(tc.start)}, "org.example", "lib")
+				if got := seen(); !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("requests %q, want %q", got, tc.want)
+				}
+				if found := vs != nil && err == nil; found != tc.found {
+					t.Errorf("found %v (%v, %v)", found, vs, err)
 				}
 			})
 		}
@@ -258,5 +263,160 @@ func TestSbtCredentialsOverHomeFile(t *testing.T) {
 				t.Errorf("requests %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// chainServer answers a request without the credential user:pass with a
+// 401 carrying challenge (none when ""), and one with it with next (a
+// redirect when next is a URL, the metadata when ""). It records the
+// Authorization headers, decoded ("-" for none).
+func chainServer(t *testing.T, user, pass, challenge string, next func() string, seen *[]string, mu *sync.Mutex) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := "-"
+		if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Basic "); ok {
+			d, _ := base64.StdEncoding.DecodeString(v)
+			got = string(d)
+		}
+		mu.Lock()
+		*seen = append(*seen, got)
+		mu.Unlock()
+		if got != user+":"+pass {
+			if challenge != "" {
+				w.Header().Set("WWW-Authenticate", challenge)
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if to := next(); to != "" {
+			http.Redirect(w, r, to+r.URL.Path, http.StatusFound)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// sbt's Ivy answers each 401 of a redirect chain through the JDK, also one
+// from the same host on another port, which gets the host's entry again,
+// and each in the charset its own challenge names (#53).
+func TestSbtIvyChainSameHost(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	unsetRepoEnv(t, "corp")
+	for _, tc := range []struct {
+		name, challengeA, challengeB string
+		want                         []string
+	}{
+		{"another port", `Basic realm="R"`, `Basic realm="R"`,
+			[]string{"-", "u:p\xe4", "-", "u:p\xe4"}},
+		{"UTF-8, then ISO-8859-1", `Basic realm="R", charset="UTF-8"`, `Basic realm="R"`,
+			[]string{"-", "u:pä", "-", "u:p\xe4"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			var seen []string
+			b := chainServer(t, "u", "p\xe4", tc.challengeB, func() string { return "" }, &seen, &mu)
+			// The UTF-8 hop accepts what it asked for.
+			passA := "p\xe4"
+			if strings.Contains(tc.challengeA, "UTF-8") {
+				passA = "pä"
+			}
+			a := chainServer(t, "u", passA, tc.challengeA, func() string { return b.URL }, &seen, &mu)
+			creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "u", Password: "pä", Source: "sbt's credentials for host 127.0.0.1", Optional: true}}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: creds}})
+			vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: a.URL, Client: model.ClientIvy}, "org.example", "lib")
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(seen, tc.want) || vs == nil || err != nil {
+				t.Errorf("requests %q (%v, %v), want %q", seen, vs, err, tc.want)
+			}
+		})
+	}
+}
+
+// JVMUP_REPO_<ID>_USERNAME or _PASSWORD alone overrides that field of
+// sbt's entry for the host, sent with the first request (#53).
+func TestSbtCredentialsEnvField(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	for _, tc := range []struct{ env, value, want string }{
+		{"JVMUP_REPO_CORP_PASSWORD", "envp", "u0:envp"},
+		{"JVMUP_REPO_CORP_USERNAME", "envu", "envu:p0"},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			unsetRepoEnv(t, "corp")
+			t.Setenv(tc.env, tc.value)
+			var mu sync.Mutex
+			var seen []string
+			s := chainServer(t, strings.Split(tc.want, ":")[0], strings.Split(tc.want, ":")[1], `Basic realm="R"`, func() string { return "" }, &seen, &mu)
+			creds := []model.Credential{
+				{Host: "127.0.0.1", Realm: "R", Username: "uR", Password: "pR", Source: "sbt's credentials for host 127.0.0.1", Optional: true},
+				{Host: "127.0.0.1", Username: "u0", Password: "p0", Source: "sbt's credentials for host 127.0.0.1", Optional: true}}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "2.1.3", Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: creds}})
+			vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(seen, []string{tc.want}) || vs == nil || err != nil {
+				t.Errorf("requests %q (%v, %v), want %q", seen, vs, err, tc.want)
+			}
+		})
+	}
+}
+
+// coursier follows no redirect from https to http (FileCache's
+// followHttpsToHttpRedirections is false), so no credentials go there in
+// clear text; it follows one from http to https (#53).
+func TestRedirectTargetDowngrade(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		ok       bool
+	}{
+		{"https://a.example/m2/x", "http://b.example/m2/x", false},
+		{"https://a.example/m2/x", "HTTP://a.example/m2/x", false},
+		{"http://a.example/m2/x", "https://b.example/m2/x", true},
+		{"https://a.example/m2/x", "https://b.example/m2/x", true},
+		{"http://a.example/m2/x", "/other/x", true},
+		{"http://a.example/m2/x", "ftp://b.example/x", false},
+	} {
+		u, _ := url.Parse(tc.from)
+		resp := &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.to}}}
+		if _, ok := redirectTarget(resp, u); ok != tc.ok {
+			t.Errorf("%s -> %s: %v", tc.from, tc.to, ok)
+		}
+	}
+	if _, ok := redirectTarget(&http.Response{StatusCode: http.StatusFound, Header: http.Header{}}, &url.URL{Scheme: "http", Host: "a.example"}); ok {
+		t.Error("a redirect without a Location is followed")
+	}
+}
+
+// A lookup that runs out of hops just as the repository may be sent
+// credentials fails, as coursier's maxRedirections counts the retries too;
+// it does not take the anonymous answer as the last (#53).
+func TestCoursierHopBudget(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	unsetRepoEnv(t, "corp")
+	fakeRetryClock(t)
+	var s *httptest.Server
+	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var n int
+		fmt.Sscanf(r.URL.Path, "/r%d/", &n)
+		if n < maxCoursierHops {
+			http.Redirect(w, r, fmt.Sprintf("%s/r%d/%s", s.URL, n+1, strings.SplitN(r.URL.Path, "/", 3)[2]), http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(s.Close)
+	t.Setenv("COURSIER_CREDENTIALS", s.URL+" u:p")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1})
+	vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL + "/r0"}, "org.example", "lib")
+	if err == nil || !strings.Contains(err.Error(), "too many redirects") {
+		t.Errorf("got %v, %v", vs, err)
 	}
 }

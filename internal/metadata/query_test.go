@@ -3,6 +3,7 @@ package metadata
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -345,4 +346,53 @@ func TestSendsCredentialsSbt(t *testing.T) {
 			t.Errorf("%s %s: %v", tc.repo.URL, tc.repo.Client, got)
 		}
 	}
+}
+
+// The lookup counts the credentials of the request whose answer it took,
+// not those of an earlier hop, and two declarations that share a mirror do
+// not share a miss when only one of them lost its query credentials (#53).
+func TestQueryLostLastHop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS")
+	unsetRepoEnv(t, "qc", "plain")
+	notFound := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(notFound.Close)
+	t.Run("credentials on the first hop only", func(t *testing.T) {
+		fakeRetryClock(t)
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, ok := r.BasicAuth(); !ok {
+				w.Header().Set("WWW-Authenticate", "Basic")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, notFound.URL+r.URL.Path, http.StatusFound)
+		}))
+		t.Cleanup(origin.Close)
+		t.Setenv("COURSIER_CREDENTIALS", origin.URL+" u:p")
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1})
+		vs, err := c.Versions(t.Context(), model.Repository{ID: "qc", URL: origin.URL + "/m2", QueryCredentials: "access_token"}, "org.example", "absent")
+		if err == nil || !strings.Contains(err.Error(), "perhaps for want of credentials") {
+			t.Errorf("got %v, %v", vs, err)
+		}
+	})
+	t.Run("a mirror shared with a declaration that kept its query", func(t *testing.T) {
+		fakeRetryClock(t)
+		home := t.TempDir()
+		writeFiles(t, home, map[string]string{
+			"mirrors.properties": "m.from=https://a.example/m2;https://b.example/m2\nm.to=" + notFound.URL + "/m2\nm.type=maven\n"})
+		t.Setenv("COURSIER_MIRRORS", filepath.Join(home, "mirrors.properties"))
+		t.Setenv("COURSIER_CREDENTIALS", notFound.URL+"(Corp) u:p")
+		c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1})
+		if vs, err := c.Versions(t.Context(), model.Repository{ID: "plain", URL: "https://a.example/m2"}, "org.example", "absent"); err != nil || vs != nil {
+			t.Fatalf("plain: %v, %v", vs, err)
+		}
+		qc := model.Repository{ID: "qc", URL: "https://b.example/m2", QueryCredentials: "access_token"}
+		if !c.SendsCredentials(qc) {
+			t.Skip("the mirror's entry does not count for the declaration")
+		}
+		vs, err := c.Versions(t.Context(), qc, "org.example", "absent")
+		if err == nil || !strings.Contains(err.Error(), "perhaps for want of credentials") {
+			t.Errorf("qc: %v, %v", vs, err)
+		}
+	})
 }

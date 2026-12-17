@@ -75,6 +75,10 @@ type key struct {
 	declared bool
 	// scope is the repository's credential scope (settings.scope).
 	scope credScope
+	// tracked is true for a lookup that records whether its last request
+	// sent credentials (Versions, #53), which a lookup that does not
+	// cannot answer for.
+	tracked bool
 }
 
 type lookup struct {
@@ -287,10 +291,14 @@ func (c *Client) init() {
 			// A tool that resolves with coursier holds that entry back
 			// until the new location asks (optional = true; getOnce).
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
+				markSent(req.Context())
 				return w.authorize(req, sent, c.http2(req.URL))
 			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld && !scopeOf(req.Context()).mixed {
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 				markSent(req.Context())
+			} else {
+				// The redirected request goes without credentials.
+				setSent(req.Context(), false)
 			}
 		}
 		return nil
@@ -723,7 +731,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	}
 	// A mirror may stand for repositories whose installs read ~/.netrc
 	// differently.
-	k := key{repoKey(repo), group, artifact, repo == configured, sc}
+	k := key{repoKey(repo), group, artifact, repo == configured, sc, sentAny != nil}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -961,6 +969,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// The JDK answers each 401 of a redirect chain: a host after the
 		// first gets its own entry (observed with sbt 1.11.7: A's entry,
 		// a redirect to B, B's entry).
+		w0 := w
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			b, basic := firstBasic(challenges)
@@ -1012,7 +1021,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				break
 			}
 			cred = ic
-			if utf, changed := w.followChallenge(cred, challenges); changed {
+			// Each challenge says its own charset.
+			w = w0
+			if utf, changed := w0.followChallenge(cred, challenges); changed {
 				w = utf
 			}
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -1021,8 +1032,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				return nil, "", err
 			}
 			u = at
-			if repo.Client != model.ClientIvy || hops >= maxCoursierHops || resp.StatusCode != http.StatusUnauthorized ||
-				strings.EqualFold(effectiveURL(resp, u).Hostname(), at.Hostname()) {
+			if repo.Client != model.ClientIvy || hops >= maxCoursierHops || resp.StatusCode != http.StatusUnauthorized {
+				break
+			}
+			// Another URL (after a redirect) that asks again is answered
+			// again, unless the answer would be the same: the same host,
+			// port and realm.
+			nb, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
+			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && nb.Params["realm"] == realm {
 				break
 			}
 			cred = server{}
@@ -1227,7 +1244,14 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		// coursier's nothingLeftToTry: the same credentials as before, which
 		// the repository has already seen with its realm.
 		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
-		if same && (!auth.sends() || asked == "" || realmKnown && realm == asked) || hops >= maxCoursierHops {
+		stop := same && (!auth.sends() || asked == "" || realmKnown && realm == asked)
+		if !stop && hops >= maxCoursierHops {
+			// coursier's maxRedirections counts these retries too.
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			return nil, server{}, "", errors.New("too many redirects")
+		}
+		if stop {
 			if sent.sends() {
 				return resp, sent, note, nil
 			}
@@ -1251,7 +1275,9 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 
 // redirectTarget returns where resp, the answer to u, redirects, as
 // coursier follows it: a 301, 302, 303, 304, 307 or 308 with a Location
-// on http or https (CacheUrl.redirectTo).
+// on http or https (CacheUrl.redirectTo), but not from https to http, which
+// coursier's FileCache does not follow (followHttpsToHttpRedirections is
+// false; none of the tools sets it): the 3xx is then the answer.
 func redirectTarget(resp *http.Response, u *url.URL) (*url.URL, bool) {
 	switch resp.StatusCode {
 	case 301, 302, 303, 304, 307, 308:
@@ -1263,20 +1289,27 @@ func redirectTarget(resp *http.Response, u *url.URL) (*url.URL, bool) {
 		return nil, false
 	}
 	to, err := u.Parse(loc)
-	if err != nil || to.Scheme != "http" && to.Scheme != "https" {
+	if err != nil || to.Scheme != "http" && to.Scheme != "https" || strings.EqualFold(u.Scheme, "https") && to.Scheme == "http" {
 		return nil, false
 	}
 	to.Fragment, to.RawFragment = "", ""
 	return to, true
 }
 
-// sentTracker records whether a lookup sent credentials (markSent).
+// sentTracker records whether the last request of a lookup sent
+// credentials (markSent), the one whose answer the lookup took.
 type sentTracker struct{}
 
 // markSent records in ctx's sentTracker, if any, that credentials went.
 func markSent(ctx context.Context) {
-	if sent, ok := ctx.Value(sentTracker{}).(*atomic.Bool); ok {
-		sent.Store(true)
+	setSent(ctx, true)
+}
+
+// setSent records in ctx's sentTracker, if any, whether the last request
+// sent credentials.
+func setSent(ctx context.Context, sent bool) {
+	if t, ok := ctx.Value(sentTracker{}).(*atomic.Bool); ok {
+		t.Store(sent)
 	}
 }
 
@@ -1316,9 +1349,7 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 	if err := w.authorize(req, cred, h2); err != nil {
 		return nil, err
 	}
-	if cred.sends() || cred.extraAuthorization != "" {
-		markSent(ctx)
-	}
+	setSent(ctx, cred.sends() || cred.extraAuthorization != "" || req.Header.Get("Authorization") != "")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// net/http wraps errors with the requested URL (possibly containing secrets).

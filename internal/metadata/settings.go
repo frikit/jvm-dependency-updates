@@ -949,10 +949,25 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// the build's credentials do; sbt's coursier and Ivy pick one of them at
 	// each request (autoFor, ivyFor), so none of those goes in its place
 	// (#53).
-	if s.tool == "sbt" && !scalafmt && slices.ContainsFunc(s.build, func(bc model.Credential) bool {
-		return sbtHostCredential(bc) && (strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname()))
-	}) {
-		c, note, withheld = server{}, "", false
+	// JVMUP_REPO_<ID>_USERNAME or _PASSWORD alone overrides that field of
+	// the host's entry without a realm, else of its first, sent with the
+	// first request as before.
+	if s.tool == "sbt" && !scalafmt {
+		var picked *model.Credential
+		for i, bc := range s.build {
+			if sbtHostCredential(bc) && (strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())) &&
+				(picked == nil || picked.Realm != "" && bc.Realm == "") {
+				picked = &s.build[i]
+			}
+		}
+		if picked != nil {
+			c, note, withheld = server{}, "", false
+			_, envUser := os.LookupEnv(envPrefix(id) + "USERNAME")
+			_, envPass := os.LookupEnv(envPrefix(id) + "PASSWORD")
+			if envUser || envPass {
+				c = fromBuild(*picked)
+			}
+		}
 	}
 	if bc, ok := s.buildCredential(repo, u, declared, ivyOnly); ok {
 		c = bc
