@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func dumpTOML(m map[string]tomlValue) string {
@@ -329,12 +330,13 @@ func TestReadTOMLArrayOfTables(t *testing.T) {
 // by dotted keys, inline tables and arrays of tables inside a table pass.
 func TestReadConfigTOML(t *testing.T) {
 	for in, want := range map[string]string{
-		"x = 1\n[a]\n":                    "pants.toml:1: Expected the config file to contain tables per section, but section x contained a number",
-		"[a]\nb = 1\n[[x]]\ny = 'z'\n":    "pants.toml:3: Expected the config file to contain tables per section, but section x contained an array",
-		"\n\nx = 'secret'\n":              "pants.toml:3: Expected the config file to contain tables per section, but section x contained a string",
-		"x = ['a']\n":                     "pants.toml:1: Expected the config file to contain tables per section, but section x contained an array",
-		"a.b = 1\nx = {}\n[c]\n[[c.d]]\n": "",
-		"x = \"a\n":                       "pants.toml:1: unterminated string",
+		"x = 1\n[a]\n":                             "pants.toml:1: Expected the config file to contain tables per section, but a top-level key holds a number",
+		"[a]\nb = 1\n[[x]]\ny = 'z'\n":             "pants.toml:3: Expected the config file to contain tables per section, but a top-level key holds an array",
+		"\n\nx = 'secret'\n":                       "pants.toml:3: Expected the config file to contain tables per section, but a top-level key holds a string",
+		"'https://user:secret@repo.example' = 1\n": "pants.toml:1: Expected the config file to contain tables per section, but a top-level key holds a number",
+		"x = ['a']\n":                              "pants.toml:1: Expected the config file to contain tables per section, but a top-level key holds an array",
+		"a.b = 1\nx = {}\n[c]\n[[c.d]]\n":          "",
+		"x = \"a\n":                                "pants.toml:1: unterminated string",
 	} {
 		_, err := readConfigTOML("pants.toml", in)
 		got := ""
@@ -352,5 +354,23 @@ func TestReadConfigTOML(t *testing.T) {
 	// A TOML @file may have values at the top.
 	if _, err := readTOML("f.toml", "x = 1\n[[y]]\n"); err != nil {
 		t.Error(err)
+	}
+}
+
+// An inline array with items that are not strings, in each of many tables
+// of an array of tables, takes linear time: each item used to scan the
+// whole output (#122).
+func TestReadTOMLManyArrayItems(t *testing.T) {
+	src := strings.Repeat("[[other.items]]\nvalues = [1, {a = 'x'}]\n", 50_000)
+	start := time.Now()
+	m, err := readTOML("pants.toml", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := m["other.items"]; len(m) != 2 || len(v.nested) != 50_000 {
+		t.Errorf("got %d keys, %d nested", len(m), len(v.nested))
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
 	}
 }

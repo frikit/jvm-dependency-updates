@@ -108,15 +108,22 @@ type Options struct {
 	// with) refuses and SnakeYAML reads: in a flow collection, a ':' in a
 	// plain scalar followed by one of ,?[]{} ("[a:]", "{a:?}", "[a :,b]";
 	// "found unexpected ':'"), and a key whose ':' is on a later line
-	// ("[a\n  : x]"); and a key whose ':' is more than 1024 bytes after its
-	// start ("could not find expected ':'"), libyaml's limits on a simple
-	// key.
+	// ("[a\n  : x]", also after a carriage return, NEL, LS or PS); and a
+	// key whose ':' is more than 1024 bytes after its start ("could not
+	// find expected ':'"), libyaml's limits on a simple key. A flow node
+	// that starts with '?' is an explicit key there ("{?a: x}"), which is
+	// not supported.
 	LibYAML bool
 }
 
 // maxSimpleKey is how many bytes after its start libyaml looks for the ':'
 // of a key.
 const maxSimpleKey = 1024
+
+// libyamlBreaks are the line breaks libyaml (YAML 1.1) has besides the
+// line feed, which a line of this package may hold: a carriage return
+// that is not before a line feed, NEL, LS and PS.
+const libyamlBreaks = "\r\u0085\u2028\u2029"
 
 // maxDepth limits nesting, so that hostile input such as "- - - ..." or
 // "[[[..." cannot take quadratic time or exhaust the stack.
@@ -333,8 +340,14 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		if !ok {
 			return nil, &Error{l.num, "expected a map key"}
 		}
-		if p.libyaml && keyColon(l.text) > maxSimpleKey {
-			return nil, &Error{l.num, "could not find expected ':' within 1024 bytes of a key"}
+		if p.libyaml {
+			c := keyColon(l.text)
+			if strings.ContainsAny(l.text[:c], libyamlBreaks) {
+				return nil, &Error{l.num, "a key and its ':' on different lines"}
+			}
+			if c > maxSimpleKey {
+				return nil, &Error{l.num, "could not find expected ':' within 1024 bytes of a key"}
+			}
 		}
 		quoted := l.text[0] == '"' || l.text[0] == '\''
 		if seen[key] && !p.dupes {
@@ -614,7 +627,7 @@ func (f *flow) simpleKey(start int) error {
 	if !f.libyaml {
 		return nil
 	}
-	if i, _ := slices.BinarySearch(f.breaks, start); i < len(f.breaks) && f.breaks[i] < f.i {
+	if i, _ := slices.BinarySearch(f.breaks, start); i < len(f.breaks) && f.breaks[i] < f.i || strings.ContainsAny(f.s[start:f.i], libyamlBreaks) {
 		return f.err("a key and its ':' on different lines")
 	}
 	if f.i-start > maxSimpleKey {
@@ -732,7 +745,9 @@ func (f *flow) parse() (*Node, error) {
 			return nil, f.err("unexpected list item in flow collection")
 		}
 	}
-	if f.s[f.i] == '?' && f.i+1 < len(f.s) && (f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t') {
+	// libyaml takes a '?' that starts a flow node as an explicit key
+	// indicator, also before text ("{?a: x}").
+	if f.s[f.i] == '?' && (f.libyaml || f.i+1 < len(f.s) && (f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t')) {
 		return nil, f.err("complex keys are not supported")
 	}
 	// Plain scalar: ends at , ] } or at ':' followed by space or a delimiter.

@@ -86,7 +86,8 @@ func readConfigTOML(name string, src string) (map[string]tomlValue, error) {
 		if n.kind == nodeValue {
 			kind = t.out[tomlKey([]string{k})].kind()
 		}
-		why := fmt.Sprintf("Expected the config file to contain tables per section, but section %s contained %s", k, kind)
+		// Pants names the key; jvmup does not: a key may hold a password.
+		why := "Expected the config file to contain tables per section, but a top-level key holds " + kind
 		return nil, &tomlError{fmt.Sprintf("%s:%d: %s", name, n.line, why), n.line, why}
 	}
 	return t.out, nil
@@ -184,6 +185,9 @@ type tomlReader struct {
 	bad error
 	// arrays are the paths of the arrays of tables, by key.
 	arrays map[string][]string
+	// log is the keys of the output in the order written, for an inline
+	// array to find its items' values.
+	log []string
 }
 
 // maxTOMLDepth is how deep arrays and inline tables nest, and maxTOMLKey
@@ -433,11 +437,17 @@ func (t *tomlReader) document() error {
 
 // table records a table, and the tables it is in, so that each is seen
 // even when empty.
+// set writes a value to the output, and logs its key.
+func (t *tomlReader) set(key string, v tomlValue) {
+	t.out[key] = v
+	t.log = append(t.log, key)
+}
+
 func (t *tomlReader) table(path []string) {
 	for i := 1; i <= len(path); i++ {
 		k := tomlKey(path[:i])
 		if _, ok := t.out[k]; !ok {
-			t.out[k] = tomlValue{isTable: true, path: slices.Clone(path[:i])}
+			t.set(k, tomlValue{isTable: true, path: slices.Clone(path[:i])})
 		}
 	}
 }
@@ -498,7 +508,7 @@ func (t *tomlReader) value(path []string, n *tomlNode) error {
 		if err != nil {
 			return err
 		}
-		t.out[key] = tomlValue{str: s, path: path}
+		t.set(key, tomlValue{str: s, path: path})
 	case '[':
 		t.pos++
 		v := tomlValue{isList: true, path: path}
@@ -520,19 +530,28 @@ func (t *tomlReader) value(path []string, n *tomlNode) error {
 			default:
 				// Nested arrays, tables or numbers: not needed, skip them.
 				v.nonString = true
+				mark := len(t.log)
 				if err := t.value(append(slices.Clone(path), "[]"), &tomlNode{kind: nodeInline}); err != nil {
 					return err
 				}
-				for _, k := range slices.Sorted(maps.Keys(t.out)) {
-					if k == key+".[]" || strings.HasPrefix(k, key+".[].") {
-						c := t.out[k]
+				// The item's values are those written since mark (#122: a
+				// scan of the whole output per item was quadratic).
+				kept := t.log[:mark]
+				for _, k := range t.log[mark:] {
+					c, ok := t.out[k]
+					switch {
+					case !ok:
+					case k == key+".[]" || strings.HasPrefix(k, key+".[]."):
 						if c.isString() {
 							v.nested = append(v.nested, c.str)
 						}
 						v.nested = append(append(v.nested, c.list...), c.nested...)
 						delete(t.out, k)
+					default:
+						kept = append(kept, k)
 					}
 				}
+				t.log = kept
 			}
 			t.space(true)
 			if t.peek() == ',' {
@@ -543,7 +562,7 @@ func (t *tomlReader) value(path []string, n *tomlNode) error {
 				return t.errorf("expected , or ] in array")
 			}
 		}
-		t.out[key] = v
+		t.set(key, v)
 	case '{':
 		t.pos++
 		t.table(path)
@@ -590,7 +609,7 @@ func (t *tomlReader) value(path []string, n *tomlNode) error {
 		if text == "" {
 			return t.errorf("expected a value")
 		}
-		t.out[key] = tomlValue{str: text, raw: true, path: path}
+		t.set(key, tomlValue{str: text, raw: true, path: path})
 	}
 	return nil
 }

@@ -625,12 +625,14 @@ func TestConfigTablesPerSection(t *testing.T) {
 		{map[string]string{"pants.toml": "x = 'secret'\n[coursier]\nrepos = ['https://a.example/m2']\n"}},
 		{map[string]string{"pants.toml": "[coursier]\nrepos = ['https://a.example/m2']\n[[x]]\n"}},
 		{map[string]string{"pants.toml": "", ".pants.rc": "\nx = 1\n"}},
+		// Pants names the key; jvmup does not, as a key may hold a password.
+		{map[string]string{"pants.toml": "\"https://user:secret@repo.example/m2\" = 1\n"}},
 	} {
 		dir := t.TempDir()
 		tc.files["BUILD"] = build
 		write(t, dir, tc.files)
 		_, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
-		if err == nil || !strings.Contains(err.Error(), "Expected the config file to contain tables per section, but section x contained a") || strings.Contains(err.Error(), "secret") {
+		if err == nil || !strings.Contains(err.Error(), "Expected the config file to contain tables per section, but a top-level key holds a") || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%v: %v", slices.Sorted(maps.Keys(tc.files)), err)
 		}
 	}
@@ -641,7 +643,7 @@ func TestConfigTablesPerSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Pants stops: Pants config file pants.ci.toml (PANTS_CONFIG_FILES): Expected the config file to contain tables per section, but section x contained a number (line 4)"
+	want := "Pants stops: Pants config file pants.ci.toml (PANTS_CONFIG_FILES): Expected the config file to contain tables per section, but a top-level key holds a number (line 4)"
 	if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != want {
 		t.Errorf("dependencies %+v", deps)
 	}

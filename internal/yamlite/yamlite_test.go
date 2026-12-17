@@ -222,6 +222,12 @@ func TestLibYAML(t *testing.T) {
 		{"split key in a flow list", "[a\n  : x]\n", "different lines"},
 		{"split key in a flow map", "{a\n  : x}\n", "different lines"},
 		{"split quoted key", "[\"a\"\n  : x]\n", "different lines"},
+		// libyaml's other line breaks (review of #122).
+		{"carriage return in a flow key", "{x: [r], a\r  : s}\n", "different lines"},
+		{"NEL in a flow key", "{x: [r], a\u0085b: s}\n", "different lines"},
+		{"LS in a flow key", "{x: [r], a\u2028  : s}\n", "different lines"},
+		{"NEL in a block key", "x: [r]\na\u0085b: s\n", "different lines"},
+		{"PS in a quoted block key", "'a\u2029b': s\n", "different lines"},
 		{"long block key", long(1025, "a") + ": x\n", "within 1024 bytes"},
 		{"long block key in bytes", long(513, "é") + ": x\n", "within 1024 bytes"},
 		{"blanks before the colon count", long(1020, "a") + "     : x\n", "within 1024 bytes"},
@@ -243,6 +249,18 @@ func TestLibYAML(t *testing.T) {
 				t.Errorf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+	// A flow node that starts with '?' is an explicit key to libyaml,
+	// which Pants reads ("{?a\n  : x}" too) and jvmup does not.
+	for _, in := range []string{"{x: [r], ?a: s}\n", "{x: [r], ?a\n  : s}\n", "[?a]\n"} {
+		_, err := ParseWith([]byte(in), Options{LibYAML: true})
+		var e *Error
+		if !errors.As(err, &e) || !e.Unsupported() {
+			t.Errorf("%q: got %v", in, err)
+		}
+		if _, err := Parse([]byte(in)); err != nil && !strings.Contains(in, "\n  :") {
+			t.Errorf("%q without LibYAML: %v", in, err)
+		}
 	}
 	// What libyaml reads (Pants 2.33.2 gives these values).
 	for _, tc := range []struct{ name, in, want string }{

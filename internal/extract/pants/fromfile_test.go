@@ -1020,6 +1020,10 @@ func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 		{"a flow key past 1024 bytes", "e.yaml", repos + "extra: {" + strings.Repeat("a", 1025) + ": x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
 		{"a block key of 1024 bytes", "e.yaml", repos + strings.Repeat("a", 1024) + ": x\n", "@e.yaml:repos", ok},
 		{"colons inside flow scalars", "e.yaml", "[https://repo.example/m2, a:b, a::b, a :b]\n", "@e.yaml", ok + ",a:b,a::b,a :b"},
+		{"a carriage return in a flow key", "e.yaml", repos + "extra: {a\r  : x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a NEL in a block key", "e.yaml", repos + "a\u0085b: x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		// Pants reads an explicit flow key ("?a"); jvmup does not.
+		{"an explicit flow key", "e.yaml", repos + "extra: {?a\n  : x}\n", "@e.yaml:repos", "error: @e.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
 		{"a key with two colons", "e.yaml", repos + "extra: {a::b: s}\n", "@e.yaml:repos", ok},
 		{"a key with two colons and no value", "e.yaml", repos + "extra: {a::b}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml holds a null, which Pants does not read"},
 	} {

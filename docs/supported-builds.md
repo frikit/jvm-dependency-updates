@@ -515,11 +515,12 @@ and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
 Pants; a quoted empty key (`{'': x}`) is read. Pants reads YAML with
 libyaml, which also refuses, in a flow collection, a `:` inside a plain
 scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
-and `{a::b: x}` are read), a key whose `:` is on a later line, and a key
-whose `:` comes more than 1024 bytes after its start: jvmup does the same
-(checked with Pants 2.33.2). YAML that Pants
+and `{a::b: x}` are read), a key whose `:` is on a later line (also after
+a carriage return, NEL, LS or PS, which libyaml takes as line breaks), and
+a key whose `:` comes more than 1024 bytes after its start: jvmup does the
+same (checked with Pants 2.33.2). YAML that Pants
 reads and jvmup does not (anchors, aliases, tags, complex keys such as
-`? key` or `[[a]: x]`) is skipped with a
+`? key`, `{?key: x}` or `[[a]: x]`) is skipped with a
 warning instead. TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
@@ -530,7 +531,8 @@ comment or bare value (a carriage return only before a line feed), and text that
 not UTF-8, and arrays and inline tables nested 80 deep or a key or table
 name of 80 parts (79 are read), and at the top of a config file (not an
 `@file`) a value that is not a table (`x = 1`, `[[x]]`: Pants expects
-"tables per section"). Pants then fails: jvmup
+"tables per section"; jvmup's message does not name the key, which may
+hold a password). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
 file (checked with Pants 2.33.2). A byte order mark at the start of a
 TOML file is skipped, as in Pants, and a CRLF line break in a multi-line
