@@ -5150,6 +5150,8 @@ Since 0.5.0: sbt `crossScalaVersions` are checked, showing only updates
 published for all of them.
 Since 0.6.0: Maven plugin updates that need a newer Maven than the build's
 are labelled with the version they need (`2.26.0 (needs Maven 3.9.0)`).
+Since 0.26.0: Scala library updates built with a newer Scala than the
+build's are labelled the same way (`4.1.6 (needs Scala 3.9.0)`).
 
 **Policy**
 
