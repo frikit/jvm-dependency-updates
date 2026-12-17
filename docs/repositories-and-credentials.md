@@ -1736,17 +1736,28 @@ that throws), since jvmup's plugin only runs once the build has loaded; a
 Mill run that fails or is stopped before jvmup's Mill plugin reports; and
 a Gradle or sbt run stopped before then. A stopped Gradle run counts as one
 even after the main build reported, since an included build that only
-jvmup's `:help` configures may not have. A stopped run's error names the
-stop (`context canceled`), not the signal that ended the tool. jvmup then
-also masks the values that the build definition reads by a literal name:
+jvmup's `:help` configures may not have. A failed Gradle run counts as one
+for each included build or `buildSrc` that Gradle had started to configure
+but that had not reported: one whose settings script failed (Gradle runs
+it with the main build's settings, so the export fails), or one that only
+`:help` configures and that failed after the main build reported (the
+export is kept, with a warning); then only what those builds read is
+masked, not what the main build reads, and the line at the end names them
+(`jvmup: Gradle failed before included build lib reported ...`). A stopped
+run's error names the stop (`context canceled`), not the signal that ended
+the tool. jvmup then also masks the values that the build definition reads
+by a literal name:
 environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 `System.getenv(...)`, `providers.environmentVariable(...)`, Mill's
 `Task.env(...)`), system properties (`sys.props(...)`,
 `System.getProperty(...)`, as `-D` options in `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, `SBT_OPTS`, `GRADLE_OPTS`, `.jvmopts`,
-`.sbtopts`, `org.gradle.jvmargs`, Mill's `mill-jvm-opts` (`.mill-jvm-opts`,
-`.config/mill-jvm-opts` or the build header, each read; `${VAR}` in them
-is not expanded) or a `systemProp.` set them)
+`.sbtopts`, `org.gradle.jvmargs`, Mill's `mill-jvm-opts` and `mill-opts`
+(`.mill-jvm-opts`, `.config/mill-jvm-opts` or the build header, each read,
+with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
+Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
+`appendReplacement` makes it, as Mill passes it, and as it is) or a
+`systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
 `val token: String by project`, and a bare name in a Groovy build script
@@ -1754,7 +1765,9 @@ such as `password = corpPassword`, from the `gradle.properties` of each
 build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
 `-Dorg.gradle.project.<name>`; the
 project's own `version`, `group`, `description`, `status` and `buildDir`
-are left out). The build definition is, for sbt, the `.sbt` files of the
+are left out, and so is a version number that a Groovy script names bare,
+such as `kotlin_version=2.0.21`: numbers joined by dots, then qualifiers
+such as `-RC1`, `.RELEASE` or `-jre`). The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
 the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
 `sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
@@ -1764,11 +1777,19 @@ the builds that its settings scripts include by a literal path
 plugins, and the init scripts of the Gradle user home; for Mill, its
 `*.mill` files, `build.mill.scala`, `build.sc` and the sources of
 `mill-build/`. A value that is an existing file or directory by absolute
-path, or a URL without userinfo, query or fragment, is not masked; a URL
-is masked when a segment of its path may be a token (16 or more letters,
-digits, `-` and `_` with at least one digit, as in
-`https://dl.example/<token>/maven/`). The output, still shown so that a load
-error can be read, ends with a line that says so:
+path, or a URL without userinfo, query or fragment, is not masked; of such
+a URL, a segment of its path that may be a token is masked, wherever it
+appears, and the rest of the URL still shows
+(`https://dl.example/***/maven/`). A segment may be a token when it is
+letters, digits, `-` and `_` that mix letters and digits as a random string
+does: a part between `-` and `_` that changes between letters and digits at
+least twice in 10 or more characters (`a8F3k2Lq9Z`), or at least once in 24
+or more, or parts that together change at least four times in 16 or more
+characters (a UUID). This is a guess: `maven-releases-2024`, `maven2` and
+`log4j` are not tokens, nor is a token of letters only, one shorter than
+10 characters, or one of 16 to 23 that changes once
+(`0123456789abcdefgh`). The output, still shown so that a load error can be
+read, ends with a line that says so:
 
 ```
 jvmup: sbt failed before it reported the repository credentials it resolved; its output is masked with the secrets jvmup reads itself and the values of the environment variables and properties that the build files read by name, and may still show another secret
