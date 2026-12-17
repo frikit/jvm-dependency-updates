@@ -6,6 +6,21 @@ change behaviour.
 
 ## Unreleased
 
+## 0.29.0 — 2026-12-17
+
+### Changed
+
+- Maven: repository requests are retried as Maven's transport does. A
+  request that gets no answer (a connection closed or reset before the
+  answer's headers) is sent 3 more times at once, for Wagon and the
+  native transport alike; the native transport asks HTTP 429 and 503
+  again from Maven 3.9.5 (also 502 and 504 from 3.10.2), after the
+  `Retry-After` or 5, 10 and 15 s, within jvmup's 15 s of waits. The
+  resolver's `retryHandler.*` options (per repository ID too) and
+  Wagon's `maven.wagon.http.retryHandler.count` and
+  `serviceUnavailableRetryStrategy.*` properties are followed. Before,
+  Maven builds were asked once (#78).
+
 ## 0.28.0 — 2026-12-17
 
 ### Changed
