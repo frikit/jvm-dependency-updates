@@ -114,6 +114,26 @@ func TestMavenSettingsFiles(t *testing.T) {
 		{name: "4.0.0-rc-7: quotes kept", maven: true, version: "4.0.0-rc-7",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
 			want: want{user: `build:"a`}},
+		// Maven 4's script expands file name patterns in MAVEN_ARGS, and
+		// 4.0.0-rc-4 and rc-5 run it through eval: quotes and $NAME as on a
+		// command line (observed with the scripts of rc-3, rc-5 and rc-7)
+		// (#115).
+		{name: "4.0.0-rc-7: a pattern", maven: true, version: "4.0.0-rc-7",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/c*.xml`},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-3: a pattern", maven: true, version: "4.0.0-rc-3",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/c?.xml`},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-5: eval", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "a b/s.xml" -gs $G\x.xml`, "G": "g"},
+			want:  want{user: "build:a b/s.xml", global: "build:gx.xml"}},
+		{name: "4.0.0-rc-4: eval, a pattern and a variable that splits", maven: true, version: "4.0.0-rc-4",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `$OPTS conf/*.xml`, "OPTS": "-B -s"},
+			want:  want{user: "build:conf/ci.xml"}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
 			want:  want{user: "home:.m2/settings.xml"}},

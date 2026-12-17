@@ -506,7 +506,8 @@ never names a file you did not name: without `-s`, Maven reads
 and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
 single quotes (`-s "/My Settings/settings.xml"`), which group and are
 removed, nothing else being special; jvmup splits it the same way. The Unix
-script of earlier versions and of Maven 4.0.0-rc-7, and a JAR-based
+script of earlier versions and of Maven 4 (4.0.0-rc-7 and earlier, but
+4.0.0-rc-4 and rc-5), and a JAR-based
 wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
 quotes, so there a path cannot contain one (checked with the scripts of
 Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
@@ -514,13 +515,20 @@ the arguments as it joins those of `.mvn/maven.config` (below): `-s
 "/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
 Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
 rest of the command line, which no file is, and Maven stops. Those
-unquoted scripts (Maven 3 before 3.10.1, and the wrapper's `mvnw`) also
-let the shell expand `*`, `?` and `[...]` in the variable against the
+unquoted scripts (Maven 3 before 3.10.1, Maven 4, and the wrapper's
+`mvnw`) also let the shell expand `*`, `?` and `[...]` in the variable
+against the
 folder Maven runs in: `-s conf/*.xml` names the first file it matches,
 the others following as arguments of their own, leaves out names that
 start with a dot unless the pattern does, and stays as written when it
 matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
+The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
+`eval`: the shell reads it as a command line, quotes and backslashes
+removed, `$NAME` and `${NAME}` replaced from the environment, and file
+name patterns expanded; jvmup does the same, keeping a word with command
+substitution as written (observed with the scripts of 4.0.0-rc-3, rc-4,
+rc-5 and rc-7 running a `java` that printed its arguments).
 
 #### How `.mvn/maven.config` is read
 

@@ -90,22 +90,79 @@ func (e mavenEnv) envArgs(dir string) ([]argToken, string) {
 // mvnw (maven-wrapper 3.3.2, $MAVEN_CONFIG) split at white space (checked
 // with the scripts of Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7,
 // and with Maven 3.9.9 and 3.10.3: MAVEN_ARGS='-s "/a b/s.xml"') (#70).
-// Where the Unix script of Maven 3 or the wrapper splits at white space,
-// the variable is unquoted, so the shell also expands file name patterns
-// in it, against dir (globArgs); 3.10.1's parser does not. Maven 3 then
+// Where the Unix script of Maven 3 or 4 or the wrapper splits at white
+// space, the variable is unquoted, so the shell also expands file name
+// patterns in it, against dir (globArgs); 3.10.1's parser does not. Maven 3 then
 // runs every argument through CleanArgument (cleanTokens) (observed with
 // Maven 3.9.9 and 3.10.3) (#97).
+//
+// Maven 4's Unix script puts MAVEN_ARGS unquoted on java's command line, so
+// it is split at white space and its file name patterns expanded too, except
+// in 4.0.0-rc-4 and rc-5, whose script builds the command as a string with
+// MAVEN_ARGS in it and runs it with eval: the shell parses MAVEN_ARGS as it
+// parses a command line, quotes, backslashes and $NAME included
+// (evalArgs) (the scripts of 4.0.0-alpha-2 to rc-7; observed with rc-3, rc-5
+// and rc-7 running a java that printed its arguments) (#115).
 func (e mavenEnv) splitEnvArgs(s, dir string) []argToken {
 	quotes := !e.config && parsesQuotes(e.version)
-	args := splitMavenArgs(s, e.goos, quotes)
 	maven3 := e.version == "" || version.Compare(e.version, "4.0.0-alpha-1") < 0
-	if e.goos != "windows" && !quotes && (e.config || maven3) {
+	if e.goos != "windows" && !e.config && evalsMavenArgs(e.version) {
+		return evalArgs(s, e.getenv, dir)
+	}
+	args := splitMavenArgs(s, e.goos, quotes)
+	if e.goos != "windows" && !quotes {
 		args = globArgs(args, dir)
 	}
 	if maven3 {
 		args = cleanTokens(args)
 	}
 	return args
+}
+
+// evalsMavenArgs reports whether the Unix mvn script of the Maven version
+// runs MAVEN_ARGS through eval: 4.0.0-rc-4 and rc-5.
+func evalsMavenArgs(mavenVersion string) bool {
+	return mavenVersion == "4.0.0-rc-4" || mavenVersion == "4.0.0-rc-5"
+}
+
+// evalArgs splits s as the shell parses a command line: at unquoted white
+// space, quotes and backslashes removed, $NAME and ${NAME} replaced from
+// getenv; a word without quotes or backslashes is split again at the white
+// space its expansions hold, and its file name patterns are expanded
+// against dir (globArgs). A word jvmup cannot evaluate (command
+// substitution, an unbalanced quote) is kept as written.
+func evalArgs(s string, getenv func(string) string, dir string) []argToken {
+	var out []argToken
+	for {
+		s = strings.TrimLeft(s, " \t\n;")
+		if s == "" {
+			return out
+		}
+		value, n, ok := shellWord(s, getenv)
+		if !ok || n == 0 {
+			n = strings.IndexAny(s, " \t\n")
+			if n < 0 {
+				n = len(s)
+			}
+			value = s[:n]
+			out = append(out, argToken{value, value})
+			s = s[n:]
+			continue
+		}
+		raw := s[:n]
+		s = s[n:]
+		if strings.ContainsAny(raw, `'"\`) {
+			out = append(out, argToken{value, raw})
+			continue
+		}
+		for i, f := range strings.Fields(value) {
+			r := raw
+			if i > 0 {
+				r = ""
+			}
+			out = append(out, globArgs([]argToken{{f, r}}, dir)...)
+		}
+	}
 }
 
 // globArgs expands the file name patterns (*, ? and [...]) in args as sh
