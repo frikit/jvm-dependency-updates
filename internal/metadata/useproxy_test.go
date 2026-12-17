@@ -244,3 +244,81 @@ func TestRestoreUseProxy(t *testing.T) {
 		t.Error("followed without a response")
 	}
 }
+
+// Only a 305 that the repository sent to Ivy over the JDK goes elsewhere:
+// a repository's own Jvmup-Use-Proxy header on another answer is ignored
+// (#70).
+func TestUseProxyMarkerFromRepository(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	for _, client := range []string{model.ClientIvy, ""} {
+		t.Run(client, func(t *testing.T) {
+			proxy, proxied := useProxyHost(t, metadataAnswer)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("next") == "" {
+					w.Header().Set(useProxyHeader, proxy)
+					w.Header().Set(useProxyLocHeader, "http://"+proxy)
+					http.Redirect(w, r, r.URL.Path+"?next=1", http.StatusFound)
+					return
+				}
+				io.WriteString(w, useProxyMetadata)
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant"})
+			got, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: client}, "g", "a")
+			if err != nil || !slices.Equal(got, []string{"1.0"}) {
+				t.Errorf("versions %q, %v", got, err)
+			}
+			if p := proxied(); len(p) != 0 {
+				t.Errorf("the named host got %+v", p)
+			}
+		})
+	}
+}
+
+// The request after a 305 goes to a host the answer named, without the
+// repository's own headers either (#70).
+func TestUseProxyDropsRepositoryHeaders(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	var mu sync.Mutex
+	var tokens []string
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			r, err := http.ReadRequest(bufio.NewReader(conn))
+			if err == nil {
+				mu.Lock()
+				tokens = append(tokens, "proxy:"+r.Header.Get("X-Token"))
+				mu.Unlock()
+				metadataAnswer(conn, r)
+			}
+			conn.Close()
+		}
+	}()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		tokens = append(tokens, "origin:"+r.Header.Get("X-Token"))
+		mu.Unlock()
+		w.Header().Set("Location", "http://"+l.Addr().String())
+		w.WriteHeader(http.StatusUseProxy)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Host: host, Headers: map[string]string{"X-Token": "t0ken"}, Source: "test"}}}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: build})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}, "g", "a"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(tokens, []string{"origin:t0ken", "proxy:"}) {
+		t.Errorf("X-Token: %q", tokens)
+	}
+}

@@ -255,11 +255,16 @@ func (c *Client) init() {
 		// a token in the query would reach the next origin. The build
 		// tools' Java clients send none, and neither does jvmup.
 		req.Header.Del("Referer")
-		if followUseProxy(req) {
-			return nil
-		}
 		first := via[0].URL
 		sent, _ := req.Context().Value(sentKey{}).(server)
+		if followUseProxy(req) {
+			// Nor the repository's own headers (tokens), to a host the
+			// answer named.
+			for name := range sent.headers {
+				req.Header.Del(name)
+			}
+			return nil
+		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
 		// Ivy over the JDK, in Ant, Grape and sbt (whose Ivy registers no
 		// URL handler of its own): HttpURLConnection follows only 300 to
@@ -386,9 +391,14 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp.StatusCode = http.StatusFound
 		}
 	}
-	// And a 305 Use Proxy (asUseProxy) (#70).
-	if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); err == nil && repo.Client == model.ClientIvy {
-		asUseProxy(req, resp)
+	// And a 305 Use Proxy (asUseProxy) (#70); a repository's own
+	// headers of those names never count.
+	if err == nil {
+		resp.Header.Del(useProxyHeader)
+		resp.Header.Del(useProxyLocHeader)
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); repo.Client == model.ClientIvy {
+			asUseProxy(req, resp)
+		}
 	}
 	return resp, err
 }
