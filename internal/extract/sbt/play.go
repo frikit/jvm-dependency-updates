@@ -300,14 +300,21 @@ type playSource struct {
 // on Windows), so a file is read once whatever path names it.
 func playSources(dir string, bases []string) []playSource {
 	var files []playSource
-	var seen []os.FileInfo
+	type read struct {
+		info   os.FileInfo
+		folder string
+	}
+	var seen []read
 	add := func(path string, src playSource) {
 		info, err := os.Stat(path)
+		// A file linked into two project folders is each one's.
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile ||
-			slices.ContainsFunc(seen, func(s os.FileInfo) bool { return os.SameFile(s, info) }) {
+			slices.ContainsFunc(seen, func(r read) bool {
+				return os.SameFile(r.info, info) && (r.folder == src.folder || sameFolder(r.folder, src.folder))
+			}) {
 			return
 		}
-		seen = append(seen, info)
+		seen = append(seen, read{info, src.folder})
 		if data, err := os.ReadFile(path); err == nil {
 			src.text = string(data)
 			files = append(files, src)
@@ -348,7 +355,7 @@ func playSources(dir string, bases []string) []playSource {
 
 // sameFolder reports whether the folders a and b are one, whatever paths
 // name them: /var and /private/var on macOS, a short (8.3) name or another
-// case on Windows.
+// case on Windows. "" is no folder.
 func sameFolder(a, b string) bool {
 	if a == "" || b == "" {
 		return false
@@ -444,6 +451,8 @@ type playBlock struct {
 	start, end, parent int
 	name               string
 	kind               byte
+	// head is a template's head: object P extends AutoPlugin.
+	head string
 }
 
 // playImportClause is one import: from the path qual, the names it gives
@@ -453,6 +462,9 @@ type playImportClause struct {
 	qual      []string
 	names     map[string]string
 	wildcard  bool
+	// selected are the names a selector imports, renames or hides
+	// ({a => b, c => _, _}): the wildcard does not bring them.
+	selected map[string]bool
 }
 
 // playStmt is a top-level statement of a .sbt file and the projects
@@ -463,7 +475,7 @@ type playStmt struct {
 }
 
 // packageClause matches a package clause (not a package object).
-var packageClause = regexp.MustCompile(`(?m)^[ \t]*package[ \t]+([A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\.[ \t]*[A-Za-z_][A-Za-z0-9_]*)*)[ \t]*;?[ \t]*$`)
+var packageClause = regexp.MustCompile(`(?m)^[ \t]*package[ \t]+([A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\.[ \t]*[A-Za-z_][A-Za-z0-9_]*)*)[ \t]*;?[ \t]*\r?$`)
 
 var importKeyword = regexp.MustCompile(`\bimport\b`)
 
@@ -524,7 +536,7 @@ var importAs = regexp.MustCompile(`^[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*)`)
 func parseImport(s string, i int) []playImportClause {
 	var out []playImportClause
 	for {
-		c := playImportClause{names: map[string]string{}}
+		c := playImportClause{names: map[string]string{}, selected: map[string]bool{}}
 		var path []string
 		i = skipBlank(s, i, true)
 	selectors:
@@ -536,10 +548,13 @@ func parseImport(s string, i int) []playImportClause {
 					return out
 				}
 				for _, part := range strings.Split(s[i+1:i+end], ",") {
-					switch from, to := renamed(part); {
-					case from == "_" || from == "*":
+					from, to := renamed(part)
+					if from == "_" || from == "*" {
 						c.wildcard = true
-					case to != "_" && from != "given" && validIdent(from) && validIdent(to):
+						continue
+					}
+					c.selected[from] = true
+					if to != "_" && from != "given" && validIdent(from) && validIdent(to) {
 						c.names[to] = from
 					}
 				}
@@ -593,7 +608,7 @@ var templateHead = regexp.MustCompile(`\b(object|class|trait|enum)\s+([A-Za-z_][
 
 // indentedTemplate matches the head of a Scala 3 object, class or trait
 // with an indented body: object Versions:
-var indentedTemplate = regexp.MustCompile(`(?m)^([ \t]*)(?:[a-z]+[ \t]+)*(object|class|trait|enum)[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b[^\n={]*:[ \t]*$`)
+var indentedTemplate = regexp.MustCompile(`(?m)^([ \t]*)(?:[a-z]+[ \t]+)*(object|class|trait|enum)[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b[^\n={]*:[ \t]*\r?$`)
 
 // playBlocks returns the bodies of s, a source without the text of its
 // literals, with their parents.
@@ -606,7 +621,7 @@ func playBlocks(s string) []playBlock {
 		case '{':
 			b := playBlock{start: i, end: len(s), kind: 'b'}
 			if m := templateHead.FindStringSubmatch(s[from:i]); m != nil {
-				b.name, b.kind = m[2], 't'
+				b.name, b.kind, b.head = m[2], 't', m[0]
 				if m[1] == "object" {
 					b.kind = 'o'
 				}
@@ -646,7 +661,7 @@ func playBlocks(s string) []playBlock {
 			}
 			end = next
 		}
-		b := playBlock{start: m[1], end: end, name: s[m[6]:m[7]], kind: 't'}
+		b := playBlock{start: m[1], end: end, name: s[m[6]:m[7]], kind: 't', head: s[m[0]:m[1]]}
 		if s[m[4]:m[5]] == "object" {
 			b.kind = 'o'
 		}
@@ -737,8 +752,9 @@ func (f *playFile) gives(o, mod int) bool {
 // line before continues an expression.
 func sbtStatements(s string) [][2]int {
 	var out [][2]int
-	depth, start := 0, 0
-	var last byte
+	depth, start := 0, skipBlank(s, 0, true)
+	// last and prev are the last two bytes that are not blank.
+	var last, prev byte
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; c {
 		case '(', '[', '{':
@@ -750,7 +766,9 @@ func sbtStatements(s string) [][2]int {
 				continue
 			}
 			j := skipBlank(s, i, true)
-			if j == len(s) || strings.IndexByte(".%+-*/|&=<>:,", s[j]) >= 0 || last != 0 && strings.IndexByte("=,(.%+-*/|&<>:[{", last) >= 0 {
+			// A line that ends in .* is a Scala 3 wildcard import.
+			wildcard := last == '*' && prev == '.'
+			if j == len(s) || strings.IndexByte(".%+-*/|&=<>:,", s[j]) >= 0 || !wildcard && last != 0 && strings.IndexByte("=,(.%+-*/|&<>:[{", last) >= 0 {
 				continue
 			}
 			if strings.TrimSpace(s[start:i]) != "" {
@@ -760,7 +778,7 @@ func sbtStatements(s string) [][2]int {
 			continue
 		}
 		if c := s[i]; c != ' ' && c != '\t' && c != '\r' && c != '\n' {
-			last = c
+			prev, last = last, c
 		}
 	}
 	if strings.TrimSpace(s[start:]) != "" {
@@ -771,7 +789,7 @@ func sbtStatements(s string) [][2]int {
 
 // projectDef matches a statement that defines a project: lazy val core =
 // project, (project in file("x")), Project("id", file("x")).
-var projectDef = regexp.MustCompile(`^(?:lazy\s+)?val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*Project\s*)?=\s*(?:\(\s*)*(?:(project)\b|Project\s*(?:\.\s*apply\s*)?\(\s*(?:id\s*=\s*)?)`)
+var projectDef = regexp.MustCompile(`^(?:lazy\s+)?val\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)\s*(?::\s*Project\s*)?=\s*(?:\(\s*)*(?:(project)\b|Project\s*(?:\.\s*apply\s*)?\(\s*(?:id\s*=\s*)?)`)
 
 // projectID matches the id of Project("id", ...).
 var projectID = regexp.MustCompile(`^"([^"\\]*)"\s*,`)
@@ -786,7 +804,7 @@ var buildScope = regexp.MustCompile(`\b(?:ThisBuild|Global|Zero|inThisBuild|inSc
 
 // scopeAxis matches a scope axis that may be a project: core / key, key in
 // core (sbt 1).
-var scopeAxis = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*/|\bin\s+([A-Za-z_][A-Za-z0-9_]*)`)
+var scopeAxis = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_]*)|` + "(`[^`\n]+`)" + `)\s*/|\bin\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)`)
 
 // attribute splits each .sbt file that sbt loads for a folder into its
 // statements and sets the projects (modules, indexes of raw's) each gives
@@ -812,7 +830,7 @@ func attribute(files []playFile, raw *rawExport, modules []int) {
 		for _, se := range sbtStatements(f.mask) {
 			f.stmts = append(f.stmts, playStmt{start: se[0], end: se[1]})
 			if m := projectDef.FindStringSubmatch(f.mask[se[0]:se[1]]); m != nil {
-				projects[m[1]] = true
+				projects[strings.Trim(m[1], "`")] = true
 			}
 		}
 	}
@@ -827,11 +845,14 @@ func attribute(files []playFile, raw *rawExport, modules []int) {
 		for j := range f.stmts {
 			s := &f.stmts[j]
 			text := f.mask[s.start:s.end]
-			if buildScope.MatchString(text) || slices.ContainsFunc(scopeAxis.FindAllStringSubmatch(text, -1), func(m []string) bool { return projects[m[1]] || projects[m[2]] }) {
+			if buildScope.MatchString(text) || slices.ContainsFunc(scopeAxis.FindAllStringSubmatch(text, -1), func(m []string) bool {
+				// A quoted name is a project's, or one jvmup cannot tell.
+				return projects[m[1]] || m[2] != "" || projects[strings.Trim(m[3], "`")] || strings.HasPrefix(m[3], "`")
+			}) {
 				continue
 			}
 			if m := projectDef.FindStringSubmatchIndex(text); m != nil {
-				id := text[m[2]:m[3]]
+				id := strings.Trim(text[m[2]:m[3]], "`")
 				if m[4] < 0 {
 					// Project("id", ...): the id is a literal.
 					lit := projectID.FindStringSubmatch(f.lits[s.start+m[1]:])
@@ -1001,6 +1022,68 @@ func (s *playSrc) resolveDef(i int) (string, bool) {
 	return v, ok
 }
 
+// isPlay reports whether the path qual names Play's play.core.PlayVersion:
+// in full, or as PlayVersion where no object of the sources outside
+// play.core has that name.
+func (s *playSrc) isPlay(qual []string) bool {
+	if len(qual) > 0 && qual[0] == "_root_" {
+		qual = qual[1:]
+	}
+	if slices.Equal(qual, []string{"play", "core", "PlayVersion"}) {
+		return true
+	}
+	if !slices.Equal(qual, []string{"PlayVersion"}) {
+		return false
+	}
+	for _, f := range s.files {
+		for b, k := range f.blocks {
+			if path, ok := f.owner(b); ok && k.kind == 'o' && k.name == "PlayVersion" && !slices.Equal(path, []string{"play", "core", "PlayVersion"}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// qualified returns the defs that the path qual and name, at offset at of
+// file f, names: first those of an object that a visible wildcard import,
+// an enclosing object or the top level brings by that path, else any
+// object whose path ends with qual.
+func (s *playSrc) qualified(f, at int, qual []string, name string) []playCand {
+	file := &s.files[f]
+	var prefixes [][]string
+	for _, c := range file.visible(at) {
+		if c.wildcard && !c.selected[qual[0]] {
+			prefixes = append(prefixes, c.qual)
+		}
+	}
+	for b := file.blockAt(at); b >= 0; b = file.blocks[b].parent {
+		if path, ok := file.owner(b); ok && file.blocks[b].kind == 'o' {
+			prefixes = append(prefixes, path)
+		}
+	}
+	prefixes = append(prefixes, file.pkg, nil)
+	cands := s.members(f, qual, name)
+	var exact []playCand
+	for _, c := range cands {
+		path := s.defs[c.def].path
+		if slices.ContainsFunc(prefixes, func(p []string) bool { return slices.Equal(path, slices.Concat(p, qual)) }) {
+			exact = append(exact, c)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return cands
+}
+
+// autoImport reports whether block b is the autoImport object of an
+// AutoPlugin, whose members sbt imports into .sbt files.
+func (f *playFile) autoImport(b int) bool {
+	k := f.blocks[b]
+	return k.name == "autoImport" && k.kind == 'o' && k.parent >= 0 && f.blocks[k.parent].kind == 'o' && strings.Contains(f.blocks[k.parent].head, "AutoPlugin")
+}
+
 // members returns the defs named name in the object that the path qual
 // names, as seen from file f: a .sbt file's own are only its own.
 func (s *playSrc) members(f int, qual []string, name string) []playCand {
@@ -1043,11 +1126,11 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 				break
 			}
 		}
-		if qual[len(qual)-1] == "PlayVersion" {
+		if s.isPlay(qual) {
 			_, ok := s.constants[name]
 			return name, ok
 		}
-		return s.agree(s.members(f, qual, name))
+		return s.agree(s.qualified(f, at, qual, name))
 	}
 	for b := file.blockAt(at); ; b = file.blocks[b].parent {
 		var cands []playCand
@@ -1069,7 +1152,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	for _, c := range visible {
 		if from, ok := c.names[name]; ok {
 			named = true
-			if c.qual[len(c.qual)-1] == "PlayVersion" {
+			if s.isPlay(c.qual) {
 				cands = append(cands, playCand{constant: from, def: -1})
 			} else {
 				cands = append(cands, s.members(f, c.qual, from)...)
@@ -1081,10 +1164,10 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		return s.agree(cands)
 	}
 	for _, c := range visible {
-		if !c.wildcard {
+		if !c.wildcard || c.selected[name] {
 			continue
 		}
-		if c.qual[len(c.qual)-1] == "PlayVersion" {
+		if s.isPlay(c.qual) {
 			if _, ok := s.constants[name]; ok {
 				cands = append(cands, playCand{constant: name, def: -1})
 			}
@@ -1101,7 +1184,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		if !other.scala || d.file == f || !d.member {
 			continue
 		}
-		if d.block < 0 || !file.scala && other.blocks[d.block].name == "autoImport" {
+		if d.block < 0 || !file.scala && other.autoImport(d.block) {
 			cands = append(cands, playCand{def: i})
 		}
 	}

@@ -108,18 +108,23 @@ folder), without comments, and follows each declaration of the module
 
 Names are looked up as Scala and sbt bind them:
 
+* `PlayVersion` is Play's `play.core.PlayVersion` only: in full, imported
+  from `play.core`, or by its name where no object of the sources outside
+  `play.core` has that name;
 * a path names a member of that object of the sources: `Versions.pekko`
   is the `pekko` of `object Versions` (also nested, in a package, or
-  imported or renamed: `import build.{Versions => V}`), not another
+  imported or renamed: `import build.{Versions => V}`; after
+  `import A._`, `A.Versions` before any other `Versions`), not another
   object's `pekko`; a member of a class or trait, or of an object that is
   not in the sources, is not followed;
 * a plain name is, in this order, a `val` or `def` of the block around it
   (hiding the imports), a name imported by name, a member that a wildcard
   import brings (`import play.core.PlayVersion._`, `import Deps._` for an
-  object of the sources), or, in a `.sbt` file, a member of a plugin's
-  `autoImport` object (which sbt imports) or a top-level definition of a
-  Scala 3 `.scala` file. A `val` of another object or block does not
-  hide an import;
+  object of the sources; not a name its selector renames or hides, as in
+  `import Deps.{pekko => _, _}`), or, in a `.sbt` file, a member of the
+  `autoImport` object of an `AutoPlugin` (which sbt imports) or a
+  top-level definition of a Scala 3 `.scala` file. A `val` of another
+  object or block does not hide an import;
 * imports hold in the block they are in, after them; sbt applies a `.sbt`
   file's top-level imports to all of it. The `val`s of a `.sbt` file are
   that file's only (observed with sbt 1.11.7);
@@ -130,11 +135,12 @@ Names are looked up as Scala and sbt bind them:
 A declaration counts for the projects whose settings it may be, as sbt
 gives them (observed with sbt 1.11.7): a project definition
 (`lazy val api = project.settings(...)`, `Project("api", file("api"))`)
-its own project's, in any `.sbt` file; any other statement of a `.sbt`
+its own project's, in any `.sbt` file (a quoted name too:
+`` lazy val `web-app` = project ``); any other statement of a `.sbt`
 file the project's based in that folder (the root project's for the
 build's folder). A statement that names the build or another project's
 scope (`ThisBuild`, `inThisBuild`, `Global`, `web / libraryDependencies`,
-`ProjectRef`, ...), a `val` or `def` that other statements may use
+`` `web-app` / libraryDependencies ``, `ProjectRef`, ...), a `val` or `def` that other statements may use
 (`val common = Seq(...)`), the files of `project/` and anything else jvmup
 cannot place count for every project of the build. A module is managed
 only when all the declarations that count for its project and can give it
