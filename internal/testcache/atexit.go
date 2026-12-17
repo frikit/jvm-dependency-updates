@@ -34,22 +34,36 @@ func init() {
 	// Ctrl-C reaches the whole process group: the child outlives the test
 	// process it waits for.
 	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	// While the child holds the record, a sweep leaves it alone.
-	held, _ := holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY)
+	runChild(rec, os.Stdin, time.Second)
+	os.Exit(0)
+}
+
+// runChild is the child of RemoveAtExit: it removes what its test process
+// registers on in (removeAfter), sweeps the other records next to rec, and
+// removes rec. Only a record it can hold, in a folder of this user's
+// (atExitName), is swept next to and removed: atExitEnv names it.
+func runChild(rec string, in io.Reader, pause time.Duration) {
+	var held *os.File
+	if filepath.IsAbs(rec) && filepath.Base(filepath.Dir(rec)) == atExitName && ownFolder(filepath.Dir(rec)) == nil {
+		// While the child holds the record, a sweep leaves it alone.
+		held, _ = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY)
+	}
 	swept := make(chan struct{})
 	go func() {
-		sweep(filepath.Dir(rec), rec, time.Now())
+		if held != nil {
+			sweep(filepath.Dir(rec), rec, time.Now())
+		}
 		close(swept)
 	}()
-	removeAfter(os.Stdin, time.Second)
+	removeAfter(in, pause)
 	<-swept
-	if held != nil {
-		held.Close()
+	if held == nil {
+		return
 	}
+	held.Close()
 	// On Windows the copy of the test binary this child runs stays: the
 	// test process removes it after StopAtExit, else the next sweep.
 	os.RemoveAll(rec)
-	os.Exit(0)
 }
 
 // atExitEntry is what RemoveAtExit sends its child: the matches of Pattern
@@ -192,7 +206,7 @@ func ownFolder(dir string) error {
 	if err != nil {
 		return err
 	}
-	if !fi.IsDir() || !owned(fi) {
+	if !fi.IsDir() || !owned(dir, fi) {
 		return fmt.Errorf("%s is not a folder of this user's only", dir)
 	}
 	return nil
@@ -290,10 +304,12 @@ func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
 
 // sweep removes the record folders in base, other than own, of test
 // processes that have ended with their child (both killed): the matches of
-// what they registered, once, and then the records. A record still held,
-// or made less than sweepGrace before now (its process may not hold it
-// yet), is left alone; one without an entries file (its child could not
-// remove the copy of the test binary it ran) is removed.
+// what they registered, once, and then the records. A record still held
+// (also by another sweep), or made less than sweepGrace before now (its
+// process may not hold it yet), is left alone; one without an entries file
+// (its child could not remove the copy of the test binary it ran) is
+// removed. An entries file that a sweep claimed but did not finish
+// (entries.claimed-*) is claimed again.
 func sweep(base, own string, now time.Time) {
 	des, _ := os.ReadDir(base)
 	for _, de := range des {
@@ -302,18 +318,21 @@ func sweep(base, own string, now time.Time) {
 		if rec == own || err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < sweepGrace {
 			continue
 		}
-		entries := filepath.Join(rec, entriesFile)
-		if _, err := os.Lstat(entries); errors.Is(err, fs.ErrNotExist) {
+		entries, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		if len(entries) == 0 {
 			os.RemoveAll(rec)
 			continue
 		}
-		f, ok := claimRecord(entries)
+		f, ok := claimRecord(entries[0])
 		if !ok {
 			continue
 		}
 		list, _ := readEntries(f)
-		f.Close()
 		removeEntries(list, true, 0)
+		// Under the claim: another sweep finds nothing left to claim (on
+		// Windows the claimed file goes with the folder, below).
+		os.Remove(f.Name())
+		f.Close()
 		os.RemoveAll(rec)
 	}
 }

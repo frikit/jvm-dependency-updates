@@ -3,8 +3,12 @@
 package testcache
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 )
 
 // Without flock (Windows) the shared cache is used but never pruned: the
@@ -25,14 +29,15 @@ func holdRecord(path string, flag int) (*os.File, error) {
 	return os.OpenFile(path, flag, 0o600)
 }
 
-// claimRecord renames a record's entries file, which Windows refuses while
-// the test process or its child has it open, and opens it: both have ended.
-// Elsewhere records are never claimed.
+// claimRecord renames a record's entries file (or one a sweep claimed but
+// did not finish), which Windows refuses while the test process, its child
+// or another sweep has it open, and opens it: they have ended. Elsewhere
+// records are never claimed.
 func claimRecord(path string) (*os.File, bool) {
 	if runtime.GOOS != "windows" {
 		return nil, false
 	}
-	claimed := path + ".claimed"
+	claimed := filepath.Join(filepath.Dir(path), fmt.Sprintf("%s.claimed-%d-%d", entriesFile, os.Getpid(), time.Now().UnixNano()))
 	if os.Rename(path, claimed) != nil {
 		return nil, false
 	}
@@ -40,5 +45,14 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, err == nil
 }
 
-// owned: the temp folder is the user's own on Windows.
-func owned(os.FileInfo) bool { return true }
+// owned reports whether dir is in this user's profile folder, which only
+// the user may write to: Windows has no file owner os.FileInfo shows, and a
+// temp folder (TEMP) may be pointed elsewhere, such as at a shared folder.
+func owned(dir string, _ os.FileInfo) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	rel, err := filepath.Rel(home, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}

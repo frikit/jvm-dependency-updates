@@ -53,8 +53,9 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, true
 }
 
-// owned reports whether this user owns fi and nobody else may write to it.
-func owned(fi os.FileInfo) bool {
+// owned reports whether this user owns dir (fi) and nobody else may write
+// to it.
+func owned(dir string, fi os.FileInfo) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	return ok && int(st.Uid) == os.Getuid() && fi.Mode().Perm()&0o022 == 0
 }

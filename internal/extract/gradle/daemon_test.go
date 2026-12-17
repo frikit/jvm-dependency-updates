@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,8 +52,8 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	// JVM options of the developer's that would point Gradle at another
 	// Gradle user home or daemon registry, the developer's own.
 	for _, name := range []string{"GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"} {
-		if opts := os.Getenv(name); withoutGradleHomes(opts) != opts {
-			t.Setenv(name, withoutGradleHomes(opts))
+		if opts := os.Getenv(name); withoutGradleHomes(name, opts) != opts {
+			t.Setenv(name, withoutGradleHomes(name, opts))
 		}
 	}
 	// A daemon that is left anyway stops itself after a minute.
@@ -129,23 +130,99 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	}
 }
 
+// gradleHomeProperties choose a Gradle user home or daemon registry.
+var gradleHomeProperties = []string{"-Dgradle.user.home=", "-Dorg.gradle.daemon.registry.base="}
+
 // withoutGradleHomes drops the options that choose a Gradle user home or
-// daemon registry from JVM options, each whole argument as Gradle's start
-// script splits them (quotes group), the others kept as written (#72).
-func withoutGradleHomes(opts string) string {
-	return testcache.WithoutProperties(opts, "-Dgradle.user.home=", "-Dorg.gradle.daemon.registry.base=")
+// daemon registry from the JVM options in the environment variable name,
+// each whole argument, the others kept as written (#72). Gradle's start
+// script splits GRADLE_OPTS and JAVA_OPTS as xargs does (gradleArgs); the
+// JVM splits the others (testcache.WithoutProperties).
+func withoutGradleHomes(name, opts string) string {
+	if name != "GRADLE_OPTS" && name != "JAVA_OPTS" {
+		return testcache.WithoutProperties(opts, gradleHomeProperties...)
+	}
+	var kept []string
+	dropped := false
+	for _, arg := range gradleArgs(opts) {
+		if slices.ContainsFunc(gradleHomeProperties, func(p string) bool { return strings.HasPrefix(arg.value, p) }) {
+			dropped = true
+			continue
+		}
+		kept = append(kept, arg.raw)
+	}
+	if !dropped {
+		return opts
+	}
+	return strings.Join(kept, " ")
 }
 
-// A quoted option value with several spaces in a row keeps them, and a
-// quoted Gradle user home with a space goes whole: Gradle 9.9.4's start
-// script passes -Dfoo="a   b" as -Dfoo=a   b (#72).
-func TestWithoutGradleHomes(t *testing.T) {
-	opts := `-Dfoo="a   b" "-Dgradle.user.home=/x y" -Dorg.gradle.daemon.registry.base=/r -Xmx1g`
-	if got, want := withoutGradleHomes(opts), `-Dfoo="a   b" -Xmx1g`; got != want {
-		t.Errorf("got %q, want %q", got, want)
+// gradleArg is an argument as written (raw) and as passed to the JVM.
+type gradleArg struct{ raw, value string }
+
+// gradleArgs splits options as Gradle's Unix start script does, with
+// xargs: at blanks outside quotes; a backslash outside quotes takes the
+// next character as it is; inside single or double quotes every character
+// is taken as it is.
+func gradleArgs(opts string) []gradleArg {
+	var args []gradleArg
+	var value strings.Builder
+	start, quote, escaped := -1, rune(0), false
+	for i, r := range opts {
+		switch {
+		case escaped:
+			value.WriteRune(r)
+			escaped = false
+			continue
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				value.WriteRune(r)
+			}
+			continue
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
+			if start >= 0 {
+				args = append(args, gradleArg{opts[start:i], value.String()})
+				start = -1
+				value.Reset()
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+		switch r {
+		case '\\':
+			escaped = true
+		case '"', '\'':
+			quote = r
+		default:
+			value.WriteRune(r)
+		}
 	}
-	if got := withoutGradleHomes(`-Dfoo="a   b"`); got != `-Dfoo="a   b"` {
-		t.Errorf("changed %q", got)
+	if start >= 0 {
+		args = append(args, gradleArg{opts[start:], value.String()})
+	}
+	return args
+}
+
+// A quoted option value with several spaces in a row keeps them, a quoted
+// or backslash-escaped Gradle user home with a space goes whole, and an
+// escaped quote does not hide the daemon registry: Gradle 9.9.4's start
+// script passes -Dfoo="a   b" as -Dfoo=a   b, -Dgradle.user.home=/my\ home
+// as one argument and -Da=b\"c as -Da=b"c (#72).
+func TestWithoutGradleHomes(t *testing.T) {
+	for _, tc := range []struct{ name, opts, want string }{
+		{"GRADLE_OPTS", `-Dfoo="a   b" "-Dgradle.user.home=/x y" -Dorg.gradle.daemon.registry.base=/r -Xmx1g`, `-Dfoo="a   b" -Xmx1g`},
+		{"GRADLE_OPTS", `-Dgradle.user.home=/my\ home -Xmx1g`, `-Xmx1g`},
+		{"JAVA_OPTS", `-Da=b\"c -Dorg.gradle.daemon.registry.base=/r`, `-Da=b\"c`},
+		{"GRADLE_OPTS", `-Dfoo="a   b"`, `-Dfoo="a   b"`},
+		{"JAVA_TOOL_OPTIONS", `-Dfoo="a   b"  "-Dgradle.user.home=/x y"`, `-Dfoo="a   b"`},
+	} {
+		if got := withoutGradleHomes(tc.name, tc.opts); got != tc.want {
+			t.Errorf("%s=%q: got %q, want %q", tc.name, tc.opts, got, tc.want)
+		}
 	}
 }
 

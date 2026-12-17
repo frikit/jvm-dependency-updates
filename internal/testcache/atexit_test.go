@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -153,7 +152,7 @@ func TestRemoveAtExitBadPattern(t *testing.T) {
 func useBase(t *testing.T) string {
 	t.Helper()
 	StopAtExit()
-	base := filepath.Join(t.TempDir(), "at-exit")
+	base := filepath.Join(t.TempDir(), atExitName)
 	old := atExitBase
 	atExitBase = func() string { return base }
 	t.Cleanup(func() {
@@ -228,6 +227,49 @@ func TestAtExitBase(t *testing.T) {
 	}
 }
 
+// The child sweeps and removes only a record it can hold in a folder named
+// for this user's records: a stray or old JVMUP_TESTCACHE_AT_EXIT value
+// ("1") removes nothing next to it.
+func TestRunChildForeignRecord(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * sweepGrace)
+	sibling := filepath.Join(dir, "unrelated")
+	mkdirs(t, sibling)
+	os.Chtimes(sibling, old, old)
+	target := filepath.Join(dir, "target")
+	mkdirs(t, target)
+	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+	t.Chdir(dir)
+	for _, rec := range []string{"1", filepath.Join(dir, "rec")} {
+		mkdirs(t, filepath.Join(dir, "rec"))
+		runChild(rec, strings.NewReader(string(line)+"\n{\"Done\":true}\n"), time.Millisecond)
+		if !exists(sibling) || !exists(filepath.Join(dir, "rec")) {
+			t.Fatalf("%q: removed a folder next to it or the record", rec)
+		}
+		if exists(target) {
+			t.Errorf("%q: kept what was registered", rec)
+		}
+		mkdirs(t, target)
+	}
+	// A record of this user's is swept next to and removed.
+	base := filepath.Join(dir, atExitName)
+	rec := filepath.Join(base, "rec")
+	mkdirs(t, rec)
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rec, entriesFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(base, "stale")
+	mkdirs(t, stale)
+	os.Chtimes(stale, old, old)
+	runChild(rec, strings.NewReader(""), time.Millisecond)
+	if exists(rec) || exists(stale) {
+		t.Errorf("kept the record (%v) or a stale one (%v)", exists(rec), exists(stale))
+	}
+}
+
 // The record folder is only this user's: a sweep removes what the records
 // in it list.
 func TestRemoveAtExitForeignBase(t *testing.T) {
@@ -296,6 +338,12 @@ func TestSweep(t *testing.T) {
 	defer f.Close()
 	youngRec, youngTarget := record("young", now)
 	ownRec, ownTarget := record("own", old)
+	// A sweep that was killed after it claimed the entries file.
+	claimedRec, claimedTarget := record("claimed", old)
+	if err := os.Rename(filepath.Join(claimedRec, entriesFile), filepath.Join(claimedRec, entriesFile+".claimed-1-1")); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(claimedRec, old, old)
 	// A child on Windows could not remove the copy of the test binary it
 	// ran, only its entries.
 	leftRec := filepath.Join(base, "left")
@@ -303,7 +351,7 @@ func TestSweep(t *testing.T) {
 	os.Chtimes(leftRec, old, old)
 
 	sweep(base, ownRec, now)
-	for _, gone := range []string{deadRec, deadTarget, leftRec} {
+	for _, gone := range []string{deadRec, deadTarget, leftRec, claimedRec, claimedTarget} {
 		if exists(gone) {
 			t.Errorf("kept %s", gone)
 		}
@@ -331,30 +379,13 @@ func TestBothKilled(t *testing.T) {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	var pid int
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		data, err := os.ReadFile(filepath.Join(work, "child"))
-		if err == nil {
-			if pid, err = strconv.Atoi(string(data)); err != nil {
-				t.Fatal(err)
-			}
-			break
-		}
+	for end := time.Now().Add(20 * time.Second); !exists(filepath.Join(work, "ready")); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatal("the helper started no child")
+			t.Fatal("the helper did not kill its child")
 		}
-	}
-	child, err := os.FindProcess(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The child first: it would clean up after the helper.
-	if err := child.Kill(); err != nil {
-		t.Fatal(err)
 	}
 	cmd.Process.Kill()
 	cmd.Wait()
-	waitGone(t, child)
 	target := filepath.Join(work, "target")
 	recs := records(t, base)
 	if !exists(target) || len(recs) != 1 {
@@ -376,20 +407,6 @@ func TestBothKilled(t *testing.T) {
 	}
 }
 
-// waitGone waits until p, killed, has ended.
-func waitGone(t *testing.T, p *os.Process) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		p.Wait()
-		return
-	}
-	for end := time.Now().Add(20 * time.Second); p.Signal(syscall.Signal(0)) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("process %d still runs", p.Pid)
-		}
-	}
-}
-
 func TestBothKilledHelper(t *testing.T) {
 	work := os.Getenv("JVMUP_TESTCACHE_KILLED")
 	if work == "" {
@@ -402,7 +419,17 @@ func TestBothKilledHelper(t *testing.T) {
 	if err := RemoveAtExit(target, "."); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(work, "child"), []byte(strconv.Itoa(atExit.cmd.Process.Pid)), 0o644); err != nil {
+	// The child first, as it would clean up after the helper; waited for,
+	// so that it has ended before the helper is killed.
+	if err := atExit.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	atExit.cmd.Wait()
+	ready := filepath.Join(work, "ready")
+	if err := os.WriteFile(ready+".new", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ready+".new", ready); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Hour)
@@ -430,7 +457,7 @@ func TestPrivateCacheAfterTimeout(t *testing.T) {
 	}
 	// The child removes its record, except, on Windows, the copy of the
 	// test binary it runs: that goes once the child has ended.
-	recBase := filepath.Join(base, "at-exit")
+	recBase := filepath.Join(base, atExitName)
 	kept := func() bool {
 		if exists(cache) {
 			return true
@@ -455,7 +482,7 @@ func TestPrivateCacheHelper(t *testing.T) {
 		t.Skip("run by TestPrivateCacheAfterTimeout")
 	}
 	tempBases = func() []string { return []string{base} }
-	atExitBase = func() string { return filepath.Join(base, "at-exit") }
+	atExitBase = func() string { return filepath.Join(base, atExitName) }
 	copyTestBinary = true
 	env := map[string]string{}
 	get, set := fakeEnv(env)
