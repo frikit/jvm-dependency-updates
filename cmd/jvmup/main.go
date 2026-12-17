@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
@@ -272,7 +273,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer errOut.Close()
 	stderr = errOut
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Ctrl-C, SIGTERM and a hangup cancel the export, which stops the build
+	// tool: Mill runs in a process group of its own, which the signals a
+	// terminal sends to jvmup's group do not reach (#83). A hangup that is
+	// ignored (nohup) stays ignored: Notify would turn it on again.
+	stops := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		stops = append(stops, syscall.SIGHUP)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), stops...)
 	defer cancel()
 
 	var p *model.Project

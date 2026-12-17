@@ -121,6 +121,53 @@ func daemonProcess(t *testing.T, dir string) string {
 	return strings.TrimPrefix(strings.TrimSpace(string(data)), "pid")
 }
 
+// The export of a Mill 1.0 build starts no daemon either (#81, #83). The
+// version is set with MILL_VERSION, which the launchers mill.sh and
+// mill.bat take over the build's pin; a launcher that runs its own version
+// (Homebrew's) skips the test. On Windows Mill 1.0.5 is the first that runs
+// without a daemon (see taskArgs).
+func TestIntegrationMill10WithoutDaemon(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	t.Setenv("MILL_VERSION", "1.0.6")
+	dir := fixture(t, "mill-java")
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDaemonStarted(t, dir)
+	if p.ToolVersion != "1.0.6" {
+		t.Skipf("the mill command ran Mill %s, not MILL_VERSION", p.ToolVersion)
+	}
+	if len(p.Warnings) != 0 || len(p.Modules) == 0 || len(p.Modules[0].Dependencies) != 4 {
+		t.Errorf("warnings %v, modules %+v", p.Warnings, p.Modules)
+	}
+}
+
+// Mill 0.12 is refused without leaving its server behind (#81, #83): the
+// version probe runs it with -i, which it reads as --no-server. Its server
+// would keep its state in out/mill-server.
+func TestIntegrationRefusesMill012WithoutServer(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	t.Setenv("MILL_VERSION", "0.12.17")
+	dir := fixture(t, "mill-java")
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	if err == nil {
+		t.Skipf("the mill command ran Mill %s, not MILL_VERSION", p.ToolVersion)
+	}
+	if !strings.Contains(err.Error(), "Mill 0.12.17 is not supported") {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"mill-server", filepath.Join("mill-daemon", "processId")} {
+		if _, err := os.Stat(filepath.Join(dir, "out", f)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("out/%s after the refusal: %v", filepath.ToSlash(f), err)
+		}
+	}
+}
+
 // runWithDaemon runs a Mill command in dir as a user does, with its daemon.
 func runWithDaemon(t *testing.T, dir string) {
 	t.Helper()
