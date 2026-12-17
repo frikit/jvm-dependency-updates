@@ -452,8 +452,12 @@ func readSettings(opts Options) (s settings, err error) {
 		s.coursier = append(cli, s.coursier...)
 		s.ignoredCoursier = append(s.ignoredCoursier, dropped...)
 		s.notes = append(notes, s.notes...)
-		if warning != "" {
+		// sbt reads none of them: only scalafmt-dynamic's coursier would
+		// stop, and its 401s say so (scalafmtNotes).
+		if warning != "" && opts.Tool != "sbt" {
 			s.warnings = append(s.warnings, warning)
+		}
+		if warning != "" {
 			s.notes = append(s.notes, warning)
 		}
 	}

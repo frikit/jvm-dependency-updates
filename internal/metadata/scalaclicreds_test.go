@@ -106,6 +106,7 @@ func TestScalaCliCredentialsSent(t *testing.T) {
 		{"a configuration coursier stops on", "mill", "1.4.1", "", `{"repositories":{"credentials":[{"host":"127.0.0.1","user":"u","password":"value:p"}]}}`,
 			"", []string{""}, "the user of entry 1 is not a scala-cli secret", "coursier stops on it"},
 		{"sbt sends none", "sbt", "1.9.9", "", entry("p", ""), "", []string{""}, "", "is not used: sbt does not send coursier's credentials"},
+		{"sbt: no warning, sbt does not read them", "sbt", "1.9.9", "", `{"repositories":{"credentials":[{"host":"127.0.0.1","user":"u","password":"value:p"}]}}`, "", []string{""}, "", ""},
 		{"Pants 2.17's coursier does not read them", "pants", "2.17.0", "2.1.0-M5-18-gfebf9838c", entry("p", ""), "", []string{""}, "", ""},
 		{"Pants 2.18's coursier does", "pants", "2.18.0", "2.1.6", entry("p", ""), "", []string{"", good}, "", ""},
 	} {
