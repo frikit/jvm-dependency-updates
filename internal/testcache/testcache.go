@@ -162,6 +162,22 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	return release, nil
 }
 
+// EnvWithoutProperties drops the properties named (each "-Dname=") from the
+// developer's JVM option variables, and returns the variables it changed
+// with their new values, for a test that sets those properties itself:
+// _JAVA_OPTIONS, for one, would override them.
+func EnvWithoutProperties(properties ...string) map[string]string {
+	changed := map[string]string{}
+	for _, name := range javaOptions {
+		if opts := os.Getenv(name); opts != "" {
+			if kept := withoutProperties(opts, properties); kept != opts {
+				changed[name] = kept
+			}
+		}
+	}
+	return changed
+}
+
 // strip drops properties from the developer's JVM options.
 func strip(properties []string, getenv func(string) string, setenv func(string, string) error) {
 	for _, name := range javaOptions {

@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // Credentials and mirrors through real builds: each test writes a small sbt,
@@ -344,21 +347,42 @@ func exportSbt(t *testing.T, dir string) string {
 		"-Dmaven.repo.local=" + filepath.Join(tmp, "m2"),
 	}
 	// The developer's SBT_OPTS (the test cache's pins, if any) come first,
-	// so these win.
+	// so these win; the JVM option variables (JAVA_TOOL_OPTIONS,
+	// _JAVA_OPTIONS and the like) that would override them lose them. The
+	// exporter's own reads (Path.userHome, SBT_CREDENTIALS) take the
+	// temporary home too.
+	home := filepath.Join(tmp, "home")
 	env := map[string]string{
 		"SBT_OPTS":       strings.TrimSpace(os.Getenv("SBT_OPTS") + " " + strings.Join(opts, " ")),
 		"COURSIER_CACHE": cache,
+		"HOME":           home,
+		"USERPROFILE":    home,
+	}
+	var names []string
+	for _, o := range opts {
+		name, _, _ := strings.Cut(o, "=")
+		names = append(names, name+"=")
+	}
+	for k, v := range testcache.EnvWithoutProperties(names...) {
+		env[k] = v
+	}
+	unset := []string{"SBT_CREDENTIALS"}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	old := map[string]string{}
-	for k, v := range env {
+	for _, k := range append(slices.Collect(maps.Keys(env)), unset...) {
 		prev, had := os.LookupEnv(k)
-		t.Setenv(k, v)
+		t.Setenv(k, env[k])
 		if had {
 			old[k] = prev
 		}
 	}
+	for _, k := range unset {
+		os.Unsetenv(k)
+	}
 	model := exportModel(t, "sbt", dir)
-	for k := range env {
+	for _, k := range append(slices.Collect(maps.Keys(env)), unset...) {
 		if prev, had := old[k]; had {
 			os.Setenv(k, prev)
 		} else {
