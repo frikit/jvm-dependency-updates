@@ -337,7 +337,8 @@ Pants 2.33.2): an empty value (also a set but empty
 `PANTS_SCALA_VERSION_FOR_RESOLVE`), text after the `}`, a space between
 `+` and `{`, an unquoted key, Python's `None`, `.5`, `1e5` (an exponent
 needs its sign: `1.0e+5`), or an integer past 64 bits, on which Pants
-fails. A `scala_artifact` is unchecked when the Scala version of its
+fails. jvmup reads a dict string nested at most 1000 levels deep and
+skips a deeper one with a warning. A `scala_artifact` is unchecked when the Scala version of its
 resolve is not known: an entry that is not a string (Pants fails on it;
 `false`, `0` and an empty list or table give the default version), an
 entry jvmup skips past its placeholder limits, or a value jvmup cannot

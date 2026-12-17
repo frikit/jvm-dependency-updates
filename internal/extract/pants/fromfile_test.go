@@ -557,6 +557,7 @@ func TestScalaVersionUnknown(t *testing.T) {
 	}
 	chain.WriteString("c70 = '3.3.4'\n")
 	const past = "jvmup skips a value: placeholders that expand past what jvmup reads in config file pants.toml, section scala, key "
+	const deep = "pants.toml: the value of [scala].version_for_resolve was skipped: jvmup skips a value: @deep.txt is a dict nested deeper than 1000 levels, past what jvmup reads"
 	build := `scala_artifact(group = "g", artifact = "a", version = "1")
 scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 `
@@ -601,6 +602,15 @@ scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 		{name: "an integer past 64 bits",
 			toml: "[scala]\nversion_for_resolve = \"{'jvm-default': '3.3.4', 'other': [99999999999999999999]}\"\n",
 			stop: "Pants stops: pants.toml: [scala].version_for_resolve: a dict with an integer past 64 bits, on which Pants fails"},
+		// TOML escapes and a line-ending backslash are decoded before the
+		// dict is parsed (checked with Pants 2.33.2).
+		{name: "TOML escapes in a dict string",
+			toml: "[scala]\nversion_for_resolve = \"\"\"{'jvm\\u002ddefault': \\\n  '3.3.4', 'other': '2.12.20'}\"\"\"\n",
+			want: "g:a_3:1 name=a @1\ng:b_2.12:1 name=b @2"},
+		// Nesting past jvmup's limit is skipped, not a reason Pants stops.
+		{name: "a dict nested past jvmup's limit",
+			toml: "[scala]\nversion_for_resolve = '@deep.txt'\n",
+			want: "g:a:1 (the Scala version of resolve jvm-default is not known: " + deep + ") @1\ng:b:1 (the Scala version of resolve other is not known: " + deep + ") @2"},
 		{name: "a dict in DEFAULT Pants does not parse",
 			toml: "[DEFAULT]\nversion_for_resolve = \"{'a': 1e5}\"\n",
 			stop: "Pants stops: pants.toml: [scala].version_for_resolve: not a valid dict"},
@@ -649,7 +659,8 @@ scala_artifact(group = "g", artifact = "b", version = "1", resolve = "other")
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			files := map[string]string{"pants.toml": tc.toml, "BUILD": build, "versions.yaml": "scala:\n  jvm-default: '2.13.16'\n  other: 3.3\n"}
+			files := map[string]string{"pants.toml": tc.toml, "BUILD": build, "versions.yaml": "scala:\n  jvm-default: '2.13.16'\n  other: 3.3\n",
+				"deep.txt": "{'a': " + strings.Repeat("[", maxDictDepth) + strings.Repeat("]", maxDictDepth) + "}"}
 			if tc.rc != "" {
 				files[".pants.rc"] = tc.rc
 			}
@@ -835,6 +846,23 @@ func TestParseDictEdit(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("parseDictEdit(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Deep nesting stops at jvmup's limit, not at the stack (#68).
+func TestParseDictEditDepth(t *testing.T) {
+	ok := "{'a': " + strings.Repeat("[", maxDictDepth-1) + strings.Repeat("]", maxDictDepth-1) + "}"
+	if _, err := parseDictEdit(ok); err != nil {
+		t.Errorf("%d levels: %v", maxDictDepth, err)
+	}
+	for _, s := range []string{
+		"{'a': " + strings.Repeat("[", maxDictDepth) + strings.Repeat("]", maxDictDepth) + "}",
+		"{'a': " + strings.Repeat("(", 1<<20),
+		strings.Repeat("{'a': ", 1<<20),
+	} {
+		if _, err := parseDictEdit(s); !errors.Is(err, errDictDepth) {
+			t.Errorf("%.20s...: %v", s, err)
 		}
 	}
 }

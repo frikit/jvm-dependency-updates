@@ -806,10 +806,14 @@ func expandDict(root, v string) ([]dictEdit, error) {
 		// Pants' "Problem parsing ... dict value", or its panic on an
 		// integer past 64 bits. The value is left out: it may hold a
 		// password.
-		if r != nil {
-			return nil, fmt.Errorf(stopPrefix+"@%s is %v", r.path, err)
+		prefix := stopPrefix
+		if errors.Is(err, errDictDepth) {
+			prefix = "jvmup skips a value: "
 		}
-		return nil, errors.New(stopPrefix + err.Error())
+		if r != nil {
+			return nil, fmt.Errorf(prefix+"@%s is %v", r.path, err)
+		}
+		return nil, errors.New(prefix + err.Error())
 	}
 	return []dictEdit{e}, nil
 }
@@ -817,7 +821,13 @@ func expandDict(root, v string) ([]dictEdit, error) {
 var (
 	errDictSyntax = errors.New("not a valid dict")
 	errDictInt    = errors.New("a dict with an integer past 64 bits, on which Pants fails")
+	errDictDepth  = fmt.Errorf("a dict nested deeper than %d levels, past what jvmup reads", maxDictDepth)
 )
+
+// maxDictDepth bounds the dicts, lists and tuples nested in a dict
+// string, so that hostile text cannot exhaust the stack. Pants 2.33.2
+// reads 3000 levels.
+const maxDictDepth = 1000
 
 // parseDictEdit reads a dict option's string value as Pants' dict_edit
 // grammar does (options/src/parse.rs, the same from 2.33 to main; checked
@@ -829,6 +839,7 @@ var (
 // string, a list or tuple of values, or a dict. Python's None, .5 and 1e5
 // are not. An integer past 64 bits makes Pants panic (errDictInt); any
 // other text Pants' grammar does not accept stops it (errDictSyntax).
+// Past maxDictDepth jvmup does not read the value (errDictDepth).
 func parseDictEdit(s string) (dictEdit, error) {
 	p := &dictParser{listParser: listParser{s: s}}
 	p.ws()
@@ -838,8 +849,8 @@ func parseDictEdit(s string) (dictEdit, error) {
 	}
 	items, ok := p.dict()
 	switch {
-	case p.overflow:
-		return e, errDictInt
+	case p.halt != nil:
+		return e, p.halt
 	case !ok || p.i != len(s):
 		return e, errDictSyntax
 	}
@@ -847,16 +858,31 @@ func parseDictEdit(s string) (dictEdit, error) {
 	return e, nil
 }
 
-// dictParser reads Pants' dict values. overflow is set at an integer past
-// 64 bits, where Pants panics and so stops.
+// dictParser reads Pants' dict values. halt is set where the parse ends:
+// at an integer past 64 bits (errDictInt), where Pants panics and so
+// stops, or past maxDictDepth (errDictDepth).
 type dictParser struct {
 	listParser
-	overflow bool
+	halt  error
+	depth int
+}
+
+// nest enters a dict, list or tuple; leave it with p.depth--.
+func (p *dictParser) nest() bool {
+	p.depth++
+	if p.depth > maxDictDepth {
+		p.halt = errDictDepth
+	}
+	return p.halt == nil
 }
 
 // dict reads {...} and the white space after it.
 func (p *dictParser) dict() (map[string]fileValue, bool) {
 	if !p.eat('{') {
+		return nil, false
+	}
+	defer func() { p.depth-- }()
+	if !p.nest() {
 		return nil, false
 	}
 	items := map[string]fileValue{}
@@ -922,7 +948,7 @@ func (p *dictParser) val() (fileValue, bool) {
 	if n, ok := p.number(false); ok {
 		v, err := strconv.ParseInt(n, 10, 64)
 		if err != nil {
-			p.overflow = true
+			p.halt = errDictInt
 			return fileValue{}, false
 		}
 		return fileValue{kind: 'o', falsy: v == 0}, true
@@ -935,7 +961,7 @@ func (p *dictParser) val() (fileValue, bool) {
 		if items, ok := p.seq(br[0], br[1]); ok {
 			return fileValue{kind: 'l', list: items}, true
 		}
-		if p.overflow {
+		if p.halt != nil {
 			return fileValue{}, false
 		}
 	}
@@ -1023,6 +1049,11 @@ func (p *dictParser) seq(open, closer byte) ([]fileValue, bool) {
 	if !p.eat(open) {
 		return nil, false
 	}
+	defer func() { p.depth-- }()
+	if !p.nest() {
+		p.i = save
+		return nil, false
+	}
 	items := []fileValue{}
 	element := func() bool {
 		at := p.i
@@ -1050,7 +1081,7 @@ func (p *dictParser) seq(open, closer byte) ([]fileValue, bool) {
 	}
 	p.eat(',')
 	p.ws()
-	if p.overflow || !p.eat(closer) {
+	if p.halt != nil || !p.eat(closer) {
 		p.i = save
 		return nil, false
 	}
