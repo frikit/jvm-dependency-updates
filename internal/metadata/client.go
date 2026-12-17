@@ -1779,6 +1779,11 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 		}
 	}
 	if isFileURL(repo.URL) {
+		// A transport value Maven rejects fails its build before it reads
+		// any repository, a local one too (#110).
+		if c.opts.Tool == "maven" && c.settings.mavenTransport.failsBuild {
+			return nil, c.settings.mavenTransport.refuse
+		}
 		root, err := localPath(repo.URL, runtime.GOOS)
 		if err != nil {
 			return nil, err

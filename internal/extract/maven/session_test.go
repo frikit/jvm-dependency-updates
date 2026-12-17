@@ -56,6 +56,13 @@ func TestParseRuntime(t *testing.T) {
 	if rt := parseRuntime([]byte("\x1b[1mApache Maven 3.6.3 (cecedd343002696d0abb50b32b541b8a6ba2883f)\x1b[m\nMaven home: /opt/maven\n")); rt == nil || rt.version != "3.6.3" || rt.home != "/opt/maven" {
 		t.Errorf("bold: %+v", rt)
 	}
+	// Maven 3.3.9 prints the Java home on a line of its own (#110).
+	old := "Apache Maven 3.3.9 (bb52d8502b132ec0a5a3f4c09453c07478323dc5; 2015-11-10T16:41:47+00:00)\r\nMaven home: /opt/maven\r\nJava version: 1.8.0_402, vendor: Example\r\nJava home: /jdk/8/jre\r\n"
+	if rt := parseRuntime([]byte(old)); rt == nil || rt.javaVersion != "1.8.0_402" || rt.javaHome != "/jdk/8/jre" {
+		t.Errorf("Maven 3.3.9: %+v", rt)
+	} else if b := buildConfig(nil, rt, t.TempDir(), "mvn"); b == nil || b.MavenJavaVersion != "1.8.0_402" {
+		t.Errorf("Maven 3.3.9 build config: %+v", b)
+	}
 	if rt := parseRuntime([]byte("Error: JAVA_HOME is not defined correctly.")); rt != nil {
 		t.Errorf("no Maven: %+v", rt)
 	}

@@ -4446,7 +4446,8 @@ of the build (an unknown one is taken as the latest):
   each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s and
   so on) and reads no `Retry-After`. Each attempt starts over at the
   repository's URL, and below it the JDK sends a request once more at once
-  when its connection was reset or refused. A refused connection or an
+  when its connection was reset or refused (a refused one not when the
+  pin JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`). A refused connection or an
   unknown host is not tried again. jvmup does the same, and stops within
   its own limit (15 s of waiting). rules_jvm_external then reports any
   answer other than a 2xx, and a refused connection, as an artifact that

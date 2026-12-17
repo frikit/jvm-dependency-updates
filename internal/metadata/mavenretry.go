@@ -114,6 +114,9 @@ type mavenTransport struct {
 	// refuse, when set, says why Maven reads no repository: jvmup sends
 	// nothing.
 	refuse error
+	// failsBuild is set when refuse stops the whole build, local
+	// repositories too.
+	failsBuild bool
 }
 
 // mavenTransportOf is the transport of the Maven of that version (""
@@ -165,6 +168,7 @@ func mavenTransportOf(mavenVersion string, props, wagon map[string]string) maven
 		default:
 			// The option, not its value (see mavenWagonPolicy).
 			t.refuse = fmt.Errorf("not sent: %s fails the build, as maven.resolver.transport is not wagon, native, auto or default", tool)
+			t.failsBuild = true
 		}
 	}
 	if t.kind != transportWagon {

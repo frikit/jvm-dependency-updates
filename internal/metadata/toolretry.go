@@ -151,7 +151,7 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 	case b.before("7.1"):
 		p = mavenTransportPolicy(mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}, props, nil, "")
 	default:
-		p = rjeDownloaderPolicy(name + "'s maven resolver")
+		p = rjeDownloaderPolicy(name+"'s maven resolver", props)
 	}
 	return &retrier{policy: p, sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
@@ -167,8 +167,14 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 // found", while jvmup keeps it an error. Each attempt starts at the
 // repository's URL, and below it the JDK's HttpClient sends a hop once
 // more at once after a connection closed or refused before the answer
-// (as Maven's JDK transport, mavenTransportPolicy).
-func rjeDownloaderPolicy(tool string) *retryPolicy {
+// (as Maven's JDK transport, mavenTransportPolicy), a refused one not
+// when the pin JVM's system property jdk.httpclient.disableRetryConnect
+// is empty or true (MultiExchange.disableRetryConnect in JDK 21).
+func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
+	noConnectRetry := false
+	if v, ok := props["jdk.httpclient.disableRetryConnect"]; ok {
+		noConnectRetry = v == "" || strings.EqualFold(v, "true")
+	}
 	p := &retryPolicy{attempts: math.MaxInt32, errAttempts: 4, linear: 500 * time.Millisecond, endless: true, tool: tool}
 	p.kind = func(status int) retryKind {
 		switch status {
@@ -181,7 +187,7 @@ func rjeDownloaderPolicy(tool string) *retryPolicy {
 	p.immediate = 1
 	p.immediateOn = func(err error) bool {
 		f := classifyFailure(err)
-		return f == resetFail || f == connectFail
+		return f == resetFail || f == connectFail && !noConnectRetry
 	}
 	return p
 }

@@ -247,5 +247,24 @@ func TestBazelResolverRetries(t *testing.T) {
 		if got := slept(); len(got) != 0 {
 			t.Errorf("waited %v", got)
 		}
+		// The JDK's re-send of a refused connection, which the pin JVM's
+		// jdk.httpclient.disableRetryConnect turns off when empty or true.
+		_, refused := net.Dial("tcp", addr)
+		if refused == nil || classifyFailure(refused) != connectFail {
+			t.Fatalf("%v is not a refused connection", refused)
+		}
+		for _, tc := range []struct {
+			props map[string]string
+			again bool
+		}{
+			{nil, true},
+			{map[string]string{"jdk.httpclient.disableRetryConnect": "false"}, true},
+			{map[string]string{"jdk.httpclient.disableRetryConnect": ""}, false},
+			{map[string]string{"jdk.httpclient.disableRetryConnect": "TRUE"}, false},
+		} {
+			if got := rjeDownloaderPolicy("rje", tc.props).immediateOn(refused); got != tc.again {
+				t.Errorf("%v: sent again %v, want %v", tc.props, got, tc.again)
+			}
+		}
 	})
 }

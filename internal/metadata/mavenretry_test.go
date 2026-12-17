@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -962,6 +963,32 @@ func TestMavenResendsGiveUp(t *testing.T) {
 	}
 	if n := count("/org/example/lib/maven-metadata.xml"); n != 5 {
 		t.Errorf("%d requests, want 4 and then 1", n)
+	}
+}
+
+// A transport value Maven rejects fails its build before it reads a local
+// repository too (#110).
+func TestMavenRejectedTransportLocalRepository(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	local := t.TempDir()
+	writeFiles(t, local, map[string]string{"org/example/lib/1.0/lib-1.0.pom": "<project/>"})
+	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(local)}).String()
+	if runtime.GOOS == "windows" {
+		u = "file:///" + filepath.ToSlash(local)
+	}
+	for _, tc := range []struct{ args, err string }{
+		{"-Dmaven.resolver.transport=WAGON", "not sent: Maven 3.9.16 fails the build"},
+		{"-Dmaven.resolver.transport=wagon", ""},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			t.Setenv("MAVEN_ARGS", tc.args)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.9.16"})
+			got, err := c.Versions(t.Context(), model.Repository{ID: "local", URL: u}, "org.example", "lib")
+			if tc.err == "" && (err != nil || len(got) != 1) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, %v; want error %q", got, err, tc.err)
+			}
+		})
 	}
 }
 
