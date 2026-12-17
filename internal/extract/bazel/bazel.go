@@ -994,7 +994,10 @@ var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/sourc
 // cannot read, the root's bazel_dep stands. Bazel reads only a lock file of
 // its own schema (lockFileVersion): with --lockfile_mode=error it stops at
 // another, and at an out-of-date 7.0 or 7.1 graph, whatever overrides
-// rules_jvm_external; every lookup then fails.
+// rules_jvm_external; every lookup then fails. For a Bazel version jvmup
+// cannot tell, a lock file without lockFileVersion, or of an older schema
+// than a track N.x reads, is not used; another keeps its version, with a
+// warning when it is above the root's bazel_dep (#118).
 //
 // bazel is the version Bazelisk picks; bazeliskStop, when Bazelisk runs
 // none, makes it a version jvmup cannot tell.
@@ -1037,6 +1040,11 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	}
 	want, known := lockFileVersion(bazel)
 	known = known && bazeliskStop == ""
+	// shown names a Bazel version jvmup cannot tell.
+	shown := cmp.Or(redact.URL(bazel), "none set")
+	if bazeliskStop != "" {
+		shown = "Bazelisk stops"
+	}
 	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	switch {
 	case bazeliskStop != "" && (mode == "error" || maybeError != ""):
@@ -1050,10 +1058,6 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 			"when the model was exported (" + bazeliskStop + "); export it again"
 		return
 	case !known && mode == "error":
-		shown := redact.URL(bazel)
-		if shown == "" {
-			shown = "none set"
-		}
 		r.stop = fmt.Sprintf("jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (%s); "+
 			"set an exact version in .bazelversion or USE_BAZEL_VERSION", shown)
 		return
@@ -1071,6 +1075,24 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 				"the rules_jvm_external version is the root module's bazel_dep", bazel, have, want))
 		}
 		return
+	case !known && have == -1:
+		// No Bazel reads a lock file without its lockFileVersion, which
+		// BazelLockFileFunction takes to be -1 (#118).
+		if relevant {
+			r.warnings = append(r.warnings, "MODULE.bazel.lock has no lockFileVersion, so Bazel does not use it; the rules_jvm_external version is the root module's bazel_dep")
+		}
+		return
+	case !known && bazeliskStop == "":
+		// Bazelisk's track N.x (or N.*) runs the newest release of Bazel
+		// N, which reads no older schema than the newest that jvmup knows
+		// in that track (#118).
+		if floor, ok := trackSchema(bazel); ok && have < floor {
+			if relevant {
+				r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock is not of the schema Bazel %s reads (lockFileVersion %d, not %d or later), so Bazel does not use it; "+
+					"the rules_jvm_external version is the root module's bazel_dep", bazel, have, floor))
+			}
+			return
+		}
 	}
 	var locked []string
 	for _, key := range lock.ModuleDepGraph["<root>"].Deps {
@@ -1126,10 +1148,20 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock selects rules_jvm_external %s, older than the bazel_dep's %s: it is out of date, so jvmup takes %s", pick, r.rje, r.rje))
 		return
 	}
-	if fromSources && version.Compare(pick, r.rje) > 0 {
-		// A 7.2 or later lock records no module hashes: jvmup cannot
-		// tell a raise from another module from a stale selection.
-		r.warnings = append(r.warnings, fmt.Sprintf("rules_jvm_external %s comes from MODULE.bazel.lock, above the root module's bazel_dep %s: another module may ask for it, or the lock may predate a MODULE.bazel change; `bazel mod deps` refreshes the lock file after MODULE.bazel changes", pick, r.rje))
+	if (fromSources || !known) && version.Compare(pick, r.rje) > 0 {
+		w := fmt.Sprintf("rules_jvm_external %s comes from MODULE.bazel.lock, above the root module's bazel_dep %s", pick, r.rje)
+		if fromSources {
+			// A 7.2 or later lock records no module hashes: jvmup cannot
+			// tell a raise from another module from a stale selection.
+			w += ": another module may ask for it, or the lock may predate a MODULE.bazel change; `bazel mod deps` refreshes the lock file after MODULE.bazel changes"
+		}
+		if !known {
+			// Nor whether Bazel reads the lock file's schema; it keeps
+			// the lock file's version (#118).
+			w += fmt.Sprintf("; the exact Bazel version is not known (%s), so jvmup cannot tell whether Bazel reads this lock file's schema (lockFileVersion %d): "+
+				"set an exact version in .bazelversion or USE_BAZEL_VERSION", shown, have)
+		}
+		r.warnings = append(r.warnings, w)
 	}
 	r.rje = pick
 }
@@ -1143,6 +1175,28 @@ var lockFileVersions = map[string]int{
 }
 
 var exactBazelVersion = regexp.MustCompile(`^(\d+\.\d+)\.\d+$`)
+
+// bazelTrack matches Bazelisk 1.31.0's track selectors, N.x and N.* (its
+// versions.go trackPattern): the newest release of Bazel N, N.* also a
+// release candidate.
+var bazelTrack = regexp.MustCompile(`^(\d+)\.[x*]$`)
+
+// trackSchema is the newest lock file schema jvmup knows in the track
+// selector v, which the newest release of the track reads or a later one
+// (the schema of each track grows with its releases); ok is false when v
+// is no track, or one jvmup knows no release of.
+func trackSchema(v string) (floor int, ok bool) {
+	m := bazelTrack.FindStringSubmatch(v)
+	if m == nil {
+		return 0, false
+	}
+	for series, schema := range lockFileVersions {
+		if major, _, _ := strings.Cut(series, "."); major == m[1] && (!ok || schema > floor) {
+			floor, ok = schema, true
+		}
+	}
+	return floor, ok
+}
 
 // lockFileVersion is the lock file schema the Bazel release v reads; known
 // is false for anything but an exact release jvmup has the schema of.

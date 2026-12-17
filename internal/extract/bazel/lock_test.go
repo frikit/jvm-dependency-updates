@@ -79,6 +79,12 @@ maven.install(artifacts = ["a:b:1"])
 		{"not JSON", module, "{", "6.7", "MODULE.bazel.lock cannot be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The Bazel release that wrote the lock file (#118).
+			bazel := "9.3.3"
+			if strings.HasPrefix(tc.lock, `{"lockFileVersion": 6,`) {
+				bazel = "7.1.2"
+			}
+			t.Setenv("USE_BAZEL_VERSION", bazel)
 			files := map[string]string{"MODULE.bazel": tc.module, "dep/MODULE.bazel": depModule}
 			if tc.want == "5.3" {
 				files["WORKSPACE"] = `http_archive(name = "rules_jvm_external", strip_prefix = "rules_jvm_external-5.3", url = "https://example.com/rje-5.3.tar.gz")
@@ -99,6 +105,72 @@ maven_install(artifacts = ["a:b:1"])
 			got := strings.Join(p.Warnings, "\n")
 			if tc.warning == "" && got != "" || !strings.Contains(got, tc.warning) {
 				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
+	}
+}
+
+// Without the exact Bazel version jvmup checks the lock file's schema
+// where it can: no Bazel reads one without lockFileVersion, and the newest
+// release of a track N.x reads no older schema than the newest jvmup
+// knows in it. Elsewhere it keeps the lock file's version and says that it
+// cannot tell whether Bazel reads it (#118).
+func TestLockedVersionUnknownBazel(t *testing.T) {
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	registry := func(schema int, selected string) string {
+		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/%s/source.json": "bb"}}`, schema, selected)
+	}
+	const graph = `{"lockFileVersion": 6, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`
+	const unversioned = `{"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
+	const bazelDep = "the rules_jvm_external version is the root module's bazel_dep"
+	notKnown := func(shown string, schema int) string {
+		return fmt.Sprintf("the exact Bazel version is not known (%s), so jvmup cannot tell whether Bazel reads this lock file's schema (lockFileVersion %d): "+
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", shown, schema)
+	}
+	for _, tc := range []struct {
+		name, bazel, lock, want, warning string
+	}{
+		{name: "none set", lock: registry(28, "7.1"), want: "7.1", warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7: " +
+			"another module may ask for it, or the lock may predate a MODULE.bazel change; `bazel mod deps` refreshes the lock file after MODULE.bazel changes; " + notKnown("none set", 28)},
+		{name: "latest and a Bazel 7.1 graph", bazel: "latest", lock: graph, want: "7.1",
+			warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7; " + notKnown("latest", 6)},
+		{name: "the bazel_dep's version", lock: registry(13, "6.7"), want: "6.7"},
+		{name: "no lockFileVersion", lock: unversioned, want: "6.7", warning: "MODULE.bazel.lock has no lockFileVersion, so Bazel does not use it; " + bazelDep},
+		{name: "no lockFileVersion, a known Bazel", bazel: "9.3.3", lock: unversioned, want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion -1, not 28), so Bazel does not use it; " + bazelDep},
+		{name: "a track and an older schema", bazel: "8.x", lock: registry(13, "7.1"), want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 8.x reads (lockFileVersion 13, not 28 or later), so Bazel does not use it; " + bazelDep},
+		{name: "a track with candidates and an older schema", bazel: "8.*", lock: registry(24, "7.1"), want: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 8.* reads (lockFileVersion 24, not 28 or later), so Bazel does not use it; " + bazelDep},
+		{name: "a track and its newest schema", bazel: "9.x", lock: registry(28, "7.1"), want: "7.1", warning: notKnown("9.x", 28)},
+		{name: "a track jvmup knows no release of", bazel: "6.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("6.x", 13)},
+		{name: "a fork's track", bazel: "fork/8.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("fork/8.x", 13)},
+		{name: "a release candidate", bazel: "8.4.0rc1", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("8.4.0rc1", 13)},
+		// After a Bazelisk stop the lock file is checked as for any version
+		// jvmup cannot tell, which a model keeps (#106).
+		{name: "a Bazelisk stop", bazel: "a/b/c", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("Bazelisk stops", 13)},
+		{name: "a Bazelisk stop and no lockFileVersion", bazel: "a/b/c", lock: unversioned, want: "6.7", warning: "MODULE.bazel.lock has no lockFileVersion, so Bazel does not use it; " + bazelDep},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": tc.lock})
+			if p.Stop != "" || p.RulesJVMExternal != tc.want {
+				t.Errorf("model stop %q, rules_jvm_external %q, want %q", p.Stop, p.RulesJVMExternal, tc.want)
+			}
+			var warnings []string
+			for _, w := range p.Warnings {
+				if strings.Contains(w, "MODULE.bazel.lock") {
+					warnings = append(warnings, w)
+				}
+			}
+			// The lock file's version comes with the warning of a 7.2 or
+			// later lock first.
+			if tc.warning == "" && len(warnings) != 0 || tc.warning != "" && (len(warnings) != 1 || !strings.HasSuffix(warnings[0], tc.warning)) {
+				t.Errorf("warnings %q, want %q", warnings, tc.warning)
 			}
 		})
 	}
