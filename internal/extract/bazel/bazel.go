@@ -4,9 +4,14 @@
 package bazel
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,8 +21,10 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/starlark"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type Extractor struct{}
@@ -51,6 +58,67 @@ type install struct {
 	// defaultRepos is set when a tag relies on the default repository list.
 	defaultRepos bool
 	bzlmod       bool
+	// resolver is the install's resolver (coursier, maven or gradle), and
+	// homeNetrc its use_credentials_from_home_netrc_file.
+	resolver  string
+	homeNetrc bool
+	// creds are the credentials the install sends to each of its
+	// repositories, by repository ID: those of the URL, else those of the
+	// repository spec (rules_jvm_external adds the URL's first).
+	creds map[string]installCred
+	// stop says why rules_jvm_external stops before it resolves the
+	// install, "" when it does not.
+	stop string
+	// specCreds names a repository given with credentials in its spec,
+	// which the pin of the maven and gradle resolvers refuses.
+	specCreds string
+	// listed is set when a tag names repositories, also ones jvmup does
+	// not check (m2Local): the extension then adds no Maven Central.
+	listed bool
+	// union holds the repositories of every tag of a bzlmod install, as
+	// rules_jvm_external before 6.1 merges them (the fields above hold
+	// those of the last tag that names some, as 6.1 and later do).
+	union *tagRepos
+}
+
+// tagRepos are the repository fields of an install.
+type tagRepos struct {
+	repos        []model.Repository
+	unknownRepos string
+	defaultRepos bool
+	creds        map[string]installCred
+	specCreds    string
+	listed       bool
+}
+
+func (in *install) tagRepos() tagRepos {
+	return tagRepos{in.repos, in.unknownRepos, in.defaultRepos, in.creds, in.specCreds, in.listed}
+}
+
+func (in *install) setTagRepos(t tagRepos) {
+	in.repos, in.unknownRepos, in.defaultRepos, in.creds, in.specCreds, in.listed = t.repos, t.unknownRepos, t.defaultRepos, t.creds, t.specCreds, t.listed
+}
+
+// add merges the repositories of one more tag, as rules_jvm_external
+// before 6.1 does.
+func (t *tagRepos) add(o tagRepos) {
+	for _, r := range o.repos {
+		if !slices.Contains(t.repos, r) {
+			t.repos = append(t.repos, r)
+		}
+	}
+	t.unknownRepos = cmp.Or(t.unknownRepos, o.unknownRepos)
+	t.defaultRepos = t.defaultRepos || o.defaultRepos
+	t.listed = t.listed || o.listed
+	t.specCreds = cmp.Or(t.specCreds, o.specCreds)
+	for id, c := range o.creds {
+		if _, ok := t.creds[id]; !ok {
+			if t.creds == nil {
+				t.creds = map[string]installCred{}
+			}
+			t.creds[id] = c
+		}
+	}
 }
 
 type reader struct {
@@ -64,13 +132,18 @@ type reader struct {
 	skipCredentials bool
 	credentials     []model.Credential
 	// rje is the rules_jvm_external version the build names ("" when not
-	// known); rjeOverridden is set when a MODULE.bazel override other than
-	// single_version_override replaces the module.
+	// known); rjeOverridden is set when a MODULE.bazel override replaces
+	// the module or names its version.
 	rje           string
 	rjeOverridden bool
-	// resolvers are the resolvers of the installs, in order, without
-	// repeats.
-	resolvers []string
+	// rjeDep is set when MODULE.bazel has a bazel_dep on rules_jvm_external.
+	rjeDep bool
+	// stop says why Bazel stops before it resolves anything, "" when it
+	// does not (model.BuildConfig's Stop).
+	stop string
+	// localOverrides holds the path of each local_path_override, by
+	// module name ("" when jvmup cannot evaluate it).
+	localOverrides map[string]string
 }
 
 func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
@@ -81,6 +154,17 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	r := &reader{root: root, byKey: map[string]*install{}, seen: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
 	if err := r.moduleFile(filepath.Join(root, "MODULE.bazel"), true); err != nil {
 		return nil, err
+	}
+	r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"))
+	// rules_jvm_external before 6.1 adds up the repositories of the tags
+	// of one name (maven.bzl in 6.0 and 5.3); a version jvmup cannot tell
+	// counts as the latest.
+	if r.rje != "" && version.Compare(r.rje, "6.1") < 0 {
+		for _, in := range r.installs {
+			if in.union != nil {
+				in.setTagRepos(*in.union)
+			}
+		}
 	}
 	for _, name := range []string{"WORKSPACE.bazel", "WORKSPACE"} {
 		file := filepath.Join(root, name)
@@ -101,15 +185,135 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, fmt.Errorf("no rules_jvm_external maven.install, maven.artifact or maven_install found in %s; "+
 			"bazel_dep modules come from the Bazel Central Registry and are not checked", root)
 	}
-	resolver := r.resolver()
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, Warnings: r.warnings, BazelResolver: resolver}
-	if !opts.SkipBuildConfig {
-		p.Build = &model.BuildConfig{Credentials: r.credentials, RulesJVMExternal: r.rje}
+	for _, in := range r.installs {
+		// maven.artifact tags alone: the default resolver.
+		in.resolver = cmp.Or(in.resolver, "coursier")
 	}
+	resolver := r.resolver()
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver}
 	for _, in := range r.installs {
 		p.Modules = append(p.Modules, in.finish())
 	}
+	resolvers, netrc := r.agree(p.Modules, resolver)
+	p.Warnings = r.warnings
+	if !opts.SkipBuildConfig {
+		p.Build = &model.BuildConfig{Credentials: r.credentials, RulesJVMExternal: r.rje,
+			BazelResolvers: resolvers, BazelNetrc: netrc, Stop: r.stop}
+		for _, in := range r.installs {
+			if in.resolver == "coursier" && in.homeNetrc && !slices.Contains(p.Build.BazelNetrcModules, in.module) {
+				p.Build.BazelNetrcModules = append(p.Build.BazelNetrcModules, in.module)
+			}
+		}
+	}
 	return p, nil
+}
+
+// agree settles what jvmup's lookups of each repository use when several
+// installs list it: each install resolves on its own, with its resolver,
+// its use_credentials_from_home_netrc_file and its credentials, while
+// jvmup looks a repository up once. Where they differ, jvmup warns and:
+//
+//   - for the resolver, looks the repository up with buildResolver's
+//     proxies and mirrors and sends it no resolver's own credentials
+//     (coursier's, ~/.netrc): model.BazelMixedResolvers;
+//   - for ~/.netrc (the coursier resolver reads it only with the
+//     attribute, the maven and gradle resolvers always), reads none;
+//   - for the credentials of the URL or the repository spec, sends none.
+//
+// It returns the resolver of each repository and how its installs read
+// ~/.netrc (model.BuildConfig's BazelResolvers and BazelNetrc), and leaves
+// in r.credentials one credential per repository.
+func (r *reader) agree(modules []model.Module, buildResolver string) (map[string]string, map[string]string) {
+	type uses struct {
+		resolvers, netrc []string
+		creds            []installCred
+	}
+	var order []string
+	byRepo := map[string]*uses{}
+	for i, in := range r.installs {
+		netrcMode := "none"
+		switch {
+		case in.resolver == "maven" || in.resolver == "gradle":
+			netrcMode = "resolver"
+		case in.homeNetrc:
+			netrcMode = "coursier"
+		}
+		for _, repo := range modules[i].Repositories {
+			u := byRepo[repo.ID]
+			if u == nil {
+				u = &uses{}
+				byRepo[repo.ID] = u
+				order = append(order, repo.ID)
+			}
+			u.resolvers = append(u.resolvers, in.resolver)
+			u.netrc = append(u.netrc, netrcMode)
+			u.creds = append(u.creds, in.creds[repo.ID])
+		}
+	}
+	resolvers, netrc := map[string]string{}, map[string]string{}
+	sendCred := map[string]installCred{}
+	for _, id := range order {
+		u := byRepo[id]
+		name := buildfiles.Redact(id)
+		agreedResolver := allSame(u.resolvers)
+		if agreedResolver {
+			resolvers[id] = u.resolvers[0]
+		} else {
+			// No resolver's own settings (coursier's credentials, ~/.netrc)
+			// apply: they differ between the installs.
+			resolvers[id] = model.BazelMixedResolvers
+			r.warnings = append(r.warnings, fmt.Sprintf("repository %s is resolved by installs with different resolvers (%s); "+
+				"jvmup looks it up once, with the proxies and mirrors of the %s resolver, and sends it neither coursier's credentials nor ~/.netrc ones", name, strings.Join(slices.Compact(slices.Sorted(slices.Values(u.resolvers))), ", "), buildResolver))
+		}
+		switch {
+		case !agreedResolver:
+		case allSame(u.netrc):
+			if u.netrc[0] != "none" {
+				netrc[id] = u.netrc[0]
+			}
+		default:
+			r.warnings = append(r.warnings, fmt.Sprintf("repository %s is listed by installs that read ~/.netrc and installs that do not "+
+				"(use_credentials_from_home_netrc_file); jvmup looks it up once and sends no ~/.netrc credentials to it", name))
+		}
+		if r.skipCredentials {
+			continue
+		}
+		if slices.ContainsFunc(u.creds, func(c installCred) bool { return c != u.creds[0] }) {
+			r.warnings = append(r.warnings, fmt.Sprintf("repository %s is declared with different credentials in different places; "+
+				"jvmup sends none of them: each install sends its own, and jvmup looks a repository up once", name))
+			continue
+		}
+		if c := u.creds[0]; c.user != "" {
+			sendCred[id] = c
+		}
+	}
+	// One credential per repository, the one its installs send.
+	r.credentials = slices.DeleteFunc(r.credentials, func(c model.Credential) bool {
+		want, ok := sendCred[c.RepositoryID]
+		if !ok || want.user != c.Username || want.password != c.Password {
+			return true
+		}
+		delete(sendCred, c.RepositoryID)
+		return false
+	})
+	if len(resolvers) == 0 {
+		resolvers = nil
+	}
+	if len(netrc) == 0 {
+		netrc = nil
+	}
+	return resolvers, netrc
+}
+
+func allSame(s []string) bool {
+	return !slices.ContainsFunc(s, func(v string) bool { return v != s[0] })
+}
+
+// installCred is what an install sends to a repository: a user and
+// password, nothing, or something jvmup could not evaluate.
+type installCred struct {
+	user, password string
+	unknown        bool
 }
 
 func (r *reader) get(key, module string) *install {
@@ -125,10 +329,21 @@ func (r *reader) get(key, module string) *install {
 // finish applies the default repository and marks versionless artifacts
 // as managed by the install's BOMs.
 func (in *install) finish() model.Module {
+	if in.specCreds != "" && (in.resolver == "maven" || in.resolver == "gradle") {
+		in.stop = "rules_jvm_external's pin stops: repository " + in.specCreds +
+			" has credentials, and the maven and gradle resolvers take them from ~/.netrc only"
+	}
 	// The extension falls back to Maven Central when the merged tags name no
 	// repository at all.
-	if (in.defaultRepos || in.bzlmod && len(in.repos) == 0 && in.unknownRepos == "") && !slices.Contains(in.repos, model.MavenCentral) {
+	if (in.defaultRepos || in.bzlmod && len(in.repos) == 0 && in.unknownRepos == "" && !in.listed) && !slices.Contains(in.repos, model.MavenCentral) {
 		in.repos = append(in.repos, model.MavenCentral)
+	}
+	if in.stop != "" {
+		for i := range in.deps {
+			if in.deps[i].UncheckedReason == "" {
+				in.deps[i].UncheckedReason = in.stop
+			}
+		}
 	}
 	for i := range in.deps {
 		d := &in.deps[i]
@@ -287,15 +502,47 @@ func (r *reader) readInstall(file string, c *starlark.Call, in *install, bzlmod 
 			r.warn(file, c.Line, "resolver could not be evaluated; the coursier resolver is assumed")
 		}
 	}
-	if !slices.Contains(r.resolvers, resolver) {
-		r.resolvers = append(r.resolvers, resolver)
+	// The root module's last tag of a name sets the resolver (maven.bzl
+	// in 7.2; observed: a coursier tag, then a maven one, pins with the
+	// maven resolver).
+	if bzlmod || in.resolver == "" {
+		in.resolver = resolver
 	}
-	if v, ok := c.Arg("repositories", -1); ok {
-		r.repositories(file, c, v, in)
+	// The extension ORs the attribute over the tags of one name.
+	if v, ok := c.Arg("use_credentials_from_home_netrc_file", -1); ok {
+		if v.Kind == starlark.Bool {
+			in.homeNetrc = in.homeNetrc || v.Str == "True"
+		} else {
+			r.warn(file, c.Line, "use_credentials_from_home_netrc_file could not be evaluated; False is assumed")
+		}
+	}
+	// From rules_jvm_external 6.1 the root module's last tag of a name
+	// that names repositories (or leaves the attribute out, which means
+	// Maven Central) replaces those of the earlier tags; an empty list
+	// keeps them (maven.bzl in 6.1 to 7.2; observed with 7.2: the pin
+	// asked only the last tag's repository, and Maven Central when that
+	// tag named none). Before 6.1 the tags add up (union); finishTags
+	// picks one once the version is known.
+	v, ok := c.Arg("repositories", -1)
+	tag := in
+	if bzlmod {
+		tag = &install{module: in.module, resolver: in.resolver}
+	}
+	if ok {
+		r.repositories(file, c, v, tag)
 	} else if bzlmod {
 		// The install tag's repositories default to Maven Central; WORKSPACE
 		// maven_install has no default and resolves with --no-default.
-		in.defaultRepos = true
+		tag.defaultRepos = true
+	}
+	if bzlmod {
+		if in.union == nil {
+			in.union = &tagRepos{}
+		}
+		in.union.add(tag.tagRepos())
+		if !ok || v.Kind != starlark.List && v.Kind != starlark.Tuple || len(v.Items) > 0 {
+			in.setTagRepos(tag.tagRepos())
+		}
 	}
 	if v, ok := c.Arg("boms", -1); ok {
 		for _, d := range r.list(file, c, "boms", v) {
@@ -321,6 +568,7 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 		in.unknownRepos = v.Unknown
 		r.warn(file, c.Line, "repositories partly evaluated: %s", v.Unknown)
 	}
+	in.listed = in.listed || len(v.Items) > 0
 	for _, it := range v.Items {
 		spec := it
 		if it.Kind == starlark.CallKind && strings.HasSuffix(it.Call.Func, ".repository") {
@@ -351,8 +599,21 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 		if !slices.Contains(in.repos, repo) {
 			in.repos = append(in.repos, repo)
 		}
-		r.credential(file, url, repo)
-		r.specCredential(file, spec, repo)
+		urlCred := r.credential(file, url, repo)
+		has, specCred := r.specCredential(file, spec, repo)
+		if has && in.specCreds == "" {
+			in.specCreds = repo.ID
+		}
+		if in.creds == nil {
+			in.creds = map[string]installCred{}
+		}
+		if _, ok := in.creds[repo.ID]; !ok {
+			if urlCred.user != "" {
+				in.creds[repo.ID] = urlCred
+			} else {
+				in.creds[repo.ID] = specCred
+			}
+		}
 	}
 }
 
@@ -361,10 +622,18 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 // rules_jvm_external 7.0) or {"repo_url": url, "credentials": {"user": ...,
 // "password": ...}}. rules_jvm_external passes them to coursier for the
 // URL's host; credentials in the URL itself win, as they are added first.
-func (r *reader) specCredential(file string, spec starlark.Value, repo model.Repository) {
-	if r.skipCredentials {
-		return
+// It reports whether the repository carries credentials at all, which the
+// pin of the maven and gradle resolvers refuses (from 6.1), and what the
+// install sends.
+func (r *reader) specCredential(file string, spec starlark.Value, repo model.Repository) (bool, installCred) {
+	has, c := r.readSpecCredential(file, spec, repo)
+	if has && c.user == "" {
+		c.unknown = true
 	}
+	return has, c
+}
+
+func (r *reader) readSpecCredential(file string, spec starlark.Value, repo model.Repository) (bool, installCred) {
 	var user, password starlark.Value
 	var hasUser, hasPassword bool
 	switch {
@@ -373,32 +642,37 @@ func (r *reader) specCredential(file string, spec starlark.Value, repo model.Rep
 		password, hasPassword = spec.Call.Arg("password", 2)
 	case spec.Kind == starlark.Dict:
 		creds, ok := spec.Get("credentials")
-		if !ok {
-			return
+		if !ok || creds.Kind == starlark.None {
+			return false, installCred{}
 		}
 		if creds.Kind != starlark.Dict {
-			r.warn(file, creds.Line, "credentials of repository %s are not a literal dict; none are sent", repo.ID)
-			return
+			if !r.skipCredentials {
+				r.warn(file, creds.Line, "credentials of repository %s are not a literal dict; none are sent", repo.ID)
+			}
+			return true, installCred{}
 		}
 		user, hasUser = creds.Get("user")
 		password, hasPassword = creds.Get("password")
 	default:
-		return
+		return false, installCred{}
 	}
 	if !hasUser && !hasPassword || user.Kind == starlark.None && password.Kind == starlark.None {
-		return
+		return false, installCred{}
+	}
+	if r.skipCredentials {
+		return true, installCred{}
 	}
 	// rules_jvm_external needs both: it fails on one alone.
 	if !hasUser || !hasPassword || user.Kind == starlark.None || password.Kind == starlark.None {
 		r.warn(file, spec.Line, "repository %s has a user without a password or a password without a user; no credentials are sent", repo.ID)
-		return
+		return true, installCred{}
 	}
 	u, uUnknown := buildfiles.Text(user)
 	pw, pUnknown := buildfiles.Text(password)
 	if uUnknown != "" || pUnknown != "" {
 		// Never the partly evaluated value: it may hold the secret.
 		r.warn(file, spec.Line, "credentials of repository %s could not be evaluated; none are sent", repo.ID)
-		return
+		return true, installCred{}
 	}
 	host := ""
 	if parsed, err := url.Parse(repo.URL); err == nil {
@@ -409,6 +683,7 @@ func (r *reader) specCredential(file string, spec starlark.Value, repo model.Rep
 	if u != "" && !slices.ContainsFunc(r.credentials, c.Equal) {
 		r.credentials = append(r.credentials, c)
 	}
+	return true, installCred{user: u, password: pw}
 }
 
 // credential records the user and password of a repository URL such as
@@ -416,10 +691,10 @@ func (r *reader) specCredential(file string, spec starlark.Value, repo model.Rep
 // that repository as written, percent escapes kept, as UTF-8 (observed
 // with rules_jvm_external 6.7 on Bazel 7 and 8). The model keeps the URL
 // without them.
-func (r *reader) credential(file, raw string, repo model.Repository) {
+func (r *reader) credential(file, raw string, repo model.Repository) installCred {
 	user, password, u, ok := buildfiles.RawUserinfo(raw)
 	if !ok || r.skipCredentials {
-		return
+		return installCred{}
 	}
 	c := model.Credential{RepositoryID: repo.ID, Host: strings.ToLower(u.Host), Username: user, Password: password,
 		Source: "the repository URL in " + buildfiles.Rel(r.root, file)}
@@ -428,6 +703,7 @@ func (r *reader) credential(file, raw string, repo model.Repository) {
 	}) {
 		r.credentials = append(r.credentials, c)
 	}
+	return installCred{user: user, password: password}
 }
 
 // list reads an artifacts or boms list.
@@ -551,8 +827,8 @@ func labelPath(root string, v starlark.Value) (string, bool) {
 // moduleVersion reads the rules_jvm_external version of a MODULE.bazel
 // call: bazel_dep(name = "rules_jvm_external", version = ...), which
 // single_version_override(version = ...) replaces. Bazel's version
-// resolution may pick a later version that another module asks for; jvmup
-// takes the one the build names. archive_override, git_override and
+// resolution may pick a later version that another module asks for, which
+// lockedVersion reads. archive_override, git_override and
 // local_path_override leave the version unknown.
 func (r *reader) moduleVersion(c *starlark.Call) bool {
 	arg := func(name string) string {
@@ -564,8 +840,11 @@ func (r *reader) moduleVersion(c *starlark.Call) bool {
 	}
 	switch c.Func {
 	case "bazel_dep":
-		if arg("name") == "rules_jvm_external" && !r.rjeOverridden {
-			r.rje = arg("version")
+		if arg("name") == "rules_jvm_external" {
+			r.rjeDep = true
+			if !r.rjeOverridden {
+				r.rje = arg("version")
+			}
 		}
 	case "single_version_override":
 		if arg("module_name") == "rules_jvm_external" && arg("version") != "" {
@@ -574,6 +853,12 @@ func (r *reader) moduleVersion(c *starlark.Call) bool {
 	case "archive_override", "git_override", "local_path_override":
 		if arg("module_name") == "rules_jvm_external" {
 			r.rje, r.rjeOverridden = "", true
+		}
+		if c.Func == "local_path_override" && arg("module_name") != "" {
+			if r.localOverrides == nil {
+				r.localOverrides = map[string]string{}
+			}
+			r.localOverrides[arg("module_name")] = arg("path")
 		}
 	default:
 		return false
@@ -639,13 +924,311 @@ func (r *reader) workspaceVersion(c *starlark.Call) {
 // resolver is the resolver jvmup follows for proxies and mirrors: the one
 // every install uses, else coursier (the default) with a warning.
 func (r *reader) resolver() string {
-	switch len(r.resolvers) {
+	var resolvers []string
+	for _, in := range r.installs {
+		if !slices.Contains(resolvers, in.resolver) {
+			resolvers = append(resolvers, in.resolver)
+		}
+	}
+	switch len(resolvers) {
 	case 0:
 		return "coursier"
 	case 1:
-		return r.resolvers[0]
+		return resolvers[0]
 	}
-	r.warnings = append(r.warnings, fmt.Sprintf("the installs use different resolvers (%s); lookups use the proxies and mirrors of the coursier resolver",
-		strings.Join(r.resolvers, ", ")))
+	// Each repository is looked up with the resolver of its installs
+	// (agree); coursier stands for those where they differ.
 	return "coursier"
+}
+
+// lockedSource matches the source.json of a module version in a lock
+// file's registryFileHashes: Bazel fetches it only for the version
+// resolution selects, while it fetches the MODULE.bazel of every version it
+// meets (checked with Bazel 7.7.3, 8.9.0 and 9.3.3).
+var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/source\.json$`)
+
+// lockedVersion takes the rules_jvm_external version that Bazel's module
+// resolution selected from MODULE.bazel.lock, when it has one: the root
+// module's dependency in moduleDepGraph (lock files 3 to 6, Bazel 7.0 and
+// 7.1), else the version whose source.json registryFileHashes holds (from
+// Bazel 7.2). Bazel 7.0 and 7.1 use moduleDepGraph only while
+// moduleFileHash, the SHA-256 of MODULE.bazel, and localOverrideHashes, of
+// each local_path_override module's MODULE.bazel, still match (else "no
+// longer up-to-date", checked with Bazel 7.0.2 and 7.1.2); jvmup leaves an
+// out-of-date graph aside, with a warning. Another module may ask for a later version than the root's
+// bazel_dep, and Bazel then takes it (bazel mod graph shows it). Only a
+// root with that bazel_dep uses the module: other modules pull
+// rules_jvm_external in too (an empty MODULE.bazel locks 4.4.2 on Bazel
+// 7.7.3 and 6.3 on 8.9.0), while a WORKSPACE build uses its own. An
+// override wins; a locked version older than the root's bazel_dep is out
+// of date and left aside, with a warning. A 7.2 or later lock's version
+// above the root's bazel_dep is kept, with a warning, as that lock has no
+// hashes to show it is current. Without a lock file, or with one jvmup
+// cannot read, the root's bazel_dep stands. Bazel reads only a lock file of
+// its own schema (lockFileVersion): with --lockfile_mode=error it stops at
+// another, and at an out-of-date 7.0 or 7.1 graph, whatever overrides
+// rules_jvm_external; every lookup then fails.
+func (r *reader) lockedVersion(file string) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return
+	}
+	relevant := r.rjeDep && !r.rjeOverridden
+	var lock struct {
+		LockFileVersion *int `json:"lockFileVersion"`
+		ModuleDepGraph  map[string]struct {
+			Version string            `json:"version"`
+			Deps    map[string]string `json:"deps"`
+		} `json:"moduleDepGraph"`
+		RegistryFileHashes  map[string]json.RawMessage `json:"registryFileHashes"`
+		ModuleFileHash      string                     `json:"moduleFileHash"`
+		LocalOverrideHashes map[string]string          `json:"localOverrideHashes"`
+		Flags               *lockFlags                 `json:"flags"`
+	}
+	if err := json.Unmarshal(data, &lock); err != nil {
+		if relevant {
+			r.warnings = append(r.warnings, "MODULE.bazel.lock cannot be read; the rules_jvm_external version is the root module's bazel_dep")
+		}
+		return
+	}
+	flags, mode := currentLockFlags(r.root)
+	if mode == "off" {
+		// --lockfile_mode=off: Bazel neither reads nor writes the file.
+		if relevant {
+			r.warnings = append(r.warnings, "--lockfile_mode=off: MODULE.bazel.lock is not used; the rules_jvm_external version is the root module's bazel_dep")
+		}
+		return
+	}
+	// The schema: BazelLockFileFunction reads only its own lockFileVersion
+	// (-1 without one); with --lockfile_mode=error it stops at another.
+	home, _ := os.UserHomeDir()
+	bazel := metadata.BazelVersion(r.root, home)
+	have := -1
+	if lock.LockFileVersion != nil {
+		have = *lock.LockFileVersion
+	}
+	want, known := lockFileVersion(bazel)
+	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+	switch {
+	case !known && mode == "error":
+		shown := bazel
+		if shown == "" {
+			shown = "none set"
+		}
+		r.stop = fmt.Sprintf("jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (%s); "+
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", shown)
+		return
+	case known && have != want && mode == "error":
+		if want <= 6 {
+			// BazelLockFileValue.getModuleAndFlagsDiff in 7.0 and 7.1.
+			r.stop = "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: the version of the lockfile is not compatible with the current Bazel." + update
+		} else {
+			r.stop = "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel." + update
+		}
+		return
+	case known && have != want:
+		if relevant {
+			r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock is not of the schema Bazel %s reads (lockFileVersion %d, not %d), so Bazel does not use it; "+
+				"the rules_jvm_external version is the root module's bazel_dep", bazel, have, want))
+		}
+		return
+	}
+	var locked []string
+	for _, key := range lock.ModuleDepGraph["<root>"].Deps {
+		if v, ok := strings.CutPrefix(key, "rules_jvm_external@"); ok && v != "_" {
+			locked = append(locked, v)
+		}
+	}
+	// The graph's freshness first: one from before the root's first
+	// rules_jvm_external dependency has no entry for it.
+	if _, legacy := lock.ModuleDepGraph["<root>"]; legacy {
+		why := r.staleGraph(filepath.Dir(file), lock.ModuleFileHash, lock.LocalOverrideHashes)
+		if why == "" && lock.Flags != nil {
+			why = lock.Flags.diff(flags)
+		}
+		if why != "" && mode == "error" {
+			// BazelDepGraphFunction in 7.0 and 7.1.
+			r.stop = "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: " + why +
+				". Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+			return
+		}
+		if why != "" {
+			if relevant {
+				r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock is out of date (%s); the rules_jvm_external version is the root module's bazel_dep", why))
+			}
+			return
+		}
+	}
+	if !relevant {
+		return
+	}
+	fromSources := len(locked) == 0
+	if fromSources {
+		for key := range lock.RegistryFileHashes {
+			if m := lockedSource.FindStringSubmatch(key); m != nil && !slices.Contains(locked, m[1]) {
+				locked = append(locked, m[1])
+			}
+		}
+	}
+	if len(locked) == 0 {
+		return
+	}
+	// With multiple_version_override several versions are selected; the
+	// root's dependency gets the lowest one not below its own.
+	slices.SortFunc(locked, version.Compare)
+	pick := locked[len(locked)-1]
+	for _, v := range locked {
+		if version.Compare(v, r.rje) >= 0 {
+			pick = v
+			break
+		}
+	}
+	if version.Compare(pick, r.rje) < 0 {
+		r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock selects rules_jvm_external %s, older than the bazel_dep's %s: it is out of date, so jvmup takes %s", pick, r.rje, r.rje))
+		return
+	}
+	if fromSources && version.Compare(pick, r.rje) > 0 {
+		// A 7.2 or later lock records no module hashes: jvmup cannot
+		// tell a raise from another module from a stale selection.
+		r.warnings = append(r.warnings, fmt.Sprintf("rules_jvm_external %s comes from MODULE.bazel.lock, above the root module's bazel_dep %s: another module may ask for it, or the lock may predate a MODULE.bazel change; `bazel mod deps` refreshes the lock file after MODULE.bazel changes", pick, r.rje))
+	}
+	r.rje = pick
+}
+
+// lockFileVersions is BazelLockFileValue.LOCK_FILE_VERSION of each Bazel
+// release series from 7.0 to 9.3 (the same in every release of a series).
+var lockFileVersions = map[string]int{
+	"7.0": 3, "7.1": 6, "7.2": 11, "7.3": 11, "7.4": 11, "7.5": 13, "7.6": 13, "7.7": 13,
+	"8.0": 16, "8.1": 18, "8.2": 18, "8.3": 18, "8.4": 18, "8.5": 24, "8.6": 24, "8.7": 24, "8.8": 28, "8.9": 28,
+	"9.0": 26, "9.1": 26, "9.2": 28, "9.3": 28,
+}
+
+var exactBazelVersion = regexp.MustCompile(`^(\d+\.\d+)\.\d+$`)
+
+// lockFileVersion is the lock file schema the Bazel release v reads; known
+// is false for anything but an exact release jvmup has the schema of.
+func lockFileVersion(v string) (want int, known bool) {
+	m := exactBazelVersion.FindStringSubmatch(v)
+	if m == nil {
+		return 0, false
+	}
+	want, known = lockFileVersions[m[1]]
+	return want, known
+}
+
+// lockFlags are the resolution flags a Bazel 7.0 or 7.1 lock file records
+// (BzlmodFlagsAndEnvVars): Bazel resolves again when one differs.
+type lockFlags struct {
+	CmdRegistries               []string          `json:"cmdRegistries"`
+	CmdModuleOverrides          map[string]string `json:"cmdModuleOverrides"`
+	AllowedYankedVersions       []string          `json:"allowedYankedVersions"`
+	EnvVarAllowedYankedVersions string            `json:"envVarAllowedYankedVersions"`
+	IgnoreDevDependency         bool              `json:"ignoreDevDependency"`
+	DirectDependenciesMode      string            `json:"directDependenciesMode"`
+	CompatibilityMode           string            `json:"compatibilityMode"`
+}
+
+// currentLockFlags are the resolution flags of a build of root, from its
+// .bazelrc files and BZLMOD_ALLOW_YANKED_VERSIONS (Bazel's defaults
+// otherwise; command-line flags are not seen).
+//
+// mode is the last --lockfile_mode ("update" by default).
+func currentLockFlags(root string) (f lockFlags, mode string) {
+	home, _ := os.UserHomeDir()
+	f = lockFlags{CmdModuleOverrides: map[string]string{}, AllowedYankedVersions: []string{},
+		EnvVarAllowedYankedVersions: os.Getenv("BZLMOD_ALLOW_YANKED_VERSIONS"), DirectDependenciesMode: "WARNING", CompatibilityMode: "ERROR"}
+	mode = "update"
+	args := metadata.BazelOptions(root, home)
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(args[i], "--"), "=")
+		if !strings.HasPrefix(args[i], "--") {
+			continue
+		}
+		// Bazel's BooleanConverter: true, t, yes, y or 1 in any case.
+		if v, ok := metadata.BazelBool(args[i], "ignore_dev_dependency"); ok {
+			f.IgnoreDevDependency = v
+			continue
+		}
+		switch name {
+		case "registry", "override_module", "allow_yanked_versions", "check_direct_dependencies", "check_bazel_compatibility", "lockfile_mode":
+		default:
+			continue
+		}
+		if !hasValue && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		switch name {
+		case "registry":
+			f.CmdRegistries = append(f.CmdRegistries, value)
+		case "override_module":
+			k, v, _ := strings.Cut(value, "=")
+			f.CmdModuleOverrides[k] = v
+		case "allow_yanked_versions":
+			f.AllowedYankedVersions = append(f.AllowedYankedVersions, strings.Split(value, ",")...)
+		case "check_direct_dependencies":
+			f.DirectDependenciesMode = strings.ToUpper(value)
+		case "check_bazel_compatibility":
+			f.CompatibilityMode = strings.ToUpper(value)
+		case "lockfile_mode":
+			mode = strings.ToLower(value)
+		}
+	}
+	if len(f.CmdRegistries) == 0 {
+		f.CmdRegistries = []string{"https://bcr.bazel.build/"}
+	}
+	return f, mode
+}
+
+// diff names the first flag that differs from now, as Bazel's message
+// does, "" when none does.
+func (l lockFlags) diff(now lockFlags) string {
+	changed := func(flag string) string { return "the value of --" + flag + " flag has been modified" }
+	switch {
+	case !slices.Equal(l.CmdRegistries, now.CmdRegistries):
+		return changed("registry")
+	case !maps.Equal(l.CmdModuleOverrides, now.CmdModuleOverrides) && len(l.CmdModuleOverrides)+len(now.CmdModuleOverrides) > 0:
+		return changed("override_module")
+	case !slices.Equal(l.AllowedYankedVersions, now.AllowedYankedVersions) && len(l.AllowedYankedVersions)+len(now.AllowedYankedVersions) > 0:
+		return changed("allow_yanked_versions")
+	case l.EnvVarAllowedYankedVersions != now.EnvVarAllowedYankedVersions:
+		return "the value of BZLMOD_ALLOW_YANKED_VERSIONS environment variable has been modified"
+	case l.IgnoreDevDependency != now.IgnoreDevDependency:
+		return changed("ignore_dev_dependency")
+	case l.DirectDependenciesMode != "" && l.DirectDependenciesMode != now.DirectDependenciesMode:
+		return changed("check_direct_dependencies")
+	case l.CompatibilityMode != "" && l.CompatibilityMode != now.CompatibilityMode:
+		return changed("check_bazel_compatibility")
+	}
+	return ""
+}
+
+// staleGraph says why a moduleDepGraph lock file no longer matches the
+// MODULE.bazel files in root, "" when it does (or jvmup cannot tell).
+func (r *reader) staleGraph(root, moduleHash string, overrides map[string]string) string {
+	hash := func(file string) string {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return ""
+		}
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	if moduleHash != "" && hash(filepath.Join(root, "MODULE.bazel")) != moduleHash {
+		return "the root MODULE.bazel has been modified"
+	}
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		path, ok := r.localOverrides[name]
+		if !ok || path == "" {
+			// bazel_tools and other modules jvmup cannot locate.
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		if hash(filepath.Join(path, "MODULE.bazel")) != overrides[name] {
+			return "The MODULE.bazel file has changed for the overriden module: " + name
+		}
+	}
+	return ""
 }

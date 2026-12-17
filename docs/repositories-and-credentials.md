@@ -46,7 +46,7 @@ overrides an earlier one:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
-| 1 | `~/.netrc` machine entries | host name | Bazel builds only |
+| 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
 | 3 | coursier credentials (Mill, scala-cli) | host, scheme and port | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
@@ -75,11 +75,75 @@ files](#credentials-in-build-files).
 
 For Bazel builds, the `machine` entries of `.netrc` in your home directory
 (also on Windows, `%USERPROFILE%\.netrc`), matched by host name, port
-ignored, as rules_jvm_external reads them for its downloads. `$NETRC` and
-`_netrc` are not read, as Bazel's Maven rules do not read them either. The
-`default` entry, which Bazel sends to any other host, is not used: jvmup
-sends credentials only to a host named for them. Every other source
-overrides it.
+ignored, for the repositories of the rules_jvm_external installs that read
+it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.2 on Bazel
+7.7.3 and 8.9.0 through a logging repository and proxy):
+
+* **The coursier resolver** (the default) reads it only for an install with
+  `use_credentials_from_home_netrc_file = True` (rules_jvm_external 4.5 and
+  later; the `maven.install` tags of one name share it), from the `HOME`
+  (on Windows `USERPROFILE`) of the repository rule, which a `.bazelrc`
+  `--repo_env=HOME=...` changes (observed with 6.7). It passes each
+  machine with a login and a password to coursier, after coursier's own
+  credentials (source 3 wins over it), also for http repositories. It
+  reads the file with Bazel's `parse_netrc`: a `#` comment must start its
+  line, a later entry for a machine replaces an earlier one, and any other
+  token (`port`, a `#` after other text) stops the rule. Bazel's own
+  `http_archive` downloads read the file too, whatever the installs say,
+  and stop at the same tokens, so every lookup fails, naming the line but
+  not the token, which may be part of a password (observed with 8.9.0).
+  When `$NETRC` names another file, which those downloads read instead,
+  that file decides whether every lookup fails, and a `~/.netrc` that
+  stops the rule leaves only the dependencies of the installs that read
+  it unchecked, also where they share every repository with installs
+  that do not (observed with 8.9.0: only that install's fetch failed).
+  Bazel before 8 passes a
+  non-ASCII character on with each UTF-8 byte read as an ISO-8859-1
+  character (`é` goes as `Ã©`), and jvmup does the same.
+* **The maven and gradle resolvers** always read it, from the `user.home`
+  of the pin's JVM: the JDK takes the account's home directory, not
+  `$HOME` (observed with 7.2 on Bazel 8.9.0, on macOS and Linux: with
+  `HOME` changed the pin read no `.netrc` from it), unless `-Duser.home`
+  names one (see [Bazel](#bazel) for its Java options). The Linux release
+  binaries read accounts from `/etc/passwd` only, which gives the JVM's
+  account only when `/etc/nsswitch.conf` takes `passwd` from `files`
+  alone: with another source (`systemd`, `sss`, `ldap`, `compat`) or no
+  `nsswitch.conf`, jvmup cannot tell that home. Nor can it tell the file
+  of an empty or relative `-Duser.home`, which the resolver reads from the
+  pin's working directory. Then it warns, sends none of these
+  credentials, and a dependency not found in those repositories is
+  unchecked; an absolute `-Duser.home` names the directory. The resolvers read the file with their
+  own parser: a file it cannot parse gives no credentials at all, which a
+  401 then says. They send a machine's entry only after a 401 that asks
+  for Basic authentication (a header value that starts with `Basic`, as
+  the JDK's HttpClient reads it; jvmup reads quoted parameters whole, so a
+  `Basic` inside a Digest realm is no challenge): the maven resolver as
+  ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`, the
+  gradle resolver as
+  US-ASCII whatever the challenge asks for (observed with 7.2 through a
+  logging repository, over TLS for Gradle). From 7.1 the maven resolver
+  sends a machine's `account`, when it has one, as the user, and answers
+  its proxy from the entry of the proxy's host.
+
+Each install reads `~/.netrc` its own way, while jvmup looks a repository
+up once (added in 0.17.0): when installs that list one repository read it differently (one
+with the attribute, one without, or different resolvers), jvmup sends no
+`~/.netrc` credentials to it, with a warning. A repository whose installs
+use different resolvers gets no coursier credentials either (source 3),
+which only the coursier resolver reads; the maven and gradle resolvers
+read none at all. Through a coursier mirror a repository keeps its
+installs' way of reading `~/.netrc`, matched against the mirror's host.
+
+The lookups follow resolution (`bazel run @maven//:pin`, or the coursier
+run of an unpinned install), not the downloads of a pinned install, which
+Bazel makes with `~/.netrc` whatever the attribute says. No credentials
+come from `$NETRC` or `_netrc`, which Bazel's Maven rules do not read
+either; `$NETRC` only decides which file stops Bazel's archive downloads
+(above). The
+`default` entry, which these tools send to any other host, is not used:
+jvmup sends credentials only to a host named for them. With `--model`
+(no build configuration) no repository reads `~/.netrc`. Every other
+source overrides it.
 
 ### 2. sbt credentials files
 
@@ -149,8 +213,8 @@ corp.pass-on-redirect=false
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
-  `true` for builds that do not resolve with coursier, Bazel's maven and
-  gradle resolvers included. A model records the Pants build's coursier
+  `true` for builds that do not resolve with coursier. Bazel's maven and
+  gradle resolvers send none of them (added in 0.17.0). A model records the Pants build's coursier
   version (`coursierVersion`) and the Bazel build's resolver
   (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
   a model written without them keeps `true`.
@@ -179,7 +243,10 @@ http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
 Inline entries follow the same `https-only` default unless the host starts
-with `http://`. As in
+with `http://`; rules_jvm_external's coursier (2.1.24 and older) sends them
+to http repositories too (observed inline with rules_jvm_external 6.7).
+Bazel's maven and gradle resolvers read no coursier credentials (added in
+0.17.0). As in
 coursier, one malformed line makes the whole value ignored. An entry or
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
@@ -894,7 +961,12 @@ own, and jvmup sends it the same way: see
     be given, as rules_jvm_external requires. Credentials in the URL win,
     as they do for coursier.
 
-  A value jvmup cannot evaluate is skipped with a warning. See also
+  A value jvmup cannot evaluate is skipped with a warning. Two installs
+  that send one repository different credentials (in the URL, in the
+  spec, or none at all) each send their own; jvmup looks the repository
+  up once, so it sends none, with a warning. The pin of the maven and gradle resolvers stops at a repository
+  with `credentials` (rules_jvm_external 6.1 and later), so that install's
+  dependencies are unchecked with that reason. See also
   [~/.netrc](#1-netrc-bazel).
 * **Amper.** A repository's `credentials` block in `module.yaml` or a
   module template: `file` (a Java `.properties` file; a relative path is
@@ -1048,7 +1120,10 @@ too, and one that works works.
 | Groovy Grape, Ant with Ivy (the JDK's Basic authentication) | ISO-8859-1; UTF-8 when the challenge asks for it | — | observed on the wire with Groovy 6.0.1 (Ivy 2.6.0) and Ant 1.10.18 (Ivy 2.6.0, 2.5.3) on JDK 21; source (JDK 21) |
 | Ant with Ivy and Apache HttpClient on its class path | US-ASCII, whatever the challenge asks for | — | observed on the wire (HttpClient 4.5.14); jvmup follows it when it finds HttpClient where Ant loads Ivy from (see [Ivy](#credentials-in-build-files)) |
 | bld 3.0, Amper 0.10 | UTF-8 | — | source (bld: the platform charset, UTF-8 on Java 18 and later) |
-| Bazel 8 and 9 (`~/.netrc`), Please 17 | the bytes of the file, unchanged | — | source |
+| Bazel, rules_jvm_external's coursier resolver | UTF-8 (`~/.netrc` on Bazel before 8: each byte read as ISO-8859-1, then UTF-8) | — | observed with 6.7 on Bazel 7.7.3 and 8.9.0 |
+| Bazel, rules_jvm_external's maven resolver (7.2) | after a Basic 401, ISO-8859-1, or UTF-8 when the challenge asks for it | — | observed on the wire |
+| Bazel, rules_jvm_external's gradle resolver (7.2) | after a Basic 401, US-ASCII as Gradle, whatever the challenge asks for | — | observed on the wire, over TLS (Bazel 7 sends a fetch-time `JDK_JAVA_OPTIONS` `é` as `??`) |
+| Please 17 | the bytes of the file, unchanged | — | source |
 
 jvmup does not read header credentials from Gradle (`HttpHeaderCredentials`);
 the header column matters for the tools whose headers it reads (Maven's
@@ -1861,13 +1936,42 @@ repository rule, which Bazel builds from its own environment and the
   Windows), the workspace's `.bazelrc` and `~/.bazelrc`, with their
   `import` and `try-import` lines (`%workspace%` is the workspace; Bazel
   reads a relative path from the folder it runs in, which jvmup takes to
-  be the workspace).
+  be the workspace). `try-import-if-bazel-version CONDITION PATH`
+  (Bazel 8.7 and later, added in 0.17.0; checked with 8.9.0 and 9.3.3, while 7.0.2 and
+  7.1.2 ignore the line) imports PATH when the Bazel version (below)
+  meets CONDITION: `<`, `<=`, `>`, `>=`, `==` or `!=` a semantic version,
+  or `~8` (any 8.x) or `~9.3` (any 9.3.x). When the exact version is not
+  known (none is set, or Bazelisk's `8.x`, `latest` or a commit) and
+  PATH exists,
+  every lookup fails with that reason, as the file could change the
+  `HOME`, proxies or credentials of the lookups; set an exact version in
+  `.bazelversion` or `USE_BAZEL_VERSION`. A missing PATH changes nothing,
+  and a known Bazel before 8.7 skips the line (`7.x` too: 7.7.3, the
+  latest 7, ignores it).
 * Their `always`, `common` and `build` lines apply, in that order across
   the files (so a workspace `build` line wins over a home `common` one),
-  each in file order, with `--config=name` expanding the `build:name`
-  lines where it stands. `fetch` and `sync` lines do not apply to a
-  build. Quotes, `\` at the end of a line, and `#` comments are read as
-  Bazel reads them.
+  each in file order, with `--config=name` expanding the `common:name`
+  and then the `build:name` lines where it stands, as often as it is
+  named. `fetch` and `sync` lines do not apply to a build, and a line with
+  no options (`build:corp` alone) does not define its config (checked
+  with Bazel 9.3.3: `Config value 'corp' is not defined`). The words are
+  read as Bazel reads them: a `\` at the end of a line joins the next
+  line with nothing in between, single and double quotes group a word, a
+  `\` takes the next character as it is (in quotes too), `""` is no word,
+  and a `#` outside quotes ends the line, also inside a word.
+* With `--enable_platform_specific_config` (its last value in that
+  order; off by default in Bazel 7, 8 and 9; added in 0.17.0), the lines of the OS's
+  config (`common:macos` and `build:macos`, or `linux`, `windows`,
+  `freebsd`, `openbsd`) apply where that last value stands.
+* Where Bazel stops, every lookup fails with Bazel's reason: a missing
+  `import`, an import loop, an import line with the wrong number of words
+  or a condition Bazel cannot read, a `--config` that no line defines, a
+  config that expands to itself (`Config expansion has a cycle`), and
+  `--config name` as two words inside a config's lines. Past what jvmup
+  reads (1000 imported files, 64 MiB of rc files, or configs that expand
+  to 65536 options, as configs that keep naming the next one twice do),
+  every lookup fails too, as part of the options could send other
+  credentials or proxies than all of them.
 * `--repo_env=NAME=VALUE` sets a variable, `--repo_env=NAME` takes the
   value of Bazel's environment if it has one, and `--repo_env==NAME`
   removes it (Bazel 9). Before Bazel 9 `--action_env=NAME=VALUE` sets it
@@ -1875,16 +1979,38 @@ repository rule, which Bazel builds from its own environment and the
   `--action_env` here unless
   `--noincompatible_repo_env_ignores_action_env` is set, and Bazel 8 does
   too with `--incompatible_repo_env_ignores_action_env`.
+  With `--experimental_strict_repo_env` (Bazel 8.6 and later; added in
+  0.17.0) the rules
+  inherit only `PATH` (and `PATHEXT` on Windows) and what `--repo_env`
+  names, so `HOME`, `NETRC`, `COURSIER_OPTS` and the proxy variables are
+  unset unless `--repo_env` passes them (checked with Bazel 9.3.3): no
+  `~/.netrc` credentials for the coursier resolver then.
 * The Bazel version is `USE_BAZEL_VERSION`, else that of `.bazeliskrc` in
-  the workspace or the home folder, else `.bazelversion`; when none is
-  set jvmup takes the latest. Bazel before 8 passes a non-ASCII value on
+  the workspace or the home folder, else `.bazelversion`, else
+  `USE_BAZEL_FALLBACK_VERSION` (`warn:` or `silent:` and a version); when
+  none is set jvmup takes the latest, as for `latest`, `last_rc`,
+  `last_green` and `rolling`. An exact version (`8.4.2`, `8.0.0rc3`,
+  `5.0.0-pre.20210317.1`) or a series (`8.x`, `8.*`), with an optional
+  `fork/`, gives the major version; a commit, `latest-N` or another name
+  does not, and every lookup fails where that matters: an `--action_env`
+  (which reaches the repository rule before Bazel 9) without
+  `--[no]incompatible_repo_env_ignores_action_env`, a non-ASCII value
+  jvmup reads, or a non-ASCII `~/.netrc` for the coursier resolver. Set
+  an exact version then. Bazel before 8 passes a non-ASCII value on
   with each UTF-8 byte read as an ISO-8859-1 character (`é` reaches coursier
   as `Ã©`; observed in `http_proxy`, `COURSIER_OPTS`, `JAVA_TOOL_OPTIONS`
   and `JDK_JAVA_OPTIONS` with Bazel 6.5.0 and 7.7.3), and jvmup does the
   same.
-* Command-line options, `--bazelrc` and the lines of
-  `--enable_platform_specific_config` (`build:linux`, `build:macos`, ...)
-  are not seen.
+* From Bazel 9 (added in 0.17.0) the files `BAZELRC` names, separated by
+  commas, come after
+  `~/.bazelrc` (a relative path from the workspace; checked with 9.3.3);
+  one that cannot be read stops Bazel, and every lookup. With `BAZELRC`
+  set and a Bazel version that does not tell, or an `--action_env==NAME`
+  that reaches the repository environment (which jvmup does not model),
+  jvmup cannot tell that environment: it warns, sends no `~/.netrc` or
+  coursier credentials for the build, and a dependency not found is
+  unchecked.
+* Command-line options and `--bazelrc` are not seen.
 
 **The coursier resolver** (the default): rules_jvm_external runs
 coursier's `coursier.jar` with `java -jar`, adding `COURSIER_OPTS` (from
@@ -1894,9 +2020,43 @@ and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
-takes the latest when it cannot tell. Bazel may pick a later version
-than the root module's `bazel_dep` when another module asks for one;
-jvmup does not follow that. `-Dscala-cli.config` in
+takes the latest when it cannot tell. Bazel picks a later version than
+the root module's `bazel_dep` when another module asks for one; jvmup
+takes the version Bazel selected from `MODULE.bazel.lock` (added in
+0.17.0) when the root
+module has that `bazel_dep` (other modules pull rules_jvm_external in
+too, so the lock file of a `WORKSPACE` build names one it does not use)
+and a lock file (the root's dependency in `moduleDepGraph` for Bazel 7.0 and 7.1,
+else the version whose `source.json` the lock file records; checked
+against `bazel mod graph` with Bazel 7.1.2, 7.7.3, 8.9.0 and 9.3.3). An
+override wins over it, and a locked version older than the `bazel_dep`
+is out of date: jvmup warns and takes the `bazel_dep`. So is a Bazel 7.0
+or 7.1 `moduleDepGraph` whose `moduleFileHash` or `localOverrideHashes`
+no longer match the SHA-256 of `MODULE.bazel` or of a
+`local_path_override` module's `MODULE.bazel`, or whose `flags` differ
+from the resolution options of the `.bazelrc` files (`--registry`,
+`--override_module`, `--allow_yanked_versions`, `--ignore_dev_dependency`,
+`--check_direct_dependencies`, `--check_bazel_compatibility`) and
+`BZLMOD_ALLOW_YANKED_VERSIONS` (Bazel 7.0.2 and 7.1.2 then resolve again;
+checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
+"no longer up-to-date"; boolean options take Bazel's values, `true`, `t`,
+`yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0 and
+7.1 stop at such a lock file, also when an override sets the
+rules_jvm_external version, and so does every lookup, with Bazel's
+message; with `--lockfile_mode=off` jvmup does not read the lock file.
+Each Bazel release reads only the lock file schema of its own
+(`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
+not use another, and with `--lockfile_mode=error` it stops at one, as
+every lookup does then. jvmup knows the schema of each release from 7.0
+to 9.3; with `--lockfile_mode=error` and no exact version in
+`.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
+A Bazel 7.2 or later lock file records no module hashes: it shows the
+selection of the last Bazel run (Bazel drops the `source.json` of a
+version it no longer selects when it next resolves; observed with
+8.9.0), so after editing `MODULE.bazel` run `bazel mod deps` before
+jvmup. jvmup keeps the version such a lock file selects; when it is above
+the root module's `bazel_dep`, it warns with both versions, as it cannot
+tell a raise from another module from a stale lock file. Command-line options are not seen. `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
 scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 
@@ -1937,11 +2097,30 @@ proxy and repository):
   from 6.8 the repository rule's `JDK_JAVA_OPTIONS`, of which only the
   first word counts (rules_jvm_external puts it unquoted on the command
   line, so a second word stops the pin). jvmup uses these, the gradle
-  resolver's with Gradle's proxy rules. The maven resolver answers a proxy
-  only from `~/.netrc`, which jvmup does not do, and uses no SOCKS proxy.
+  resolver's with Gradle's proxy rules. The maven resolver uses no SOCKS
+  proxy and answers a proxy's 407 only from the `~/.netrc` entry of the
+  proxy's host (its `account`, else its login, as the user); the JDK
+  sends nothing through an https tunnel unless
+  `-Djdk.http.auth.tunneling.disabledSchemes` leaves `Basic` out (observed
+  with 7.2: credentials to an http repository's proxy, none on a
+  CONNECT). jvmup does the same.
+* Both resolvers send the proxy's credentials only after a 407 that asks
+  for Basic authentication (a header value that starts with `Basic`, as
+  the JDK's HttpClient reads it; jvmup reads quoted parameters whole, so a
+  `Basic` inside a Digest realm is no challenge): the maven resolver as
+  ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`, the
+  gradle resolver as
+  US-ASCII (`é` goes as `?`) whatever it asks for (observed with 7.2).
+  The repository's credentials follow the same rules (see
+  [~/.netrc](#1-netrc-bazel)).
 
-When the `maven.install` tags of a build use different resolvers, jvmup
-warns and uses the coursier resolver's proxies and mirrors.
+When the installs of a build use different resolvers, jvmup looks each
+repository up as the resolver of the installs that list it does: with its
+proxies, mirrors, credentials and encoding. A repository listed by
+installs with different resolvers is looked up as coursier does, with a
+warning, and only when the coursier, maven and gradle resolvers take the
+same proxies to it (jvmup does not record which resolvers share it):
+otherwise its dependencies are unchecked.
 
 ### Other JDK proxy settings
 

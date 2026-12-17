@@ -886,3 +886,97 @@ func ivyClient(ivy bool) string {
 	}
 	return ""
 }
+
+// A Bazel build's lookups encode credentials as its resolver does
+// (observed with rules_jvm_external 7.2 on Bazel 8.9.0 through a logging
+// proxy and repository): the gradle resolver as Gradle, US-ASCII (é goes
+// as ?); the maven resolver (the JDK's HttpClient, from 7.1) ISO-8859-1,
+// to the repository and to the proxy, whose credentials come from
+// ~/.netrc; coursier as before.
+func TestBazelResolverWire(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	for _, tc := range []struct {
+		resolver     string
+		basic, proxy charset
+	}{
+		{"coursier", utf8Bytes, latin1Bytes},
+		{"maven", latin1Bytes, latin1Bytes},
+		{"gradle", asciiBytes, asciiBytes},
+	} {
+		w := wireFor("bazel", "", wireOptions{bazelResolver: tc.resolver})
+		if w.basic != tc.basic || w.proxy != tc.proxy {
+			t.Errorf("%s: basic %d proxy %d, want %d %d", tc.resolver, w.basic, w.proxy, tc.basic, tc.proxy)
+		}
+	}
+	ascii, latin1 := wireHex(asciiBytes, wireUser, wirePass), wireHex(latin1Bytes, wireUser, wirePass)
+	for _, tc := range []struct {
+		name, resolver, jdkOptions, netrc, bazel, bazelrc string
+		challenge                                         string // the proxy's 407, Basic by default
+		https                                             bool   // an https repository: a CONNECT tunnel
+		want                                              []string
+	}{
+		{name: "gradle: -Dhttp.proxyUser as US-ASCII", resolver: "gradle",
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, want: []string{"", ascii}},
+		{name: "gradle: US-ASCII whatever the 407 asks for", resolver: "gradle", challenge: `Basic realm="p", charset="UTF-8"`,
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, want: []string{"", ascii}},
+		// The pin's JVM takes the first word of the fetch-time
+		// JDK_JAVA_OPTIONS too, which Bazel 7.7.3 passes on with each UTF-8
+		// byte read as a character: é goes as ?? (observed with the gradle
+		// resolver of 7.2; 8.9.0 sends ?).
+		{name: "gradle on Bazel 7: each UTF-8 byte as ?", resolver: "gradle", bazel: "7.7.3",
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=u -Dhttp.proxyPassword=ascii",
+			bazelrc:    "build --repo_env=JDK_JAVA_OPTIONS=-Dhttp.proxyPassword=pé\n", want: []string{"", "753a703f3f"}},
+		{name: "gradle on Bazel 8", resolver: "gradle", bazel: "8.9.0",
+			jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=u -Dhttp.proxyPassword=ascii",
+			bazelrc:    "build --repo_env=JDK_JAVA_OPTIONS=-Dhttp.proxyPassword=pé\n", want: []string{"", "753a703f"}},
+		{name: "maven: ~/.netrc as ISO-8859-1", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT",
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"", latin1}},
+		{name: "maven: UTF-8 when the 407 asks for it", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: `Basic realm="p", charset="UTF-8"`,
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"", wireHex(utf8Bytes, wireUser, wirePass)}},
+		// Through a CONNECT tunnel the gradle resolver answers the 407
+		// (observed with 7.2); the maven resolver's JDK client sends nothing,
+		// as Basic is disabled for tunnels (observed: the pin fails).
+		{name: "gradle: CONNECT", resolver: "gradle", https: true,
+			jdkOptions: "-Dhttps.proxyHost=HOST -Dhttps.proxyPort=PORT -Dhttps.proxyUser=" + wireUser + " -Dhttps.proxyPassword=" + wirePass, want: []string{"CONNECT ", "CONNECT " + ascii}},
+		{name: "maven: no credentials on a CONNECT", resolver: "maven", https: true, jdkOptions: "-Dhttps.proxyHost=HOST -Dhttps.proxyPort=PORT",
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{"CONNECT "}},
+		{name: "maven: nothing without a Basic 407", resolver: "maven", jdkOptions: "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", challenge: "none",
+			netrc: "machine HOST login " + wireUser + " password " + wirePass + "\n", want: []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			challenge := cmp.Or(tc.challenge, `Basic realm="p"`)
+			if challenge == "none" {
+				challenge = ""
+			}
+			last := strings.TrimPrefix(tc.want[len(tc.want)-1], "CONNECT ")
+			if tc.https && len(tc.want) == 1 {
+				last = "never"
+			}
+			p, seen := wireProxy(t, challenge, last)
+			pu, _ := url.Parse(p.URL)
+			fix := strings.NewReplacer("HOST", pu.Hostname(), "PORT", pu.Port()).Replace
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".netrc": fix(tc.netrc)})
+			t.Setenv("JDK_JAVA_OPTIONS", fix(tc.jdkOptions))
+			if tc.bazel != "" {
+				t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			}
+			ws := t.TempDir()
+			writeFiles(t, ws, map[string]string{".bazelrc": tc.bazelrc})
+			c := NewClient(Options{HomeDir: home, ProjectDir: ws, Tool: "bazel",
+				BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+			repo := "http://repo.example.invalid/m2/"
+			if tc.https {
+				// The proxy refuses the tunnel (403) once it lets it through.
+				repo = "https://repo.example.invalid/m2/"
+			}
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repo}, "g", "a"); err != nil && !tc.https {
+				t.Errorf("error %v", err)
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

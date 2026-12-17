@@ -1,20 +1,25 @@
 package metadata
 
 import (
-	"bufio"
-	"bytes"
+	"cmp"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	osuser "os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -29,15 +34,21 @@ type bazelSetup struct {
 	// resolverKnown false (a model written before it was recorded).
 	resolver      string
 	resolverKnown bool
-	// major is Bazel's major version, 0 when not known (taken to be the
-	// latest).
-	major int
+	// major is Bazel's major version (bazelMajor): 0 for the latest, -1
+	// when the selector does not tell; version is the selector.
+	major   int
+	version string
 	// lookupEnv is the environment of the repository rule that runs
 	// coursier, and of coursier: jvmup's own with the --repo_env (and,
 	// before Bazel 9, --action_env) options of the .bazelrc files.
 	lookupEnv func(string) (string, bool)
-	// warnings are .bazelrc problems.
+	// warnings are .bazelrc problems, and stop why Bazel stops at those
+	// files ("" when it does not): every lookup then fails.
 	warnings []string
+	stop     string
+	// uncertain says why jvmup cannot tell the repository environment: it
+	// then sends no ~/.netrc or coursier credentials (withheldFor).
+	uncertain []string
 	// coursier is the version of the coursier launcher COURSIER_URL and
 	// COURSIER_SHA256 put in place of rules_jvm_external's own, "" when
 	// they do not.
@@ -80,7 +91,184 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	case "maven", "gradle", "coursier":
 		b.resolver, b.resolverKnown = r, true
 	}
-	b.major = bazelMajor(bazelVersion(opts.ProjectDir, home, os.LookupEnv))
+	version := bazelVersion(opts.ProjectDir, home, os.LookupEnv)
+	b.major = bazelMajor(version)
+	b.version = version
+	rc := loadBazelrc(opts.ProjectDir, home, version, os.LookupEnv)
+	env := rc.repoEnv(b.major, os.LookupEnv)
+	if b.major == -1 && rc.stop == "" {
+		// Bazel before 8 reads non-ASCII values as ISO-8859-1.
+		for _, name := range bazelEnvNames {
+			if v, ok := env(name); ok && !isASCII(v) {
+				rc.fail("jvmup stops: %s is not ASCII, which Bazel before 8 passes on differently, and the Bazel version %q is not known; "+
+					"set an exact version in .bazelversion or USE_BAZEL_VERSION", name, version)
+				break
+			}
+		}
+	}
+	// After the expansion, which adds its own.
+	b.warnings, b.stop, b.uncertain = rc.warnings, rc.stop, rc.uncertain
+	if b.major > 0 && b.major < 8 {
+		env = bazelLatin1Env(env)
+	}
+	b.lookupEnv = env
+	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
+	b.overrideCoursier()
+	if b.stop == "" {
+		b.stop = b.archiveNetrcStop()
+	}
+	return b
+}
+
+// archiveNetrcStop says why Bazel's own archive downloads stop, "" when
+// they do not: http_archive (utils.bzl get_auth) reads the
+// file $NETRC of the repository rule's environment names, else .netrc in
+// its HOME (USERPROFILE on Windows), with parse_netrc, for every archive
+// it fetches, rules_jvm_external's included, whatever the installs say
+// (utils.bzl in 7.1.2, 7.7.1, 8.4.2 and 9.0.0; observed with 8.9.0: a
+// "port" token failed every fetch, and with $NETRC naming a good file only
+// the install that reads ~/.netrc failed). jvmup takes
+// the build to fetch: every lookup fails with Bazel's reason.
+func (b *bazelSetup) archiveNetrcStop() string {
+	name, file := "$NETRC", b.getenv("NETRC")
+	if file == "" {
+		home := "HOME"
+		if runtime.GOOS == "windows" {
+			home = "USERPROFILE"
+		}
+		dir := b.getenv(home)
+		if dir == "" {
+			return ""
+		}
+		name, file = "~/.netrc", netrc.Path(dir)
+	}
+	text, err := netrc.Read(file)
+	if err != nil {
+		return fmt.Sprintf("Bazel stops: %s cannot be read", name)
+	}
+	if _, err := netrc.ParseStarlark(text); err != nil {
+		return fmt.Sprintf("Bazel stops: %s has %v", name, err)
+	}
+	return ""
+}
+
+// bazelEnvNames are the variables of the repository rule that jvmup reads.
+var bazelEnvNames = []string{"HOME", "USERPROFILE", "NETRC", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
+	"COURSIER_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS",
+	"COURSIER_EXTRA_MIRRORS", "COURSIER_MAVEN_SETTINGS", "CS_MAVEN_HOME", "MAVEN_HOME", "SCALA_CLI_CONFIG", "XDG_CONFIG_HOME",
+	"XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"}
+
+// accountHome is the user.home of a JVM started with this HOME: the JDK
+// takes the account's home directory (getpwuid on Linux, the account's on
+// macOS and Windows), and $HOME only without an account record or when
+// the home is shorter than two characters (java_props_md.c). Observed with
+// the maven resolver of rules_jvm_external 7.2 on Bazel 8.9.0, on macOS and
+// Linux: with HOME changed, the pin read no ~/.netrc from it, unless
+// -Duser.home named it. ok is false when jvmup cannot tell (userHome).
+var accountHome = jvmUserHome
+
+func jvmUserHome(home string) (string, bool) {
+	if runtime.GOOS == "windows" {
+		u, err := osuser.Current()
+		return userHome(u, err, accountDatabase, home)
+	}
+	if !accountDatabase && runtime.GOOS == "linux" {
+		// /etc/passwd gives the JVM's account only when NSS reads passwd
+		// from files alone.
+		data, err := os.ReadFile(nsswitchFile)
+		if err != nil || !nsswitchFilesOnly(string(data)) {
+			return "", false
+		}
+	}
+	// Not user.Current, which falls back to $HOME without cgo.
+	u, err := osuser.LookupId(strconv.Itoa(os.Getuid()))
+	return userHome(u, err, accountDatabase, home)
+}
+
+var nsswitchFile = "/etc/nsswitch.conf"
+
+// nsswitchFilesOnly reports whether nsswitch.conf takes passwd from files
+// alone (nsswitch.conf(5); an [action] item names no source).
+func nsswitchFilesOnly(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		name, sources, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(name) != "passwd" {
+			continue
+		}
+		found := false
+		for _, s := range strings.Fields(sources) {
+			switch {
+			case strings.HasPrefix(s, "[") || strings.HasSuffix(s, "]"):
+			case s == "files":
+				found = true
+			default:
+				return false
+			}
+		}
+		return found
+	}
+	return false
+}
+
+// userHome is the JDK's user.home from the account lookup's result. With
+// the system's user database (database: NSS through cgo, macOS's and
+// Windows' own) a missing record means the JDK takes $HOME too. Without
+// it, as in a Linux build without cgo, Go reads /etc/passwd only, and an
+// account of another source (LDAP, SSSD) has a home jvmup cannot tell: ok
+// is false.
+func userHome(u *osuser.User, err error, database bool, home string) (dir string, ok bool) {
+	switch {
+	case err == nil && len(u.HomeDir) >= 2:
+		return u.HomeDir, true
+	case err == nil || database:
+		return home, true
+	}
+	return "", false
+}
+
+// loadBazelrc reads the rc files Bazel reads for a workspace: the system's,
+// the workspace's and the home folder's (bazelrcFiles), then from Bazel 9
+// those BAZELRC names, separated by commas, a relative path from the
+// workspace (option_processor.cc; checked with 9.3.3: an empty item is
+// skipped, a file that cannot be read stops Bazel). With BAZELRC set and
+// a Bazel version that does not tell, jvmup cannot tell the environment.
+func loadBazelrc(dir, home, version string, lookupEnv func(string) (string, bool)) *bazelrc {
+	files := bazelrcFiles(dir, home)
+	var stop, uncertain string
+	if env, _ := lookupEnv("BAZELRC"); env != "" {
+		switch major := bazelMajor(version); {
+		case major == -1:
+			uncertain = fmt.Sprintf("BAZELRC is set, which Bazel reads from 9.0 only, and the Bazel version %q is not known", version)
+		case major == 0 || major >= 9:
+			for _, f := range strings.Split(env, ",") {
+				if f == "" {
+					continue
+				}
+				if !filepath.IsAbs(f) {
+					f = filepath.Join(dir, f)
+				}
+				if !isFile(f) {
+					stop = fmt.Sprintf("Bazel stops: Unable to read .bazelrc file '%s' (BAZELRC)", f)
+					break
+				}
+				files = append(files, f)
+			}
+		}
+	}
+	rc := readBazelrc(files, dir, version)
+	if stop != "" {
+		// The client stops before it reads any file.
+		rc.stop = stop
+	}
+	if uncertain != "" {
+		rc.uncertain = append(rc.uncertain, uncertain)
+	}
+	return rc
+}
+
+// bazelrcFiles are the rc files Bazel reads for a workspace, in order.
+func bazelrcFiles(dir, home string) []string {
 	var files []string
 	if runtime.GOOS == "windows" {
 		if pd := os.Getenv("ProgramData"); pd != "" {
@@ -89,22 +277,27 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	} else {
 		files = append(files, "/etc/bazel.bazelrc")
 	}
-	if opts.ProjectDir != "" {
-		files = append(files, filepath.Join(opts.ProjectDir, ".bazelrc"))
+	if dir != "" {
+		files = append(files, filepath.Join(dir, ".bazelrc"))
 	}
 	if home != "" {
 		files = append(files, filepath.Join(home, ".bazelrc"))
 	}
-	rc := readBazelrc(files, opts.ProjectDir)
-	b.warnings = rc.warnings
-	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
-	env := rc.repoEnv(b.major, os.LookupEnv)
-	if b.major > 0 && b.major < 8 {
-		env = bazelLatin1Env(env)
-	}
-	b.lookupEnv = env
-	b.overrideCoursier()
-	return b
+	return files
+}
+
+// BazelVersion is the Bazel version selector Bazelisk runs for the
+// workspace dir, "" when none is set (the latest).
+func BazelVersion(dir, home string) string {
+	return bazelVersion(dir, home, os.LookupEnv)
+}
+
+// BazelOptions returns the options the .bazelrc files give a build of the
+// workspace dir (its always, common and build lines, configs expanded), as
+// the lookups read them. Command-line options are not seen.
+func BazelOptions(dir, home string) []string {
+	version := bazelVersion(dir, home, os.LookupEnv)
+	return loadBazelrc(dir, home, version, os.LookupEnv).args()
 }
 
 // before reports whether the build's rules_jvm_external is known to be
@@ -130,7 +323,8 @@ func (b *bazelSetup) coursierGetenv(name string) string {
 
 // bazelVersion is the Bazel version Bazelisk runs: USE_BAZEL_VERSION, else
 // USE_BAZEL_VERSION in the workspace's or the home folder's .bazeliskrc,
-// else the first line of .bazelversion; "" when none is set.
+// else the first line of .bazelversion, else USE_BAZEL_FALLBACK_VERSION;
+// "" when none is set (the latest).
 func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)) string {
 	if v, ok := lookupEnv("USE_BAZEL_VERSION"); ok && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v)
@@ -155,25 +349,52 @@ func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)
 			return strings.TrimSpace(first)
 		}
 	}
+	// Bazelisk's USE_BAZEL_FALLBACK_VERSION: warn:V or silent:V runs V,
+	// error:... runs nothing (an unknown version to jvmup).
+	if v, ok := lookupEnv("USE_BAZEL_FALLBACK_VERSION"); ok && strings.TrimSpace(v) != "" {
+		v = strings.TrimSpace(v)
+		for _, prefix := range []string{"warn:", "silent:"} {
+			if rest, ok := strings.CutPrefix(v, prefix); ok {
+				return strings.TrimSpace(rest)
+			}
+		}
+		if strings.HasPrefix(v, "error:") {
+			return "error"
+		}
+		return v
+	}
 	return ""
 }
 
-// bazelMajor is the major version of a Bazelisk version such as 7.4.1,
-// 8.x or fork/7.1.0; 0 for latest, rolling and other names.
+// bazelMajor is the major version of a Bazelisk version selector
+// (README, "How does Bazelisk know which Bazel version to run"), with an
+// optional fork/ prefix: an exact version (7.4.1, 8.0.0rc3,
+// 5.0.0-pre.20210317.1) or a series (8.x, 8.*). It is 0 for the latest
+// release or newer (none set, latest, last_rc, last_green, rolling), and
+// -1 when the selector does not tell: a commit hash, latest-N, or a name
+// Bazelisk does not know.
 func bazelMajor(v string) int {
 	if i := strings.LastIndex(v, "/"); i >= 0 {
 		v = v[i+1:]
 	}
-	end := 0
-	for end < len(v) && v[end] >= '0' && v[end] <= '9' {
-		end++
-	}
-	n, err := strconv.Atoi(v[:end])
-	if err != nil {
+	switch v {
+	case "", "latest", "last_rc", "last_green", "last_downstream_green", "rolling":
 		return 0
+	}
+	m := bazelSelector.FindStringSubmatch(v)
+	if m == nil {
+		return -1
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return -1
 	}
 	return n
 }
+
+// bazelSelector is a Bazelisk exact version or series; a commit hash is
+// 40 hex digits, so never one.
+var bazelSelector = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(?:[x*]|(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[0-9]+|-pre\.[0-9.]+)?)$`)
 
 // bazelLatin1Env is the environment as Bazel before 8 passes it on: it
 // reads each value's UTF-8 bytes as ISO-8859-1 characters and passes them
@@ -184,15 +405,24 @@ func bazelMajor(v string) int {
 func bazelLatin1Env(lookupEnv func(string) (string, bool)) func(string) (string, bool) {
 	return func(name string) (string, bool) {
 		v, ok := lookupEnv(name)
-		if !ok || isASCII(v) {
+		if !ok {
 			return v, ok
 		}
-		var b strings.Builder
-		for i := 0; i < len(v); i++ {
-			b.WriteRune(rune(v[i]))
-		}
-		return b.String(), true
+		return latin1Chars(v), true
 	}
+}
+
+// latin1Chars reads each byte of s as an ISO-8859-1 character, as Bazel
+// before 8 reads text it passes on.
+func latin1Chars(s string) string {
+	if isASCII(s) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		b.WriteRune(rune(s[i]))
+	}
+	return b.String()
 }
 
 func isASCII(s string) bool {
@@ -206,8 +436,23 @@ func isASCII(s string) bool {
 
 // bazelrc holds the options of the .bazelrc lines, by command[:config].
 type bazelrc struct {
+	// version is the Bazel version selector the files are read for.
+	version  string
 	lines    []bazelrcLine
 	warnings []string
+	// stop is why Bazel stops at these files (or why jvmup cannot read
+	// them), "" when it does not.
+	stop string
+	// uncertain says why jvmup cannot tell the repository environment
+	// these files give (withheldFor).
+	uncertain []string
+	// platform is the config --enable_platform_specific_config expands:
+	// linux, macos, windows, freebsd or openbsd.
+	platform string
+	// byConfig indexes the lines for a build by config ("" for none), in
+	// expansion order: always, common, then build lines, each in file
+	// order.
+	byConfig map[string][]*bazelrcLine
 }
 
 type bazelrcLine struct {
@@ -216,111 +461,365 @@ type bazelrcLine struct {
 	file            string
 }
 
-// maxBazelrcDepth limits nested imports.
-const maxBazelrcDepth = 16
+// maxBazelrcFiles and maxBazelrcBytes cap the rc files jvmup reads, imports
+// included: Bazel imports a file each time a line names it.
+const (
+	maxBazelrcFiles = 1000
+	maxBazelrcBytes = 64 << 20
+)
+
+// maxBazelrcArgs caps the options and config names the configs expand
+// to: Bazel expands a config each time it is named, so configs that name
+// the next one twice grow exponentially without a cycle.
+const maxBazelrcArgs = 1 << 16
+
+// bazelPlatform is the config name Bazel gives the OS for
+// --enable_platform_specific_config (ConfigExpander).
+func bazelPlatform(goos string) string {
+	if goos == "darwin" {
+		return "macos"
+	}
+	return goos
+}
+
+// fail records the first reason Bazel stops.
+func (rc *bazelrc) fail(format string, args ...any) {
+	if rc.stop == "" {
+		rc.stop = fmt.Sprintf(format, args...)
+	}
+}
 
 // readBazelrc reads the rc files Bazel reads, in its order: the system
 // rc, the workspace's .bazelrc and ~/.bazelrc, each with the files it
-// imports where the import stands. Lines for one platform
-// (--enable_platform_specific_config) are not read. A missing try-import is skipped; a
-// missing import, which stops Bazel, gives a warning.
-func readBazelrc(files []string, workspace string) *bazelrc {
-	rc := &bazelrc{}
-	seen := map[string]bool{}
-	var read func(file string, depth int, optional bool)
-	read = func(file string, depth int, optional bool) {
-		data, err := os.ReadFile(file)
+// imports where the import stands, as Bazel's rc_file.cc does (Bazel 9,
+// checked with 9.3.3):
+// a missing try-import is skipped; a missing import, an import loop and an
+// import line with the wrong number of words stop Bazel, and so the
+// lookups. try-import-if-bazel-version CONDITION PATH (Bazel 9) imports
+// PATH when version (the Bazel version, "" when not known: the latest)
+// meets CONDITION (Bazel 8.7 and later); when jvmup does not know the exact
+// version and PATH exists, it stops: the file may change what the lookups
+// send and where.
+func readBazelrc(files []string, workspace, version string) *bazelrc {
+	rc := &bazelrc{platform: bazelPlatform(runtime.GOOS), version: version}
+	var stack []string
+	count, size := 0, 0
+	var read func(file string, optional bool)
+	read = func(file string, optional bool) {
+		if rc.stop != "" {
+			return
+		}
+		if slices.Contains(stack, file) {
+			rc.fail("Bazel stops: import loop detected at %s", file)
+			return
+		}
+		if count++; count > maxBazelrcFiles {
+			rc.fail("jvmup stops: the .bazelrc files import more than %d files", maxBazelrcFiles)
+			return
+		}
+		data, err := readFileLimit(file, maxBazelrcBytes-size)
+		if errors.Is(err, errTooLarge) {
+			rc.fail("jvmup stops: the .bazelrc files hold more than %d MiB", maxBazelrcBytes>>20)
+			return
+		}
 		if err != nil {
 			if !optional {
-				rc.warnings = append(rc.warnings, fmt.Sprintf(".bazelrc: %s cannot be read; its options are not used", file))
+				rc.fail("Bazel stops: the .bazelrc import %s cannot be read", file)
 			}
 			return
 		}
-		if seen[file] || depth > maxBazelrcDepth {
-			rc.warnings = append(rc.warnings, fmt.Sprintf(".bazelrc: %s imports itself; Bazel stops", file))
-			return
-		}
-		seen[file] = true
-		defer delete(seen, file)
+		size += len(data)
+		stack = append(stack, file)
+		defer func() { stack = stack[:len(stack)-1] }()
 		for _, words := range bazelrcWords(data) {
-			if len(words) == 0 {
+			if rc.stop != "" {
+				return
+			}
+			command := words[0]
+			// Bazel before 8.7.0 has no conditional import: the line is
+			// one of an unknown command, which nothing reads (checked with
+			// 7.0.2 and 7.1.2; rc_file.cc from 8.7.0).
+			conditional := command == "try-import-if-bazel-version" && bazelHasConditionalImport(version)
+			if command != "import" && command != "try-import" && !conditional {
+				// A line without options records nothing: build:corp alone
+				// does not define corp (rc_file.cc).
+				if len(words) > 1 {
+					cmd, config, _ := strings.Cut(command, ":")
+					rc.lines = append(rc.lines, bazelrcLine{command: cmd, config: config, args: words[1:], file: file})
+				}
 				continue
 			}
-			switch words[0] {
-			case "import", "try-import":
-				if len(words) != 2 {
+			want := 2
+			if command == "try-import-if-bazel-version" {
+				want = 3
+			}
+			if len(words) != want {
+				rc.fail("Bazel stops: Invalid import declaration in config file '%s'", file)
+				return
+			}
+			target := words[1]
+			if command == "try-import-if-bazel-version" {
+				target = words[2]
+			}
+			// A relative path is relative to the folder Bazel runs in, not
+			// to the importing file (checked with Bazel 9.3.3); jvmup takes
+			// that to be the workspace.
+			path := strings.ReplaceAll(target, "%workspace%", workspace)
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(workspace, path)
+			}
+			path = filepath.Clean(path)
+			if command == "try-import-if-bazel-version" {
+				match, err := bazelVersionMatches(version, words[1])
+				if err != nil {
+					rc.fail("Bazel stops: %v in config file '%s': condition %s", err, file, words[1])
+					return
+				}
+				if !validSemver(version) {
+					// The file may set HOME, a proxy or credentials for the
+					// lookups: without the exact version jvmup cannot tell
+					// whether Bazel reads it. A missing file changes nothing.
+					if _, err := os.Stat(path); err == nil {
+						rc.fail("jvmup stops: %s: try-import-if-bazel-version %s %s may apply, and the exact Bazel version is not known (%q); "+
+							"set one in .bazelversion or USE_BAZEL_VERSION", file, words[1], target, version)
+						return
+					}
 					continue
 				}
-				// A relative path is relative to the folder Bazel runs
-				// in, not to the importing file (checked with Bazel
-				// 9.3.3); jvmup takes that to be the workspace.
-				path := strings.ReplaceAll(words[1], "%workspace%", workspace)
-				if !filepath.IsAbs(path) {
-					path = filepath.Join(workspace, path)
+				if !match {
+					continue
 				}
-				read(filepath.Clean(path), depth+1, words[0] == "try-import")
-				continue
 			}
-			command, config, _ := strings.Cut(words[0], ":")
-			rc.lines = append(rc.lines, bazelrcLine{command: command, config: config, args: words[1:], file: file})
+			read(path, command != "import")
 		}
 	}
 	for _, f := range files {
-		read(filepath.Clean(f), 0, true)
+		read(filepath.Clean(f), true)
 	}
 	return rc
 }
 
-// bazelrcWords splits an rc file into lines of words: a backslash at the
-// end of a line continues it, quotes group words, and # outside quotes
-// starts a comment (checked with Bazel 9.3.3).
+var errTooLarge = errors.New("too large")
+
+// bazelHasConditionalImport reports whether Bazel version (as Bazelisk
+// takes it) may read try-import-if-bazel-version, which rc_file.cc has
+// from 8.7.0. Only an exact version before it, or a series before 8
+// (7.7.3, the latest 7, ignores the line), is known not to.
+func bazelHasConditionalImport(version string) bool {
+	if i := strings.LastIndex(version, "/"); i >= 0 {
+		version = version[i+1:]
+	}
+	if a, ok := parseSemver(version); ok {
+		b, _ := parseSemver("8.7.0")
+		return a.compare(b) >= 0
+	}
+	major := bazelMajor(version)
+	if major <= 0 {
+		return true
+	}
+	if major < 8 {
+		return false
+	}
+	if major > 8 || strings.HasSuffix(version, ".x") || strings.HasSuffix(version, ".*") {
+		return true
+	}
+	// 8.y.zrcN: before 8.7.0 unless y is 7 or more.
+	minor, _ := strconv.Atoi(strings.Split(version, ".")[1])
+	return minor >= 7
+}
+
+// readFileLimit reads file, or fails with errTooLarge past limit bytes.
+func readFileLimit(file string, limit int) ([]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.IsDir() {
+		return nil, errors.New("a directory")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, errTooLarge
+	}
+	return data, nil
+}
+
+// bazelVersionCondition is a try-import-if-bazel-version condition.
+var bazelVersionCondition = regexp.MustCompile(`^(<=?|>=?|==|!=|~)(\S+)$`)
+
+// bazelVersionMatches reports whether Bazel version meets condition, as
+// rc_file.cc's BazelVersionMatchesCondition does; an error is Bazel's for
+// a condition it cannot read. With version "" or not a semantic version
+// it only checks the condition. Checked with Bazel 8.9.0 and 9.3.3.
+func bazelVersionMatches(version, condition string) (bool, error) {
+	m := bazelVersionCondition.FindStringSubmatch(condition)
+	if m == nil {
+		return false, errors.New("Invalid version condition")
+	}
+	op, want := m[1], m[2]
+	if op == "~" {
+		switch strings.Count(want, ".") {
+		case 0:
+			want += ".0.0"
+		case 1:
+			want += ".0"
+		}
+	}
+	w, ok := parseSemver(want)
+	if !ok {
+		return false, errors.New("Invalid import declaration (not a semantic version)")
+	}
+	v, ok := parseSemver(version)
+	if !ok {
+		return false, nil
+	}
+	c := v.compare(w)
+	switch op {
+	case "<":
+		return c < 0, nil
+	case "<=":
+		return c <= 0, nil
+	case ">":
+		return c > 0, nil
+	case ">=":
+		return c >= 0, nil
+	case "==":
+		return c == 0, nil
+	case "!=":
+		return c != 0, nil
+	}
+	// ~8 is 8.x; ~8.1 and ~8.1.4 stay below 8.2.
+	next := semver{w.major + 1, 0, 0, ""}
+	if strings.Count(m[2], ".") > 0 {
+		next = semver{w.major, w.minor + 1, 0, ""}
+	}
+	return c >= 0 && v.compare(next) < 0, nil
+}
+
+// semver is a semantic version: MAJOR.MINOR.PATCH with an optional
+// pre-release (build metadata dropped).
+type semver struct {
+	major, minor, patch int
+	pre                 string
+}
+
+var semverPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$`)
+
+func validSemver(s string) bool { _, ok := parseSemver(s); return ok }
+
+func parseSemver(s string) (semver, bool) {
+	m := semverPattern.FindStringSubmatch(s)
+	if m == nil {
+		return semver{}, false
+	}
+	n := func(x string) int { v, _ := strconv.Atoi(x); return v }
+	return semver{n(m[1]), n(m[2]), n(m[3]), m[4]}, true
+}
+
+// compare orders versions as semantic versioning does: a pre-release
+// before its release, its dot-separated parts numerically when numeric.
+func (a semver) compare(b semver) int {
+	if c := cmp.Compare(a.major, b.major); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.minor, b.minor); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.patch, b.patch); c != 0 {
+		return c
+	}
+	switch {
+	case a.pre == b.pre:
+		return 0
+	case a.pre == "":
+		return 1
+	case b.pre == "":
+		return -1
+	}
+	ap, bp := strings.Split(a.pre, "."), strings.Split(b.pre, ".")
+	for i := 0; i < len(ap) && i < len(bp); i++ {
+		an, aErr := strconv.Atoi(ap[i])
+		bn, bErr := strconv.Atoi(bp[i])
+		var c int
+		switch {
+		case aErr == nil && bErr == nil:
+			c = cmp.Compare(an, bn)
+		case aErr == nil:
+			c = -1
+		case bErr == nil:
+			c = 1
+		default:
+			c = strings.Compare(ap[i], bp[i])
+		}
+		if c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(ap), len(bp))
+}
+
+// bazelrcWords splits an rc file into the words of its lines, as Bazel's
+// rc_file.cc and Tokenize do (Bazel 9): a backslash before a line end
+// joins the lines, nothing in between; each line is trimmed; outside
+// quotes a space, tab or \r separates words and # starts a comment;
+// single and double quotes group a word; a backslash takes the next
+// character as it is, in quotes too, and a backslash at the end is
+// dropped. An empty word ("") is no word, and a line without words is
+// left out.
 func bazelrcWords(data []byte) [][]string {
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\\\n", " ")
+	text := strings.ReplaceAll(string(data), "\\\r\n", "")
+	text = strings.ReplaceAll(text, "\\\n", "")
 	var out [][]string
-	sc := bufio.NewScanner(bytes.NewReader([]byte(text)))
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimFunc(line, func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' })
 		var words []string
-		var b strings.Builder
-		in, quote := false, byte(0)
-		line := sc.Text()
-	scan:
-		for i := 0; i < len(line); i++ {
-			c := line[i]
-			switch {
-			case quote != 0:
-				if c == quote {
-					quote = 0
-				} else if c == '\\' && quote == '"' && i+1 < len(line) && strings.IndexByte(`"\$`, line[i+1]) >= 0 {
-					i++
-					b.WriteByte(line[i])
-				} else {
-					b.WriteByte(c)
-				}
-			case c == '\'' || c == '"':
-				quote, in = c, true
-			case c == '\\' && i+1 < len(line):
+		i := 0
+		for i < len(line) {
+			for i < len(line) && strings.IndexByte(" \n\t\r", line[i]) >= 0 {
 				i++
-				b.WriteByte(line[i])
-				in = true
-			case c == '#':
-				break scan
-			case c == ' ' || c == '\t':
-				if in {
-					words = append(words, b.String())
-					b.Reset()
-					in = false
+			}
+			if i == len(line) || line[i] == '#' {
+				break
+			}
+			var b strings.Builder
+			quote := byte(0)
+			for i < len(line) && (quote != 0 || strings.IndexByte(" \n\t\r", line[i]) < 0) {
+				c := line[i]
+				switch {
+				case c == '\\':
+					i++
+					if i < len(line) {
+						b.WriteByte(line[i])
+						i++
+					}
+				case quote != 0:
+					if c == quote {
+						quote = 0
+					} else {
+						b.WriteByte(c)
+					}
+					i++
+				case c == '#':
+					i = len(line)
+				case c == '\'' || c == '"':
+					quote = c
+					i++
+				default:
+					b.WriteByte(c)
+					i++
 				}
-			default:
-				b.WriteByte(c)
-				in = true
+			}
+			if b.Len() > 0 {
+				words = append(words, b.String())
 			}
 		}
-		if in {
-			words = append(words, b.String())
+		if len(words) > 0 {
+			out = append(out, words)
 		}
-		out = append(out, words)
 	}
 	return out
 }
@@ -331,37 +830,138 @@ func bazelrcWords(data []byte) [][]string {
 // Bazel 9.3.3).
 var bazelBuildCommands = []string{"always", "common", "build"}
 
-// args returns the options of the given config ("" for the plain lines)
-// for a build, with --config expanded where it stands.
-func (rc *bazelrc) args(config string, depth int) []string {
-	var out []string
+// args returns the options of the rc lines for a build, as Bazel's
+// ConfigExpander has them (Bazel 7, 8 and 9; checked with 7.7.3, 8.9.0 and
+// 9.3.3):
+//
+//   - --config=name expands the name's lines (common:name, then
+//     build:name) where it stands, also inside another config, and as
+//     often as it is named. A config that names itself through its
+//     expansion, a name no line defines, and --config name as two words
+//     inside a definition stop Bazel.
+//   - --enable_platform_specific_config, when its last value is true,
+//     expands the config of the OS (macos, linux, windows, ...) where that
+//     last value stands, if some line defines it.
+//
+// The expansion is capped (maxBazelrcArgs): past it, jvmup stops rather
+// than use part of the options.
+func (rc *bazelrc) args() []string {
+	rc.byConfig = map[string][]*bazelrcLine{}
 	for _, cmd := range bazelBuildCommands {
-		for _, l := range rc.lines {
-			if l.command != cmd || l.config != config {
-				continue
-			}
-			for i := 0; i < len(l.args); i++ {
-				a := l.args[i]
-				name := ""
-				if v, ok := strings.CutPrefix(a, "--config="); ok {
-					name = v
-				} else if a == "--config" && i+1 < len(l.args) {
-					i++
-					name = l.args[i]
-				}
-				if name == "" {
-					out = append(out, a)
-					continue
-				}
-				if depth >= maxBazelrcDepth {
-					rc.warnings = append(rc.warnings, fmt.Sprintf(".bazelrc: --config=%s expands itself; Bazel stops", name))
-					continue
-				}
-				out = append(out, rc.args(name, depth+1)...)
+		for i := range rc.lines {
+			if l := &rc.lines[i]; l.command == cmd {
+				rc.byConfig[l.config] = append(rc.byConfig[l.config], l)
 			}
 		}
 	}
-	return out
+	e := expansion{rc: rc, budget: maxBazelrcArgs, active: map[string]bool{}}
+	if !e.expand("") {
+		return nil
+	}
+	enabled, at := false, -1
+	for i, a := range e.out {
+		if v, ok := bazelBool(a, "enable_platform_specific_config"); ok {
+			enabled, at = v, i
+		}
+	}
+	if !enabled || !rc.defined(rc.platform) {
+		return e.out
+	}
+	out := e.out
+	e.out = nil
+	e.stack = append(e.stack, rc.platform)
+	e.active[rc.platform] = true
+	if !e.expand(rc.platform) {
+		return nil
+	}
+	return slices.Concat(out[:at+1], e.out, out[at+1:])
+}
+
+// BazelBool reads a boolean Bazel option --name, --noname or
+// --name=value as Bazel's BooleanConverter does (Converters.java in 7.1.2:
+// true, t, yes, y or 1, and false, f, no, n or 0, in any case); ok is false
+// for other options, and for a value Bazel stops at.
+func BazelBool(a, name string) (value, ok bool) { return bazelBool(a, name) }
+
+func bazelBool(a, name string) (value, ok bool) {
+	switch a {
+	case "--" + name:
+		return true, true
+	case "--no" + name:
+		return false, true
+	}
+	v, found := strings.CutPrefix(a, "--"+name+"=")
+	if !found {
+		return false, false
+	}
+	switch strings.ToLower(v) {
+	case "true", "t", "yes", "y", "1":
+		return true, true
+	case "false", "f", "no", "n", "0":
+		return false, true
+	}
+	return false, false
+}
+
+// defined reports whether some line for a build defines config.
+func (rc *bazelrc) defined(config string) bool { return len(rc.byConfig[config]) > 0 }
+
+// expansion is one run of args: the options so far, the work left, and
+// the configs being expanded (stack, in order, and active).
+type expansion struct {
+	rc     *bazelrc
+	out    []string
+	budget int
+	stack  []string
+	active map[string]bool
+}
+
+// expand appends the options of config's lines ("" for the plain lines),
+// expanding --config where it stands. It returns false when Bazel stops
+// or the expansion is too large (rc.stop says why).
+func (e *expansion) expand(config string) bool {
+	rc := e.rc
+	for _, l := range rc.byConfig[config] {
+		for i := 0; i < len(l.args); i++ {
+			if e.budget == 0 {
+				rc.fail("jvmup stops: the .bazelrc configs expand to more than %d options and configs", maxBazelrcArgs)
+				return false
+			}
+			// An option or a config named: either is work.
+			e.budget--
+			a := l.args[i]
+			name, isConfig := strings.CutPrefix(a, "--config=")
+			if a == "--config" {
+				if config != "" || i+1 == len(l.args) {
+					rc.fail("Bazel stops: in file %s, the definition of config %s expands to another config that either has no value or is not in the form --config=value", l.file, config)
+					return false
+				}
+				i++
+				name, isConfig = l.args[i], true
+			}
+			if !isConfig {
+				e.out = append(e.out, a)
+				continue
+			}
+			if e.active[name] {
+				rc.fail("Bazel stops: Config expansion has a cycle: config value %s expands to itself, see inheritance chain [%s]", name, strings.Join(e.stack, ", "))
+				return false
+			}
+			if !rc.defined(name) {
+				rc.fail("Bazel stops: Config value '%s' is not defined in any .rc file", name)
+				return false
+			}
+			e.stack = append(e.stack, name)
+			e.active[name] = true
+			ok := e.expand(name)
+			e.stack = e.stack[:len(e.stack)-1]
+			delete(e.active, name)
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // repoEnv returns the environment repository rules see in a build: the
@@ -370,12 +970,17 @@ func (rc *bazelrc) args(config string, depth int) []string {
 // nothing), then each --repo_env: NAME=VALUE sets the variable, NAME takes
 // the client's value if it has one, and =NAME removes it. --repo_env wins
 // over --action_env whatever their order (checked with Bazel 7.7.3, 8.9.0
-// and 9.3.3). Command-line options are not seen.
+// and 9.3.3). With --experimental_strict_repo_env (Bazel 8.6 and later) the
+// client's environment is only PATH, and PATHEXT on Windows
+// (CommandEnvironment ALWAYS_INHERITED_REPO_ENV; checked with Bazel 9.3.3:
+// HOME, NETRC and COURSIER_OPTS are unset, in os.environ and in execute,
+// unless --repo_env names them). Command-line options are not seen.
 func (rc *bazelrc) repoEnv(major int, client func(string) (string, bool)) func(string) (string, bool) {
-	args := rc.args("", 0)
+	args := rc.args()
 	type entry struct{ name, value, form string }
 	var repo, action []entry
 	ignoreAction := major == 0 || major >= 9
+	ignoreSet, strict := false, false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		var list *[]entry
@@ -404,18 +1009,39 @@ func (rc *bazelrc) repoEnv(major int, client func(string) (string, bool)) func(s
 			continue
 		}
 		const flag = "incompatible_repo_env_ignores_action_env"
-		switch {
-		case a == "--"+flag:
-			ignoreAction = true
-		case a == "--no"+flag:
-			ignoreAction = false
-		case strings.HasPrefix(a, "--"+flag+"="):
-			v := strings.ToLower(strings.TrimPrefix(a, "--"+flag+"="))
-			ignoreAction = v == "true" || v == "1" || v == "yes"
+		if v, ok := bazelBool(a, flag); ok {
+			ignoreAction, ignoreSet = v, true
+		}
+		if v, ok := bazelBool(a, "experimental_strict_repo_env"); ok {
+			strict = v
+		}
+	}
+	base := client
+	if strict {
+		base = func(name string) (string, bool) {
+			if name == "PATH" || name == "PATHEXT" && runtime.GOOS == "windows" {
+				return client(name)
+			}
+			return "", false
+		}
+	}
+	if major == -1 && len(action) > 0 && !ignoreSet {
+		// Bazel 9 ignores --action_env here, Bazel 8 and earlier do not.
+		rc.fail("jvmup stops: --action_env sets the repository environment before Bazel 9 only, and the Bazel version %q is not known; "+
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", rc.version)
+		return base
+	}
+	if !ignoreAction {
+		// --action_env==NAME: Bazel 9.3 removes NAME from the repository
+		// environment; jvmup does not know what earlier versions do.
+		for _, e := range action {
+			if e.form == "unset" {
+				rc.uncertain = append(rc.uncertain, fmt.Sprintf("--action_env==%s removes a variable from the repository environment, which jvmup does not model", e.name))
+			}
 		}
 	}
 	if len(repo) == 0 && (len(action) == 0 || ignoreAction) {
-		return client
+		return base
 	}
 	set := map[string]*string{}
 	put := func(name string, v *string) { set[name] = v }
@@ -447,7 +1073,7 @@ func (rc *bazelrc) repoEnv(major int, client func(string) (string, bool)) func(s
 			}
 			return *v, true
 		}
-		return client(name)
+		return base(name)
 	}
 }
 
@@ -563,7 +1189,7 @@ func rjeProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (st
 //   - maven (6.1 and later): before 7.1 maven-resolver's Apache transport
 //     uses no proxy at all; from 7.1 the JDK's HttpClient takes the
 //     proxy from the Java properties of the pin's JVM (pinProperties) and
-//     answers the proxy only from ~/.netrc, which jvmup does not;
+//     answers the proxy only from ~/.netrc;
 //   - gradle (6.8 and later): Gradle, with the same Java properties and
 //     Gradle's proxy rules.
 //
@@ -578,11 +1204,28 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 			s.proxyNotes = append(s.proxyNotes, "rules_jvm_external's maven resolver before 7.1 uses no proxy")
 			return nil
 		}
-		// The JDK's HttpClient uses HTTP proxies only.
-		for _, d := range jvmProxies(b.pinProperties(), "") {
-			if d.scheme != "socket" && !d.socks() {
-				s.proxies = append(s.proxies, d)
+		// The JDK's HttpClient uses HTTP proxies only. Its Authenticator
+		// answers a 407 with the ~/.netrc entry of the proxy's host, which
+		// the JDK sends unless jdk.http.auth.*.disabledSchemes refuses
+		// Basic: for a tunnel (an https repository) by default (observed
+		// with 7.2: ISO-8859-1 to an http repository's proxy, nothing on a
+		// CONNECT).
+		props := b.pinProperties()
+		for _, d := range jvmProxies(props, "") {
+			if d.scheme == "socket" || d.socks() {
+				continue
 			}
+			if e, ok := s.netrcResolver[d.proxy.Hostname()]; ok {
+				if name, off := basicDisabled(props, d.scheme); off {
+					d.noAuth = "the JDK does not send its ~/.netrc credentials through a tunnel: " + name + " disables Basic authentication by default"
+					if p, ok := props[name]; ok {
+						d.noAuth = "its ~/.netrc credentials are not sent, as -D" + name + " (" + p.source + ") disables Basic authentication"
+					}
+				} else {
+					d.proxy.User = url.UserPassword(s.netrcUser(e), e.Password)
+				}
+			}
+			s.proxies = append(s.proxies, d)
 		}
 		return nil
 	case "gradle":
@@ -812,4 +1455,139 @@ func (b *bazelSetup) pinProperties() map[string]jvmProperty {
 		}
 	}
 	return props
+}
+
+// readBazelNetrc reads ~/.netrc as the build's installs do (bazelNetrc):
+//
+//   - the coursier resolver, with use_credentials_from_home_netrc_file =
+//     True (4.5 and later), reads .netrc in the HOME (on Windows
+//     USERPROFILE) of the repository rule's environment, which .bazelrc can
+//     change, with Bazel's parse_netrc, and passes each machine that has a
+//     login and a password to coursier as --credentials "machine
+//     login:password", after coursier's own credentials, over http too
+//     (observed with 6.7). A token parse_netrc does not know stops the
+//     rule: the lookups of those installs' repositories fail (netrcStop).
+//     Bazel before 8 reads the file's bytes as ISO-8859-1 and writes them
+//     to coursier as UTF-8, so é goes as Ã© (observed with 7.7.3; 8.9.0
+//     sends é);
+//   - the maven and gradle resolvers read .netrc in the user.home of the
+//     pin's JVM with their NetrcParser; a file it cannot parse gives no
+//     credentials at all. The maven resolver also answers its proxy from it
+//     (bazelProxies).
+//
+// The default entry is not used: jvmup sends credentials only to a host
+// named for them.
+func (s *settings) readBazelNetrc(opts Options, home string) {
+	b := s.bazel
+	// Bazel's own downloads read it whatever jvmup sends.
+	registerNetrcSecrets(netrc.Path(home))
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		if dir := b.getenv(name); dir != "" && dir != home {
+			registerNetrcSecrets(netrc.Path(dir))
+		}
+	}
+	if opts.Build != nil {
+		s.bazelNetrc = opts.Build.BazelNetrc
+	}
+	var coursier, resolver bool
+	if opts.Build != nil {
+		coursier = len(opts.Build.BazelNetrcModules) > 0
+		s.bazelNetrcModules = opts.Build.BazelNetrcModules
+		for id, r := range opts.Build.BazelResolvers {
+			if r == model.BazelMixedResolvers {
+				if s.bazelMixed == nil {
+					s.bazelMixed = map[string]bool{}
+				}
+				s.bazelMixed[id] = true
+			}
+		}
+	}
+	for _, mode := range s.bazelNetrc {
+		coursier = coursier || mode == "coursier"
+		resolver = resolver || mode == "resolver"
+	}
+	if coursier && !b.before("4.5") {
+		s.netrcCoursier, s.netrcStop = b.coursierNetrc()
+	}
+	if resolver || b.resolver == "maven" {
+		dir, known := accountHome(home)
+		why := "the home directory of this account is not known: this jvmup reads /etc/passwd only, and nsswitch.conf may take accounts from elsewhere"
+		if p, ok := b.pinProperties()["user.home"]; ok {
+			// Netrc.java reads <user.home>/.netrc: an empty or relative
+			// user.home is a path from the pin's working directory.
+			dir, known = p.value, filepath.IsAbs(p.value)
+			why = "the pin's -Duser.home is not an absolute path, so its ~/.netrc depends on the pin's working directory"
+		}
+		if !known {
+			why += "; jvmup sends no ~/.netrc credentials for rules_jvm_external's maven and gradle resolvers, and a dependency not found there is unchecked"
+			s.withheldResolver = why
+			s.warnings = append(s.warnings, why)
+			s.notes = append(s.notes, why)
+			return
+		}
+		text, err := netrc.Read(netrc.Path(dir))
+		if err != nil {
+			s.notes = append(s.notes, "~/.netrc cannot be read")
+			return
+		}
+		machines, _, err := netrc.ParseJava(text)
+		if err != nil {
+			s.notes = append(s.notes, fmt.Sprintf("~/.netrc cannot be parsed (%v), so rules_jvm_external's resolver reads no credentials from it", err))
+			return
+		}
+		s.netrcResolver = machines
+		s.netrcAccount = b.resolver == "maven" && !b.before("7.1")
+	}
+}
+
+// coursierNetrc reads ~/.netrc as rules_jvm_external's coursier resolver
+// does (get_home_netrc_contents in coursier.bzl): .netrc in HOME, on
+// Windows USERPROFILE, of the repository rule's environment; nothing when
+// that is empty or the file does not exist. stop says why the rule stops.
+func (b *bazelSetup) coursierNetrc() (creds []coursierCredential, stop string) {
+	name := "HOME"
+	if runtime.GOOS == "windows" {
+		name = "USERPROFILE"
+	}
+	dir := b.getenv(name)
+	if dir == "" {
+		return nil, ""
+	}
+	text, err := netrc.Read(netrc.Path(dir))
+	if err != nil {
+		return nil, "rules_jvm_external stops: ~/.netrc cannot be read"
+	}
+	if b.major > 0 && b.major < 8 {
+		text = latin1Chars(text)
+	} else if b.major == -1 && !isASCII(text) {
+		return nil, fmt.Sprintf("jvmup stops: ~/.netrc is not ASCII, which Bazel before 8 reads differently, and the Bazel version %q is not known; "+
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", b.version)
+	}
+	entries, err := netrc.ParseStarlark(text)
+	if err != nil {
+		return nil, fmt.Sprintf("rules_jvm_external stops: ~/.netrc has %v", err)
+	}
+	for _, e := range entries {
+		if e.Machine == "" || !e.HasLogin || !e.HasPassword {
+			continue
+		}
+		parsed, notes := parseCoursierInline(e.Machine + " " + e.Login + ":" + e.Password)
+		if len(notes) > 0 || len(parsed) != 1 {
+			return nil, fmt.Sprintf("rules_jvm_external's coursier stops: it cannot read the ~/.netrc entry for machine %s as credentials", e.Machine)
+		}
+		c := parsed[0]
+		c.httpsOnly, c.source = false, "~/.netrc (use_credentials_from_home_netrc_file)"
+		creds = append(creds, c)
+	}
+	return creds, ""
+}
+
+// netrcUser is the user the maven and gradle resolvers send for a
+// ~/.netrc entry: its login, or from 7.1 the maven resolver's HttpDownloader
+// its account when it has one.
+func (s *settings) netrcUser(e netrc.Entry) string {
+	if s.netrcAccount && e.Account != "" {
+		return e.Account
+	}
+	return e.Login
 }

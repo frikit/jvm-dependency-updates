@@ -6,6 +6,79 @@ change behaviour.
 
 ## Unreleased
 
+## 0.17.0 — 2026-12-17
+
+### Security
+
+- Bazel: `~/.netrc` credentials go only to the repositories of the
+  rules_jvm_external installs that read the file, and as they read it.
+  The coursier resolver reads it only with
+  `use_credentials_from_home_netrc_file = True`, after coursier's own
+  credentials, held back until a 4xx as coursier holds them. The maven and
+  gradle resolvers always read it, and send an entry only after a 401 with
+  a Basic challenge. A repository that installs read differently gets no
+  `~/.netrc` credentials, with a warning (#45).
+- Bazel: when jvmup cannot tell what Bazel's repository environment holds,
+  it sends no `~/.netrc` or coursier credentials for the build, warns, and
+  a dependency not found is unchecked. That covers `BAZELRC` with a Bazel
+  version that does not tell, and an `--action_env==NAME` that reaches the
+  repository environment (#45).
+- Bazel on Linux: the release binaries read accounts from `/etc/passwd`
+  only. When `/etc/nsswitch.conf` takes `passwd` from a source other than
+  `files` (`sss`, `ldap`, `systemd`, `compat`), or is missing, jvmup cannot
+  tell the home directory of the maven and gradle resolvers' JVM. It then
+  withholds their `~/.netrc` credentials unless the pin's `-Duser.home` is
+  an absolute path, and a dependency not found is unchecked. An empty or
+  relative `-Duser.home` is withheld the same way on every OS (#45).
+- Bazel: a repository whose installs use different resolvers that take
+  different proxies to it is left unchecked rather than looked up through
+  one of them (#45).
+- Bazel: `~/.netrc` logins and passwords are masked in the output, also
+  when jvmup withholds them (#45).
+
+### Changed
+
+- Bazel: with `--lockfile_mode=error`, every lookup now stops unless the
+  exact Bazel version is known (`.bazelversion` or `USE_BAZEL_VERSION`),
+  as Bazel stops at a `MODULE.bazel.lock` of another schema. With an exact
+  version, lookups stop only where Bazel stops: a lock file of another
+  schema, or on Bazel 7.0 and 7.1 one that is no longer up to date (#45).
+- Bazel: the rules_jvm_external version comes from `MODULE.bazel.lock`
+  when the root module has a `bazel_dep` on it. An override wins, and a
+  locked version below the `bazel_dep` is out of date: jvmup warns and
+  takes the `bazel_dep`. A locked version above it is kept, with a warning
+  naming both (#45).
+- Bazel: the maven and gradle resolvers read no coursier credentials, so
+  jvmup sends none to their repositories (#45).
+
+### Fixed
+
+- Bazel: the maven resolver (rules_jvm_external 7.1 and later) answers its
+  proxy's 407 with the `~/.netrc` entry for the proxy host, in the charset
+  the challenge asks for. A machine's `account` is sent as the user (#45).
+- Bazel: `.bazelrc` files are read as Bazel reads them: configs expanded
+  in place, the platform's config with
+  `--enable_platform_specific_config`, `try-import-if-bazel-version`
+  (Bazel 8.7 and later), Bazel's quoting and line joins, and from Bazel 9
+  the files `BAZELRC` names. A file `BAZELRC` names that cannot be read
+  stops every lookup, as it stops Bazel (#45).
+- Bazel: `--experimental_strict_repo_env` (Bazel 8.6 and later) leaves the
+  repository rules only `PATH` and what `--repo_env` names, so `HOME`, the
+  proxy variables and `~/.netrc` apply only when passed on (#45).
+- Bazel: a `~/.netrc` that Bazel's archive downloads cannot parse fails
+  every lookup with Bazel's reason, without the token. Before Bazel 8,
+  non-ASCII values reach coursier with each UTF-8 byte read as ISO-8859-1,
+  as Bazel passes them (#45).
+- Bazel: the root module's `maven.install` tags of one name merge as
+  rules_jvm_external merges them (#45).
+- Pants: a placeholder without a value, in any section and also inside
+  nested arrays and the tables of an array, stops every lookup, as it
+  stops Pants. So does a list or string option of a shape or TOML type
+  Pants rejects, and an `@file` it cannot use for an option jvmup reads.
+  Type errors name the types, never the value (#45).
+- Pants: list values follow Pants' grammar (`+[...],-[...]` edits, Python
+  escapes), and only the winning value of a string option is read (#45).
+
 ## 0.16.0 — 2026-12-16
 
 ### Security

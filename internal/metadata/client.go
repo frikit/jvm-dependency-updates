@@ -72,6 +72,8 @@ type key struct {
 	// repository: it has none of the declared repository's URL
 	// credentials (settings.urlUserinfo).
 	declared bool
+	// scope is the repository's credential scope (settings.scope).
+	scope credScope
 }
 
 type lookup struct {
@@ -112,9 +114,72 @@ type Client struct {
 	// retry repeats requests the build tool's coursier repeats; nil for
 	// none.
 	retry *retrier
+	// bazel holds a client for each other resolver of a Bazel build whose
+	// repositories use different resolvers (model.BuildConfig's
+	// BazelResolvers): its repositories are looked up as their resolver
+	// does, with its proxies, mirrors, credentials and encoding.
+	bazel map[string]*Client
+	// mixed holds the settings of each rules_jvm_external resolver, for
+	// repositories that installs with different resolvers share
+	// (mixedRoutes).
+	mixedOnce sync.Once
+	mixed     []mixedResolver
+}
+
+type mixedResolver struct {
+	s   settings
+	err error
 }
 
 func NewClient(opts Options) *Client { return &Client{opts: opts} }
+
+// mixedRoutes says why a repository that installs with different
+// resolvers share is not looked up, nil when it is: jvmup looks it up once,
+// with one resolver's proxies, so only when every resolver takes the same
+// route to it (the model does not say which resolvers share it).
+func (c *Client) mixedRoutes(repo model.Repository) error {
+	if c.opts.Tool != "bazel" || c.opts.Build == nil || c.opts.Build.BazelResolvers[repo.ID] != model.BazelMixedResolvers {
+		return nil
+	}
+	u, err := url.Parse(repo.URL)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+		return nil
+	}
+	c.mixedOnce.Do(func() {
+		for _, r := range []string{"coursier", "maven", "gradle"} {
+			opts := c.opts
+			build := *opts.Build
+			build.BazelResolvers = nil
+			opts.Build, opts.BazelResolver = &build, r
+			s, err := readSettings(opts)
+			c.mixed = append(c.mixed, mixedResolver{s, err})
+		}
+	})
+	describe := func(m mixedResolver) string {
+		if m.err != nil {
+			return "error"
+		}
+		rt, err := m.s.route(u, repo.ID)
+		if err != nil {
+			return "error"
+		}
+		host := func(d *proxyDef) string {
+			if d == nil {
+				return ""
+			}
+			return d.scheme + "://" + d.proxy.Host
+		}
+		return host(rt.http) + " " + host(rt.socks)
+	}
+	first := describe(c.mixed[0])
+	for _, m := range c.mixed[1:] {
+		if describe(m) != first {
+			return errors.New("installs with different resolvers share this repository, and rules_jvm_external's resolvers take different proxies to it; " +
+				"jvmup looks it up once, so it leaves it unchecked")
+		}
+	}
+	return nil
+}
 
 func (c *Client) init() {
 	n := c.opts.Concurrency
@@ -214,7 +279,7 @@ func (c *Client) init() {
 			// until the new location asks (optional = true; getOnce).
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
 				return w.authorize(req, sent, c.http2(req.URL))
-			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld {
+			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld && !scopeOf(req.Context()).mixed {
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 			}
 		}
@@ -241,7 +306,37 @@ func (c *Client) init() {
 		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
 		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))
 	}
+	if c.opts.Tool == "bazel" {
+		wo.bazelResolver = c.opts.BazelResolver
+	}
+	if c.opts.Tool == "bazel" && c.opts.Build != nil {
+		for _, r := range c.opts.Build.BazelResolvers {
+			if _, ok := c.bazel[r]; ok || r == c.opts.BazelResolver || r == model.BazelMixedResolvers {
+				continue
+			}
+			opts := c.opts
+			build := *opts.Build
+			build.BazelResolvers = nil
+			opts.Build, opts.BazelResolver = &build, r
+			if c.bazel == nil {
+				c.bazel = map[string]*Client{}
+			}
+			c.bazel[r] = &Client{opts: opts, tlsConfig: c.tlsConfig}
+		}
+	}
 	c.wire = wireFor(c.opts.Tool, c.opts.ToolVersion, wo)
+}
+
+// forRepository returns the client that looks repo up: this one, or that
+// of the repository's Bazel resolver.
+func (c *Client) forRepository(repo model.Repository) *Client {
+	if c.opts.Build == nil {
+		return c
+	}
+	if sub, ok := c.bazel[c.opts.Build.BazelResolvers[repo.ID]]; ok {
+		return sub
+	}
+	return c
 }
 
 // routing puts each request's route (settings.route) in its context.
@@ -271,8 +366,16 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
-	withhold := d.challenge == challengeEach
-	if d.challenge == challengeOnce {
+	// The maven and gradle resolvers of rules_jvm_external (wire.proxyHeld)
+	// send them as Maven's native transport does.
+	// The JDK's HttpClient answers the first 407 in the charset it asks for.
+	mode := d.challenge
+	held := mode == preemptive && r.c.requestWire(req.Context()).proxyHeld
+	if held {
+		mode = challengeOnce
+	}
+	withhold := mode == challengeEach
+	if mode == challengeOnce {
 		_, before := r.c.proxyAsked.Load(asked)
 		withhold = !before
 	}
@@ -283,7 +386,7 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// (AuthenticationStrategyImpl: only a Basic scheme is cached, on
 	// success, and removed on failure; httpclient 4.5.14).
 	settle := func(sent, rejected bool) {
-		if d.challenge != challengeOnce || !sent {
+		if mode != challengeOnce || !sent {
 			return
 		}
 		if rejected {
@@ -295,7 +398,7 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	if strings.EqualFold(req.URL.Scheme, "https") {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse notes the challenge of a 407.
-		if d.challenge == preemptive {
+		if mode == preemptive {
 			resp, err := r.t.RoundTrip(req)
 			if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
 				return r.t.RoundTrip(req)
@@ -313,6 +416,10 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			if !offersBasic(pc.challenges) {
 				return nil, pc
+			}
+			if held {
+				r.c.noteProxyChallenge(req.Context(), d.proxy.Host, &http.Response{StatusCode: http.StatusProxyAuthRequired,
+					Header: http.Header{"Proxy-Authenticate": pc.challenges}})
 			}
 		}
 		resp, err := r.t.RoundTrip(with(connectSent))
@@ -334,6 +441,9 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := send(!withhold)
 	sent := !withhold
 	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && offersBasic(resp.Header.Values("Proxy-Authenticate")) {
+		if held {
+			r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
+		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		resp, err = send(true)
@@ -469,7 +579,10 @@ func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http
 	}
 	rt, ok := ctx.Value(routeKey{}).(route)
 	w := c.requestWire(ctx)
-	if !ok || rt.http == nil || rt.http.proxy.User == nil || !w.proxyChallenge || !basicUTF8(resp.Header.Values("Proxy-Authenticate")) {
+	if !ok || rt.http == nil || rt.http.proxy.User == nil {
+		return
+	}
+	if !w.proxyChallenge || !basicUTF8(resp.Header.Values("Proxy-Authenticate")) {
 		return
 	}
 	user := rt.http.proxy.User.Username()
@@ -491,21 +604,40 @@ func (c *Client) Warnings() []string {
 		return true
 	})
 	slices.Sort(met)
-	return append(slices.Clone(c.settings.warnings), met...)
+	out := append(slices.Clone(c.settings.warnings), met...)
+	for _, r := range slices.Sorted(maps.Keys(c.bazel)) {
+		for _, w := range c.bazel[r].Warnings() {
+			if !slices.Contains(out, w) {
+				out = append(out, w)
+			}
+		}
+	}
+	return out
 }
 
 // Versions returns nil, nil for an absent artifact and a non-nil slice for
 // readable metadata, including an index that declares no versions.
 func (c *Client) Versions(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
 	c.once.Do(c.init)
+	if sub := c.forRepository(repo); sub != c {
+		return sub.Versions(ctx, repo, group, artifact)
+	}
 	if c.initErr != nil {
 		return nil, &Error{message: "cannot read repository settings: " + c.initErr.Error(), cause: c.initErr}
+	}
+	if err := c.settings.stopFor(repo.ID); err != nil {
+		return nil, &Error{message: err.Error(), cause: err}
+	}
+	if err := c.mixedRoutes(repo); err != nil {
+		return nil, &Error{message: err.Error(), cause: err}
 	}
 	configured := repo
 	repo, err := c.settings.effective(repo)
 	if err != nil {
 		return nil, &Error{message: err.Error(), cause: err}
 	}
+	sc := c.settings.scope(configured.ID)
+	ctx = context.WithValue(ctx, scopeKey{}, sc)
 	mirror := ""
 	if repo != configured {
 		mirror = repo.ID
@@ -515,7 +647,9 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 			}
 		}
 	}
-	k := key{repoKey(repo), group, artifact, repo == configured}
+	// A mirror may stand for repositories whose installs read ~/.netrc
+	// differently.
+	k := key{repoKey(repo), group, artifact, repo == configured, sc}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -541,6 +675,9 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		case c.slots <- struct{}{}:
 			call.versions, call.err = c.fetch(ctx, repo, repo == configured, group, artifact)
 			<-c.slots
+			if why := c.settings.withheldFor(configured.ID); why != "" && call.err == nil && len(call.versions) == 0 {
+				call.err = &Error{message: "not found, perhaps for want of credentials: " + why}
+			}
 		case <-ctx.Done():
 			call.err = ctx.Err()
 		}
@@ -694,7 +831,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	} else if user, pass, ok := c.settings.urlUserinfo(repo, declared); ok {
 		userinfo, hasUserinfo = w.userinfoCredentials(user, pass)
 	}
-	cred, note := c.settings.repoCredentials(repo, u, declared)
+	sc, ok := ctx.Value(scopeKey{}).(credScope)
+	if !ok {
+		sc = c.settings.scope(repo.ID)
+	}
+	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic
@@ -814,8 +955,10 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		u = at
 	case held && !dropped:
-		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
-		if !c.asksForCredentials(resp.StatusCode) {
+		challenges := resp.Header.Values("WWW-Authenticate")
+		realm := basicRealm(challenges)
+		if !c.asksForCredentials(resp.StatusCode) ||
+			cred.basic401 && (resp.StatusCode != http.StatusUnauthorized || !jdkBasicChallenge(challenges)) {
 			cred = server{}
 			break
 		}
@@ -823,6 +966,13 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			note = heldNote(cred, realm)
 			cred = server{}
 			break
+		}
+		// A tool that waits for the challenge answers it in the charset it
+		// asks for at once (the JDK's HttpClient).
+		if cred.basic401 && w.challenge {
+			if utf, changed := w.followChallenge(cred, challenges); changed {
+				w = utf
+			}
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -841,8 +991,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			break
 		}
 		realm := basicRealm(resp.Header.Values("WWW-Authenticate"))
-		cc, ok := c.settings.coursierAfter(asked, realm)
-		if redirected {
+		cc, ok := c.settings.coursierAfter(asked, realm, sc)
+		if redirected && !sc.mixed {
 			if rc, found := c.settings.coursierFor(asked, ""); found {
 				cc, ok = rc, true
 			}
@@ -859,7 +1009,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			cred = cc
 		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
-		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" {
+		if realm := basicRealm(resp.Header.Values("WWW-Authenticate")); realm != "" && !sc.mixed {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
@@ -1226,4 +1376,25 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		return nil, nil
 	}
 	return rel, nil
+}
+
+// scopeKey holds a request's credScope in its context: that of the
+// repository the build declared, which a mirror replaces.
+type scopeKey struct{}
+
+func scopeOf(ctx context.Context) credScope {
+	sc, _ := ctx.Value(scopeKey{}).(credScope)
+	return sc
+}
+
+// ModuleStop says why the build tool stops before it resolves the
+// dependencies of module m, "" when it does not: rules_jvm_external's
+// coursier stops at a ~/.netrc it cannot parse for each install that reads
+// it, whichever repositories the install shares with others.
+func (c *Client) ModuleStop(m model.Module) string {
+	c.once.Do(c.init)
+	if c.initErr != nil || c.settings.netrcStop == "" || !slices.Contains(c.settings.bazelNetrcModules, m.Name) {
+		return ""
+	}
+	return c.settings.netrcStop
 }

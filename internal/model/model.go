@@ -76,9 +76,33 @@ type BuildConfig struct {
 	MavenCommand string
 	// RulesJVMExternal is the rules_jvm_external version a Bazel build
 	// names in MODULE.bazel or WORKSPACE, "" when it is not known. It
-	// decides the proxies and mirrors of the lookups.
+	// decides the proxies and mirrors of the lookups. BazelResolvers names,
+	// by repository ID, the resolver of the installs that list it, when
+	// they agree: its lookups then use that resolver's proxies, mirrors and
+	// credentials (Project.BazelResolver is the build's). BazelMixedResolvers
+	// marks one whose installs use different resolvers: it is looked up
+	// with the build resolver's proxies and mirrors, and no resolver's own
+	// credentials.
 	RulesJVMExternal string
+	BazelResolvers   map[string]string
+	// BazelNetrcModules names the modules (installs) whose coursier reads
+	// ~/.netrc (use_credentials_from_home_netrc_file = True): a ~/.netrc
+	// that stops it leaves their dependencies unchecked.
+	BazelNetrcModules []string
+	// BazelNetrc names, by repository ID, the repositories of a Bazel build
+	// whose lookups read ~/.netrc, and how: "coursier" for those of the
+	// installs that run coursier with use_credentials_from_home_netrc_file
+	// = True, "resolver" for those of the maven and gradle resolvers, which
+	// always read it. Other repositories get nothing from ~/.netrc.
+	BazelNetrc map[string]string
+	// Stop says why the build tool stops before it resolves anything, ""
+	// when it does not: every lookup then fails with that reason.
+	Stop string
 }
+
+// BazelMixedResolvers is the BazelResolvers value of a repository whose
+// installs use different resolvers.
+const BazelMixedResolvers = "mixed"
 
 // JVMProperties are JVM system properties by name. They may hold a
 // password, so String and GoString name the keys only.
