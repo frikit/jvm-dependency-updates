@@ -889,7 +889,10 @@ own, and jvmup sends it the same way: see
   one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
   the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
   a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
-  observed with sbt 1.11.7: a 302 was followed, a 308 was not). When the
+  observed with sbt 1.11.7: a 302 was followed, a 308 was not). A
+  `300 Multiple Choices` with a `Location` is followed as a 302 there, and
+  by jvmup too (observed with Ant 1.10.15 and Ivy 2.5.3 on JDK 21, also
+  for a relative `Location`); over HttpClient it is not. When the
   repository offers Digest as well as Basic, the JDK answers with Digest,
   so nothing. HttpClient reads only the challenge that starts each
   `WWW-Authenticate` field, the last field of a scheme winning, so a
