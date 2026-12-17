@@ -46,6 +46,10 @@ func fakeCredentials() int {
 			if _, err := os.Stat(file); err == nil {
 				os.WriteFile(file, []byte(os.Getenv("JVMUP_FAKE_CONTENT")), 0600)
 			}
+			project := filepath.Join(filepath.Dir(out), "project-credentials.json")
+			if _, err := os.Stat(project); err == nil {
+				os.WriteFile(project, []byte(os.Getenv("JVMUP_FAKE_PROJECT_CONTENT")), 0600)
+			}
 		}
 	}
 	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))

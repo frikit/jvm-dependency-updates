@@ -283,13 +283,15 @@ func TestIntegrationProxyProperties(t *testing.T) {
 // so is the error. With jvmup export, which keeps no credentials, too
 // (#52).
 func TestVerboseLogWithoutResolvedPassword(t *testing.T) {
-	const pass = "Scr1ptPassw0rd"
+	const pass, projectPass = "Scr1ptPassw0rd", "Pr0jectPassw0rd"
+	// A project's own credentials (sbt-scalafmt before 2.6) are masked too.
+	t.Setenv("JVMUP_FAKE_PROJECT_CONTENT", `[{"build":"file:/b/","project":"app","credentials":[{"host":"fmt.example","realm":"r","username":"fmt","password":"`+projectPass+`"}]}]`)
 	for _, skip := range []bool{false, true} {
 		for _, exit := range []string{"0", "1"} {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
 			basic := base64.StdEncoding.EncodeToString([]byte("deployer:" + pass))
-			command := fakeTool(t, "credentials", "[info] resolved "+pass+" for corp ("+basic+")\n[error] failed\n",
+			command := fakeTool(t, "credentials", "[info] resolved "+pass+" for corp ("+basic+")\n[info] project "+projectPass+"\n[error] failed\n",
 				`[{"host":"repo.example","realm":"corp","username":"deployer","password":"`+pass+`"}]`)
 			t.Setenv("JVMUP_FAKE_EXIT", exit)
 			var log bytes.Buffer
@@ -297,7 +299,7 @@ func TestVerboseLogWithoutResolvedPassword(t *testing.T) {
 			if err == nil || strings.Contains(err.Error(), pass) || strings.Contains(err.Error(), basic) || !strings.Contains(err.Error(), "resolved *** for corp") {
 				t.Errorf("export %v, exit %s: error %v", skip, exit, err)
 			}
-			if l := log.String(); strings.Contains(l, pass) || strings.Contains(l, basic) || !strings.Contains(l, "resolved *** for corp (***)") || !strings.Contains(l, "[error] failed") {
+			if l := log.String(); strings.Contains(l, pass) || strings.Contains(l, basic) || strings.Contains(l, projectPass) || !strings.Contains(l, "resolved *** for corp (***)") || !strings.Contains(l, "[info] project ***") || !strings.Contains(l, "[error] failed") {
 				t.Errorf("export %v, exit %s: log %q", skip, exit, l)
 			}
 		}

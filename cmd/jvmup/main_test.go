@@ -467,7 +467,8 @@ func TestCheckModelQueryCredentialsElsewhere(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	for _, k := range []string{"COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+	for _, k := range []string{"COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "XDG_CONFIG_HOME", "LOCALAPPDATA", "NETRC",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		t.Setenv(k, "")
 	}
 	s := repoServer(t)
