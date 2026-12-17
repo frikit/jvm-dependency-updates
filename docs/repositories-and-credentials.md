@@ -2420,10 +2420,13 @@ proxy and repository):
   gradle resolver as
   US-ASCII (`é` goes as `?`) whatever it asks for (observed with 7.2).
   Once a proxy accepted them, the maven resolver's JDK client sends them
-  with every later request through that proxy, for every repository (its
-  authentication cache is per proxy; observed with JDK 21's HttpClient),
-  and jvmup does the same; for the gradle resolver jvmup keeps them per
-  repository.
+  with every later request through that proxy to a URL of the same scheme,
+  for every repository (its authentication cache is per proxy and scheme;
+  observed with JDK 21's HttpClient), and jvmup does the same. The charset
+  goes with them: after a 407 that asked for UTF-8 on an `http://`
+  request, a CONNECT to an `https://` repository through the same proxy
+  is answered in the charset of its own 407 (observed with JDK 21 and 25,
+  `Basic` tunnelling enabled).
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
 
