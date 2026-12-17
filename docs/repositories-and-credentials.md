@@ -2294,6 +2294,11 @@ proxy and repository):
   ISO-8859-1, or UTF-8 when that Basic challenge has `charset="UTF-8"`, the
   gradle resolver as
   US-ASCII (`é` goes as `?`) whatever it asks for (observed with 7.2).
+  Once a proxy accepted them, the maven resolver's JDK client sends them
+  with every later request through that proxy, for every repository (its
+  authentication cache is per proxy; observed with JDK 21's HttpClient),
+  and jvmup does the same; for the gradle resolver jvmup keeps them per
+  repository.
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
 

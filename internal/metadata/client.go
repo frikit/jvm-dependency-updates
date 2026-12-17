@@ -408,6 +408,13 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
+	if b := r.c.settings.bazel; b != nil && b.resolver == "maven" {
+		// The JDK's HttpClient of the maven resolver, one for every
+		// repository, keeps the proxy's answer per proxy and scheme
+		// (AuthenticationFilter's cache in JDK 21; observed: after one
+		// 407, a request to another host carried it at once).
+		asked = strings.ToLower(req.URL.Scheme) + "\x00" + d.proxy.Host
+	}
 	// The maven and gradle resolvers of rules_jvm_external (wire.proxyHeld)
 	// send them as Maven's native transport does.
 	// The JDK's HttpClient answers the first 407 in the charset it asks for.
