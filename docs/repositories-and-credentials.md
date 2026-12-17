@@ -761,7 +761,11 @@ goes without them, and they are sent when the repository answers with a
 challenge for exactly that realm. sbt 1.x (coursier before 2.1.26) also
 sends them after a 408 or 429; sbt 2 retries those without them (checked
 against a local server with sbt 1.11.7 and 2.1.3, which sent them over
-HTTP as well). The entry is picked for each request, by the URL that asks
+HTTP as well). sbt before 1.13.2 and sbt 2 before 2.0.10 (coursier before
+2.1.26) send one more request without them when a 4xx names a realm the
+lookup had not seen: before the entry for that realm, and before giving
+up when there is none; jvmup does the same (observed with sbt 1.13.1 and
+2.0.9 against a local server; 1.13.2 and 2.1.0 do not). The entry is picked for each request, by the URL that asks
 and its realm: the host's entry without a realm when it has one, else the
 one for the realm of the challenge, and after a redirect the entry of the
 new host (see [redirects](#redirects); checked with sbt 1.11.7 and 2.1.3

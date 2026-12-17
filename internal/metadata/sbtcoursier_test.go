@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -99,5 +100,51 @@ func TestSbtHostPortCredential(t *testing.T) {
 				t.Errorf("error %v", err)
 			}
 		})
+	}
+}
+
+// sbt's coursier before 2.1.26 holds back the entry it picks for the
+// challenge's realm for one more request, and asks once more without
+// credentials when it has none for a realm it had not seen; from 2.1.26
+// neither (observed with sbt 1.13.1 and 2.0.9, and 1.13.2 and 2.1.0,
+// against a logging repository) (#80).
+func TestSbtOldHops(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	unsetRepoEnv(t, "corp")
+	for _, tc := range []struct {
+		version     string
+		realm, none []string
+	}{
+		{"1.13.1", []string{"", "", "u"}, []string{"", ""}},
+		{"2.0.9", []string{"", "", "u"}, []string{"", ""}},
+		{"1.13.2", []string{"", "u"}, []string{""}},
+		{"2.0.10", []string{"", "u"}, []string{""}},
+		{"2.1.0", []string{"", "u"}, []string{""}},
+	} {
+		for _, entryRealm := range []string{"Realm", "Other"} {
+			t.Run(tc.version+" "+entryRealm, func(t *testing.T) {
+				fakeRetryClock(t)
+				s, seen := heldServer(t, 401)
+				creds := []model.Credential{{Host: "127.0.0.1", Realm: entryRealm, Username: "u", Password: "p", Source: "sbt's credentials", Optional: true}}
+				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version,
+					Build: &model.BuildConfig{Credentials: creds}})
+				c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+				var got []string
+				for _, a := range seen() {
+					if a != "" {
+						a = "u"
+					}
+					got = append(got, a)
+				}
+				want := tc.realm
+				if entryRealm == "Other" {
+					want = tc.none
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("requests %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }

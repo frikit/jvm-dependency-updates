@@ -1267,9 +1267,13 @@ const maxCoursierHops = 20
 // So each host of a redirect chain gets its own entry, and one realm of a
 // host with several gets its own. Observed with scala-cli 1.20.0 and Mill
 // 1.4.1 (COURSIER_CREDENTIALS) and sbt 1.11.7 and 2.1.3 (sbt's
-// credentials) against a logging repository (#53).
+// credentials) against a logging repository (#53). coursier before 2.1.26
+// (oldHops) sends one more request without credentials before an entry
+// it picks at a 4xx, and one when a 4xx names a realm it had not seen and
+// it has nothing to send (#80).
 func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
 	ctx = context.WithValue(ctx, hopsKey{}, true)
+	old := c.settings.oldHops(sc)
 	if !auth.sends() {
 		auth, _ = c.settings.autoFor(u, "", sc)
 	}
@@ -1302,14 +1306,24 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		}
 		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		next := auth
-		if !next.sends() {
+		picked := !next.sends()
+		if picked {
 			next, _ = c.settings.autoFor(u, asked, sc)
 		}
-		next.optional = false
+		// coursier before 2.1.26 holds back the entry it picks here for
+		// one more request (oldHops).
+		if !picked || !old {
+			next.optional = false
+		}
 		// coursier's nothingLeftToTry: the same credentials as before, which
 		// the repository has already seen with its realm.
 		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
 		stop := same && (!auth.sends() || !named || realmKnown && realm == asked)
+		if old && same && !auth.sends() && named && (!realmKnown || realm != asked) {
+			// coursier before 2.1.26 asks once more without credentials
+			// when a 4xx names a realm it had not seen.
+			stop = false
+		}
 		if !stop && hops >= maxCoursierHops {
 			// coursier's maxRedirections counts these retries too.
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))

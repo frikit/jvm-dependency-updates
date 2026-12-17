@@ -154,9 +154,10 @@ func TestCoursierHops(t *testing.T) {
 // sbt's credentials are coursier's autoCredentials in sbt's coursier
 // (CoursierInputsTasks.credentialsTask): picked by URL and realm at each
 // hop, one per host and realm, and coursier's own entries are never sent,
-// also not after a redirect (observed with sbt 1.11.7 and 2.1.3; sbt
-// 1.11.7's coursier 2.1.23 sends one more request without credentials
-// before them) (#53).
+// also not after a redirect (observed with sbt 1.11.7 and 2.1.3) (#53).
+// sbt 1.11.7's coursier 2.1.23 sends one more request without credentials
+// when a 4xx names a realm it had not seen: before an entry it picks for
+// that realm, and before it gives up (observed with sbt 1.13.1) (#80).
 func TestSbtCoursierHops(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
@@ -168,19 +169,20 @@ func TestSbtCoursierHops(t *testing.T) {
 	for _, tc := range []struct {
 		name, start, coursier string
 		creds                 []model.Credential
-		want                  []string
+		want, old             []string // old: sbt 1.11.7, when it differs
 		found                 bool
 	}{
 		{"the realm of the challenge", "{B}/s4", "", []model.Credential{sbt("localhost", "R1", "u1"), sbt("localhost", "R2", "u2")},
-			[]string{"B /s4 -", "B /s4 u2"}, true},
+			[]string{"B /s4 -", "B /s4 u2"}, []string{"B /s4 -", "B /s4 -", "B /s4 u2"}, true},
 		{"an entry without a realm comes before the realm's", "{B}/s3", "", []model.Credential{sbt("localhost", "R", "uR"), sbt("localhost", "", "u0")},
-			[]string{"B /s3 -", "B /s3 u0"}, false},
+			[]string{"B /s3 -", "B /s3 u0"}, nil, false},
 		{"each host its own entry", "{A}/s1r", "", []model.Credential{sbt("127.0.0.1", "RA", "uA"), sbt("localhost", "RB", "uB")},
-			[]string{"A /s1r -", "A /s1r uA", "B /s1rb -", "B /s1rb uB"}, true},
+			[]string{"A /s1r -", "A /s1r uA", "B /s1rb -", "B /s1rb uB"},
+			[]string{"A /s1r -", "A /s1r -", "A /s1r uA", "B /s1rb -", "B /s1rb -", "B /s1rb uB"}, true},
 		{"each host its own entry, without realms", "{A}/s1", "", []model.Credential{sbt("127.0.0.1", "", "uA"), sbt("localhost", "", "uB")},
-			[]string{"A /s1 -", "A /s1 uA", "B /s1b -", "B /s1b uB"}, true},
+			[]string{"A /s1 -", "A /s1 uA", "B /s1b -", "B /s1b uB"}, nil, true},
 		{"coursier's entry for the target is not sent", "{A}/s6", "{B} uB:pB", nil,
-			[]string{"A /s6 -", "B /s6b -"}, false},
+			[]string{"A /s6 -", "B /s6b -"}, []string{"A /s6 -", "B /s6b -", "B /s6b -"}, false},
 	} {
 		for _, version := range []string{"1.11.7", "2.1.3"} {
 			t.Run(version+": "+tc.name, func(t *testing.T) {
@@ -191,8 +193,12 @@ func TestSbtCoursierHops(t *testing.T) {
 				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: version, Concurrency: 1,
 					Build: &model.BuildConfig{Credentials: tc.creds}})
 				vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: r.Replace(tc.start)}, "org.example", "lib")
-				if got := seen(); !reflect.DeepEqual(got, tc.want) {
-					t.Errorf("requests %q, want %q", got, tc.want)
+				want := tc.want
+				if version == "1.11.7" && tc.old != nil {
+					want = tc.old
+				}
+				if got := seen(); !reflect.DeepEqual(got, want) {
+					t.Errorf("requests %q, want %q", got, want)
 				}
 				if found := vs != nil && err == nil; found != tc.found {
 					t.Errorf("found %v (%v, %v)", found, vs, err)

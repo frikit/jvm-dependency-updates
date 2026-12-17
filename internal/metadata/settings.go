@@ -254,8 +254,9 @@ type settings struct {
 	// (CoursierInputsTasks.credentialsTask in sbt 1.11.7 and 2.1.3).
 	sbtAuto []coursierCredential
 	// sbtHostOnly: sbt's coursier compares the host of its credentials,
-	// as written, with the URL's (coursierCredential.hostOnly).
-	sbtHostOnly bool
+	// as written, with the URL's (coursierCredential.hostOnly); sbtOldHops:
+	// it is older than 2.1.26 (oldHops).
+	sbtHostOnly, sbtOldHops bool
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -389,6 +390,7 @@ func readSettings(opts Options) (s settings, err error) {
 		// sbt's coursier before 2.1.27 compares an entry's host, as
 		// written, with the URL's: one for host:port never goes.
 		s.sbtHostOnly = coursierBefore(sbtCoursierVersion(opts.ToolVersion), "2.1.27")
+		s.sbtOldHops = coursierBefore(sbtCoursierVersion(opts.ToolVersion), "2.1.26")
 		for _, bc := range s.build {
 			if sbtHostCredential(bc) {
 				cc := newCoursierCredential(bc.Host, bc.Username, bc.Password, bc.Source)
@@ -1222,6 +1224,18 @@ func (s *settings) autoCredentials(sc credScope) []coursierCredential {
 		entries = append(slices.Clip(entries), s.netrcCoursier...)
 	}
 	return entries
+}
+
+// oldHops reports whether the coursier that reads a repository of scope
+// sc is older than 2.1.26, whose CacheUrl keeps an entry it picks at a
+// 4xx held back (DirectCredentials.authentication, optional) and asks
+// again without credentials when a 4xx names a realm it had not seen
+// (authRealm), so a lookup sends one more request without them: sbt's
+// before sbt 2.0.10 and 1.13.2 (from the bytecode of coursier 2.1.24 to
+// 2.1.26 and of the coursier in sbt 1.13.1; observed with sbt 1.13.1,
+// 2.0.9 and 2.1.0 against a logging repository) (#80).
+func (s *settings) oldHops(sc credScope) bool {
+	return s.tool == "sbt" && s.sbtOldHops
 }
 
 // autoFor returns the first of the tool's coursier credentials
