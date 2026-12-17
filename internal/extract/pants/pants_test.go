@@ -551,8 +551,9 @@ scala_artifact(group = "org.typelevel", artifact = "cats-free", version = "2.9.0
 }
 
 // Pants fails to parse a config file with an escape TOML 1.0 does not
-// have, such as \e (Pants 2.33.2, #95): in pants.toml or an rc file jvmup
-// fails too, and a file PANTS_CONFIG_FILES adds stops the lookups.
+// have, such as \e (Pants 2.33.2, #95), or nested too deep (#108): in
+// pants.toml or an rc file jvmup fails too, and a file PANTS_CONFIG_FILES
+// adds stops the lookups.
 func TestInvalidTOMLEscape(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
@@ -593,14 +594,16 @@ func TestInvalidTOMLEscape(t *testing.T) {
 	if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != want {
 		t.Errorf("dependencies %+v", deps)
 	}
-	// A limit of jvmup is not text that is not TOML: the file is skipped
-	// with a warning, as one that cannot be read.
-	write(t, dir, map[string]string{"pants.ci.toml": "a = " + strings.Repeat("[", maxTOMLDepth+1) + strings.Repeat("]", maxTOMLDepth+1) + "\n"})
-	p, err = Extractor{}.Extract(t.Context(), dir, extract.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != "" || !slices.Contains(p.Warnings, "Pants config file pants.ci.toml (PANTS_CONFIG_FILES) cannot be read; its options are not used") {
-		t.Errorf("dependencies %+v, warnings %q", deps, p.Warnings)
+	// Pants reads arrays nested 79 deep and fails at 80, as jvmup does
+	// (Pants 2.33.2, #108).
+	for depth, reason := range map[int]string{maxTOMLDepth: "", maxTOMLDepth + 1: want} {
+		write(t, dir, map[string]string{"pants.ci.toml": "[DEFAULT]\na = " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "\n"})
+		p, err = Extractor{}.Extract(t.Context(), dir, extract.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != reason || len(p.Warnings) != 0 {
+			t.Errorf("depth %d: dependencies %+v, warnings %q", depth, deps, p.Warnings)
+		}
 	}
 }

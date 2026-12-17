@@ -58,8 +58,30 @@ func (v tomlValue) kind() string {
 // tables. Keys are joined with "." (quoted keys keep their dots, which is
 // fine for the keys looked up here).
 func readTOML(name string, src string) (map[string]tomlValue, error) {
-	t := &tomlReader{name: name, src: src, line: 1, out: map[string]tomlValue{}}
-	if err := t.document(); err != nil {
+	if !utf8.ValidString(src) {
+		// Pants reads the file as UTF-8 text first, and fails.
+		bad := 0
+		for bad < len(src) {
+			r, n := utf8.DecodeRuneInString(src[bad:])
+			if r == utf8.RuneError && n == 1 {
+				break
+			}
+			bad += n
+		}
+		line := 1 + strings.Count(src[:bad], "\n")
+		return nil, &tomlError{fmt.Sprintf("%s:%d: not valid UTF-8", name, line), line}
+	}
+	// Pants' toml_edit skips a byte order mark at the start (checked with
+	// Pants 2.33.2).
+	src = strings.TrimPrefix(src, "\ufeff")
+	root := &tomlNode{kind: nodeTable}
+	t := &tomlReader{name: name, src: src, line: 1, out: map[string]tomlValue{}, root: root, cur: root}
+	err := t.document()
+	if t.bad != nil {
+		// A control character in a comment, found before err.
+		return nil, t.bad
+	}
+	if err != nil {
 		return nil, err
 	}
 	return t.out, nil
@@ -72,11 +94,117 @@ type tomlReader struct {
 	line  int
 	out   map[string]tomlValue
 	depth int
+	// root is the document's tree of keys, and cur the table that the
+	// last header opened.
+	root, cur *tomlNode
+	// bad is the first comment found with a control character.
+	bad error
 }
 
-// maxTOMLDepth limits nested arrays and inline tables, so a hostile file
-// cannot exhaust the stack or build ever longer keys.
-const maxTOMLDepth = 64
+// maxTOMLDepth is how deep arrays and inline tables nest, and maxTOMLKey
+// how many parts a key or table name has, in TOML that Pants 2.33.2 reads:
+// its toml_edit 0.22 fails at 80 of either (checked with Pants 2.33.2).
+// The limits also keep a hostile file from exhausting the stack.
+const (
+	maxTOMLDepth = 79
+	maxTOMLKey   = 79
+)
+
+// tomlNode is a table or a key of the document, for the rules of TOML 1.0
+// on defining each only once, as toml_edit 0.22 applies them.
+type tomlNode struct {
+	kind byte
+	kids map[string]*tomlNode
+	// last is the latest table of an array of tables.
+	last *tomlNode
+}
+
+const (
+	nodeTable    = 'h' // the root, a [table], or a table of an [[array]]
+	nodeImplicit = 'm' // a table named only on the way to a [table]
+	nodeDotted   = 'd' // a table that a dotted key made
+	nodeValue    = 'v' // a string, number, array, ...
+	nodeInline   = 'i' // an inline table
+	nodeArray    = 'a' // an [[array]] of tables
+)
+
+func (n *tomlNode) add(key string, kind byte) *tomlNode {
+	if n.kids == nil {
+		n.kids = map[string]*tomlNode{}
+	}
+	c := &tomlNode{kind: kind}
+	n.kids[key] = c
+	return c
+}
+
+// header opens the table of a [header], or a new table of an [[array]].
+// A table may be named on the way to another one first, but defined only
+// once; an array of tables takes a table for each header.
+func (t *tomlReader) header(path []string, array bool) error {
+	n := t.root
+	for _, k := range path[:len(path)-1] {
+		c := n.kids[k]
+		switch {
+		case c == nil:
+			c = n.add(k, nodeImplicit)
+		case c.kind == nodeArray:
+			c = c.last
+		case c.kind == nodeValue || c.kind == nodeInline:
+			return t.errorf("a table header names a key that holds a value")
+		}
+		n = c
+	}
+	leaf := path[len(path)-1]
+	c := n.kids[leaf]
+	switch {
+	case array && (c == nil || c.kind == nodeArray):
+		if c == nil {
+			c = n.add(leaf, nodeArray)
+		}
+		c.last = &tomlNode{kind: nodeTable}
+		t.cur = c.last
+	case !array && c == nil:
+		t.cur = n.add(leaf, nodeTable)
+	case !array && c.kind == nodeImplicit:
+		c.kind = nodeTable
+		t.cur = c
+	default:
+		return t.errorf("a table is defined twice")
+	}
+	return nil
+}
+
+// define adds a key to table n for a value of the kind. A dotted key may
+// go through the tables that dotted keys made, or that only headers named,
+// and into the latest table of an array; its last table must be one that
+// dotted keys made.
+func (t *tomlReader) define(n *tomlNode, path []string, kind byte) (*tomlNode, error) {
+	for _, k := range path[:len(path)-1] {
+		c := n.kids[k]
+		switch {
+		case c == nil:
+			c = n.add(k, nodeDotted)
+		case c.kind == nodeArray:
+			c = c.last
+		case c.kind != nodeDotted && c.kind != nodeImplicit:
+			return nil, t.errorf("a key is defined twice")
+		}
+		n = c
+	}
+	leaf := path[len(path)-1]
+	if len(path) > 1 && n.kind != nodeDotted || n.kids[leaf] != nil {
+		return nil, t.errorf("a key is defined twice")
+	}
+	return n.add(leaf, kind), nil
+}
+
+// kindAt is the kind of node for the value at the reader's position.
+func (t *tomlReader) kindAt() byte {
+	if t.peek() == '{' {
+		return nodeInline
+	}
+	return nodeValue
+}
 
 // tomlError is text that is not TOML, at a line of a file. The message
 // never quotes the text: a key or value may hold a password.
@@ -102,10 +230,19 @@ func (t *tomlReader) peek() byte {
 func (t *tomlReader) space(newlines bool) {
 	for t.pos < len(t.src) {
 		switch c := t.src[t.pos]; {
-		case c == ' ' || c == '\t' || c == '\r':
+		case c == ' ' || c == '\t':
+			t.pos++
+		case c == '\r':
+			// Only before a line feed, as in Pants.
+			if !strings.HasPrefix(t.src[t.pos:], "\r\n") && t.bad == nil {
+				t.bad = t.errorf("a carriage return without a line feed")
+			}
 			t.pos++
 		case c == '#':
 			for t.pos < len(t.src) && t.src[t.pos] != '\n' {
+				if t.control(true) && t.bad == nil {
+					t.bad = t.errorf("control character in a comment")
+				}
 				t.pos++
 			}
 		case c == '\n' && newlines:
@@ -114,6 +251,24 @@ func (t *tomlReader) space(newlines bool) {
 		default:
 			return
 		}
+	}
+}
+
+// control reports whether the byte at the reader's position is a control
+// character that TOML 1.0 does not allow in a string or comment: any but
+// tab, and where lines may break (multiLine: a multi-line string, or a
+// comment, which ends at the line feed) a line feed, also after a carriage
+// return.
+func (t *tomlReader) control(multiLine bool) bool {
+	switch c := t.src[t.pos]; c {
+	case '\t':
+		return false
+	case '\n':
+		return !multiLine
+	case '\r':
+		return !multiLine || !strings.HasPrefix(t.src[t.pos:], "\r\n")
+	default:
+		return c < 0x20 || c == 0x7f
 	}
 }
 
@@ -144,6 +299,9 @@ func (t *tomlReader) document() error {
 			if array {
 				t.pos++
 			}
+			if err := t.header(key, array); err != nil {
+				return err
+			}
 			table = key
 		} else {
 			key, err := t.key()
@@ -155,8 +313,11 @@ func (t *tomlReader) document() error {
 			}
 			t.pos++
 			t.space(false)
-			key = append(slices.Clone(table), key...)
-			if err := t.value(key); err != nil {
+			n, err := t.define(t.cur, key, t.kindAt())
+			if err != nil {
+				return err
+			}
+			if err := t.value(append(slices.Clone(table), key...), n); err != nil {
 				return err
 			}
 		}
@@ -200,6 +361,9 @@ func (t *tomlReader) key() ([]string, error) {
 			}
 			parts = append(parts, t.src[start:t.pos])
 		}
+		if len(parts) > maxTOMLKey {
+			return nil, t.errorf("a key or table name of more than %d parts", maxTOMLKey)
+		}
 		t.space(false)
 		if t.peek() != '.' {
 			return parts, nil
@@ -212,16 +376,20 @@ func isBare(c byte) bool {
 	return c == '_' || c == '-' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-func (t *tomlReader) value(path []string) error {
+// value reads the value of the key at path, whose node n is the table an
+// inline table fills.
+func (t *tomlReader) value(path []string, n *tomlNode) error {
 	key := strings.Join(path, ".")
 	t.table(path[:len(path)-1])
-	if t.depth >= maxTOMLDepth {
-		// A limit of jvmup, not text that is not TOML.
-		return fmt.Errorf("%s:%d: arrays and inline tables nested deeper than %d", t.name, t.line, maxTOMLDepth)
+	c := t.peek()
+	if c == '[' || c == '{' {
+		if t.depth >= maxTOMLDepth {
+			return t.errorf("arrays and inline tables nested deeper than %d", maxTOMLDepth)
+		}
+		t.depth++
+		defer func() { t.depth-- }()
 	}
-	t.depth++
-	defer func() { t.depth-- }()
-	switch c := t.peek(); c {
+	switch c {
 	case '"', '\'':
 		s, err := t.str()
 		if err != nil {
@@ -249,7 +417,7 @@ func (t *tomlReader) value(path []string) error {
 			default:
 				// Nested arrays, tables or numbers: not needed, skip them.
 				v.nonString = true
-				if err := t.value(append(slices.Clone(path), "[]")); err != nil {
+				if err := t.value(append(slices.Clone(path), "[]"), &tomlNode{kind: nodeInline}); err != nil {
 					return err
 				}
 				for _, k := range slices.Sorted(maps.Keys(t.out)) {
@@ -291,7 +459,11 @@ func (t *tomlReader) value(path []string) error {
 			}
 			t.pos++
 			t.space(false)
-			if err := t.value(append(slices.Clone(path), k...)); err != nil {
+			c, err := t.define(n, k, t.kindAt())
+			if err != nil {
+				return err
+			}
+			if err := t.value(append(slices.Clone(path), k...), c); err != nil {
 				return err
 			}
 			t.space(true)
@@ -303,7 +475,7 @@ func (t *tomlReader) value(path []string) error {
 		}
 	default:
 		start := t.pos
-		for t.pos < len(t.src) && !strings.ContainsRune(",]}\n#", rune(t.src[t.pos])) {
+		for t.pos < len(t.src) && !strings.ContainsRune(",]}\r\n#", rune(t.src[t.pos])) {
 			t.pos++
 		}
 		text := strings.TrimSpace(t.src[start:t.pos])
@@ -355,6 +527,8 @@ func (t *tomlReader) str() (string, error) {
 		case c == '\n' && len(delim) == 1:
 			t.line = startLine
 			return "", t.errorf("unterminated string")
+		case t.control(len(delim) == 3):
+			return "", t.errorf("control character in a string")
 		case c == '\\' && q == '"':
 			// TOML 1.0, which the toml crate (0.8) Pants 2.33 reads with
 			// follows: any other escape, TOML 1.1's \e and \xHH too, fails

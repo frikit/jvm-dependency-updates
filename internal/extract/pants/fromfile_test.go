@@ -939,3 +939,60 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 		t.Errorf("dict: %v, %v", edits, err)
 	}
 }
+
+// Empty YAML keys, and TOML that Pants fails on or reads deeper than
+// jvmup did (#108). Each case was run through Pants 2.33.2 (help-advanced
+// coursier with repos set to the value).
+func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
+	const repos = "repos:\n  - https://repo.example/m2\n"
+	const ok = "=https://repo.example/m2"
+	const tomlRepos = "repos = ['https://repo.example/m2']\n"
+	invalid := func(file, kind string) string { return "error: Pants stops: @" + file + " is not valid " + kind }
+	for _, tc := range []struct {
+		name, file, content, value, want string
+	}{
+		{"an empty flow key", "e.yaml", repos + "extra: {: x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty flow key and value", "e.yaml", repos + "extra: {:}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty flow key after another", "e.yaml", repos + "extra: {a: 1, : x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty flow key in a list", "e.yaml", repos + "extra: [{: x}]\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty flow key over lines", "e.yaml", repos + "extra: {\n  : x\n  }\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a colon scalar in a flow map", "e.yaml", repos + "extra: {:x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a colon scalar in a flow list", "e.yaml", repos + "extra: [:x]\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a colon value in a flow map", "e.yaml", repos + "extra: {a: :x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty block key", "e.yaml", repos + ": x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty block key first", "e.yaml", ": x\n" + repos, "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty nested block key", "e.yaml", repos + "extra:\n  : x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty key in a list item", "e.yaml", repos + "extra:\n  - : x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty key as a value", "e.yaml", repos + "extra: : x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"an empty key after a scalar", "e.yaml", repos + "extra: foo\n  : x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		// Pants reads this one as a map, which is not a list of strings.
+		{"an empty key as the document", "e.yaml", ": x\n", "@e.yaml", invalid("e.yaml", "YAML")},
+		{"a quoted empty flow key", "e.yaml", repos + "extra: {'': x, b: {\"\": y}}\n", "@e.yaml:repos", ok},
+		{"a colon scalar in block", "e.yaml", repos + "extra: :x\n", "@e.yaml:repos", ok},
+
+		{"arrays 79 deep", "d.toml", tomlRepos + "x = " + strings.Repeat("[", 79) + strings.Repeat("]", 79) + "\n", "@d.toml:repos", ok},
+		{"inline tables 79 deep", "d.toml", tomlRepos + "x = " + strings.Repeat("{a=", 79) + "1" + strings.Repeat("}", 79) + "\n", "@d.toml:repos", ok},
+		{"arrays 80 deep", "d.toml", tomlRepos + "x = " + strings.Repeat("[", 80) + strings.Repeat("]", 80) + "\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		{"a key of 80 parts", "d.toml", tomlRepos + strings.Repeat("a.", 79) + "a = 1\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		{"a repeated key", "d.toml", tomlRepos + "repos = ['https://other.example/m2']\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		{"a repeated table", "d.toml", tomlRepos + "[x]\n[x]\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		{"a control character", "d.toml", tomlRepos + "x = 'a\x01b'\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		{"a control character in a comment", "d.toml", tomlRepos + "x = 1 # a\x7fb\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		{"text that is not UTF-8", "d.toml", tomlRepos + "x = 'a\xffb'\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, map[string]string{tc.file: tc.content})
+			edits, err := expandList(root, tc.value)
+			got := ""
+			if err != nil {
+				got = "error: " + err.Error()
+			} else if len(edits) == 1 {
+				got = string(edits[0].action) + strings.Join(edits[0].items, ",")
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

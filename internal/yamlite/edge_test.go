@@ -34,6 +34,10 @@ func TestParseEdgeCases(t *testing.T) {
 		{"keep chomping drops extra blank lines", "a: |+\n  x\n\n\nb: 1\n", "{a@1=\"x\\n\"@1 b@5=1@5}"},
 		{"crlf block scalar", "a: |\r\n  x\r\n  y\r\n", "{a@1=\"x\\ny\\n\"@1}"},
 		{"long line", "a: " + strings.Repeat("x", 100000) + "\n", "{a@1=" + strings.Repeat("x", 100000) + "@1}"},
+		// A quoted empty key, and a block scalar that starts with ':', are
+		// YAML (#108).
+		{"quoted empty flow keys", "a: {'': x}\nb: {\"\": y}\n", "{a@1={@1=x@1}@1 b@2={@2=y@2}@2}"},
+		{"colon scalars in block", "a: :x\nb:\n  - :y\n", "{a@1=:x@1 b@2=[:y@3]@3}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, err := Parse([]byte(tc.in))
@@ -78,7 +82,26 @@ func TestParseEdgeErrors(t *testing.T) {
 		{"unterminated quote in flow", "a: ['x]\n", "line 1: unterminated flow"},
 		{"list as key in flow list", "a: [[x]: 1]\n", "line 1: complex keys"},
 		{"map as key in flow list", "a: [{x: y}: 1]\n", "line 1: complex keys"},
-		{"empty key in flow list", "a: [: x]\n", "line 1: expected a key before ':'"},
+		// A flow node never starts with ':', and a block key is never
+		// empty: libyaml, SnakeYAML 2.5 and snakeyaml-engine 2.10 fail on
+		// each of these (#108).
+		{"empty key in flow list", "a: [: x]\n", "line 1: unexpected ':' in flow"},
+		{"empty key in flow map", "a: {: x}\n", "line 1: unexpected ':' in flow"},
+		{"empty key and no value in flow map", "a: {:}\n", "line 1: unexpected ':' in flow"},
+		{"empty key after a key in flow map", "a: {b: 1, : x}\n", "line 1: unexpected ':' in flow"},
+		{"empty key after a key without value", "a: {b, : x}\n", "line 1: unexpected ':' in flow"},
+		{"empty key on its own line", "a: {\n  : x\n  }\n", "line 1: unexpected ':' in flow"},
+		{"colon scalar in flow map", "a: {:x}\n", "line 1: unexpected ':' in flow"},
+		{"colon scalar in flow list", "a: [b, :x]\n", "line 1: unexpected ':' in flow"},
+		{"colon value in flow map", "a: {b: :x}\n", "line 1: unexpected ':' in flow"},
+		{"empty key in block map", "a: 1\n: x\n", "line 2: expected a key before ':'"},
+		{"empty key as the document", ": x\n", "line 1: expected a key before ':'"},
+		{"empty key with no value", "a:\n  :\n", "line 2: expected a key before ':'"},
+		{"empty key in a nested map", "a:\n  : x\n", "line 2: expected a key before ':'"},
+		{"empty key in a list item", "a:\n  - : x\n", "line 2: expected a key before ':'"},
+		{"empty key as a value", "a: : x\n", "line 1: expected a key before ':'"},
+		{"empty key as a list value", "- : x\n", "line 1: expected a key before ':'"},
+		{"empty key after a scalar", "a: b\n  : x\n", "line 2: expected a key before ':'"},
 		{"explicit key in flow list", "a: [? x : 1]\n", "line 1: complex keys"},
 		{"explicit key in flow map", "a: {? x : 1}\n", "line 1: complex keys"},
 		{"two colons in flow list", "a: [x: y: z]\n", "line 1: expected ',' or ']'"},

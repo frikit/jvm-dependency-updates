@@ -6,6 +6,7 @@
 package yamlite
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -275,7 +276,7 @@ func (p *parser) list(indent int) (*Node, error) {
 			continue
 		}
 		col := l.indent + len(l.text) - len(rest)
-		if _, _, ok, _ := splitKey(rest); ok || isItem(rest) {
+		if _, _, ok, _ := splitKey(rest); ok || isItem(rest) || emptyKey(rest) {
 			// "- key: value" or "- - x": the rest opens a block at its own column.
 			*l = line{l.num, col, rest}
 			item, err := p.block(col)
@@ -368,16 +369,26 @@ func splitKey(text string) (key, rest string, ok bool, err error) {
 	if strings.HasPrefix(text, "? ") || text == "?" {
 		return "", "", false, fmt.Errorf("complex keys are not supported")
 	}
+	if emptyKey(text) {
+		return "", "", false, errEmptyKey
+	}
 	for i := 0; i < len(text); i++ {
 		if text[i] == ':' && (i+1 == len(text) || text[i+1] == ' ' || text[i+1] == '\t') {
-			if i == 0 {
-				return "", "", false, nil
-			}
 			return strings.TrimRight(text[:i], " \t"), strings.TrimLeft(text[i+1:], " \t"), true, nil
 		}
 	}
 	return "", "", false, nil
 }
+
+// emptyKey reports whether text starts with a ':' that marks a value, with
+// no key before it (": x"). libyaml and SnakeYAML fail on it in a block
+// map; the one case libyaml reads, a document of one such entry, fails
+// Pants as a map with a null key.
+func emptyKey(text string) bool {
+	return text[0] == ':' && (len(text) == 1 || text[1] == ' ' || text[1] == '\t')
+}
+
+var errEmptyKey = errors.New("expected a key before ':'")
 
 // value parses an inline value: a scalar, a flow collection that may span
 // more lines, or a plain scalar folded over more-indented lines.
@@ -426,10 +437,16 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		}
 		return &Node{Kind: Scalar, Line: num, Value: v, Quoted: true}, nil
 	}
+	if emptyKey(text) {
+		return nil, &Error{num, errEmptyKey.Error()}
+	}
 	for {
 		l := p.peek()
 		if l == nil || l.indent <= indent {
 			break
+		}
+		if emptyKey(l.text) {
+			return nil, &Error{l.num, errEmptyKey.Error()}
 		}
 		if _, _, ok, _ := splitKey(l.text); ok {
 			return nil, &Error{l.num, "unexpected map key after a scalar"}
@@ -583,9 +600,6 @@ func (f *flow) parse() (*Node, error) {
 				if item.Kind != Scalar {
 					return nil, f.err("complex keys are not supported")
 				}
-				if item.Value == "" && !item.Quoted {
-					return nil, f.err("expected a key before ':' in flow list")
-				}
 				f.i++
 				v, err := f.pairValue()
 				if err != nil {
@@ -647,8 +661,11 @@ func (f *flow) parse() (*Node, error) {
 		return nil, f.err("aliases are not supported")
 	case '!':
 		return nil, f.err("tags are not supported")
-	case '|', '>', ',', ']', '}', '@', '`', '%':
-		// '@', '`' and '%' are indicators no plain scalar starts with.
+	case '|', '>', ',', ']', '}', '@', '`', '%', ':':
+		// '@', '`' and '%' are indicators no plain scalar starts with. In
+		// a flow collection ':' always marks a value, and a node cannot
+		// start with it: libyaml and SnakeYAML have no empty key ("{: x}")
+		// and no ":x" scalar there.
 		return nil, f.err(fmt.Sprintf("unexpected %q in flow collection", f.s[f.i]))
 	case '-':
 		if f.i+1 == len(f.s) || f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t' {
