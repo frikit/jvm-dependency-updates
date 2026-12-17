@@ -74,7 +74,7 @@ func TestReadTOML(t *testing.T) {
 		// characters that TOML 1.0 refuses; C1 controls are not either.
 		// Pants 2.33.2 skips a byte order mark at the start (#108).
 		{"byte order mark", "\ufeff[a]\nb = 1\n", `a.b="1"`},
-		{"tabs and line breaks", "a = \"x\ty\" # c\td\r\nb = '''\r\nx\ty\r\n'''\nc = \"\u0085\"\n", "a=\"x\\ty\" b=\"x\\ty\\r\\n\" c=\"\\u0085\""},
+		{"tabs and line breaks", "a = \"x\ty\" # c\td\r\nb = '''\nx\ty\n'''\nc = \"\u0085\"\nd = \"\"\"x\\\r\n  y\"\"\"\n", "a=\"x\\ty\" b=\"x\\ty\\n\" c=\"\\u0085\" d=\"xy\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := readTOML("pants.toml", tc.in)
@@ -139,6 +139,10 @@ func TestReadTOMLErrors(t *testing.T) {
 		{"control in a comment in an array", "a = [ # x\x01\n  'y',\n]\n", "pants.toml:1: control character in a comment"},
 		{"control in a comment before another error", "# \x01\na = \n", "pants.toml:1: control character in a comment"},
 		{"bare carriage return", "a = 1\rb = 2\n", "pants.toml:1: a carriage return without a line feed"},
+		{"bare carriage return after a line-ending backslash", "a = \"\"\"x\\\n\ry\"\"\"\n", "pants.toml:2: control character in a string"},
+		{"control after a bare value", "a = 1\x0b\n", "pants.toml:1: control character in a value"},
+		{"control in a bare value", "a = tr\x01ue\n", "control character in a value"},
+		{"control in a bare value in an array", "a = [1\x7f]\n", "control character in a value"},
 		{"not UTF-8", "a = 'x'\nb = 'y\xffz'\n", "pants.toml:2: not valid UTF-8"},
 		{"not UTF-8 in a comment", "# \xc3\n", "pants.toml:1: not valid UTF-8"},
 		// A byte order mark is skipped only at the start, as in Pants 2.33.2.

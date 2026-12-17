@@ -476,6 +476,11 @@ func (t *tomlReader) value(path []string, n *tomlNode) error {
 	default:
 		start := t.pos
 		for t.pos < len(t.src) && !strings.ContainsRune(",]}\r\n#", rune(t.src[t.pos])) {
+			// No number, boolean or date holds a control character; Pants
+			// fails on one there (#108).
+			if t.control(false) {
+				return t.errorf("control character in a value")
+			}
 			t.pos++
 		}
 		text := strings.TrimSpace(t.src[start:t.pos])
@@ -557,7 +562,8 @@ func (t *tomlReader) str() (string, error) {
 				rest := strings.TrimLeft(t.src[t.pos+1:], " \t")
 				if strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n") {
 					t.pos = len(t.src) - len(rest)
-					for t.pos < len(t.src) && strings.IndexByte(" \t\r\n", t.src[t.pos]) >= 0 {
+					// A carriage return only before a line feed (#108).
+					for t.pos < len(t.src) && (strings.IndexByte(" \t\n", t.src[t.pos]) >= 0 || strings.HasPrefix(t.src[t.pos:], "\r\n")) {
 						if t.src[t.pos] == '\n' {
 							t.line++
 						}

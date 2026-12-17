@@ -441,8 +441,8 @@ warning instead. TOML files (`pants.toml`, the rc files, the files
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
 `\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table
 defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
-dotted key `x.a.b`), a control character other than tab in a string or
-comment (a carriage return only before a line feed), and text that is
+dotted key `x.a.b`), a control character other than tab in a string,
+comment or bare value (a carriage return only before a line feed), and text that is
 not UTF-8, and arrays and inline tables nested 80 deep or a key or table
 name of 80 parts (79 are read). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
