@@ -6,6 +6,40 @@ change behaviour.
 
 ## Unreleased
 
+## 0.24.0 — 2026-12-17
+
+### Changed
+
+- Tools that resolve with coursier (Mill, scala-cli, bleep, Pants,
+  Bazel's coursier resolver) and sbt: credentials are now picked for each
+  request of a redirect chain, as coursier does. A redirect takes the
+  first entry without a realm for the new location, held back until it
+  asks; a challenge gets the entry in hand or the one for that location
+  and its realm. Each host of a chain gets its own entry, and a host with
+  an entry without a realm and one for realm `R` gets the one without a
+  realm, also when it asks for `R` (checked with scala-cli 1.20.0, Mill
+  1.4.1, sbt 1.11.7 and 2.1.3 against a local server). As in coursier, a
+  redirect from `https://` to `http://` is not followed for these tools
+  (#53).
+- sbt: its credentials are kept per host and realm, as sbt keeps them.
+  The same user and password for two realms are two entries, and the
+  entry for the realm of the challenge goes (#53).
+- `jvmup check --model`: a repository that lost its credential
+  parameters and has only credentials held back for a realm is no longer
+  taken as reached with credentials when it never asked for that realm. A
+  lookup that found nothing without sending any fails with `not found,
+  perhaps for want of credentials`, and the dependency is unchecked, not
+  missing (#53).
+
+### Fixed
+
+- sbt with `useCoursier := false`: Ivy's credentials are those of the
+  host that asks and exactly the realm of its challenge, else the host's
+  entry without a realm, and each 401 of a redirect chain is answered for
+  its own host and in the charset its challenge names, as sbt's Ivy does
+  through the JDK. Before, an entry for another realm or another host's
+  entry could be sent (#53).
+
 ## 0.23.0 — 2026-12-17
 
 ### Security
