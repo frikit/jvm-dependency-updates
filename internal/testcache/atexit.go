@@ -1,6 +1,7 @@
 package testcache
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,15 @@ var copyTestBinary = runtime.GOOS == "windows"
 // a test process makes the folder and then holds its entries file.
 const sweepGrace = time.Minute
 
+// lockFile is the file in the record folders' folder whose lock a sweep
+// holds while it checks and removes a record's matches, and a registration
+// while it writes to its record (#102).
+const lockFile = ".lock"
+
+// lockWait is how long lockBase waits for the lock: a sweep removing a large
+// cache holds it a while.
+var lockWait = 2 * time.Minute
+
 // RemoveAtExit removes the matches of pattern (fs.Glob, slash-separated,
 // "." for dir itself) in dir once this test process has ended, however it
 // ends: a go test -timeout panic or a signal skips the tests' cleanups. A
@@ -121,8 +131,9 @@ const sweepGrace = time.Minute
 // they run. When both are killed (#72), the child of a later test process
 // sweeps the records that nobody holds: it removes their matches, once, and
 // then the records. It leaves a match that a record still held lists (#102):
-// a fixed path, not a new temporary one, may be in use again; register one
-// before using it.
+// a fixed path, not a new temporary one, may be in use again. A sweep
+// checks and removes under a lock that a registration also takes, so
+// register a fixed path before using it.
 func RemoveAtExit(dir, pattern string) error {
 	if _, err := path.Match(pattern, ""); err != nil || !fs.ValidPath(pattern) {
 		return fmt.Errorf("testcache: bad pattern %q", pattern)
@@ -145,6 +156,11 @@ func RemoveAtExit(dir, pattern string) error {
 	}
 	_, err = atExit.w.Write(line)
 	if atExit.f != nil {
+		// Not while a sweep checks and removes: it would miss this entry.
+		// Past lockWait (a sweep that hangs) the entry is written anyway.
+		if unlock, ok := lockBase(filepath.Dir(atExit.rec)); ok {
+			defer unlock()
+		}
 		if _, ferr := atExit.f.Write(line); ferr != nil {
 			err = errors.Join(err, fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr))
 		}
@@ -345,9 +361,9 @@ func removeEntries(entries []atExitEntry, done bool, pause time.Duration, inUse 
 // lists the same path. So a match is left when it is, holds or lies in what
 // a record this sweep did not claim lists (inUse): its own, one still held
 // (also by another sweep) or made a moment ago. Its record then stays too,
-// for a later sweep to finish once that path is no longer listed. Each match
-// is checked just before it is removed, which narrows the window but does
-// not close it: register a fixed path before using it.
+// for a later sweep to finish once that path is no longer listed. A record's
+// matches are checked and removed under the lock of base (lockBase), which
+// a registration takes too: one made before its path is used is seen.
 func sweep(base, own string, now time.Time) {
 	type claim struct {
 		rec  string
@@ -379,7 +395,14 @@ func sweep(base, own string, now time.Time) {
 	// Claimed records do not keep each other's matches: they all ended.
 	listed := func(p string) bool { return inUse(base, claimed, p) }
 	for _, c := range claims {
-		if removeEntries(c.list, true, 0, listed) {
+		unlock, ok := lockBase(base)
+		if !ok {
+			c.f.Close()
+			continue
+		}
+		kept := removeEntries(c.list, true, 0, listed)
+		unlock()
+		if kept {
 			c.f.Close()
 			continue
 		}
@@ -393,20 +416,37 @@ func sweep(base, own string, now time.Time) {
 
 // inUse reports whether removing p would remove something that a record in
 // base, other than the claimed ones, lists: a match of its, a folder that
-// holds one, or what one may match later. A record whose entries cannot be
-// read counts as listing everything.
+// holds one, or what one may match later. When the records or a path cannot
+// be read in full, p counts as in use.
 func inUse(base string, claimed map[string]bool, p string) bool {
 	// RemoveAll removes a link, not what it leads to.
-	p = filepath.Join(canonical(filepath.Dir(p)), filepath.Base(p))
-	des, _ := os.ReadDir(base)
+	parent, err := canonical(filepath.Dir(p))
+	if err != nil {
+		return true
+	}
+	p = filepath.Join(parent, filepath.Base(p))
+	des, err := os.ReadDir(base)
+	if err != nil {
+		return true
+	}
 	for _, de := range des {
 		rec := filepath.Join(base, de.Name())
 		if claimed[rec] || !de.IsDir() {
 			continue
 		}
-		files, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		files, err := os.ReadDir(rec)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Removed since: its process has ended.
+			continue
+		}
+		if err != nil {
+			return true
+		}
 		for _, file := range files {
-			f, err := os.Open(file)
+			if !strings.HasPrefix(file.Name(), entriesFile) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(rec, file.Name()))
 			if errors.Is(err, fs.ErrNotExist) {
 				// Claimed by another sweep, under a new name.
 				continue
@@ -414,16 +454,36 @@ func inUse(base string, claimed map[string]bool, p string) bool {
 			if err != nil {
 				return true
 			}
-			list, _ := readEntries(f)
-			f.Close()
+			list, _ := readEntries(bytes.NewReader(data))
 			for _, e := range list {
-				if overlaps(p, canonical(e.Dir), e.Pattern) {
+				dirs, err := dirNames(e.Dir)
+				if err != nil {
 					return true
+				}
+				for _, dir := range dirs {
+					if overlaps(p, dir, e.Pattern) {
+						return true
+					}
 				}
 			}
 		}
 	}
 	return false
+}
+
+// dirNames are the names of dir to compare a path with: with links
+// resolved, and, when dir is a link, the link's own (a record listing the
+// same link removes the link).
+func dirNames(dir string) ([]string, error) {
+	resolved, err := canonical(dir)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := canonical(filepath.Dir(dir))
+	if err != nil {
+		return nil, err
+	}
+	return []string{resolved, filepath.Join(parent, filepath.Base(dir))}, nil
 }
 
 // foldCase is whether paths that differ only in case name the same file, as
@@ -434,26 +494,44 @@ var foldCase = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 // overlaps reports whether p is dir, holds it, or is, holds or lies in what
 // pattern (fs.Glob) may match in dir.
 func overlaps(p, dir, pattern string) bool {
+	fp, fdir := p, dir
 	if foldCase {
-		p, dir, pattern = strings.ToLower(p), strings.ToLower(dir), strings.ToLower(pattern)
+		fp, fdir = strings.ToLower(p), strings.ToLower(dir)
 	}
-	if _, ok := under(p, dir); ok {
+	if _, ok := under(fp, fdir); ok {
 		return true
 	}
-	rel, ok := under(dir, p)
+	rel, ok := under(fdir, fp)
 	if !ok {
 		return false
+	}
+	if foldCase && len(rel) > 0 {
+		// The names as p spells them.
+		names := strings.Split(filepath.ToSlash(p), "/")
+		rel = names[len(names)-len(rel):]
 	}
 	var elems []string
 	if pattern != "." {
 		elems = strings.Split(pattern, "/")
 	}
 	for i := 0; i < len(rel) && i < len(elems); i++ {
-		if matched, _ := path.Match(elems[i], rel[i]); !matched {
+		if !match(elems[i], rel[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// match is path.Match, and with foldCase also true when the name matches
+// with both folded one way: a pattern's character classes keep their
+// meaning ([^A] matches a), and a name in another case still matches.
+func match(pattern, name string) bool {
+	if m, _ := path.Match(pattern, name); m || !foldCase {
+		return m
+	}
+	lower, _ := path.Match(strings.ToLower(pattern), strings.ToLower(name))
+	upper, _ := path.Match(strings.ToUpper(pattern), strings.ToUpper(name))
+	return lower || upper
 }
 
 // under returns the names that lead from dir to p when p is dir or in it.
@@ -469,17 +547,22 @@ func under(dir, p string) ([]string, bool) {
 }
 
 // canonical is p with links resolved (/var is /private/var on macOS, long
-// names for short ones on Windows), as far as it exists.
-func canonical(p string) string {
+// names for short ones on Windows), as far as it exists; an error when a
+// part that exists cannot be read.
+func canonical(p string) (string, error) {
 	p = filepath.Clean(p)
 	rest := ""
 	for {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(r, rest)
+		r, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(r, rest), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", err
 		}
 		parent := filepath.Dir(p)
 		if parent == p {
-			return filepath.Join(p, rest)
+			return filepath.Join(p, rest), nil
 		}
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent

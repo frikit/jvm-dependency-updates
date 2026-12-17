@@ -162,7 +162,7 @@ func useBase(t *testing.T) string {
 	return base
 }
 
-// records returns the record folders in base.
+// records returns the record folders in base, not its lock file.
 func records(t *testing.T, base string) []string {
 	t.Helper()
 	des, err := os.ReadDir(base)
@@ -171,7 +171,9 @@ func records(t *testing.T, base string) []string {
 	}
 	var recs []string
 	for _, de := range des {
-		recs = append(recs, filepath.Join(base, de.Name()))
+		if de.IsDir() {
+			recs = append(recs, filepath.Join(base, de.Name()))
+		}
 	}
 	return recs
 }
@@ -453,6 +455,105 @@ func TestSweepPathInUse(t *testing.T) {
 	}
 }
 
+// A sweep checks and removes under the lock that a registration takes
+// (#102): a path registered while the sweep waits for the lock is seen, and
+// a registration waits for a sweep. Past lockWait the sweep keeps the
+// record, and the registration is written anyway.
+func TestSweepLock(t *testing.T) {
+	base := useBase(t)
+	// This process's child: its own sweep finds the record below too young.
+	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * sweepGrace)
+	target := filepath.Join(t.TempDir(), "fixed")
+	mkdirs(t, target)
+	dead := filepath.Join(base, "dead")
+	mkdirs(t, dead)
+	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(dead, entriesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, ok := lockBase(base)
+	if !ok {
+		t.Fatal("no lock")
+	}
+	swept := make(chan struct{})
+	go func() {
+		sweep(base, "", time.Now().Add(2*sweepGrace))
+		close(swept)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if !exists(target) {
+		unlock()
+		t.Fatal("removed without the lock")
+	}
+	// A record listing the same path, made while the sweep waits.
+	live := filepath.Join(base, "live")
+	mkdirs(t, live)
+	if err := os.WriteFile(filepath.Join(live, entriesFile), append(line, '\n'), 0o600); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	<-swept
+	if !exists(target) || !exists(dead) {
+		t.Fatalf("removed the path listed meanwhile (%v) or its ended record (%v)", !exists(target), !exists(dead))
+	}
+	os.RemoveAll(live)
+
+	// A registration waits for a sweep.
+	unlock, ok = lockBase(base)
+	if !ok {
+		t.Fatal("no lock")
+	}
+	registered := make(chan error)
+	go func() { registered <- RemoveAtExit(t.TempDir(), ".") }()
+	select {
+	case <-registered:
+		t.Error("registered while a sweep holds the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	if err := <-registered; err != nil {
+		t.Fatal(err)
+	}
+
+	// Past lockWait.
+	saved := lockWait
+	lockWait = 50 * time.Millisecond
+	defer func() { lockWait = saved }()
+	unlock, ok = lockBase(base)
+	if !ok {
+		t.Fatal("no lock")
+	}
+	defer unlock()
+	if _, ok := lockBase(base); ok {
+		t.Fatal("locked twice")
+	}
+	other := t.TempDir()
+	if err := RemoveAtExit(other, "."); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(atExit.rec, entriesFile))
+	if want, _ := json.Marshal(atExitEntry{Dir: other, Pattern: "."}); err != nil || !strings.Contains(string(data), string(want)) {
+		t.Errorf("record %q %v", data, err)
+	}
+	StopAtExit()
+	gone := filepath.Join(t.TempDir(), "gone")
+	mkdirs(t, gone)
+	line, _ = json.Marshal(atExitEntry{Dir: gone, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(dead, entriesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(dead, old, old)
+	sweep(base, "", time.Now())
+	if !exists(gone) || !exists(dead) {
+		t.Errorf("swept without the lock: target kept %v, record kept %v", exists(gone), exists(dead))
+	}
+}
+
 // What removing a path takes with it, against what an entry may match.
 func TestOverlaps(t *testing.T) {
 	abs := func(p string) string { return filepath.Join(string(filepath.Separator), filepath.FromSlash(p)) }
@@ -471,6 +572,9 @@ func TestOverlaps(t *testing.T) {
 		{"a/c", "a/b", ".", false},
 		{"a/bc", "a/b", ".", false},
 		{"A/B", "a/b", ".", foldCase},
+		{"a/b/a", "a/b", "[^A]", true},
+		{"a/b/OUT/x", "a/b", "out/*", foldCase},
+		{"A/B/out/x", "a/b", "out/*", foldCase},
 	} {
 		if got := overlaps(abs(tc.p), abs(tc.dir), tc.pattern); got != tc.want {
 			t.Errorf("overlaps(%s, %s, %q) = %v", tc.p, tc.dir, tc.pattern, got)
@@ -479,7 +583,8 @@ func TestOverlaps(t *testing.T) {
 }
 
 // Paths are compared with links resolved, as far as they exist; a link is
-// what removing it takes, not what it leads to.
+// what removing it takes, not what it leads to, unless a record lists that
+// link itself.
 func TestInUseLinks(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "real")
@@ -488,16 +593,23 @@ func TestInUseLinks(t *testing.T) {
 	if err := os.Symlink(dest, link); err != nil {
 		t.Skipf("no links: %v", err)
 	}
-	canonDest := canonical(dest)
-	if got, want := canonical(filepath.Join(link, "missing", "x")), filepath.Join(canonDest, "missing", "x"); got != want {
-		t.Errorf("canonical %s, want %s", got, want)
-	}
-	base := filepath.Join(dir, "base")
-	mkdirs(t, filepath.Join(base, "live"))
-	line, _ := json.Marshal(atExitEntry{Dir: dest, Pattern: "."})
-	if err := os.WriteFile(filepath.Join(base, "live", entriesFile), append(line, '\n'), 0o600); err != nil {
+	canonDest, err := canonical(dest)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if got, err := canonical(filepath.Join(link, "missing", "x")); err != nil || got != filepath.Join(canonDest, "missing", "x") {
+		t.Errorf("canonical %s %v, want %s", got, err, filepath.Join(canonDest, "missing", "x"))
+	}
+	base := filepath.Join(dir, "base")
+	live := func(dir string) {
+		t.Helper()
+		mkdirs(t, filepath.Join(base, "live"))
+		line, _ := json.Marshal(atExitEntry{Dir: dir, Pattern: "."})
+		if err := os.WriteFile(filepath.Join(base, "live", entriesFile), append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live(dest)
 	if inUse(base, nil, link) {
 		t.Error("a link into a path in use is in use")
 	}
@@ -506,6 +618,11 @@ func TestInUseLinks(t *testing.T) {
 	}
 	if inUse(base, map[string]bool{filepath.Join(base, "live"): true}, dest) {
 		t.Error("a claimed record keeps its path")
+	}
+	// Both records list the link.
+	live(link)
+	if !inUse(base, nil, link) {
+		t.Error("a link that a record lists is not in use")
 	}
 }
 
@@ -521,6 +638,31 @@ func TestInUseUnreadable(t *testing.T) {
 	}
 	if !inUse(base, nil, t.TempDir()) {
 		t.Error("an unreadable record lists nothing")
+	}
+	// Nor a record folder that cannot be listed, or the folder of records.
+	if err := os.Remove(filepath.Join(base, "live", entriesFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(base, "live"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(base, "live"), 0o700) })
+	if !inUse(base, nil, t.TempDir()) {
+		t.Error("a record folder that cannot be listed lists nothing")
+	}
+	if !inUse(filepath.Join(base, "missing"), nil, t.TempDir()) {
+		t.Error("a folder of records that cannot be read lists nothing")
+	}
+	// Nor a path whose folder cannot be read.
+	os.Chmod(filepath.Join(base, "live"), 0o700)
+	locked := filepath.Join(t.TempDir(), "locked")
+	mkdirs(t, filepath.Join(locked, "in"))
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	if !inUse(t.TempDir(), nil, filepath.Join(locked, "in", "x")) {
+		t.Error("a path whose folder cannot be read is not in use")
 	}
 }
 
