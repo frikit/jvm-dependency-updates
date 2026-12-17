@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"path"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,6 +197,34 @@ func TestProxyChallengeSchemesConnect(t *testing.T) {
 	}
 }
 
+// oneRead is a listener whose connections return the first want bytes the
+// client sends in one Read, however the network splits them.
+type oneRead struct {
+	net.Listener
+	want int
+}
+
+func (l oneRead) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &oneReadConn{Conn: c, want: l.want}, nil
+}
+
+type oneReadConn struct {
+	net.Conn
+	want int
+}
+
+func (c *oneReadConn) Read(b []byte) (int, error) {
+	if n := c.want; n > 0 && len(b) >= n {
+		c.want = 0
+		return io.ReadFull(c.Conn, b[:n])
+	}
+	return c.Conn.Read(b)
+}
+
 // schemeProxy's tunnel carries the bytes the server read with the CONNECT
 // before it was hijacked: a client that sends them early, or a ClientHello
 // that races the end of the server's background read, loses none (#66).
@@ -215,15 +245,24 @@ func TestSchemeProxyForwardsBufferedBytes(t *testing.T) {
 		b, _ := io.ReadAll(io.LimitReader(c, 5))
 		got <- string(b)
 	}()
+	auth := base64.StdEncoding.EncodeToString([]byte("su:sp"))
+	msg := "CONNECT " + ln.Addr().String() + " HTTP/1.1\r\nHost: " + ln.Addr().String() + "\r\nProxy-Authorization: Basic " + auth + "\r\n\r\nhello"
+	// schemeProxy's handler, served where the request and "hello" come in
+	// one read: the server holds "hello" when the handler hijacks.
 	p, _ := schemeProxy(t, `Basic realm="p"`, false, 0)
-	c, err := net.Dial("tcp", strings.TrimPrefix(p.URL, "http://"))
+	pl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := &http.Server{Handler: p.Config.Handler}
+	go ps.Serve(oneRead{pl, len(msg)})
+	t.Cleanup(func() { ps.Close() })
+	c, err := net.Dial("tcp", pl.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	auth := base64.StdEncoding.EncodeToString([]byte("su:sp"))
-	// One write: the server reads "hello" along with the request.
-	io.WriteString(c, "CONNECT "+ln.Addr().String()+" HTTP/1.1\r\nHost: "+ln.Addr().String()+"\r\nProxy-Authorization: Basic "+auth+"\r\n\r\nhello")
+	io.WriteString(c, msg)
 	select {
 	case s := <-got:
 		if s != "hello" {
@@ -280,6 +319,32 @@ func closingRepository(t *testing.T, tlsServer, closeReused bool) (*httptest.Ser
 	}
 }
 
+// pooledLookups looks up artifacts w0, w1, ... in repo until net/http keeps
+// the connection of one for the next request (it does not when the request's
+// write is slow to report, as on a busy machine), and returns the
+// repository's record of them: one connection each.
+func pooledLookups(t *testing.T, c *Client, repo model.Repository) []string {
+	t.Helper()
+	var pooled atomic.Bool
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{PutIdleConn: func(err error) {
+		if err == nil {
+			pooled.Store(true)
+		}
+	}})
+	var want []string
+	for i := 0; !pooled.Load(); i++ {
+		if i == 10 {
+			t.Fatal("no connection was kept for the next request")
+		}
+		a := "w" + strconv.Itoa(i)
+		if _, err := c.Versions(ctx, repo, "g", a); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, strconv.Itoa(i+1)+" "+a)
+	}
+	return want
+}
+
 // A kept-alive tunnel that closes, while idle or as it is reused, costs no
 // lookup: the GET goes again on a new tunnel, whose CONNECT carries the
 // proxy credentials the proxy accepted before. net/http repeats a GET that
@@ -288,40 +353,45 @@ func closingRepository(t *testing.T, tlsServer, closeReused bool) (*httptest.Ser
 // credentials; observed through a logging proxy that closes the tunnel
 // while idle and as it is reused) (#66).
 func TestProxyConnectTunnelClosed(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		reused     bool
-		repository []string
-	}{
-		// The second GET reaches the repository on the first connection,
-		// which closes; it goes again on a second one.
-		{"as it is reused", true, []string{"1 a", "1 b", "2 b"}},
-		{"while idle", false, []string{"1 a", "2 b"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, repoSeen := closingRepository(t, true, tc.reused)
+	for _, reused := range []bool{true, false} {
+		name := "while idle"
+		if reused {
+			name = "as it is reused"
+		}
+		t.Run(name, func(t *testing.T) {
+			srv, repoSeen := closingRepository(t, true, reused)
 			pool := x509.NewCertPool()
 			pool.AddCert(srv.Certificate())
 			p, seen := schemeProxy(t, `Basic realm="p"`, false, 0)
 			c := mavenThroughProxy(t, p)
 			c.tlsConfig = &tls.Config{RootCAs: pool}
 			repo := model.Repository{ID: "corp", URL: srv.URL + "/maven"}
-			if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil {
-				t.Fatal(err)
-			}
-			if !tc.reused {
+			want := pooledLookups(t, c, repo)
+			n := len(want)
+			if reused {
+				// The GET reaches the repository on the kept connection,
+				// which closes; it goes again on a new one.
+				want = append(want, strconv.Itoa(n)+" b")
+			} else {
 				// The repository's end closes, and with it the proxy's
-				// tunnel.
+				// tunnel. The client may see that before the GET, and
+				// dial, or as it reuses the tunnel, and send it again: on
+				// the new tunnel either way.
 				srv.CloseClientConnections()
 			}
+			want = append(want, strconv.Itoa(n+1)+" b")
 			if _, err := c.Versions(t.Context(), repo, "g", "b"); err != nil {
-				t.Errorf("second lookup: %v", err)
+				t.Errorf("lookup after the tunnel closed: %v", err)
 			}
-			if got, want := seen(), []string{"CONNECT tunnel", "CONNECT tunnel su:sp", "CONNECT tunnel su:sp"}; !reflect.DeepEqual(got, want) {
-				t.Errorf("proxy saw %q, want %q", got, want)
+			wantProxy := []string{"CONNECT tunnel"}
+			for range n + 1 {
+				wantProxy = append(wantProxy, "CONNECT tunnel su:sp")
 			}
-			if got := repoSeen(); !reflect.DeepEqual(got, tc.repository) {
-				t.Errorf("repository saw %q, want %q", got, tc.repository)
+			if got := seen(); !reflect.DeepEqual(got, wantProxy) {
+				t.Errorf("proxy saw %q, want %q", got, wantProxy)
+			}
+			if got := repoSeen(); !reflect.DeepEqual(got, want) {
+				t.Errorf("repository saw %q, want %q", got, want)
 			}
 		})
 	}
@@ -333,12 +403,13 @@ func TestProxyConnectionClosedAsReused(t *testing.T) {
 	p, seen := closingRepository(t, false, true)
 	c := mavenThroughProxy(t, p)
 	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}
-	for _, a := range []string{"a", "b"} {
-		if _, err := c.Versions(t.Context(), repo, "g", a); err != nil {
-			t.Errorf("%s: %v", a, err)
-		}
+	want := pooledLookups(t, c, repo)
+	n := len(want)
+	want = append(want, strconv.Itoa(n)+" b", strconv.Itoa(n+1)+" b")
+	if _, err := c.Versions(t.Context(), repo, "g", "b"); err != nil {
+		t.Errorf("lookup on the closed connection: %v", err)
 	}
-	if got, want := seen(), []string{"1 a", "1 b", "2 b"}; !reflect.DeepEqual(got, want) {
+	if got := seen(); !reflect.DeepEqual(got, want) {
 		t.Errorf("proxy saw %q, want %q", got, want)
 	}
 }
