@@ -372,6 +372,158 @@ func TestSweep(t *testing.T) {
 	}
 }
 
+// A path listed by an ended test process's record may be in use again by a
+// running one that registered the same fixed path (#102): a sweep leaves
+// what a record it did not claim lists (held, made a moment ago or its own),
+// and what holds or lies in it, and keeps the ended record for a later sweep.
+// Other matches of that record go, and ended records listing the same path
+// do not keep each other's.
+func TestSweepPathInUse(t *testing.T) {
+	base := t.TempDir()
+	targets := t.TempDir()
+	now := time.Now()
+	old := now.Add(-2 * sweepGrace)
+	target := func(elems ...string) string {
+		p := filepath.Join(append([]string{targets}, elems...)...)
+		mkdirs(t, p)
+		return p
+	}
+	record := func(name string, mtime time.Time, entries ...atExitEntry) string {
+		rec := filepath.Join(base, name)
+		mkdirs(t, rec)
+		var data strings.Builder
+		enc := json.NewEncoder(&data)
+		for _, e := range entries {
+			enc.Encode(e)
+		}
+		if err := os.WriteFile(filepath.Join(rec, entriesFile), []byte(data.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(rec, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	shared, free := target("shared"), target("free")
+	outer := target("outer")
+	inner := target("outer", "inner", "out", "mill-daemon")
+	millDaemon, other := target("m", "out", "mill-daemon"), target("m", "other")
+	twin := target("twin")
+
+	heldRec := record("held", old, atExitEntry{Dir: shared, Pattern: "."})
+	f, err := holdRecord(filepath.Join(heldRec, entriesFile), os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	record("young", now, atExitEntry{Dir: filepath.Join(targets, "outer", "inner", "out"), Pattern: "*/processId"})
+	own := record("own", old, atExitEntry{Dir: filepath.Join(targets, "m"), Pattern: "out/*"})
+	reused := record("reused", old, atExitEntry{Dir: shared, Pattern: "."}, atExitEntry{Dir: free, Pattern: "."})
+	holds := record("holds", old, atExitEntry{Dir: outer, Pattern: "."})
+	in := record("in", old, atExitEntry{Dir: millDaemon, Pattern: "."}, atExitEntry{Dir: other, Pattern: "."})
+	twin1 := record("twin1", old, atExitEntry{Dir: twin, Pattern: "."})
+	twin2 := record("twin2", old, atExitEntry{Dir: twin, Pattern: "."})
+
+	sweep(base, own, now)
+	for _, kept := range []string{shared, inner, millDaemon, reused, holds, in} {
+		if !exists(kept) {
+			t.Errorf("removed %s", kept)
+		}
+	}
+	for _, rec := range []string{reused, holds, in} {
+		if entries, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*")); len(entries) != 1 {
+			t.Errorf("%s keeps entries %v", rec, entries)
+		}
+	}
+	for _, gone := range []string{free, other, twin, twin1, twin2} {
+		if exists(gone) {
+			t.Errorf("kept %s", gone)
+		}
+	}
+
+	// Once the path is no longer listed, a later sweep finishes the record.
+	f.Close()
+	if err := os.RemoveAll(heldRec); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(reused, old, old)
+	sweep(base, own, now)
+	if exists(shared) || exists(reused) {
+		t.Errorf("kept %s (%v) or its record (%v)", shared, exists(shared), exists(reused))
+	}
+}
+
+// What removing a path takes with it, against what an entry may match.
+func TestOverlaps(t *testing.T) {
+	abs := func(p string) string { return filepath.Join(string(filepath.Separator), filepath.FromSlash(p)) }
+	for _, tc := range []struct {
+		p, dir, pattern string
+		want            bool
+	}{
+		{"a/b", "a/b", ".", true},
+		{"a", "a/b", "x", true},
+		{"a/b/c", "a/b", ".", true},
+		{"a/b/out/x", "a/b", "out/*", true},
+		{"a/b/out/x/y", "a/b", "out/*", true},
+		{"a/b/out", "a/b", "out/*/processId", true},
+		{"a/b/other", "a/b", "out/*", false},
+		{"a/b/out/x/kept", "a/b", "*/processId", false},
+		{"a/c", "a/b", ".", false},
+		{"a/bc", "a/b", ".", false},
+		{"A/B", "a/b", ".", foldCase},
+	} {
+		if got := overlaps(abs(tc.p), abs(tc.dir), tc.pattern); got != tc.want {
+			t.Errorf("overlaps(%s, %s, %q) = %v", tc.p, tc.dir, tc.pattern, got)
+		}
+	}
+}
+
+// Paths are compared with links resolved, as far as they exist; a link is
+// what removing it takes, not what it leads to.
+func TestInUseLinks(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "real")
+	mkdirs(t, dest)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dest, link); err != nil {
+		t.Skipf("no links: %v", err)
+	}
+	canonDest := canonical(dest)
+	if got, want := canonical(filepath.Join(link, "missing", "x")), filepath.Join(canonDest, "missing", "x"); got != want {
+		t.Errorf("canonical %s, want %s", got, want)
+	}
+	base := filepath.Join(dir, "base")
+	mkdirs(t, filepath.Join(base, "live"))
+	line, _ := json.Marshal(atExitEntry{Dir: dest, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(base, "live", entriesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if inUse(base, nil, link) {
+		t.Error("a link into a path in use is in use")
+	}
+	if !inUse(base, nil, filepath.Join(link, "sub")) {
+		t.Error("a path in use through a link is not")
+	}
+	if inUse(base, map[string]bool{filepath.Join(base, "live"): true}, dest) {
+		t.Error("a claimed record keeps its path")
+	}
+}
+
+// A record whose entries cannot be read may list anything.
+func TestInUseUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file modes do not keep this user from reading")
+	}
+	base := t.TempDir()
+	mkdirs(t, filepath.Join(base, "live"))
+	if err := os.WriteFile(filepath.Join(base, "live", entriesFile), nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if !inUse(base, nil, t.TempDir()) {
+		t.Error("an unreadable record lists nothing")
+	}
+}
+
 // When the test process and its child are both killed, what they
 // registered stays, and the child of the next test process removes it
 // (#72). The helper is this test binary run again; it runs its child from

@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -119,7 +120,9 @@ const sweepGrace = time.Minute
 // the temp folder (atExitBase), held by this process and the child while
 // they run. When both are killed (#72), the child of a later test process
 // sweeps the records that nobody holds: it removes their matches, once, and
-// then the records.
+// then the records. It leaves a match that a record still held lists (#102):
+// a fixed path, not a new temporary one, may be in use again; register one
+// before using it.
 func RemoveAtExit(dir, pattern string) error {
 	if _, err := path.Match(pattern, ""); err != nil || !fs.ValidPath(pattern) {
 		return fmt.Errorf("testcache: bad pattern %q", pattern)
@@ -275,7 +278,7 @@ func StopAtExit() {
 // (removeEntries).
 func removeAfter(r io.Reader, pause time.Duration) {
 	entries, done := readEntries(r)
-	removeEntries(entries, done, pause)
+	removeEntries(entries, done, pause, nil)
 }
 
 // readEntries reads atExitEntry lines until r closes or a line is not one
@@ -303,20 +306,26 @@ func readEntries(r io.Reader) (entries []atExitEntry, done bool) {
 // ending may still hold them open, which Windows does not let go, or write
 // them (a Mill daemon that was starting). A file held open for longer stays,
 // on Windows: the tests' own temporary folders are then left in the temp
-// folder.
-func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
+// folder. A match that inUse (nil: none) reports, asked just before its
+// removal, stays; kept reports whether one did.
+func removeEntries(entries []atExitEntry, done bool, pause time.Duration, inUse func(string) bool) (kept bool) {
 	for pass := 1; ; pass++ {
 		left := false
 		for i := len(entries) - 1; i >= 0; i-- {
 			e := entries[i]
 			matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
 			for _, m := range matches {
+				p := filepath.Join(e.Dir, filepath.FromSlash(m))
+				if inUse != nil && inUse(p) {
+					kept = true
+					continue
+				}
 				left = true
-				os.RemoveAll(filepath.Join(e.Dir, filepath.FromSlash(m)))
+				os.RemoveAll(p)
 			}
 		}
 		if done || pass >= 30 || pass >= 5 && !left {
-			return
+			return kept
 		}
 		time.Sleep(pause)
 	}
@@ -330,7 +339,23 @@ func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
 // (its child could not remove the copy of the test binary it ran) is
 // removed. An entries file that a sweep claimed but did not finish
 // (entries.claimed-*) is claimed again.
+//
+// A path may be in use again (#102): a test process that registers a fixed
+// path, not a new temporary one, may run while a record of an ended one
+// lists the same path. So a match is left when it is, holds or lies in what
+// a record this sweep did not claim lists (inUse): its own, one still held
+// (also by another sweep) or made a moment ago. Its record then stays too,
+// for a later sweep to finish once that path is no longer listed. Each match
+// is checked just before it is removed, which narrows the window but does
+// not close it: register a fixed path before using it.
 func sweep(base, own string, now time.Time) {
+	type claim struct {
+		rec  string
+		f    *os.File
+		list []atExitEntry
+	}
+	var claims []claim
+	claimed := map[string]bool{}
 	des, _ := os.ReadDir(base)
 	for _, de := range des {
 		rec := filepath.Join(base, de.Name())
@@ -348,11 +373,115 @@ func sweep(base, own string, now time.Time) {
 			continue
 		}
 		list, _ := readEntries(f)
-		removeEntries(list, true, 0)
+		claims = append(claims, claim{rec, f, list})
+		claimed[rec] = true
+	}
+	// Claimed records do not keep each other's matches: they all ended.
+	listed := func(p string) bool { return inUse(base, claimed, p) }
+	for _, c := range claims {
+		if removeEntries(c.list, true, 0, listed) {
+			c.f.Close()
+			continue
+		}
 		// Under the claim: another sweep finds nothing left to claim (on
 		// Windows the claimed file goes with the folder, below).
-		os.Remove(f.Name())
-		f.Close()
-		os.RemoveAll(rec)
+		os.Remove(c.f.Name())
+		c.f.Close()
+		os.RemoveAll(c.rec)
+	}
+}
+
+// inUse reports whether removing p would remove something that a record in
+// base, other than the claimed ones, lists: a match of its, a folder that
+// holds one, or what one may match later. A record whose entries cannot be
+// read counts as listing everything.
+func inUse(base string, claimed map[string]bool, p string) bool {
+	// RemoveAll removes a link, not what it leads to.
+	p = filepath.Join(canonical(filepath.Dir(p)), filepath.Base(p))
+	des, _ := os.ReadDir(base)
+	for _, de := range des {
+		rec := filepath.Join(base, de.Name())
+		if claimed[rec] || !de.IsDir() {
+			continue
+		}
+		files, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		for _, file := range files {
+			f, err := os.Open(file)
+			if errors.Is(err, fs.ErrNotExist) {
+				// Claimed by another sweep, under a new name.
+				continue
+			}
+			if err != nil {
+				return true
+			}
+			list, _ := readEntries(f)
+			f.Close()
+			for _, e := range list {
+				if overlaps(p, canonical(e.Dir), e.Pattern) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// foldCase is whether paths that differ only in case name the same file, as
+// by default on Windows and macOS: compared folded, a path is kept rather
+// than removed.
+var foldCase = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+
+// overlaps reports whether p is dir, holds it, or is, holds or lies in what
+// pattern (fs.Glob) may match in dir.
+func overlaps(p, dir, pattern string) bool {
+	if foldCase {
+		p, dir, pattern = strings.ToLower(p), strings.ToLower(dir), strings.ToLower(pattern)
+	}
+	if _, ok := under(p, dir); ok {
+		return true
+	}
+	rel, ok := under(dir, p)
+	if !ok {
+		return false
+	}
+	var elems []string
+	if pattern != "." {
+		elems = strings.Split(pattern, "/")
+	}
+	for i := 0; i < len(rel) && i < len(elems); i++ {
+		if matched, _ := path.Match(elems[i], rel[i]); !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// under returns the names that lead from dir to p when p is dir or in it.
+func under(dir, p string) ([]string, bool) {
+	rel, err := filepath.Rel(dir, p)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, false
+	}
+	if rel == "." {
+		return nil, true
+	}
+	return strings.Split(filepath.ToSlash(rel), "/"), true
+}
+
+// canonical is p with links resolved (/var is /private/var on macOS, long
+// names for short ones on Windows), as far as it exists.
+func canonical(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(r, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(p, rest)
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
 	}
 }

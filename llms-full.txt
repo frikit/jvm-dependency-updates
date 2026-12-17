@@ -6468,7 +6468,10 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
   started with, which it and its child hold while
   they run; when both are killed (say `kill -9` on the process group), the
-  child of a later test process removes what the unheld records list. That
+  child of a later test process removes what the unheld records list,
+  except a path that a running test process's record also lists (a fixed
+  path in use again: register one before using it); that record then
+  stays for a later run. That
   folder must be the user's own (on Windows: inside the user profile, where
   `TEMP` is by default); else no record is kept, and only that later
   removal is lost. A
