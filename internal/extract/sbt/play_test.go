@@ -152,7 +152,8 @@ func playRaw(t *testing.T) *rawExport {
 }
 
 // markRoot marks the dependencies of playSample's root build, with the
-// sources given.
+// sources given: a .scala file of project/ when it starts with object or
+// package, else a .sbt file of no project's folder.
 func markRoot(p *model.Project, raw *rawExport, sources []string) {
 	var modules []int
 	for i, m := range raw.Modules {
@@ -160,7 +161,11 @@ func markRoot(p *model.Project, raw *rawExport, sources []string) {
 			modules = append(modules, i)
 		}
 	}
-	markPlayManaged(p, raw, playBuild{"file:/b/", "/b", &raw.Meta}, modules, sources)
+	var files []playSource
+	for _, s := range sources {
+		files = append(files, playSource{text: s, scala: strings.HasPrefix(s, "object ") || strings.HasPrefix(s, "package ")})
+	}
+	markPlayManaged(p, raw, playBuild{"file:/b/", "/b", &raw.Meta}, modules, files)
 }
 
 func managedBy(m model.Module) map[string]string {
@@ -297,7 +302,10 @@ func TestPlaySources(t *testing.T) {
 	write("core/build.sbt", "core.sbt")
 	write("core/src/main/scala/App.scala", "App.scala")
 	write("unlisted/build.sbt", "unlisted.sbt")
-	got := playSources(dir, []string{dir, filepath.Join(dir, "core"), ""})
+	var got []string
+	for _, f := range playSources(dir, []string{dir, filepath.Join(dir, "core"), ""}) {
+		got = append(got, f.text)
+	}
 	slices.Sort(got)
 	want := []string{"Deps.scala", "Nested.scala", "core.sbt", "plugins.sbt", "root.sbt"}
 	if !reflect.DeepEqual(got, want) {
@@ -424,10 +432,82 @@ func TestMarkPlayDeclarations(t *testing.T) {
 			`"org.apache.pekko" %% "pekko-stream" % "1.0.2"`,
 			`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoHttpVersion`,
 		}, playOwner("pekkoVersion")},
-		// Two definitions of the name: which one is meant is not known.
-		{"ambiguous val", []string{
+		// The path names the object: Versions' val, not Other's.
+		{"val of the object named, a literal", []string{
 			"object Versions { val pekko = \"1.0.3\" }\nobject Other { val pekko = PlayVersion.pekkoVersion }",
 			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, ""},
+		{"val of the object named", []string{
+			"object Versions { val pekko = PlayVersion.pekkoVersion }\nobject Other { val pekko = \"1.0.3\" }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"nested object", []string{
+			"object Dependencies {\n  object Versions { val pekko = PlayVersion.pekkoVersion }\n  val pekko = \"1.0.3\"\n}",
+			"import Dependencies._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko",
+		}, playOwner("pekkoVersion")},
+		{"package", []string{
+			"package build\n\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % build.Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"Scala 3 indented objects", []string{
+			"object Versions:\n  val pekko = play.core.PlayVersion.pekkoVersion\n\nobject Other:\n  val pekko = \"1.0.3\"\n",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		// A member of a class is not the object's.
+		{"class member", []string{
+			"object Deps { class Pinned { val pekko = play.core.PlayVersion.pekkoVersion } }",
+			`"org.apache.pekko" %% "pekko-stream" % Deps.pekko`,
+		}, ""},
+		{"object not in the sources", []string{
+			"object Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Other.pekko`,
+		}, ""},
+		// Members of an object of the sources, imported.
+		{"wildcard import of an object", []string{
+			"object Deps { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"import Deps._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekko",
+		}, playOwner("pekkoVersion")},
+		{"import of a member", []string{
+			"object Deps { val pekko = play.core.PlayVersion.pekkoVersion; val other = \"1.0.3\" }",
+			"import Deps.{pekko => pv, other}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pv",
+		}, playOwner("pekkoVersion")},
+		{"import of an object", []string{
+			"package build\nobject Deps { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"import build.{Deps => D}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % D.pekko",
+		}, playOwner("pekkoVersion")},
+		// sbt imports the autoImport objects of the plugins into .sbt files.
+		{"autoImport", []string{
+			"object JvmupTestPlugin extends AutoPlugin {\n  object autoImport { val pekko = play.core.PlayVersion.pekkoVersion }\n}",
+			"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekko",
+		}, playOwner("pekkoVersion")},
+		{"member of an object, not imported", []string{
+			"object Deps { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekko",
+		}, ""},
+		// A val of another scope does not hide the import.
+		{"val of another object", []string{
+			"object Other { val pekkoVersion = \"1.0.3\" }",
+			"import play.core.PlayVersion._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion",
+		}, playOwner("pekkoVersion")},
+		{"val of another block", []string{"import play.core.PlayVersion._\nval n = { val pekkoVersion = \"1.0.3\"; 1 }\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, playOwner("pekkoVersion")},
+		{"val of the block around", []string{"import play.core.PlayVersion._\nlazy val a = project.settings({\n  val pekkoVersion = \"1.0.3\"\n  libraryDependencies += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion\n})"}, ""},
+		// A val of a .sbt file is that file's only.
+		{"val of another .sbt file", []string{"val pekko = play.core.PlayVersion.pekkoVersion", "x += \"org.apache.pekko\" %% \"pekko-stream\" % pekko"}, ""},
+		// The name is imported from elsewhere: not the wildcard's.
+		{"import hides the wildcard", []string{"import play.core.PlayVersion._\nimport com.example.Deps.pekkoVersion\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
+		{"two wildcards that differ", []string{
+			"object Deps { val pekkoVersion = \"1.0.3\" }",
+			"import play.core.PlayVersion._\nimport Deps._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion",
+		}, ""},
+		// sbt hoists the imports of a .sbt file; a .scala file's hold after them.
+		{"import after the use", []string{"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion\nimport play.core.PlayVersion._"}, playOwner("pekkoVersion")},
+		{"import inside an object", []string{
+			"object Deps {\n  import play.core.PlayVersion._\n  val pekko = pekkoVersion\n}\nobject Other { val pekko2 = pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Deps.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"import of another object's body", []string{
+			"object Deps {\n  import play.core.PlayVersion._\n}\nobject Other { val pekko = pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Other.pekko`,
 		}, ""},
 		{"same constant twice", []string{
 			"object Versions { val pekko = PlayVersion.pekkoVersion }\nobject Other { val pekko = play.core.PlayVersion.pekkoVersion }",
@@ -626,5 +706,111 @@ func TestMarkPlayBuilds(t *testing.T) {
 	markPlay(p, dir, raw)
 	if got := p.Modules[1].Dependencies[0].ManagedBy; got != "" {
 		t.Errorf("other build without Play: %q", got)
+	}
+}
+
+// A declaration counts for the projects whose settings it may be, as sbt
+// gives them: a project definition its own project's, any other statement
+// of a .sbt file the project based in that folder, and a statement that
+// names the build, a val other statements use or a file of project/ any
+// project's. The module that Play's plugin adds to a Play project stays
+// the plugin's when another project writes its version.
+func TestMarkPlayPerProject(t *testing.T) {
+	line := `libraryDependencies += "org.playframework" %% "play-server" % "3.0.12"`
+	cases := []struct {
+		name  string
+		files map[string]string
+		// api and web: the owner of play-server in each.
+		api, web string
+	}{
+		{"project definition", map[string]string{"build.sbt": "lazy val api = project.settings(\n  " + line + "\n)\n\nlazy val web = (project in file(\"web\"))\n  .enablePlugins(PlayScala)\n"}, "", playOwner("current")},
+		{"Project with an id", map[string]string{"build.sbt": "lazy val apiProject = Project(\"api\", file(\"api\")).settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current")},
+		{"the project's folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n", "api/build.sbt": line + "\n"}, "", playOwner("current")},
+		{"a project defined in another folder", map[string]string{"build.sbt": "lazy val web = project\n", "other/build.sbt": "lazy val api = project.settings(" + line + ")\n"}, "", playOwner("current")},
+		// Another project's definition does not reach the Play project.
+		{"defined in the Play project's folder", map[string]string{"web/build.sbt": "lazy val api = (project in file(\"../api\")).settings(" + line + ")\n"}, "", playOwner("current")},
+		// Not placed: any project may have it.
+		{"shared val", map[string]string{"build.sbt": "val common = Seq(" + line + ")\nlazy val api = project.settings(common)\nlazy val web = project\n"}, "", ""},
+		{"ThisBuild", map[string]string{"api/build.sbt": "ThisBuild / " + line + "\n"}, "", ""},
+		{"inThisBuild", map[string]string{"build.sbt": "lazy val api = project.settings(inThisBuild(" + line + "))\n"}, "", ""},
+		{"another project's scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\nweb / " + line + "\n"}, "", ""},
+		{"sbt 1 scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n" + strings.Replace(line, " +=", " in web +=", 1) + "\n"}, "", ""},
+		{"project/", map[string]string{"project/Deps.scala": "object Deps { val server = \"org.playframework\" %% \"play-server\" % \"3.0.12\" }\n"}, "", ""},
+		{"not a project of the build", map[string]string{"build.sbt": "lazy val gone = project.settings(" + line + ")\n"}, "", ""},
+		{"Project without a literal id", map[string]string{"build.sbt": "lazy val api = Project(apiId, file(\"api\")).settings(" + line + ")\n"}, "", ""},
+		// The root folder's bare settings are the root project's.
+		{"root project", map[string]string{"build.sbt": line + "\n"}, "", playOwner("current")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, c.files)
+			for _, d := range []string{"api", "web"} {
+				if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw := depsRaw(play3, "org.playframework:play-server:3.0.12")
+			raw.Modules[0].Build = fileURI(dir)
+			raw.Modules[0].Base = dir
+			api, web := raw.Modules[0], raw.Modules[0]
+			api.Name, api.Root, api.Base = "api", false, filepath.Join(dir, "api")
+			web.Name, web.Root, web.Base, web.PlayPlugins = "web", false, filepath.Join(dir, "web"), []string{"play.sbt.PlayScala"}
+			raw.Modules = append(raw.Modules, api, web)
+			if c.name == "root project" {
+				// The root project is the Play one.
+				raw.Modules[0].PlayPlugins = []string{"play.sbt.PlayScala"}
+			}
+			p := toModel(dir, raw)
+			markPlay(p, dir, raw)
+			if got := p.Modules[1].Dependencies[0].ManagedBy; got != c.api {
+				t.Errorf("api: %q, want %q", got, c.api)
+			}
+			if got := p.Modules[2].Dependencies[0].ManagedBy; got != c.web {
+				t.Errorf("web: %q, want %q", got, c.web)
+			}
+			if c.name == "root project" {
+				if got := p.Modules[0].Dependencies[0].ManagedBy; got != "" {
+					t.Errorf("root: %q", got)
+				}
+			}
+		})
+	}
+}
+
+// sbt writes a project's folder as it has it, which may not be the path
+// jvmup was given (macOS's /var is /private/var; Windows expands 8.3
+// names): a file is read once, and is still the project's.
+func TestMarkPlayFolderPaths(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("no symlink: %v", err)
+	}
+	writeFiles(t, real, map[string]string{
+		"build.sbt":     "lazy val api = project\nlazy val web = project\n",
+		"api/build.sbt": `libraryDependencies += "org.playframework" %% "play-server" % "3.0.12"` + "\n",
+		"web/build.sbt": "\n",
+	})
+	// build.sbt and api/build.sbt, each once.
+	if got := playSources(link, []string{real, filepath.Join(real, "api"), filepath.Join(link, "api")}); len(got) != 2 {
+		t.Errorf("read %d files, want 2", len(got))
+	}
+	if !sameFolder(link, real) || sameFolder(real, filepath.Join(real, "api")) || sameFolder("", real) || sameFolder(filepath.Join(real, "missing"), real) || sameFolder(real, filepath.Join(real, "missing")) {
+		t.Error("sameFolder")
+	}
+	raw := depsRaw(play3, "org.playframework:play-server:3.0.12")
+	raw.Modules[0].Build, raw.Modules[0].Base = fileURI(link), real
+	api, web := raw.Modules[0], raw.Modules[0]
+	api.Name, api.Root, api.Base = "api", false, filepath.Join(real, "api")
+	web.Name, web.Root, web.Base, web.PlayPlugins = "web", false, filepath.Join(real, "web"), []string{"play.sbt.PlayScala"}
+	raw.Modules = append(raw.Modules, api, web)
+	p := toModel(link, raw)
+	markPlay(p, link, raw)
+	if got := p.Modules[1].Dependencies[0].ManagedBy; got != "" {
+		t.Errorf("api: %q", got)
+	}
+	if got := p.Modules[2].Dependencies[0].ManagedBy; got != playOwner("current") {
+		t.Errorf("web: %q", got)
 	}
 }
