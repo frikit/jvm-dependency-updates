@@ -138,15 +138,18 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   the entry as US-ASCII whatever the challenge asks for (observed with 7.2
   through a logging repository, over TLS for Gradle; the readings
   observed with JDK 21 and 25, and with Maven 3.10.3's HttpClient). They
-  answer the URL that asked, with the entry of its host: after a
-  redirect, jvmup sends the entry of the host that answered with the 401,
-  if it has one, and nothing to the URL that redirected. From 7.1 the
-  maven resolver does that also when the repository's own host has no
-  entry, and answers each other host that asks along a redirect chain
-  with that host's entry (its Authenticator answers any host; checked with
-  JDK 21's HttpClient and that Authenticator). Before 7.1 its transport,
-  and the gradle resolver, take only the entry of the repository's host,
-  so they send nothing to a host whose repository has none. From 7.1 the maven resolver
+  answer the URL that asked, never the URL that redirected. From 7.1 the
+  maven resolver answers with the entry of the host that asked, also
+  when the repository's own host has none, and answers each other host
+  that asks along a redirect chain with that host's entry (its
+  Authenticator answers any host; checked with JDK 21's HttpClient and
+  that Authenticator). Before 7.1 its transport, and the gradle resolver,
+  take only the entry of the repository's host and send it only to that
+  host, in any scheme: maven-resolver 1.9 on any port, Gradle on the
+  port the repository's URL names, or any port when it names none
+  (observed with Gradle 9.9.4 through a logging server). After a
+  redirect to another host they send nothing, also when that host has an
+  entry of its own, and so does jvmup. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 
