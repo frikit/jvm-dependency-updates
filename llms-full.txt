@@ -2074,7 +2074,13 @@ corp.pass-on-redirect=false
   compares the host, as written, with the URL's host on any port: an
   entry with a port or a scheme never matches there, and jvmup follows
   the tool's version (observed with Mill 1.1.10 and 1.4.1 against a local
-  server). Every coursier compares the host in the same case:
+  server). Coursier before 2.1.27 also sends an entry only to a URL
+  whose scheme is written `http` or `https`, in lower case (it compares
+  the scheme as written; 2.1.27 ignores its case): a repository declared
+  `HTTP://repo.example/` gets none, and jvmup does the same, after a
+  redirect with the `Location`'s scheme, and says so in the 401 (observed
+  with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
+  their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
   does the same; for builds that do not resolve with coursier, jvmup
   ignores the case.
@@ -2677,7 +2683,12 @@ local server; the coursier versions from the bytecode of their
 `DirectCredentials`). sbt's coursier and Ivy compare the host in the same
 case, and the export keeps it: an entry for `Repo.Example` does not go to
 `repo.example`, nor one in a credentials file of `~/.sbt`, and a 401 says
-why (observed with sbt 1.13.1 and 1.13.2). sbt also
+why (observed with sbt 1.13.1 and 1.13.2). The coursier of sbt before
+1.13.2 and of sbt 2 before 2.1.1 also sends an entry only to a URL whose
+scheme is written `http` or `https`, in lower case: a resolver declared
+`HTTP://repo.example/` gets none, and jvmup does the same and says so in
+the 401 (observed with sbt 1.9.9, which sends none there, and 1.13.2, which
+does). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)):

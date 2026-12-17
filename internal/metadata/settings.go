@@ -1048,7 +1048,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		c = cc
 	} else if netrcMode == "coursier" && !s.coursierHeld {
 		for _, cc := range s.netrcCoursier {
-			if cc.matches(u) {
+			if cc.matchesAs(u, writtenScheme(repo.URL, u)) {
 				c = server{Username: cc.username, Password: cc.password, source: cc.source}
 				break
 			}
@@ -1496,15 +1496,33 @@ func (s *settings) coursierOlder(sc credScope, than string) bool {
 // realm) takes: one for u without a realm or, when the challenge names a
 // realm, with that realm. Coursier holds it back until the repository
 // asks (optional, the default of DirectCredentials) and drops it at any
-// redirect unless it passes on.
-func (s *settings) autoFor(u *url.URL, realm string, sc credScope) (server, bool) {
+// redirect unless it passes on. scheme is u's scheme as written
+// (coursierCredential.matchesAs).
+func (s *settings) autoFor(u *url.URL, scheme, realm string, sc credScope) (server, bool) {
 	for _, cc := range s.autoCredentials(sc) {
-		if (cc.realm == "" || cc.realm == realm) && cc.matches(u) {
+		if (cc.realm == "" || cc.realm == realm) && cc.matchesAs(u, scheme) {
 			return server{Username: cc.username, Password: cc.password, source: cc.source, realm: cc.realm, optional: true,
 				coursierRedirects: true, passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
 		}
 	}
 	return server{}, false
+}
+
+// schemeNote explains an entry of the tool's coursier (autoCredentials)
+// for u, with no realm or the challenge's, that is not sent only because
+// u's scheme is not written in lower case, which coursier before 2.1.27
+// compares as written (coursierCredential.matchesAs) (#120); "" for none.
+func (s *settings) schemeNote(u *url.URL, scheme, realm string, sc credScope) string {
+	lower := strings.ToLower(scheme)
+	if scheme == lower {
+		return ""
+	}
+	for _, cc := range s.autoCredentials(sc) {
+		if (cc.realm == "" || cc.realm == realm) && cc.hostOnly && cc.matchesAs(u, lower) {
+			return fmt.Sprintf("credentials from %s not sent: coursier before 2.1.27 sends credentials only to a URL whose scheme is written http or https, in lower case; write the repository's URL with %s://", cc.source, lower)
+		}
+	}
+	return ""
 }
 
 // coursierFor returns the first coursier credential for u with this realm

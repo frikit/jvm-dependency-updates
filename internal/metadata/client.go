@@ -1285,7 +1285,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		redact.Credentials(cred.Username, cred.Password)
 	}
 	if c.coursierLoop(repo) {
-		resp, cred, note, err = c.coursierHops(ctx, w, u, cred, note, sc)
+		resp, cred, note, err = c.coursierHops(ctx, w, u, writtenScheme(repo.URL, u), cred, note, sc)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1623,12 +1623,15 @@ const maxCoursierHops = 20
 // credentials) against a logging repository (#53). coursier before 2.1.26
 // (oldHops) sends one more request without credentials before an entry
 // it picks at a 4xx, and one when a 4xx names a realm it had not seen and
-// it has nothing to send (#80).
-func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
+// it has nothing to send (#80). scheme is u's scheme as written (the
+// repository's, writtenScheme), which coursier before 2.1.27 compares in
+// the same case (coursierCredential.matchesAs); after a redirect, the
+// Location's, or the same for one without a scheme (#120).
+func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
 	ctx = context.WithValue(ctx, hopsKey{}, true)
 	old := c.settings.oldHops(sc)
 	if !auth.sends() {
-		auth, _ = c.settings.autoFor(u, "", sc)
+		auth, _ = c.settings.autoFor(u, scheme, "", sc)
 	}
 	realm, realmKnown := "", false
 	for hops := 0; ; hops++ {
@@ -1648,8 +1651,13 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 			if hops >= maxCoursierHops {
 				return nil, server{}, "", errors.New("too many redirects")
 			}
+			// java.net.URI.resolve keeps the scheme of an absolute
+			// Location as written, and the base's for a relative one.
+			if s, ok := uriScheme(resp.Header.Get("Location")); ok {
+				scheme = s
+			}
 			if !auth.sends() || !keptOnRedirect(auth, u, to) {
-				auth, _ = c.settings.autoFor(to, "", sc)
+				auth, _ = c.settings.autoFor(to, scheme, "", sc)
 			}
 			u, realm, realmKnown = to, "", false
 			continue
@@ -1661,7 +1669,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		next := auth
 		picked := !next.sends()
 		if picked {
-			next, _ = c.settings.autoFor(u, asked, sc)
+			next, _ = c.settings.autoFor(u, scheme, asked, sc)
 		}
 		// coursier before 2.1.26 holds back the entry it picks here for
 		// one more request (oldHops).
@@ -1691,10 +1699,13 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 				note = heldNote(auth, asked)
 			} else if !auth.sends() {
 				for _, cc := range c.settings.autoCredentials(sc) {
-					if cc.realm != "" && cc.realm != asked && cc.matches(u) {
+					if cc.realm != "" && cc.realm != asked && cc.matchesAs(u, scheme) {
 						note = heldNote(server{source: cc.source, realm: cc.realm}, asked)
 						break
 					}
+				}
+				if note == "" {
+					note = c.settings.schemeNote(u, scheme, asked, sc)
 				}
 			}
 			return resp, sent, note, nil

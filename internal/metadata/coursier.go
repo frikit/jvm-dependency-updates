@@ -88,12 +88,25 @@ func defaultPort(scheme string) string {
 // 2.1.0; observed with sbt 1.13.1 and 2.1.0, which never send an entry
 // for 127.0.0.1:<port>, and 1.13.2 and 2.1.1, which do) (#80). With exact,
 // the host name is compared in the same case, as coursier does (#104).
+// The URL's scheme is taken in lower case: see matchesAs.
 func (c coursierCredential) matches(u *url.URL) bool {
+	return c.matchesAs(u, u.Scheme)
+}
+
+// matchesAs is matches for u whose scheme is written scheme: with
+// hostOnly, it must be "https", or "http" when https-only is false, in
+// the same case, as java.net.URI's getScheme keeps it (DirectCredentials
+// before 2.1.27, from the bytecode of 2.1.24 and 2.1.26; observed with
+// sbt 1.9.9, which sends no credentials to a resolver written
+// HTTP://127.0.0.1:<port>/, and 1.13.2, which does) (#120); 2.1.27 takes it
+// in lower case.
+func (c coursierCredential) matchesAs(u *url.URL, written string) bool {
 	if !c.auto || c.username == "" {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if c.hostOnly {
+		scheme = written
 		host := u.Hostname()
 		if strings.Contains(host, ":") {
 			host = "[" + host + "]"
@@ -123,6 +136,29 @@ func (c coursierCredential) matches(u *url.URL) bool {
 		same = u.Hostname() == c.name()
 	}
 	return same && (want == "" || want == port)
+}
+
+// schemeOf matches the scheme of a URI reference (RFC 3986).
+var schemeOf = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.-]*):`)
+
+// uriScheme is the scheme of URI reference ref as written, as
+// java.net.URI's getScheme keeps it; ok is false for a relative reference.
+func uriScheme(ref string) (string, bool) {
+	m := schemeOf.FindStringSubmatch(ref)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// writtenScheme is the scheme of raw, the URL u was parsed from, as
+// written: url.Parse takes it in lower case. A raw that is not u's URL
+// gives u's.
+func writtenScheme(raw string, u *url.URL) string {
+	if s, ok := uriScheme(strings.TrimSpace(raw)); ok && strings.EqualFold(s, u.Scheme) {
+		return s
+	}
+	return u.Scheme
 }
 
 // coursierConfigDirs returns the directories coursier reads credentials from
