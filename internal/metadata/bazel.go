@@ -148,6 +148,8 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 // the repository being fetched, which does not exist yet, so it stops too
 // (observed with Bazel 7.7.1 and 9.3.3: FileNotFoundException for the
 // file, for external/<repository>, and for external/<repository>/<path>).
+// A relative path that leaves that folder (../../.netrc) names a file of
+// the output base (bazelOutputBase).
 // A ~/.netrc that does not exist is no file (read_user_netrc).
 func (b *bazelSetup) archiveNetrcStop() string {
 	name := "$NETRC"
@@ -158,7 +160,19 @@ func (b *bazelSetup) archiveNetrcStop() string {
 		case file == "":
 			return "Bazel stops: $NETRC is set but empty, so Bazel reads the folder of the repository it fetches as the file"
 		case !filepath.IsAbs(file):
-			return "Bazel stops: $NETRC is a relative path, which Bazel reads from the folder of the repository it fetches, where there is no such file"
+			// From the repository's folder, <output base>/external/<name>
+			// (StarlarkBaseExternalContext's path): a path that stays in it
+			// names nothing yet, one that leaves it a file of the output
+			// base.
+			const repo = "\x00repository"
+			rel := filepath.Clean(filepath.Join("external", repo, file))
+			if strings.HasPrefix(rel, filepath.Join("external", repo)) || strings.HasPrefix(rel, "..") {
+				return "Bazel stops: $NETRC is a relative path, which Bazel reads from the folder of the repository it fetches, where there is no such file"
+			}
+			if b.outputBase == "" {
+				return "jvmup stops: $NETRC is a relative path, which Bazel reads from the folder of the repository it fetches, and jvmup does not know Bazel's output base; set an absolute path"
+			}
+			file = filepath.Join(b.outputBase, rel)
 		}
 		var data []byte
 		data, err = os.ReadFile(file)
@@ -1545,7 +1559,8 @@ func bazelWhich(path, program, goos string) bool { return bazelWhichPath(path, p
 
 // bazelWhichPath is the file repository_ctx.which finds for program on
 // path, as Bazel 8.0.0 finds it (StarlarkBaseExternalContext.which): in
-// the absolute entries of PATH only, an executable file of that name, then
+// the absolute entries of PATH only, a file of that name its owner may
+// execute (the 0100 bit, as UnixFileSystem.isExecutable reads it), then
 // of that name with the executable extension, ".exe" on Windows (a
 // test.cmd or test.bat is not found); "" when there is none.
 func bazelWhichPath(path, program, goos string) string {
@@ -1560,7 +1575,8 @@ func bazelWhichPath(path, program, goos string) string {
 			}
 			file := filepath.Join(dir, n)
 			fi, err := os.Stat(file)
-			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o111 != 0) {
+			// Bazel's UnixFileSystem.isExecutable: the owner's bit.
+			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o100 != 0) {
 				return file
 			}
 		}

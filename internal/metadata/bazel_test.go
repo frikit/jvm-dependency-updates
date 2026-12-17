@@ -861,6 +861,11 @@ func TestBazelWhich(t *testing.T) {
 	}
 	exe := put("exe", "test", 0o755)
 	plain := put("plain", "test", 0o644)
+	// Only the owner's bit counts (Bazel 8.0.0 UnixFileSystem) (#50).
+	group := put("group", "test", 0o654)
+	if err := os.Chmod(filepath.Join(group, "test"), 0o654); err != nil {
+		t.Fatal(err)
+	}
 	cmd := put("cmd", "test.cmd", 0o755)
 	winExe := put("winexe", "test.exe", 0o755)
 	put("rel", "test", 0o755)
@@ -871,6 +876,8 @@ func TestBazelWhich(t *testing.T) {
 	}{
 		{"linux", exe, true},
 		{"linux", plain, false},
+		{"linux", group, false},
+		{"linux", group + string(filepath.ListSeparator) + exe, true},
 		{"linux", "rel", false},
 		{"linux", winExe, false},
 		{"windows", cmd, false},

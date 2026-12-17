@@ -97,7 +97,10 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   given, with no fallback to `~/.netrc`: a file that does not exist stops
   every fetch, and so does an empty or relative `$NETRC`, which Bazel
   reads from the folder of the repository it fetches (observed with Bazel
-  7.7.1 and 9.3.3); with `$NETRC` unset, a missing `~/.netrc` stops
+  7.7.1 and 9.3.3). A relative path that leaves that folder
+  (`../../.netrc`) names a file of Bazel's output base, which jvmup reads
+  there (observed with 9.3.3); where jvmup does not know the output base,
+  every lookup fails. With `$NETRC` unset, a missing `~/.netrc` stops
   nothing. With `$NETRC` set, a `~/.netrc` that stops the rule leaves only the dependencies of the installs that read
   it unchecked, also where they share every repository with installs
   that do not (observed with 8.9.0: only that install's fetch failed).
@@ -132,11 +135,13 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   observed with JDK 21 and 25, and with Maven 3.10.3's HttpClient). They
   answer the URL that asked, with the entry of its host: after a
   redirect, jvmup sends the entry of the host that answered with the 401,
-  if it has one, and nothing to the URL that redirected. The maven
-  resolver does that also when the repository's own host has no entry
-  (its Authenticator answers any host; checked with JDK 21's HttpClient
-  and that Authenticator); the gradle resolver then sends nothing, as it
-  gives Gradle only the entry of the repository's host. From 7.1 the maven resolver
+  if it has one, and nothing to the URL that redirected. From 7.1 the
+  maven resolver does that also when the repository's own host has no
+  entry, and answers each other host that asks along a redirect chain
+  with that host's entry (its Authenticator answers any host; checked with
+  JDK 21's HttpClient and that Authenticator). Before 7.1 its transport,
+  and the gradle resolver, take only the entry of the repository's host,
+  so they send nothing to a host whose repository has none. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 
@@ -2334,9 +2339,10 @@ rules_jvm_external runs coursier on `JAVA_HOME`, else the `java` on
 set to anything (in the environment or a `--repo_env`); jvmup reads that
 JDK's `net.properties`, following a `java` on `PATH` through its links to
 the JDK (macOS's `/usr/bin/java` is not a link, so there none is read).
-It finds that `java` as `repository_ctx.which` does: an executable file
-in an absolute `PATH` entry, so a relative entry or a `java` without
-execute permission is skipped (Bazel 8.0.0's `StarlarkBaseExternalContext`).
+It finds that `java` as `repository_ctx.which` does: a file its owner may
+execute in an absolute `PATH` entry, so a relative entry or a `java`
+without the owner's execute permission is skipped (Bazel 8.0.0's
+`StarlarkBaseExternalContext` and `UnixFileSystem`).
 From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
 `net.properties` is the JDK's default: Bazel refuses an install base with
 a changed file ("corrupt installation"), so there is nothing to read

@@ -660,7 +660,9 @@ func TestBuildStop(t *testing.T) {
 	p := &model.Project{Modules: []model.Module{
 		{Name: "a", Dependencies: []model.Dependency{{Group: "g", Artifact: "bom", Version: "1.0", Kind: model.KindBOM},
 			{Group: "g", Artifact: "managed", ManagedBy: "bom g:bom"}}, Repositories: repo},
-		{Name: "b", Dependencies: []model.Dependency{{Group: "g", Artifact: "lib", Version: "1.0"}}, Repositories: repo},
+		{Name: "b", Dependencies: []model.Dependency{{Group: "g", Artifact: "lib", Version: "1.0"}}, Repositories: repo,
+			// A row its cross build alone declares stops too.
+			CrossBuilds: []model.CrossBuild{{ScalaVersion: "3.3.4", Dependencies: []model.Dependency{{Group: "g", Artifact: "cross", ManagedBy: "bom g:bom"}}}}},
 	}}
 	asked := false
 	client := buildStopSource{func(context.Context, model.Repository, string, string) ([]string, error) {
@@ -668,7 +670,7 @@ func TestBuildStop(t *testing.T) {
 		return []string{"1.0"}, nil
 	}}
 	r := Run(t.Context(), p, Options{MetadataClient: client})
-	if len(r.Results) != 3 || asked || !slices.Equal(r.Errors, []string{"the tool stops"}) {
+	if len(r.Results) != 4 || asked || !slices.Equal(r.Errors, []string{"the tool stops"}) {
 		t.Fatalf("results %+v, errors %q, looked up %v", r.Results, r.Errors, asked)
 	}
 	for _, res := range r.Results {

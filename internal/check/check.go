@@ -229,19 +229,19 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// its artifact and then each cross artifact.
 	var scalaOf [][]string
 	for _, m := range p.Modules {
+		var stop string
 		if sc, ok := opts.MetadataClient.(ModuleStopClient); ok {
-			if reason := sc.ModuleStop(m); reason != "" {
-				m.Dependencies = slices.Clone(m.Dependencies)
-				for i := range m.Dependencies {
-					if m.Dependencies[i].UncheckedReason == "" {
-						m.Dependencies[i].UncheckedReason = reason
-					}
-					// Nothing of the module resolves, its BOMs included.
-					m.Dependencies[i].ManagedBy = ""
-				}
-			}
+			stop = sc.ModuleStop(m)
 		}
 		for _, row := range rows(m) {
+			if stop != "" {
+				// Nothing of the module resolves, its BOMs included, nor
+				// the rows its cross builds alone declare.
+				if row.dep.UncheckedReason == "" {
+					row.dep.UncheckedReason = stop
+				}
+				row.dep.ManagedBy = ""
+			}
 			d := row.dep
 			// Filters match the physical coordinate and the reported name
 			// (org.gradle:gradle for the wrapper's gradle-tooling-api).

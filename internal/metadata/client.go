@@ -961,15 +961,18 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
-	// The maven resolver's Authenticator answers the 401 of any host with
-	// that host's ~/.netrc entry, also when the repository's own host has
-	// none, as after a redirect to another host (rules_jvm_external 7.2's
-	// HttpDownloader; observed with JDK 21's HttpClient and that
-	// Authenticator: an entry for the redirect's target alone went to it).
-	// The gradle resolver gives Gradle the entry of the repository's host
-	// only (GradleResolver.createRepository).
-	netrcAsked := !cred.sends() && resp.StatusCode == http.StatusUnauthorized && sc.netrc == "resolver" && !sc.mixed &&
-		c.settings.bazel != nil && c.settings.bazel.resolver == "maven"
+	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
+	// later, its HttpDownloader on the JDK's HttpClient) answers the 401 of
+	// any host with that host's ~/.netrc entry: also when the repository's
+	// own host has none, as after a redirect to another host, and again for
+	// each other host that asks along a redirect chain (observed with JDK
+	// 21's HttpClient and that Authenticator: an entry for the redirect's
+	// target alone went to it). Before 7.1 maven-resolver's own transport
+	// takes the entry of the repository's host (RemoteRepositoryFactory),
+	// and the gradle resolver gives Gradle that entry only
+	// (GradleResolver.createRepository).
+	jdkNetrc := sc.netrc == "resolver" && !sc.mixed && c.settings.bazel != nil && c.settings.bazel.resolver == "maven" && !c.settings.bazel.before("7.1")
+	netrcAsked := jdkNetrc && !cred.sends() && resp.StatusCode == http.StatusUnauthorized
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -1073,33 +1076,45 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// 9110's protection space): after a redirect elsewhere, jvmup
 		// sends nothing. The resolvers answer with the ~/.netrc entry of
 		// the host that asks, if it has one (resolverNetrc).
-		challenges := resp.Header.Values("WWW-Authenticate")
-		at := effectiveURL(resp, u)
-		if resp.StatusCode != http.StatusUnauthorized || !w.asksForBasic(challenges) {
-			cred = server{}
-			break
-		}
-		if cred.netrcHost || netrcAsked {
-			var ok bool
-			if cred, ok = c.settings.resolverNetrc(at); !ok {
+		w0 := w
+		for hops := 0; ; hops++ {
+			challenges := resp.Header.Values("WWW-Authenticate")
+			at := effectiveURL(resp, u)
+			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges) {
+				if hops == 0 {
+					cred = server{}
+				}
 				break
 			}
-			if cred.Password != "" {
-				redact.Credentials(cred.Username, cred.Password)
+			// The JDK answers another origin's 401 after a redirect, never
+			// the same origin twice.
+			if hops > 0 && (!jdkNetrc || sameOrigin(at, u) || hops > maxCoursierHops) {
+				break
 			}
-		} else if !sameOrigin(at, u) {
-			cred = server{}
-			break
+			if cred.netrcHost || netrcAsked || hops > 0 {
+				var ok bool
+				if cred, ok = c.settings.resolverNetrc(at); !ok {
+					break
+				}
+				if cred.Password != "" {
+					redact.Credentials(cred.Username, cred.Password)
+				}
+			} else if !sameOrigin(at, u) {
+				cred = server{}
+				break
+			}
+			// Each challenge says its own charset.
+			w = w0
+			if utf, changed := w0.followChallenge(cred, challenges); changed {
+				w = utf
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, at, cred); err != nil {
+				return nil, "", err
+			}
+			u = at
 		}
-		if utf, changed := w.followChallenge(cred, challenges); changed {
-			w = utf
-		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		if resp, err = c.send(ctx, w, at, cred); err != nil {
-			return nil, "", err
-		}
-		u = at
 	case held:
 		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
 		realm := b.Params["realm"]
