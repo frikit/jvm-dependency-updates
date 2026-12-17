@@ -184,15 +184,30 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, err
 	}
 	defer held.Close()
+	// What the build definition reads before the plugin can run: the
+	// credentials files sbt loads are masked from the start.
+	reads := readBuild(dir)
+	registerCredentialsFiles(reads.credentials)
 	cmd.Stdout, cmd.Stderr = held, held
 	err = run(cmd)
 	registerSecrets(creds, projectCreds, proxy)
+	// sbt failed, or was stopped, before the plugin wrote the credentials it
+	// resolved: as when the build fails to load (a setting that throws). The
+	// build may have printed a secret it read from the environment or a
+	// system property.
+	unreported := err != nil && !written(creds)
+	if unreported {
+		extract.MaskReadValues(reads.env, reads.props, reads.sysProps)
+	}
 	var sinks io.Writer = &logBuf
 	if opts.Log != nil {
 		sinks = io.MultiWriter(opts.Log, &logBuf)
 	}
 	if err := held.Replay(sinks, err != nil); err != nil {
 		return nil, fmt.Errorf("pass on sbt's output: %w", err)
+	}
+	if unreported {
+		io.WriteString(sinks, extract.UnreportedNote("sbt", ctx.Err() != nil))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("sbt export failed: %v\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
@@ -528,6 +543,16 @@ func scalafmtArtifact(raw *rawExport, v string) (group, artifact string) {
 		}
 	}
 	return group, "scalafmt-core_" + scala
+}
+
+// written reports whether the plugin wrote file, which jvmup created empty
+// ("" for none).
+func written(file string) bool {
+	if file == "" {
+		return false
+	}
+	info, err := os.Stat(file)
+	return err == nil && info.Size() > 0
 }
 
 // registerSecrets takes the credentials sbt resolved (also each

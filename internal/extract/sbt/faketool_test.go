@@ -38,7 +38,9 @@ func TestMain(m *testing.M) {
 // fakeCredentials is a build that resolves a repository password and
 // prints it: like the plugin, it fills credentials.json next to the model
 // with JVMUP_FAKE_CONTENT when jvmup created the file, then prints
-// JVMUP_FAKE_PREFIX and exits with JVMUP_FAKE_EXIT.
+// JVMUP_FAKE_PREFIX and exits with JVMUP_FAKE_EXIT; with JVMUP_FAKE_SLEEP
+// set it sleeps first, for jvmup to stop it. Empty content leaves the file
+// empty, as a build that failed before the plugin ran.
 func fakeCredentials() int {
 	for _, arg := range os.Args[1:] {
 		if out, ok := strings.CutPrefix(arg, "jvmupExport "); ok {
@@ -53,6 +55,9 @@ func fakeCredentials() int {
 		}
 	}
 	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))
+	if os.Getenv("JVMUP_FAKE_SLEEP") != "" {
+		time.Sleep(5 * time.Minute)
+	}
 	code, _ := strconv.Atoi(os.Getenv("JVMUP_FAKE_EXIT"))
 	return code
 }
