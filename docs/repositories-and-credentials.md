@@ -289,7 +289,8 @@ files, as Maven reads them:
 instead), `/etc/mavenrc` and `~/.mavenrc`; `mvn.cmd` calls
 `%USERPROFILE%\mavenrc_pre.bat` and then `mavenrc_pre.cmd`; `MAVEN_SKIP_RC`
 turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
-3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` they
+3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` (`MAVEN_CONFIG` for
+a [JAR-based wrapper](#4-maven-settingsxml-servers)) and `JAVA_HOME` they
 set wherever it reads those variables for a Maven build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
@@ -305,7 +306,8 @@ runs its Maven wrapper (`mvnw`, in the project or a parent up to the
 repository root, as the export runs it), `bin/mvn` of the distribution
 `maven-wrapper.properties` names when it is installed, else Apache
 Maven's own files, which both wrapper scripts of maven-wrapper 3.3.2 and
-the distribution they start source; else the script `--command` names;
+the distribution they start source (for a JAR-based wrapper, which never
+runs `bin/mvn`, the files its `mvnw` sources); else the script `--command` names;
 else that of the `mvn` on `PATH`. A model checked later has no command,
 so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
@@ -354,7 +356,22 @@ files it reads itself. `-s` and `-gs` found in `MAVEN_ARGS` are passed to
 Maven on the command line (Maven before 3.9 ignores `MAVEN_ARGS`) and taken
 out of the `MAVEN_ARGS` that Maven sees, so Maven 3.9 and later, which keep
 the first value of an option, never get two. Options in
-`.mvn/maven.config` are left to Maven, which reads that file itself. jvmup
+`.mvn/maven.config` are left to Maven, which reads that file itself.
+
+**The JAR-based Maven wrapper.** maven-wrapper has two kinds of `mvnw`
+(and `mvnw.cmd`). The script-only one (type `only-script`) runs the
+distribution's `bin/mvn`, so everything above applies. The JAR-based one
+(types `bin` and `script`, whose script starts
+`org.apache.maven.wrapper.MavenWrapperMain` from
+`.mvn/wrapper/maven-wrapper.jar`) sources the same rc files itself and
+starts Maven without `bin/mvn`: Maven never sees `MAVEN_ARGS`, and gets
+`MAVEN_CONFIG` before the command's own arguments, whatever the Maven
+version (observed with maven-wrapper 3.3.2 and Maven 3.9.11). When such an
+`mvnw` runs the build, jvmup reads `MAVEN_CONFIG` (from the environment or
+the rc files) where it would read `MAVEN_ARGS`: `-s`, `-gs`, `-D` options
+and `-P`. It passes nothing again on the command line, since the wrapper
+passes `MAVEN_CONFIG` itself, and ignores `MAVEN_ARGS`. Values of
+password-like `-D` options in `MAVEN_CONFIG` are masked in the output. jvmup
 never names a file you did not name: without `-s`, Maven reads
 `~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
 quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`

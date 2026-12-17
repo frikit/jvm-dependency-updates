@@ -77,6 +77,9 @@ func mavenrcFilesOf(path string) []string {
 type mavenrc struct {
 	vars     map[string]string
 	warnings []string
+	// config is true when the script is a JAR-based Maven wrapper, which
+	// puts MAVEN_CONFIG, not MAVEN_ARGS, on Maven's command line.
+	config bool
 	// unknown names the first rc file whose effect jvmup cannot tell
 	// (file, line and why), "" when every file was read through.
 	unknown string
@@ -113,7 +116,7 @@ func readMavenrc(getenv func(string) string, goos string) mavenrc {
 // readMavenrcOf is readMavenrc for the mvn script at script ("" for the
 // mvn on PATH), whose system rc files it reads.
 func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
-	rc := mavenrc{vars: map[string]string{}}
+	rc := mavenrc{vars: map[string]string{}, config: wrapperMain(script)}
 	if getenv("MAVEN_SKIP_RC") != "" {
 		return rc
 	}
@@ -154,11 +157,18 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 	return rc
 }
 
-// mavenrcNames are the variables whose skipped lines get a warning.
-var mavenrcNames = []string{"MAVEN_OPTS", "MAVEN_ARGS", "JAVA_HOME"}
+// names are the variables of the rc files that jvmup reads, and whose
+// skipped lines get a warning: MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME, and
+// for a JAR-based Maven wrapper MAVEN_CONFIG in place of MAVEN_ARGS.
+func (rc *mavenrc) names() []string {
+	if rc.config {
+		return []string{"MAVEN_OPTS", "MAVEN_CONFIG", "JAVA_HOME"}
+	}
+	return []string{"MAVEN_OPTS", "MAVEN_ARGS", "JAVA_HOME"}
+}
 
-func mentionsMavenrcName(line string) bool {
-	for _, n := range mavenrcNames {
+func (rc *mavenrc) mentions(line string) bool {
+	for _, n := range rc.names() {
 		if strings.Contains(line, n) {
 			return true
 		}
@@ -398,7 +408,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			unknown = fmt.Sprintf("%s line %d (%s)", name, i+1, doubts[0])
 		}
 		if !ok {
-			if mentionsMavenrcName(line) {
+			if rc.mentions(line) {
 				unread = append(unread, i+1)
 			}
 			continue
@@ -504,7 +514,8 @@ func shellHeredocs(line string) []heredoc {
 }
 
 func (rc *mavenrc) warn(file string, line int) {
-	rc.warnings = append(rc.warnings, fmt.Sprintf("%s line %d sets MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME in a way jvmup does not read (only plain assignments outside conditions and blocks are read); jvmup's lookups may differ from Maven's", file, line))
+	n := rc.names()
+	rc.warnings = append(rc.warnings, fmt.Sprintf("%s line %d sets %s, %s or %s in a way jvmup does not read (only plain assignments outside conditions and blocks are read); jvmup's lookups may differ from Maven's", file, line, n[0], n[1], n[2]))
 }
 
 // shellAssignments parses a line of only assignments ([export] NAME=value
@@ -740,7 +751,7 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			doubt(i+1, "set "+strings.Fields(strings.TrimSpace(rest))[0])
 		}
 		if block || !ok || strings.HasPrefix(strings.TrimSpace(rest), "/") {
-			if mentionsMavenrcName(strings.ToUpper(line)) {
+			if rc.mentions(strings.ToUpper(line)) {
 				unread = append(unread, i+1)
 			}
 			continue
@@ -825,7 +836,7 @@ func mavenrcGetenv(getenv func(string) string, goos string) func(string) string 
 func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(string) string {
 	return func(name string) string {
 		rc := readMavenrcOf(getenv, goos, script)
-		if v, ok := rc.vars[name]; ok && (name == "MAVEN_OPTS" || name == "MAVEN_ARGS" || name == "JAVA_HOME") {
+		if v, ok := rc.vars[name]; ok && slices.Contains(rc.names(), name) {
 			return v
 		}
 		return getenv(name)

@@ -39,11 +39,13 @@ func TestRegisterSecrets(t *testing.T) {
 	t.Setenv("CORP_DEPLOY_PASSWORD", "envVarPw52")
 	t.Setenv("NEXUS_API_TOKEN", "envVarTok52")
 	t.Setenv("JVMUP_TEST_PLAIN_52", "plainValue52")
+	// A JAR-based Maven wrapper passes MAVEN_CONFIG to Maven (#54).
+	t.Setenv("MAVEN_CONFIG", "-Dhttp.proxyPassword=mavenConfigPw1")
 	for _, tool := range []string{"maven", "gradle", "bazel"} {
 		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: tool,
 			Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "b", Username: "u", Password: "buildPw1"}}}})
 	}
-	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52"
+	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52 mavenConfigPw1"
 	if got := redact.Text(all); strings.Trim(strings.ReplaceAll(got, "***", ""), " ") != "" {
 		t.Errorf("%q", got)
 	}

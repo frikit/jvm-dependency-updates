@@ -499,17 +499,14 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	if dir != "" {
 		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
 	}
-	if readsMavenArgs(env.version) {
-		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-			args = append(args, a.value)
-		}
-	}
+	args = env.envArgValues()
+	_, from := env.envArgs()
 	for _, name := range slices.Concat(netPropertyKeys, mavenTransportKeys, mavenProxyAuthKeys) {
 		if v, ok := defineOption(config, name); ok {
 			props[name] = jvmProperty{v, ".mvn/maven.config"}
 		}
 		if v, ok := defineOption(args, name); ok {
-			props[name] = jvmProperty{v, "MAVEN_ARGS"}
+			props[name] = jvmProperty{v, from}
 		}
 	}
 	return props
@@ -535,11 +532,7 @@ func mavenResolverProperties(dir string, env mavenEnv) map[string]string {
 	if dir != "" {
 		config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
 	}
-	if readsMavenArgs(env.version) {
-		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-			args = append(args, a.value)
-		}
-	}
+	args = env.envArgValues()
 	for _, source := range [][]string{config, args} {
 		for k, v := range defines(source) {
 			if keep(k) {

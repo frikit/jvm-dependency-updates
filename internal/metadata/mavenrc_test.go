@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -271,5 +272,45 @@ func TestMavenrcOfMavenHome(t *testing.T) {
 				t.Errorf("proxy %q, warnings %q; want %q", got, s.warnings, tc.want)
 			}
 		})
+	}
+}
+
+// A JAR-based Maven wrapper's mvnw sources the rc files itself and passes
+// MAVEN_CONFIG, not MAVEN_ARGS, to Maven: jvmup reads MAVEN_CONFIG from
+// them, names it in its warnings, and takes the system files from that
+// mvnw (maven-wrapper 3.3.2) (#54).
+func TestMavenrcOfJARWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix mvnw script")
+	}
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	var scripts []string
+	mavenrcSystemFiles = func(script string) []string {
+		scripts = append(scripts, script)
+		return nil
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	mvnw := filepath.Join(dir, "mvnw")
+	writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain $MAVEN_CONFIG \"$@\"\n"})
+	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_CONFIG=\"-s rc.xml\"\nMAVEN_ARGS=\"-s args.xml\"\n"})
+	base := func(k string) string { return map[string]string{"HOME": home}[k] }
+	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
+	f := mavenSettingsFiles(true, dir, home, env)
+	if f.user != filepath.Join(dir, "rc.xml") || f.userFrom != "MAVEN_CONFIG" {
+		t.Errorf("user %q from %q", f.user, f.userFrom)
+	}
+	if len(scripts) == 0 || scripts[0] != mvnw {
+		t.Errorf("system rc files of %q, want %q", scripts, mvnw)
+	}
+	if rc := readMavenrcOf(base, "linux", mvnw); !rc.config || !rc.mentions("export MAVEN_CONFIG") || rc.mentions("export MAVEN_ARGS") {
+		t.Errorf("the JAR wrapper's rc files: %+v", rc)
+	}
+	if rc := readMavenrcOf(base, "linux", wrapperLauncher); rc.config || rc.mentions("export MAVEN_CONFIG") || !rc.mentions("export MAVEN_ARGS") {
+		t.Errorf("bin/mvn's rc files: %+v", rc)
+	}
+	rc := mavenrc{config: true}
+	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG or JAVA_HOME") {
+		t.Errorf("warnings %q", rc.warnings)
 	}
 }

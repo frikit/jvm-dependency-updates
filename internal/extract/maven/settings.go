@@ -194,7 +194,7 @@ func buildError(root, command string, err error, key, tail string, settings meta
 	if unresolvable.MatchString(key) {
 		fmt.Fprintf(&b, "Maven settings: %s.\n", describeSettings(settings))
 		if settings.UserFrom == "" {
-			b.WriteString(`If this build's repositories, mirrors or credentials are in another settings file, name it: run jvmup with MAVEN_ARGS="-s <file>", or add the lines "-s" and "<file>" to .mvn/maven.config.` + "\n")
+			fmt.Fprintf(&b, `If this build's repositories, mirrors or credentials are in another settings file, name it: run jvmup with %s="-s <file>", or add the lines "-s" and "<file>" to .mvn/maven.config.`+"\n", envArgs(settings))
 		} else {
 			fmt.Fprintf(&b, "Check that %s declares the repository or a mirror of it, and its credentials.\n", settings.User)
 		}
@@ -215,9 +215,9 @@ func describeSettings(s metadata.MavenSettings) string {
 	var d string
 	switch s.UserFrom {
 	case "":
-		d = "no -s option in MAVEN_ARGS or .mvn/maven.config, so Maven read " + s.User
+		d = "no -s option in " + envArgs(s) + " or .mvn/maven.config, so Maven read " + s.User
 		if !isFile(s.User) {
-			d = "no -s option in MAVEN_ARGS or .mvn/maven.config, and " + s.User + " does not exist, so Maven read no user settings"
+			d = "no -s option in " + envArgs(s) + " or .mvn/maven.config, and " + s.User + " does not exist, so Maven read no user settings"
 		}
 	case "MAVEN_ARGS":
 		d = "jvmup passed -s " + s.User + " from MAVEN_ARGS"
@@ -239,4 +239,13 @@ func describeSettings(s metadata.MavenSettings) string {
 func isFile(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.Mode().IsRegular()
+}
+
+// envArgs is the variable whose arguments reach Maven's command line:
+// MAVEN_CONFIG for a JAR-based Maven wrapper, else MAVEN_ARGS (#54).
+func envArgs(s metadata.MavenSettings) string {
+	if s.EnvArgs != "" {
+		return s.EnvArgs
+	}
+	return "MAVEN_ARGS"
 }

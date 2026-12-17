@@ -345,6 +345,12 @@ func TestBuildError(t *testing.T) {
 				"Check that " + fast + " declares the repository or a mirror of it, and its credentials."}, []string{hint}},
 		{"-s and -gs from maven.config", parentOutput, metadata.MavenSettings{User: exists, UserFrom: ".mvn/maven.config", Global: fast, GlobalFrom: ".mvn/maven.config"},
 			[]string{"Maven settings: Maven read -s " + exists + " from .mvn/maven.config; -gs " + fast + " from .mvn/maven.config, which does not exist.\n"}, []string{hint}},
+		// A JAR-based Maven wrapper passes MAVEN_CONFIG, never MAVEN_ARGS (#54).
+		{"JAR wrapper, default settings", bomOutput, metadata.MavenSettings{User: exists, EnvArgs: "MAVEN_CONFIG"},
+			[]string{"Maven settings: no -s option in MAVEN_CONFIG or .mvn/maven.config, so Maven read " + exists + ".\n",
+				`run jvmup with MAVEN_CONFIG="-s <file>", or add the lines "-s" and "<file>" to .mvn/maven.config.`}, []string{"MAVEN_ARGS"}},
+		{"-s from MAVEN_CONFIG", extensionOutput, metadata.MavenSettings{User: exists, UserFrom: "MAVEN_CONFIG", EnvArgs: "MAVEN_CONFIG"},
+			[]string{"Maven settings: Maven read -s " + exists + " from MAVEN_CONFIG.\n"}, []string{"jvmup passed", "MAVEN_ARGS"}},
 		{"not about downloads", pomOutput, metadata.MavenSettings{User: def},
 			[]string{"failed: Non-parseable POM /build/pom.xml"}, []string{"Maven settings:", hint}},
 		{"no key line", "wrapper-output\n", metadata.MavenSettings{User: def},
