@@ -100,10 +100,10 @@ type server struct {
 	// (model.Credential's AfterBasic), and ~/.netrc for Bazel's maven and
 	// gradle resolvers (the JDK's HttpClient, Gradle), and the configured
 	// credentials of Leiningen, the Clojure CLI and JBang
-	// (wire.configuredAfterBasic).
+	// (wire.configuredAfterBasic) and of Maven 4's JDK transport.
 	afterBasic bool
 	// headersFirst sends the headers on the request that waits for the
-	// 401 (wire.configuredAfterBasic).
+	// 401 (wire.configuredAfterBasic, Maven 4's JDK transport).
 	headersFirst bool
 	// settingsServer marks a settings.xml server's credentials, which
 	// Maven, the Clojure CLI and JBang read themselves; with build, it
@@ -1881,7 +1881,8 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's JVM proxies serve the repositories no settings.xml proxy
 		// serves, when it uses system properties for them (mavenJVM);
 		// SOCKS is left to the socket.
-		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon, props: props}
+		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon,
+			jdk: s.mavenTransport.kind == transportJDK, props: props}
 		for _, d := range jvmProxies(props, "") {
 			if d.scheme == "socket" || d.socks() {
 				continue
@@ -1900,8 +1901,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)
 		// open plain sockets, which go through -DsocksProxyHost, also to an
 		// HTTP proxy (checked with Maven 3.8.8, 3.9.11, 3.10.3 and
-		// 4.0.0-rc-7).
-		if d, ok := jvmSocketProxy(props); ok {
+		// 4.0.0-rc-7). The JDK transport's HttpClient opens socket
+		// channels, which do not (observed with 4.0.0-rc-5 on JDK 21).
+		if d, ok := jvmSocketProxy(props); ok && s.mavenTransport.kind != transportJDK {
 			s.proxies = append(s.proxies, d)
 		}
 		s.socksForProxy = true

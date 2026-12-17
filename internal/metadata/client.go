@@ -1501,6 +1501,12 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
 	}
+	if w.maven != nil && w.maven.jdk && cred.Username != "" {
+		// Maven 4's JDK transport answers a 401 that asks for Basic
+		// through the JDK's Authenticator, and sends the server's headers
+		// from the first request (observed with 4.0.0-rc-5 on JDK 21).
+		cred.afterBasic, cred.headersFirst = true, true
+	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
 	}

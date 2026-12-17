@@ -899,7 +899,7 @@ func TestWireLocation(t *testing.T) {
 	} {
 		o := wireOptions{maven: tc.props, bazelResolver: tc.resolver}
 		if tc.tool == "maven" {
-			o.mavenTransport = mavenTransportOf(tc.version, tc.props, nil)
+			o.mavenTransport = mavenTransportOf(tc.version, tc.props, nil, nil)
 		}
 		w := wireFor(tc.tool, tc.version, o).forRepository(model.Repository{ID: "r", Client: tc.client})
 		if w.location != tc.reader || w.locationKept != tc.kept {

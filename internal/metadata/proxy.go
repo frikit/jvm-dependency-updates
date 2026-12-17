@@ -933,7 +933,12 @@ func mavenSendsJVMProxyAuth(version string, wagon bool, props map[string]jvmProp
 type mavenJVM struct {
 	version string
 	wagon   bool
-	props   map[string]jvmProperty
+	// jdk: Maven 4's JDK transport, whose HttpClient routes through the
+	// JVM's proxies (ProxySelector.getDefault()) whatever the resolver's
+	// options say, and does not send their credentials (observed with
+	// 4.0.0-rc-5 on JDK 21 through a logging proxy).
+	jdk   bool
+	props map[string]jvmProperty
 }
 
 // settingsProxy is d, a settings.xml proxy for u, as Maven 3.10 uses it
@@ -958,7 +963,7 @@ func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
 // unless it uses the JVM's proxies for it, and without credentials unless
 // it sends them, with a note when there were some.
 func (m *mavenJVM) jvmProxy(defs []proxyDef, u *url.URL, id string) *proxyDef {
-	if !mavenUsesJVMProxies(m.version, m.wagon, m.props, id) {
+	if !m.jdk && !mavenUsesJVMProxies(m.version, m.wagon, m.props, id) {
 		return nil
 	}
 	d := proxyFor(defs, u, false)

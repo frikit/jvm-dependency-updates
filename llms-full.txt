@@ -6283,6 +6283,19 @@ Maven makes system properties (observed with rc-5 on JDK 21 through the
 `HttpClient`'s debug log), not from a settings profile. 4.0.0-rc-6 and
 later ship none.
 
+The JDK transport also sends as the JDK's `HttpClient` does, and jvmup
+does too: the server's user and password only after a 401 that asks for
+Basic, in ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`,
+whatever `credentialEncoding` says; the server's `<httpHeaders>` from the
+first request, a character above U+007F as `?` over HTTP/1.1; a
+settings.xml proxy's credentials after its 407. It routes a repository no
+settings.xml proxy serves through the JVM's `http(s).proxyHost`, without
+`useSystemProperties` and without `http(s).proxyUser`, and never through
+`socksProxyHost`. Observed with rc-5 on JDK 21 through a logging server
+and proxy; rc-7, with the native transport, sends Basic in the first
+request, `é` as its ISO-8859-1 byte, and goes direct without
+`useSystemProperties`.
+
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK
 reports as a reset), not a refused connection, an unknown host, a TLS
