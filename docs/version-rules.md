@@ -77,7 +77,13 @@ When the newest version's POM only points to new coordinates
 org.hibernate.orm:hibernate-core)`. JSON output carries a `relocation`
 object with `group`, `artifact` and `version`. Only the newest version's POM
 is read; a failed read is ignored, and Ivy-layout repositories are not
-checked. A relocation whose coordinates are not Maven coordinates is
+checked. Placeholders in the relocation are resolved as Maven resolves
+them, also those mixed with text such as `${project.version}-new`: from
+`project.groupId`, `project.artifactId` and `project.version`, the POM's
+properties and those of up to four parent POMs in the same repository. A
+field the relocation omits, or one with a placeholder that cannot be
+resolved, keeps the original value. A relocation whose coordinates are not
+Maven coordinates, before or after its placeholders are resolved, is
 ignored: the group and artifact must use only letters, digits, `-`, `_` and
 `.`, and the version must not contain a tab, a newline or any of
 `\/:"<>|?*`.

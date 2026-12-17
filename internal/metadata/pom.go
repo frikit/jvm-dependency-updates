@@ -232,7 +232,7 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	if doc == nil || err != nil || doc.prerequisite == "" {
 		return "", err
 	}
-	value, err := c.resolve(ctx, repo, group, version, doc, doc.prerequisite)
+	value, err := c.resolve(ctx, repo, group, artifact, version, doc, doc.prerequisite)
 	if value == "" {
 		return "", err
 	}
@@ -266,7 +266,7 @@ func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group,
 		return found, err
 	}
 	for _, lib := range doc.scalaLibraries {
-		value, err := c.resolve(ctx, repo, group, ver, doc, lib.version)
+		value, err := c.resolve(ctx, repo, group, artifact, ver, doc, lib.version)
 		if err != nil {
 			return ScalaLibraries{}, err
 		}
@@ -289,7 +289,7 @@ func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group,
 // the POM of group:artifact:version, from the POM and up to four parent
 // POMs in the same repository. It returns "" when a reference cannot be
 // resolved, with the error of a parent POM that could not be read.
-func (c *Client) resolve(ctx context.Context, repo model.Repository, group, version string, doc *pomDoc, value string) (string, error) {
+func (c *Client) resolve(ctx context.Context, repo model.Repository, group, artifact, version string, doc *pomDoc, value string) (string, error) {
 	// chain holds the POM and the parents read so far.
 	chain := []*pomDoc{doc}
 	var readErr error
@@ -315,6 +315,8 @@ func (c *Client) resolve(ctx context.Context, repo model.Repository, group, vers
 					return version, true
 				case "project.groupId", "pom.groupId", "groupId":
 					return group, true
+				case "project.artifactId", "pom.artifactId", "artifactId":
+					return artifact, true
 				case "project.parent.version", "parent.version":
 					return p.parent.version, p.parent.version != ""
 				}
