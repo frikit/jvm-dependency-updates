@@ -1253,7 +1253,11 @@ own, and jvmup sends it the same way: see
   targets (in a `<condition>`, say), but not in a `<macrodef>`. A definition with
   the same `loaderref` in a target Ant does not run by default, whose
   class path would give Ivy the other client, gets a warning: run by name
-  first (`ant other …`), it makes the loader. When the
+  first (`ant other …`), it makes the loader. jvmup runs that target as
+  Ant would, its `depends` first, then the default ones, and warns only
+  when the client changes: not when the loader is made outside targets or
+  by the target's `depends` with the same client, nor when the target's
+  `if` or `unless` does not hold. When the
   definition that makes the loader has no Ivy on its class path and Ant's
   own class path has none either, nor a jar's manifest `Class-Path`, Ant
   cannot define the Ivy tasks ("failed to create task or type") and jvmup

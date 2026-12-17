@@ -289,3 +289,35 @@ func TestIvyPlanTaskName(t *testing.T) {
 		})
 	}
 }
+
+// The warning runs the target as Ant would before the default ones: when
+// that changes nothing, it says nothing (#115).
+func TestIvyLoaderRunByNameSimulated(t *testing.T) {
+	const (
+		shared = `<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="L" classpath="lib/ivy.jar:lib/httpclient.jar"/>`
+		jdk    = `<typedef name="x" classname="com.example.X" loaderref="L" classpath="lib/ivy.jar"/>`
+		hc     = `<typedef name="y" classname="com.example.Y" loaderref="L" classpath="lib/ivy.jar:lib/httpclient.jar"/>`
+		r      = `<target name="r">` + shared + ivyUse + `</target>`
+	)
+	for _, tc := range []struct {
+		name, body string
+		warn       bool
+	}{
+		{"made at the top level", hc + `<target name="other">` + jdk + `</target>` + r, false},
+		{"a target that is disabled", `<target name="other" if="not.set">` + jdk + `</target>` + r, false},
+		{"its depends make the loader first", `<target name="init">` + hc + `</target><target name="other" depends="init">` + jdk + `</target>` + r, false},
+		{"its depends make it with another client", `<target name="init">` + jdk + `</target><target name="other" depends="init">` + hc + `</target>` + r, true},
+		{"made first by the target", `<target name="other">` + jdk + `</target>` + r, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, warnings := planClient(t, planProject(`default="r"`, tc.body), nil)
+			warned := false
+			for _, w := range warnings {
+				warned = warned || strings.Contains(w, "Ant does not run that target by default")
+			}
+			if warned != tc.warn {
+				t.Errorf("warnings %q, want the warning: %v", warnings, tc.warn)
+			}
+		})
+	}
+}

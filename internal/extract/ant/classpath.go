@@ -121,25 +121,47 @@ func clientOf(core, task []string) string {
 	return model.ClientIvy
 }
 
-// warnByName says when a target that Ant does not run by default holds a
-// definition that makes the class loader key, which Ivy's definition
-// shares, with a class path that gives Ivy another client than the one
-// task gives it: running that target by name before Ivy's makes the loader
-// (observed with Ant 1.10.15 and Ivy 2.5.3) (#97).
+// warnByName says when running a target that Ant does not run by default
+// first (ant other r) gives Ivy another client than the one task gives it:
+// a definition in it makes the class loader key, which Ivy's definition
+// shares, with another class path (observed with Ant 1.10.15 and Ivy 2.5.3)
+// (#97). jvmup runs that target as Ant would, its depends first and then
+// the targets of the default run, as Ant runs the targets named on its
+// command line one after the other, and compares the client: a target
+// whose if or unless does not hold, or a loader that the top level or the
+// target's depends make first with a class path that gives the same
+// client, warn nothing (#115).
 func (b *build) warnByName(pl plan, key string, core, task []string) {
 	want := clientOf(core, task)
 	ivy := pl.steps[pl.ivy]
-	for _, d := range b.taskdefs {
-		t := b.enclosingTarget(d.n)
-		if t == nil || slices.Contains(pl.order, t) || b.loaderKey(d.n) != key {
+	ivyTargets := b.ivyTargets()
+	warned := map[*node]bool{}
+	for _, t := range b.targetList {
+		if slices.Contains(pl.order, t) || !slices.ContainsFunc(b.taskdefs, func(d located) bool {
+			return b.enclosingTarget(d.n) == t && b.loaderKey(d.n) == key
+		}) {
 			continue
 		}
-		other := clientOf(core, b.definitionClasspath(d.n))
+		alt, ok := b.planFor(append(b.runOrder(t), pl.order...), ivyTargets)
+		if !ok || alt.steps[alt.ivy].n != ivy.n {
+			continue
+		}
+		altKey := b.loaderKeyAt(alt.steps[alt.ivy])
+		if altKey == "" {
+			continue
+		}
+		maker := alt.steps[alt.maker(b, altKey)]
+		in := b.enclosingTarget(maker.n)
+		if in == nil || slices.Contains(pl.order, in) || warned[maker.n] {
+			continue
+		}
+		other := clientOf(core, b.classpathAt(maker))
 		if other == want {
 			continue
 		}
-		b.warn(d.file, d.n.line, "the <%s> in target %q makes the class loader %q, which Ivy's <%s> at %s:%d shares; Ant does not run that target by default, but when it runs first (ant %s ...), Ivy reads the repositories with %s rather than %s",
-			d.n.name, t.name, key, ivy.n.name, ivy.file, ivy.n.line, t.name, clientName(other), clientName(want))
+		warned[maker.n] = true
+		b.warn(maker.file, maker.n.line, "the <%s> in target %q makes the class loader %q, which Ivy's <%s> at %s:%d shares; Ant does not run that target by default, but when it runs first (ant %s ...), Ivy reads the repositories with %s rather than %s",
+			maker.n.name, in.name, altKey, ivy.n.name, ivy.file, ivy.n.line, t.name, clientName(other), clientName(want))
 	}
 }
 
