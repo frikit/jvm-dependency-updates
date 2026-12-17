@@ -165,6 +165,13 @@ http_archive(
 ` + workspace, "4.5", "coursier", ""},
 		{"release URL", "WORKSPACE", `http_archive(name = "rules_jvm_external", urls = ["https://github.com/bazel-contrib/rules_jvm_external/releases/download/5.3/rules_jvm_external-5.3.tar.gz"])
 ` + workspace, "5.3", "coursier", ""},
+		// A token in the query is never read as the version (#50).
+		{"release URL with a query", "WORKSPACE", `http_archive(name = "rules_jvm_external", urls = ["https://example.com/releases/download/5.3/rje.tar.gz?sig=releases/download/9tok/"])
+` + workspace, "5.3", "coursier", ""},
+		{"no version in the query", "WORKSPACE", `http_archive(name = "rules_jvm_external", urls = ["https://example.com/rje.tar.gz?x=/releases/download/9secret/"])
+` + workspace, "", "coursier", ""},
+		{"git tag that is no version", "WORKSPACE", `git_repository(name = "rules_jvm_external", remote = "https://example.com/rje", tag = "main branch")
+` + workspace, "main branch", "coursier", ""},
 		{"archive URL", "WORKSPACE", `http_archive(name = "rules_jvm_external", url = "https://github.com/bazelbuild/rules_jvm_external/archive/refs/tags/4.2.tar.gz")
 ` + workspace, "4.2", "coursier", ""},
 		{"git tag", "WORKSPACE", `git_repository(name = "rules_jvm_external", remote = "https://github.com/bazelbuild/rules_jvm_external", tag = "3.3")
@@ -180,7 +187,11 @@ http_archive(
 			// The model carries the version too, also from jvmup export,
 			// which writes no build configuration (#50).
 			skipped, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
-			if err != nil || p.RulesJVMExternal != tc.version || skipped.Build != nil || skipped.RulesJVMExternal != tc.version {
+			exported := tc.version
+			if strings.Contains(exported, " ") {
+				exported = ""
+			}
+			if err != nil || p.RulesJVMExternal != exported || skipped.Build != nil || skipped.RulesJVMExternal != exported {
 				t.Errorf("model version %q, exported %q (%v)", p.RulesJVMExternal, skipped.RulesJVMExternal, err)
 			}
 			got := strings.Join(p.Warnings, "\n")

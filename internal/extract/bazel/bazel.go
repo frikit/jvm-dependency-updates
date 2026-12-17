@@ -197,7 +197,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		in.resolver = cmp.Or(in.resolver, "coursier")
 	}
 	resolver := r.resolver()
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver, RulesJVMExternal: r.rje}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver}
+	// The model keeps what reads as a version, nothing else.
+	if rjeVersion.MatchString(r.rje) {
+		p.RulesJVMExternal = r.rje
+	}
 	for _, in := range r.installs {
 		p.Modules = append(p.Modules, in.finish())
 	}
@@ -876,6 +880,8 @@ func (r *reader) moduleVersion(c *starlark.Call) bool {
 var (
 	// rjePrefix is the folder a release archive unpacks to.
 	rjePrefix = regexp.MustCompile(`^rules_jvm_external-([0-9][0-9A-Za-z.+-]*)$`)
+	// rjeVersion is a version the model may carry.
+	rjeVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+-]*$`)
 	// rjeURL matches the GitHub archive and release URLs of a version.
 	rjeURL = regexp.MustCompile(`/(?:archive/(?:refs/tags/)?([0-9][0-9A-Za-z.+-]*?)\.(?:zip|tar\.gz)|releases/download/([0-9][^/]*)/)`)
 )
@@ -921,6 +927,13 @@ func (r *reader) workspaceVersion(c *starlark.Call) {
 		}
 	}
 	for _, u := range urls {
+		// The path only: a query or userinfo may hold a token, and the
+		// version goes into the model.
+		if parsed, err := url.Parse(u); err == nil {
+			u = parsed.EscapedPath()
+		} else {
+			u, _, _ = strings.Cut(u, "?")
+		}
 		if m := rjeURL.FindStringSubmatch(u); m != nil {
 			r.rje = m[1] + m[2]
 			return
