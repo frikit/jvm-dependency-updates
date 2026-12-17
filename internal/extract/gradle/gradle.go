@@ -106,7 +106,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 					roots = append(roots, b.Dir)
 				}
 			}
-			maskBuildReads(root, roots...)
+			// Also those Gradle started, which a settings script may include
+			// by a path jvmup cannot read (includeBuild(dir)).
+			_, started := unreportedBuilds(tmp)
+			maskBuildReads(root, append(roots, started...)...)
 			unreported = extract.UnreportedNote("Gradle", ctx.Err() != nil)
 		} else if names, dirs := unreportedBuilds(tmp); len(dirs) > 0 {
 			maskBuildReads(root, dirs...)

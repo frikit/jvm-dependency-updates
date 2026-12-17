@@ -11,6 +11,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // gradlePropertyRead matches build code that reads a Gradle property by a
@@ -33,11 +34,12 @@ var identifier = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 var projectOwnProperties = map[string]bool{"version": true, "group": true, "description": true, "status": true, "buildDir": true}
 
 // versionNumber matches a version number: numbers joined by dots, then
-// qualifiers of letters and digits (1.9.0-RC1, 3.3.0.RELEASE,
-// 1.0.0-alpha.1+build.5, 2.0.21-jre8), each letters, then digits, or
-// both. A Gradle property that a Groovy build script names bare and that
-// holds one (kotlin_version=2.0.21) is no secret.
-var versionNumber = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)+(?:[-+._](?:[A-Za-z]+[0-9]*|[0-9]+))*$`)
+// qualifiers (1.9.0-RC1, 3.3.0.RELEASE, 1.0.0-alpha.1+build.5,
+// 2.0.21-jre8), each digits, or up to 10 letters with up to 4 digits after
+// them. A Gradle property that a Groovy build script names bare and that
+// holds one (kotlin_version=2.0.21) is no secret, unless its name is that
+// of a password or a token.
+var versionNumber = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)+(?:[-+._](?:[A-Za-z]{1,10}[0-9]{0,4}|[0-9]+))*$`)
 
 // includeBuildRead matches includeBuild("path") in a settings script, with
 // or without parentheses or file(…).
@@ -210,6 +212,8 @@ func maskBuildReads(root string, builds ...string) {
 	for _, name := range candidates {
 		if words[name] && !projectOwnProperties[name] {
 			for _, v := range valuesOf(name) {
+				// A password-like name is masked whatever its value.
+				redact.Property(name, v)
 				if !versionNumber.MatchString(v) {
 					values = append(values, v)
 				}

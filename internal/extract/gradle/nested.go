@@ -65,16 +65,23 @@ func readExports(output string) (*buildExport, []*buildExport, error) {
 // failed, those had not reported their credentials. An included build is
 // named as the main build's export names it, else after its directory.
 func unreportedBuilds(dir string) (names, dirs []string) {
-	files, _ := filepath.Glob(filepath.Join(dir, "started-*.json"))
+	// By name: dir may hold characters that filepath.Glob reads as a
+	// pattern.
+	entries, _ := os.ReadDir(dir)
+	var files, exported []string
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, "started-") && strings.HasSuffix(name, ".json"):
+			files = append(files, filepath.Join(dir, name))
+		case strings.HasPrefix(name, "nested-") && strings.HasSuffix(name, ".json"):
+			if e, err := readExport(filepath.Join(dir, name)); err == nil {
+				exported = append(exported, e.project.Root)
+			}
+		}
+	}
 	if len(files) == 0 {
 		return nil, nil
-	}
-	var exported []string
-	nestedFiles, _ := filepath.Glob(filepath.Join(dir, "nested-*.json"))
-	for _, file := range nestedFiles {
-		if e, err := readExport(file); err == nil {
-			exported = append(exported, e.project.Root)
-		}
 	}
 	var included []includedBuild
 	if main, err := readExport(filepath.Join(dir, "model.json")); err == nil {

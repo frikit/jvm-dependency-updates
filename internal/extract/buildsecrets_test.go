@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -54,8 +55,8 @@ func TestMaskReadValues(t *testing.T) {
 // A secret that equals the name of a file where jvmup runs is masked; an
 // absolute path that exists and a URL whose path holds no token are not
 // (#76). Of a URL with a token in its path, only the
-// token is masked, also where it is printed alone or percent-encoded
-// (#101).
+// token is masked, also where it is printed alone or percent-encoded, and
+// the base64 of the whole URL (#101).
 func TestMaskValuesFileNameAndURLPath(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
@@ -70,8 +71,9 @@ func TestMaskValuesFileNameAndURLPath(t *testing.T) {
 	plain := []string{cwd, "https://repo.example/artifactory/libs-release-local", "https://repo.example/content/groups/public/",
 		"https://repo.example:8443", "https://repo.example/maven-releases-2024/"}
 	MaskValues(append([]string{name, pathURL, encodedURL, filepath.Join("relative", "Rel-Path-Valu3-76")}, plain...)...)
-	in := name + " " + pathURL + "com/example/ " + encodedURL + " Xy9w8V7u66t5s AbCd1234EfGh5678 " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
-	want := "*** https://dl.example/***/org/repo/maven/com/example/ https://dl.example/***/maven/ *** *** *** " + strings.Join(plain, " ")
+	encoded := base64.StdEncoding.EncodeToString([]byte(pathURL)) + " " + base64.StdEncoding.EncodeToString([]byte("https://dl.example/Xy9w8V7u66t5s/maven/"))
+	in := name + " " + pathURL + "com/example/ " + encodedURL + " Xy9w8V7u66t5s AbCd1234EfGh5678 " + encoded + " " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
+	want := "*** https://dl.example/***/org/repo/maven/com/example/ https://dl.example/***/maven/ *** *** *** *** *** " + strings.Join(plain, " ")
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

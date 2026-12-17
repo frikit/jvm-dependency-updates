@@ -85,8 +85,10 @@ func launcherInterpolation(opt, dir, millVersion string) []string {
 	if !strings.Contains(opt, "$") {
 		return []string{opt}
 	}
+	// MILL_VERSION without the -jvm or -native the launcher takes off.
+	running := strings.TrimSuffix(strings.TrimSuffix(millVersion, "-native"), "-jvm")
 	vars := map[string]string{"PWD": dir, "PWD_URI": fileURL(dir, runtime.GOOS) + "/", "WORKSPACE": dir,
-		"MILL_VERSION": millVersion, "MILL_BIN_PLATFORM": "1"}
+		"MILL_VERSION": running, "MILL_BIN_PLATFORM": "1"}
 	var plain, java strings.Builder
 	javaOK, last := true, 0
 	for _, loc := range envVar.FindAllStringSubmatchIndex(opt, -1) {

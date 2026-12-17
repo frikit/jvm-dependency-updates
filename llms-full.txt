@@ -3253,7 +3253,9 @@ that throws), since jvmup's plugin only runs once the build has loaded; a
 Mill run that fails or is stopped before jvmup's Mill plugin reports; and
 a Gradle or sbt run stopped before then. A stopped Gradle run counts as one
 even after the main build reported, since an included build that only
-jvmup's `:help` configures may not have. A failed Gradle run counts as one
+jvmup's `:help` configures may not have; the builds read then include
+those Gradle had started to configure, also when the settings script names
+them by a path jvmup cannot read (`includeBuild(dir)`). A failed Gradle run counts as one
 for each included build or `buildSrc` that Gradle had started to configure
 but that had not reported: one whose settings script failed (Gradle runs
 it with the main build's settings, so the export fails), or one that only
@@ -3283,8 +3285,9 @@ build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
 `-Dorg.gradle.project.<name>`; the
 project's own `version`, `group`, `description`, `status` and `buildDir`
 are left out, and so is a version number that a Groovy script names bare,
-such as `kotlin_version=2.0.21`: numbers joined by dots, then qualifiers
-such as `-RC1`, `.RELEASE` or `-jre`). The build definition is, for sbt, the `.sbt` files of the
+such as `kotlin_version=2.0.21`: numbers joined by dots, then short
+qualifiers such as `-RC1`, `.RELEASE` or `-jre`, unless the property's
+name holds `password`, `token` or the like). The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
 the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
 `sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
@@ -3297,7 +3300,7 @@ plugins, and the init scripts of the Gradle user home; for Mill, its
 path, or a URL without userinfo, query or fragment, is not masked; of such
 a URL, a segment of its path that may be a token is masked, wherever it
 appears, and the rest of the URL still shows
-(`https://dl.example/***/maven/`). A segment may be a token when it is
+(`https://dl.example/***/maven/`); so is the base64 of the whole URL. A segment may be a token when it is
 letters, digits, `-` and `_` that mix letters and digits as a random string
 does: a part between `-` and `_` that changes between letters and digits at
 least twice in 10 or more characters (`a8F3k2Lq9Z`), or at least once in 24

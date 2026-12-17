@@ -3,7 +3,6 @@ package mill
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -155,7 +154,9 @@ func TestLauncherInterpolation(t *testing.T) {
 	t.Setenv("JVMUP_T_A", "a-value")
 	t.Setenv("JVMUP_T_ESC", `x\y$2z`)
 	t.Setenv("JVMUP_T_BAD", "x$y")
-	dir := filepath.Join(t.TempDir(), "ws")
+	// Not a real folder: on Windows, Java's appendReplacement would take the
+	// \ out of one, which TestJavaReplacement covers.
+	dir := "/build/ws"
 	for _, tc := range []struct {
 		opt  string
 		want []string
@@ -164,11 +165,14 @@ func TestLauncherInterpolation(t *testing.T) {
 		{"-Dx=${JVMUP_T_A}/$JVMUP_T_A/${$}/$$/$lower", []string{"-Dx=a-value/a-value/$/$/$lower"}},
 		{"-Dx=${JVMUP_T_UNSET_101}!", []string{"-Dx=!"}},
 		{"-Dx=${PWD}|$WORKSPACE|${MILL_VERSION}|$MILL_BIN_PLATFORM", []string{"-Dx=" + dir + "|" + dir + "|1.4.1|1"}},
+		{"-Dx=${MILL_VERSION}", []string{"-Dx=1.4.1"}},
 		{"-Dx=$JVMUP_T_ESC", []string{"-Dx=xyJVMUP_T_ESCz", `-Dx=x\y$2z`}},
 		{"-Dx=${JVMUP_T_BAD}", []string{"-Dx=x$y"}},
 	} {
-		if got := launcherInterpolation(tc.opt, dir, "1.4.1"); !slices.Equal(got, tc.want) {
-			t.Errorf("%q: got %q, want %q", tc.opt, got, tc.want)
+		for _, version := range []string{"1.4.1", "1.4.1-jvm", "1.4.1-native"} {
+			if got := launcherInterpolation(tc.opt, dir, version); !slices.Equal(got, tc.want) {
+				t.Errorf("%q with %s: got %q, want %q", tc.opt, version, got, tc.want)
+			}
 		}
 	}
 	if got := launcherInterpolation("${PWD_URI}", dir, ""); len(got) != 1 || !strings.HasPrefix(got[0], "file:///") || !strings.HasSuffix(got[0], "/ws/") {

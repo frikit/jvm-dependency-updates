@@ -276,9 +276,10 @@ func TestUnreportedIncludedBuild(t *testing.T) {
 
 // The builds that Gradle started to configure and that wrote no export,
 // named as the main build's export names them, else after their
-// directory, or buildSrc (#101).
+// directory, or buildSrc, also in a folder whose name holds [ ] (#101).
 func TestUnreportedBuilds(t *testing.T) {
-	out, base := t.TempDir(), t.TempDir()
+	// A folder name that filepath.Glob would read as a pattern.
+	out, base := filepath.Join(t.TempDir(), "team[1]"), t.TempDir()
 	done, renamed, other, buildSrc := filepath.Join(base, "done"), filepath.Join(base, "renamed"), filepath.Join(base, "other"), filepath.Join(base, "app", "buildSrc")
 	write := func(name string, v any) {
 		data, err := json.Marshal(v)
@@ -303,6 +304,34 @@ func TestUnreportedBuilds(t *testing.T) {
 	}
 	if names, dirs := unreportedBuilds(t.TempDir()); names != nil || dirs != nil {
 		t.Errorf("no started builds: %q %q", names, dirs)
+	}
+}
+
+// Gradle was stopped before the main build reported, in an included build
+// that the settings script includes by a path jvmup cannot read: Gradle
+// had started to configure it, and what it reads is masked (#101).
+func TestStoppedInDynamicIncludedBuild(t *testing.T) {
+	const secret = "Dyn-Valu3-101"
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir, included, userHome := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "settings.gradle"), "includeBuild(System.getenv('JVMUP_T_DIR'))\n")
+	writeFile(t, filepath.Join(included, "build.gradle"), "println System.getenv('JVMUP_T_DYNAMIC_PW')\n")
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	t.Setenv("JVMUP_T_DYNAMIC_PW", secret)
+	t.Setenv("JVMUP_FAKE_SLEEP", "1")
+	t.Setenv("JVMUP_FAKE_FILE", "started-0123.json")
+	started, _ := json.Marshal(map[string]string{"dir": included})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	command := fakeTool(t, "credentials", "> Configure project :dyn\n"+secret+"\n", string(started))
+	var log bytes.Buffer
+	_, err := (Extractor{}).Extract(ctx, dir, extract.Options{Command: command, Log: &log})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("error %v", err)
+	}
+	if l := log.String(); strings.Contains(l, secret) || !strings.Contains(l, "jvmup: Gradle was stopped before it reported") {
+		t.Errorf("log %q", l)
 	}
 }
 
@@ -913,7 +942,8 @@ func TestIntegrationComposite(t *testing.T) {
 // project's own properties (version=, group=) are no secret, nor are the
 // sources of the root build, a property no build code names, or a version
 // number that a Groovy script names bare (#101); one it reads by a literal
-// name is masked, as is a bare one that only starts like a version.
+// name is masked, as is a bare one that only starts like a version or
+// whose name is that of a password.
 func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
@@ -931,8 +961,8 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 		"app/build-logic/settings.gradle.kts":           "rootProject.name = \"build-logic\"\n",
 		"app/build-logic/src/main/kotlin/Convention.kt": "val token = System.getenv(\"JVMUP_T_CONVENTION\")\n",
 		"lib/settings.gradle":                           "includeBuild '../nested'\n",
-		"lib/gradle.properties":                         "libPw=Lib-Valu3-76\n",
-		"lib/build.gradle":                              "println findProperty('libPw')\n",
+		"lib/gradle.properties":                         "libPw=Lib-Valu3-76\nrepoPassword=1.2.3.4\nlibToken=1.2-CorrectHorseBatteryStaple42\n",
+		"lib/build.gradle":                              "println findProperty('libPw')\nprintln \"$repoPassword $libToken\"\n",
 		"nested/build.gradle":                           "println System.getenv('JVMUP_T_NESTED')\n",
 		"nested/buildSrc/src/main/groovy/Nested.groovy": "class Nested { def p = System.getProperty('nested.prop') }\n",
 	}
@@ -949,8 +979,8 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	}
 	t.Setenv("GRADLE_OPTS", "-Dorg.gradle.project.optsPw=Opts-Valu3-76")
 	maskBuildReads(root, root)
-	in := "Opts-Valu3-76 Kotlin-Valu3-76 Groovy-Valu3-76 Indexed-Valu3-76 Env-User-Valu3-76 Lib-Valu3-76 Nested-Valu3-76 Convention-Valu3-76 Nested-Prop-76 1.2-AnyLongPassw0rd 4.5.6.7 | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76 2.0.21 33.3.1-jre"
-	want := "*** *** *** *** *** *** *** *** *** *** *** | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76 2.0.21 33.3.1-jre"
+	in := "Opts-Valu3-76 Kotlin-Valu3-76 Groovy-Valu3-76 Indexed-Valu3-76 Env-User-Valu3-76 Lib-Valu3-76 Nested-Valu3-76 Convention-Valu3-76 Nested-Prop-76 1.2-AnyLongPassw0rd 4.5.6.7 1.2.3.4 1.2-CorrectHorseBatteryStaple42 | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76 2.0.21 33.3.1-jre"
+	want := "*** *** *** *** *** *** *** *** *** *** *** *** *** | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76 2.0.21 33.3.1-jre"
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"encoding/base64"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -79,9 +80,10 @@ func MaskValues(values ...string) {
 }
 
 // secretParts returns what to mask of v, a value build code read: nothing
-// when v is an existing absolute path; for a URL without user information, query or fragment, the segments of
-// its path that may be a token (tokenSegment), as written and
-// percent-decoded, so that the rest of the URL still shows; else v. A bare
+// when v is an existing absolute path; for a URL without user information,
+// query or fragment, the segments of its path that may be a token
+// (tokenSegment), as written and percent-decoded, so that the rest of the
+// URL still shows, and the base64 of the URL with them; else v. A bare
 // name is not a path even when a file of that name exists where jvmup
 // runs: a secret may equal one.
 func secretParts(v string) []string {
@@ -107,6 +109,13 @@ func secretParts(v string) []string {
 		}
 		if tokenSegment(decoded) {
 			tokens = append(tokens, seg, decoded)
+		}
+	}
+	if len(tokens) > 0 {
+		// The token alone is not found in the base64 of the whole URL.
+		tokens = append(tokens, base64.StdEncoding.EncodeToString([]byte(v)))
+		if d, err := url.PathUnescape(v); err == nil && d != v {
+			tokens = append(tokens, base64.StdEncoding.EncodeToString([]byte(d)))
 		}
 	}
 	return tokens
