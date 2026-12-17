@@ -115,45 +115,66 @@ Names are looked up as Scala and sbt bind them:
   is the `pekko` of `object Versions` (also nested, in a package, or
   imported or renamed: `import build.{Versions => V}`; after
   `import A._`, `A.Versions` before any other `Versions`), not another
-  object's `pekko`; a member of a class or trait, or of an object that is
-  not in the sources, is not followed;
+  object's `pekko`. Its first name is bound as Scala binds it: an
+  enclosing object, the file's package, a top-level object, an import
+  (whose own path is bound the same way) or, in a `.sbt` file, an
+  `AutoPlugin` object or an object of its `autoImport`, which sbt imports
+  (observed with sbt 1.11.7 and 2.1.1). An object of a package that is not
+  imported is not in scope, even when its name matches: a library jvmup
+  cannot see brings that name. A member of a class or trait, or of an
+  object that is not in the sources, is not followed;
 * a plain name is, in this order, a `val` or `def` of the block around it
   (hiding the imports), a name imported by name, a member that a wildcard
   import brings (`import play.core.PlayVersion._`, `import Deps._` for an
   object of the sources; not a name its selector renames or hides, as in
   `import Deps.{pekko => _, _}`), or, in a `.sbt` file, a member of the
   `autoImport` object of an `AutoPlugin` (which sbt imports) or a
-  top-level definition of a Scala 3 `.scala` file. A `val` of another
+  top-level definition of a Scala 3 `.scala` file of the empty package
+  (one of a package only after an import of it). A `val` of another
   object or block does not hide an import;
+* the body of a `def` or `val` is a block: in braces, or (Scala 3) the
+  lines indented deeper after its `=`. Its `val`s are not the object's;
 * imports hold in the block they are in, after them; sbt applies a `.sbt`
   file's top-level imports to all of it. The `val`s of a `.sbt` file are
-  that file's only (observed with sbt 1.11.7);
+  that file's only (observed with sbt 1.11.7 and 2.1.1);
 * when several definitions match (two wildcard imports that both bring
   the name, objects of one name in two packages), all of them must hold
   the same constant.
 
 A declaration counts for the projects whose settings it may be, as sbt
-gives them (observed with sbt 1.11.7): a project definition
-(`lazy val api = project.settings(...)`, `Project("api", file("api"))`)
-its own project's, in any `.sbt` file (a quoted name too:
-`` lazy val `web-app` = project ``); any other statement of a `.sbt`
-file the project's based in that folder (the root project's for the
-build's folder; on sbt 2, which injects the bare settings of the root
-folder's `.sbt` files into every subproject, any project's there, per
-sbt's migration guide). A statement that names the build or another project's
-scope (`ThisBuild`, `inThisBuild`, `Global`, `web / libraryDependencies`,
-`` `web-app` / libraryDependencies ``, `ProjectRef`, ...), a `val` or `def` that other statements may use
-(`val common = Seq(...)`), the files of `project/` and anything else jvmup
-cannot place count for every project of the build. A module is managed
-only when all the declarations that count for its project and can give it
-its version hold the constant. A literal or a constant of another value
-is another version and is left aside. So a Play project's `play-server`
-stays the plugin's when another project writes `"play-server" % "3.0.12"`.
+gives them (observed with sbt 1.11.7 and 2.1.1):
+
+* a project definition (`lazy val api = project.settings(...)`,
+  `Project("api", file("api"))`) is its own project's, in any `.sbt` file
+  (a quoted name too: `` lazy val `web-app` = project ``);
+* any other statement of a `.sbt` file is the projects' based in that
+  folder (the root project's for the build's folder). sbt 2 gives the
+  statements of the build's own folder to every project, per sbt's
+  migration guide;
+* a `val` or `def` (`val common = Seq(...)`) is visible only in its own
+  file, so it counts for the projects that the file's other statements
+  give settings to: the folder's and those the file defines (also a
+  `lazy val` named as a project, `lazy val web = module("web")`). It counts
+  for every project when one of those statements does, or when jvmup
+  finds no definition of a project of the build in the `.sbt` files (one
+  made by code of `project/`, say);
+* a statement that names the build or another project's scope
+  (`ThisBuild`, `inThisBuild`, `Global`, `web / libraryDependencies`,
+  `` `web-app` / libraryDependencies ``, `ProjectRef`, ...), the files of
+  `project/` and anything else jvmup cannot place count for every project
+  of the build.
+
+A module is managed only when all the declarations that count for its
+project and can give it its version hold the constant. A literal or a
+constant of another value is another version and is left aside. So a Play
+project's `play-server` stays the plugin's when another project writes
+`"play-server" % "3.0.12"`.
 
 A module the sources write by name but never declare that way, as in a
 helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`),
-is marked when its version equals a constant that the sources name and
-the constant is the version of its module:
+is marked when its version equals a constant that the sources name where
+it counts for the module's project (as a declaration does, above) and the
+constant is the version of its module:
 
 * `current` for the `play` and `play-*` modules of `org.playframework` and
   `com.typesafe.play` (not `play-json`, `play-functional`, the standalone
@@ -166,10 +187,13 @@ the constant is the version of its module:
 * `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
   (`-http2-support` too) and `*-parsing`.
 
-This check is per build, not per declaration: another module of the same
-family at the constant's value, written in the same kind of helper with a
-version jvmup cannot follow, is marked too. Other constants mark only the
-modules declared with them.
+A name counts when it stands for Play's constant as above: the
+`PlayVersion` of an object of the sources is not Play's, and a `val` that
+holds the constant names it too. This check is per project, not per
+declaration: another module of the same family at the constant's value,
+written in the same kind of helper with a version jvmup cannot follow
+where the constant also counts, is marked too. Other constants mark only
+the modules declared with them.
 
 The plugins add dependencies of their own, which the sources do not name:
 

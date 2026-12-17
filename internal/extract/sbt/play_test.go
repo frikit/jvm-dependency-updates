@@ -13,48 +13,63 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
-var playConstants = []string{"current", "pekkoHttpVersion", "pekkoVersion", "sbtVersion", "scalaVersion"}
-
+// The constants the sources name, as Scala binds the names: Play's
+// PlayVersion only, through imports, renames and the vals that hold one.
 func TestPlayReferences(t *testing.T) {
 	cases := []struct {
 		name, src string
-		want      []string
+		// scala is a .scala file of project/ besides src.
+		scala string
+		want  []string
 	}{
-		{"member", `"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`, []string{"pekkoVersion"}},
-		{"spaced and qualified", "x % play.core.PlayVersion\n  . pekkoHttpVersion", []string{"pekkoHttpVersion"}},
-		{"import", "import play.core.PlayVersion.current\nval v = current", []string{"current"}},
-		{"renamed import", "import play.core.PlayVersion.{pekkoVersion => pv, current}", []string{"current", "pekkoVersion"}},
-		{"wildcard import", "import play.core.PlayVersion._\nobject Deps { val pekko = pekkoVersion }", []string{"pekkoVersion"}},
-		{"Scala 3 wildcard", "import _root_.play.core.PlayVersion.*\nval v = pekkoHttpVersion", []string{"pekkoHttpVersion"}},
-		{"wildcard in braces", "import play.core.PlayVersion.{current => c, _}\nval v = pekkoVersion", []string{"current", "pekkoVersion"}},
-		{"wildcard, name unused", "import play.core.PlayVersion._\nval v = \"1.0.3\"", nil},
-		{"line comment", "// PlayVersion.pekkoVersion\nval v = \"1.0.3\"", nil},
-		{"block comment", "/* outer /* PlayVersion.current */ PlayVersion.pekkoVersion */ val v = 1", nil},
-		{"string", `val s = "PlayVersion.pekkoVersion"`, nil},
-		{"triple-quoted string", `val s = """PlayVersion.pekkoVersion "quoted" """"`, nil},
-		{"wildcard, name in a string", "import play.core.PlayVersion._\nval s = \"pekkoVersion\"", nil},
-		{"interpolation", `val s = s"${PlayVersion.current}-x"`, []string{"current"}},
-		{"after a character literal", "val q = '\"'\nval v = PlayVersion.current", []string{"current"}},
-		{"after an escaped character", "val q = '\\''\nval v = PlayVersion.current", []string{"current"}},
-		{"after an escaped quote", `val s = "a\"b"; val v = PlayVersion.current`, []string{"current"}},
-		{"other object", "MyVersion.pekkoVersion", nil},
-		{"renamed object", "import play.core.{PlayVersion => PV}\nval v = PV.pekkoVersion", []string{"pekkoVersion"}},
-		{"renamed object among others", "import _root_.play.core.{BuildLink, PlayVersion => PV}\nval v = PV . current", []string{"current"}},
-		{"Scala 3 renamed object", "import play.core.PlayVersion as PV\nval v = PV.pekkoHttpVersion", []string{"pekkoHttpVersion"}},
-		{"Scala 3 renamed object in braces", "import play.core.{PlayVersion as PV}\nval v = PV.current", []string{"current"}},
-		{"Scala 3 renamed member", "import play.core.PlayVersion.{pekkoVersion as pv}", []string{"pekkoVersion"}},
-		{"object imported, not renamed", "import play.core.{PlayVersion, BuildLink}\nval v = BuildLink.current", nil},
-		{"renamed object, other member", "import play.core.{PlayVersion => PV}\nval v = PV.other", nil},
-		{"unknown member", "PlayVersion.other", nil},
-		{"unterminated comment", "PlayVersion.current /* PlayVersion.pekkoVersion", []string{"current"}},
-		{"unterminated string", "PlayVersion.current \"\"\" PlayVersion.pekkoVersion", []string{"current"}},
+		{"member", `"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`, "", []string{"pekkoVersion"}},
+		{"spaced and qualified", "x % play.core.PlayVersion\n  . pekkoHttpVersion", "", []string{"pekkoHttpVersion"}},
+		{"import", "import play.core.PlayVersion.current\nval v = current", "", []string{"current"}},
+		{"renamed import", "import play.core.PlayVersion.{pekkoVersion => pv, current}", "", []string{"current", "pekkoVersion"}},
+		{"wildcard import", "import play.core.PlayVersion._\nobject Deps { val pekko = pekkoVersion }", "", []string{"pekkoVersion"}},
+		{"Scala 3 wildcard", "import _root_.play.core.PlayVersion.*\nval v = pekkoHttpVersion", "", []string{"pekkoHttpVersion"}},
+		{"wildcard in braces", "import play.core.PlayVersion.{current => c, _}\nval v = pekkoVersion", "", []string{"current", "pekkoVersion"}},
+		{"wildcard, name unused", "import play.core.PlayVersion._\nval v = \"1.0.3\"", "", nil},
+		{"line comment", "// PlayVersion.pekkoVersion\nval v = \"1.0.3\"", "", nil},
+		{"block comment", "/* outer /* PlayVersion.current */ PlayVersion.pekkoVersion */ val v = 1", "", nil},
+		{"string", `val s = "PlayVersion.pekkoVersion"`, "", nil},
+		{"triple-quoted string", `val s = """PlayVersion.pekkoVersion "quoted" """"`, "", nil},
+		{"wildcard, name in a string", "import play.core.PlayVersion._\nval s = \"pekkoVersion\"", "", nil},
+		{"interpolation", `val s = s"${PlayVersion.current}-x"`, "", []string{"current"}},
+		{"after a character literal", "val q = '\"'\nval v = PlayVersion.current", "", []string{"current"}},
+		{"after an escaped character", "val q = '\\''\nval v = PlayVersion.current", "", []string{"current"}},
+		{"after an escaped quote", `val s = "a\"b"; val v = PlayVersion.current`, "", []string{"current"}},
+		{"other object", "MyVersion.pekkoVersion", "", nil},
+		{"renamed object", "import play.core.{PlayVersion => PV}\nval v = PV.pekkoVersion", "", []string{"pekkoVersion"}},
+		{"renamed object among others", "import _root_.play.core.{BuildLink, PlayVersion => PV}\nval v = PV . current", "", []string{"current"}},
+		{"Scala 3 renamed object", "import play.core.PlayVersion as PV\nval v = PV.pekkoHttpVersion", "", []string{"pekkoHttpVersion"}},
+		{"Scala 3 renamed object in braces", "import play.core.{PlayVersion as PV}\nval v = PV.current", "", []string{"current"}},
+		{"Scala 3 renamed member", "import play.core.PlayVersion.{pekkoVersion as pv}", "", []string{"pekkoVersion"}},
+		{"object imported, not renamed", "import play.core.{PlayVersion, BuildLink}\nval v = BuildLink.current", "", nil},
+		{"renamed object, other member", "import play.core.{PlayVersion => PV}\nval v = PV.other", "", nil},
+		{"unknown member", "PlayVersion.other", "", nil},
+		{"unterminated comment", "PlayVersion.current /* PlayVersion.pekkoVersion", "", []string{"current"}},
+		{"unterminated string", "PlayVersion.current \"\"\" PlayVersion.pekkoVersion", "", []string{"current"}},
+		{"a call on the constant", "val v = PlayVersion.current.trim", "", []string{"current"}},
+		// A PlayVersion of the sources is not Play's.
+		{"another PlayVersion", "x % PlayVersion.pekkoVersion", "object PlayVersion { val pekkoVersion = \"1.0.3\" }", nil},
+		{"another PlayVersion, renamed", "import pins.{PlayVersion => PV}\nx % PV.pekkoVersion", "package pins\nobject PlayVersion { val pekkoVersion = \"1.0.3\" }", nil},
+		{"another PlayVersion that holds Play's", "x % PlayVersion.pekkoVersion", "object PlayVersion { val pekkoVersion = play.core.PlayVersion.pekkoVersion }", []string{"pekkoVersion"}},
+		{"a val that holds one", "x % Versions.pekko", "object Versions { val pekko = \"1.0.3\"; val play = play.core.PlayVersion.current }", []string{"current"}},
 	}
+	constants := map[string]string{"current": "3.0.12", "pekkoHttpVersion": "1.0.1", "pekkoVersion": "1.0.3"}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := playReferences(c.src, playConstants)
+			files := []playSource{{text: c.src}}
+			if c.scala != "" {
+				files = append(files, playSource{text: c.scala, scala: true})
+			}
+			src := newPlaySrc(constants, files, &rawExport{}, nil, "")
 			var names []string
-			for n := range got {
-				names = append(names, n)
+			for _, r := range src.references() {
+				if !slices.Contains(names, r.constant) {
+					names = append(names, r.constant)
+				}
 			}
 			slices.Sort(names)
 			if !reflect.DeepEqual(names, c.want) {
@@ -541,6 +556,92 @@ func TestMarkPlayDeclarations(t *testing.T) {
 			"object Versions { val pekko = PlayVersion.pekkoVersion }\nobject Other { val pekko = play.core.PlayVersion.pekkoVersion }",
 			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
 		}, playOwner("pekkoVersion")},
+		// A path names an object in scope only: not one of a package that
+		// is not imported, which a library jvmup cannot see may shadow.
+		{"object of a package not imported", []string{
+			"package build\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, ""},
+		{"object of a library's package", []string{
+			"package build\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"import com.example.lib._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko",
+		}, ""},
+		{"object of a library, renamed", []string{
+			"package build\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"import com.example.{Deps => Versions}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko",
+		}, ""},
+		{"object of the package", []string{
+			"package build\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"package build\nobject Deps { val all = Seq(\"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko) }",
+		}, playOwner("pekkoVersion")},
+		{"object of an outer package clause", []string{
+			"package build\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"package build\npackage deps\nobject Deps { val all = Seq(\"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko) }",
+		}, playOwner("pekkoVersion")},
+		{"object of the parent of the package", []string{
+			"package build\nobject Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"package build.deps\nobject Deps { val all = Seq(\"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko) }",
+		}, ""},
+		{"import relative to an import", []string{
+			"package build\nobject Deps { object Versions { val pekko = play.core.PlayVersion.pekkoVersion } }",
+			"import build._\nimport Deps.Versions\nx += \"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko",
+		}, playOwner("pekkoVersion")},
+		// sbt imports an AutoPlugin object by its name into .sbt files.
+		{"AutoPlugin of a package", []string{
+			"package build\nobject JvmupTestPlugin extends AutoPlugin { val pekko = play.core.PlayVersion.pekkoVersion }",
+			"x += \"org.apache.pekko\" %% \"pekko-stream\" % JvmupTestPlugin.pekko",
+		}, playOwner("pekkoVersion")},
+		{"object of a plugin's autoImport", []string{
+			"package build\nobject JvmupTestPlugin extends AutoPlugin {\n  object autoImport { object Versions { val pekko = play.core.PlayVersion.pekkoVersion } }\n}",
+			"x += \"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko",
+		}, playOwner("pekkoVersion")},
+		{"object of a plugin's autoImport, in a .scala file", []string{
+			"package build\nobject JvmupTestPlugin extends AutoPlugin {\n  object autoImport { object Versions { val pekko = play.core.PlayVersion.pekkoVersion } }\n}",
+			"object Deps { val all = Seq(\"org.apache.pekko\" %% \"pekko-stream\" % Versions.pekko) }",
+		}, ""},
+		{"Scala 3 top-level val of a package", []string{
+			"package build\n\nval pekko = play.core.PlayVersion.pekkoVersion\n",
+			"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekko",
+		}, ""},
+		{"Scala 3 top-level val of a package, imported", []string{
+			"package build\n\nval pekko = play.core.PlayVersion.pekkoVersion\n",
+			"import build.*\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekko",
+		}, playOwner("pekkoVersion")},
+		// The vals of a Scala 3 indented def body are not the object's.
+		{"Scala 3 indented def body", []string{
+			"object Versions:\n  import play.core.PlayVersion.*\n  def pinned: String =\n    val pekkoVersion = \"1.0.3\"\n    pekkoVersion\n  val pekko = pekkoVersion\n",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"Scala 3 indented def body with parameters", []string{
+			"object Versions:\n  import play.core.PlayVersion.*\n  private def pinned(n: Int)(using x: Int): String =\n    val pekkoVersion = \"1.0.3\"\n    pekkoVersion\n\n  val pekko = pekkoVersion\n",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"val of a Scala 3 indented def body", []string{
+			"object Versions:\n  def pinned =\n    val pekko = play.core.PlayVersion.pekkoVersion\n    pekko\n",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, ""},
+		{"indented def body in braces", []string{
+			"object Versions {\n  import play.core.PlayVersion._\n  def pinned =\n    { val pekkoVersion = \"1.0.3\"; pekkoVersion }\n  val pekko = pekkoVersion }\nobject Other { val x =\n  1 }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"indented val body", []string{
+			"object Versions:\n  import play.core.PlayVersion.*\n  val pinned =\n    val pekkoVersion = \"1.0.3\"\n    Seq(\n  pekkoVersion)\n  val pekko = pekkoVersion\n",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		// A helper with Play's constant marks the family; one with another
+		// object's PlayVersion does not.
+		{"helper, another PlayVersion", []string{
+			"object PlayVersion { val pekkoVersion = \"1.0.3\" }",
+			`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`,
+		}, ""},
+		{"helper, another PlayVersion renamed", []string{
+			"package pins\nobject PlayVersion { val pekkoVersion = \"1.0.3\" }",
+			"import pins.{PlayVersion => PV}\n" + `Seq("pekko-stream").map("org.apache.pekko" %% _ % PV.pekkoVersion)`,
+		}, ""},
+		{"helper, a val that holds the constant", []string{
+			"object Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
+			`Seq("pekko-stream").map("org.apache.pekko" %% _ % Versions.pekko)`,
+		}, playOwner("pekkoVersion")},
 		{"cycle", []string{"val a = b\nval b = a\nx += \"org.apache.pekko\" %% \"pekko-stream\" % a"}, ""},
 		{"name without import", []string{"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
 		{"wildcard in another file", []string{"import play.core.PlayVersion._", "x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
@@ -745,6 +846,8 @@ func TestMarkPlayBuilds(t *testing.T) {
 // the plugin's when another project writes its version.
 func TestMarkPlayPerProject(t *testing.T) {
 	line := `libraryDependencies += "org.playframework" %% "play-server" % "3.0.12"`
+	// Every project of the build, defined.
+	defined := "lazy val api = project\nlazy val web = project\nlazy val other = project\n"
 	cases := []struct {
 		name  string
 		files map[string]string
@@ -779,6 +882,24 @@ func TestMarkPlayPerProject(t *testing.T) {
 		{"sbt 2 root folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n" + line + "\n"}, "", "", "2.1.1"},
 		// A subproject's own folder keeps its bare settings for itself.
 		{"sbt 2 project folder", map[string]string{"api/build.sbt": line + "\n"}, "", playOwner("current"), "2.1.1"},
+		// A val of a .sbt file counts for the projects its file gives
+		// settings to: the folder's and those it defines.
+		{"val of a project's folder", map[string]string{"build.sbt": defined, "api/build.sbt": "val pinned = Seq(" + line + ")\nlibraryDependencies ++= pinned\n"}, "", playOwner("current"), ""},
+		{"def of a project's folder", map[string]string{"build.sbt": defined, "api/build.sbt": "def pinned(): Seq[ModuleID] = Seq(" + line + ")\nlibraryDependencies ++= pinned()\n"}, "", playOwner("current"), ""},
+		{"val of the root folder", map[string]string{"build.sbt": "val pinned = Seq(" + line + ")\nlazy val api = project.settings(libraryDependencies ++= pinned)\nlazy val other = project\n", "web/build.sbt": "lazy val web = project\n"}, "", playOwner("current"), ""},
+		{"val of a folder, for a project it defines", map[string]string{"build.sbt": "lazy val api = project\nlazy val other = project\n", "api/build.sbt": "val pinned = Seq(" + line + ")\nlazy val web = (project in file(\"../web\")).settings(libraryDependencies ++= pinned)\n"}, "", "", ""},
+		{"val of a folder, for a project named so", map[string]string{"build.sbt": "lazy val api = project\nlazy val other = project\n", "api/build.sbt": "val pinned = Seq(" + line + ")\nlazy val web = module(\"web\", pinned)\n"}, "", "", ""},
+		{"val of a folder, for the build", map[string]string{"build.sbt": defined, "api/build.sbt": "val pinned = Seq(" + line + ")\nThisBuild / libraryDependencies ++= pinned\n"}, "", "", ""},
+		{"val of a folder, for a project of unknown id", map[string]string{"build.sbt": defined, "api/build.sbt": "val pinned = Seq(" + line + ")\nlazy val x = Project(webId, file(\"../web\")).settings(libraryDependencies ++= pinned)\n"}, "", "", ""},
+		// A project jvmup finds no definition of may be defined anywhere.
+		{"val of a folder, a project not found", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n", "api/build.sbt": "val pinned = Seq(" + line + ")\nlibraryDependencies ++= pinned\n"}, "", "", ""},
+		// sbt 2 gives the bare settings of the build's folder to every
+		// project; a project folder's stay its own.
+		{"sbt 2: the root folder's bare settings", map[string]string{"build.sbt": defined + line + "\n"}, "", "", "2.1.1"},
+		{"sbt 2: a project folder's bare settings", map[string]string{"build.sbt": defined, "api/build.sbt": line + "\n"}, "", playOwner("current"), "2.1.1"},
+		{"sbt 1: the root folder's bare settings", map[string]string{"build.sbt": defined + line + "\n"}, playOwner("current"), playOwner("current"), ""},
+		// A Scala 3 indented def body is one statement.
+		{"Scala 3 def of a folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val other = project\n", "api/build.sbt": "def pinned =\n  val v = \"3.0.12\"\n  Seq(\"org.playframework\" %% \"play-server\" % v)\nlazy val web = (project in file(\"../web\")).settings(libraryDependencies ++= pinned)\n"}, "", "", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -868,5 +989,50 @@ func TestMarkPlayFolderPaths(t *testing.T) {
 	}
 	if got := p.Modules[2].Dependencies[0].ManagedBy; got != playOwner("current") {
 		t.Errorf("web: %q", got)
+	}
+}
+
+// A helper's constant counts for the projects whose settings it may be, as
+// a declaration does: one project's helper does not mark another's module.
+func TestMarkPlayHelperPerProject(t *testing.T) {
+	helper := func(v string) string {
+		return `libraryDependencies ++= Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % ` + v + ")\n"
+	}
+	cases := []struct {
+		name     string
+		files    map[string]string
+		api, web string
+	}{
+		{"each project's helper", map[string]string{"api/build.sbt": helper("PlayVersion.pekkoVersion"), "web/build.sbt": helper("mine")},
+			playOwner("pekkoVersion"), ""},
+		{"a helper of project/", map[string]string{
+			"project/Deps.scala": "object Deps { def pekko(m: String) = \"org.apache.pekko\" %% m % play.core.PlayVersion.pekkoVersion }\n",
+			"web/build.sbt":      "libraryDependencies += Deps.pekko(\"pekko-stream\")\n",
+		}, playOwner("pekkoVersion"), playOwner("pekkoVersion")},
+		{"a val of a project's folder", map[string]string{
+			"api/build.sbt": "val v = play.core.PlayVersion.pekkoVersion\n" + helper("v"),
+			"web/build.sbt": helper("mine"),
+		}, playOwner("pekkoVersion"), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			c.files["build.sbt"] = "lazy val api = project\nlazy val web = project\n"
+			writeFiles(t, dir, c.files)
+			raw := depsRaw(play3, "org.apache.pekko:pekko-stream:1.0.3")
+			raw.Modules[0].Build, raw.Modules[0].Base = fileURI(dir), dir
+			api, web := raw.Modules[0], raw.Modules[0]
+			api.Name, api.Root, api.Base = "api", false, filepath.Join(dir, "api")
+			web.Name, web.Root, web.Base = "web", false, filepath.Join(dir, "web")
+			raw.Modules = append(raw.Modules, api, web)
+			p := toModel(dir, raw)
+			markPlay(p, dir, raw)
+			if got := p.Modules[1].Dependencies[0].ManagedBy; got != c.api {
+				t.Errorf("api: %q, want %q", got, c.api)
+			}
+			if got := p.Modules[2].Dependencies[0].ManagedBy; got != c.web {
+				t.Errorf("web: %q, want %q", got, c.web)
+			}
+		})
 	}
 }
