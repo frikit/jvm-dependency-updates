@@ -115,8 +115,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, fmt.Errorf("Mill %s does not read %s (%s); rename it to build.mill", version, name, where)
 		}
 	}
+	daemonFlag := noDaemon(dir)
 	run := func(args ...string) (map[string]json.RawMessage, error) {
-		stdout, stderr, err := runMill(ctx, dir, bin, log, append([]string{noDaemon, "--ticker", "false"}, args...)...)
+		stdout, stderr, err := runMill(ctx, dir, bin, log, append([]string{daemonFlag, "--ticker", "false"}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
@@ -400,16 +401,82 @@ func proxyProperties(values map[string]string) model.JVMProperties {
 	return props
 }
 
-// noDaemon makes Mill 1.x run the command in its own process and exit, so
-// that jvmup leaves no Mill daemon behind; a daemon the user already runs
+// daemonFree are Mill 1.x's flags that run a command in its own process,
+// without a daemon: --no-daemon and its aliases.
+var daemonFree = []string{"--no-daemon", "-i", "--interactive", "--no-server"}
+
+// noDaemon is the flag that makes Mill 1.x run a command in dir without a
+// daemon, so that jvmup leaves none behind; a daemon the user already runs
 // is neither used nor stopped. It must be Mill's first argument: the
 // launchers (./mill, mill.bat) keep only a first one in front of the -D
-// they add, and Mill 1.0 reads it only there.
-const noDaemon = "--no-daemon"
+// they add, and Mill 1.0 reads it only there. Mill adds the build's
+// mill-opts after it and stops when they hold another of these flags
+// ("Only one of -i/--interactive, --no-daemon or --no-server may be
+// given", Mill 1.0.6 and 1.4.1), so a flag of the build's own is reused.
+// Each of them runs without a daemon alone, so one found in a place a
+// given Mill does not read does no harm.
+func noDaemon(dir string) string {
+	for _, opt := range millOpts(dir) {
+		if opt = strings.TrimSpace(opt); slices.Contains(daemonFree, opt) {
+			return opt
+		}
+	}
+	return daemonFree[0]
+}
+
+// millOpts are the options of every place Mill's launcher reads mill-opts
+// from (it takes the first that exists): .mill-opts and .config/mill-opts,
+// one per line, and the mill-opts entry, a string or a list, of
+// build.mill.yaml or a root build file's "//|" header.
+func millOpts(dir string) []string {
+	var opts []string
+	for _, f := range []string{".mill-opts", filepath.Join(".config", "mill-opts")} {
+		if data, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+			for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r", "\n"), "\n") {
+				if t := strings.TrimSpace(line); !strings.HasPrefix(t, "#") {
+					opts = append(opts, t)
+				}
+			}
+		}
+	}
+	for _, f := range append([]string{"build.mill.yaml"}, buildFiles...) {
+		data, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			continue
+		}
+		header := string(data)
+		if f != "build.mill.yaml" {
+			var lines []string
+			for _, line := range strings.Split(strings.ReplaceAll(header, "\r\n", "\n"), "\n") {
+				body, ok := strings.CutPrefix(line, "//|")
+				if !ok {
+					break
+				}
+				lines = append(lines, strings.TrimPrefix(body, " "))
+			}
+			header = strings.Join(lines, "\n")
+		}
+		root, err := yamlite.Parse([]byte(header))
+		if err != nil || root == nil || root.Kind != yamlite.Map {
+			continue
+		}
+		n := root.Get("mill-opts")
+		items := []*yamlite.Node{n}
+		if n != nil && n.Kind == yamlite.List {
+			items = n.Items
+		}
+		for _, item := range items {
+			if s, ok := item.Text(); ok {
+				opts = append(opts, s)
+			}
+		}
+	}
+	return opts
+}
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
 func resolveTasks(ctx context.Context, bin, dir string, log *heldLog) ([]string, error) {
-	stdout, stderr, err := runMill(ctx, dir, bin, log, noDaemon, "--ticker", "false", "resolve", "__")
+	stdout, stderr, err := runMill(ctx, dir, bin, log, noDaemon(dir), "--ticker", "false", "resolve", "__")
 	if err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
 	}

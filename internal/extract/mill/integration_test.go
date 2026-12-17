@@ -129,3 +129,23 @@ func runWithDaemon(t *testing.T, dir string) {
 		t.Fatalf("mill resolve __: %v\n%s", err, out.String())
 	}
 }
+
+// A build whose .mill-opts already runs Mill without a daemon is exported
+// with that flag: Mill stops when it is given two different ones (#81).
+func TestIntegrationMillOptsWithoutDaemon(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	dir := fixture(t, "mill-java")
+	if err := os.WriteFile(filepath.Join(dir, ".mill-opts"), []byte("-i\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDaemonStarted(t, dir)
+	if len(p.Warnings) != 0 || len(p.Modules) == 0 || len(p.Modules[0].Dependencies) != 4 {
+		t.Errorf("warnings %v, modules %+v", p.Warnings, p.Modules)
+	}
+}

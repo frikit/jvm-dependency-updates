@@ -412,3 +412,34 @@ func TestRepositoryUserinfoDropped(t *testing.T) {
 		t.Errorf("warnings %q", warnings)
 	}
 }
+
+// Mill stops when the build's mill-opts hold another flag for running
+// without a daemon than the command line's (Mill 1.0.6 and 1.4.1), so a
+// flag of the build's own is reused (#81).
+func TestNoDaemonFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"none", map[string]string{"build.mill": "package build\n"}, "--no-daemon"},
+		{"other options", map[string]string{".mill-opts": "# comment\n--jobs\n4\n"}, "--no-daemon"},
+		{".mill-opts", map[string]string{".mill-opts": "# comment\r\n  -i  \r\n"}, "-i"},
+		{".config/mill-opts", map[string]string{".config/mill-opts": "--interactive\n"}, "--interactive"},
+		{"commented out", map[string]string{".mill-opts": "#-i\n"}, "--no-daemon"},
+		{"header list", map[string]string{"build.mill": "//| mill-version: 1.4.1\n//| mill-opts: [\"--jobs\", \"4\", \"--no-server\"]\npackage build\n"}, "--no-server"},
+		{"header string", map[string]string{"build.mill": "//| mill-opts: -i\npackage build\n"}, "-i"},
+		{"after the header", map[string]string{"build.mill": "package build\n//| mill-opts: -i\n"}, "--no-daemon"},
+		{"build.mill.yaml", map[string]string{"build.mill.yaml": "mill-version: 1.4.1\nmill-opts:\n  - --no-daemon\n"}, "--no-daemon"},
+		{"build.sc header", map[string]string{"build.sc": "//| mill-opts: [--interactive]\n"}, "--interactive"},
+		{"not a map", map[string]string{"build.mill": "//| - -i\npackage build\n"}, "--no-daemon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			if got := noDaemon(dir); got != tc.want {
+				t.Errorf("noDaemon = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
