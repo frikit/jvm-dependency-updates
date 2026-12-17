@@ -172,6 +172,27 @@ func TestNewSession(t *testing.T) {
 	}
 }
 
+// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS set system properties of Maven's
+// JVM, which activate profiles (observed with Maven 3.10.3); the Java that
+// mvn -v reports decides whether JDK_JAVA_OPTIONS counts (#125).
+func TestNewSessionJVMOptions(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("MAVEN_OPTS", "")
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dfrom.tool=t")
+	t.Setenv("JDK_JAVA_OPTIONS", "-Dfrom.jdk=j")
+	env := sessionEnv{home: home, goos: "linux", goarch: "amd64", runtime: parseRuntime([]byte(mvnV))}
+	s := newSession(root, "", env)
+	if s.system["from.tool"] != "t" || s.system["from.jdk"] != "j" {
+		t.Errorf("Java 21: %q, %q", s.system["from.tool"], s.system["from.jdk"])
+	}
+	env.runtime = parseRuntime([]byte(strings.Replace(mvnV, "21.0.13.1", "1.8.0_402", 1)))
+	s = newSession(root, "", env)
+	if s.system["from.tool"] != "t" || s.system["from.jdk"] != "" {
+		t.Errorf("Java 8: %q, %q", s.system["from.tool"], s.system["from.jdk"])
+	}
+}
+
 // Maven before 3.9 splits maven.config at white space and ignores
 // MAVEN_ARGS; 3.9 and later, and an unknown version, read one option per
 // line and take MAVEN_ARGS.

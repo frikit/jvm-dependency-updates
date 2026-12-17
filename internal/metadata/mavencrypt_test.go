@@ -103,17 +103,19 @@ func TestMavenSecurityFile(t *testing.T) {
 	dir := t.TempDir()
 	def := filepath.Join(home, ".m2", "settings-security.xml")
 	for _, tc := range []struct {
-		name                       string
-		maven                      bool
-		version                    string
-		jvmConfig, mavenConfig     string
-		mavenOpts, mavenArgs, want string
-		jdkOpts, javaOpts          string // JDK_JAVA_OPTIONS, _JAVA_OPTIONS
+		name                        string
+		maven                       bool
+		version                     string
+		jvmConfig, mavenConfig      string
+		mavenOpts, mavenArgs, want  string
+		toolOpts, jdkOpts, javaOpts string // JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, _JAVA_OPTIONS
 	}{
 		{name: "default", maven: true, want: def},
 		{name: "not Maven", mavenOpts: "-Dsettings.security=/x.xml", mavenArgs: "-Dsettings.security=/y.xml", want: def},
 		{name: "jvm.config", maven: true, jvmConfig: "-Xmx1g\n-Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml\n", want: dir + "/sec.xml"},
 		{name: "MAVEN_OPTS over jvm.config", maven: true, jvmConfig: "-Dsettings.security=/jvm.xml", mavenOpts: "-Dsettings.security=/opts.xml", want: "/opts.xml"},
+		{name: "JAVA_TOOL_OPTIONS", maven: true, toolOpts: "-Dsettings.security=/tool.xml", want: "/tool.xml"},
+		{name: "jvm.config over JAVA_TOOL_OPTIONS", maven: true, toolOpts: "-Dsettings.security=/tool.xml", jvmConfig: "-Dsettings.security=/jvm.xml", want: "/jvm.xml"},
 		{name: "maven.config over MAVEN_OPTS", maven: true, mavenConfig: "-Dsettings.security=/config.xml\n", mavenOpts: "-Dsettings.security=/opts.xml", want: "/config.xml"},
 		// The JVM's own variables (#142).
 		{name: "JDK_JAVA_OPTIONS", maven: true, jdkOpts: "-Dsettings.security=/jdk.xml", want: "/jdk.xml"},
@@ -149,7 +151,7 @@ func TestMavenSecurityFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig, ".mvn/maven.config": tc.mavenConfig, "sub/pom.xml": ""})
 			env := mavenEnv{getenv: func(k string) string {
-				return map[string]string{"MAVEN_OPTS": tc.mavenOpts, "MAVEN_ARGS": tc.mavenArgs, "JDK_JAVA_OPTIONS": tc.jdkOpts, "_JAVA_OPTIONS": tc.javaOpts}[k]
+				return map[string]string{"MAVEN_OPTS": tc.mavenOpts, "MAVEN_ARGS": tc.mavenArgs, "JAVA_TOOL_OPTIONS": tc.toolOpts, "JDK_JAVA_OPTIONS": tc.jdkOpts, "_JAVA_OPTIONS": tc.javaOpts}[k]
 			}, goos: "linux", version: tc.version}
 			if got := mavenSecurityFile(tc.maven, dir, home, env); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)

@@ -817,6 +817,25 @@ func TestMavenBaseDir(t *testing.T) {
 	}
 }
 
+// The system properties Maven's JVM starts with come from JAVA_TOOL_OPTIONS
+// and JDK_JAVA_OPTIONS too, below .mvn/jvm.config and MAVEN_OPTS; Java 8
+// ignores JDK_JAVA_OPTIONS (#125).
+func TestReadMavenInvocationJVMOptions(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dboth=jvm"})
+	vars := map[string]string{"JAVA_TOOL_OPTIONS": "-Dtool=1 -Dboth=tool -Djdk=tool", "JDK_JAVA_OPTIONS": "-Djdk=jdk -Dopts=jdk", "MAVEN_OPTS": "-Dopts=maven"}
+	env := mavenEnv{goos: "linux", getenv: func(k string) string { return vars[k] }}
+	want := map[string]string{"tool": "1", "both": "jvm", "jdk": "jdk", "opts": "maven"}
+	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	env.java = "1.8.0_402"
+	want["jdk"] = "tool"
+	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
+		t.Errorf("Java 8: got %q, want %q", got, want)
+	}
+}
+
 // When Maven's effective settings are not available, the global settings
 // are those of the Maven that ran the build (Build.MavenHome, which the
 // export takes from mvn -v and which --command decides), not those of the
