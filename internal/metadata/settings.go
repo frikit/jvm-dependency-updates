@@ -1234,9 +1234,9 @@ func sbtHostCredential(bc model.Credential) bool {
 
 // autoCredentials are the credentials the tool's coursier picks by URL
 // and realm (CacheUrl's autoCredentials) for a repository of scope sc:
-// coursier's own for scalafmt-dynamic (scalafmtAuto); sbt's own for sbt; coursier's, and after them the ~/.netrc entries of
-// rules_jvm_external's coursier (observed with 6.7), for a tool that
-// resolves with coursier.
+// coursier's own for scalafmt-dynamic (scalafmtAuto); sbt's own for sbt;
+// coursier's, and after them the ~/.netrc entries of rules_jvm_external's
+// coursier (observed with 6.7), for a tool that resolves with coursier.
 func (s *settings) autoCredentials(sc credScope) []coursierCredential {
 	if sc.scalafmt {
 		return s.scalafmtAuto
@@ -1261,8 +1261,9 @@ func (s *settings) autoCredentials(sc credScope) []coursierCredential {
 // (authRealm), so a lookup sends one more request without them:
 // scalafmt-dynamic's (observed with sbt-scalafmt 2.5.6), and sbt's before
 // sbt 2.0.10 and 1.13.2 (from the bytecode of coursier 2.1.24 to
-// 2.1.26 and of the coursier in sbt 1.13.1; observed with sbt 1.13.1,
-// 2.0.9 and 2.1.0 against a logging repository) (#80).
+// 2.1.25-M26, of 2.1.26, which takes the entry as not optional, and of the
+// coursier in sbt 1.13.1; observed with sbt 1.13.1 and 2.0.9, and 1.13.2
+// and 2.1.0, against a logging repository) (#80).
 func (s *settings) oldHops(sc credScope) bool {
 	return sc.scalafmt || s.tool == "sbt" && s.sbtOldHops
 }
