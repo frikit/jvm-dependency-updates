@@ -2,6 +2,7 @@ package gradle
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -622,5 +623,46 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 				t.Errorf("log %q", log.String())
 			}
 		})
+	}
+}
+
+// An Ivy repository with credentials(PasswordCredentials) from Gradle
+// properties: the Basic authentication of its user and password is masked,
+// not only the password. A header repository whose name also has
+// <name>Username and <name>Password, but no header properties, is not asked
+// for password credentials, which failed the build (#76).
+func TestIntegrationPropertyCredentialKinds(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	const password = "ivy-prop-76a"
+	basic := base64.StdEncoding.EncodeToString([]byte("ivyuser:" + password))
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir, userHome := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "settings.gradle"), "rootProject.name = 'kinds'\n")
+	writeFile(t, filepath.Join(dir, "build.gradle"), `repositories {
+  ivy { name = 'ivyProp'; url = 'https://repo.example/ivy'; credentials(PasswordCredentials) }
+  maven { name = 'hdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } }
+}
+println "printed `+password+` `+basic+`"
+`)
+	writeFile(t, filepath.Join(dir, "gradle.properties"), "ivyPropUsername=ivyuser\nivyPropPassword="+password+"\nhdrUsername=hdruser\nhdrPassword=hdr-pass-76b\n")
+	writeFile(t, filepath.Join(userHome, "gradle.properties"), "org.gradle.daemon=false\n")
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	var log bytes.Buffer
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+	if err != nil {
+		t.Fatalf("error %v\n%s", err, log.String())
+	}
+	if !strings.Contains(log.String(), "printed *** ***\n") {
+		t.Errorf("log %q", log.String())
+	}
+	if p.Build != nil {
+		for _, c := range p.Build.Credentials {
+			if c.Password == "hdr-pass-76b" {
+				t.Errorf("the header repository's password properties were read as its credentials: %+v", c)
+			}
+		}
 	}
 }
