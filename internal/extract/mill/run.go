@@ -44,6 +44,9 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 		defer func() {
 			if !stop() {
 				<-stopped
+			} else if ctx.Err() != nil {
+				// Cancelled, but the stop came first.
+				stopTree()
 			}
 		}()
 	}

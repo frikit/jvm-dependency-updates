@@ -252,6 +252,10 @@ func TestIntegrationUnknownVersionNoDaemonInMillOpts(t *testing.T) {
 		t.Fatalf("Mill 0.12.17 exported the build: %+v", p)
 	}
 	noServerStarted(t, dir)
+	// Mill 0.12 ran, without its server.
+	if _, err := os.Stat(filepath.Join(dir, "out", "mill-no-server")); err != nil {
+		t.Errorf("Mill 0.12.17 did not run without its server: %v", err)
+	}
 }
 
 // noServerStarted fails the test when a Mill 0.x server or Mill 1.x daemon
