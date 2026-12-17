@@ -6181,8 +6181,8 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   they run; when both are killed (say `kill -9` on the process group), the
   child of a later test process removes what the unheld records list. That
   folder must be the user's own (on Windows: inside the user profile, where
-  `TEMP` is by default); else `RemoveAtExit` fails and the tests only log
-  that their folders are left if they end early. A
+  `TEMP` is by default); else no record is kept, and only that later
+  removal is lost. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
