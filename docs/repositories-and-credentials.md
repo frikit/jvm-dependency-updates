@@ -1113,7 +1113,12 @@ own, and jvmup sends it the same way: see
   redirect, the host is the one that answered with the 401, and the
   credentials go there, also when the repository that redirected has no
   entry (over the JDK; HttpClient authenticates only to a host that has
-  one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
+  one). Over the JDK the answer goes with that request only: after a
+  redirect, also to the same host and folder, no credentials go until the
+  new location answers with a 401 of its own, which is answered again and
+  costs one more step of the redirect budget below; HttpClient keeps
+  sending them to the host it authenticated (observed with Ant 1.10.15,
+  Ivy 2.5.3 and HttpClient 4.5.14). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
   the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
   a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
   observed with sbt 1.11.7: a 302 was followed, a 308 was not). A
