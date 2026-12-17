@@ -38,7 +38,8 @@ func closingTLSRepo(t *testing.T) (*httptest.Server, *x509.CertPool) {
 // not for one without, or with only a user and password in its URL: each
 // of their requests waits for a 407 of its own (observed with Gradle 9.9.4
 // through a logging proxy, for http:// requests and CONNECT tunnels)
-// (#105).
+// (#105). A header credential here comes from a model another adapter
+// wrote; Gradle's export passes none on.
 func TestGradleProxyAnswerKept(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
@@ -65,6 +66,25 @@ func TestGradleProxyAnswerKept(t *testing.T) {
 		}
 		want := []string{"", ascii, ascii, "", ascii, "", ascii, "", ascii, "", ascii, "", ascii, ascii}
 		if got := seen(); !slices.Equal(got, want) {
+			t.Errorf("proxy saw %q\nwant %q", got, want)
+		}
+	})
+	// Two repositories of one name at different URLs (in two projects)
+	// are two.
+	t.Run("one name, two URLs", func(t *testing.T) {
+		ascii := wireHex(asciiBytes, "pu", "pp")
+		p, seen := wireProxy(t, `Basic realm="p"`, ascii)
+		pu, _ := url.Parse(p.URL)
+		build := &model.BuildConfig{ProxyProperties: model.JVMProperties{"http.proxyHost": pu.Hostname(), "http.proxyPort": pu.Port(),
+			"http.proxyUser": "pu", "http.proxyPassword": "pp", "http.nonProxyHosts": ""},
+			Credentials: []model.Credential{{RepositoryID: "maven", Username: "ru", Password: "rp", Source: "Gradle's credentials for repository maven"}}}
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Concurrency: 1, Build: build})
+		for i, h := range []string{"e", "f", "e"} {
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "maven", URL: "http://" + h + ".example.invalid/m2/"}, "g", fmt.Sprint("x", i)); err != nil {
+				t.Errorf("%s: %v", h, err)
+			}
+		}
+		if got, want := seen(), []string{"", ascii, "", ascii, ascii}; !slices.Equal(got, want) {
 			t.Errorf("proxy saw %q\nwant %q", got, want)
 		}
 	})
@@ -100,6 +120,7 @@ func TestGradleProxyAnswerKept(t *testing.T) {
 //	n: 407 naming no charset until they come as ISO-8859-1
 //	f: 407 asking for UTF-8 without them, 403 with any
 //	x: 407 asking for UTF-8, always
+//	v: 407 asking for UTF-8, or naming no charset to UTF-8
 //
 // It answers an http:// request it accepts with metadata, and tunnels a
 // CONNECT it accepts to the address asked for.
@@ -132,6 +153,10 @@ func newPhaseProxy(t *testing.T) *phaseProxy {
 			ok = label == "utf8"
 		case "n":
 			ok, challenge = label == "latin1", `Basic realm="p"`
+		case "v":
+			if label == "utf8" {
+				challenge = `Basic realm="p"`
+			}
 		case "f":
 			if label != "none" {
 				w.WriteHeader(http.StatusForbidden)
@@ -196,15 +221,17 @@ func TestProxyCharsetEach407(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, scheme string
 		// The proxy's log for the phases u, n and u, then f and x with a new
-		// client each.
+		// client each, then v and n with a new one.
 		want [][]string
 	}{
-		{"Mill", "mill", "http", [][]string{{"latin1", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"latin1"}, {"latin1", "utf8"}}},
+		{"Mill", "mill", "http", [][]string{{"latin1", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"latin1"}, {"latin1", "utf8"},
+			{"latin1", "utf8"}, {"latin1"}}},
 		{"Mill CONNECT", "mill", "https", [][]string{{"CONNECT latin1", "CONNECT utf8"}, {"CONNECT utf8", "CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"},
-			{"CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"}}},
-		{"Bazel maven resolver", "bazel", "http", [][]string{{"none", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"none", "utf8"}, {"none", "utf8"}}},
+			{"CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"}, {"CONNECT latin1", "CONNECT utf8"}, {"CONNECT latin1"}}},
+		{"Bazel maven resolver", "bazel", "http", [][]string{{"none", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"none", "utf8"}, {"none", "utf8"},
+			{"none", "utf8", "latin1"}, {"none", "latin1"}}},
 		{"Bazel maven resolver CONNECT", "bazel", "https", [][]string{{"CONNECT none", "CONNECT utf8"}, {"CONNECT utf8", "CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"},
-			{"CONNECT none", "CONNECT utf8"}, {"CONNECT none", "CONNECT utf8"}}},
+			{"CONNECT none", "CONNECT utf8"}, {"CONNECT none", "CONNECT utf8"}, {"CONNECT none", "CONNECT utf8", "CONNECT latin1"}, {"CONNECT none", "CONNECT latin1"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPhaseProxy(t)
@@ -236,13 +263,13 @@ func TestProxyCharsetEach407(t *testing.T) {
 				return model.Repository{ID: id, URL: "http://" + id + ".example.invalid/m2/"}
 			}
 			c := client()
-			for i, phase := range []string{"u", "n", "u", "f", "x"} {
-				if i >= 3 {
+			for i, phase := range []string{"u", "n", "u", "f", "x", "v", "n"} {
+				if i >= 3 && i <= 5 {
 					c = client()
 				}
 				p.to(phase)
 				_, err := c.Versions(t.Context(), repo(fmt.Sprint("r", i)), "g", "a")
-				if (err == nil) != (i < 3) {
+				if (err == nil) != (i < 3 || i == 6) {
 					t.Errorf("phase %d (%s): error %v", i, phase, err)
 				}
 				if got := p.got(); !slices.Equal(got, tc.want[i]) {
