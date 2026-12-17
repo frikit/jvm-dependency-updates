@@ -185,6 +185,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// userinfo, which wins over the repository's credentials; a
 		// challenge's charset is ignored (observed with 9.9.4).
 		w.basic, w.header, w.proxy = asciiBytes, httpcoreBytes, asciiBytes
+		// The proxy's credentials wait for its 407, read as Apache
+		// HttpClient 4.5 reads it (observed with Gradle 9.9.4 through a
+		// logging proxy: the first request goes without them, Basic
+		// realm="p with no end quote is answered, Negotiate, Basic realm="p"
+		// in one header is not).
+		w.proxyHeld, w.reader = true, readHTTPClient
 		w.userinfoFirst = true
 		// Gradle leaves the query out (observed with 9.9.4).
 		w.query = queryDropped

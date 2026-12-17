@@ -403,9 +403,13 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		want                        []string
 		ok                          bool
 	}{
-		{name: "Gradle", tool: "gradle", version: "9.9.4", want: []string{ascii}, ok: true},
-		{name: "Gradle ignores the charset", tool: "gradle", challenge: utf8Challenge, want: []string{ascii}},
-		{name: "Gradle CONNECT", tool: "gradle", scheme: "https", want: []string{"CONNECT " + ascii}},
+		// Gradle sends them only once the proxy asks (observed with 9.9.4,
+		// #105).
+		{name: "Gradle", tool: "gradle", version: "9.9.4", challenge: plain, accept: ascii, want: []string{"", ascii}, ok: true},
+		{name: "Gradle: none to a proxy that does not ask", tool: "gradle", version: "9.9.4", want: []string{""}, ok: true},
+		{name: "Gradle ignores the charset", tool: "gradle", challenge: utf8Challenge, want: []string{"", ascii}},
+		{name: "Gradle CONNECT", tool: "gradle", scheme: "https", challenge: plain, accept: ascii, want: []string{"CONNECT ", "CONNECT " + ascii}},
+		{name: "Gradle CONNECT: none to a proxy that does not ask", tool: "gradle", scheme: "https", want: []string{"CONNECT "}},
 		// Maven 3.9 and later send settings.xml proxy credentials only
 		// once the proxy asks (observed with 3.9.11 and 3.10.3).
 		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", maven: true, challenge: plain, accept: latin1, want: []string{"", latin1}, ok: true},
