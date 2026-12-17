@@ -93,16 +93,24 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   (`testcache.RemoveAtExit`). On Windows that child runs from a copy of the
   test binary, so `go test` can still remove its work folder. Each test
   process also lists what it registered in a record folder under
-  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
-  started with, which it and its child hold while
+  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in your user cache
+  folder (`~/Library/Caches` on macOS, `~/.cache` on Linux,
+  `%LocalAppData%` on Windows; the temp folder without one), the same for
+  every test process whatever its temp folder, which it and its child hold
+  while
   they run; when both are killed (say `kill -9` on the process group), the
-  child of a later test process removes what the unheld records list,
-  except a path that a running test process's record also lists (a fixed
-  path in use again: register one before using it); that record then
-  stays for a later run. That
+  child of a later test process removes what the unheld records list.
+  Neither that removal nor the child's own at the end removes a path that
+  a running test process's record also lists (a fixed path two test
+  processes use: register one before using it); the record that lists it
+  then stays for a later run. A registration waits for a removal of a path
+  it may overlap that is under way (up to two minutes, once each: a
+  suspended run's removal is then reported as an error), and for no other.
+  That
   folder must be the user's own (on Windows: inside the user profile, where
-  `TEMP` is by default); else no record is kept, and only that later
-  removal is lost. A
+  `%LocalAppData%` is by default); else no record is kept, and only that
+  later removal is lost. Records that older versions of these tests left
+  in the temp folder are not removed. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon

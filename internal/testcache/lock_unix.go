@@ -3,10 +3,10 @@
 package testcache
 
 import (
+	"errors"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"syscall"
-	"time"
 )
 
 // lock opens the cache's lock file. Every test process holds it shared while
@@ -55,22 +55,35 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, true
 }
 
-// lockBase takes the exclusive lock of the record folders in base, waiting
-// up to lockWait; unlock releases it. A process that is killed releases it.
-func lockBase(base string) (unlock func(), ok bool) {
-	f, err := os.OpenFile(filepath.Join(base, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
+// canClaim is whether records can be claimed here: a child removes what
+// its test process registered under a claim, and a sweep runs.
+const canClaim = true
+
+// claimHeld reports whether a cleanup (a sweep, or a child removing what its
+// test process registered) holds the claim of the entries file at path now:
+// the exclusive lock.
+func claimHeld(path string) bool {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return false
 	}
-	for end := time.Now().Add(lockWait); ; time.Sleep(10 * time.Millisecond) {
-		if tryExclusive(f) {
-			return func() { f.Close() }, true
-		}
-		if time.Now().After(end) {
-			f.Close()
-			return nil, false
-		}
+	defer f.Close()
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
+}
+
+// recordHeld reports whether a process holds or claims the entries file at
+// path now, or whether that cannot be told: a record nobody holds is of a
+// test process that has ended with its child.
+func recordHeld(path string) bool {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
 	}
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	return !tryExclusive(f)
 }
 
 // owned reports whether this user owns dir (fi) and nobody else may write

@@ -214,20 +214,92 @@ func TestStopAtExit(t *testing.T) {
 	StopAtExit()
 }
 
-// The records stay in the temp folder the process started with, also when
-// a test points TMPDIR at a folder of its own, and their folder is the
-// user's own.
+// The records are in the user cache folder the process started with: the
+// same for a test process started with another temp folder, whose records a
+// sweep must see too (#116), and when a test points HOME or TMPDIR at a
+// folder of its own. Their folder is per user.
 func TestAtExitBase(t *testing.T) {
 	want := atExitBase()
-	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
-		t.Setenv(name, t.TempDir())
-	}
-	if got := atExitBase(); got != want || filepath.Dir(got) != filepath.Clean(startTemp) {
-		t.Errorf("record folder %s, want %s in %s", got, want, startTemp)
-	}
 	if uid := os.Getuid(); uid >= 0 && filepath.Base(want) != "jvmup-at-exit-"+strconv.Itoa(uid) {
 		t.Errorf("record folder %s is not per user", want)
 	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Skipf("no user cache folder, so the temp folder: %v", err)
+	}
+	if filepath.Dir(want) != cache {
+		t.Errorf("record folder %s, want it in %s", want, cache)
+	}
+	out := filepath.Join(t.TempDir(), "base")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAtExitBaseHelper$", "-test.timeout=10m")
+	cmd.Env = append(os.Environ(), "JVMUP_TESTCACHE_BASE_OUT="+out)
+	other := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		cmd.Env = append(cmd.Env, name+"="+other)
+	}
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper: %v\n%s", err, b)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != want {
+		t.Errorf("a test process started with TMPDIR %s keeps its records in %q (%v), want %s", other, got, err, want)
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "HOME", "XDG_CACHE_HOME", "LocalAppData"} {
+		t.Setenv(name, t.TempDir())
+	}
+	if got := atExitBase(); got != want {
+		t.Errorf("record folder %s after the test moved HOME and TMPDIR, want %s", got, want)
+	}
+}
+
+func TestAtExitBaseHelper(t *testing.T) {
+	out := os.Getenv("JVMUP_TESTCACHE_BASE_OUT")
+	if out == "" {
+		t.Skip("run by TestAtExitBase")
+	}
+	if err := os.WriteFile(out, []byte(atExitBase()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// touch makes the file p, whole, for a process that waits for it.
+func touch(t *testing.T, p string) {
+	t.Helper()
+	if err := os.WriteFile(p+".new", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p+".new", p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitFile waits up to d for the file p.
+func waitFile(t *testing.T, p string, d time.Duration) {
+	t.Helper()
+	for end := time.Now().Add(d); !exists(p); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("no %s after %v", p, d)
+		}
+	}
+}
+
+// helperWait is how long a helper waits to be told to go on.
+const helperWait = 2 * time.Minute
+
+// helper starts this test binary again to run the test named run, with env,
+// and stops it, by its process, when the test ends. One that a timeout
+// panic leaves running ends within helperWait.
+func helper(t *testing.T, run string, env ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^"+run+"$", fmt.Sprintf("-test.timeout=%v", helperWait+time.Minute))
+	cmd.Env = append(os.Environ(), env...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	return cmd
 }
 
 // The child sweeps and removes only a record it can hold in a folder named
@@ -456,115 +528,226 @@ func TestSweepPathInUse(t *testing.T) {
 	}
 }
 
-// A sweep checks and removes under the lock that a registration takes
-// (#102): a path registered while the sweep waits for the lock is seen, and
-// a registration waits for a sweep. Past lockWait the sweep keeps the
-// record, and the registration is written anyway.
-func TestSweepLock(t *testing.T) {
+// Two running test processes may register the same fixed path (#116): the
+// child of the one that ends first leaves it, as the other's record lists
+// it, and keeps its own record for a later sweep; the child of the other
+// removes it, as no record held lists it any more. The helpers are this test
+// binary run again.
+func TestRemoveAtExitSharedPath(t *testing.T) {
 	base := useBase(t)
-	// This process's child: its own sweep finds the record below too young.
+	work := t.TempDir()
+	shared := filepath.Join(t.TempDir(), "fixed")
+	mkdirs(t, shared)
+	start := func(name string) *exec.Cmd {
+		cmd := helper(t, "TestRemoveAtExitSharedPathHelper", "JVMUP_TESTCACHE_SHARED="+work, "JVMUP_TESTCACHE_SHARED_NAME="+name,
+			"JVMUP_TESTCACHE_SHARED_BASE="+base, "JVMUP_TESTCACHE_SHARED_PATH="+shared)
+		waitFile(t, filepath.Join(work, name+".ready"), 20*time.Second)
+		return cmd
+	}
+	stop := func(name string, cmd *exec.Cmd) {
+		touch(t, filepath.Join(work, name+".stop"))
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("helper %s: %v", name, err)
+		}
+	}
+	a, b := start("a"), start("b")
+	stop("a", a)
+	if !exists(shared) {
+		t.Fatal("the first child removed a path the other process uses")
+	}
+	if recs := records(t, base); len(recs) != 2 {
+		t.Fatalf("records %v, want the first one kept and the other's", recs)
+	}
+	stop("b", b)
+	if exists(shared) {
+		t.Fatal("kept a path no running process lists")
+	}
+	// A later sweep finishes the record kept.
+	if recs := records(t, base); len(recs) != 1 {
+		t.Fatalf("records %v", recs)
+	}
+	sweep(base, "", time.Now().Add(2*sweepGrace))
+	if recs := records(t, base); len(recs) != 0 {
+		t.Errorf("records %v left", recs)
+	}
+}
+
+func TestRemoveAtExitSharedPathHelper(t *testing.T) {
+	work := os.Getenv("JVMUP_TESTCACHE_SHARED")
+	if work == "" {
+		t.Skip("run by TestRemoveAtExitSharedPath")
+	}
+	atExitBase = func() string { return os.Getenv("JVMUP_TESTCACHE_SHARED_BASE") }
+	name := os.Getenv("JVMUP_TESTCACHE_SHARED_NAME")
+	if err := RemoveAtExit(os.Getenv("JVMUP_TESTCACHE_SHARED_PATH"), "."); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(work, name+".ready"))
+	waitFile(t, filepath.Join(work, name+".stop"), helperWait)
+	StopAtExit()
+}
+
+// blockedSweep has a helper, this test binary run again, sweep base, where a
+// record of an ended test process lists entries; the helper stops just
+// before it removes block, until release. wait waits for it to end.
+func blockedSweep(t *testing.T, base, block string, entries ...atExitEntry) (release, wait func()) {
+	t.Helper()
+	dead := filepath.Join(base, "dead")
+	mkdirs(t, dead)
+	var data strings.Builder
+	enc := json.NewEncoder(&data)
+	for _, e := range entries {
+		enc.Encode(e)
+	}
+	// Made a moment ago: the sweep of this process's own child leaves it.
+	if err := os.WriteFile(filepath.Join(dead, entriesFile), []byte(data.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	cmd := helper(t, "TestBlockedSweepHelper", "JVMUP_TESTCACHE_BLOCKED="+work, "JVMUP_TESTCACHE_BLOCKED_BASE="+base, "JVMUP_TESTCACHE_BLOCKED_AT="+block)
+	waitFile(t, filepath.Join(work, "removing"), 20*time.Second)
+	return func() { touch(t, filepath.Join(work, "go")) }, func() {
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("helper: %v", err)
+		}
+	}
+}
+
+func TestBlockedSweepHelper(t *testing.T) {
+	work := os.Getenv("JVMUP_TESTCACHE_BLOCKED")
+	if work == "" {
+		t.Skip("run by blockedSweep")
+	}
+	block := os.Getenv("JVMUP_TESTCACHE_BLOCKED_AT")
+	removeAll = func(p string) error {
+		if p == block {
+			touch(t, filepath.Join(work, "removing"))
+			waitFile(t, filepath.Join(work, "go"), helperWait)
+		}
+		return os.RemoveAll(p)
+	}
+	// The record is as old as an ended test process's.
+	sweep(os.Getenv("JVMUP_TESTCACHE_BLOCKED_BASE"), "", time.Now().Add(2*sweepGrace))
+}
+
+// A cleanup holds the claim of a record while it removes the record's
+// matches, a while for a large cache, and only a registration of a path it
+// may remove waits for that (#116): a path in what it is removing,
+// registered meanwhile and used once registered, stays. Other registrations
+// do not wait.
+func TestSweepClaimWait(t *testing.T) {
+	base := useBase(t)
+	// This process's record, older than the sweep's claim.
 	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-2 * sweepGrace)
-	target := filepath.Join(t.TempDir(), "fixed")
-	mkdirs(t, target)
-	dead := filepath.Join(base, "dead")
-	mkdirs(t, dead)
-	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
-	if err := os.WriteFile(filepath.Join(dead, entriesFile), append(line, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	unlock, ok := lockBase(base)
-	if !ok {
-		t.Fatal("no lock")
-	}
-	swept := make(chan struct{})
-	go func() {
-		sweep(base, "", time.Now().Add(2*sweepGrace))
-		close(swept)
-	}()
-	time.Sleep(100 * time.Millisecond)
-	if !exists(target) {
-		unlock()
-		t.Fatal("removed without the lock")
-	}
-	// A record listing the same path, made while the sweep waits.
-	live := filepath.Join(base, "live")
-	mkdirs(t, live)
-	if err := os.WriteFile(filepath.Join(live, entriesFile), append(line, '\n'), 0o600); err != nil {
-		unlock()
-		t.Fatal(err)
-	}
-	unlock()
-	<-swept
-	if !exists(target) || !exists(dead) {
-		t.Fatalf("removed the path listed meanwhile (%v) or its ended record (%v)", !exists(target), !exists(dead))
-	}
-	os.RemoveAll(live)
-
-	// A registration waits for a sweep.
-	unlock, ok = lockBase(base)
-	if !ok {
-		t.Fatal("no lock")
-	}
-	registered := make(chan error)
-	go func() { registered <- RemoveAtExit(t.TempDir(), ".") }()
-	select {
-	case <-registered:
-		t.Error("registered while a sweep holds the lock")
-	case <-time.After(100 * time.Millisecond):
-	}
-	unlock()
-	if err := <-registered; err != nil {
-		t.Fatal(err)
-	}
-
-	// Past lockWait.
-	saved := lockWait
-	lockWait = 50 * time.Millisecond
-	defer func() { lockWait = saved }()
-	unlock, ok = lockBase(base)
-	if !ok {
-		t.Fatal("no lock")
-	}
-	defer unlock()
-	if _, ok := lockBase(base); ok {
-		t.Fatal("locked twice")
-	}
-	other := t.TempDir()
-	if err := RemoveAtExit(other, "."); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(atExit.rec, entriesFile))
-	if want, _ := json.Marshal(atExitEntry{Dir: other, Pattern: "."}); err != nil || !strings.Contains(string(data), string(want)) {
-		t.Errorf("record %q %v", data, err)
-	}
-	StopAtExit()
-	// Many ended records wait once, not once each.
-	var gone []string
-	for i := range 20 {
-		target := filepath.Join(t.TempDir(), "gone")
-		mkdirs(t, target)
-		rec := filepath.Join(base, fmt.Sprintf("dead%d", i))
-		mkdirs(t, rec)
-		line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
-		if err := os.WriteFile(filepath.Join(rec, entriesFile), append(line, '\n'), 0o600); err != nil {
+	gone := filepath.Join(t.TempDir(), "gone")
+	mkdirs(t, filepath.Join(gone, "in"))
+	release, wait := blockedSweep(t, base, gone, atExitEntry{Dir: gone, Pattern: "."})
+	start := time.Now()
+	for range 20 {
+		if err := RemoveAtExit(t.TempDir(), "."); err != nil {
 			t.Fatal(err)
 		}
-		os.Chtimes(rec, old, old)
-		gone = append(gone, target, rec)
 	}
-	start := time.Now()
-	sweep(base, "", time.Now())
-	if took := time.Since(start); took > time.Second {
-		t.Errorf("sweep took %v without the lock", took)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("20 registrations of other paths took %v during a removal", took)
 	}
-	for _, p := range gone {
-		if !exists(p) {
-			t.Errorf("swept %s without the lock", p)
+	used := filepath.Join(gone, "in", "used")
+	registered := make(chan error, 1)
+	go func() {
+		err := RemoveAtExit(filepath.Join(gone, "in"), "*")
+		if err == nil {
+			err = os.MkdirAll(used, 0o755)
 		}
+		registered <- err
+	}()
+	select {
+	case err := <-registered:
+		release()
+		wait()
+		t.Fatalf("a registration of a path the sweep is removing did not wait (%v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	if err := <-registered; err != nil {
+		t.Error(err)
+	}
+	wait()
+	if !exists(used) {
+		t.Errorf("the sweep removed %s, registered and then used", used)
+	}
+}
+
+// A cleanup that does not go on (a test run suspended in the middle of one)
+// holds up a registration of a path it may remove for claimWait, once: the
+// next ones do not wait for it again (#116). They report what it may still
+// remove.
+func TestSweepClaimStuck(t *testing.T) {
+	base := useBase(t)
+	saved := claimWait
+	claimWait = 300 * time.Millisecond
+	t.Cleanup(func() { claimWait = saved })
+	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
+		t.Fatal(err)
+	}
+	fixed, gone := filepath.Join(t.TempDir(), "fixed"), filepath.Join(t.TempDir(), "gone")
+	mkdirs(t, fixed, gone)
+	release, wait := blockedSweep(t, base, gone, atExitEntry{Dir: fixed, Pattern: "."}, atExitEntry{Dir: gone, Pattern: "."})
+	start := time.Now()
+	if err := RemoveAtExit(fixed, "."); err == nil || !strings.Contains(err.Error(), "may still be removed") {
+		t.Errorf("no error for a path a stuck cleanup may remove: %v", err)
+	}
+	if took := time.Since(start); took < claimWait {
+		t.Errorf("waited %v, less than claimWait", took)
+	}
+	start = time.Now()
+	for range 5 {
+		if err := RemoveAtExit(filepath.Join(fixed, "sub"), "."); err == nil {
+			t.Error("no error for a path a stuck cleanup may remove")
+		}
+	}
+	if took := time.Since(start); took > claimWait {
+		t.Errorf("waited again for a stuck cleanup: %v", took)
+	}
+	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
+		t.Error(err)
+	}
+	release()
+	wait()
+	if exists(gone) || !exists(fixed) {
+		t.Errorf("after the sweep: %s kept %v, %s kept %v", gone, exists(gone), fixed, exists(fixed))
+	}
+}
+
+// A child whose own record a sweep has claimed leaves the removal to that
+// sweep, and the record.
+func TestRemoveOwnRecordClaimed(t *testing.T) {
+	base := filepath.Join(t.TempDir(), atExitName)
+	rec := filepath.Join(base, "rec")
+	mkdirs(t, rec)
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(rec, entriesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	f, ok := claimRecord(filepath.Join(rec, entriesFile))
+	if !ok {
+		t.Fatal("no claim")
+	}
+	defer f.Close()
+	saved := claimOwnWait
+	claimOwnWait = 100 * time.Millisecond
+	t.Cleanup(func() { claimOwnWait = saved })
+	removeOwn(base, rec, []atExitEntry{{Dir: target, Pattern: "."}}, true, time.Millisecond)
+	if !exists(target) || !exists(rec) {
+		t.Errorf("removed what a sweep has claimed (%v) or the record (%v)", !exists(target), !exists(rec))
 	}
 }
 
@@ -596,6 +779,8 @@ func TestOverlaps(t *testing.T) {
 	}
 }
 
+func everyRecord(string, string) bool { return true }
+
 // Paths are compared with links resolved, as far as they exist; a link is
 // what removing it takes, not what it leads to, unless a record lists that
 // link itself.
@@ -624,18 +809,18 @@ func TestInUseLinks(t *testing.T) {
 		}
 	}
 	live(dest)
-	if inUse(base, nil, link) {
+	if inUse(base, everyRecord, link) {
 		t.Error("a link into a path in use is in use")
 	}
-	if !inUse(base, nil, filepath.Join(link, "sub")) {
+	if !inUse(base, everyRecord, filepath.Join(link, "sub")) {
 		t.Error("a path in use through a link is not")
 	}
-	if inUse(base, map[string]bool{filepath.Join(base, "live"): true}, dest) {
+	if inUse(base, func(rec, _ string) bool { return rec != filepath.Join(base, "live") }, dest) {
 		t.Error("a claimed record keeps its path")
 	}
 	// Both records list the link.
 	live(link)
-	if !inUse(base, nil, link) {
+	if !inUse(base, everyRecord, link) {
 		t.Error("a link that a record lists is not in use")
 	}
 }
@@ -650,7 +835,7 @@ func TestInUseUnreadable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "live", entriesFile), nil, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	if !inUse(base, nil, t.TempDir()) {
+	if !inUse(base, everyRecord, t.TempDir()) {
 		t.Error("an unreadable record lists nothing")
 	}
 	// Nor a record folder that cannot be listed, or the folder of records.
@@ -661,10 +846,10 @@ func TestInUseUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(filepath.Join(base, "live"), 0o700) })
-	if !inUse(base, nil, t.TempDir()) {
+	if !inUse(base, everyRecord, t.TempDir()) {
 		t.Error("a record folder that cannot be listed lists nothing")
 	}
-	if !inUse(filepath.Join(base, "missing"), nil, t.TempDir()) {
+	if !inUse(filepath.Join(base, "missing"), everyRecord, t.TempDir()) {
 		t.Error("a folder of records that cannot be read lists nothing")
 	}
 	// Nor a path whose folder cannot be read.
@@ -675,7 +860,7 @@ func TestInUseUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o700) })
-	if !inUse(t.TempDir(), nil, filepath.Join(locked, "in", "x")) {
+	if !inUse(t.TempDir(), everyRecord, filepath.Join(locked, "in", "x")) {
 		t.Error("a path whose folder cannot be read is not in use")
 	}
 }
