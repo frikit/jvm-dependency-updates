@@ -6179,7 +6179,9 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
   started with, which it and its child hold while
   they run; when both are killed (say `kill -9` on the process group), the
-  child of a later test process removes what the unheld records list. A
+  child of a later test process removes what the unheld records list. That
+  folder must be the user's own (on Windows: inside the user profile, where
+  `TEMP` is by default), else nothing is registered there. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
