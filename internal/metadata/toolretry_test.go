@@ -93,8 +93,9 @@ func TestGradleRetries(t *testing.T) {
 // Leiningen, the Clojure CLI, JBang and Kotlin scripts and the Maven
 // Resolver Ant Tasks resolve with maven-resolver's Apache transport and
 // its defaults: 3 re-sends at once, and the statuses of their resolver
-// asked again of the hop that answered (observed with Leiningen 2.13.1 and
-// JBang 0.145.0); a repository read through Ivy is asked once (#93).
+// asked again of the hop that answered, after 5, 10 and 15 s without a
+// Retry-After (observed with Leiningen 2.13.1 and JBang 0.145.0); a
+// repository read through Ivy is asked once (#93, #110).
 func TestResolverToolRetries(t *testing.T) {
 	clearProxyEnv(t)
 	const path = "/org/example/lib/maven-metadata.xml"
@@ -111,6 +112,11 @@ func TestResolverToolRetries(t *testing.T) {
 		{"leiningen", close5, false, 4, nil, "(after 4 attempts, as Leiningen makes)"},
 		{"leiningen", []string{"503"}, false, 2, []time.Duration{s}, ""},
 		{"leiningen", []string{"502"}, false, 1, nil, "HTTP 502"},
+		// Without a Retry-After, 5 s times the attempt (observed with
+		// Leiningen 2.13.1 and JBang 0.145.0: 5, 10 and 15 s); jvmup stops
+		// within its 15 s (#110).
+		{"leiningen", []string{"503", "429", "503", "503"}, false, 3, []time.Duration{s, 2 * s}, "HTTP 503 (jvmup stops retrying after 15s; Leiningen would wait longer)"},
+		{"scripts", []string{"504", "503"}, false, 3, []time.Duration{s, 2 * s}, ""},
 		{"clojure", []string{"429"}, false, 2, []time.Duration{s}, ""},
 		{"scripts", []string{"502"}, false, 2, []time.Duration{s}, ""},
 		{"scripts", close5, false, 4, nil, "(after 4 attempts, as the script runner makes)"},

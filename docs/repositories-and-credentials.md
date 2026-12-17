@@ -2862,7 +2862,8 @@ times at once, and an HTTP 429 or 503 is asked again 3 times, after the
 answered it. The script runner's resolver (JBang 0.145.0, which presents
 itself as Maven 3.10.2) also asks a 502 and a 504 again. Observed with
 Leiningen 2.13.1 and JBang 0.145.0 against a server that logs each
-request; the Clojure CLI is taken as Leiningen (tools.deps uses resolver
+request, also the waits of 5, 10 and 15 s for a server that sends no
+`Retry-After` (Leiningen for a 429 and a 503, JBang for a 503 and a 504); the Clojure CLI is taken as Leiningen (tools.deps uses resolver
 1.9 too), Kotlin scripts as JBang, and the Ant tasks (2.0.0, resolver 2.0)
 as Maven 3.10.0, from their sources. jvmup reads none of their retry
 options. Repositories these tools read through Ivy (Groovy Grape, Ant's

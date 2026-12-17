@@ -72,7 +72,9 @@ func gradleRetryPolicy(toolVersion string, props map[string]string) *retryPolicy
 // version asked again of the hop that answered (observed with Leiningen
 // 2.13.1, whose resolver 1.9 asks a 429 or 503 again, and JBang 0.145.0,
 // whose resolver says Maven 3.10.2 and asks a 429, 502, 503 or 504
-// again). Repositories read through Ivy are asked once.
+// again), after the Retry-After or, without one, 5, 10 and 15 s (observed
+// with both against a server that sends none). Repositories read through
+// Ivy are asked once.
 func resolverRetrier(tool string) *retrier {
 	// The Maven version whose resolver behaves alike.
 	like, name := "3.9.16", toolName(tool)
