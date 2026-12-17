@@ -1091,22 +1091,26 @@ nothing:
   an `HttpHeaderAuthentication` Gradle sends the header with no request,
   and nothing else in its place, so jvmup sends nothing to that repository
   either, not even its `<name>Username` and `<name>Password` Gradle
-  properties; only `JVMUP_REPO_<ID>_*` (observed with Gradle 8.5 and 9.9.4
-  through a logging server).
+  properties; only `JVMUP_REPO_<ID>_*`, and a 401 says why (observed with
+  Gradle 8.5 and 9.9.4 through a logging server).
 * AWS credentials are not reported; use `JVMUP_REPO_<ID>_*` for such
   repositories. Their values (the AWS secret key and session token), set
   in the build or taken from the Gradle properties `<name>SecretKey` and
   `<name>SessionToken` by `credentials(AwsCredentials)`, the values of HTTP
-  header credentials, and the passwords of Ivy repositories (with the Basic authentication of
-  their user, also when `credentials(PasswordCredentials)` takes both from
-  `<name>Username` and `<name>Password`), are written to
+  header credentials, and the passwords of Ivy repositories (with the
+  Basic authentication of their user, also when
+  `credentials(PasswordCredentials)` takes both from `<name>Username` and
+  `<name>Password`) and of Maven repositories with an
+  `HttpHeaderAuthentication`, are written to
   a file of their own and masked in Gradle's output (checked with Gradle
   8.5 and 9.9.4).
 * Credentials are matched by repository name. Gradle names unnamed
   repositories `maven`, `maven2` and so on in each project, so when
   repositories with the same name get different credentials (or some get
   none), each credential is matched by the repository's host instead, if
-  every repository on that host gets the same one. Otherwise it is not used,
+  every repository on that host gets the same one; an HTTP header is matched
+  by the repository's name and URL instead, since another repository on
+  that host may use another port. Otherwise it is not used,
   and the export warns, naming the repository: give it a name of its own.
   A `buildscript` repository's credentials apply to the plugin repository
   with the same URL.
