@@ -104,6 +104,13 @@ func TestProxyChallengeSchemes(t *testing.T) {
 		// A quoted comma does not start a challenge (#44).
 		{"Digest with Basic in its realm", `Digest realm="p, Basic x", nonce="n"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
 		{"Negotiate only", `Negotiate`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Negotiate authentication"},
+		// A parameter named Basic is no challenge (#56).
+		{"Digest with a parameter named Basic", `Digest realm="p", Basic = "x"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
+		// A malformed Basic challenge, or one after a malformed challenge,
+		// selects no credentials (#56).
+		{"Basic without the end of its quote", `Basic realm="p`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "Basic challenge is malformed"},
+		{"Basic after a malformed Digest", `Digest realm="p" nonce="n", Basic realm="b"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "asks for Digest authentication"},
+		{"Basic glued to a parameter", `Basic;realm="p"`, false, []string{meta + "a/maven-metadata.xml", meta + "b/maven-metadata.xml"}, "Basic challenge is malformed"},
 		{"Negotiate or Basic", `Negotiate, Basic realm="p"`, false, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}, ""},
 		{"rejected", `Basic realm="p"`, true, []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml", meta + "b/maven-metadata.xml su:sp"}, "HTTP 407"},
 	} {
@@ -141,6 +148,8 @@ func TestProxyChallengeSchemesConnect(t *testing.T) {
 	}{
 		{"Digest only", `Digest realm="p", nonce="n"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
 		{"Digest with Basic in its realm", `Digest realm="p, Basic x", nonce="n"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
+		{"Digest with a parameter named Basic", `Digest realm="p", Basic = "x"`, false, []string{"CONNECT tunnel"}, "asks for Digest authentication"},
+		{"Digest and a malformed Basic", `Digest realm="p", Basic realm="b`, false, []string{"CONNECT tunnel"}, "Basic challenge is malformed"},
 		{"Basic", `Basic realm="p"`, false, []string{"CONNECT tunnel", "CONNECT tunnel su:sp"}, ""},
 		{"rejected", `Basic realm="p"`, true, []string{"CONNECT tunnel", "CONNECT tunnel su:sp", "CONNECT tunnel", "CONNECT tunnel su:sp"}, "Proxy Authentication Required"},
 	} {
@@ -199,8 +208,11 @@ func TestChallengeSchemesQuoted(t *testing.T) {
 		{`Digest realm="a, Basic b", nonce="n"`, []string{"Digest"}},
 		{`Digest realm="a \", Basic b", nonce="n", Basic realm="c"`, []string{"Digest", "Basic"}},
 		{`Negotiate, Basic realm="x"`, []string{"Negotiate", "Basic"}},
+		// A parameter whose name is a scheme is no challenge (#56).
+		{`Digest realm="p", Basic = "x"`, []string{"Digest"}},
+		{`NTLM, ntlm, Negotiate`, []string{"NTLM", "Negotiate"}},
 	} {
-		if got := challengeSchemes([]string{tc.h}); !reflect.DeepEqual(got, tc.want) {
+		if got := schemeNames([]string{tc.h}); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.h, got, tc.want)
 		}
 	}

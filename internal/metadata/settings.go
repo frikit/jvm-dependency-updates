@@ -76,12 +76,11 @@ type server struct {
 	// until a 401 whose Basic challenge names a realm that one of the
 	// host's entries has (settings.ivyFor).
 	ivy bool
-	// afterBasic holds credentials back until a 401 with a Basic
-	// challenge, on any realm: the userinfo of maven-resolver's tools.
+	// afterBasic holds credentials back until a 401 asks for Basic
+	// authentication as the tool reads it (wire.asksForBasic), on any
+	// realm: the userinfo of maven-resolver's tools, and ~/.netrc for
+	// Bazel's maven and gradle resolvers (the JDK's HttpClient, Gradle).
 	afterBasic bool
-	// basic401 holds the credentials back until a 401 asks for Basic
-	// authentication, as the JDK's HttpClient and Gradle do.
-	basic401 bool
 }
 
 // String and GoString leave the secrets out of %v.
@@ -154,7 +153,7 @@ func (c server) sends() bool { return c.Username != "" || len(c.headers) > 0 }
 
 // held reports whether the credentials wait for the repository to ask.
 func (c server) held() bool {
-	return c.sends() && (c.realm != "" || c.optional || c.ivy || c.afterBasic || c.basic401)
+	return c.sends() && (c.realm != "" || c.optional || c.ivy || c.afterBasic)
 }
 
 // mavenProxy is a settings.xml <proxy>.
@@ -862,7 +861,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// comes first: every other source overrides it.
 	if netrcMode == "resolver" && !ivyOnly && !scalafmt {
 		if e, ok := s.netrcResolver[u.Hostname()]; ok {
-			c = server{Username: s.netrcUser(e), Password: e.Password, source: "~/.netrc", basic401: true}
+			c = server{Username: s.netrcUser(e), Password: e.Password, source: "~/.netrc", afterBasic: true}
 		}
 	}
 	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && !ivyOnly && !scalafmt {
@@ -939,7 +938,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional, c.coursierRedirects, c.ivy, c.basic401 = "", false, false, false, false
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic = "", false, false, false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""

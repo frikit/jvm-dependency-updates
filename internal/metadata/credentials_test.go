@@ -377,8 +377,13 @@ func TestBasicRealm(t *testing.T) {
 		{[]string{`Bearer realm="token"`, `basic charset="UTF-8", realm="Corp"`}, "Corp"},
 		{[]string{`Basic`}, ""},
 		{nil, ""},
+		// The Basic challenge after another in the same field, and a realm
+		// with spaces around its = (RFC 9110's BWS) (#56).
+		{[]string{`Bearer realm="token", Basic realm="Corp"`}, "Corp"},
+		{[]string{`Basic realm = "Corp"`}, "Corp"},
 	} {
-		if got := basicRealm(tc.headers); got != tc.want {
+		b, _ := firstBasic(tc.headers)
+		if got := b.Params["realm"]; got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.headers, got, tc.want)
 		}
 	}
@@ -506,32 +511,50 @@ func TestGradleCredentialsInClient(t *testing.T) {
 // Challenges are split where RFC 9110 splits them: a comma inside a
 // quoted parameter belongs to it, so a Digest realm naming Basic is no
 // Basic challenge. As in the JDK's HttpClient, Basic counts when it starts
-// a header value, and its own parameters give the realm and charset.
+// a header field, read up to its first space, comma or '=', and the
+// field's charset parameter, in any of its challenges, asks for UTF-8
+// (#56; observed with JDK 21.0.13 and 25 through a logging repository).
 func TestJDKBasicChallenge(t *testing.T) {
 	for _, tc := range []struct {
 		headers     []string
 		basic, utf8 bool
-		realm       string
 	}{
 		{headers: []string{`Digest realm="corp, Basic realm=x", nonce="n"`}},
 		{headers: []string{`Digest realm="a\", Basic charset=UTF-8 x", qop="auth"`}},
 		{headers: []string{`Digest realm="d", nonce="n", Basic realm="b", charset="UTF-8"`}},
 		{headers: []string{`Negotiate abc==, Basic realm="b"`}},
-		{headers: []string{`Digest realm="d"`, `Basic realm="b", charset="UTF-8"`}, basic: true, utf8: true, realm: "b"},
-		{headers: []string{`Bearer realm="token"`, `basic charset="utf-8", realm="Corp, Inc"`}, basic: true, utf8: true, realm: "Corp, Inc"},
-		{headers: []string{`Basic realm="r" , charset = UTF-8`}, basic: true, utf8: true, realm: "r"},
+		{headers: []string{`Digest realm="d"`, `Basic realm="b", charset="UTF-8"`}, basic: true, utf8: true},
+		{headers: []string{`Bearer realm="token"`, `basic charset="utf-8", realm="Corp, Inc"`}, basic: true, utf8: true},
+		{headers: []string{`Basic realm="r" , charset = UTF-8`}, basic: true, utf8: true},
 		{headers: []string{`Basic`}, basic: true},
 		{headers: []string{`Basicx realm="r"`}},
+		// The JDK reads the first key of the field, whatever follows it.
+		{headers: []string{`Basic realm="unterminated`}, basic: true},
+		{headers: []string{`Basic realm="r" junk`}, basic: true},
+		{headers: []string{`Basic="x"`}, basic: true},
+		{headers: []string{`Basic,realm=x`}, basic: true},
+		{headers: []string{"Basic\trealm=\"r\", charset=UTF-8"}, basic: true, utf8: true},
+		{headers: []string{"\tBasic realm=r"}, basic: true},
+		// No key Basic: it is not the field's first key.
+		{headers: []string{`Basic;x`}},
+		{headers: []string{`Basic/x r=1`}},
+		{headers: []string{`=Basic`}},
+		{headers: []string{`, Basic realm=x`}},
+		{headers: []string{`"Basic"`}},
+		{headers: []string{`(Basic realm=r`}},
+		{headers: []string{`Negotiate, Basic realm="p"`}},
+		{headers: []string{`Digest realm="p", Basic = "x"`}},
+		// The charset of the field Basic starts, from any challenge.
+		{headers: []string{`Basic realm="r", Digest charset=UTF-8`}, basic: true, utf8: true},
+		{headers: []string{`Basic realm="r", charset="UTF-8", realm=x`}, basic: true, utf8: true},
+		{headers: []string{`Digest charset=UTF-8, Basic realm=x`, `Basic realm="r"`}, basic: true},
 	} {
-		if got := jdkBasicChallenge(tc.headers); got != tc.basic {
-			t.Errorf("%q: basic %v", tc.headers, got)
+		basic, utf8 := jdkBasic(tc.headers)
+		if basic != tc.basic {
+			t.Errorf("%q: basic %v", tc.headers, basic)
 		}
-		c, _ := jdkBasic(tc.headers)
-		if got := strings.EqualFold(c.params["charset"], "UTF-8"); got != tc.utf8 {
-			t.Errorf("%q: UTF-8 %v", tc.headers, got)
-		}
-		if got := c.params["realm"]; got != tc.realm {
-			t.Errorf("%q: realm %q", tc.headers, got)
+		if utf8 != tc.utf8 {
+			t.Errorf("%q: UTF-8 %v", tc.headers, utf8)
 		}
 	}
 }

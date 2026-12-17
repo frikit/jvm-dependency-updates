@@ -1,11 +1,17 @@
 package metadata
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Challenge is one authentication challenge of a WWW-Authenticate or
 // Proxy-Authenticate header field, as RFC 9110 (section 11.3) writes it:
 // its scheme and either a token68 or parameters. It is the one parser of
-// those headers in jvmup; read them with ParseChallenges.
+// those headers in jvmup; read them with ParseChallenges. What a client
+// reads differently is a rule on top of its result (firstBasic for the
+// strict reading, httpClientChallenges for Apache HttpClient 4.5, jdkBasic
+// for the JDK's HttpClient).
 type Challenge struct {
 	// Scheme is the auth-scheme in lower case.
 	Scheme string
@@ -50,12 +56,18 @@ func ParseChallenges(values []string) []Challenge {
 }
 
 func parseField(v string) []Challenge {
-	var out []Challenge
+	cs, _ := scanField(v)
+	return cs
+}
+
+// scanField reads the challenges of one header field, and their schemes
+// as written, for messages.
+func scanField(v string) (out []Challenge, names []string) {
 	p := challengeParser{s: v}
 	for lead := true; ; lead = false {
 		p.skip(", \t")
 		if p.end() {
-			return out
+			return out, names
 		}
 		scheme := p.token()
 		if scheme == "" {
@@ -63,8 +75,9 @@ func parseField(v string) []Challenge {
 			if len(out) > 0 {
 				out[len(out)-1].Malformed = true
 			}
-			return out
+			return out, names
 		}
+		names = append(names, scheme)
 		c := Challenge{Scheme: strings.ToLower(scheme), Params: map[string]string{}, Lead: lead}
 		spaces := p.skip(" ")
 		p.skip("\t")
@@ -74,7 +87,7 @@ func parseField(v string) []Challenge {
 		}
 		if spaces == 0 {
 			c.Malformed = true
-			return append(out, c)
+			return append(out, c), names
 		}
 		if t, ok := p.token68(); ok {
 			c.Token68 = t
@@ -87,7 +100,7 @@ func parseField(v string) []Challenge {
 			name, value, ok := p.param()
 			if !ok {
 				c.Malformed = true
-				return append(out, c)
+				return append(out, c), names
 			}
 			key := strings.ToLower(name)
 			if _, twice := c.Params[key]; twice {
@@ -96,11 +109,11 @@ func parseField(v string) []Challenge {
 			c.Params[key] = value
 			p.skip(" \t")
 			if p.end() {
-				return append(out, c)
+				return append(out, c), names
 			}
 			if p.peek() != ',' {
 				c.Malformed = true
-				return append(out, c)
+				return append(out, c), names
 			}
 			p.skip(", \t")
 			if p.end() || !p.paramNext() {
@@ -289,13 +302,60 @@ func httpClientChallenges(values []string) map[string]Challenge {
 	return out
 }
 
-// offers reports whether the header values hold a challenge of scheme
-// (lower case).
-func offers(values []string, scheme string) bool {
-	for _, c := range ParseChallenges(values) {
-		if c.Scheme == scheme {
-			return true
+// schemeNames returns the auth-schemes of the header values as written,
+// each once (case ignored), for messages.
+func schemeNames(values []string) []string {
+	var out []string
+	for _, v := range values {
+		_, names := scanField(v)
+		for _, n := range names {
+			if !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, n) }) {
+				out = append(out, n)
+			}
 		}
 	}
-	return false
+	return out
+}
+
+// jdkBasic reads the challenges of a 401 or 407 as the JDK's HttpClient
+// (java.net.http) does (AuthenticationFilter.response in JDK 21 and 25):
+// it answers the first header field whose first key is Basic, malformed or
+// not, and in UTF-8 when that field has charset=UTF-8, in any of its
+// challenges (HeaderParser.findValue reads the whole field). A Basic
+// challenge after another one in its field is not read. Observed with JDK
+// 21.0.13 and 25 through a logging repository and proxy. The field's
+// parameters are those ParseChallenges reads; the first challenge with a
+// charset gives it.
+func jdkBasic(values []string) (ok, utf8 bool) {
+	for _, v := range values {
+		// Http1HeaderParser turns a tab into a space (HTTP/1.1).
+		v = strings.ReplaceAll(v, "\t", " ")
+		if !jdkKeyBasic(v) {
+			continue
+		}
+		for _, c := range parseField(v) {
+			if cs, ok := c.Params["charset"]; ok {
+				return true, strings.EqualFold(cs, "UTF-8")
+			}
+		}
+		return true, false
+	}
+	return false, false
+}
+
+// jdkKeyBasic reports whether the first key of a header field is Basic, as
+// the JDK's HeaderParser.parse reads it: the field, trimmed (String.trim),
+// up to its first space, comma or '='; no key when a quote comes first.
+// So ", Basic" and "(Basic" have none, and "Basic=x" has Basic.
+func jdkKeyBasic(v string) bool {
+	s := strings.TrimFunc(v, func(r rune) bool { return r <= ' ' })
+	end := strings.IndexAny(s, " ,=\"")
+	if end >= 0 && s[end] == '"' {
+		return false
+	}
+	if end >= 0 {
+		s = s[:end]
+	}
+	// Five bytes: Java lower-cases no other character to these letters.
+	return len(s) == 5 && strings.EqualFold(s, "basic")
 }
