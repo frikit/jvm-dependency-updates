@@ -479,3 +479,97 @@ func TestIntegrationPlayVersion(t *testing.T) {
 		})
 	}
 }
+
+// Play's published sbt plugin: the constants and PlayImport's components
+// come from its jar, the owner from the plugin row, and the modules it
+// and sbt-twirl add are its own. Versions pinned: 3.0.12 has no sbt 2
+// build.
+func TestIntegrationPlayPlugin(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	build := `import play.core.PlayVersion
+
+ThisBuild / scalaVersion := "3.3.7"
+
+lazy val web = (project in file(".")).enablePlugins(PlayScala).settings(
+  libraryDependencies ++= Seq(guice, "org.playframework" %% "play-json" % "3.0.4"),
+  libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion,
+  libraryDependencies += "org.apache.pekko" %% "pekko-testkit" % sys.props.getOrElse("jvmup.pekko", PlayVersion.pekkoVersion) % Test
+)
+
+lazy val lib = project.settings(libraryDependencies += caffeine)
+`
+	for _, tc := range []struct{ name, sbt, play string }{{"sbt 1", "1.11.7", "3.0.12"}, {"sbt 2", "2.1.1", "3.1.0-M9"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{
+				"project/build.properties": "sbt.version=" + tc.sbt + "\n",
+				"project/plugins.sbt":      `addSbtPlugin("org.playframework" % "sbt-plugin" % "` + tc.play + `")` + "\n",
+				"build.sbt":                build,
+			})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			play := func(n string) string { return "plugin org.playframework:sbt-plugin (play.core.PlayVersion." + n + ")" }
+			want := map[string]string{
+				// Added by the plugin and its AutoPlugins.
+				"play-server_3": play("current"), "play-test_3": play("current"), "play-logback_3": play("current"),
+				"twirl-api_3": "plugin org.playframework:sbt-plugin (twirlVersion)",
+				// PlayImport components, in a Play project and in another.
+				"play-guice_3": play("current"), "play-caffeine-cache_3": play("current"),
+				"pekko-stream_3": play("pekkoVersion"),
+				// A version jvmup cannot follow, and a module of its own.
+				"pekko-testkit_3": "", "play-json_3": "",
+			}
+			for artifact, owner := range want {
+				d := find(p, artifact)
+				if d == nil || d.ManagedBy != owner {
+					t.Errorf("%s: %+v, want managed by %q", artifact, d, owner)
+				}
+			}
+			if d := find(p, "play-server_3"); d != nil && d.Version != tc.play {
+				t.Errorf("play-server %s, want %s", d.Version, tc.play)
+			}
+		})
+	}
+}
+
+// A project of another build (ProjectRef) is marked with the constants of
+// that build's meta-build, which defines the object here, and with that
+// build's sources; the root build has no Play.
+func TestIntegrationPlayProjectRef(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, tc := range []struct{ name, sbt string }{{"sbt 1", "1.11.7"}, {"sbt 2", "2.1.1"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			writeFiles(t, base, map[string]string{
+				"app/project/build.properties":    "sbt.version=" + tc.sbt + "\n",
+				"other/project/build.properties":  "sbt.version=" + tc.sbt + "\n",
+				"other/project/PlayVersion.scala": "package play.core\n\nobject PlayVersion {\n  val current = \"3.0.12\"\n  val pekkoVersion = \"1.0.3\"\n}\n",
+				"other/build.sbt":                 "lazy val olib = project\n",
+				"other/olib/build.sbt": "import play.core.PlayVersion\n\nscalaVersion := \"3.3.7\"\n" +
+					"libraryDependencies += \"org.apache.pekko\" %% \"pekko-stream\" % PlayVersion.pekkoVersion\n" +
+					"libraryDependencies += \"org.apache.pekko\" %% \"pekko-actor\" % \"1.0.3\"\n",
+				"app/build.sbt": `lazy val otherRef = ProjectRef(file("../other"), "olib")
+lazy val root = (project in file(".")).settings(scalaVersion := "3.3.7", libraryDependencies += "org.apache.pekko" %% "pekko-slf4j" % "1.0.3").aggregate(otherRef)
+`,
+			})
+			p, err := Extractor{}.Extract(context.Background(), filepath.Join(base, "app"), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := find(p, "pekko-stream_3"); d == nil || d.ManagedBy != "plugin play.core.PlayVersion.pekkoVersion" {
+				t.Errorf("pekko-stream: %+v", d)
+			}
+			for _, a := range []string{"pekko-actor_3", "pekko-slf4j_3"} {
+				if d := find(p, a); d == nil || d.ManagedBy != "" {
+					t.Errorf("%s: %+v", a, d)
+				}
+			}
+		})
+	}
+}

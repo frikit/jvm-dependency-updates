@@ -212,7 +212,8 @@ up; update the owner instead. Exporters set `managedBy` to:
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms),
 * `plugin ...` (a build plugin whose constant sets the version: sbt
-  dependencies set from `play.core.PlayVersion`, see
+  dependencies set from `play.core.PlayVersion`, the modules Play's plugin
+  adds, and twirl-api at sbt-twirl's `twirlVersion`, see
   [Play's sbt plugin](supported-builds.md#versions-from-plays-sbt-plugin)).
 
 The word must stand alone: `bom com.example:bom` is managed, `bombastic`

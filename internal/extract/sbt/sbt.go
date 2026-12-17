@@ -79,6 +79,12 @@ type rawModule struct {
 	Build string `json:"build"`
 	// Base is the project's base directory, whose .sbt files sbt loads.
 	Base string `json:"base"`
+	// PlayPlugins are the project's AutoPlugins of Play and Twirl
+	// ("play.sbt.PlayScala", "play.twirl.sbt.SbtTwirl").
+	PlayPlugins []string `json:"playPlugins"`
+	// TwirlVersion is sbt-twirl's twirlVersion, the version of the
+	// twirl-api it adds; empty without sbt-twirl.
+	TwirlVersion string `json:"twirlVersion"`
 }
 
 // rawCross is a module evaluated at another crossScalaVersions entry.
@@ -100,6 +106,18 @@ type rawMeta struct {
 	// PlayVersion holds the constants of play.core.PlayVersion on the
 	// meta-build's classpath, by name; none without Play.
 	PlayVersion map[string]string `json:"playVersion"`
+	// PlayComponents are the modules of play.sbt.PlayImport's components
+	// (guice, ws, ...), "group:name".
+	PlayComponents []string `json:"playComponents"`
+}
+
+// rawBuild is a build other than the root one, which a ProjectRef brings.
+type rawBuild struct {
+	URI string `json:"uri"`
+	// Base is the build's folder, as sbt has it (a staging folder for a
+	// build from git).
+	Base string  `json:"base"`
+	Meta rawMeta `json:"meta"`
 }
 
 type rawExport struct {
@@ -110,6 +128,8 @@ type rawExport struct {
 	// MetaMissing is set when the root build's meta-build could not be
 	// read: Meta is then empty.
 	MetaMissing bool `json:"metaMissing"`
+	// Builds are the other builds of the run.
+	Builds []rawBuild `json:"builds"`
 }
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
@@ -230,16 +250,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, fmt.Errorf("sbt export: bad JSON: %w", err)
 	}
 	p := toModel(dir, &raw)
-	if len(raw.Meta.PlayVersion) > 0 {
-		root := rootBuild(dir, &raw)
-		var bases []string
-		for _, m := range raw.Modules {
-			if m.Build == "" || m.Build == root {
-				bases = append(bases, m.Base)
-			}
-		}
-		markPlayManaged(p, dir, &raw, playSources(dir, bases))
-	}
+	markPlay(p, dir, &raw)
 	// Not asked for, or the file could not be created: none.
 	if creds != "" && !opts.SkipBuildConfig {
 		if c, ok := readCredentials(creds); !ok {

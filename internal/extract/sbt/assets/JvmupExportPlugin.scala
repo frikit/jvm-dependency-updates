@@ -31,6 +31,8 @@ object JvmupExportPlugin extends AutoPlugin {
       val (cross, warnings) = JvmupCross.builds(e, s, refs)
       // useCoursier (sbt 1.3 to 1.x), looked up by name: sbt 2 has no Ivy.
       val useCoursierKey = e.structure.index.keyMap.get("useCoursier").map(k => SettingKey(k.asInstanceOf[AttributeKey[Boolean]]))
+      // sbt-twirl's twirlVersion, the version of the twirl-api it adds.
+      val twirlVersionKey = e.structure.index.keyMap.get("twirlVersion").map(k => SettingKey(k.asInstanceOf[AttributeKey[Any]]))
       val modules = refs.map { ref =>
         def opt[T](k: SettingKey[T]): Option[T] = e.getOpt(ref / k)
         val sv = opt(scalaVersion).getOrElse("")
@@ -76,7 +78,22 @@ object JvmupExportPlugin extends AutoPlugin {
           // Tells apart projects of the same name in different builds.
           "build" -> JvmupJson.q(ref.build.toString),
           // sbt also loads the .sbt files of this folder for the project.
-          "base" -> JvmupJson.q(try opt(baseDirectory).fold("")(_.getAbsolutePath) catch { case NonFatal(_) => "" })
+          "base" -> JvmupJson.q(try opt(baseDirectory).fold("")(_.getAbsolutePath) catch { case NonFatal(_) => "" }),
+          // The project's AutoPlugins of Play and Twirl, which add
+          // dependencies of their own (play-server, twirl-api, ...).
+          "playPlugins" -> (try e.structure.units.get(ref.build).flatMap(_.defined.get(ref.project)).toSeq
+            .flatMap(_.autoPlugins.map(_.label)).filter(_.startsWith("play.")).distinct.sorted.map(JvmupJson.q)
+            catch { case NonFatal(_) => Nil }).mkString("[", ",", "]"),
+          "twirlVersion" -> JvmupJson.q(try twirlVersionKey.flatMap(k => opt(k)).fold("")(_.toString) catch { case NonFatal(_) => "" })
+        ))
+      }
+      // The other builds (ProjectRef): each has a meta-build, whose
+      // constants are read as that build loads them, and its own sources.
+      val builds = e.structure.units.keys.toSeq.filter(_ != e.structure.root).sortBy(_.toString).map { uri =>
+        JvmupJson.obj(Seq(
+          "uri" -> JvmupJson.q(uri.toString),
+          "base" -> JvmupJson.q(try e.structure.units(uri).localBase.getAbsolutePath catch { case NonFatal(_) => "" }),
+          "meta" -> JvmupExportPlugin.metaOf(e, uri).getOrElse("{}")
         ))
       }
       val meta = JvmupExportPlugin.rootMeta(e)
@@ -88,7 +105,8 @@ object JvmupExportPlugin extends AutoPlugin {
         "warnings" -> (warnings ++ metaWarnings).map(JvmupJson.q).mkString("[", ",", "]"),
         "modules" -> modules.mkString("[", ",", "]"),
         "meta" -> meta.getOrElse("{}"),
-        "metaMissing" -> meta.isEmpty.toString
+        "metaMissing" -> meta.isEmpty.toString,
+        "builds" -> builds.mkString("[", ",", "]")
       ))
       IO.write(file(out), json)
       s = JvmupCredentials.write(e, s, refs, new File(file(out).getParentFile, "credentials.json"))
@@ -101,9 +119,12 @@ object JvmupExportPlugin extends AutoPlugin {
   // The root build's meta-build, from its jvmupMeta, looked up by name: the
   // key of another build's plugin is another instance. None when the root
   // build has none: this plugin's own JvmupMeta may be another build's.
-  def rootMeta(e: Extracted): Option[String] =
+  def rootMeta(e: Extracted): Option[String] = metaOf(e, e.structure.root)
+
+  // The meta-build of the build uri, the same way.
+  def metaOf(e: Extracted, uri: URI): Option[String] =
     try e.structure.index.keyMap.get("jvmupMeta").flatMap { k =>
-      (BuildRef(e.structure.root) / SettingKey(k.asInstanceOf[AttributeKey[String]])).get(e.structure.data)
+      (BuildRef(uri) / SettingKey(k.asInstanceOf[AttributeKey[String]])).get(e.structure.data)
     }
     catch { case NonFatal(_) => None }
 }
@@ -124,13 +145,37 @@ object JvmupPlay {
         .flatMap(m => Option(m.invoke(module)).map(v => m.getName -> v.toString))
     } catch { case _: Throwable => Nil }
 
-  // json with a playVersion field holding the constants, if any.
+  // The modules of Play's components (play.sbt.PlayImport: guice, ws,
+  // filters, ...), "group:name", from the fields of its vals only: some
+  // defs throw. Scala 3 makes them static.
+  def components(loader: ClassLoader): Seq[String] =
+    try {
+      val c = Class.forName("play.sbt.PlayImport$", true, loader)
+      val module = c.getField("MODULE$").get(null)
+      c.getDeclaredFields.toSeq
+        .filter(f => classOf[ModuleID].isAssignableFrom(f.getType))
+        .flatMap { f =>
+          try {
+            f.setAccessible(true)
+            f.get(module) match {
+              case m: ModuleID => Seq(m.organization + ":" + m.name)
+              case _ => Nil
+            }
+          } catch { case _: Throwable => Nil }
+        }
+        .distinct.sorted
+    } catch { case _: Throwable => Nil }
+
+  // json with a playVersion field holding the constants and a
+  // playComponents field, if any.
   def withConstants(json: String): String = {
-    val cs = constants(getClass.getClassLoader)
+    val loader = getClass.getClassLoader
+    val cs = constants(loader)
     if (cs.isEmpty || !json.startsWith("{") || !json.endsWith("}")) json
     else
       json.stripSuffix("}") + (if (json == "{}") "" else ",") + JvmupJson.q("playVersion") + ":" +
-        JvmupJson.obj(cs.map { case (k, v) => (k, JvmupJson.q(v)) }) + "}"
+        JvmupJson.obj(cs.map { case (k, v) => (k, JvmupJson.q(v)) }) + "," + JvmupJson.q("playComponents") + ":" +
+        components(loader).map(JvmupJson.q).mkString("[", ",", "]") + "}"
   }
 }
 
