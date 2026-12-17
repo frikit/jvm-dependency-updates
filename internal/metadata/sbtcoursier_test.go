@@ -148,3 +148,75 @@ func TestSbtOldHops(t *testing.T) {
 		}
 	}
 }
+
+// sbt-scalafmt before 2.6 downloads scalafmt with scalafmt-dynamic's own
+// coursier (2.1.24): the credentials sbt-scalafmt keys to a repository go
+// with the first request and are dropped at a redirect, and at each hop
+// it picks coursier's own entries by host as written, also over HTTP,
+// never sbt's; it asks once more without credentials when a 4xx names a
+// realm it had not seen (observed with sbt 1.13.2 and sbt-scalafmt 2.5.6,
+// COURSIER_CREDENTIALS and credentials.properties, against a logging
+// repository) (#80).
+func TestScalafmtDynamicHops(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	unsetRepoEnv(t, "corp")
+	for _, tc := range []struct {
+		name, start, coursier string
+		keyed, sbtEntry       bool
+		want                  []string
+	}{
+		{"the repository's own, then nothing of sbt's after a redirect", "{A}/s1", "", true, true,
+			[]string{"A /s1 uA", "B /s1b -", "B /s1b -"}},
+		{"the repository's own, then coursier's for the target", "{A}/s1", "localhost uB:pB", true, false,
+			[]string{"A /s1 uA", "B /s1b -", "B /s1b uB"}},
+		{"coursier's for a realm, after one more request", "{B}/s4", "localhost(R2) u2:p2", false, false,
+			[]string{"B /s4 -", "B /s4 -", "B /s4 u2"}},
+		{"coursier's host with a port does not match", "{B}/s4", "{Bhost}(R2) u2:p2", false, false,
+			[]string{"B /s4 -", "B /s4 -"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			a, b, seen := hopRepos(t, hopRules)
+			r := strings.NewReplacer("{A}", a, "{B}", b, "{Bhost}", strings.TrimPrefix(b, "http://"))
+			t.Setenv("COURSIER_CREDENTIALS", r.Replace(tc.coursier))
+			repo := model.Repository{ID: "corp", URL: r.Replace(tc.start), Client: model.ClientScalafmtDynamic}
+			var creds []model.Credential
+			if tc.keyed {
+				creds = append(creds, model.Credential{RepositoryID: "corp", RepositoryURL: repo.URL, Host: strings.TrimPrefix(a, "http://"),
+					Username: "uA", Password: "pA", Client: model.ClientScalafmtDynamic, CoursierRedirects: true, Source: "sbt-scalafmt's credentials"})
+			}
+			if tc.sbtEntry {
+				creds = append(creds, model.Credential{Host: "localhost", Username: "uB", Password: "pB", Source: "sbt's credentials for host localhost", Optional: true})
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.13.2", Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: creds}})
+			c.Versions(t.Context(), repo, "org.example", "lib")
+			if got := seen(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("requests %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// credentials.properties too, and SendsCredentials counts its entries.
+	t.Run("credentials.properties", func(t *testing.T) {
+		fakeRetryClock(t)
+		unsetEnv(t, "COURSIER_CREDENTIALS")
+		_, b, seen := hopRepos(t, hopRules)
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"credentials.properties": "r.host=localhost\nr.username=u0\nr.password=p0\n"})
+		t.Setenv("COURSIER_CONFIG_DIR", dir)
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.13.2", Concurrency: 1})
+		repo := model.Repository{ID: "corp", URL: b + "/s7", Client: model.ClientScalafmtDynamic}
+		if !c.SendsCredentials(repo) {
+			t.Error("SendsCredentials: false")
+		}
+		vs, err := c.Versions(t.Context(), repo, "org.example", "lib")
+		if got, want := seen(), []string{"B /s7 -", "B /s7 u0"}; !reflect.DeepEqual(got, want) || vs == nil || err != nil {
+			t.Errorf("requests %q (%v, %v), want %q", got, vs, err, want)
+		}
+		// sbt itself does not send them.
+		if c.SendsCredentials(model.Repository{ID: "corp", URL: b + "/s7"}) {
+			t.Error("SendsCredentials for sbt's own coursier: true")
+		}
+	})
+}

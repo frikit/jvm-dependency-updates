@@ -253,9 +253,19 @@ host or with its name, gets the first of the formatted project's own
 `credentials` whose host is the repository's,
 compared as written (`CORP.example.com` is not `corp.example.com`),
 whatever their realm, with the first request, and none of the build's
-others (`COURSIER_CREDENTIALS` still apply); the Maven Central that
+others; the Maven Central that
 coursier asks by default gets none, also when `fullResolvers` lists it
-with credentials. `credentials +=` on the root project is not sent for a
+with credentials. scalafmt-dynamic's coursier (2.1.24) also picks
+coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`),
+never sbt's, at each request, as coursier does
+([redirects](repositories-and-credentials.md#redirects)): for a
+repository without credentials of its own when it answers with a 4xx,
+and for the host a redirect leads to, where the repository's own
+credentials are dropped. It compares their host, as written, with the
+URL's host, on any port, sends them over HTTP too unless they say
+`https-only=true`, and asks once more without credentials when a 4xx
+names a realm it had not seen (observed with sbt 1.13.2 and sbt-scalafmt
+2.5.6 against a local server). `credentials +=` on the root project is not sent for a
 subproject (observed with sbt 1.12.15 and sbt-scalafmt 2.5.6; with sbt
 1.11.7, credentials for `LOCALHOST` and then `localhost` sent the
 second). So a subproject whose credentials differ gets a lookup of its

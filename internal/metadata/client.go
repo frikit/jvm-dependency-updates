@@ -676,6 +676,7 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 	declared := eff == repo
 	// A mirror keeps the scope of the repository it replaces (Versions).
 	sc := c.settings.scope(repo.ID)
+	sc.scalafmt = eff.Client == model.ClientScalafmtDynamic
 	if cred, _ := c.settings.repoCredentials(eff, sc, u, declared); cred.sends() {
 		return true
 	}
@@ -959,6 +960,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if !ok {
 		sc = c.settings.scope(repo.ID)
 	}
+	sc.scalafmt = repo.Client == model.ClientScalafmtDynamic
 	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
@@ -1236,11 +1238,12 @@ type hopsKey struct{}
 
 // coursierLoop reports whether the tool reads repository repo with
 // coursier's own requests (CacheUrl): a tool that resolves with coursier,
-// and sbt for a repository it does not read through Ivy; not
-// sbt-scalafmt's scalafmt-dynamic, whose credentials are keyed to its
-// repositories.
+// and sbt for a repository it does not read through Ivy, also with
+// sbt-scalafmt's scalafmt-dynamic, which sends the credentials keyed to
+// its repository first and picks coursier's own at each hop (#80).
 func (c *Client) coursierLoop(repo model.Repository) bool {
-	return (c.settings.coursierHeld || c.settings.tool == "sbt") && repo.Client == ""
+	return (c.settings.coursierHeld || c.settings.tool == "sbt") && repo.Client == "" ||
+		c.settings.tool == "sbt" && repo.Client == model.ClientScalafmtDynamic
 }
 
 // maxCoursierHops is coursier's default maxRedirections, which counts the

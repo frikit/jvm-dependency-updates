@@ -1391,7 +1391,9 @@ again and waits too); at a challenge, the entry in hand goes, or else the
 one for that location and its realm. So in a chain from host A, which
 asks for its entry and redirects, to host B, which asks for its own, each
 gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
-2.1.3 against a local server, also for a chain back to A). Like
+2.1.3 against a local server, also for a chain back to A), and so do
+the scalafmt lookups of sbt-scalafmt before 2.6, with coursier's own
+entries ([scalafmt](supported-builds.md#scalafmt)). Like
 coursier, jvmup does not follow a redirect from `https://` to `http://`
 for these tools: the lookup fails. sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
