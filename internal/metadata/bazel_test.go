@@ -551,8 +551,8 @@ func TestBazelrcSystemFiles(t *testing.T) {
 	old := BazelrcSystemFiles
 	t.Cleanup(func() { BazelrcSystemFiles = old })
 	BazelrcSystemFiles = func() []string { return []string{filepath.Join(sys, "bazel.bazelrc")} }
-	if got, want := BazelOptions(dir, home), []string{"--repo_env=A=system", "--repo_env=A=workspace", "--repo_env=A=home"}; !slices.Equal(got, want) {
-		t.Errorf("options %q, want %q", got, want)
+	if got, _, _ := BazelOptions(dir, home); !slices.Equal(got, []string{"--repo_env=A=system", "--repo_env=A=workspace", "--repo_env=A=home"}) {
+		t.Errorf("options %q", got)
 	}
 }
 
@@ -647,26 +647,39 @@ func TestBazeliskStopFirst(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
 	t.Setenv("USE_BAZEL_FALLBACK_VERSION", "warn:a/b/c")
-	if _, err := readSettings(Options{Tool: "bazel", ProjectDir: t.TempDir(), Stop: lockStop}); err == nil || !strings.Contains(err.Error(), `invalid version "a/b/c"`) {
-		t.Errorf("without a home folder: %v", err)
+	for _, stop := range []string{lockStop, ""} {
+		s, err := readSettings(Options{Tool: "bazel", ProjectDir: t.TempDir(), Stop: stop})
+		if err == nil || !strings.Contains(err.Error(), `invalid version "a/b/c"`) || len(s.warnings) != 1 {
+			t.Errorf("without a home folder, model stop %q: %v, warnings %q", stop, err, s.warnings)
+		}
 	}
 }
 
 // After a Bazelisk stop the .bazelrc options are those of a Bazel version
-// jvmup cannot tell, not of the latest: no BAZELRC files, which Bazel
-// reads from 9.0 only (#106).
+// jvmup cannot tell, with no BAZELRC files, which Bazel reads from 9.0
+// only; latest are the latest Bazel's, and uncertain says why still others
+// may apply (#106).
 func TestBazelOptionsAfterBazeliskStop(t *testing.T) {
 	unsetEnv(t, "USE_BAZEL_FALLBACK_VERSION")
 	dir, home := t.TempDir(), t.TempDir()
 	writeFiles(t, dir, map[string]string{".bazelrc": "common --lockfile_mode=update\n", "extra.bazelrc": "common --lockfile_mode=error\n"})
 	t.Setenv("BAZELRC", "extra.bazelrc")
 	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	if got, want := BazelOptions(dir, home), []string{"--lockfile_mode=update", "--lockfile_mode=error"}; !slices.Equal(got, want) {
-		t.Errorf("Bazel 9.3.3: %q, want %q", got, want)
+	options, latest, uncertain := BazelOptions(dir, home)
+	if !slices.Equal(options, []string{"--lockfile_mode=update", "--lockfile_mode=error"}) || latest != nil || uncertain != "" {
+		t.Errorf("Bazel 9.3.3: %q, %q, %q", options, latest, uncertain)
 	}
 	t.Setenv("USE_BAZEL_VERSION", "a/b/c")
-	if got, want := BazelOptions(dir, home), []string{"--lockfile_mode=update"}; !slices.Equal(got, want) {
-		t.Errorf("after a Bazelisk stop: %q, want %q", got, want)
+	options, latest, uncertain = BazelOptions(dir, home)
+	if !slices.Equal(options, []string{"--lockfile_mode=update"}) || !slices.Equal(latest, []string{"--lockfile_mode=update", "--lockfile_mode=error"}) || uncertain != "" {
+		t.Errorf("after a Bazelisk stop: %q, %q, %q", options, latest, uncertain)
+	}
+	// A conditional import that may apply.
+	writeFiles(t, dir, map[string]string{".bazelrc": "try-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\n"})
+	t.Setenv("BAZELRC", "")
+	_, _, uncertain = BazelOptions(dir, home)
+	if !strings.HasPrefix(uncertain, filepath.Join(dir, ".bazelrc")+": try-import-if-bazel-version >=9.0.0") {
+		t.Errorf("conditional import: %q", uncertain)
 	}
 }
 

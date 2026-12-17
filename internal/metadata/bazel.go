@@ -358,13 +358,23 @@ func BazelVersion(dir, home string) (version, stop string) {
 // BazelOptions returns the options the .bazelrc files give a build of the
 // workspace dir (its always, common and build lines, configs expanded), as
 // the lookups read them. Command-line options are not seen.
-func BazelOptions(dir, home string) []string {
+//
+// When Bazelisk runs no Bazel, the Bazel version is not known (#106):
+// options are then those of a version jvmup cannot tell, latest those the
+// latest Bazel reads (BAZELRC files too), and uncertain why the files may
+// give still others, such as a conditional import ("" when they may not).
+func BazelOptions(dir, home string) (options, latest []string, uncertain string) {
 	version, stop, _ := bazelVersion(dir, home, os.LookupEnv)
-	if stop != "" {
-		// Bazelisk runs no Bazel, of a version jvmup cannot tell (#106).
-		version = bazelUnknownVersion
+	if stop == "" {
+		return loadBazelrc(dir, home, version, os.LookupEnv).args(), nil, ""
 	}
-	return loadBazelrc(dir, home, version, os.LookupEnv).args()
+	rc := loadBazelrc(dir, home, bazelUnknownVersion, os.LookupEnv)
+	latestRc := loadBazelrc(dir, home, "", os.LookupEnv)
+	uncertain = cmp.Or(rc.stop, latestRc.stop)
+	for _, prefix := range []string{"jvmup stops: ", "Bazel stops: "} {
+		uncertain = strings.TrimPrefix(uncertain, prefix)
+	}
+	return rc.args(), latestRc.args(), uncertain
 }
 
 // bazelUnknownVersion stands for a Bazel version jvmup cannot tell

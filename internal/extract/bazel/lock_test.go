@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,8 +218,12 @@ maven.install(artifacts = ["a:b:1"])
 	const slashes = `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://repo.example/bazel", could not parse version with more than one slash`
 	const notKnown = "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the Bazel version was not known when the model was exported (%s); export it again"
 	const errorMode = "common --lockfile_mode=error\n"
+	const mayRun = "jvmup stops: Bazel may run with --lockfile_mode=error (%s) and stop at a MODULE.bazel.lock of another schema, and the Bazel version was not known " +
+		"when the model was exported (%s); export it again"
 	for _, tc := range []struct {
 		name, bazeliskrc, version, rc string
+		bazelrcEnv                    string            // BAZELRC
+		files                         map[string]string // more files in the workspace
 		stop, modelStop, rje          string
 	}{
 		{name: "a fallback", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=silent:8.4.2\n", rc: errorMode,
@@ -234,11 +239,29 @@ maven.install(artifacts = ["a:b:1"])
 		// Without --lockfile_mode=error the lock file still gives the
 		// rules_jvm_external version, as for any version not known.
 		{name: "an error fallback and no error mode", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", stop: errorFallback, rje: "7.1"},
+		// Bazel 9 reads --lockfile_mode=error in the BAZELRC files, and a
+		// conditional import may give it: the model stops then too.
+		{name: "error mode in BAZELRC", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", bazelrcEnv: "extra.bazelrc", files: map[string]string{"extra.bazelrc": errorMode},
+			stop: errorFallback, modelStop: fmt.Sprintf(mayRun, "the latest Bazel reads --lockfile_mode=error in the BAZELRC files", errorFallback)},
+		{name: "update mode in BAZELRC", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", bazelrcEnv: "extra.bazelrc", files: map[string]string{"extra.bazelrc": "common --lockfile_mode=update\n"},
+			stop: errorFallback, rje: "7.1"},
+		{name: "a conditional import", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", rc: "common --lockfile_mode=off\ntry-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\n",
+			files: map[string]string{"extra.bazelrc": errorMode}, stop: errorFallback, modelStop: "conditional"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("USE_BAZEL_VERSION", tc.version)
-			p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": registry,
-				".bazelrc": tc.rc, ".bazeliskrc": tc.bazeliskrc})
+			t.Setenv("BAZELRC", tc.bazelrcEnv)
+			files := map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": registry, ".bazelrc": tc.rc, ".bazeliskrc": tc.bazeliskrc}
+			maps.Copy(files, tc.files)
+			p, _ := run(t, files)
+			if tc.modelStop == "conditional" {
+				prefix := "jvmup stops: Bazel may run with --lockfile_mode=error (the .bazelrc files may give it: " +
+					filepath.Join(p.Root, ".bazelrc") + ": try-import-if-bazel-version >=9.0.0 "
+				if p.Build.Stop != tc.stop || !strings.HasPrefix(p.Stop, prefix) || !strings.HasSuffix(p.Stop, "("+errorFallback+"); export it again") {
+					t.Errorf("stop %q, model stop %q", p.Build.Stop, p.Stop)
+				}
+				return
+			}
 			if p.Build.Stop != tc.stop {
 				t.Errorf("stop %q, want %q", p.Build.Stop, tc.stop)
 			}
