@@ -135,6 +135,16 @@ type session struct {
 	mill1 bool
 }
 
+// args are the arguments a run in dir gets for args: -i becomes the
+// build's --no-daemon once Mill refused it (mill1).
+func (s *session) args(dir string, args []string) []string {
+	if i := flagIndex(args); s != nil && s.mill1 && i >= 0 && args[i] == "-i" && optsFlag(dir) == "--no-daemon" {
+		args = slices.Clone(args)
+		args[i] = "--no-daemon"
+	}
+	return args
+}
+
 // runMill runs Mill with args in dir and returns its stdout and stderr. A
 // run that may start a daemon (args hold no flag of daemonFree) whose
 // daemon failed to launch is run once more, so that a slow start does not
@@ -147,10 +157,7 @@ func runMill(ctx context.Context, dir, bin string, log *heldLog, s *session, arg
 
 // runMillEnv is runMill with the environment env (nil: jvmup's own).
 func runMillEnv(ctx context.Context, dir, bin string, log *heldLog, s *session, env []string, args ...string) ([]byte, *tail, error) {
-	if i := flagIndex(args); s != nil && s.mill1 && i >= 0 && args[i] == "-i" && optsFlag(dir) == "--no-daemon" {
-		args = slices.Clone(args)
-		args[i] = "--no-daemon"
-	}
+	args = s.args(dir, args)
 	for attempt := 1; ; attempt++ {
 		cmd := extract.Command(ctx, dir, bin, args...)
 		cmd.Env = env

@@ -814,3 +814,18 @@ func TestVerboseLogMaskedWhenMillFailsAfterPlugin(t *testing.T) {
 		t.Errorf("warnings %q", p.Warnings)
 	}
 }
+
+// Once Mill refused -i next to the build's mill-opts --no-daemon, the
+// plugin's run gets --no-daemon, and its error names that flag (#112).
+func TestResolvedRepositoriesAfterRefusal(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
+	bin, calls := scripted(t, map[string]string{"plugin": "ERROR"})
+	_, err := resolvedRepositories(context.Background(), dir, bin, "", nil, &session{mill1: true}, false, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "mill --no-daemon --ticker false --import mvn:jvmup:jvmup-mill:") {
+		t.Errorf("error %v", err)
+	}
+	if got := callsOf(t, calls); len(got) != 1 || !strings.HasPrefix(got[0], "--no-daemon ") {
+		t.Errorf("calls %q", got)
+	}
+}

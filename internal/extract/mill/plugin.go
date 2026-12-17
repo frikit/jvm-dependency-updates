@@ -142,7 +142,8 @@ func resolvedRepositories(ctx context.Context, dir, bin, version string, log *he
 		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
 	}
 	env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
-	args := []string{noDaemon(dir, version), "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
+	// The arguments the run gets, also in an error.
+	args := s.args(dir, []string{noDaemon(dir, version), "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"})
 	_, stderr, runErr := runMillEnv(ctx, dir, bin, log, s, withEnv(os.Environ(), env), args...)
 	// What the plugin wrote is masked even when Mill failed after it; the
 	// report is then returned with the error, so that the caller knows the

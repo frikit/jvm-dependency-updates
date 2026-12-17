@@ -2,6 +2,7 @@ package mill
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -846,18 +847,26 @@ func TestUnknownVersionWithNoDaemonInMillOpts(t *testing.T) {
 // fails the probe, and --no-daemon first, the flag for the pinned 1.4.1,
 // starts its server (#112). The pin still names the version reported. The
 // build header is read when the meta-build cannot be shown, as for Mill
-// 1.0.x, since that Mill may be one, with the pin for $MILL_VERSION.
+// 1.0.x, since that Mill may be one; not when it uses $MILL_VERSION, which
+// is not known: a pin of 1.4.1 does not say which 1.0.x runs, nor does the
+// environment's MILL_VERSION.
 func TestPinWithFailedProbe(t *testing.T) {
+	const plugin = "mill-build: com.example:mill-plugin_mill1_3:0.3.0:build plugin"
 	for _, tc := range []struct {
 		name, opts string
 		mill0      bool
 		goos       string
 		noMeta     bool
+		header     string
+		plugins    []string
+		warnings   []string
 	}{
-		{"Mill 0.12 with mill-opts --no-daemon", "--no-daemon\n", true, "linux", false},
-		{"Mill 1.x", "", false, "linux", false},
-		{"Mill 1.x on Windows", "", false, "windows", false},
-		{"Mill 1.0.x", "", false, "linux", true},
+		{name: "Mill 0.12 with mill-opts --no-daemon", opts: "--no-daemon\n", mill0: true, goos: "linux"},
+		{name: "Mill 1.x", goos: "linux"},
+		{name: "Mill 1.x on Windows", goos: "windows"},
+		{name: "Mill 1.0.x", goos: "linux", noMeta: true, plugins: []string{plugin}},
+		{name: "Mill 1.0.x, header with $MILL_VERSION", goos: "linux", noMeta: true, header: "$MILL_VERSION",
+			warnings: []string{"could not read Mill build plugins: mill --meta-level 1 showNamed {mvnDeps,repositories}: exit status 1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saved := hostOS
@@ -866,9 +875,10 @@ func TestPinWithFailedProbe(t *testing.T) {
 			if tc.goos == "windows" {
 				t.Setenv("JVMUP_FAKE_BAT", "1")
 			}
+			t.Setenv("MILL_VERSION", "1.0.6")
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", ".mill-opts": tc.opts,
-				"build.mill": "//| mvnDeps:\n//| - com.example::mill-plugin::$MILL_VERSION\npackage build\n"})
+				"build.mill": "//| mvnDeps:\n//| - com.example::mill-plugin::" + cmp.Or(tc.header, "0.3.0") + "\npackage build\n"})
 			answers := map[string]string{"resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`}
 			if tc.mill0 {
 				answers["mill0"] = ""
@@ -892,11 +902,17 @@ func TestPinWithFailedProbe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.ToolVersion != "1.4.1" || len(p.Warnings) != 0 || len(p.Modules) < 3 {
+			if p.ToolVersion != "1.4.1" || !reflect.DeepEqual(p.Warnings, tc.warnings) || len(p.Modules) < 3 {
 				t.Errorf("tool version %q, warnings %q, modules %+v", p.ToolVersion, p.Warnings, p.Modules)
 			}
-			if got := slices.Contains(summarize(p), "mill-build: com.example:mill-plugin_mill1_3:1.4.1:build plugin"); got != tc.noMeta {
-				t.Errorf("plugin from the header %v, want %v: %q", got, tc.noMeta, summarize(p))
+			var plugins []string
+			for _, d := range summarize(p) {
+				if strings.HasPrefix(d, "mill-build: ") {
+					plugins = append(plugins, d)
+				}
+			}
+			if !reflect.DeepEqual(plugins, tc.plugins) {
+				t.Errorf("plugins %q, want %q", plugins, tc.plugins)
 			}
 		})
 	}

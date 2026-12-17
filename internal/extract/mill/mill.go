@@ -258,10 +258,17 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	if metaErr != nil && (launched == "" || strings.HasPrefix(launched, "1.0.")) {
 		// Mill 1.0.x fails to show the tasks a build header sets: read it,
-		// with $MILL_VERSION the version of the Mill that runs (the best
-		// guess when it is not known), as Mill puts it in, without the
-		// -jvm or -native the launcher takes off (mill script 1.4.1).
-		running := strings.TrimSuffix(strings.TrimSuffix(version, "-native"), "-jvm")
+		// with $MILL_VERSION the version of the Mill that runs, as Mill
+		// puts it in, without the -jvm or -native the launcher takes off
+		// (mill script 1.4.1). When that version is not known, a pin of
+		// 1.0.x stands for it (#44); a header that uses $MILL_VERSION is
+		// not read otherwise, since a later pin does not say that a 1.0.x
+		// runs, nor which.
+		running := launched
+		if running == "" && strings.HasPrefix(version, "1.0.") {
+			running = version
+		}
+		running = strings.TrimSuffix(strings.TrimSuffix(running, "-native"), "-jvm")
 		if header, ok := headerMetaBuild(dir, buildFile, running); ok {
 			metaValues, metaErr = header, nil
 		}
@@ -1263,7 +1270,8 @@ func readMillVersion(dir string) (version, file string) {
 // "//|" header of the build file, as the showNamed output would give them,
 // with $VAR and ${VAR} put in as Mill does. ok is false when the header
 // sets neither or cannot be read (Mill fails on it too), or a mill-build/
-// folder may set them as well.
+// folder may set them as well, or it uses $MILL_VERSION and millVersion,
+// the version of the Mill that runs, is not known ("").
 func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMessage, bool) {
 	if buildFile == "" || exists(filepath.Join(dir, "mill-build")) {
 		return nil, false
@@ -1285,8 +1293,10 @@ func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMes
 		return nil, false
 	}
 	abs, _ := filepath.Abs(dir)
-	vars := map[string]string{"PWD": abs, "PWD_URI": fileURL(abs, runtime.GOOS) + "/", "WORKSPACE": abs,
-		"MILL_VERSION": millVersion, "MILL_BIN_PLATFORM": "1"}
+	vars := map[string]string{"PWD": abs, "PWD_URI": fileURL(abs, runtime.GOOS) + "/", "WORKSPACE": abs, "MILL_BIN_PLATFORM": "1"}
+	if millVersion != "" {
+		vars["MILL_VERSION"] = millVersion
+	}
 	out := map[string]json.RawMessage{}
 	set := false
 	for _, key := range []string{depsTask, "repositories"} {
@@ -1332,6 +1342,11 @@ func interpolate(s string, vars map[string]string) (string, bool) {
 		}
 		if v, set := vars[name]; set {
 			return v
+		}
+		if name == "MILL_VERSION" {
+			// Mill's own, never the environment's: not known.
+			ok = false
+			return ""
 		}
 		v, set := os.LookupEnv(name)
 		ok = ok && set
