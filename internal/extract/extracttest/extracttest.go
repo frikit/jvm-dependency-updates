@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // buildOutputs are directories that a build tool writes into a fixture; they
@@ -27,7 +28,9 @@ var buildOutputs = map[string]bool{
 // through unchanged.
 //
 // Cleanup is best effort: a build tool daemon may still hold files in the
-// copy, and Windows does not let us remove them.
+// copy, and Windows does not let us remove them. When a go test -timeout
+// panic or a signal skips it, the copy is removed once the test process has
+// ended (testcache.RemoveAtExit).
 func CopyWithSpaces(t *testing.T, src string) string {
 	t.Helper()
 	src, err := filepath.Abs(src)
@@ -39,6 +42,10 @@ func CopyWithSpaces(t *testing.T, src string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(base) })
+	// A go test -timeout panic or a signal skips the cleanup (#60).
+	if err := testcache.RemoveAtExit(base, "."); err != nil {
+		t.Logf("%s is left if the test process ends early: %v", base, err)
+	}
 	// Build tools report canonical paths (/private/var on macOS, long names
 	// instead of RUNNER~1 on Windows).
 	if base, err = filepath.EvalSymlinks(base); err != nil {
@@ -90,14 +97,21 @@ func CopyWithSpaces(t *testing.T, src string) string {
 // ends, before the folder is removed. The stop is bounded: a child of
 // mill.bat that keeps the output open does not hold the suite.
 //
-// A go test -timeout panic skips that stop (#55). So the daemon is also
-// stopped just before the run's deadline, while a Mill command may still be
-// running (a hung one is the usual cause of the timeout), and its launcher
-// then ends with it. A daemon left some other way (a signal) stops itself
-// once no client uses it (testcache sets MILL_SERVER_TIMEOUT_MILLIS).
+// A go test -timeout panic or a signal skips that stop (#55). So the daemon
+// is also stopped once the test process has ended, and only then (#60): a
+// test still running Mill near the deadline keeps its daemon. A daemon exits
+// when its processId file (out/mill-daemon/processId in Mill 1.x) is gone,
+// also in the middle of a command (a hung one is the usual cause of the
+// timeout), and its launcher then ends with it; testcache.RemoveAtExit
+// removes that file. A daemon left some other way (both processes killed)
+// stops itself once no client uses it (testcache sets
+// MILL_SERVER_TIMEOUT_MILLIS).
 func RealMill(t *testing.T, dir, bin string) {
 	t.Setenv("MILL_OUTPUT_DIR", "")
 	os.Unsetenv("MILL_OUTPUT_DIR")
+	if err := testcache.RemoveAtExit(filepath.Join(dir, "out"), "*/processId"); err != nil {
+		t.Logf("the Mill daemon in %s is not stopped if the test process ends early: %v", dir, err)
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -107,30 +121,4 @@ func RealMill(t *testing.T, dir, bin string) {
 			t.Logf("mill shutdown in %s: %v\n%s", dir, err, out)
 		}
 	})
-	if deadline, ok := t.Deadline(); ok {
-		timer := stopBefore(deadline, filepath.Join(dir, "out"))
-		t.Cleanup(func() { timer.Stop() })
-	}
-}
-
-// deadlineMargin is how long before the go test deadline the Mill daemons
-// are stopped; at most a tenth of the time left.
-const deadlineMargin = 5 * time.Second
-
-// stopBefore stops the Mill daemons of the output folder out shortly before
-// deadline, unless the returned timer is stopped first.
-func stopBefore(deadline time.Time, out string) *time.Timer {
-	left := time.Until(deadline)
-	return time.AfterFunc(left-min(deadlineMargin, left/10), func() { stopDaemons(out) })
-}
-
-// stopDaemons stops the Mill daemons of the output folder out at once: a
-// daemon exits when its processId file (out/mill-daemon/processId in Mill
-// 1.x) is gone, also in the middle of a command, without a process to
-// start.
-func stopDaemons(out string) {
-	files, _ := filepath.Glob(filepath.Join(out, "*", "processId"))
-	for _, f := range files {
-		os.Remove(f)
-	}
 }

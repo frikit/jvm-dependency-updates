@@ -184,8 +184,17 @@ func TestPrivateCache(t *testing.T) {
 	// The private cache goes in a folder without a space, as on a machine
 	// whose temporary folder has none (TestUseFailsWithoutASafeCache).
 	base := plainDir(t)
+	saved := tempBases
 	tempBases = func() []string { return []string{base} }
-	defer func() { tempBases = func() []string { return []string{os.TempDir()} } }()
+	defer func() { tempBases = saved }()
+	// A go test -timeout panic skips done: the private cache goes once the
+	// process has ended (TestPrivateCacheAfterTimeout).
+	var registered []string
+	removeAtExit = func(dir, pattern string) error {
+		registered = append(registered, filepath.Join(dir, pattern))
+		return nil
+	}
+	defer func() { removeAtExit = RemoveAtExit }()
 	roots := map[string]func(t *testing.T) string{
 		"m2 link": func(t *testing.T) string {
 			root := plainDir(t)
@@ -242,6 +251,9 @@ func TestPrivateCache(t *testing.T) {
 			cache := env["COURSIER_CACHE"]
 			if root != "" && strings.HasPrefix(cache, root) || cache == "" || !strings.HasPrefix(env["SBT_OPTS"], "-Dsbt.coursier.home=") {
 				t.Fatalf("env %v", env)
+			}
+			if len(registered) == 0 || registered[len(registered)-1] != filepath.Dir(cache) {
+				t.Errorf("registered %q for removal at exit, want %q", registered, filepath.Dir(cache))
 			}
 			done()
 			if exists(filepath.Dir(cache)) {
@@ -354,8 +366,9 @@ func TestUseDropsCacheOptions(t *testing.T) {
 func TestUseFailsWithoutASafeCache(t *testing.T) {
 	spaced := filepath.Join(t.TempDir(), "with space")
 	mkdirs(t, spaced)
+	saved := tempBases
 	tempBases = func() []string { return []string{spaced} }
-	defer func() { tempBases = func() []string { return []string{os.TempDir()} } }()
+	defer func() { tempBases = saved }()
 	env := map[string]string{}
 	get, set := fakeEnv(env)
 	if _, err := use(filepath.Join(spaced, "root"), runtime.GOOS, get, set, noSbt); err == nil || env["COURSIER_CACHE"] != "" {
@@ -375,10 +388,11 @@ func TestRun(t *testing.T) {
 	}
 	base := filepath.Join(t.TempDir(), "with space")
 	userCacheDir = func() (string, error) { return base, nil }
+	saved := tempBases
 	tempBases = func() []string { return []string{base} }
 	defer func() {
 		userCacheDir = os.UserCacheDir
-		tempBases = func() []string { return []string{os.TempDir()} }
+		tempBases = saved
 	}()
 	t.Setenv("JVMUP_INTEGRATION", "1")
 	t.Setenv("COURSIER_CACHE", "")

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // The test binary doubles as a fake build tool, so exec tests need no shell
@@ -23,7 +24,11 @@ func TestMain(m *testing.M) {
 	case "":
 		// The developer's ~/.mavenrc stays out of the tests.
 		os.Setenv("MAVEN_SKIP_RC", "1")
-		os.Exit(m.Run())
+		code := m.Run()
+		// Ends the child process extracttest.CopyWithSpaces starts to
+		// remove its copies after a timeout (testcache.RemoveAtExit).
+		testcache.StopAtExit()
+		os.Exit(code)
 	case "fail":
 		fmt.Println("early-message")
 		os.Stdout.Write(make([]byte, 16384))
