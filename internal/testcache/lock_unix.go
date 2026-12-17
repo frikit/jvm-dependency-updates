@@ -65,7 +65,8 @@ const canClaim = true
 func claimHeld(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		// Claimed under a new name, or that cannot be told.
+		return !errors.Is(err, fs.ErrNotExist)
 	}
 	defer f.Close()
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
@@ -92,6 +93,10 @@ func recordHeld(path string) bool {
 	syscall.Flock(fd, syscall.LOCK_UN)
 	return !tryExclusive(f)
 }
+
+// childEnv is the environment of the child of RemoveAtExit: the test
+// process's own.
+func childEnv(env []string) []string { return env }
 
 // owned reports whether this user owns dir (fi) and nobody else may write
 // to it.

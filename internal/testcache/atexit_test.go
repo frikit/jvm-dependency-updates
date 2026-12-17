@@ -227,7 +227,7 @@ func TestAtExitBase(t *testing.T) {
 	if err != nil {
 		t.Skipf("no user cache folder, so the temp folder: %v", err)
 	}
-	if filepath.Dir(want) != cache {
+	if filepath.Dir(want) != filepath.Clean(cache) {
 		t.Errorf("record folder %s, want it in %s", want, cache)
 	}
 	out := filepath.Join(t.TempDir(), "base")
@@ -730,6 +730,14 @@ func TestSweepClaimWait(t *testing.T) {
 		t.Fatalf("a registration of a path the sweep is removing did not wait (%v)", err)
 	case <-time.After(300 * time.Millisecond):
 	}
+	// Meanwhile another registration of this process does not wait.
+	start = time.Now()
+	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("a registration of another path waited %v for one that waits", took)
+	}
 	release()
 	if err := <-registered; err != nil {
 		t.Error(err)
@@ -883,6 +891,131 @@ func TestInUseLinks(t *testing.T) {
 	live(link)
 	if !inUse(base, everyRecord, link) {
 		t.Error("a link that a record lists is not in use")
+	}
+}
+
+// A match may be a link to a folder elsewhere: what a record lists is
+// compared also as written and by the matches there are now (#116).
+func TestInUseLinkInMatch(t *testing.T) {
+	dir := t.TempDir()
+	out, elsewhere := filepath.Join(dir, "out"), filepath.Join(dir, "elsewhere")
+	mkdirs(t, out, elsewhere)
+	if err := os.Symlink(elsewhere, filepath.Join(out, "daemon")); err != nil {
+		t.Skipf("no links: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, "processId"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "base")
+	mkdirs(t, filepath.Join(base, "live"))
+	shared := atExitEntry{Dir: out, Pattern: "*/processId"}
+	line, _ := json.Marshal(shared)
+	if err := os.WriteFile(filepath.Join(base, "live", entriesFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !inUse(base, everyRecord, filepath.Join(out, "daemon", "processId")) {
+		t.Error("a match through a link in it, which the record lists too, is not in use")
+	}
+	if !inUse(base, everyRecord, elsewhere) {
+		t.Error("the folder a listed match leads into is not in use")
+	}
+	if !entriesOverlap(atExitEntry{Dir: elsewhere, Pattern: "."}, shared) || !entriesOverlap(shared, atExitEntry{Dir: elsewhere, Pattern: "."}) {
+		t.Error("an entry and the folder its match leads into do not overlap")
+	}
+}
+
+// Which entries a claim makes a registration wait for: those whose matches
+// may be, hold or lie in each other's (#116).
+func TestEntriesOverlap(t *testing.T) {
+	dir := t.TempDir()
+	at := func(p string) string { return filepath.Join(dir, filepath.FromSlash(p)) }
+	for _, tc := range []struct {
+		a, pa, b, pb string
+		want         bool
+	}{
+		{"out", "*/processId", "out/daemon/logs", ".", false},
+		{"out", "*/processId", "out/daemon", ".", true},
+		{"out", "*/processId", "out/daemon/processId/x", ".", true},
+		{"out", ".", "out/daemon", ".", true},
+		{"out", "a", "out", "b", true},
+		{"out", ".", "other", ".", false},
+		{"out/a", "*", "out/b", "*", false},
+	} {
+		a, b := atExitEntry{Dir: at(tc.a), Pattern: tc.pa}, atExitEntry{Dir: at(tc.b), Pattern: tc.pb}
+		if got := entriesOverlap(a, b); got != tc.want {
+			t.Errorf("entriesOverlap(%s %s, %s %s) = %v", tc.a, tc.pa, tc.b, tc.pb, got)
+		}
+		if got := entriesOverlap(b, a); got != tc.want {
+			t.Errorf("entriesOverlap(%s %s, %s %s) = %v", tc.b, tc.pb, tc.a, tc.pa, got)
+		}
+	}
+}
+
+// A record folder that cannot be read may hold a claim: a registration
+// waits for it, and then reports it (#116).
+func TestOverlappingClaimsUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file modes do not keep this user from reading")
+	}
+	base := t.TempDir()
+	locked := filepath.Join(base, "locked")
+	mkdirs(t, locked)
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	e := atExitEntry{Dir: t.TempDir(), Pattern: "."}
+	if got := overlappingClaims(base, "", e); len(got) != 1 || got[0] != locked {
+		t.Errorf("claims %v, want %s", got, locked)
+	}
+	if got := overlappingClaims(filepath.Join(base, "missing"), "", e); len(got) != 0 {
+		t.Errorf("claims %v in a folder of records not made yet", got)
+	}
+}
+
+// The child runs with the profile folder the test process started with, in
+// which its record folder is on Windows (#116).
+func TestChildEnv(t *testing.T) {
+	env := childEnv([]string{"A=1"})
+	if runtime.GOOS != "windows" {
+		if len(env) != 1 {
+			t.Errorf("env %v", env)
+		}
+		return
+	}
+	if home, err := os.UserHomeDir(); err == nil && env[len(env)-1] != "USERPROFILE="+home {
+		t.Errorf("env %v, want USERPROFILE=%s last", env, home)
+	}
+}
+
+// The user cache folder may have pattern characters in its name: the child
+// still finds its own record, and a sweep the others' (#116).
+func TestRunChildBaseWithPatternChars(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "cache[1]", atExitName)
+	mkdirs(t, base)
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target, staleTarget := t.TempDir(), t.TempDir()
+	record := func(name string, e atExitEntry) string {
+		rec := filepath.Join(base, name)
+		mkdirs(t, rec)
+		line, _ := json.Marshal(e)
+		if err := os.WriteFile(filepath.Join(rec, entriesFile), append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	stale := record("stale", atExitEntry{Dir: staleTarget, Pattern: "."})
+	old := time.Now().Add(-2 * sweepGrace)
+	os.Chtimes(stale, old, old)
+	rec := record("rec", atExitEntry{Dir: target, Pattern: "."})
+	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+	runChild(rec, strings.NewReader(string(line)+"\n{\"Done\":true}\n"), time.Millisecond)
+	for _, p := range []string{target, rec, staleTarget, stale} {
+		if exists(p) {
+			t.Errorf("kept %s", p)
+		}
 	}
 }
 

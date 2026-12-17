@@ -87,9 +87,6 @@ var atExit struct {
 	f   *os.File // its entries file, held
 	cmd *exec.Cmd
 	exe string // the copy of the test binary the child runs, if any
-	// stuck are the claims a registration waited claimWait for in vain:
-	// later registrations do not wait for them again.
-	stuck map[string]bool
 }
 
 // atExitBase is the folder of this user's test processes' record folders,
@@ -165,20 +162,30 @@ func RemoveAtExit(dir, pattern string) error {
 	}
 	line = append(line, '\n')
 	atExit.Lock()
-	defer atExit.Unlock()
 	if atExit.w == nil {
 		if err := startAtExit(); err != nil {
+			atExit.Unlock()
 			return fmt.Errorf("testcache: start the process that cleans up after this one: %w", err)
 		}
 	}
-	_, err = atExit.w.Write(line)
+	// The record first: the child removes only what it is sent, so what it
+	// removes is in the record it claims.
+	rec := ""
 	if atExit.f != nil {
+		rec = atExit.rec
 		if _, ferr := atExit.f.Write(line); ferr != nil {
-			return errors.Join(err, fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr))
+			err = fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr)
+			rec = ""
 		}
+	}
+	_, werr := atExit.w.Write(line)
+	atExit.Unlock()
+	err = errors.Join(werr, err)
+	if rec != "" {
 		// Written first: a cleanup that claims a record from now on sees
 		// this entry; one that claimed before may be removing the path.
-		err = errors.Join(err, waitClaims(filepath.Dir(atExit.rec), atExit.rec, atExitEntry{Dir: dir, Pattern: pattern}))
+		// Other registrations of this process do not wait meanwhile.
+		err = errors.Join(err, waitClaims(filepath.Dir(rec), rec, atExitEntry{Dir: dir, Pattern: pattern}))
 	}
 	return err
 }
@@ -191,42 +198,57 @@ func RemoveAtExit(dir, pattern string) error {
 // remove. Waiting for claims that list other paths would hold up every
 // registration for a cleanup's slowest removal.
 func waitClaims(base, own string, e atExitEntry) error {
-	ours, err := dirNames(e.Dir)
-	if err != nil {
-		ours = []string{filepath.Clean(e.Dir)}
-	}
 	for end := time.Now().Add(claimWait); ; time.Sleep(10 * time.Millisecond) {
-		claims := overlappingClaims(base, own, ours, e.Pattern)
+		claims := overlappingClaims(base, own, e)
 		if len(claims) == 0 {
 			return nil
 		}
-		waited := !slices.ContainsFunc(claims, func(c string) bool { return !atExit.stuck[c] })
+		stuckClaims.Lock()
+		waited := !slices.ContainsFunc(claims, func(c string) bool { return !stuckClaims.m[c] })
 		if waited || time.Now().After(end) {
-			if atExit.stuck == nil {
-				atExit.stuck = map[string]bool{}
+			if stuckClaims.m == nil {
+				stuckClaims.m = map[string]bool{}
 			}
 			for _, c := range claims {
-				atExit.stuck[c] = true
+				stuckClaims.m[c] = true
 			}
+			stuckClaims.Unlock()
 			return fmt.Errorf("testcache: %s may still be removed by a cleanup that has not finished in %v (%s)", e.Dir, claimWait, strings.Join(claims, ", "))
 		}
+		stuckClaims.Unlock()
 	}
 }
 
+// stuckClaims are the claims a registration waited claimWait for in vain:
+// later registrations do not wait for them again.
+var stuckClaims struct {
+	sync.Mutex
+	m map[string]bool
+}
+
 // overlappingClaims returns the entries files in base, other than own's,
-// whose claim a cleanup holds now and that list what may overlap the
-// matches of pattern in a folder named ours: one folder is, holds or lies
-// in what the other's pattern may match. A list that cannot be read may
-// list anything.
-func overlappingClaims(base, own string, ours []string, pattern string) []string {
+// whose claim a cleanup holds now and that list what may overlap e's
+// matches (entriesOverlap). What cannot be read in full may be such a claim:
+// the folder of records, a record folder, or an entries file.
+func overlappingClaims(base, own string, e atExitEntry) []string {
+	des, err := os.ReadDir(base)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return []string{base}
+	}
 	var claims []string
-	des, _ := os.ReadDir(base)
 	for _, de := range des {
 		rec := filepath.Join(base, de.Name())
 		if rec == own || !de.IsDir() {
 			continue
 		}
-		files, _ := os.ReadDir(rec)
+		files, err := os.ReadDir(rec)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			claims = append(claims, rec)
+			continue
+		}
 		for _, file := range files {
 			name := filepath.Join(rec, file.Name())
 			if !strings.HasPrefix(file.Name(), entriesFile) || !claimHeld(name) {
@@ -237,17 +259,70 @@ func overlappingClaims(base, own string, ours []string, pattern string) []string
 				continue
 			}
 			list, _ := readEntries(bytes.NewReader(data))
-			if err != nil || slices.ContainsFunc(list, func(t atExitEntry) bool {
-				theirs, err := dirNames(t.Dir)
-				return err != nil || slices.ContainsFunc(ours, func(o string) bool {
-					return slices.ContainsFunc(theirs, func(d string) bool { return overlaps(o, d, t.Pattern) || overlaps(d, o, pattern) })
-				})
-			}) {
+			if err != nil || slices.ContainsFunc(list, func(t atExitEntry) bool { return entriesOverlap(e, t) }) {
 				claims = append(claims, name)
 			}
 		}
 	}
 	return claims
+}
+
+// entriesOverlap reports whether a match of a may be, hold or lie in a
+// match of b, now or later: compared by their folders and patterns, and by
+// the matches there are now with links resolved (a match may be a link to
+// a folder elsewhere). When a path cannot be read, they may.
+func entriesOverlap(a, b atExitEntry) bool {
+	as, err := dirNames(a.Dir)
+	if err != nil {
+		return true
+	}
+	bs, err := dirNames(b.Dir)
+	if err != nil {
+		return true
+	}
+	for _, x := range as {
+		for _, y := range bs {
+			if dirsOverlap(x, a.Pattern, y, b.Pattern) {
+				return true
+			}
+		}
+	}
+	for _, pair := range [][2]atExitEntry{{a, b}, {b, a}} {
+		listed, err := lists(pair[1])
+		if err != nil {
+			return true
+		}
+		ms, _ := fs.Glob(os.DirFS(pair[0].Dir), pair[0].Pattern)
+		for _, m := range ms {
+			if listed(filepath.Join(pair[0].Dir, filepath.FromSlash(m))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dirsOverlap reports whether what pattern a may match in folder a and what
+// pattern b may match in folder b may be, hold or lie in each other: when a
+// is or lies in b, its matches lie there too, so when a is, holds or lies in
+// what b may match; the other way round likewise.
+func dirsOverlap(a, pa, b, pb string) bool {
+	if within(a, b) {
+		return overlaps(a, b, pb)
+	}
+	if within(b, a) {
+		return overlaps(b, a, pa)
+	}
+	return false
+}
+
+// within reports whether p is dir or lies in it.
+func within(p, dir string) bool {
+	if foldCase {
+		p, dir = strings.ToLower(p), strings.ToLower(dir)
+	}
+	_, ok := under(dir, p)
+	return ok
 }
 
 func startAtExit() error {
@@ -272,7 +347,7 @@ func startAtExit() error {
 	}
 	defer r.Close()
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), atExitEnv+"="+cmp.Or(rec, noRecord))
+	cmd.Env = append(childEnv(os.Environ()), atExitEnv+"="+cmp.Or(rec, noRecord))
 	cmd.Stdin = r
 	// No stdout or stderr: go test waits for every process that holds the
 	// test binary's.
@@ -376,7 +451,7 @@ func StopAtExit() {
 		}
 		os.Remove(atExit.rec)
 	}
-	atExit.w, atExit.rec, atExit.f, atExit.cmd, atExit.exe, atExit.stuck = nil, "", nil, nil, "", nil
+	atExit.w, atExit.rec, atExit.f, atExit.cmd, atExit.exe = nil, "", nil, nil, ""
 }
 
 // removeAfter reads what to remove from r until it closes, then removes it
@@ -499,7 +574,7 @@ func removeOwn(base, rec string, entries []atExitEntry, done bool, pause time.Du
 // sweep has claimed it.
 func claimOwn(rec string) (*os.File, error) {
 	for end := time.Now().Add(claimOwnWait); ; time.Sleep(10 * time.Millisecond) {
-		entries, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		entries := entriesFiles(rec)
 		if len(entries) == 0 {
 			return nil, fmt.Errorf("testcache: %s has no entries", rec)
 		}
@@ -510,6 +585,20 @@ func claimOwn(rec string) (*os.File, error) {
 			return nil, fmt.Errorf("testcache: %s is held", rec)
 		}
 	}
+}
+
+// entriesFiles are the entries files in rec: entriesFile, or one a cleanup
+// claimed under a new name. rec is read as it is, not as a pattern: the user
+// cache folder may have [ in its name.
+func entriesFiles(rec string) []string {
+	des, _ := os.ReadDir(rec)
+	var files []string
+	for _, de := range des {
+		if strings.HasPrefix(de.Name(), entriesFile) {
+			files = append(files, filepath.Join(rec, de.Name()))
+		}
+	}
+	return files
 }
 
 // sweep removes the record folders in base, other than own, of test
@@ -546,7 +635,7 @@ func sweep(base, own string, now time.Time) {
 		if rec == own || err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < sweepGrace {
 			continue
 		}
-		entries, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		entries := entriesFiles(rec)
 		if len(entries) == 0 {
 			os.RemoveAll(rec)
 			continue
@@ -581,12 +670,9 @@ func sweep(base, own string, now time.Time) {
 // a match of its, a folder that holds one, or what one may match later.
 // When the records or a path cannot be read in full, p counts as in use.
 func inUse(base string, counts func(rec, file string) bool, p string) bool {
-	// RemoveAll removes a link, not what it leads to.
-	parent, err := canonical(filepath.Dir(p))
-	if err != nil {
+	if _, err := pathNames(p); err != nil {
 		return true
 	}
-	p = filepath.Join(parent, filepath.Base(p))
 	des, err := os.ReadDir(base)
 	if err != nil {
 		return true
@@ -619,14 +705,8 @@ func inUse(base string, counts func(rec, file string) bool, p string) bool {
 			}
 			list, _ := readEntries(bytes.NewReader(data))
 			for _, e := range list {
-				dirs, err := dirNames(e.Dir)
-				if err != nil {
+				if listed, err := lists(e); err != nil || listed(p) {
 					return true
-				}
-				for _, dir := range dirs {
-					if overlaps(p, dir, e.Pattern) {
-						return true
-					}
 				}
 			}
 		}
@@ -634,9 +714,53 @@ func inUse(base string, counts func(rec, file string) bool, p string) bool {
 	return false
 }
 
-// dirNames are the names of dir to compare a path with: with links
-// resolved, and, when dir is a link, the link's own (a record listing the
-// same link removes the link).
+// lists returns whether removing a path would remove something that e
+// lists: a match of its, a folder that holds one, or what it may match
+// later. Paths are compared as written and with links resolved (a link is
+// what removing it takes, not what it leads to), and with the matches there
+// are now, links in them resolved too. A path that cannot be read counts.
+func lists(e atExitEntry) (func(p string) bool, error) {
+	dirs, err := dirNames(e.Dir)
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	ms, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
+	for _, m := range ms {
+		names, err := pathNames(filepath.Join(e.Dir, filepath.FromSlash(m)))
+		if err != nil {
+			return nil, err
+		}
+		matches = append(matches, names...)
+	}
+	return func(p string) bool {
+		names, err := pathNames(p)
+		if err != nil {
+			return true
+		}
+		for _, name := range names {
+			if slices.ContainsFunc(dirs, func(dir string) bool { return overlaps(name, dir, e.Pattern) }) ||
+				slices.ContainsFunc(matches, func(m string) bool { return overlaps(name, m, ".") }) {
+				return true
+			}
+		}
+		return false
+	}, nil
+}
+
+// pathNames are the names of p to compare: as written, and with the links
+// that lead to it resolved, not p itself.
+func pathNames(p string) ([]string, error) {
+	parent, err := canonical(filepath.Dir(p))
+	if err != nil {
+		return nil, err
+	}
+	return []string{filepath.Clean(p), filepath.Join(parent, filepath.Base(p))}, nil
+}
+
+// dirNames are the names of dir to compare a path with: as written, with
+// links resolved, and, when dir is a link, the link's own (a record listing
+// the same link removes the link).
 func dirNames(dir string) ([]string, error) {
 	resolved, err := canonical(dir)
 	if err != nil {
@@ -646,7 +770,7 @@ func dirNames(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{resolved, filepath.Join(parent, filepath.Base(dir))}, nil
+	return []string{filepath.Clean(dir), resolved, filepath.Join(parent, filepath.Base(dir))}, nil
 }
 
 // foldCase is whether paths that differ only in case name the same file, as

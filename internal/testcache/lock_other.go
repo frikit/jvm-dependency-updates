@@ -53,6 +53,16 @@ const canClaim = runtime.GOOS == "windows"
 // point USERPROFILE at folders of their own.
 var startHome, _ = os.UserHomeDir()
 
+// childEnv is the environment of the child of RemoveAtExit: the test
+// process's own, with the profile folder it started with, which owned takes
+// in the child too (a test may have pointed USERPROFILE elsewhere).
+func childEnv(env []string) []string {
+	if startHome == "" {
+		return env
+	}
+	return append(env, "USERPROFILE="+startHome)
+}
+
 // owned reports whether dir is in this user's profile folder, which only
 // the user may write to: Windows has no file owner os.FileInfo shows, and a
 // temp folder (TEMP) may be pointed elsewhere, such as at a shared folder.
