@@ -164,26 +164,26 @@ func TestIvyRedirectIgnoresCoursierCredentials(t *testing.T) {
 	writeFile(t, file, "r.host=localhost\nr.username=cu\nr.password=cp\nr.https-only=false\n")
 	t.Setenv("COURSIER_CREDENTIALS", file)
 	for _, tc := range []struct {
-		tool, client string
-		want         [][]string
+		tool, version, client string
+		want                  [][]string
 	}{
-		{"ant", model.ClientIvy, [][]string{nil}},
-		{"scripts", model.ClientIvy, [][]string{nil}},
-		// sbt sends none of coursier's own credentials (#44).
-		{"sbt", "", [][]string{nil}},
+		{"ant", "", model.ClientIvy, [][]string{nil}},
+		{"scripts", "", model.ClientIvy, [][]string{nil}},
+		// sbt sends none of coursier's own credentials, also not to the
+		// target of a redirect that asks for them (#44; observed with sbt
+		// 1.11.7 and 2.1.3 and COURSIER_CREDENTIALS against a logging
+		// repository, #53).
+		{"sbt", "1.11.7", "", [][]string{nil}},
+		{"sbt", "2.1.3", "", [][]string{nil}},
 		// scala-cli's coursier sends its entry for the new host once that
 		// host asks (coursier's redirect handling, entries held back)
 		// (#44).
-		{"scala-cli", "", [][]string{nil, {hexOf("cu:cp")}}},
+		{"scala-cli", "1.19.0", "", [][]string{nil, {hexOf("cu:cp")}}},
 	} {
-		t.Run(tc.tool, func(t *testing.T) {
+		t.Run(tc.tool+" "+tc.version, func(t *testing.T) {
 			target, seen := ivyRepo(t, 401, `Basic realm="R"`)
 			origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
-			version := "1.11.7"
-			if tc.tool == "scala-cli" {
-				version = "1.19.0"
-			}
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: version})
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
 			c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/", Client: tc.client}, "g", "a")
 			if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
 				t.Errorf("the target got Authorization %q, want %q first", got, tc.want)

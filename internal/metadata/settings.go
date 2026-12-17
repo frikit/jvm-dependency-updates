@@ -248,6 +248,11 @@ type settings struct {
 	// sbtCoursier are coursier's credentials an sbt build has, which sbt
 	// does not send: only for the hint of a 401 or 403.
 	sbtCoursier []coursierCredential
+	// sbtAuto are sbt's credentials (sbtHostCredential) as sbt's coursier
+	// holds them: coursier DirectCredentials for HTTP and HTTPS, held back
+	// until a repository asks and picked by URL and realm at each hop
+	// (CoursierInputsTasks.credentialsTask in sbt 1.11.7 and 2.1.3).
+	sbtAuto []coursierCredential
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -368,6 +373,13 @@ func readSettings(opts Options) (s settings, err error) {
 		// a local repository), so jvmup does not either; a 401 names them
 		// (authHint).
 		s.sbtCoursier, s.coursier, s.notes = s.coursier, nil, nil
+		for _, bc := range s.build {
+			if sbtHostCredential(bc) {
+				cc := newCoursierCredential(bc.Host, bc.Username, bc.Password, bc.Source)
+				cc.realm, cc.httpsOnly, cc.httpsOnlySet = bc.Realm, false, true
+				s.sbtAuto = append(s.sbtAuto, cc)
+			}
+		}
 	}
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
@@ -886,7 +898,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	}
 	// Realm-bound coursier entries wait for a challenge naming the realm;
 	// a tool that resolves with coursier holds them all back
-	// (coursierAfter), and so the ~/.netrc entries rules_jvm_external's
+	// (autoFor), and so the ~/.netrc entries rules_jvm_external's
 	// coursier takes after coursier's own (observed with 6.7).
 	if cc, ok := s.coursierFor(u, ""); ok && !ivyOnly && !s.coursierHeld && !sc.mixed {
 		c = cc
@@ -993,6 +1005,11 @@ func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, 
 		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
 			continue
 		}
+		// sbt's own are picked at each request, by URL and realm, by its
+		// coursier (autoFor) or Ivy (ivyFor).
+		if s.tool == "sbt" && sbtHostCredential(bc) {
+			continue
+		}
 		if bc.Client != "" && bc.Client != client || client == model.ClientScalafmtDynamic && bc.Client != client {
 			continue
 		}
@@ -1083,10 +1100,17 @@ func fromBuild(bc model.Credential) server {
 // ivyFor returns the Ivy entry for u's host (on any port) whose realm is
 // exactly realm, "" for a challenge that names none, as Ivy's
 // CredentialsStore looks up realm@host; the last of equal entries wins.
-// The realms of the host's entries are returned for messages.
+// sbt's Ivy (useCoursier := false) holds sbt's credentials and, without an
+// entry for the realm, answers with the host's entry without a realm
+// (IvyAuthenticator in sbt's Ivy 2.3.0-sbt-77cc781; observed with sbt
+// 1.11.7: an entry without a realm answered a challenge for realm R, one
+// for realm R a challenge without a realm did not) (#53). The realms of
+// the host's entries are returned for messages.
 func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realms []string) {
+	var fallback server
+	var hasFallback bool
 	for _, bc := range s.build {
-		if !bc.Ivy || bc.Empty() || !strings.EqualFold(bc.Host, u.Hostname()) {
+		if s.tool == "sbt" && !sbtHostCredential(bc) || s.tool != "sbt" && !bc.Ivy || bc.Empty() || !strings.EqualFold(bc.Host, u.Hostname()) {
 			continue
 		}
 		if !slices.Contains(realms, bc.Realm) {
@@ -1095,28 +1119,53 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 		if bc.Realm == realm {
 			cred, ok = fromBuild(bc), true
 		}
+		if bc.Realm == "" && s.tool == "sbt" {
+			fallback, hasFallback = fromBuild(bc), true
+		}
+	}
+	if !ok && hasFallback {
+		return fallback, true, realms
 	}
 	return cred, ok, realms
 }
 
-// coursierAfter returns the coursier credential a tool that resolves with
-// coursier sends after a 4xx that may ask for them: the first entry for u
-// without a realm or with the realm of the Basic challenge
-// (DirectCredentials.autoMatches).
-func (s *settings) coursierAfter(u *url.URL, realm string, sc credScope) (server, bool) {
+// sbtHostCredential reports whether bc is one of sbt's credentials
+// (sbt's allCredentials, keyed by host and realm), not one keyed to a
+// repository or written into a URL.
+func sbtHostCredential(bc model.Credential) bool {
+	return bc.RepositoryID == "" && bc.FromURL == "" && !bc.Ivy && bc.Client == "" && bc.Username != ""
+}
+
+// autoCredentials are the credentials the tool's coursier picks by URL
+// and realm (CacheUrl's autoCredentials) for a repository of scope sc:
+// sbt's own for sbt; coursier's, and after them the ~/.netrc entries of
+// rules_jvm_external's coursier (observed with 6.7), for a tool that
+// resolves with coursier.
+func (s *settings) autoCredentials(sc credScope) []coursierCredential {
+	if s.tool == "sbt" {
+		return s.sbtAuto
+	}
 	var entries []coursierCredential
 	if !sc.mixed {
 		entries = s.coursier
 	}
 	if sc.netrc == "coursier" {
-		// rules_jvm_external's coursier takes the ~/.netrc entries after
-		// coursier's own (observed with 6.7).
 		entries = append(slices.Clip(entries), s.netrcCoursier...)
 	}
-	for _, cc := range entries {
+	return entries
+}
+
+// autoFor returns the first of the tool's coursier credentials
+// (autoCredentials) that coursier's DirectCredentials.autoMatches(u,
+// realm) takes: one for u without a realm or, when the challenge names a
+// realm, with that realm. Coursier holds it back until the repository
+// asks (optional, the default of DirectCredentials) and drops it at any
+// redirect unless it passes on.
+func (s *settings) autoFor(u *url.URL, realm string, sc credScope) (server, bool) {
+	for _, cc := range s.autoCredentials(sc) {
 		if (cc.realm == "" || cc.realm == realm) && cc.matches(u) {
-			return server{Username: cc.username, Password: cc.password, source: cc.source,
-				passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
+			return server{Username: cc.username, Password: cc.password, source: cc.source, realm: cc.realm, optional: true,
+				coursierRedirects: true, passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
 		}
 	}
 	return server{}, false

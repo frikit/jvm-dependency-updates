@@ -55,9 +55,9 @@ type sbtCredential struct {
 	Password string `json:"password"`
 }
 
-// readCredentials returns the credentials in the file, matched by host as
-// sbt matches them. The realm only goes into the source text: jvmup sends
-// them with the first request. ok is false when the file exists but cannot
+// readCredentials returns the credentials in the file, one per host and
+// realm as sbt keeps them: its coursier and its Ivy pick them by URL and
+// realm at each request (#53). ok is false when the file exists but cannot
 // be read or decoded; an empty or missing file means none.
 func readCredentials(file string) (creds []model.Credential, ok bool) {
 	data, err := os.ReadFile(file)
@@ -94,9 +94,11 @@ func readCredentials(file string) (creds []model.Credential, ok bool) {
 		// Authentication: the first request goes without them, a 4xx
 		// that may ask for them gets them, and with a realm only a Basic
 		// challenge for that realm (observed with sbt 1.11.7 and 2.1.3).
+		// The same user and password for two realms are two entries: each
+		// answers its realm (#53).
 		cred := model.Credential{Host: h, Username: c.Username, Password: c.Password, Source: source, Realm: c.Realm, Optional: true}
 		if !slices.ContainsFunc(creds, func(o model.Credential) bool {
-			return o.Host == cred.Host && o.Username == cred.Username && o.Password == cred.Password
+			return o.Host == cred.Host && o.Realm == cred.Realm && o.Username == cred.Username && o.Password == cred.Password
 		}) {
 			creds = append(creds, cred)
 		}
