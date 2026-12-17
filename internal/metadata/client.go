@@ -1328,6 +1328,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			hc := repo.Client == model.ClientIvyHTTPClient
 			var hcChallenges map[string]httpClientChallenge
 			if hc {
+				// net/http drops white space at the end of a header, which
+				// HttpClient keeps in a quoted realm without its end
+				// (Basic realm="corp<space> asks for "corp "): jvmup cannot
+				// see it, and the raw header is not available (#111;
+				// observed with Ivy 2.6.0 and HttpClient 4.5.14).
 				hcChallenges = httpClientChallenges(challenges)
 				var b httpClientChallenge
 				b, basic = hcChallenges["basic"]

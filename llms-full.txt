@@ -2685,7 +2685,13 @@ own, and jvmup sends it the same way: see
   header, of a parameter given twice the last one counts, and a value runs
   to the next comma or semicolon outside quotes (`realm="p" realm="q"` is
   the realm `p realm=q`). jvmup reads them the same way (observed with Ivy
-  2.6.0 and HttpClient 4.5.14). Either way, Java reads each byte of the
+  2.6.0 and HttpClient 4.5.14), with one exception it cannot avoid: a
+  quoted realm without its end at the end of the header keeps any white
+  space after it in HttpClient (`Basic realm="corp ` asks for the entry for
+  `corp `), but Go's HTTP client drops white space at the end of every
+  header before jvmup sees it, so jvmup sends the entry for `corp`. Over
+  the JDK, and with the end quote, there is no difference: the JDK trims
+  the header, and HttpClient trims an unquoted value. Either way, Java reads each byte of the
   header as one ISO-8859-1 character, so a realm sent as the UTF-8 bytes
   of `é` asks for the entry for `Ã©`, and a realm that is empty or only
   white space (`realm=""`, `realm=" "`) asks for the entry without a

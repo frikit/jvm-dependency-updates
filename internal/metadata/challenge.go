@@ -350,7 +350,10 @@ func httpClientChallenges(values []string) map[string]httpClientChallenge {
 // quoted string without its end runs to the end of the field; a backslash
 // in quotes escapes only '"' and '\' and is kept before any other
 // character; names and values are trimmed. Checked against HttpClient
-// 4.5.14 (the realm of AuthScope) (#98).
+// 4.5.14 (the realm of AuthScope) (#98). HttpClient reads the raw header
+// line, so a quoted string without its end keeps the white space at the
+// end of the field; the values here come from net/http, which drops it, so
+// that white space is lost (#111).
 func httpClientParams(s string) httpClientChallenge {
 	out := httpClientChallenge{params: map[string]string{}, empty: true}
 	p := httpCoreCursor{s: s}
