@@ -872,7 +872,7 @@ func taskRepositories(rs []string, warnings []string) ([]model.Repository, []str
 		case redact.Refused(err):
 			warnings = append(warnings, err.Error())
 		case err == nil && u.Host != "":
-			repos = append(repos, model.Repository{ID: extract.HostID(u), URL: u.String()})
+			repos = append(repos, model.Repository{ID: extract.HostID(u), URL: redact.RepositoryURL(r, u)})
 		default:
 			repos = append(repos, model.Repository{ID: repoID(r), URL: redact.URL(r)})
 		}

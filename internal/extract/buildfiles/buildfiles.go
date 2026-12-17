@@ -3,6 +3,7 @@
 package buildfiles
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -64,14 +65,15 @@ func Repository(raw string) (model.Repository, error) {
 	if _, refused := err.(*redact.RefusedError); refused {
 		return model.Repository{}, err
 	}
+	central := ""
 	if err == nil && u.Host != "" {
-		raw = u.String()
+		raw, central = redact.RepositoryURL(raw, u), u.String()
 	} else {
 		// Not a URL with a host: there is no userinfo to keep, but text
 		// shaped like one is still redacted.
 		raw = redact.URL(raw)
 	}
-	if strings.TrimSuffix(raw, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
+	if strings.TrimSuffix(cmp.Or(central, raw), "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
 		return model.MavenCentral, nil
 	}
 	return model.Repository{ID: strings.TrimSuffix(raw, "/"), URL: raw}, nil

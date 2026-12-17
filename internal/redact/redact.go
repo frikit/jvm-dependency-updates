@@ -125,6 +125,20 @@ func (e *RefusedError) Error() string {
 		"percent-encode the URL (%2F for / and %40 for @, in a password or a path) or give the credentials as JVMUP_REPO_<ID>_USERNAME and _PASSWORD"
 }
 
+// RepositoryURL is u, which Repository read from raw, as a string with
+// raw's scheme as written: url.Parse takes the scheme in lower case, and
+// coursier before 2.1.27 sends no credentials to a URL whose scheme is not
+// written in lower case, so the lookups need it as the build writes it
+// (#120).
+func RepositoryURL(raw string, u *url.URL) string {
+	s := u.String()
+	raw = strings.TrimSpace(raw)
+	if i := strings.IndexByte(raw, ':'); i > 0 && strings.EqualFold(raw[:i], u.Scheme) && strings.HasPrefix(s, u.Scheme+":") {
+		return raw[:i] + s[len(u.Scheme):]
+	}
+	return s
+}
+
 // Repository parses raw, a repository URL read from a build, for lookups.
 // It returns the URL as net/url reads it, host included, without user
 // information: https://host/path@v2 keeps host. A URL with an @ that

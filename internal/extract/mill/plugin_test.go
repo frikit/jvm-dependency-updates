@@ -847,3 +847,15 @@ func TestResolvedRepositoriesAfterRefusal(t *testing.T) {
 		t.Errorf("calls %q", got)
 	}
 }
+
+// Repositories keep their scheme as written, from the repositories task
+// and from the plugin (#120).
+func TestRepositoryWrittenScheme(t *testing.T) {
+	repos, _ := taskRepositories([]string{"HTTP://repo.example/m2/"}, nil)
+	if len(repos) != 1 || repos[0].URL != "HTTP://repo.example/m2/" {
+		t.Errorf("task: %+v", repos)
+	}
+	if r, _, _, ok := modelRepository(pluginRepo{Type: "maven", Root: "HTTP://repo.example/m2"}); !ok || r.URL != "HTTP://repo.example/m2" {
+		t.Errorf("plugin: %+v", r)
+	}
+}

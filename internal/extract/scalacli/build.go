@@ -299,7 +299,7 @@ func (b *build) repository(v string, src *model.Source) {
 	case redact.Refused(err):
 		b.warnings = append(b.warnings, fmt.Sprintf("%s: %v", where, err))
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
-		b.addRepo(model.Repository{ID: extract.HostID(u), URL: u.String()})
+		b.addRepo(model.Repository{ID: extract.HostID(u), URL: redact.RepositoryURL(v, u)})
 		if user, password, _, ok := buildfiles.RawUserinfo(v); ok {
 			b.credentials = append(b.credentials, model.Credential{RepositoryID: extract.HostID(u), Host: strings.ToLower(u.Host),
 				Username: user, Password: password, Source: "the repository URL at " + where})

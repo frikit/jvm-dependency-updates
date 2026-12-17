@@ -141,7 +141,7 @@ func modelRepository(r pluginRepo) (repo model.Repository, label, w string, ok b
 			if strings.TrimSuffix(u.String(), "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
 				return model.MavenCentral, "", "", true
 			}
-			return model.Repository{ID: extract.HostID(u), URL: u.String()}, "", "", true
+			return model.Repository{ID: extract.HostID(u), URL: redact.RepositoryURL(r.Root, u)}, "", "", true
 		case err == nil && u.Scheme == "file":
 			return model.Repository{ID: repoID(r.Root), URL: redact.URL(r.Root)}, "", "", true
 		}
@@ -187,7 +187,7 @@ func ivyRepository(r pluginRepo) (repo model.Repository, label, w string, ok boo
 	case redact.Refused(err):
 		return repo, label, err.Error(), false
 	case err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "":
-		return model.Repository{ID: extract.HostID(u), URL: u.String(), Layout: layout}, "", "", true
+		return model.Repository{ID: extract.HostID(u), URL: redact.RepositoryURL(root, u), Layout: layout}, "", "", true
 	}
 	return repo, label, "the Mill Ivy repository " + label + " uses a URL scheme jvmup cannot fetch; it is not searched", false
 }
