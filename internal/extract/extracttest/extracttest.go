@@ -107,9 +107,10 @@ func CopyWithSpaces(t *testing.T, src string) string {
 // when its processId file (out/mill-daemon/processId in Mill 1.x) is gone,
 // also in the middle of a command (a hung one is the usual cause of the
 // timeout), and its launcher then ends with it; testcache.RemoveAtExit
-// removes that file. A daemon left some other way (both processes killed)
-// stops itself once no client uses it (testcache sets
-// MILL_SERVER_TIMEOUT_MILLIS).
+// removes that file. A daemon left some other way stops itself once no
+// client uses it (testcache sets MILL_SERVER_TIMEOUT_MILLIS); when the test
+// process and that child are both killed, a later test process's child
+// removes the file too.
 func RealMill(t *testing.T, dir, bin string) {
 	t.Setenv("MILL_OUTPUT_DIR", "")
 	os.Unsetenv("MILL_OUTPUT_DIR")
