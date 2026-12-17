@@ -32,28 +32,37 @@ var identifier = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 // them, and their values are no secret.
 var projectOwnProperties = map[string]bool{"version": true, "group": true, "description": true, "status": true, "buildDir": true}
 
+// versionNumber matches a version number: numbers joined by dots, then
+// qualifiers of letters and digits (1.9.0-RC1, 3.3.0.RELEASE,
+// 1.0.0-alpha.1+build.5, 2.0.21-jre8), each letters, then digits, or
+// both. A Gradle property that a Groovy build script names bare and that
+// holds one (kotlin_version=2.0.21) is no secret.
+var versionNumber = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)+(?:[-+._](?:[A-Za-z]+[0-9]*|[0-9]+))*$`)
+
 // includeBuildRead matches includeBuild("path") in a settings script, with
 // or without parentheses or file(…).
 var includeBuildRead = regexp.MustCompile(`\bincludeBuild\s*\(?\s*(?:file\s*\(\s*)?["']([^"'$\n]+)["']`)
 
 // maskBuildReads takes as secrets the values that the build code of the
-// Gradle build in roots[0] reads by name (extract.ReadNames,
+// Gradle builds in builds reads by name (extract.ReadNames,
 // gradlePropertyRead and delegatedPropertyRead, and the bare names of
 // Gradle properties in Groovy build scripts): the build scripts and
-// buildSrc of each of roots (the build, then included builds outside it)
-// and of the builds their settings scripts include by a literal path
-// (includedBuilds), with all the Groovy, Kotlin and Java sources of an
-// included build, such as its convention plugins, and the init scripts of
-// the Gradle user home. It is for a Gradle run that failed or was stopped
-// before the init script wrote the credentials Gradle resolved, which then
-// cannot be masked one by one. Values come from the environment, from the
-// gradle.properties files of each build (its own, as Gradle reads them)
-// and of the Gradle user home, the systemProp. entries of the root build's
-// and the user home's, from ORG_GRADLE_PROJECT_<name>, and from the -D
-// options of GRADLE_OPTS, JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
-// org.gradle.jvmargs.
-func maskBuildReads(roots ...string) {
-	root := roots[0]
+// buildSrc of each of builds (the main build in root, then included builds
+// outside it; or only the included builds that failed after the main
+// build reported) and of the builds their settings scripts include by a
+// literal path (includedBuilds), with all the Groovy, Kotlin and Java
+// sources of an included build, such as its convention plugins, and the
+// init scripts of the Gradle user home. It is for a Gradle run that failed
+// or was stopped before the init script wrote the credentials Gradle
+// resolved for those builds, which then cannot be masked one by one.
+// Values come from the environment, from the gradle.properties files of
+// each build (its own, as Gradle reads them) and of the Gradle user home,
+// the systemProp. entries of the main build's and the user home's, from
+// ORG_GRADLE_PROJECT_<name>, and from the -D options of GRADLE_OPTS,
+// JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and org.gradle.jvmargs.
+// A value that holds no secret, such as a version number, is left out
+// (extract.MaskValues).
+func maskBuildReads(root string, builds ...string) {
 	userHome := os.Getenv("GRADLE_USER_HOME")
 	if userHome == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -111,9 +120,13 @@ func maskBuildReads(roots ...string) {
 			return nil
 		})
 	}
-	builds := includedBuilds(roots)
-	for i, r := range builds {
-		walk(r, i > 0)
+	mainBuild := filepath.Clean(root)
+	if real, err := filepath.EvalSymlinks(mainBuild); err == nil {
+		mainBuild = real
+	}
+	builds = includedBuilds(builds)
+	for _, b := range builds {
+		walk(b, b != mainBuild)
 	}
 	if userHome != "" {
 		read(filepath.Join(userHome, "init.gradle"))
@@ -173,8 +186,19 @@ func maskBuildReads(roots ...string) {
 	}
 
 	// The Gradle properties read: by a literal name, and those with a
-	// value that a Groovy build script names.
-	names := slices.Clone(gradleProps)
+	// value that a Groovy build script names, but for a value that is a
+	// version number (kotlin_version=2.0.21 for "$kotlin_version").
+	var values []string
+	valuesOf := func(name string) []string {
+		vs := slices.Clone(gradleValues[name])
+		if v, ok := os.LookupEnv("ORG_GRADLE_PROJECT_" + name); ok {
+			vs = append(vs, v)
+		}
+		return vs
+	}
+	for _, name := range gradleProps {
+		values = append(values, valuesOf(name)...)
+	}
 	candidates := slices.Collect(maps.Keys(gradleValues))
 	for _, kv := range os.Environ() {
 		if k, _, ok := strings.Cut(kv, "="); ok {
@@ -185,15 +209,12 @@ func maskBuildReads(roots ...string) {
 	}
 	for _, name := range candidates {
 		if words[name] && !projectOwnProperties[name] {
-			names = append(names, name)
+			for _, v := range valuesOf(name) {
+				if !versionNumber.MatchString(v) {
+					values = append(values, v)
+				}
+			}
 		}
-	}
-	var values []string
-	for _, name := range names {
-		if v, ok := os.LookupEnv("ORG_GRADLE_PROJECT_" + name); ok {
-			values = append(values, v)
-		}
-		values = append(values, gradleValues[name]...)
 	}
 	extract.MaskValues(values...)
 }

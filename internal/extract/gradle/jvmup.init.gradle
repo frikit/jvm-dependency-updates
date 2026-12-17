@@ -583,7 +583,20 @@ def proxyProperties() {
 def configuredSettings = null
 def projectRepositories = []
 def exported = false
-gradle.beforeSettings { settings -> configuredSettings = settings }
+gradle.beforeSettings { settings ->
+    configuredSettings = settings
+    // An included build or buildSrc that Gradle starts to configure: one
+    // that then writes no export did not report its credentials when Gradle
+    // fails, and jvmup masks what its build files read by name.
+    if (nested) {
+        try {
+            def out = new File(System.getProperty('jvmup.out'))
+            new File(out.parentFile, 'started-' + settings.settingsDir.canonicalPath.md5() + '.json')
+                .setText(JsonOutput.toJson([dir: settings.settingsDir.absolutePath]), 'UTF-8')
+        } catch (Throwable ignored) {
+        }
+    }
+}
 gradle.afterProject { project ->
     try {
         projectRepositories << project.repositories << project.buildscript.repositories

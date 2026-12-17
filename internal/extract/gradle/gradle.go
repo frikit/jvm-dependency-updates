@@ -89,16 +89,29 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// still have printed a secret, which it read from the environment, a
 	// system property or a Gradle property. A stopped run may have stopped
 	// in an included build that only jvmup's :help configures, after the
-	// main build reported: its directory is read too.
-	unreported := runErr != nil && (ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile)))
-	if unreported {
-		roots := []string{root}
-		if main, err := readExport(output); err == nil {
-			for _, b := range main.extras.IncludedBuilds {
-				roots = append(roots, b.Dir)
+	// main build reported: its directory is read too. When Gradle failed
+	// after the main build wrote the proxy file (it reported, or wrote the
+	// credentials of a build that failed while Gradle configured it), an
+	// included build or buildSrc that Gradle had started to configure and
+	// that wrote no export reported nothing (its settings script failed
+	// while Gradle configured the main build's settings, or a build that
+	// only jvmup's :help configures failed): what those read is masked,
+	// but not what the main build reads.
+	var unreported string
+	if runErr != nil {
+		if ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile)) {
+			roots := []string{root}
+			if main, err := readExport(output); err == nil {
+				for _, b := range main.extras.IncludedBuilds {
+					roots = append(roots, b.Dir)
+				}
 			}
+			maskBuildReads(root, roots...)
+			unreported = extract.UnreportedNote("Gradle", ctx.Err() != nil)
+		} else if names, dirs := unreportedBuilds(tmp); len(dirs) > 0 {
+			maskBuildReads(root, dirs...)
+			unreported = extract.UnreportedBuildsNote("Gradle", false, strings.Join(names, ", "))
 		}
-		maskBuildReads(roots...)
 	}
 	var tail extract.Tail
 	var sinks io.Writer = &tail
@@ -108,9 +121,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := held.Replay(sinks, runErr != nil); err != nil {
 		return nil, fmt.Errorf("pass on Gradle's output: %w", err)
 	}
-	if unreported {
-		io.WriteString(sinks, extract.UnreportedNote("Gradle", ctx.Err() != nil))
-	}
+	io.WriteString(sinks, unreported)
 	if runErr != nil && ctx.Err() != nil {
 		runErr = ctx.Err()
 	}

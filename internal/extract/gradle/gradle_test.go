@@ -229,6 +229,83 @@ func TestStoppedInForcedIncludedBuild(t *testing.T) {
 	}
 }
 
+// Gradle failed after the main build wrote the proxy file, and an
+// included build that Gradle had started to configure wrote no export: what
+// its build files read is masked and the log says that it had not reported,
+// whether the main build's export was written (kept, with a warning) or
+// not (the export fails, and its error is masked too) (#101).
+func TestUnreportedIncludedBuild(t *testing.T) {
+	const secret = "Incl-Valu3-101"
+	for _, exported := range []bool{true, false} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		dir, included, userHome := t.TempDir(), t.TempDir(), t.TempDir()
+		writeFile(t, filepath.Join(dir, "settings.gradle"), "includeBuild '"+filepath.ToSlash(included)+"'\n")
+		writeFile(t, filepath.Join(included, "build.gradle"), "println System.getenv('JVMUP_T_INCLUDED_PW')\n")
+		t.Setenv("GRADLE_USER_HOME", userHome)
+		t.Setenv("JVMUP_T_INCLUDED_PW", secret)
+		t.Setenv("JVMUP_FAKE_FILE", "started-0123.json")
+		model := ""
+		if exported {
+			data, _ := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "root": dir, "modules": []map[string]string{{"name": ":"}},
+				"includedBuilds": []map[string]string{{"name": "incl", "dir": included}}, "forcedBuilds": []string{"incl"}})
+			model = string(data)
+		}
+		t.Setenv("JVMUP_FAKE_MODEL", model)
+		started, _ := json.Marshal(map[string]string{"dir": included})
+		command := fakeTool(t, "credentials", "> Configure project :incl\n"+secret+"\n", string(started))
+		var log bytes.Buffer
+		p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command, Log: &log})
+		name := "included build incl"
+		if !exported {
+			name = "included build " + filepath.Base(included)
+		}
+		note := "jvmup: Gradle failed before " + name + " reported the repository credentials it resolved"
+		if exported {
+			if err != nil || len(p.Warnings) == 0 {
+				t.Errorf("exported: project %+v, error %v", p, err)
+			}
+		} else if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), note) {
+			t.Errorf("error %v", err)
+		}
+		if l := log.String(); strings.Contains(l, secret) || !strings.Contains(l, note) {
+			t.Errorf("exported %v: log %q", exported, l)
+		}
+	}
+}
+
+// The builds that Gradle started to configure and that wrote no export,
+// named as the main build's export names them, else after their
+// directory, or buildSrc (#101).
+func TestUnreportedBuilds(t *testing.T) {
+	out, base := t.TempDir(), t.TempDir()
+	done, renamed, other, buildSrc := filepath.Join(base, "done"), filepath.Join(base, "renamed"), filepath.Join(base, "other"), filepath.Join(base, "app", "buildSrc")
+	write := func(name string, v any) {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(out, name), string(data))
+	}
+	for i, d := range []string{done, renamed, other, buildSrc} {
+		write(fmt.Sprintf("started-%d.json", i), map[string]string{"dir": d})
+	}
+	write("started-bad.json", map[string]string{})
+	write("model.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": base, "modules": []map[string]string{{"name": ":"}},
+		"includedBuilds": []map[string]string{{"name": "lib", "dir": renamed}}})
+	write("nested-0.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": done, "modules": []map[string]string{{"name": ":"}}})
+	names, dirs := unreportedBuilds(out)
+	if want := []string{"included build lib", "included build other", "buildSrc"}; !slices.Equal(names, want) {
+		t.Errorf("names %q, want %q", names, want)
+	}
+	if want := []string{renamed, other, buildSrc}; !slices.Equal(dirs, want) {
+		t.Errorf("dirs %q, want %q", dirs, want)
+	}
+	if names, dirs := unreportedBuilds(t.TempDir()); names != nil || dirs != nil {
+		t.Errorf("no started builds: %q %q", names, dirs)
+	}
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -834,7 +911,9 @@ func TestIntegrationComposite(t *testing.T) {
 // Gradle properties read without a call (by project, a bare Groovy name,
 // properties["x"]), from gradle.properties or ORG_GRADLE_PROJECT_. The
 // project's own properties (version=, group=) are no secret, nor are the
-// sources of the root build or a property no build code names.
+// sources of the root build, a property no build code names, or a version
+// number that a Groovy script names bare (#101); one it reads by a literal
+// name is masked, as is a bare one that only starts like a version.
 func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
@@ -842,10 +921,12 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	t.Setenv("GRADLE_USER_HOME", userHome)
 	root := filepath.Join(base, "app")
 	files := map[string]string{
-		"app/settings.gradle.kts":                       "pluginManagement { includeBuild(\"build-logic\") }\nincludeBuild(\"../lib\")\nincludeBuild(\"missing\")\n",
-		"app/gradle.properties":                         "version=1.2.3-76\ngroup=com.example.app76\nkotlinPw=Kotlin-Valu3-76\nunusedPw=Unused-Valu3-76\n",
-		"app/build.gradle.kts":                          "val kotlinPw: String by project\nval s = properties[\"indexedPw\"] + findProperty(\"optsPw\")\n",
-		"app/legacy.gradle":                             "repositories { maven { credentials { password = groovyPw; username = \"${envUser}\" } } }\nversion = version\ngroup = group\n",
+		"app/settings.gradle.kts": "pluginManagement { includeBuild(\"build-logic\") }\nincludeBuild(\"../lib\")\nincludeBuild(\"missing\")\n",
+		"app/gradle.properties": "version=1.2.3-76\ngroup=com.example.app76\nkotlinPw=Kotlin-Valu3-76\nunusedPw=Unused-Valu3-76\n" +
+			"kotlin_version=2.0.21\nguava_version=33.3.1-jre\npwLikeVersion=1.2-AnyLongPassw0rd\nexplicitVersion=4.5.6.7\n",
+		"app/build.gradle.kts": "val kotlinPw: String by project\nval s = properties[\"indexedPw\"] + findProperty(\"optsPw\")\n",
+		"app/legacy.gradle": "repositories { maven { credentials { password = groovyPw; username = \"${envUser}\" } } }\nversion = version\ngroup = group\n" +
+			"println \"$kotlin_version $guava_version $pwLikeVersion ${findProperty('explicitVersion')}\"\n",
 		"app/src/main/kotlin/App.kt":                    "fun main() { System.getenv(\"JVMUP_T_APP_ENV\") }\n",
 		"app/build-logic/settings.gradle.kts":           "rootProject.name = \"build-logic\"\n",
 		"app/build-logic/src/main/kotlin/Convention.kt": "val token = System.getenv(\"JVMUP_T_CONVENTION\")\n",
@@ -867,9 +948,9 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	t.Setenv("GRADLE_OPTS", "-Dorg.gradle.project.optsPw=Opts-Valu3-76")
-	maskBuildReads(root)
-	in := "Opts-Valu3-76 Kotlin-Valu3-76 Groovy-Valu3-76 Indexed-Valu3-76 Env-User-Valu3-76 Lib-Valu3-76 Nested-Valu3-76 Convention-Valu3-76 Nested-Prop-76 | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76"
-	want := "*** *** *** *** *** *** *** *** *** | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76"
+	maskBuildReads(root, root)
+	in := "Opts-Valu3-76 Kotlin-Valu3-76 Groovy-Valu3-76 Indexed-Valu3-76 Env-User-Valu3-76 Lib-Valu3-76 Nested-Valu3-76 Convention-Valu3-76 Nested-Prop-76 1.2-AnyLongPassw0rd 4.5.6.7 | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76 2.0.21 33.3.1-jre"
+	want := "*** *** *** *** *** *** *** *** *** *** *** | 1.2.3-76 com.example.app76 Unused-Valu3-76 App-Valu3-76 2.0.21 33.3.1-jre"
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -903,7 +984,7 @@ func TestMaskBuildReadsLinkedIncludedBuild(t *testing.T) {
 		t.Skip("no symbolic links here:", err)
 	}
 	t.Setenv("JVMUP_T_LINKED", "Linked-Valu3-76")
-	maskBuildReads(filepath.Join(base, "app"))
+	maskBuildReads(filepath.Join(base, "app"), filepath.Join(base, "app"))
 	if got := redact.Values("Linked-Valu3-76"); got != "***" {
 		t.Errorf("got %q", got)
 	}
