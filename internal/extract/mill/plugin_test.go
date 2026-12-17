@@ -806,7 +806,8 @@ func TestVerboseLogMaskedWhenMillFailsAfterPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := log.String(); strings.Contains(l, pass) || !strings.Contains(l, "resolve read ***\n") {
+	// The plugin reported: no note says it did not (#76).
+	if l := log.String(); strings.Contains(l, pass) || !strings.Contains(l, "resolve read ***\n") || strings.Contains(l, "jvmup: Mill") {
 		t.Errorf("log %q", l)
 	}
 	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "could not read the repositories Mill resolves with") {

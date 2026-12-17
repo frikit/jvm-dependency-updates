@@ -103,7 +103,8 @@ type pluginAuth struct {
 // also for jvmup export, which keeps none of them. With meta, it also
 // returns those of the meta-build, whose repositories task (read with
 // --meta-level 1) is metaRepos. version is the Mill version that runs, ""
-// when it is not known (see noDaemon).
+// when it is not known (see noDaemon). When Mill fails after the plugin
+// reported, the report comes with the error.
 //
 // --import resolves the plugin from the meta-build's repositories, so a
 // temporary Maven repository holding it goes in front of the coursier
@@ -143,14 +144,18 @@ func resolvedRepositories(ctx context.Context, dir, bin, version string, log *he
 	env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
 	args := []string{noDaemon(dir, version), "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, runErr := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
-	// What the plugin wrote is masked even when Mill failed after it.
+	// What the plugin wrote is masked even when Mill failed after it; the
+	// report is then returned with the error, so that the caller knows the
+	// plugin reported.
 	data, err := os.ReadFile(output)
 	var out pluginOutput
+	var reported *pluginOutput
 	if err == nil && json.Unmarshal(data, &out) == nil {
 		registerSecrets(&out)
+		reported = &out
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), runErr, redact.Text(stderr.Tail(30)))
+		return reported, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), runErr, redact.Text(stderr.Tail(30)))
 	}
 	if err != nil {
 		return nil, err
