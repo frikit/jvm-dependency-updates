@@ -2711,7 +2711,7 @@ changed between its versions:
 | coursier | Tools | Asked again | Waits |
 |---|---|---|---|
 | 2.0.15 to 2.1.10 | sbt 1.5 to 1.10.4 (earlier sbt taken as the same), scala-cli up to 1.5.0, Pants up to 2.30, rules_jvm_external before 6.7 | a TLS failure, 3 more times | none |
-| 2.1.13 to 2.1.24, 2.1.25-M13 to M19 | sbt 1.10.5 to 1.13.1, Mill 1.0.x, scala-cli 1.5.1 to 1.10, Pants 2.31 and later, rules_jvm_external 6.7 and later | nothing | |
+| 2.1.13 to 2.1.24, 2.1.25-M13 to M19 | sbt 1.10.5 to 1.13.1, sbt-scalafmt's scalafmt-dynamic under any sbt, Mill 1.0.x, scala-cli 1.5.1 to 1.10, Pants 2.31 and later, rules_jvm_external 6.7 and later | nothing | |
 | 2.1.25-M20 to M24 | Mill 1.1.0 to 1.1.6, scala-cli 1.11 to 1.13 | HTTP 5xx | 10 ms, doubling; coursier without end, jvmup 5 attempts |
 | 2.1.25-M25 | sbt 2.0.0, scala-cli 1.14 | HTTP 5xx; a refused or reset connection, a TLS failure | 5 attempts: 10, 20, 40, 80 ms |
 | 2.1.25-M26 | sbt 2.0.1 to 2.0.9, Mill 1.1.7 to 1.1.10, scala-cli 1.15 to 1.17 | as M25, and HTTP 429 | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
