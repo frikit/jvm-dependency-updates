@@ -1278,7 +1278,11 @@ URL`. Give it credentials the repository
 accepts another way, such as `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`
 (many repositories take a token as the password of Basic authentication)
 or, for Maven, an `<httpHeaders>` header of its `settings.xml` server; or
-check the build itself rather than the saved model. Where the lookups put the query is
+check the build itself rather than the saved model. When jvmup has such
+credentials for the repository (from any source above, or those of a
+`settings.xml` mirror that stands in for it), the lookup may succeed with
+them, so there is no such reason: a dependency the repository lacks is
+missing. Where the lookups put the query is
 the tool's, observed on the wire with `?access_token=T&x=1`:
 
 | Tool | The query in the URLs asked for |
@@ -1348,7 +1352,11 @@ up to the next one: it is refused when an `@` follows it there, unless an
 apostrophe opened it and closes it after a host name with a dot (a port
 allowed) and a path, so that
 `https://repo.example/m2?next='https://download.example:8443/m2'&to=ops@example.com`
-is searched.
+is searched. The warning names such a repository as declared, without the
+userinfo of the URL in it
+(`repository https://repo.example/m2?next=https://cdn.example/m2 is not searched: a URL in its path or query has user information`),
+and asks you to percent-encode that URL, which then goes as a credential
+parameter (above).
 A refused plugin repository is not replaced by the library repositories
 either: when it was the module's only plugin repository, its plugins and
 build dependencies are unchecked with the reason, and the model keeps it
@@ -1407,10 +1415,19 @@ masked when it leaves a quote open, or when a quote opened the option and
 what follows its value is not another JVM option (`"-Dp.password=a" "b"`):
 the JVM refuses both. The JVM also splits these variables at line breaks
 and prints them as they are, so the lines after the `Picked up` line that
-start with an option belong to it too, as do lines of whitespace alone
-between them (held back in the same way); a line of the variable that
-starts with anything else cannot be told from the output that follows,
-and is read as ordinary text. In a query, an apostrophe is part of a
+start with an option belong to it too, as do lines that hold an option
+after other words (`foo "-Dp.password=first`: with
+`-XX:+IgnoreUnrecognizedVMOptions` the JVM reads such a line, checked with
+JDK 21 and 25) and lines of whitespace alone between them (held back in
+the same way). An option there is a word that starts with `-` and a
+letter, or `--` and a letter, quotes left out (`-D`, `-X`, `--add-opens`;
+not `---` or `-1`). A message that names an option is not such a line:
+one that starts with `[`, or has a level (`warning`, `warn`, `error`,
+`note`, `info`, `severe`, `fatal`, `debug`, `trace`, `caution`, in any
+case) and `: ` before the option (`[info] ...`,
+`WARNING: Use --enable-native-access=...`), so an apostrophe in it holds
+back no output. A line of the variable that holds no option cannot be told from
+the output that follows, and is read as ordinary text. In a query, an apostrophe is part of a
 credential's value (`?token=first'second`), unless one opened the URL
 (`'https://…?token=…'`): then the last one before whitespace closes it.
 
@@ -1439,15 +1456,32 @@ they are). It reads them before the build tool runs:
   `org.gradle.jvmargs`, and the project's `.mvn/jvm.config`,
   `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts` and
   `.mill-opts`;
+* the values of environment variables whose name holds `password`,
+  `passwd`, `passphrase`, `secret`, `token` or `apikey`
+  (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
 
 and, once the build is read, the build's own credentials and the
-userinfo and query credentials of its repository URLs. Gradle's output
-with `-v` is held until jvmup has read the credentials Gradle resolved for
-the build's repositories (for `jvmup export` too), then passed on without
-them. Each is masked as written, percent-encoded (upper- or lower-case hex)
+userinfo and query credentials of its repository URLs. Gradle's and sbt's
+output with `-v` is held until jvmup has read the credentials the tool
+resolved for the build's repositories and the proxy passwords of its JVM
+(for `jvmup export` too, whose model keeps none of them), then passed on
+without them; so is the end of that output an error quotes. A password
+that build code takes from a source jvmup does not read
+(`sys.env("CORP_PW")`, `System.getenv(...)`) is masked that way. A Gradle
+build that fails while Gradle configures it (its settings script or a
+project's build script throws) still gives the credentials of the
+repositories configured by then. An sbt build that fails while sbt loads
+it (a setting that throws) gives none: jvmup's plugin only runs once the
+build has loaded, so a password the build printed before that is not
+masked (seen with sbt 1.9.9 and 2.1.1), unless jvmup knows it another way,
+such as from an environment variable named like a password (above). Each is masked as written,
+percent-encoded (upper- or lower-case hex)
 and percent-decoded (a query value with `+` as a space too),
-escaped as JSON, in base64, and as the Basic authentication of its user,
-and a value on several lines by each of its lines. A value shorter than 6
+escaped as JSON, in base64, and as the Basic authentication of its user
+(of `token:` for a token given as the user alone) in each charset a build tool sends it in (UTF-8; ISO-8859-1, as Maven 3.9
+and later and Ivy send it, with `?` for a character above U+00FF, and as
+Gradle does, with `?` for U+0080 to U+009F too; and US-ASCII with `?` for
+every other character), and a value on several lines by each of its lines. A value shorter than 6
 bytes is left alone, since it would mask ordinary words, and so is a
 `${...}` placeholder.
 
