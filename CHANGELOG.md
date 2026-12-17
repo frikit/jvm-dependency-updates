@@ -6,6 +6,44 @@ change behaviour.
 
 ## Unreleased
 
+## 0.31.0 — 2026-12-17
+
+### Fixed
+
+- Ant: a shared class loader (`loaderref`, or `ant.reuse.loader`) is made by
+  the first definition in the order Ant runs: top-level definitions (also in
+  a top-level `<sequential>`) first, then targets in run order (`depends`
+  first, only targets that run, `if`/`unless`, `extensionOf`, imported
+  targets the main file overrides skipped, included and nested included
+  targets by their prefixed names). Before, definitions in targets counted in
+  document order, also in targets that never run (#70).
+- Ant: when the definition that makes Ivy's shared loader has no Ivy on its
+  class path, and neither Ant's class path nor a jar's manifest `Class-Path`
+  has it, jvmup warns that Ant cannot define the Ivy tasks and the build
+  fails (#70).
+- Maven: `${user.home}`, `${maven.multiModuleProjectDirectory}` and
+  `${session.rootDirectory}` in `-s`/`-gs` (from `MAVEN_ARGS`,
+  `MAVEN_CONFIG` or `.mvn/maven.config`) are expanded only for Maven 3.9.2
+  and later, as Maven does; older versions take them as written (#70).
+- Maven: on Unix, quotes in `MAVEN_ARGS` group words and are removed for
+  Maven 3.10.1 and later 3.x, as their `mvn` script does; earlier versions,
+  Maven 4.0.0-rc-7 and `MAVEN_CONFIG` still split at every space (#70).
+- Maven: under a JAR-based wrapper, `.mvn/jvm.config` is read for every
+  Maven version, also before 3.3.1, as `mvnw` reads it itself (#70).
+- Repositories read through Ivy over the JDK (Ant, Groovy Grape, sbt with
+  `useCoursier := false`): a `305 Use Proxy` is followed as
+  `HttpURLConnection` follows it, once through the host of its `Location`,
+  without the answered credentials or the repository's own headers; and up
+  to 20 redirects are followed, or `http.maxRedirects` from
+  `JAVA_TOOL_OPTIONS`, instead of 10 (#70).
+
+### Changed
+
+- Maven: `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` in
+  `.mvn/jvm.config` are replaced only for Maven 3.10.0 and later run by its
+  own `mvn` script; Maven before 3.10.0 and a JAR-based wrapper's `mvnw`
+  pass them as written, and jvmup now reads them that way (#70).
+
 ## 0.30.0 — 2026-12-17
 
 ### Fixed
