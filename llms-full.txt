@@ -4151,7 +4151,9 @@ Without an exact version and without `--lockfile_mode=error`, jvmup
 takes the `bazel_dep`, with a warning, for a lock file that no Bazel the
 selector can mean reads: one without `lockFileVersion`, or, for a
 Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
-release of Bazel N that jvmup knows. For another it keeps the lock file's
+release of Bazel N that jvmup knows, and for `latest` or no version at
+all, than the newest release jvmup knows (`bazelbuild/` before a version
+is Bazel's own, as for Bazelisk). For another it keeps the lock file's
 version and, when that is above the `bazel_dep`, warns that it cannot
 tell whether Bazel reads the lock file.
 `jvmup export` records each of these lock file stops in the model as
