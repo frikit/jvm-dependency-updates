@@ -271,18 +271,27 @@ func TestRunChildForeignRecord(t *testing.T) {
 }
 
 // The record folder is only this user's: a sweep removes what the records
-// in it list.
+// in it list. Without one, the child still cleans up after the test
+// process; only a sweep cannot.
 func TestRemoveAtExitForeignBase(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("the temp folder is the user's own on Windows")
+		t.Skip("folder permissions do not say who may write on Windows")
 	}
 	base := useBase(t)
 	mkdirs(t, base)
 	if err := os.Chmod(base, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := RemoveAtExit(t.TempDir(), "."); err == nil {
-		t.Fatal("no error for a record folder others may write to")
+	dir := t.TempDir()
+	if err := RemoveAtExit(dir, "."); err != nil {
+		t.Fatal(err)
+	}
+	if atExit.rec != "" || len(records(t, base)) != 0 {
+		t.Fatalf("a record %q in a folder others may write to", atExit.rec)
+	}
+	StopAtExit()
+	if exists(dir) {
+		t.Fatal("kept what was registered")
 	}
 }
 

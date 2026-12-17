@@ -1,6 +1,7 @@
 package testcache
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,60 +141,77 @@ func RemoveAtExit(dir, pattern string) error {
 		}
 	}
 	_, err = atExit.w.Write(line)
-	if _, ferr := atExit.f.Write(line); ferr != nil {
-		err = errors.Join(err, fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr))
+	if atExit.f != nil {
+		if _, ferr := atExit.f.Write(line); ferr != nil {
+			err = errors.Join(err, fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr))
+		}
 	}
 	return err
 }
 
-func startAtExit() (err error) {
-	base := atExitBase()
-	if err := ownFolder(base); err != nil {
-		return err
-	}
-	rec, err := os.MkdirTemp(base, "")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			os.RemoveAll(rec)
-		}
-	}()
-	f, err := holdRecord(filepath.Join(rec, entriesFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			f.Close()
-		}
-	}()
+func startAtExit() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if copyTestBinary {
-		if exe, err = copyFile(exe, rec); err != nil {
-			return err
+	// Without a record (its folder is not this user's own, or cannot be
+	// made) the child still cleans up after this process, from the test
+	// binary itself; only a later sweep cannot.
+	rec, f := newRecord()
+	if rec != "" && copyTestBinary {
+		if copied, err := copyFile(exe, rec); err == nil {
+			exe = copied
 		}
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
+		dropRecord(rec, f)
 		return err
 	}
 	defer r.Close()
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), atExitEnv+"="+rec)
+	cmd.Env = append(os.Environ(), atExitEnv+"="+cmp.Or(rec, noRecord))
 	cmd.Stdin = r
 	// No stdout or stderr: go test waits for every process that holds the
 	// test binary's.
 	if err := cmd.Start(); err != nil {
 		w.Close()
+		dropRecord(rec, f)
 		return err
 	}
 	atExit.w, atExit.rec, atExit.f, atExit.cmd = w, rec, f, cmd
 	return nil
+}
+
+// noRecord is the atExitEnv value of a child without a record.
+const noRecord = "-"
+
+// newRecord makes this process's record folder and holds its entries file;
+// "" and nil when it cannot.
+func newRecord() (string, *os.File) {
+	base := atExitBase()
+	if ownFolder(base) != nil {
+		return "", nil
+	}
+	rec, err := os.MkdirTemp(base, "")
+	if err != nil {
+		return "", nil
+	}
+	f, err := holdRecord(filepath.Join(rec, entriesFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND)
+	if err != nil {
+		os.RemoveAll(rec)
+		return "", nil
+	}
+	return rec, f
+}
+
+func dropRecord(rec string, f *os.File) {
+	if f != nil {
+		f.Close()
+	}
+	if rec != "" {
+		os.RemoveAll(rec)
+	}
 }
 
 // ownFolder makes dir, a folder only this user may write to, and checks
@@ -239,13 +257,15 @@ func StopAtExit() {
 	if atExit.w == nil {
 		return
 	}
-	atExit.f.Close()
+	if atExit.f != nil {
+		atExit.f.Close()
+	}
 	atExit.w.Write([]byte(`{"Done":true}` + "\n"))
 	atExit.w.Close()
 	atExit.cmd.Wait()
 	// The child removed the record, but on Windows not the copy it ran,
 	// which Windows may hold a moment after the child has ended.
-	for end := time.Now().Add(2 * time.Second); os.RemoveAll(atExit.rec) != nil && time.Now().Before(end); {
+	for end := time.Now().Add(2 * time.Second); atExit.rec != "" && os.RemoveAll(atExit.rec) != nil && time.Now().Before(end); {
 		time.Sleep(50 * time.Millisecond)
 	}
 	atExit.w, atExit.rec, atExit.f, atExit.cmd = nil, "", nil, nil

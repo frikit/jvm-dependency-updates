@@ -45,16 +45,21 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, err == nil
 }
 
+// startHome is the user's profile folder when the process started: tests
+// point USERPROFILE at folders of their own.
+var startHome, _ = os.UserHomeDir()
+
 // owned reports whether dir is in this user's profile folder, which only
 // the user may write to: Windows has no file owner os.FileInfo shows, and a
 // temp folder (TEMP) may be pointed elsewhere, such as at a shared folder.
 func owned(dir string, _ os.FileInfo) bool {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := startHome
+	if home == "" {
 		return false
 	}
 	// Long names for short ones (RUNNER~1), and links resolved.
-	if home, err = filepath.EvalSymlinks(home); err != nil {
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
 		return false
 	}
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {

@@ -1,6 +1,7 @@
 package gradle
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"io/fs"
@@ -52,8 +53,8 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	// JVM options of the developer's that would point Gradle at another
 	// Gradle user home or daemon registry, the developer's own.
 	for _, name := range []string{"GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"} {
-		if opts := os.Getenv(name); withoutGradleHomes(name, opts) != opts {
-			t.Setenv(name, withoutGradleHomes(name, opts))
+		if opts := os.Getenv(name); withoutGradleHomes(name, opts, runtime.GOOS) != opts {
+			t.Setenv(name, withoutGradleHomes(name, opts, runtime.GOOS))
 		}
 	}
 	// A daemon that is left anyway stops itself after a minute.
@@ -135,11 +136,12 @@ var gradleHomeProperties = []string{"-Dgradle.user.home=", "-Dorg.gradle.daemon.
 
 // withoutGradleHomes drops the options that choose a Gradle user home or
 // daemon registry from the JVM options in the environment variable name,
-// each whole argument, the others kept as written (#72). Gradle's start
-// script splits GRADLE_OPTS and JAVA_OPTS as xargs does (gradleArgs); the
-// JVM splits the others (testcache.WithoutProperties).
-func withoutGradleHomes(name, opts string) string {
-	if name != "GRADLE_OPTS" && name != "JAVA_OPTS" {
+// each whole argument, the others kept as written (#72). Gradle's Unix
+// start script splits GRADLE_OPTS and JAVA_OPTS as xargs does
+// (gradleArgs); gradle.bat leaves them to the JVM, which splits the others
+// too (testcache.WithoutProperties).
+func withoutGradleHomes(name, opts, goos string) string {
+	if goos == "windows" || name != "GRADLE_OPTS" && name != "JAVA_OPTS" {
 		return testcache.WithoutProperties(opts, gradleHomeProperties...)
 	}
 	var kept []string
@@ -214,13 +216,16 @@ func gradleArgs(opts string) []gradleArg {
 // as one argument and -Da=b\"c as -Da=b"c (#72).
 func TestWithoutGradleHomes(t *testing.T) {
 	for _, tc := range []struct{ name, opts, want string }{
+		// gradle.bat: a backslash is a path separator.
+		{"GRADLE_OPTS windows", `-Dfoo=C:\a\ -Dgradle.user.home=C:\g`, `-Dfoo=C:\a\`},
 		{"GRADLE_OPTS", `-Dfoo="a   b" "-Dgradle.user.home=/x y" -Dorg.gradle.daemon.registry.base=/r -Xmx1g`, `-Dfoo="a   b" -Xmx1g`},
 		{"GRADLE_OPTS", `-Dgradle.user.home=/my\ home -Xmx1g`, `-Xmx1g`},
 		{"JAVA_OPTS", `-Da=b\"c -Dorg.gradle.daemon.registry.base=/r`, `-Da=b\"c`},
 		{"GRADLE_OPTS", `-Dfoo="a   b"`, `-Dfoo="a   b"`},
 		{"JAVA_TOOL_OPTIONS", `-Dfoo="a   b"  "-Dgradle.user.home=/x y"`, `-Dfoo="a   b"`},
 	} {
-		if got := withoutGradleHomes(tc.name, tc.opts); got != tc.want {
+		name, goos, _ := strings.Cut(tc.name, " ")
+		if got := withoutGradleHomes(name, tc.opts, cmp.Or(goos, "linux")); got != tc.want {
 			t.Errorf("%s=%q: got %q, want %q", tc.name, tc.opts, got, tc.want)
 		}
 	}
