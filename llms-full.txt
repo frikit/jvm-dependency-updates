@@ -2077,7 +2077,8 @@ corp.pass-on-redirect=false
   server). Coursier before 2.1.27 also sends an entry only to a URL
   whose scheme is written `http` or `https`, in lower case (it compares
   the scheme as written; 2.1.27 ignores its case): a repository declared
-  `HTTP://repo.example/` gets none, and jvmup does the same, after a
+  `HTTP://repo.example/` gets none, and jvmup does the same (the exports
+  keep the scheme as written), after a
   redirect with the `Location`'s scheme, and says so in the 401 (observed
   with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
   their `DirectCredentials`). Every coursier compares the host in the same case:
@@ -2720,7 +2721,9 @@ case, and the export keeps it: an entry for `Repo.Example` does not go to
 why (observed with sbt 1.13.1 and 1.13.2). The coursier of sbt before
 1.13.2 and of sbt 2 before 2.1.1 also sends an entry only to a URL whose
 scheme is written `http` or `https`, in lower case: a resolver declared
-`HTTP://repo.example/` gets none, and jvmup does the same and says so in
+`HTTP://repo.example/` gets none, and jvmup does the same, for the
+entries of sbt's credentials files too when the model has none of the
+build's (Ivy takes them), and says so in
 the 401 (observed with sbt 1.9.9, which sends none there, and 1.13.2, which
 does). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
@@ -4817,7 +4820,8 @@ scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
 an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 from
 Pants 2.18, 2.1.24 from 2.31, older 2.0 and 2.1.0 milestones before 2.18;
 from each release's source up to 2.34); `jvmup export` records it as
-`coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
+`coursierVersion`, so `check --model` uses it too, and a model without it
+takes the default of its Pants version. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the
