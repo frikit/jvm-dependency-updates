@@ -6,6 +6,33 @@ change behaviour.
 
 ## Unreleased
 
+## 0.20.0 — 2026-12-17
+
+### Changed
+
+- Every `WWW-Authenticate` and `Proxy-Authenticate` header is read with
+  one RFC 9110 challenge parser. Where a build tool reads a header
+  differently, that is a rule on top of the parser's result (#56).
+
+### Fixed
+
+- Maven (native transport), Leiningen, the Clojure CLI, JBang and Bazel's
+  gradle resolver: a 401 or a 407 is read as Apache HttpClient 4.5 reads
+  it. Only a header that starts with `Basic` and white space counts, even
+  when the challenge is malformed (checked with Maven 3.10.3). So
+  `Negotiate, Basic realm="p"` in one header, `Basic="x"` and
+  `Digest realm="p", Basic = "x"` get no credentials, while
+  `Basic realm="p` without its end quote does (#56).
+- Bazel's maven resolver: a 401 or a 407 is read as the JDK's HttpClient
+  reads it (checked with JDK 21 and 25). The first key of a header value
+  must be `Basic`: `Negotiate, Basic`, `, Basic`, `Basic;x` and
+  `Basic=x=y` get nothing, while `Basic="x"` and a tab after `Basic` do.
+  UTF-8 is used when the Basic challenge that the JDK answers asks for it
+  (#56).
+- Bazel's maven and gradle resolvers: after a redirect, the 401 of the
+  URL that answered gets the `~/.netrc` entry of that URL's host. The URL
+  that redirected gets nothing (#56).
+
 ## 0.19.0 — 2026-12-17
 
 ### Changed
