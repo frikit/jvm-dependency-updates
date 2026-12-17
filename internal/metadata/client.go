@@ -618,8 +618,8 @@ func (c *Client) Warnings() []string {
 // SendsCredentials reports whether the lookups in repository repo send
 // credentials, from any source jvmup reads (JVMUP_REPO_<ID>_*, settings.xml
 // servers, the build's credentials, Ivy's, coursier, sbt and ~/.netrc
-// entries for its host, the user information of its URL as the tool sends
-// it), or those of a mirror that stands in for it, as getOnce picks them; a
+// entries for its host, ~/.netrc as Bazel reads it, the user information
+// of its URL as the tool sends it), or those of a mirror that stands in for it, as getOnce picks them; a
 // credential held back until the repository asks (a realm, Ivy's, a tool
 // that resolves with coursier) counts too.
 func (c *Client) SendsCredentials(repo model.Repository) bool {
@@ -636,7 +636,9 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 		return false
 	}
 	declared := eff == repo
-	if cred, _ := c.settings.repoCredentials(eff, u, declared); cred.sends() {
+	// A mirror keeps the scope of the repository it replaces (Versions).
+	sc := c.settings.scope(repo.ID)
+	if cred, _ := c.settings.repoCredentials(eff, sc, u, declared); cred.sends() {
 		return true
 	}
 	// Ivy over the JDK answers a 401 with the entry for its realm.
@@ -646,9 +648,17 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 		}
 	}
 	// coursier's entries with a realm answer the challenge that names it;
-	// a tool that resolves with coursier holds back all of them.
+	// a tool that resolves with coursier holds back all of them, and the
+	// ~/.netrc entries of rules_jvm_external's coursier (coursierAfter).
 	if !c.settings.noMavenSettings(eff) {
-		for _, cc := range c.settings.coursier {
+		var entries []coursierCredential
+		if !sc.mixed {
+			entries = c.settings.coursier
+		}
+		if sc.netrc == "coursier" {
+			entries = append(slices.Clip(entries), c.settings.netrcCoursier...)
+		}
+		for _, cc := range entries {
 			if (cc.realm != "" || c.settings.coursierHeld) && cc.matches(u) {
 				return true
 			}

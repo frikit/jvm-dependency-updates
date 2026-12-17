@@ -231,3 +231,33 @@ func TestSendsCredentials(t *testing.T) {
 		}
 	}
 }
+
+// A Bazel repository whose installs read ~/.netrc gets its entry, held
+// until the repository asks: rules_jvm_external's coursier and its maven
+// and gradle resolvers (#45). One whose installs do not read it gets none.
+func TestSendsCredentialsBazelNetrc(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeFiles(t, home, map[string]string{".netrc": "machine netrc.example login nu password netrc-pass-52\n"})
+	for _, tc := range []struct {
+		resolver, mode string
+		want           bool
+	}{
+		{"coursier", "coursier", true},
+		{"maven", "resolver", true},
+		{"coursier", "", false},
+		{"maven", "", false},
+	} {
+		build := &model.BuildConfig{}
+		if tc.mode != "" {
+			build.BazelNetrc = map[string]string{"corp": tc.mode}
+		}
+		c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), Build: build, BazelResolver: tc.resolver})
+		if got := c.SendsCredentials(model.Repository{ID: "corp", URL: "https://netrc.example/m2"}); got != tc.want {
+			t.Errorf("%s resolver, netrc %q: %v", tc.resolver, tc.mode, got)
+		}
+	}
+}
