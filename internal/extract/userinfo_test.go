@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // The user information of repository URLs moves to the build's
@@ -283,6 +284,38 @@ func TestMoveUserinfoQueryCredentialMarker(t *testing.T) {
 	if !m.RepositoriesIncompleteLibrariesOnly {
 		t.Error("the library reason is not marked as the library list's alone")
 	}
+	// With other credentials for a repository, such as JVMUP_REPO_<ID>_*,
+	// the lookup may succeed: it gives no reason, the other one does (#52).
+	var again model.Project
+	if err := json.Unmarshal(data, &again); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	MoveUserinfo(&again)
+	QueryReasons(&again, func(r model.Repository) bool {
+		asked = append(asked, r.ID)
+		return r.ID == "corp"
+	})
+	m = again.Modules[0]
+	if m.RepositoriesIncomplete != "" || !strings.Contains(m.PluginRepositoriesIncomplete, "repository plugins") || !slices.Contains(asked, "corp") || !slices.Contains(asked, "plugins") {
+		t.Errorf("with credentials for corp: reasons %q, %q; asked %q", m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete, asked)
+	}
+	// A model saved with the reason (an export that could not keep the
+	// token) loses it too; another reason stays (#52).
+	withReasons := model.Project{Modules: []model.Module{
+		{Name: "a", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?x=1", QueryCredentials: "access_token"}},
+			PluginRepositories: []model.Repository{{ID: "plugins", URL: "https://plugins.example.com/m2", QueryCredentials: "Token"}}},
+		{Name: "b", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?x=1", QueryCredentials: "access_token"}},
+			RepositoriesIncomplete: "the build could not list them all"},
+	}}
+	withReasons.Modules[0].RepositoriesIncomplete, withReasons.Modules[0].RepositoriesIncompleteLibrariesOnly = queryReason(withReasons.Modules[0].Repositories[0]), true
+	withReasons.Modules[0].PluginRepositoriesIncomplete = queryReason(withReasons.Modules[0].PluginRepositories[0])
+	MoveUserinfo(&withReasons)
+	QueryReasons(&withReasons, func(model.Repository) bool { return true })
+	if a, b := withReasons.Modules[0], withReasons.Modules[1]; a.RepositoriesIncomplete != "" || a.RepositoriesIncompleteLibrariesOnly || a.PluginRepositoriesIncomplete != "" ||
+		b.RepositoriesIncomplete != "the build could not list them all" {
+		t.Errorf("saved reasons: %+v, %+v", a, b)
+	}
 }
 
 // A query parameter whose value is a URL with credentials of its own
@@ -307,11 +340,38 @@ func TestMoveUserinfoNestedURLInQuery(t *testing.T) {
 	}
 	// Raw user information in the nested URL: the repository is left out,
 	// as for any URL whose @ may have moved its host, and no output has
-	// the password.
+	// the password. (The values above, known now, would mask it whole.)
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
 	p := &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://u:S3CR3T1@cdn.example.com/m2"}}}}}
 	MoveUserinfo(p)
 	if data, _ := json.Marshal(p); strings.Contains(string(data), "S3CR3T1") || len(p.Modules[0].Repositories) != 0 {
 		t.Errorf("raw nested user information: %s", data)
+	}
+	// The warning and the reason name the repository as declared, not the
+	// URL in its query (#52).
+	if got := p.Modules[0].RepositoriesIncomplete; got != "jvmup did not search repository https://repo.example.com/m2?next=https://cdn.example.com/m2: a URL in its path or query has user information" {
+		t.Errorf("reason %q", got)
+	}
+	if len(p.Warnings) != 1 || !strings.HasPrefix(p.Warnings[0], "repository https://repo.example.com/m2?next=https://cdn.example.com/m2 is not searched") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+	p = &model.Project{Modules: []model.Module{{Name: "app", PluginRepositories: []model.Repository{
+		{ID: "a", URL: "https://a.example.com/m2?next=https://u:S3CR3T1@cdn.example.com/m2"},
+		{ID: "b", URL: "https://b.example.com/m2?next=https://u:S3CR3T1@cdn.example.com/m2"}}}}}
+	MoveUserinfo(p)
+	if got := p.Modules[0].PluginRepositoriesIncomplete; got != "jvmup did not search plugin repositories https://a.example.com/m2?next=https://cdn.example.com/m2, "+
+		"https://b.example.com/m2?next=https://cdn.example.com/m2: URLs in their paths or queries have user information" {
+		t.Errorf("plugin reason %q", got)
+	}
+	// Refused for different reasons: each URL with its own.
+	p = &model.Project{Modules: []model.Module{{Name: "app", PluginRepositories: []model.Repository{
+		{ID: "a", URL: "https://a.example.com/m2?next=https://u:S3CR3T1@cdn.example.com/m2"},
+		{ID: "b", URL: "https://u:12/S3CR3T1@b.example.com/m2"}}}}}
+	MoveUserinfo(p)
+	if got := p.Modules[0].PluginRepositoriesIncomplete; got != "jvmup did not search plugin repositories https://a.example.com/m2?next=https://cdn.example.com/m2 "+
+		"(a URL in its path or query has user information), https://b.example.com/m2 (a password in its URL may have changed its host)" {
+		t.Errorf("mixed plugin reason %q", got)
 	}
 	p = &model.Project{Modules: []model.Module{{Name: "app", Repositories: []model.Repository{{ID: "corp", URL: "https://repo.example.com/m2?next=https://cdn.example.com/m2?x=1"}}}}}
 	MoveUserinfo(p)

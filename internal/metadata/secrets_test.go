@@ -34,11 +34,16 @@ func TestRegisterSecrets(t *testing.T) {
 	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "envRepoPw1")
 	t.Setenv("JVMUP_REPO_CORP_USERNAME", "envUser")
 	t.Setenv("JAVA_TOOL_OPTIONS", `-"D"x.password="tool opts1"`)
+	// Variables that build code may read: masked even when the build
+	// fails before its credentials are known (#52); others are not.
+	t.Setenv("CORP_DEPLOY_PASSWORD", "envVarPw52")
+	t.Setenv("NEXUS_API_TOKEN", "envVarTok52")
+	t.Setenv("JVMUP_TEST_PLAIN_52", "plainValue52")
 	for _, tool := range []string{"maven", "gradle", "bazel"} {
 		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: tool,
 			Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "b", Username: "u", Password: "buildPw1"}}}})
 	}
-	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1"
+	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52"
 	if got := redact.Text(all); strings.Trim(strings.ReplaceAll(got, "***", ""), " ") != "" {
 		t.Errorf("%q", got)
 	}
@@ -46,7 +51,7 @@ func TestRegisterSecrets(t *testing.T) {
 	if got := redact.Text(base64.StdEncoding.EncodeToString([]byte("envUser:envRepoPw1"))); got != "***" {
 		t.Errorf("Basic of JVMUP_REPO_CORP_*: %q", got)
 	}
-	for _, kept := range []string{"someone1", "${env.JVMUP_UNSET_VARIABLE}"} {
+	for _, kept := range []string{"someone1", "${env.JVMUP_UNSET_VARIABLE}", "plainValue52"} {
 		if got := redact.Text(kept); got != kept {
 			t.Errorf("%q", got)
 		}
