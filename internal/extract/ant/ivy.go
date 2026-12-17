@@ -466,7 +466,9 @@ func (s *ivySettings) credential(file string, n *node) {
 		}
 		values[attr] = v
 	}
-	host := strings.ToLower(strings.TrimSpace(values["host"]))
+	// Ivy keys its entries by the host as written, case and all
+	// (CredentialsStore), and looks a URL's host up that way (#111).
+	host := strings.TrimSpace(values["host"])
 	if host == "" || values["username"] == "" {
 		return
 	}

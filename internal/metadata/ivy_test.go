@@ -276,6 +276,43 @@ func TestIvyHostCase(t *testing.T) {
 	}
 }
 
+// A redirect to the same host in another case asks Ivy again, for the
+// entry of that host as written (#111).
+func TestIvyHostCaseRedirect(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := strings.Cut(r.Host, ":")
+		auth := basicHex(r.Header.Get("Authorization"))
+		mu.Lock()
+		seen = append(seen, host+" "+auth)
+		mu.Unlock()
+		switch {
+		case host == "LocalHost" && auth == hexOf("u:p"):
+			http.Redirect(w, r, "http://localhost:"+strings.Split(r.Host, ":")[1]+r.URL.Path, http.StatusFound)
+		case host == "localhost" && auth == hexOf("v:p"):
+			w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+		default:
+			w.Header().Set("WWW-Authenticate", `Basic realm="b"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	entries := []model.Credential{
+		{Host: "LocalHost", Realm: "b", Username: "u", Password: "p", Ivy: true, Source: "ivysettings.xml"},
+		{Host: "localhost", Realm: "b", Username: "v", Password: "p", Ivy: true, Source: "ivysettings.xml"},
+	}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: entries}})
+	vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://LocalHost:" + port + "/m2/", Client: model.ClientIvy}, "g", "a")
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || len(vs) != 1 || !slices.Contains(seen, "localhost "+hexOf("v:p")) {
+		t.Errorf("versions %v, %v; requests %q", vs, err, seen)
+	}
+}
+
 // Ivy answers a proxy's 407 its own way. Over the JDK, IvyAuthenticator
 // gives -Dhttp.proxyUser and -Dhttp.proxyPassword, for http and https
 // repositories, which the JDK sends only in answer to a Basic challenge it
@@ -326,7 +363,11 @@ func TestIvyProxyCredentials(t *testing.T) {
 		{name: "HttpClient: no entry for the repository's host", client: model.ClientIvyHTTPClient, challenge: plain,
 			entries: func(h string) []model.Credential { return []model.Credential{proxyEntry(h, "proxy")} }, want: []string{""}, note: "only requests to a host it has <credentials> for"},
 		{name: "HttpClient: another realm", client: model.ClientIvyHTTPClient, challenge: plain,
-			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "other")} }, want: []string{""}},
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "other")} }, want: []string{""}, note: "and the realm of its Basic challenge"},
+		{name: "HttpClient CONNECT: another realm", client: model.ClientIvyHTTPClient, scheme: "https", challenge: plain,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "other")} }, want: []string{"CONNECT "}, note: "and the realm of its Basic challenge"},
+		{name: "HttpClient: Digest answered", client: model.ClientIvyHTTPClient, challenge: `Digest realm="proxy", nonce="n"` + "\n" + plain,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "proxy")} }, want: []string{""}, note: "when it can answer its Digest challenge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A proxy that asks takes nothing but tc.accept.

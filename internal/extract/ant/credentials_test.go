@@ -32,7 +32,8 @@ func TestIvyCredentials(t *testing.T) {
 		{"none", map[string]string{"ivysettings.xml": `<ivysettings><resolvers><ibiblio name="c" m2compatible="true"/></resolvers></ivysettings>`}, nil, nil},
 		{"no settings file", map[string]string{}, nil, nil},
 		// One per realm and host, the last; Ivy picks one by the
-		// challenge's realm (#43).
+		// challenge's realm (#43). Hosts are kept as written: Ivy keys
+		// them case and all (#111).
 		{"literal and properties, last per realm and host", map[string]string{
 			"ivy.properties": "corp.pass=" + ivySecret + "\n",
 			"ivysettings.xml": `<ivysettings>
@@ -48,7 +49,8 @@ func TestIvyCredentials(t *testing.T) {
   <credentials username="nohost" passwd="x"/>
 </ivysettings>`}, []model.Credential{
 			inRealm(cred("repo.example.com", "old", "old", "ivysettings.xml"), "Old"),
-			inRealm(cred("repo.example.com", "reader", ivySecret, "ivysettings.xml"), "Artifactory Realm"),
+			inRealm(cred("repo.example.com", "first", "first", "ivysettings.xml"), "Artifactory Realm"),
+			inRealm(cred("Repo.Example.com", "reader", ivySecret, "ivysettings.xml"), "Artifactory Realm"),
 			cred("repo.example.com", "any", "any", "ivysettings.xml"),
 			cred("other.example.com", "nopass", "", "ivysettings.xml"),
 		}, nil},

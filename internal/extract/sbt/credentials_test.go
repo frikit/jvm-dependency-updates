@@ -48,7 +48,7 @@ func TestReadCredentials(t *testing.T) {
 			{"host":"","realm":"x","username":"w","password":"q"},
 			{"host":"b.example.com","realm":"x","username":"","password":"q"}
 		]`), []model.Credential{
-			// The host keeps its case, which sbt compares (#104).
+			// The host keeps its case, which sbt compares (#104, #111).
 			cred("Repo.Example.com", "u", "p", "sbt's credentials for host Repo.Example.com (realm Artifactory Realm)"),
 			cred("a.example.com", "v", "", "sbt's credentials for host a.example.com"),
 			// The same user and password for another realm answer that realm

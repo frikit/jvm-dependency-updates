@@ -625,6 +625,9 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 				return resp, err
 			}
 			if !pc.basic || !answers(pc.challenges) {
+				if pc.basic && d.answer != nil {
+					pc.note = ivyProxyUnanswered
+				}
 				return nil, pc
 			}
 			if held {
@@ -731,9 +734,18 @@ type proxyChallengeError struct {
 	basic bool
 	// auth is the Proxy-Authorization the CONNECT carried, "" for none.
 	auth string
+	// note says why nothing answered them, if not that.
+	note string
 }
 
+// ivyProxyUnanswered says why Ivy over HttpClient sent a proxy nothing
+// (settings.ivyProxyAnswer).
+const ivyProxyUnanswered = "Ivy over HttpClient answers a proxy only with its <credentials> for the proxy's host, in lower case, and the realm of its Basic challenge, and with nothing when it can answer its Digest challenge, so it sends nothing here, and neither does jvmup"
+
 func (e *proxyChallengeError) Error() string {
+	if e.note != "" {
+		return e.text + " (" + e.note + ")"
+	}
 	if !e.sent && !e.basic {
 		return e.text + " (" + unsentProxyScheme(e.challenges) + ")"
 	}
@@ -1413,8 +1425,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			// Another URL (after a redirect) that asks again is answered
 			// again, unless the answer would be the same: the same host,
-			// port and realm.
-			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil, w.authPref).realm()) == realm {
+			// as Ivy looks it up, case and all (#111), port and realm.
+			if effectiveURL(resp, u).Host == at.Host && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil, w.authPref).realm()) == realm {
 				break
 			}
 			cred = server{}
@@ -1546,6 +1558,12 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 				hint = " ()"
 			}
 			hint = strings.TrimSuffix(hint, ")") + "; " + unsentProxyScheme(ch) + ")"
+			hint = strings.Replace(hint, "(; ", "(", 1)
+		} else if rt.http != nil && rt.http.answer != nil && rt.http.answer(ch) == nil {
+			if hint == "" {
+				hint = " ()"
+			}
+			hint = strings.TrimSuffix(hint, ")") + "; " + ivyProxyUnanswered + ")"
 			hint = strings.Replace(hint, "(; ", "(", 1)
 		}
 	}
