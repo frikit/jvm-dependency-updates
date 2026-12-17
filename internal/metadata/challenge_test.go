@@ -1,12 +1,14 @@
 package metadata
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -358,10 +360,7 @@ func TestJDKDisabledSchemes(t *testing.T) {
 // answers again; HttpClient 4.5.14 keeps answering the host (observed with
 // Ant 1.10.15 and Ivy 2.5.3) (#115).
 func TestIvyJDKAnswerOnSameHostRedirect(t *testing.T) {
-	unsetRepoEnv(t, "corp")
-	t.Setenv("JAVA_TOOL_OPTIONS", "")
-	t.Setenv("JDK_JAVA_OPTIONS", "")
-	t.Setenv("ANT_OPTS", "")
+	isolateAnt(t)
 	creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "u", Password: "p", Ivy: true, Source: "ivysettings.xml"}}
 	for _, tc := range []struct {
 		name, to string
@@ -421,14 +420,72 @@ func TestIvyJDKAnswerOnSameHostRedirect(t *testing.T) {
 	}
 }
 
+// isolateAnt keeps the developer's Ant settings out of a test: no JVM
+// options in the environment, no rc files (#115).
+func isolateAnt(t *testing.T) {
+	t.Helper()
+	unsetRepoEnv(t, "corp")
+	home := t.TempDir()
+	for _, k := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "ANT_OPTS", "ANT_ARGS", "HOMEDRIVE", "HOMEPATH"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ANT_HOME", filepath.Join(home, "ant"))
+	conf := antSystemConf
+	antSystemConf = filepath.Join(home, "ant.conf")
+	t.Cleanup(func() { antSystemConf = conf })
+}
+
+// The JDK's answer in UTF-8, after a challenge that asks for it, does not
+// follow a redirect either (#115).
+func TestIvyJDKUTF8AnswerOnSameHostRedirect(t *testing.T) {
+	isolateAnt(t)
+	creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "u", Password: "pä", Ivy: true, Source: "ivysettings.xml"}}
+	utf8 := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:pä"))
+	var mu sync.Mutex
+	var log []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		where := "/a/"
+		if strings.HasPrefix(r.URL.Path, "/b/") {
+			where = "/b/"
+		}
+		mu.Lock()
+		log = append(log, where+" "+map[bool]string{true: "auth", false: "-"}[auth != ""])
+		mu.Unlock()
+		switch {
+		case where == "/b/":
+			io.WriteString(w, useProxyMetadata)
+		case auth == "":
+			w.Header().Set("WWW-Authenticate", `Basic realm="R"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case auth != utf8:
+			w.Header().Set("WWW-Authenticate", `Basic realm="R", charset="UTF-8"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			http.Redirect(w, r, "/b/"+strings.TrimPrefix(r.URL.Path, "/a/"), http.StatusFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+	got, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/a/", Client: model.ClientIvy}, "g", "a")
+	if err != nil || !slices.Equal(got, []string{"1.0"}) {
+		t.Errorf("versions %q, %v", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"/a/ -", "/a/ auth", "/a/ auth", "/b/ -"}; !slices.Equal(log, want) {
+		t.Errorf("requests %q, want %q", log, want)
+	}
+}
+
 // The 401 of the new location costs one more step of the JDK's redirect
 // budget: with http.maxRedirects=3 (a 401, a redirect, a 401) it stays
 // unanswered, with 4 it is answered (observed with Ant 1.10.15, Ivy 2.5.3
 // and ANT_OPTS) (#115).
 func TestIvyJDKAnswerAfterRedirectBudget(t *testing.T) {
-	unsetRepoEnv(t, "corp")
-	t.Setenv("JDK_JAVA_OPTIONS", "")
-	t.Setenv("ANT_OPTS", "")
+	isolateAnt(t)
 	creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "u", Password: "p", Ivy: true, Source: "ivysettings.xml"}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {

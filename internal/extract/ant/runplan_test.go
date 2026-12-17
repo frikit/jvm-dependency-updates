@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"fmt"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"time"
 )
 
 // The cases were run with Ant 1.10.15, Ivy 2.5.3 and HttpClient 4.5.14
@@ -507,6 +510,58 @@ func TestIvyExpandsAntValuesAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if u := urls(module(t, got, "ivy").Repositories); len(u) != 1 || u[0] != "https://repo.example.com/m2/" {
+		t.Errorf("repositories %q", u)
+	}
+}
+
+// A password set with -D in ANT_ARGS, also from an rc file, or in the JVM's
+// options is a build property: it is kept out of the output (#115).
+func TestAntDefinesRedacted(t *testing.T) {
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	rcFile, text := ".antrc", "ANT_ARGS=-Drepo.password=rc-secret-71\n"
+	if runtime.GOOS == "windows" {
+		rcFile, text = "antrc_pre.bat", "set "+text
+	}
+	write(t, home, map[string]string{rcFile: text})
+	write(t, dir, map[string]string{"build.xml": `<project/>`, "ivy.xml": planIvyXML})
+	env := map[string]string{"HOME": home, "USERPROFILE": home, "ANT_HOME": filepath.Join(dir, "anthome"), "JAVA_TOOL_OPTIONS": "-Dproxy.password=jvm-secret-72"}
+	lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+	t.Cleanup(noClasspath)
+	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := redact.Values("rc-secret-71 jvm-secret-72"); strings.Contains(got, "secret") {
+		t.Errorf("not redacted: %s", got)
+	}
+}
+
+// A property file whose values name each other many times over is read
+// quickly, and Ivy takes the value Ant set, expanding only what is left in
+// it (#115).
+func TestPropertyFileFrozen(t *testing.T) {
+	var text strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&text, "p%d=${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}\n", i, i+1, i+1, i+1, i+1, i+1, i+1, i+1, i+1)
+	}
+	text.WriteString("p30=x\nloop=${loop}\n")
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml":       `<project><property name="base" value="https://repo.example.com"/><property file="a.properties"/></project>`,
+		"a.properties":    text.String() + "repo=${base}/m2/${tail}\n",
+		"ivysettings.xml": `<ivysettings><property name="base" value="https://other.example.com" override="true"/><property name="tail" value="t/"/><resolvers><ibiblio name="r" m2compatible="true" root="${repo}"/></resolvers><settings defaultResolver="r"/></ivysettings>`,
+		"ivy.xml":         planIvyXML,
+	})
+	start := time.Now()
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if u := urls(module(t, got, "ivy").Repositories); len(u) != 1 || u[0] != "https://repo.example.com/m2/t/" {
 		t.Errorf("repositories %q", u)
 	}
 }

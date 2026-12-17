@@ -1536,8 +1536,8 @@ Each script is one module:
   file mean Groovy's packaged settings), else `grapeConfig.xml` in
   `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
   are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
-  which the `groovy` launcher passes on; `-D` on the command line is not
-  seen. A settings file replaces the packaged settings. Grape asks only
+  which the `groovy` launcher passes on, `JAVA_OPTS` as the Unix launcher's
+  `~/.groovy/startup` leaves it; `-D` on the command line is not seen. A settings file replaces the packaged settings. Grape asks only
   the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
   jvmup reads the `ibiblio` resolvers of that chain, in order, following
   `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
@@ -1572,7 +1572,8 @@ Each script is one module:
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
   `grape.config=classpath:…` cannot be read and replaces Maven Central
-  too, so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
+  too, and so may a line of `~/.groovy/startup` that jvmup cannot follow
+  (a warning names it), so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
   modules say that Grape may read other repositories, and what is found
   nowhere else is unchecked. Grape reads neither `settings.xml` mirrors nor its
   servers ([mirrors](repositories-and-credentials.md#mirrors)).

@@ -1790,7 +1790,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		grape := jvmProxyProperties("grape", opts.ProjectDir, home, os.Getenv)
 		limit = jdkRedirectLimit(grape)
 		if !s.proxyEnv {
-			s.ivyProxies = jvmProxies(grape, "")
+			// Not nil, also when JAVA_OPTS clears a proxy JAVA_TOOL_OPTIONS
+			// set: Grape then goes directly.
+			s.ivyProxies = append([]proxyDef{}, jvmProxies(grape, "")...)
 		}
 	}
 	s.jdkRedirects = &limit

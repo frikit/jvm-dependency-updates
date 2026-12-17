@@ -117,6 +117,8 @@ type Client struct {
 	// proxyAsked holds the repository ID and proxy host pairs whose proxy
 	// asked for credentials (challengeOnce).
 	proxyAsked sync.Map
+	// socksTransports holds a transport per SOCKS proxy (routing.transport).
+	socksTransports sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
@@ -582,6 +584,25 @@ var errCircularRedirect = errors.New("circular redirect: the Location of a redir
 // does not see (routing.RoundTrip, sendOnce).
 type heldLocationKey struct{}
 
+// transport returns the transport for a request on route rt. A SOCKS proxy
+// is dialled in DialContext, which net/http's connection pool does not
+// tell apart: requests through a SOCKS proxy get a transport of their own
+// per proxy, so that a connection made through one is never reused for a
+// request that goes directly or through another (Grape's repositories and
+// the other repositories of a scripts build may reach the same host by
+// different routes) (#115).
+func (r routing) transport(rt route) *http.Transport {
+	if rt.socks == nil {
+		return r.t
+	}
+	key := rt.socks.scheme + "://" + rt.socks.proxy.String()
+	if t, ok := r.c.socksTransports.Load(key); ok {
+		return t.(*http.Transport)
+	}
+	t, _ := r.c.socksTransports.LoadOrStore(key, r.t.Clone())
+	return t.(*http.Transport)
+}
+
 // restoreStatus gives a 300 that went on as a 302 its own code again.
 func restoreStatus(resp *http.Response) {
 	restoreUseProxy(resp)
@@ -613,6 +634,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
+	r.t = r.transport(rt)
 	d := rt.http
 	if d == nil || d.proxy.User == nil && d.answer == nil {
 		return r.base(req)
@@ -1691,7 +1713,12 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2); changed && jdkHop(ctx, c.maxRedirects(repo)) {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			if resp, err = c.send(ctx, utf, u, cred); err != nil {
+			sendCtx := ctx
+			if repo.Client == model.ClientIvy {
+				// This answer does not follow a redirect either (#115).
+				sendCtx = context.WithValue(ctx, jdkAnswerKey{}, true)
+			}
+			if resp, err = c.send(sendCtx, utf, u, cred); err != nil {
 				return nil, "", err
 			}
 			w = utf

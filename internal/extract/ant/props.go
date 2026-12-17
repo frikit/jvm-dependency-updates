@@ -3,7 +3,6 @@ package ant
 import (
 	"errors"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -41,7 +40,7 @@ type propSource struct {
 	final bool
 	raw   string
 	// frozen holds the values of a file Ant loaded, as Ant set them
-	// (freeze); Ivy expands them again, so it reads the file's own.
+	// (freeze); Ivy expands what is left in them again.
 	frozen map[string]string
 }
 
@@ -82,13 +81,65 @@ func (p *props) addAntFile(path string) {
 }
 
 // freeze sets the values of the file s holds as Ant sets them after the
-// properties of q.
+// properties of q: a reference to a property of q takes its value, one to
+// another of the file that one's value, each worked out once (a cycle
+// stays as written), and a value stops growing at 64 KiB, so that a file
+// whose values name each other many times over stays cheap (#115).
 func freeze(q *props, s *propSource) {
-	r := &props{sources: append(slices.Clone(q.sources), propSource{file: s.file})}
-	s.frozen = map[string]string{}
-	for k, v := range javaprops.Map(string(s.file)) {
-		s.frozen[k], _ = r.expandExact(v)
+	const maxValue = 64 << 10
+	own := javaprops.Map(string(s.file))
+	frozen := map[string]string{}
+	active := map[string]bool{}
+	var resolve func(name string) (string, bool)
+	expand := func(v string) string {
+		var b strings.Builder
+		for i := 0; i < len(v) && b.Len() <= maxValue; i++ {
+			if v[i] != '$' || i+1 == len(v) {
+				b.WriteByte(v[i])
+				continue
+			}
+			if v[i+1] == '$' {
+				b.WriteByte('$')
+				i++
+				continue
+			}
+			end := strings.IndexByte(v[i:], '}')
+			if v[i+1] != '{' || end < 0 {
+				b.WriteByte(v[i])
+				continue
+			}
+			ref := v[i : i+end+1]
+			name := ref[2 : len(ref)-1]
+			if _, ok, _ := q.lookupExact(name); ok {
+				x, _ := q.expandExact(ref)
+				b.WriteString(x)
+			} else if x, ok := resolve(name); ok && b.Len()+len(x) <= maxValue {
+				b.WriteString(x)
+			} else {
+				b.WriteString(ref)
+			}
+			i += end
+		}
+		return b.String()
 	}
+	resolve = func(name string) (string, bool) {
+		if v, ok := frozen[name]; ok {
+			return v, true
+		}
+		raw, ok := own[name]
+		if !ok || active[name] {
+			return "", false
+		}
+		active[name] = true
+		v := expand(raw)
+		delete(active, name)
+		frozen[name] = v
+		return v, true
+	}
+	for k := range own {
+		resolve(k)
+	}
+	s.frozen = frozen
 }
 
 // expandNow expands s as Ant does when it reads the element that holds it:
@@ -191,7 +242,8 @@ func (p *props) lookupFinal(name string, exact bool) (string, bool, bool) {
 func (p *props) lookupExact(name string) (string, bool, bool) {
 	for _, s := range p.sources {
 		if s.file != nil {
-			if v, ok := s.frozen[name]; ok && !p.ivy {
+			if v, ok := s.frozen[name]; ok {
+				// Ivy expands what is left in it (props.ivy).
 				return v, true, true
 			}
 			if v, _, ok := extract.PropertyExact(s.file, name); ok {

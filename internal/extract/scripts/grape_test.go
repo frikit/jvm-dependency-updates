@@ -78,6 +78,10 @@ func TestGrapeConfig(t *testing.T) {
 		// (#115).
 		{"JAVA_OPTS from ~/.groovy/startup", map[string]string{"home/.groovy/startup": "JAVA_OPTS=\"$JAVA_OPTS -Dgrape.config=conf/grapeConfig.xml\"\n", "project/conf/grapeConfig.xml": config},
 			map[string]string{"HOME": "%s/home", "JAVA_OPTS": "-Xmx1g"}, mine, true, false, ""},
+		// A line it cannot follow may name other settings: jvmup asks only
+		// the script's own resolvers rather than Central (#115).
+		{"~/.groovy/startup jvmup cannot follow", map[string]string{"home/.groovy/startup": "if [ -d /x ]; then JAVA_OPTS=-Dgrape.config=x.xml; fi\n"},
+			map[string]string{"HOME": "%s/home"}, []string{"https://corp.example.com/m2/"}, false, true, "~/.groovy/startup"},
 		{"JAVA_OPTS wins", map[string]string{"other/g/grapeConfig.xml": config}, map[string]string{"JAVA_TOOL_OPTIONS": "-Dgrape.config=%s/none.xml", "JAVA_OPTS": "-Dgrape.config=%s/other/g/grapeConfig.xml"}, mine, true, false, ""},
 		// A grape.config Groovy cannot find gives its default settings, not ~/.groovy's.
 		{"a missing grape.config", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=%s/none.xml"}, central, false, false, ""},

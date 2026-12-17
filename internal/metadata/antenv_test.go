@@ -1,12 +1,15 @@
 package metadata
 
 import (
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Ant's launcher sources /etc/ant.conf (only without ANT_HOME, or with
@@ -124,18 +127,32 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := s.routeFor(u, "", true); err != nil || r.http == nil || r.http.proxy.Host != "grape-proxy.example:3128" {
+	if r, err := s.routeVia(u, "", true); err != nil || r.http == nil || r.http.proxy.Host != "grape-proxy.example:3128" {
 		t.Errorf("Grape's route %+v, %v", r, err)
 	}
-	if r, err := s.routeFor(u, "", false); err != nil || r.http != nil {
+	if r, err := s.routeVia(u, "", false); err != nil || r.http != nil {
 		t.Errorf("another script's route %+v, %v: JAVA_OPTS is Groovy's", r, err)
 	}
 	if s.jdkRedirects == nil || *s.jdkRedirects != 3 {
 		t.Errorf("redirect limit %v", s.jdkRedirects)
 	}
-	if !strings.Contains(s.proxyHintFor(u, "", true), "grape-proxy.example") {
-		t.Errorf("hint %q", s.proxyHintFor(u, "", true))
+	if !strings.Contains(s.proxyHintFor(u, model.Repository{Client: model.ClientIvy}), "grape-proxy.example") {
+		t.Errorf("hint %q", s.proxyHintFor(u, model.Repository{Client: model.ClientIvy}))
 	}
+	// JAVA_OPTS clears the proxy of JAVA_TOOL_OPTIONS for Grape only.
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost=tool-proxy.example -Dhttp.proxyPort=3128")
+	t.Setenv("JAVA_OPTS", "-Dhttp.proxyHost=")
+	s, err = readSettings(Options{Tool: "scripts", HomeDir: home, ProjectDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.routeVia(u, "", true); r.http != nil {
+		t.Errorf("Grape's route %+v: JAVA_OPTS cleared the proxy", r.http.proxy)
+	}
+	if r, _ := s.routeVia(u, "", false); r.http == nil || r.http.proxy.Host != "tool-proxy.example:3128" {
+		t.Errorf("another script's route %+v", r)
+	}
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	if runtime.GOOS == "windows" {
 		return
 	}
@@ -149,10 +166,27 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := s.routeFor(u, "", true); r.http != nil {
+	if r, _ := s.routeVia(u, "", true); r.http != nil {
 		t.Errorf("route %+v: ~/.groovy/startup replaced JAVA_OPTS", r)
 	}
 	if *s.jdkRedirects != 2 {
 		t.Errorf("redirect limit %d", *s.jdkRedirects)
+	}
+}
+
+// Grape's SOCKS proxy and the direct route of another script's repository
+// to the same host do not share connections: requests through a SOCKS
+// proxy get a transport of their own per proxy (#115).
+func TestSOCKSTransports(t *testing.T) {
+	base := &http.Transport{}
+	r := routing{c: &Client{}, t: base}
+	a := &proxyDef{scheme: "socket", proxy: &url.URL{Host: "socks-a.example:1080"}}
+	b := &proxyDef{scheme: "socket", proxy: &url.URL{Host: "socks-b.example:1080"}}
+	if r.transport(route{}) != base {
+		t.Error("a direct request has a transport of its own")
+	}
+	ta := r.transport(route{socks: a})
+	if ta == base || r.transport(route{socks: a}) != ta || r.transport(route{socks: b}) == ta {
+		t.Error("SOCKS transports are not one per proxy")
 	}
 }

@@ -49,11 +49,15 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// Project.setSystemProperties in Ant 1.10.15; observed with Ant 1.10.15:
 	// -Dant.reuse.loader in ANT_ARGS, in ANT_OPTS from ~/.antrc and in
 	// JAVA_TOOL_OPTIONS) (#115).
+	// A password among them, also one an rc file sets, stays out of the
+	// output (redact.Property).
 	for _, kv := range antArgDefines(b.env("ANT_ARGS")) {
+		redact.Property(kv[0], kv[1])
 		b.props.define(kv[0], kv[1])
 	}
 	system := metadata.AntSystemProperties(processEnv)
 	for _, k := range slices.Sorted(maps.Keys(system)) {
+		redact.Property(k, system[k])
 		b.props.define(k, system[k])
 	}
 	b.props.define("basedir", root)
