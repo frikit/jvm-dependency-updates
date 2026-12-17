@@ -2,9 +2,11 @@ package testcache
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +26,7 @@ func TestRemoveAfter(t *testing.T) {
 	}
 	var in strings.Builder
 	enc := json.NewEncoder(&in)
-	for _, e := range []atExitEntry{{private, "."}, {out, "*/processId"}, {filepath.Join(dir, "missing"), "."}} {
+	for _, e := range []atExitEntry{{Dir: private, Pattern: "."}, {Dir: out, Pattern: "*/processId"}, {Dir: filepath.Join(dir, "missing"), Pattern: "."}} {
 		enc.Encode(e)
 	}
 	in.WriteString("not json")
@@ -34,6 +36,67 @@ func TestRemoveAfter(t *testing.T) {
 	}
 	if !exists(filepath.Join(out, "other", "kept")) || !exists(filepath.Join(dir, "kept")) {
 		t.Error("removed what was not registered")
+	}
+}
+
+// What cannot be removed costs one pass after the tests' cleanups have run
+// (Done), and a bounded number of pauses after a process that ended early.
+func TestRemoveAfterGivesUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only folder does not keep its entries on Windows")
+	}
+	dir := t.TempDir()
+	stuck := filepath.Join(dir, "locked", "stuck")
+	mkdirs(t, stuck)
+	if err := os.Chmod(filepath.Dir(stuck), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Dir(stuck), 0o755) })
+	if os.Remove(stuck) == nil {
+		t.Skip("a read-only folder keeps nothing here (root)")
+	}
+	line, _ := json.Marshal(atExitEntry{Dir: filepath.Dir(stuck), Pattern: "stuck"})
+	for _, tc := range []struct {
+		in       string
+		pause    time.Duration
+		min, max time.Duration
+	}{
+		{string(line) + "\n{\"Done\":true}\n", time.Hour, 0, time.Second},
+		{string(line) + "\n", 10 * time.Millisecond, 290 * time.Millisecond, 5 * time.Second},
+	} {
+		start := time.Now()
+		removeAfter(strings.NewReader(tc.in), tc.pause)
+		if took := time.Since(start); took < tc.min || took > tc.max {
+			t.Errorf("%q: took %v", tc.in, took)
+		}
+	}
+	if !exists(stuck) {
+		t.Fatal("removed from a read-only folder")
+	}
+}
+
+// After a process that ended early, matches that show up again within a few
+// pauses (a Mill daemon that was starting) are removed too.
+func TestRemoveAfterWatchesAWhile(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "a", "processId")
+	mkdirs(t, filepath.Dir(f))
+	line, _ := json.Marshal(atExitEntry{Dir: dir, Pattern: "*/processId"})
+	r, w := io.Pipe()
+	finished := make(chan struct{})
+	go func() {
+		removeAfter(r, 50*time.Millisecond)
+		close(finished)
+	}()
+	w.Write(append(line, '\n'))
+	w.Close()
+	time.Sleep(60 * time.Millisecond)
+	if err := os.WriteFile(f, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	<-finished
+	if exists(f) {
+		t.Error("kept a match written after the first pass")
 	}
 }
 

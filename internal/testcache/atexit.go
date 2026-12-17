@@ -31,8 +31,11 @@ func init() {
 }
 
 // atExitEntry is what RemoveAtExit sends its child: the matches of Pattern
-// in Dir.
-type atExitEntry struct{ Dir, Pattern string }
+// in Dir. StopAtExit sends Done: the tests' cleanups have run.
+type atExitEntry struct {
+	Dir, Pattern string
+	Done         bool `json:",omitempty"`
+}
 
 var atExit struct {
 	sync.Mutex
@@ -55,7 +58,7 @@ func RemoveAtExit(dir, pattern string) error {
 	if err != nil {
 		return err
 	}
-	line, err := json.Marshal(atExitEntry{dir, pattern})
+	line, err := json.Marshal(atExitEntry{Dir: dir, Pattern: pattern})
 	if err != nil {
 		return err
 	}
@@ -101,6 +104,7 @@ func StopAtExit() {
 	if atExit.w == nil {
 		return
 	}
+	atExit.w.Write([]byte(`{"Done":true}` + "\n"))
 	atExit.w.Close()
 	atExit.cmd.Wait()
 	atExit.w, atExit.cmd = nil, nil
@@ -108,30 +112,39 @@ func StopAtExit() {
 
 // removeAfter reads what to remove from r until it closes, then removes it,
 // last registered first: a test's Mill daemons stop before the cache they
-// use goes. Matches still there after a pause (a process that was ending
-// held them open, which Windows does not let go, or wrote them again) are
-// removed again, for up to 30 pauses.
+// use goes. After the tests' cleanups have run (Done), once: what is left is
+// what they could not remove either. Else the matches are removed again
+// after each pause, for at least 4 pauses and up to 29 while some are left:
+// a process that is ending may still hold them open, which Windows does not
+// let go, or write them (a Mill daemon that was starting).
 func removeAfter(r io.Reader, pause time.Duration) {
 	var entries []atExitEntry
+	done := false
 	dec := json.NewDecoder(r)
 	for {
 		var e atExitEntry
 		if dec.Decode(&e) != nil {
 			break
 		}
+		if e.Done {
+			done = true
+			continue
+		}
 		entries = append(entries, e)
 	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		e := entries[i]
-		for try := 0; try < 30; try++ {
+	for pass := 1; ; pass++ {
+		left := false
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := entries[i]
 			matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
-			if len(matches) == 0 {
-				break
-			}
 			for _, m := range matches {
+				left = true
 				os.RemoveAll(filepath.Join(e.Dir, filepath.FromSlash(m)))
 			}
-			time.Sleep(pause)
 		}
+		if done || pass >= 30 || pass >= 5 && !left {
+			return
+		}
+		time.Sleep(pause)
 	}
 }
