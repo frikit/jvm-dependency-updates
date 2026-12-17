@@ -2038,19 +2038,22 @@ repository rule, which Bazel builds from its own environment and the
   `~/.netrc` credentials for the coursier resolver then.
 * The Bazel version is the one Bazelisk picks (checked with Bazelisk
   1.31.0): `USE_BAZEL_VERSION`, else the first line of the nearest
-  `.bazelversion` (in the workspace or a folder above it), else
-  `USE_BAZEL_FALLBACK_VERSION`. Each of the two settings is the first
-  non-empty value of the environment, the nearest `.bazeliskrc` (in the
-  workspace or a folder above it) and `~/.bazeliskrc`; in a `.bazeliskrc`
-  the last line of a key wins, also an empty one, which falls through to
-  the next file. An empty first line of `.bazelversion` falls through to
-  the fallback; the line is otherwise taken as it stands.
+  `.bazelversion` (in the workspace or, from 0.21.0, a folder above it),
+  else `USE_BAZEL_FALLBACK_VERSION`. Each of the two settings is the
+  first non-empty value of the environment, the nearest `.bazeliskrc` (in
+  the workspace or, from 0.21.0, a folder above it) and `~/.bazeliskrc`
+  (`USE_BAZEL_FALLBACK_VERSION` there from 0.21.0); in a `.bazeliskrc`
+  the last line of a key wins (from 0.21.0), also an empty one, which
+  falls through to the next file. An empty first line of `.bazelversion`
+  falls through to the fallback; from 0.21.0 the line, like the
+  environment value, is otherwise taken as it stands, not trimmed.
   `USE_BAZEL_FALLBACK_VERSION` is `silent:`, `warn:` or `error:` and a
   version, a bare version being `silent:`, and an empty version the
-  latest; `warn:` adds Bazelisk's warning to the report. With `error:`,
-  or another mode, Bazelisk runs no Bazel and every lookup fails with its
-  reason, as it does when a `.bazeliskrc` or `.bazelversion` it finds
-  cannot be read (or a first line over 64 KiB). When none is set jvmup takes
+  latest; `warn:` adds Bazelisk's warning to the report (from 0.21.0).
+  With `error:`, or another mode, Bazelisk runs no Bazel and every lookup
+  fails with its reason (from 0.21.0), as it does when a `.bazeliskrc` or
+  `.bazelversion` it finds cannot be read (or a first line over 64 KiB).
+  When none is set jvmup takes
   the latest, as for `latest`, `last_rc`, `last_green` and `rolling`. An
   exact version (`8.4.2`, `8.0.0rc3`,
   `5.0.0-pre.20210317.1`) or a series (`8.x`, `8.*`), with an optional
