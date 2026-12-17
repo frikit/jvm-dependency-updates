@@ -1497,6 +1497,14 @@ coordinates are checked.
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
+* **Properties**: a `<property>`'s value is expanded as Ant expands it,
+  when Ant sets the property, and kept: outside targets with the
+  properties set before it outside targets, in a target with those set
+  when the target runs, so a reference to a property set later stays as
+  written (`${name}`, unresolved); Ivy expands such a value again in
+  `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
+  `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
+  properties too, the first winning over every other.
 
 ## scala-cli
 
@@ -2212,8 +2220,11 @@ files, as Maven reads them:
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
   path is resolved from the build root. When the Maven that runs is 3.9.2
   or later (or not known), `${...}` in the path is expanded as Maven
-  expands it: `${session.topDirectory}` is the folder jvmup runs in,
-  `${session.rootDirectory}` the nearest folder at or above it with a
+  expands it: `${session.topDirectory}` is the folder jvmup runs in, or
+  the folder that the first `-f` or `--file` in `MAVEN_ARGS` names, as a
+  word of its own (`-fsub`, `--file=sub` and those of `.mvn/maven.config`
+  do not move it), or the folder of the POM it names;
+  `${session.rootDirectory}` the nearest folder at or above that one with a
   `.mvn` folder (with none, Maven stops and jvmup leaves it as written);
   then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (or
   `MAVEN_CONFIG`), `MAVEN_ARGS` winning; then the `-D` options of
@@ -2221,8 +2232,12 @@ files, as Maven reads them:
   `${maven.multiModuleProjectDirectory}` (the base folder below),
   `${user.home}` and `${user.dir}`; then `${env.NAME}` for an environment
   variable (upper-case names only on Windows). A name none of them has stays
-  as written, and so does one whose value names itself; jvmup stops a
-  value from growing past 64 KiB. An older Maven takes the path as written, a folder named
+  as written, and so does one whose value leads back to itself: Maven
+  stops on such a cycle among the `-D` options of `.mvn/maven.config` and
+  `MAVEN_ARGS`, even one nothing uses, and on one a path names among its
+  JVM's properties, and jvmup warns (checked with Maven 3.9.9, 3.10.3 and
+  4.0.0-rc-7); jvmup stops a value from growing past 64 KiB. A relative
+  path stays relative to the folder jvmup runs in, also after `-f`. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
   `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
@@ -2342,7 +2357,8 @@ never names a file you did not name: without `-s`, Maven reads
 and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
 single quotes (`-s "/My Settings/settings.xml"`), which group and are
 removed, nothing else being special; jvmup splits it the same way. The Unix
-script of earlier versions and of Maven 4.0.0-rc-7, and a JAR-based
+script of earlier versions and of Maven 4 (4.0.0-rc-7 and earlier, but
+4.0.0-rc-4 and rc-5), and a JAR-based
 wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
 quotes, so there a path cannot contain one (checked with the scripts of
 Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
@@ -2350,13 +2366,20 @@ the arguments as it joins those of `.mvn/maven.config` (below): `-s
 "/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
 Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
 rest of the command line, which no file is, and Maven stops. Those
-unquoted scripts (Maven 3 before 3.10.1, and the wrapper's `mvnw`) also
-let the shell expand `*`, `?` and `[...]` in the variable against the
+unquoted scripts (Maven 3 before 3.10.1, Maven 4, and the wrapper's
+`mvnw`) also let the shell expand `*`, `?` and `[...]` in the variable
+against the
 folder Maven runs in: `-s conf/*.xml` names the first file it matches,
 the others following as arguments of their own, leaves out names that
 start with a dot unless the pattern does, and stays as written when it
 matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
+The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
+`eval`: the shell reads it as a command line, quotes and backslashes
+removed, `$NAME` and `${NAME}` replaced from the environment, and file
+name patterns expanded; jvmup does the same, keeping a word with command
+substitution as written (observed with the scripts of 4.0.0-rc-3, rc-4,
+rc-5 and rc-7 running a `java` that printed its arguments).
 
 #### How `.mvn/maven.config` is read
 
@@ -2401,7 +2424,10 @@ still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
   `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config` or `MAVEN_ARGS` (a
-  later one wins; a leading `~` is your home directory);
+  later one wins; a leading `~` is your home directory). From Maven 3.9.2,
+  `${...}` in the value of `.mvn/maven.config` and `MAVEN_ARGS` is expanded
+  as in a `-s` path; in `.mvn/jvm.config` and `MAVEN_OPTS` it stays as
+  written (checked with Maven 3.9.1, 3.9.9 and 3.10.3);
 * otherwise `~/.m2/settings-security.xml`.
 
 A `<relocation>` in that file is followed, as in Maven: a relative path is
@@ -2949,7 +2975,12 @@ own, and jvmup sends it the same way: see
   redirect, the host is the one that answered with the 401, and the
   credentials go there, also when the repository that redirected has no
   entry (over the JDK; HttpClient authenticates only to a host that has
-  one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
+  one). Over the JDK the answer goes with that request only: after a
+  redirect, also to the same host and folder, no credentials go until the
+  new location answers with a 401 of its own, which is answered again and
+  costs one more step of the redirect budget below; HttpClient keeps
+  sending them to the host it authenticated (observed with Ant 1.10.15,
+  Ivy 2.5.3 and HttpClient 4.5.14). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
   the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
   a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
   observed with sbt 1.11.7: a 302 was followed, a 308 was not). A
@@ -2958,7 +2989,8 @@ own, and jvmup sends it the same way: see
   for a relative `Location`); over HttpClient it is not. Over the JDK, the
   20th redirect of a chain fails, or the `http.maxRedirects`th when the
   tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`,
-  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning; sbt's JVM
+  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning;
+  `JDK_JAVA_OPTIONS` and `JAVA_OPTS` for Groovy Grape; sbt's JVM
   as the export reads it); jvmup stops there too. Over HttpClient, Ivy
   follows 50 (see [redirects](#redirects)). For the clients of other tools
   without a limit named there, jvmup stops at the 10th. Each 401 the JDK
@@ -3052,7 +3084,9 @@ own, and jvmup sends it the same way: see
   Ant's launcher (`Launcher.getJarArray` in Ant 1.10.15), the first Ivy
   winning: `CLASSPATH` (unless `ANT_ARGS` has `-noclasspath`), each `-lib`
   in `ANT_ARGS`, `~/.ant/lib` (unless `-nouserlib`), then `$ANT_HOME/lib`
-  (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
+  (`ANT_HOME`, else the folder of the `ant` on `PATH`), `ANT_ARGS`,
+  `ANT_HOME` and `CLASSPATH` as Ant's rc files leave them (see `ANT_OPTS`
+  under proxies below); a folder in `-lib`
   stands for the jars in it, a folder in `CLASSPATH` only for itself, as
   Ant's launcher reads them. When Ivy is in none of them, the
   `classpath`, `classpathref` or nested `<classpath>` of the
@@ -3067,7 +3101,12 @@ own, and jvmup sends it the same way: see
   the properties set outside targets and in the targets that ran before
   it, in the order they ran, the first that sets one winning (an imported target that the main file overrides is not run; an
   included file's targets carry its prefix, nested includes both,
-  `outer.inner.name`). Of the definitions that run, the last one counts,
+  `outer.inner.name`). An Ivy task outside targets runs as Ant reads the
+  files, before any target, at its place among the other tasks outside
+  targets (an imported file's run at its `<import>`): a definition after
+  it comes too late. Of the definitions that run before the first Ivy
+  task, the last that registers that task (by its name and namespace: an
+  antlib's tasks in its `uri`, a `classname`'s under its `name`) counts,
   since it replaces the tasks an earlier one defined; one in a target that
   does not run counts for nothing. Each definition has a class loader of
   its own unless they share a `loaderref`; a shared loader is made by the
@@ -3076,7 +3115,10 @@ own, and jvmup sends it the same way: see
   path for every later one, so jvmup reads that first definition's, with
   the properties set when it runs; a `<javaresource loaderref>` never
   makes one, since Ant fails when the loader does not exist yet; with the
-  property `ant.reuse.loader` set a `classpathref` shares the loader
+  property `ant.reuse.loader` set, to any value, in the build, with `-D`
+  in `ANT_ARGS` or in the JVM's options (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS`; Ant makes system properties properties of the
+  build, and `-D` in `ANT_ARGS` wins over every other) a `classpathref` shares the loader
   `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
   `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
   `classpathref`, and XSLT's `<factory><attribute
@@ -3084,7 +3126,11 @@ own, and jvmup sends it the same way: see
   targets (in a `<condition>`, say), but not in a `<macrodef>`. A definition with
   the same `loaderref` in a target Ant does not run by default, whose
   class path would give Ivy the other client, gets a warning: run by name
-  first (`ant other …`), it makes the loader. When the
+  first (`ant other …`), it makes the loader. jvmup runs that target as
+  Ant would, its `depends` first, then the default ones, and warns only
+  when the client changes: not when the loader is made outside targets or
+  by the target's `depends` with the same client, nor when the target's
+  `if` or `unless` does not hold. When the
   definition that makes the loader has no Ivy on its class path and Ant's
   own class path has none either, nor a jar's manifest `Class-Path`, Ant
   cannot define the Ivy tasks ("failed to create task or type") and jvmup
@@ -4195,8 +4241,22 @@ jvmup uses the proxy the build tool would use:
   `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
-    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` set in
-    `~/.antrc` or `ant.conf` is not seen;
+    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` as the files
+    Ant's launcher runs first leave it: `/etc/ant.conf` (only without
+    `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
+    `~/.antrc` on Unix, `antrc_pre.bat` in `%HOME%`,
+    `%HOMEDRIVE%%HOMEPATH%` and `%USERPROFILE%` on Windows (the scripts of
+    Ant 1.10.15), read as Maven's rc files are, plain assignments only,
+    with a warning for a line jvmup cannot follow; `ant --noconfig` is not
+    seen;
+  * Groovy Grape (the repositories of a scripts build read through Ivy):
+    `JDK_JAVA_OPTIONS`, then `JAVA_OPTS`, which the `groovy` launcher
+    puts on its JVM's command line, split at white space, as
+    `~/.groovy/startup` (which the Unix launcher sources first) leaves it
+    (observed with Groovy 6.0.1: `http.proxyHost` and `http.maxRedirects`
+    in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
+    The scripts build's other repositories (JBang and the like) do not
+    take them;
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
