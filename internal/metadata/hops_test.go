@@ -237,3 +237,26 @@ func TestSbtIvyRealms(t *testing.T) {
 		})
 	}
 }
+
+// sbt's own credentials for a host win over an sbt credentials file in
+// ~/.sbt that jvmup reads for it, as before: they are held back and picked
+// at each request, and the file's entry is not sent in their place (#53).
+func TestSbtCredentialsOverHomeFile(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	unsetRepoEnv(t, "corp")
+	for _, client := range []string{"", model.ClientIvy} {
+		t.Run("client "+client, func(t *testing.T) {
+			_, b, seen := hopRepos(t, hopRules)
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".sbt/.credentials": "host=localhost\nuser=uF\npassword=pF\n"})
+			creds := []model.Credential{{Host: "localhost", Realm: "R2", Username: "u2", Password: "p2", Source: "sbt's credentials for host localhost", Optional: true}}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "2.1.3", Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: creds}})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: b + "/s4", Client: client}, "org.example", "lib")
+			if got, want := seen(), []string{"B /s4 -", "B /s4 u2"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("requests %q, want %q", got, want)
+			}
+		})
+	}
+}

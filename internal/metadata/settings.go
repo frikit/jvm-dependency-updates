@@ -945,6 +945,15 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			break
 		}
 	}
+	// sbt's own credentials for the host win over the sources above, as
+	// the build's credentials do; sbt's coursier and Ivy pick one of them at
+	// each request (autoFor, ivyFor), so none of those goes in its place
+	// (#53).
+	if s.tool == "sbt" && !scalafmt && slices.ContainsFunc(s.build, func(bc model.Credential) bool {
+		return sbtHostCredential(bc) && (strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname()))
+	}) {
+		c, note, withheld = server{}, "", false
+	}
 	if bc, ok := s.buildCredential(repo, u, declared, ivyOnly); ok {
 		c = bc
 	} else if s.gradle != nil && declared && gradleIdentity(id) {
