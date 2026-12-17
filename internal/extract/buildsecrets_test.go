@@ -1,6 +1,8 @@
 package extract
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -45,6 +47,39 @@ func TestMaskReadValues(t *testing.T) {
 	want := "*** *** Other-Valu3-61 " + dir + " https://repo.example/m2 *** abc"
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A secret that equals the name of a file where jvmup runs, or a token in
+// the path of a URL, is masked; an absolute path that exists and a URL
+// whose path holds no token are not (#76).
+func TestMaskValuesFileNameAndURLPath(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	const name = "Fil3-Nam3-Secret-76"
+	if err := os.WriteFile(filepath.Join(cwd, name), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pathURL := "https://dl.example/AbCd1234EfGh5678/org/repo/maven/"
+	plain := []string{cwd, "https://repo.example/artifactory/libs-release-local", "https://repo.example/content/groups/public/", "https://repo.example:8443"}
+	MaskValues(append([]string{name, pathURL, filepath.Join("relative", "Rel-Path-Valu3-76")}, plain...)...)
+	in := name + " " + pathURL + "com/example/ " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
+	want := "*** ***com/example/ *** " + strings.Join(plain, " ")
+	if got := redact.Values(in); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestTokenSegment(t *testing.T) {
+	for s, want := range map[string]bool{
+		"AbCd1234EfGh5678": true, "0123456789abcdef0123456789abcdef": true, "jp_0123456789abcdefgh": true,
+		"maven2": false, "libs-release-local": false, "AbCd1234EfGh567": false, "abcdefghijklmnopqrstuvwxyz": false, "Ab%2F1234EfGh5678": false,
+	} {
+		if got := tokenSegment(s); got != want {
+			t.Errorf("tokenSegment(%q) = %v, want %v", s, got, want)
+		}
 	}
 }
 
