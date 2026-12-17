@@ -141,19 +141,22 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log *heldLog, me
 	}
 	env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
 	args := []string{"--no-daemon", "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
-	_, stderr, err := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
-	if err != nil {
-		return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, redact.Text(stderr.Tail(30)))
-	}
+	_, stderr, runErr := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
+	// What the plugin wrote is masked even when Mill failed after it.
 	data, err := os.ReadFile(output)
+	var out pluginOutput
+	if err == nil && json.Unmarshal(data, &out) == nil {
+		registerSecrets(&out)
+	}
+	if runErr != nil {
+		return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), runErr, redact.Text(stderr.Tail(30)))
+	}
 	if err != nil {
 		return nil, err
 	}
-	var out pluginOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("jvmup's Mill plugin wrote no repositories: %v", err)
 	}
-	registerSecrets(&out)
 	return &out, nil
 }
 

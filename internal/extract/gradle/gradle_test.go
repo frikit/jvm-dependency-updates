@@ -160,13 +160,15 @@ func TestVerboseLogWithoutOtherCredentials(t *testing.T) {
 // show a secret (#61).
 func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 	const env, prop, sys = "Env-Valu3-61", "Prop-Valu3-61", "Sys-Valu3-61"
+	// Gradle reads gradle.properties as ISO-8859-1.
+	const latin = "Lat\u00e9n-Valu3-61"
 	for _, stopped := range []bool{false, true} {
 		redact.ForgetSecrets()
 		t.Cleanup(redact.ForgetSecrets)
 		dir, userHome := t.TempDir(), t.TempDir()
 		writeFile(t, filepath.Join(dir, "settings.gradle"), "println System.getProperty('corp.sys')\n")
-		writeFile(t, filepath.Join(dir, "app", "build.gradle.kts"), `val pw = System.getenv("JVMUP_T_CORP_PW") + findProperty("corpPw") + System.getenv("JVMUP_T_DIR")`+"\n")
-		writeFile(t, filepath.Join(userHome, "gradle.properties"), "corpPw="+prop+"\n")
+		writeFile(t, filepath.Join(dir, "app", "build.gradle.kts"), `val pw = System.getenv("JVMUP_T_CORP_PW") + findProperty("corpPw") + System.getenv("JVMUP_T_DIR") + property("latinPw")`+"\n")
+		writeFile(t, filepath.Join(userHome, "gradle.properties"), "corpPw="+prop+"\nlatinPw=Lat\xe9n-Valu3-61\n")
 		t.Setenv("GRADLE_USER_HOME", userHome)
 		t.Setenv("GRADLE_OPTS", "-Dcorp.sys="+sys)
 		t.Setenv("JVMUP_T_CORP_PW", env)
@@ -179,10 +181,10 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 			ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 		}
-		command := fakeTool(t, "credentials", "read "+env+" "+prop+" "+sys+" in "+dir+"\n", "")
+		command := fakeTool(t, "credentials", "read "+env+" "+prop+" "+sys+" "+latin+" in "+dir+"\n", "")
 		var log bytes.Buffer
 		_, err := (Extractor{}).Extract(ctx, dir, extract.Options{Command: command, Log: &log})
-		masked := "read *** *** *** in " + dir + "\n"
+		masked := "read *** *** *** *** in " + dir + "\n"
 		note := "jvmup: Gradle failed before it reported the repository credentials it resolved;"
 		if stopped {
 			note = "jvmup: Gradle was stopped before it reported the repository credentials it resolved;"
@@ -193,6 +195,36 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 		if l := log.String(); !strings.Contains(l, masked) || !strings.HasPrefix(l[strings.Index(l, masked)+len(masked):], note) {
 			t.Errorf("stopped %v: log %q", stopped, l)
 		}
+	}
+}
+
+// Gradle was stopped while it configured an included build, outside the
+// build's directory, that only jvmup's :help configures: the main build had
+// reported its credentials, the included build had not. What the included
+// build's scripts read is masked, and the log says so (#61).
+func TestStoppedInForcedIncludedBuild(t *testing.T) {
+	const secret = "Incl-Valu3-61"
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir, included, userHome := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "settings.gradle"), "includeBuild '"+filepath.ToSlash(included)+"'\n")
+	writeFile(t, filepath.Join(included, "build.gradle"), "println System.getenv('JVMUP_T_INCLUDED_PW')\n")
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	t.Setenv("JVMUP_T_INCLUDED_PW", secret)
+	t.Setenv("JVMUP_FAKE_SLEEP", "1")
+	model, _ := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "root": dir, "modules": []map[string]string{{"name": ":"}},
+		"includedBuilds": []map[string]string{{"name": "incl", "dir": included}}, "forcedBuilds": []string{"incl"}})
+	t.Setenv("JVMUP_FAKE_MODEL", string(model))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	command := fakeTool(t, "credentials", "> Configure project :incl\n"+secret+"\n", "[]")
+	var log bytes.Buffer
+	_, err := (Extractor{}).Extract(ctx, dir, extract.Options{Command: command, Log: &log})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("error %v", err)
+	}
+	if l := log.String(); strings.Contains(l, secret) || !strings.Contains(l, "jvmup: Gradle was stopped before it reported") {
+		t.Errorf("log %q", l)
 	}
 }
 

@@ -87,10 +87,18 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// resolved (the proxy file, which it writes with the credentials, also
 	// for a build that failed while Gradle configured it): the build may
 	// still have printed a secret, which it read from the environment, a
-	// system property or a Gradle property.
-	unreported := runErr != nil && !fileExists(filepath.Join(tmp, extract.ProxyFile))
+	// system property or a Gradle property. A stopped run may have stopped
+	// in an included build that only jvmup's :help configures, after the
+	// main build reported: its directory is read too.
+	unreported := runErr != nil && (ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile)))
 	if unreported {
-		maskBuildReads(root)
+		roots := []string{root}
+		if main, err := readExport(output); err == nil {
+			for _, b := range main.extras.IncludedBuilds {
+				roots = append(roots, b.Dir)
+			}
+		}
+		maskBuildReads(roots...)
 	}
 	var tail extract.Tail
 	var sinks io.Writer = &tail

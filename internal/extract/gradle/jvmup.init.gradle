@@ -447,12 +447,13 @@ def passwordCredentials(repo, providers, problems) {
 // The values of the HTTP header and AWS credentials Gradle sends to a
 // repository, added to `masked` as [header: value] or [secret: value]: the
 // header's value, the AWS secret key and session token. A value set in the
-// build is read from the repository; credentials(HttpHeaderCredentials) and
-// credentials(AwsCredentials) are providers of the Gradle properties
-// <name>AuthHeaderValue, <name>SecretKey and <name>SessionToken, which are
-// read themselves: asking such a provider fails the build when a property is
-// missing, and nothing tells its kind apart from credentials(PasswordCredentials)
-// (checked with Gradle 8.5 and 9.9.4). Failures are ignored.
+// build is read from the repository; credentials(HttpHeaderCredentials),
+// credentials(AwsCredentials) and credentials(PasswordCredentials) are
+// providers of the Gradle properties <name>AuthHeaderValue, <name>SecretKey,
+// <name>SessionToken and <name>Password, which are read themselves: asking
+// such a provider fails the build when a property is missing, and nothing
+// tells their kinds apart (checked with Gradle 8.5 and 9.9.4). Failures are
+// ignored.
 def maskedCredentials(repo, providers, masked) {
     try {
         def property = repo.configuredCredentials
@@ -465,7 +466,7 @@ def maskedCredentials(repo, providers, masked) {
                 [credentials.secretKey, credentials.sessionToken].each { if (it) masked << [secret: it] }
             }
         } else if (kind.endsWith('.MappingProvider')) {
-            [AuthHeaderValue: 'header', SecretKey: 'secret', SessionToken: 'secret'].each { suffix, key ->
+            [AuthHeaderValue: 'header', SecretKey: 'secret', SessionToken: 'secret', Password: 'secret'].each { suffix, key ->
                 def value = providers.gradleProperty(repo.name + suffix).getOrNull()
                 if (value) masked << [(key): value]
             }
@@ -477,7 +478,8 @@ def maskedCredentials(repo, providers, masked) {
 // The credentials of the Maven repositories in the handlers, by repository
 // name and URL, for jvmup to match to the model's repositories. The values of
 // the other credentials of every repository go to `masked`, password
-// credentials of an Ivy repository as [username: …, password: …].
+// credentials of an Ivy repository set in the build as
+// [username: …, password: …].
 def repositoryCredentials(handlers, providers, problems, masked) {
     def entries = []
     handlers.each { handler ->
@@ -488,7 +490,10 @@ def repositoryCredentials(handlers, providers, problems, masked) {
                 if (repo instanceof MavenArtifactRepository) {
                     def credentials = passwordCredentials(repo, providers, problems)
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
-                } else {
+                } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                    // Another kind of repository (Ivy): its credentials set
+                    // in the build. Those of Gradle properties are read by
+                    // maskedCredentials, without asking the provider.
                     def credentials = passwordCredentials(repo, providers, [])
                     if (credentials) masked << credentials
                 }

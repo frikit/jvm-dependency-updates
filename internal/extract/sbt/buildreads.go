@@ -34,6 +34,9 @@ var credentialsFileRead = regexp.MustCompile(`\bCredentials\s*\(\s*((?:Path\s*\.
 
 var quoted = regexp.MustCompile(`"([^"\n]*)"`)
 
+// optComment is a comment in a line of .jvmopts or .sbtopts.
+var optComment = regexp.MustCompile(`\s+#.*`)
+
 // readBuild reads the definition of the sbt build in dir: its .sbt files,
 // project/ (the meta-build, its own project/ included) and the global
 // settings and plugins (sbt.global.base, by default ~/.sbt/1.0 for sbt 1
@@ -123,9 +126,23 @@ func credentialsPath(e, dir string) string {
 // passes them on (-J-D is a -D there).
 func sbtSystemProperties(dir string) map[string]string {
 	props, _ := extract.LauncherProperties(os.LookupEnv)
+	// The launcher drops lines that start with # and a # after white
+	// space up to the end of the line (sbt 1.12's loadConfigFile and
+	// appendSbtoptsFromFile).
 	file := func(name string) string {
 		data, _ := os.ReadFile(filepath.Join(dir, name))
-		return string(data)
+		var lines []string
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if strings.HasPrefix(line, "#") {
+				continue
+			}
+			if loc := optComment.FindStringIndex(line); loc != nil {
+				line = line[:loc[0]]
+			}
+			lines = append(lines, line)
+		}
+		return strings.Join(lines, "\n")
 	}
 	for _, s := range []string{os.Getenv("JAVA_OPTS"), file(".jvmopts"), os.Getenv("SBT_OPTS"), file(".sbtopts")} {
 		opts := extract.JVMOptions(s)
@@ -141,13 +158,22 @@ func sbtSystemProperties(dir string) map[string]string {
 // sbt loads before jvmup's plugin can report them, as redact.Secret
 // values: the file SBT_CREDENTIALS names, which sbt adds to every
 // project's credentials (sbt.internal.SysProp.sbtCredentialsEnv, sbt 1.10
-// and 2.1), and the files of Credentials(file) in the build (files).
-// jvmup reads the credentials files in ~/.sbt itself.
-func registerCredentialsFiles(files []string) {
+// and 2.1; a relative path from the build directory dir, where sbt runs),
+// and the files of Credentials(file) in the build (files). jvmup reads the
+// credentials files in ~/.sbt itself. Only regular files of at most
+// maxBuildFile bytes are read; sbt trims each value, as here.
+func registerCredentialsFiles(dir string, files []string) {
 	if env := os.Getenv("SBT_CREDENTIALS"); env != "" {
+		if !filepath.IsAbs(env) {
+			env = filepath.Join(dir, env)
+		}
 		files = append([]string{env}, files...)
 	}
 	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+			continue
+		}
 		data, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -157,9 +183,9 @@ func registerCredentialsFiles(files []string) {
 		for _, e := range javaprops.Parse(javaprops.Latin1(data)) {
 			switch e.Key {
 			case "user", "user.name", "username":
-				users = append(users, e.Value)
+				users = append(users, javaTrim(e.Value))
 			case "password", "pwd", "pass", "passwd":
-				passwords = append(passwords, e.Value)
+				passwords = append(passwords, javaTrim(e.Value))
 			}
 		}
 		if len(users) == 0 {
@@ -171,4 +197,10 @@ func registerCredentialsFiles(files []string) {
 			}
 		}
 	}
+}
+
+// javaTrim is Java's String.trim: it drops the characters up to U+0020 at
+// both ends.
+func javaTrim(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
 }

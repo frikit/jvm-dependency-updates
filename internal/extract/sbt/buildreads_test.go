@@ -3,6 +3,7 @@ package sbt
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,8 +46,8 @@ func TestReadBuild(t *testing.T) {
 credentials += Credentials(file("creds/corp.properties"))
 ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 		"Main.scala":                     `object Main { sys.env("APP_ENV") }`,
-		".sbtopts":                       "-J-Dfrom.sbtopts=2\n",
-		".jvmopts":                       "-Dfrom.jvmopts=3\n",
+		".sbtopts":                       "-J-Dfrom.sbtopts=2\n# -Dfrom.sbtopts=commented\n",
+		".jvmopts":                       "-Dfrom.jvmopts=3 # -Dfrom.jvmopts=trailing\r\n#-Dfrom.jvmopts=commented\n",
 		"project/Deps.scala":             `object Deps { System.getenv("META_ENV") }`,
 		"project/project/plugins.sbt":    `val x = sys.env.get("META_META_ENV")`,
 		"project/target/Generated.scala": `object G { sys.env("TARGET_ENV") }`,
@@ -79,18 +80,28 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 }
 
 // The passwords of the credentials files SBT_CREDENTIALS and the build
-// name are masked before sbt runs, under each key sbt reads (#61).
+// name are masked before sbt runs, under each key sbt reads, trimmed as sbt
+// trims them, with their Basic authentication; a relative SBT_CREDENTIALS
+// is read from the build directory, where sbt runs, and only regular files
+// are read (#61).
 func TestRegisterCredentialsFiles(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
 	dir := t.TempDir()
 	writeTree(t, dir, map[string]string{
-		"env.properties":   "realm=Env\nhost=env.example\nuser=envuser\npassword=Env-Passw0rd-61\n",
-		"build.properties": "realm=Corp\nhost=repo.example\nusername=deployer\npwd=Build-Passw0rd-61\n",
+		"conf/env.properties": "realm=Env\nhost=env.example\nuser=envuser\npassword=Env-Passw0rd-61\n",
+		"build.properties":    "realm=Corp\nhost=repo.example\nusername=deployer \npwd=Build-Passw0rd-61  \n",
+		"big.properties":      "password=Big-Passw0rd-61\n" + strings.Repeat("#\n", maxBuildFile/2),
 	})
-	t.Setenv("SBT_CREDENTIALS", filepath.Join(dir, "env.properties"))
-	registerCredentialsFiles([]string{filepath.Join(dir, "build.properties"), filepath.Join(dir, "missing")})
-	if got := redact.Values("Env-Passw0rd-61 Build-Passw0rd-61"); got != "*** ***" {
+	if err := os.Mkdir(filepath.Join(dir, "a-directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	t.Setenv("SBT_CREDENTIALS", filepath.Join("conf", "env.properties"))
+	registerCredentialsFiles(dir, []string{filepath.Join(dir, "build.properties"), filepath.Join(dir, "missing"),
+		filepath.Join(dir, "a-directory"), filepath.Join(dir, "big.properties")})
+	basic := base64.StdEncoding.EncodeToString([]byte("deployer:Build-Passw0rd-61"))
+	if got := redact.Values("Env-Passw0rd-61 Build-Passw0rd-61 " + basic + " Big-Passw0rd-61"); got != "*** *** *** Big-Passw0rd-61" {
 		t.Errorf("got %q", got)
 	}
 }

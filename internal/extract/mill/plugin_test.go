@@ -782,3 +782,29 @@ func TestVerboseLogOnFailure(t *testing.T) {
 		t.Errorf("log %q", l)
 	}
 }
+
+// Mill fails after the plugin wrote the credentials it read: they are still
+// masked in the -v log, and the repositories task is used (#61).
+func TestVerboseLogMaskedWhenMillFailsAfterPlugin(t *testing.T) {
+	const pass = "After-Pw-61f0"
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"resolve": "mvnDeps\n", "show": `{"mvnDeps":["g:a:1"]}`, "meta": `{}`, "plugin-fails-after": "",
+		"plugin":         `{"modules":[{"name":"","exact":true,"repositories":[{"type":"maven","root":"https://corp.example/m2","auth":{"user":"reader","password":"` + pass + `","headers":[],"realm":""}}]}]}`,
+		"stderr-resolve": "resolve read " + pass + "\n",
+	})
+	var log strings.Builder
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := log.String(); strings.Contains(l, pass) || !strings.Contains(l, "resolve read ***\n") {
+		t.Errorf("log %q", l)
+	}
+	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "could not read the repositories Mill resolves with") {
+		t.Errorf("warnings %q", p.Warnings)
+	}
+}

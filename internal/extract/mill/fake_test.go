@@ -85,7 +85,8 @@ func scriptedMill(args []string) int {
 
 // fakePlugin plays jvmup's plugin: it checks that the plugin's repository
 // holds the jar, records the environment it was given in "plugin-env", and
-// writes "plugin" (with "ERROR" it fails instead) to the output file.
+// writes "plugin" (with "ERROR" it fails instead) to the output file; with
+// a file "plugin-fails-after" it fails after that.
 func fakePlugin(dir string) int {
 	var env []string
 	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials, envMeta, envMetaRepos, envProperties} {
@@ -117,6 +118,10 @@ func fakePlugin(dir string) int {
 		return 1
 	}
 	if err := os.WriteFile(os.Getenv(envOutput), data, 0o600); err != nil {
+		return 1
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugin-fails-after")); err == nil {
+		// Mill fails after the plugin wrote its output.
 		return 1
 	}
 	return 0

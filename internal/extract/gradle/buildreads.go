@@ -13,21 +13,23 @@ import (
 )
 
 // gradlePropertyRead matches build code that reads a Gradle property by a
-// literal name: findProperty("x"), property("x"), hasProperty("x"),
+// literal name: findProperty("x"), property("x"),
 // providers.gradleProperty("x").
 var gradlePropertyRead = regexp.MustCompile(`\b(?:findProperty|property|gradleProperty)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
 
 // maskBuildReads takes as secrets the values that the build code of the
-// Gradle build in root reads by name (extract.ReadNames and
-// gradlePropertyRead): its build scripts, buildSrc and the init scripts of
-// the Gradle user home. It is for a Gradle run that failed or was stopped
+// Gradle build in roots[0] reads by name (extract.ReadNames and
+// gradlePropertyRead): the build scripts and buildSrc of each of roots (the
+// build, then included builds outside it), and the init scripts of the
+// Gradle user home. It is for a Gradle run that failed or was stopped
 // before the init script wrote the credentials Gradle resolved, which then
 // cannot be masked one by one. Values come from the environment, from the
 // systemProp. and other entries of the gradle.properties files of root and
 // the Gradle user home, from ORG_GRADLE_PROJECT_<name>, and from the -D
 // options of GRADLE_OPTS, JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
 // org.gradle.jvmargs.
-func maskBuildReads(root string) {
+func maskBuildReads(roots ...string) {
+	root := roots[0]
 	userHome := os.Getenv("GRADLE_USER_HOME")
 	if userHome == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -50,27 +52,36 @@ func maskBuildReads(root string) {
 			gradleProps = append(gradleProps, string(m[1]))
 		}
 	}
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if path != root && skippedDirs[d.Name()] {
-				return filepath.SkipDir
+	walk := func(top string) {
+		filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
 			}
-			return nil
-		}
-		switch filepath.Ext(path) {
-		case ".gradle", ".kts":
-			read(path)
-		case ".groovy", ".kt", ".java":
-			// Build logic of buildSrc; other sources are not build code.
-			if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "buildSrc") {
+			if d.IsDir() {
+				if path != top && skippedDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			switch filepath.Ext(path) {
+			case ".gradle", ".kts":
 				read(path)
+			case ".groovy", ".kt", ".java":
+				// Build logic of buildSrc; other sources are not build code.
+				if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "buildSrc") {
+					read(path)
+				}
 			}
+			return nil
+		})
+	}
+	walked := map[string]bool{}
+	for _, r := range roots {
+		if r = filepath.Clean(r); !walked[r] {
+			walked[r] = true
+			walk(r)
 		}
-		return nil
-	})
+	}
 	if userHome != "" {
 		read(filepath.Join(userHome, "init.gradle"))
 		read(filepath.Join(userHome, "init.gradle.kts"))
@@ -90,7 +101,8 @@ func maskBuildReads(root string) {
 	}
 	for _, file := range files {
 		if data, err := os.ReadFile(file); err == nil {
-			for _, e := range javaprops.Parse(string(data)) {
+			// Gradle reads gradle.properties as ISO-8859-1.
+			for _, e := range javaprops.Parse(javaprops.Latin1(data)) {
 				gradleValues[e.Key] = e.Value
 			}
 		}

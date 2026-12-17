@@ -81,7 +81,8 @@ func fakeWrite() int {
 // credentials.json (or JVMUP_FAKE_FILE; "-" for none) and the proxy file
 // next to -Djvmup.out unless -Djvmup.credentials=false, then prints
 // JVMUP_FAKE_PREFIX and fails. With JVMUP_FAKE_UNREPORTED set it writes no
-// file, as a build that failed before the init script wrote them; with
+// file, as a build that failed before the init script wrote them; it
+// writes JVMUP_FAKE_MODEL as the main build's export when set; with
 // JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it.
 func fakeCredentials() int {
 	out := ""
@@ -102,6 +103,9 @@ func fakeCredentials() int {
 		case "-":
 		default:
 			files[name] = os.Getenv("JVMUP_FAKE_CONTENT")
+		}
+		if model := os.Getenv("JVMUP_FAKE_MODEL"); model != "" {
+			files[filepath.Base(out)] = model
 		}
 		for name, content := range files {
 			if err := os.WriteFile(filepath.Join(filepath.Dir(out), name), []byte(content), 0600); err != nil {

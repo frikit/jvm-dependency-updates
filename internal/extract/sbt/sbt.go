@@ -187,7 +187,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// What the build definition reads before the plugin can run: the
 	// credentials files sbt loads are masked from the start.
 	reads := readBuild(dir)
-	registerCredentialsFiles(reads.credentials)
+	registerCredentialsFiles(dir, reads.credentials)
 	cmd.Stdout, cmd.Stderr = held, held
 	err = run(cmd)
 	registerSecrets(creds, projectCreds, proxy)
