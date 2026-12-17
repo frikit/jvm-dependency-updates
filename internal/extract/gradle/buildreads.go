@@ -37,9 +37,41 @@ var projectOwnProperties = map[string]bool{"version": true, "group": true, "desc
 // qualifiers (1.9.0-RC1, 3.3.0.RELEASE, 1.0.0-alpha.1+build.5,
 // 2.0.21-jre8), each digits, or up to 10 letters with up to 4 digits after
 // them. A Gradle property that a Groovy build script names bare and that
-// holds one (kotlin_version=2.0.21) is no secret, unless its name is that
-// of a password or a token.
+// holds one is no secret when its name says that it is a version
+// (versionName: kotlin_version=2.0.21, guavaVersion=33.3.1-jre), unless
+// its name is also that of a password or a token. Under another name only
+// plainVersion is: a value such as 2.5-Winter2024 is masked there.
 var versionNumber = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)+(?:[-+._](?:[A-Za-z]{1,10}[0-9]{0,4}|[0-9]+))*$`)
+
+// plainVersion is a version number of numbers joined by dots alone
+// (2.0.21, 4.5.6.7).
+var plainVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)+$`)
+
+// versionName reports whether name, of a property, says that it holds a
+// version: one of its words is version or ver (kotlin_version,
+// guavaVersion, VERSION_JUNIT, springBootVer), not conversionRate.
+func versionName(name string) bool {
+	var words []string
+	start := 0
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case !isAlnum(c):
+			words = append(words, name[start:i])
+			start = i + 1
+		case i > start && isUpper(c) && (!isUpper(name[i-1]) || i+1 < len(name) && isLower(name[i+1])):
+			// fooVersion, XMLVersion
+			words = append(words, name[start:i])
+			start = i
+		}
+	}
+	words = append(words, name[start:])
+	return slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, "version") || strings.EqualFold(w, "ver") })
+}
+
+func isUpper(c byte) bool { return 'A' <= c && c <= 'Z' }
+func isLower(c byte) bool { return 'a' <= c && c <= 'z' }
+func isAlnum(c byte) bool { return isUpper(c) || isLower(c) || '0' <= c && c <= '9' }
 
 // includeBuildRead matches includeBuild("path") in a settings script, with
 // or without parentheses or file(…).
@@ -96,6 +128,9 @@ func maskBuildReads(root string, builds ...string) {
 			}
 		}
 	}
+	// folders are the names of the folders of the builds, which a project
+	// name read by a bare name may equal (rootProject.name = appName).
+	folders := map[string]bool{}
 	// sources: all Groovy, Kotlin and Java files are build code (an
 	// included build); otherwise those of buildSrc only.
 	walk := func(top string, sources bool) {
@@ -107,6 +142,7 @@ func maskBuildReads(root string, builds ...string) {
 				if path != top && skippedDirs[d.Name()] {
 					return filepath.SkipDir
 				}
+				folders[filepath.Base(path)] = true
 				return nil
 			}
 			switch filepath.Ext(path) {
@@ -188,8 +224,11 @@ func maskBuildReads(root string, builds ...string) {
 	}
 
 	// The Gradle properties read: by a literal name, and those with a
-	// value that a Groovy build script names, but for a value that is a
-	// version number (kotlin_version=2.0.21 for "$kotlin_version").
+	// value that a Groovy build script names, but for a version number
+	// (kotlin_version=2.0.21 for "$kotlin_version": versionNumber) and the
+	// name of a folder of the builds, such as a project's (appName=app for
+	// rootProject.name = appName), which masked would hide every path to
+	// that folder.
 	var values []string
 	valuesOf := func(name string) []string {
 		vs := slices.Clone(gradleValues[name])
@@ -214,7 +253,8 @@ func maskBuildReads(root string, builds ...string) {
 			for _, v := range valuesOf(name) {
 				// A password-like name is masked whatever its value.
 				redact.Property(name, v)
-				if !versionNumber.MatchString(v) {
+				version := plainVersion.MatchString(v) || versionName(name) && versionNumber.MatchString(v)
+				if !version && !folders[v] {
 					values = append(values, v)
 				}
 			}

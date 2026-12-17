@@ -3396,9 +3396,14 @@ build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
 `-Dorg.gradle.project.<name>`; the
 project's own `version`, `group`, `description`, `status` and `buildDir`
 are left out, and so is a version number that a Groovy script names bare,
-such as `kotlin_version=2.0.21`: numbers joined by dots, then short
-qualifiers such as `-RC1`, `.RELEASE` or `-jre`, unless the property's
-name holds `password`, `token` or the like). The build definition is, for sbt, the `.sbt` files of the
+such as `kotlin_version=2.0.21`: numbers joined by dots, and, when the
+property's name says it is a version (a word `version` or `ver`:
+`guavaVersion`, `VERSION_JUNIT`), also with short qualifiers such as
+`-RC1`, `.RELEASE` or `-jre` (under another name `2.5-Winter2024` is
+masked), unless the property's name holds `password`, `token` or the
+like; so is a bare-named value that is the name of a folder of the build,
+such as a project name (`rootProject.name = appName`), which masked would
+hide every path to that folder). The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
 the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
 `sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,

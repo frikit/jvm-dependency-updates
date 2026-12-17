@@ -1025,6 +1025,47 @@ func TestMaskBuildReadsWithoutReport(t *testing.T) {
 	}
 }
 
+// A bare Groovy name that reads a version is left visible when the name
+// says that it is a version, or the value is numbers joined by dots; under
+// another name a qualified one is masked (2.5-Winter2024). A value that is
+// the name of a folder of the build, such as the project's, is left
+// visible: masked, it would hide every path to that folder (#117).
+func TestMaskBuildReadsBareNames(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	base, userHome := t.TempDir(), t.TempDir()
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	for _, name := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "GRADLE_OPTS"} {
+		t.Setenv(name, "")
+	}
+	root := filepath.Join(base, "my-service-117")
+	writeFile(t, filepath.Join(root, "settings.gradle"), "rootProject.name = appName\ninclude moduleName\n")
+	writeFile(t, filepath.Join(root, "core-module-117", "build.gradle"), "")
+	writeFile(t, filepath.Join(root, "gradle.properties"), "appName=my-service-117\nmoduleName=core-module-117\n"+
+		"kotlin_version=2.0.21\nguavaVersion=33.3.1-jre\nVERSION_JUNIT=5.10.0-M1\nspringBootVer=3.3.0.RELEASE\n"+
+		"releaseTag=2.5-Winter2024\nplainNumbers=4.5.6\nconversionRate=1.5-Beta2\nqualified=32.1.2-android\n")
+	writeFile(t, filepath.Join(root, "build.gradle"), "println \"$kotlin_version ${guavaVersion} $VERSION_JUNIT $springBootVer\"\n"+
+		"println \"$releaseTag $plainNumbers ${conversionRate} $project.qualified\"\n")
+	maskBuildReads(root, root)
+	in := root + " my-service-117 core-module-117 2.0.21 33.3.1-jre 5.10.0-M1 3.3.0.RELEASE 4.5.6 | 2.5-Winter2024 1.5-Beta2 32.1.2-android"
+	want := root + " my-service-117 core-module-117 2.0.21 33.3.1-jre 5.10.0-M1 3.3.0.RELEASE 4.5.6 | *** *** ***"
+	if got := redact.Values(in); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestVersionName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"version": true, "kotlin_version": true, "guavaVersion": true, "VERSION_JUNIT": true, "springBootVer": true,
+		"XMLVersion": true, "lib.ver": true, "conversionRate": false, "CONVERSION": false, "verbose": false, "serverUrl": false,
+		"releaseTag": false, "": false,
+	} {
+		if got := versionName(name); got != want {
+			t.Errorf("versionName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestIncludedBuilds(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
