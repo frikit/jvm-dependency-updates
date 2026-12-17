@@ -340,6 +340,16 @@ type settings struct {
 func readSettings(opts Options) (s settings, err error) {
 	// Whatever was read, its secrets are masked in all output.
 	defer func() { s.registerSecrets() }()
+	// A saved model (jvmup check --model) has no Build, only its own stop.
+	// The stop needs nothing else, not even a home directory.
+	stop := opts.Stop
+	if opts.Build != nil && opts.Build.Stop != "" {
+		stop = opts.Build.Stop
+	}
+	if stop != "" {
+		s.stop = stop
+		return s, errors.New(stop)
+	}
 	home := opts.HomeDir
 	if home == "" {
 		var err error
@@ -350,15 +360,6 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	// Unusable coursier or Gradle credentials never fail a lookup by
 	// themselves: they are skipped, and a 401 or 403 says why.
-	// A saved model (jvmup check --model) has no Build, only its own stop.
-	stop := opts.Stop
-	if opts.Build != nil && opts.Build.Stop != "" {
-		stop = opts.Build.Stop
-	}
-	if stop != "" {
-		s.stop = stop
-		return s, errors.New(stop)
-	}
 	if opts.Build != nil {
 		s.build = opts.Build.Credentials
 	}

@@ -944,6 +944,17 @@ func urlPort(u *url.URL) string {
 	return "80"
 }
 
+// netrcUnboundNote explains why the ~/.netrc entry of the repository at
+// u was not sent to at (netrcBound).
+func (c *Client) netrcUnboundNote(u, at *url.URL) string {
+	where := "its host"
+	if b := c.settings.bazel; b != nil && b.resolver == "gradle" && u.Port() != "" {
+		where = "its host and the port its URL names"
+	}
+	return fmt.Sprintf("the ~/.netrc entry for %s is not sent to %s:%s, which asked after a redirect: rules_jvm_external's resolver gives it to the repository's %s only",
+		u.Hostname(), at.Hostname(), urlPort(at), strings.TrimPrefix(where, "its "))
+}
+
 // netrcBound reports whether rules_jvm_external's gradle resolver, or its
 // maven resolver before 7.1, sends the ~/.netrc entry of the repository
 // at u to at, which answered a request for u with a 401 after a redirect.
@@ -1189,7 +1200,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// (resolverNetrc); the gradle resolver and the maven resolver
 		// before 7.1 with the entry of the repository's host, only where
 		// their HTTP client binds it (netrcBound).
-		w0 := w
+		w0, repoURL := w, u
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
@@ -1199,9 +1210,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				}
 				break
 			}
-			// The JDK answers another origin's 401 after a redirect, never
-			// the same origin twice.
-			if hops > 0 && (!jdkNetrc || sameOrigin(at, u) || hops > maxCoursierHops) {
+			// The JDK, and the Apache HttpClient of the gradle resolver and
+			// of the maven resolver before 7.1 where they bind the entry,
+			// answer another origin's 401 after a redirect, never the same
+			// origin twice.
+			if hops > 0 && (sameOrigin(at, u) || hops > maxCoursierHops || !jdkNetrc && !cred.netrcHost) {
 				break
 			}
 			if jdkNetrc && (cred.netrcHost || netrcAsked || hops > 0) {
@@ -1212,7 +1225,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				if cred.Password != "" {
 					redact.Credentials(cred.Username, cred.Password)
 				}
-			} else if cred.netrcHost && !c.netrcBound(u, at) || !cred.netrcHost && !sameOrigin(at, u) {
+			} else if cred.netrcHost && !c.netrcBound(repoURL, at) {
+				note = c.netrcUnboundNote(repoURL, at)
+				cred = server{}
+				break
+			} else if !cred.netrcHost && !sameOrigin(at, u) {
 				cred = server{}
 				break
 			}

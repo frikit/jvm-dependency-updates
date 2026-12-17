@@ -234,7 +234,12 @@ func TestModelStop(t *testing.T) {
 		{"a check that ran the build", &model.BuildConfig{Stop: "Bazel stops: other"}, "Bazel stops: other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "maven", Stop: lock, Build: tc.build})
+			// No home directory is needed: os.UserHomeDir fails without
+			// HOME (USERPROFILE on Windows, home on Plan 9).
+			t.Setenv("HOME", "")
+			t.Setenv("USERPROFILE", "")
+			t.Setenv("home", "")
+			c := NewClient(Options{Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "maven", Stop: lock, Build: tc.build})
 			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2"}, "g", "a")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %v, want %q", err, tc.want)
@@ -444,6 +449,9 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/named/"):
 			to := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 			http.Redirect(w, r, to+"/target/"+strings.TrimPrefix(r.URL.Path, "/named/"), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/port/") && user != "":
+			// Asks, then sends the client on to another port that asks too.
+			http.Redirect(w, r, other.URL+"/target/"+strings.TrimPrefix(r.URL.Path, "/port/"), http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/both/") && user != "":
 			// Asks, then sends the client on to another host that asks too.
 			to := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
@@ -465,31 +473,40 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, netrc, resolver, rje string
 		want                             []string
+		hint                             string
 	}{
 		// Each host along the chain that asks gets its own entry (#50).
 		{"both ask", "both", origin + "machine localhost login lu password lp\n", "maven", "", []string{"/both/g/a/maven-metadata.xml ", "/both/g/a/maven-metadata.xml nu",
-			"/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+			"/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}, ""},
 		// Before 7.1 maven-resolver's own transport sends the entry of the
 		// repository's host only.
-		{"7.0, the target's only", "named", "machine localhost login lu password lp\n", "maven", "7.0", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"same", "same", origin, "maven", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"away", "away", origin, "maven", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"named", "named", origin, "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"named, both", "named", origin + "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		{"7.0, the target's only", "named", "machine localhost login lu password lp\n", "maven", "7.0", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}, ""},
+		{"same", "same", origin, "maven", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}, ""},
+		{"away", "away", origin, "maven", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}, ""},
+		{"named", "named", origin, "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}, ""},
+		{"named, both", "named", origin + "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}, ""},
 		// An entry for the target alone answers its 401 too (#50).
-		{"named, the target's only", "named", "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		{"named, the target's only", "named", "machine localhost login lu password lp\n", "maven", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}, ""},
 		// Gradle gets the entry of the repository's host only.
-		{"gradle, the target's only", "named", "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"gradle, the target's only", "named", "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}, ""},
 		// The gradle resolver and the maven resolver before 7.1 bind it to
 		// that host: another host gets nothing, even with an entry of its
 		// own; Gradle binds it to the port the repository's URL names,
 		// maven-resolver 1.9 to any port (#90; observed with Gradle 9.9.4).
-		{"gradle, named, both", "named", origin + "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"7.0, named, both", "named", origin + "machine localhost login lu password lp\n", "maven", "7.0", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"gradle, same", "same", origin, "gradle", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"7.0, same", "same", origin, "maven", "7.0", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"gradle, away: another port", "away", origin, "gradle", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"7.0, away: another port", "away", origin, "maven", "7.0", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"gradle, named, both", "named", origin + "machine localhost login lu password lp\n", "gradle", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "},
+			"the ~/.netrc entry for 127.0.0.1 is not sent to localhost:"},
+		{"7.0, named, both", "named", origin + "machine localhost login lu password lp\n", "maven", "7.0", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "},
+			"gives it to the repository's host only"},
+		// A repository that asks, then redirects to another port that asks
+		// too: maven-resolver 1.9 answers both, Gradle the first only.
+		{"7.0, both ask, another port", "port", origin, "maven", "7.0", []string{"/port/g/a/maven-metadata.xml ", "/port/g/a/maven-metadata.xml nu",
+			"/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}, ""},
+		{"gradle, both ask, another port", "port", origin, "gradle", "", []string{"/port/g/a/maven-metadata.xml ", "/port/g/a/maven-metadata.xml nu",
+			"/target/g/a/maven-metadata.xml "}, "the repository's host and the port its URL names only"},
+		{"gradle, same", "same", origin, "gradle", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}, ""},
+		{"7.0, same", "same", origin, "maven", "7.0", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}, ""},
+		{"gradle, away: another port", "away", origin, "gradle", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}, ""},
+		{"7.0, away: another port", "away", origin, "maven", "7.0", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFiles(t, home, map[string]string{".netrc": tc.netrc})
@@ -498,7 +515,10 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 			mu.Unlock()
 			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: cmp.Or(tc.rje, "7.2"),
 				BazelNetrc: map[string]string{"r": "resolver"}}})
-			c.Versions(t.Context(), model.Repository{ID: "r", URL: s.URL + "/" + tc.path}, "g", "a")
+			_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: s.URL + "/" + tc.path}, "g", "a")
+			if tc.hint != "" && (err == nil || !strings.Contains(err.Error(), tc.hint)) {
+				t.Errorf("error %v, want %q", err, tc.hint)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if !slices.Equal(sent, tc.want) {
