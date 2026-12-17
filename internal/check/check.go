@@ -160,10 +160,12 @@ func matches(patterns []string, value string) bool {
 
 // managed reports whether owner names a version owner the check leaves
 // alone: one of the words below, alone or followed by a separator such as a
-// space ("bom org.example:bom", "platform(project(:versions))"). A longer word
-// ("bombastic", "parentheses") is only informational, like "property x".
+// space ("bom org.example:bom", "platform(project(:versions))", "plugin
+// org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)"). A
+// longer word ("bombastic", "parentheses", "pluginManagement" for "plugin")
+// is only informational, like "property x".
 func managed(owner string) bool {
-	for _, word := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform"} {
+	for _, word := range []string{"parent", "dependencyManagement", "pluginManagement", "bom", "platform", "plugin"} {
 		rest, ok := strings.CutPrefix(owner, word)
 		if !ok {
 			continue

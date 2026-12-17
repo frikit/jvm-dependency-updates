@@ -19,7 +19,9 @@ object JvmupExportPlugin extends AutoPlugin {
   // command reads the root build's.
   val jvmupMeta = SettingKey[String]("jvmupMeta", "The meta-build of this build, as JSON, for jvmupExport.")
 
-  override def buildSettings = Seq(jvmupMeta := JvmupMeta.json)
+  // JvmupMeta and JvmupPlay are compiled into each meta-build, so the
+  // constants come from this build's own plugins.
+  override def buildSettings = Seq(jvmupMeta := JvmupPlay.withConstants(JvmupMeta.json))
 
   override def globalSettings = Seq(
     commands += Command.single("jvmupExport") { (s0: State, out: String) =>
@@ -72,7 +74,9 @@ object JvmupExportPlugin extends AutoPlugin {
           // downloads scalafmt from its resolvers.
           "root" -> (try { ref.build == e.structure.root && ref.project == e.structure.rootProject(ref.build) } catch { case NonFatal(_) => false }).toString,
           // Tells apart projects of the same name in different builds.
-          "build" -> JvmupJson.q(ref.build.toString)
+          "build" -> JvmupJson.q(ref.build.toString),
+          // sbt also loads the .sbt files of this folder for the project.
+          "base" -> JvmupJson.q(try opt(baseDirectory).fold("")(_.getAbsolutePath) catch { case NonFatal(_) => "" })
         ))
       }
       val meta = JvmupExportPlugin.rootMeta(e)
@@ -102,6 +106,32 @@ object JvmupExportPlugin extends AutoPlugin {
       (BuildRef(e.structure.root) / SettingKey(k.asInstanceOf[AttributeKey[String]])).get(e.structure.data)
     }
     catch { case NonFatal(_) => None }
+}
+
+// The version constants of Play's sbt plugin (play.core.PlayVersion:
+// current, pekkoVersion, akkaVersion, ...), read by reflection from the
+// meta-build whose classes load this object, where the build definition
+// finds them too. jvmup marks a dependency whose version equals one, when
+// the build's sources name it, as managed by the plugin. None without Play.
+object JvmupPlay {
+  def constants(loader: ClassLoader): Seq[(String, String)] =
+    try {
+      val c = Class.forName("play.core.PlayVersion$", true, loader)
+      val module = c.getField("MODULE$").get(null)
+      c.getMethods.toSeq
+        .filter(m => m.getDeclaringClass == c && m.getParameterCount == 0 && m.getReturnType == classOf[String] && m.getName != "toString")
+        .sortBy(_.getName)
+        .flatMap(m => Option(m.invoke(module)).map(v => m.getName -> v.toString))
+    } catch { case _: Throwable => Nil }
+
+  // json with a playVersion field holding the constants, if any.
+  def withConstants(json: String): String = {
+    val cs = constants(getClass.getClassLoader)
+    if (cs.isEmpty || !json.startsWith("{") || !json.endsWith("}")) json
+    else
+      json.stripSuffix("}") + (if (json == "{}") "" else ",") + JvmupJson.q("playVersion") + ":" +
+        JvmupJson.obj(cs.map { case (k, v) => (k, JvmupJson.q(v)) }) + "}"
+  }
 }
 
 // The repository credentials sbt resolved, written to a file jvmup created

@@ -67,6 +67,53 @@ output folder differs, for example with a `target` of its own; otherwise it
 refuses the build because the output folders overlap (observed with sbt
 1.11.7, 2.1.1 and 2.1.2).
 
+### Versions from Play's sbt plugin
+
+Play's sbt plugin provides the versions it is built on as constants in
+`play.core.PlayVersion`: `current` (Play itself), `pekkoVersion` and
+`pekkoHttpVersion` (Play 3), `akkaVersion` and `akkaHttpVersion` (Play 2),
+`jettyAlpnAgentVersion` (Play 2.6 and 2.7). A dependency of the root
+build whose version comes from one follows the plugin, and is reported as
+**managed** by it rather than as an update of its own: Pekko and Akka
+refuse to start with mixed module versions, so the update is the plugin's.
+
+```scala
+libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion
+```
+
+```
+org.apache.pekko:pekko-stream [compile]  1.0.3  plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)
+```
+
+sbt only shows the value, so jvmup reads the constants from the
+meta-build and marks a dependency when both hold:
+
+* its version equals the constant, and the constant is the version of its
+  module: `current` for the `play` and `play-*` modules of
+  `org.playframework` and `com.typesafe.play` (not `play-json`,
+  `play-functional`, the standalone WS client, `play-doc`, `play-ebean`,
+  `play-file-watch`, `play-grpc`, `play-mailer`, `play-slick` and others
+  released apart from Play); `pekkoVersion` and `akkaVersion` for the
+  modules released with Pekko or Akka itself (`pekko-actor`,
+  `pekko-stream`, `pekko-testkit`, `pekko-cluster-*`, ...; not Pekko HTTP,
+  Management, Connectors, gRPC, Projection or the persistence plugins);
+  `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
+  and `*-parsing`;
+* the build's sources name the constant outside comments and string
+  literals: `PlayVersion.pekkoVersion`, an import of it
+  (`import play.core.PlayVersion.{pekkoVersion => v}`), or the name after
+  `import play.core.PlayVersion._`. The sources are the root build's
+  `.sbt` files, `project/` (`.sbt` and `.scala`, without `target`) and the
+  `.sbt` files of each project's folder. A `val` that holds the constant
+  counts, since the constant is named where it is set.
+
+A literal version that happens to equal a constant in a build that never
+names it stays checked. So do the versions the plugin adds itself, and the
+components of `PlayImport` (`guice`, `ws`, ...), which follow the plugin
+too: their updates come with the plugin's. Projects of another build
+(`ProjectRef`) are not marked: that build's meta-build may have another
+Play.
+
 ### Which Maven versions
 
 jvmup asks Maven for the effective POM and settings with maven-help-plugin.

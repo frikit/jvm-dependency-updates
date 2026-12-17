@@ -283,7 +283,7 @@ type Dependency struct {
 	Scope   string `json:"scope,omitempty"` // compile, test, provided, runtime, implementation, testImplementation...
 	// CrossVersion is informational: none | binary | full | platform | for3use2_13 ...
 	CrossVersion string `json:"crossVersion,omitempty"`
-	// ManagedBy names the BOM/platform/property that owns the version, when known.
+	// ManagedBy names the BOM/platform/plugin/property that owns the version, when known.
 	ManagedBy string  `json:"managedBy,omitempty"`
 	Source    *Source `json:"source,omitempty"`
 	// IvyModule is the path below the organisation directory in an Ivy-layout

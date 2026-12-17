@@ -40,7 +40,8 @@ project (sbt build)
 * **Only your repositories**: versions are looked up in the repositories the
   build declares, with credentials and mirrors from your usual config.
 * **Sensible rules**: no pre-releases for stable versions, `-jre` stays
-  `-jre`, Scala 2.12 stays 2.12, BOM-managed versions point at the BOM.
+  `-jre`, Scala 2.12 stays 2.12, BOM-managed versions point at the BOM, and
+  sbt versions taken from Play's `PlayVersion` point at Play's plugin.
 * **CI-ready**: text, Markdown and JSON output; `--fail-on-updates` and
   `--strict` exit codes.
 * **Extensible**: any tool that writes the JSON model gets the same checks

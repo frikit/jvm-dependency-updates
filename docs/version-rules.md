@@ -206,7 +206,10 @@ up; update the owner instead. Exporters set `managedBy` to:
 * `dependencyManagement` (Maven `<dependencyManagement>`, Gradle
   versionless declarations under a dependency-management plugin),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
-* `bom ...` / `platform ...` (imported BOMs, Gradle platforms).
+* `bom ...` / `platform ...` (imported BOMs, Gradle platforms),
+* `plugin ...` (a build plugin whose constant sets the version: sbt
+  dependencies set from `play.core.PlayVersion`, see
+  [Play's sbt plugin](supported-builds.md#versions-from-plays-sbt-plugin)).
 
 The word must stand alone: `bom com.example:bom` is managed, `bombastic`
 is not. Any other value is informational.
@@ -226,7 +229,7 @@ Selectors are reported as **unchecked** ("dynamic version"): ranges
 |---|---|
 | `outdated` | a newer eligible version exists |
 | `current` | the newest eligible version is in use |
-| `managed` | a parent, BOM, platform or dependency management owns the version |
+| `managed` | a parent, BOM, platform, dependency management or build plugin owns the version |
 | `missing` | no declared repository has the artifact |
 | `unchecked` | could not be decided; the reason says why (dynamic version, no version, no repositories, lookup failed, only other flavours, no newer version for every Scala version, exporter reason, or not in the declared repositories of a module that also resolves from others jvmup cannot read) |
 

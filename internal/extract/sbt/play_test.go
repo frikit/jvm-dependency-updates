@@ -1,0 +1,305 @@
+package sbt
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+var playConstants = []string{"current", "pekkoHttpVersion", "pekkoVersion", "sbtVersion", "scalaVersion"}
+
+func TestPlayReferences(t *testing.T) {
+	cases := []struct {
+		name, src string
+		want      []string
+	}{
+		{"member", `"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`, []string{"pekkoVersion"}},
+		{"spaced and qualified", "x % play.core.PlayVersion\n  . pekkoHttpVersion", []string{"pekkoHttpVersion"}},
+		{"import", "import play.core.PlayVersion.current\nval v = current", []string{"current"}},
+		{"renamed import", "import play.core.PlayVersion.{pekkoVersion => pv, current}", []string{"current", "pekkoVersion"}},
+		{"wildcard import", "import play.core.PlayVersion._\nobject Deps { val pekko = pekkoVersion }", []string{"pekkoVersion"}},
+		{"Scala 3 wildcard", "import _root_.play.core.PlayVersion.*\nval v = pekkoHttpVersion", []string{"pekkoHttpVersion"}},
+		{"wildcard in braces", "import play.core.PlayVersion.{current => c, _}\nval v = pekkoVersion", []string{"current", "pekkoVersion"}},
+		{"wildcard, name unused", "import play.core.PlayVersion._\nval v = \"1.0.3\"", nil},
+		{"line comment", "// PlayVersion.pekkoVersion\nval v = \"1.0.3\"", nil},
+		{"block comment", "/* outer /* PlayVersion.current */ PlayVersion.pekkoVersion */ val v = 1", nil},
+		{"string", `val s = "PlayVersion.pekkoVersion"`, nil},
+		{"triple-quoted string", `val s = """PlayVersion.pekkoVersion "quoted" """"`, nil},
+		{"wildcard, name in a string", "import play.core.PlayVersion._\nval s = \"pekkoVersion\"", nil},
+		{"interpolation", `val s = s"${PlayVersion.current}-x"`, []string{"current"}},
+		{"after a character literal", "val q = '\"'\nval v = PlayVersion.current", []string{"current"}},
+		{"after an escaped character", "val q = '\\''\nval v = PlayVersion.current", []string{"current"}},
+		{"after an escaped quote", `val s = "a\"b"; val v = PlayVersion.current`, []string{"current"}},
+		{"other object", "MyVersion.pekkoVersion", nil},
+		{"unknown member", "PlayVersion.other", nil},
+		{"unterminated comment", "PlayVersion.current /* PlayVersion.pekkoVersion", []string{"current"}},
+		{"unterminated string", "PlayVersion.current \"\"\" PlayVersion.pekkoVersion", []string{"current"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := playReferences(c.src, playConstants)
+			var names []string
+			for n := range got {
+				names = append(names, n)
+			}
+			slices.Sort(names)
+			if !reflect.DeepEqual(names, c.want) {
+				t.Errorf("got %v, want %v", names, c.want)
+			}
+		})
+	}
+}
+
+func TestPlayGoverns(t *testing.T) {
+	cases := []struct {
+		constant, group, name string
+		want                  bool
+	}{
+		{"pekkoVersion", "org.apache.pekko", "pekko-stream", true},
+		{"pekkoVersion", "org.apache.pekko", "pekko-actor-testkit-typed", true},
+		{"pekkoVersion", "org.apache.pekko", "pekko-serialization-jackson", true},
+		{"pekkoVersion", "org.apache.pekko", "pekko-http", false},
+		{"pekkoVersion", "org.apache.pekko", "pekko-connectors-csv", false},
+		{"pekkoVersion", "org.apache.pekko", "pekko-discovery-kubernetes-api", false},
+		{"pekkoVersion", "org.apache.pekko", "pekko-persistence-jdbc", false},
+		{"pekkoVersion", "org.apache.pekko", "stream", false},
+		{"pekkoVersion", "com.example", "pekko-stream", false},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-http", true},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-http-core", true},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-parsing", true},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-stream", false},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-httpx", false},
+		{"akkaVersion", "com.typesafe.akka", "akka-actor", true},
+		{"akkaVersion", "com.typesafe.akka", "akka-camel", true},
+		{"akkaVersion", "com.typesafe.akka", "akka-http", false},
+		{"akkaVersion", "com.typesafe.akka", "akka-stream-kafka", false},
+		{"akkaHttpVersion", "com.typesafe.akka", "akka-http-spray-json", true},
+		{"akkaHttpVersion", "org.apache.pekko", "akka-http", false},
+		{"current", "org.playframework", "play-guice", true},
+		{"current", "org.playframework", "play", true},
+		{"current", "org.playframework", "play-ws", true},
+		{"current", "com.typesafe.play", "play-server", true},
+		{"current", "com.typesafe.play", "filters-helpers", true},
+		{"current", "org.playframework", "play-json", false},
+		{"current", "org.playframework", "play-json-joda", false},
+		{"current", "org.playframework", "play-ws-standalone-json", false},
+		{"current", "org.playframework", "play-ahc-ws-standalone", false},
+		{"current", "org.playframework", "play-doc", false},
+		{"current", "org.playframework", "play-docs", true},
+		{"current", "org.playframework.twirl", "twirl-api", false},
+		{"current", "com.typesafe.play", "twirl-api", false},
+		{"current", "com.example", "play-x", false},
+		{"jettyAlpnAgentVersion", "org.mortbay.jetty.alpn", "jetty-alpn-agent", true},
+		{"scalaVersion", "org.scala-lang", "scala3-library", false},
+		{"sbtVersion", "org.scala-sbt", "sbt", false},
+		{"twirlVersion", "org.playframework.twirl", "twirl-api", false},
+	}
+	for _, c := range cases {
+		if got := playGoverns(c.constant, c.group, c.name); got != c.want {
+			t.Errorf("playGoverns(%q, %q, %q) = %v, want %v", c.constant, c.group, c.name, got, c.want)
+		}
+	}
+}
+
+// playSample is what the plugin writes for a Play build: the root build's
+// projects, a project of another build, and the meta-build's constants.
+const playSample = `{"sbtVersion":"1.13.2","modules":[
+{"name":"root","scalaVersion":"3.3.7","scalaBinaryVersion":"3","root":true,"build":"file:/b/","base":"/b",
+"dependencies":[
+ {"group":"org.scala-lang","name":"scala3-library","artifact":"scala3-library_3","version":"3.3.7","crossVersion":"disabled","scope":"","attributes":{}},
+ {"group":"org.playframework","name":"play-server","artifact":"play-server_3","version":"3.0.12","crossVersion":"binary","scope":"","attributes":{}},
+ {"group":"org.playframework","name":"play-json","artifact":"play-json_3","version":"3.0.12","crossVersion":"binary","scope":"","attributes":{}},
+ {"group":"org.apache.pekko","name":"pekko-stream","artifact":"pekko-stream_3","version":"1.0.3","crossVersion":"binary","scope":"","attributes":{}},
+ {"group":"org.apache.pekko","name":"pekko-testkit","artifact":"pekko-testkit_3","version":"1.0.3","crossVersion":"binary","scope":"test","attributes":{}},
+ {"group":"org.apache.pekko","name":"pekko-slf4j","artifact":"pekko-slf4j_3","version":"1.0.2","crossVersion":"binary","scope":"","attributes":{}},
+ {"group":"org.apache.pekko","name":"pekko-connectors-csv","artifact":"pekko-connectors-csv_3","version":"1.0.3","crossVersion":"binary","scope":"","attributes":{}},
+ {"group":"org.apache.pekko","name":"pekko-http","artifact":"pekko-http_3","version":"1.0.1","crossVersion":"binary","scope":"","attributes":{}}],
+"crossBuilds":[{"scalaVersion":"2.13.16","scalaBinaryVersion":"2.13","dependencies":[
+ {"group":"org.apache.pekko","name":"pekko-stream","artifact":"pekko-stream_2.13","version":"1.0.3","crossVersion":"binary","scope":"","attributes":{}}]}],
+"repositories":[{"id":"public","url":"https://repo1.maven.org/maven2/"}]},
+{"name":"other","scalaVersion":"3.3.7","scalaBinaryVersion":"3","build":"file:/elsewhere/","base":"/elsewhere",
+"dependencies":[
+ {"group":"org.apache.pekko","name":"pekko-stream","artifact":"pekko-stream_3","version":"1.0.3","crossVersion":"binary","scope":"","attributes":{}}],
+"repositories":[{"id":"public","url":"https://repo1.maven.org/maven2/"}]}],
+"meta":{"scalaVersion":"2.12.21","scalaBinaryVersion":"2.12","sbtBinaryVersion":"1.0","dependencies":[
+ {"group":"org.playframework","name":"sbt-plugin","artifact":"sbt-plugin","version":"3.0.12","crossVersion":"disabled","scope":"","attributes":{"e:sbtVersion":"1.0","e:scalaVersion":"2.12"}}],
+"repositories":[{"id":"public","url":"https://repo1.maven.org/maven2/"}],
+"playVersion":{"current":"3.0.12","pekkoHttpVersion":"1.0.1","pekkoVersion":"1.0.3","sbtVersion":"1.9.9","scalaVersion":"2.13.16"}}}`
+
+func playRaw(t *testing.T) *rawExport {
+	t.Helper()
+	var raw rawExport
+	if err := json.Unmarshal([]byte(playSample), &raw); err != nil {
+		t.Fatal(err)
+	}
+	return &raw
+}
+
+func managedBy(m model.Module) map[string]string {
+	out := map[string]string{}
+	for _, d := range m.Dependencies {
+		out[d.Artifact] = d.ManagedBy
+	}
+	return out
+}
+
+func TestMarkPlayManaged(t *testing.T) {
+	raw := playRaw(t)
+	p := toModel("/b", raw)
+	markPlayManaged(p, "/b", raw, []string{
+		"// PlayVersion.current is not used\nimport play.core.PlayVersion\n",
+		`libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`,
+	})
+	owner := "plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)"
+	want := map[string]string{
+		"scala3-library_3": "",
+		// current is named only in a comment.
+		"play-server_3":   "",
+		"play-json_3":     "",
+		"pekko-stream_3":  owner,
+		"pekko-testkit_3": owner,
+		// Not the constant's value.
+		"pekko-slf4j_3": "",
+		// Released apart from Pekko.
+		"pekko-connectors-csv_3": "",
+		// pekkoHttpVersion is not named.
+		"pekko-http_3": "",
+	}
+	if got := managedBy(p.Modules[0]); !reflect.DeepEqual(got, want) {
+		t.Errorf("root: got %v, want %v", got, want)
+	}
+	if d := p.Modules[0].CrossBuilds[0].Dependencies[0]; d.ManagedBy != owner {
+		t.Errorf("cross build: %+v", d)
+	}
+	// Another build has a meta-build, and so a Play, of its own.
+	if d := p.Modules[1].Dependencies[0]; d.ManagedBy != "" {
+		t.Errorf("other build: %+v", d)
+	}
+	for _, d := range p.Modules[2].Dependencies {
+		if d.ManagedBy != "" {
+			t.Errorf("meta-build: %+v", d)
+		}
+	}
+}
+
+func TestMarkPlayManagedOwners(t *testing.T) {
+	src := []string{"import play.core.PlayVersion._\nval deps = Seq(current, pekkoHttpVersion, scalaVersion)"}
+	raw := playRaw(t)
+	p := toModel("/b", raw)
+	markPlayManaged(p, "/b", raw, src)
+	got := managedBy(p.Modules[0])
+	if got["play-server_3"] != "plugin org.playframework:sbt-plugin (play.core.PlayVersion.current)" || got["play-json_3"] != "" ||
+		got["pekko-http_3"] != "plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoHttpVersion)" || got["pekko-stream_3"] != "" ||
+		got["scala3-library_3"] != "" {
+		t.Errorf("%v", got)
+	}
+
+	// Play reached the meta-build through another plugin.
+	raw = playRaw(t)
+	raw.Meta.Dependencies = nil
+	p = toModel("/b", raw)
+	markPlayManaged(p, "/b", raw, src)
+	if got := managedBy(p.Modules[0])["play-server_3"]; got != "plugin play.core.PlayVersion.current" {
+		t.Errorf("without the plugin row: %q", got)
+	}
+
+	// Without the constants nothing is managed, whatever the sources say.
+	raw = playRaw(t)
+	raw.Meta.PlayVersion = nil
+	p = toModel("/b", raw)
+	markPlayManaged(p, "/b", raw, src)
+	for a, owner := range managedBy(p.Modules[0]) {
+		if owner != "" {
+			t.Errorf("no constants: %s managed by %q", a, owner)
+		}
+	}
+
+	// A constant without a value marks nothing.
+	raw = playRaw(t)
+	raw.Meta.PlayVersion = map[string]string{"pekkoVersion": " "}
+	p = toModel("/b", raw)
+	markPlayManaged(p, "/b", raw, []string{"PlayVersion.pekkoVersion"})
+	for a, owner := range managedBy(p.Modules[0]) {
+		if owner != "" {
+			t.Errorf("empty constant: %s managed by %q", a, owner)
+		}
+	}
+
+	// A version owned elsewhere keeps its owner.
+	raw = playRaw(t)
+	p = toModel("/b", raw)
+	p.Modules[0].Dependencies[3].ManagedBy = "bom com.example:bom"
+	markPlayManaged(p, "/b", raw, []string{"PlayVersion.pekkoVersion"})
+	if got := p.Modules[0].Dependencies[3].ManagedBy; got != "bom com.example:bom" {
+		t.Errorf("owner replaced: %q", got)
+	}
+}
+
+func TestPlaySources(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("build.sbt", "root.sbt")
+	write("notes.scala", "root.scala")
+	write("project/plugins.sbt", "plugins.sbt")
+	write("project/Deps.scala", "Deps.scala")
+	write("project/sub/Nested.scala", "Nested.scala")
+	write("project/target/Generated.scala", "Generated.scala")
+	write("project/.bsp/Hidden.scala", "Hidden.scala")
+	write("core/build.sbt", "core.sbt")
+	write("core/src/main/scala/App.scala", "App.scala")
+	write("unlisted/build.sbt", "unlisted.sbt")
+	got := playSources(dir, []string{dir, filepath.Join(dir, "core"), ""})
+	slices.Sort(got)
+	want := []string{"Deps.scala", "Nested.scala", "core.sbt", "plugins.sbt", "root.sbt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// The export's constants and project folders reach the model: a project's
+// own .sbt file names the constant.
+func TestExtractPlayManaged(t *testing.T) {
+	dir := t.TempDir()
+	core := filepath.Join(dir, "core")
+	if err := os.MkdirAll(core, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(core, "build.sbt"), []byte("libraryDependencies += \"org.apache.pekko\" %% \"pekko-stream\" % play.core.PlayVersion.pekkoVersion\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The plugin writes the folders as sbt has them, with the root build's
+	// URI.
+	sample := strings.NewReplacer(`"file:/b/"`, jsonString(fileURI(dir)), `"base":"/b"`, `"base":`+jsonString(core)).Replace(playSample)
+	command := fakeTool(t, "write", "jvmupExport ", sample)
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := managedBy(p.Modules[0])["pekko-stream_3"]; got != "plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)" {
+		t.Errorf("pekko-stream: %q", got)
+	}
+	if got := managedBy(p.Modules[0])["play-server_3"]; got != "" {
+		t.Errorf("play-server: %q", got)
+	}
+}
+
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

@@ -261,8 +261,8 @@ The reason column says why:
 * Pre-releases are hidden for stable versions; add `--pre-release`.
 * Flavours stay put (`-jre` never moves to `-android`).
 * `scala-library` stays on its binary line.
-* Managed versions are hidden; add `--show-current`, then update the BOM or
-  parent that owns them.
+* Managed versions are hidden; add `--show-current`, then update the BOM,
+  parent or plugin that owns them.
 * `--include`/`--exclude` match the physical artifact (`cats-core_2.13`),
   so `org.typelevel:cats-core` alone does not match; use `cats-core*`.
 

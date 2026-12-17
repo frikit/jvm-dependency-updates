@@ -77,6 +77,8 @@ type rawModule struct {
 	Root bool `json:"root"`
 	// Build is the URI of the project's build.
 	Build string `json:"build"`
+	// Base is the project's base directory, whose .sbt files sbt loads.
+	Base string `json:"base"`
 }
 
 // rawCross is a module evaluated at another crossScalaVersions entry.
@@ -95,6 +97,9 @@ type rawMeta struct {
 	SbtBinaryVersion   string    `json:"sbtBinaryVersion"`
 	Dependencies       []rawDep  `json:"dependencies"`
 	Repositories       []rawRepo `json:"repositories"`
+	// PlayVersion holds the constants of play.core.PlayVersion on the
+	// meta-build's classpath, by name; none without Play.
+	PlayVersion map[string]string `json:"playVersion"`
 }
 
 type rawExport struct {
@@ -221,6 +226,16 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, fmt.Errorf("sbt export: bad JSON: %w", err)
 	}
 	p := toModel(dir, &raw)
+	if len(raw.Meta.PlayVersion) > 0 {
+		root := rootBuild(dir, &raw)
+		var bases []string
+		for _, m := range raw.Modules {
+			if m.Build == "" || m.Build == root {
+				bases = append(bases, m.Base)
+			}
+		}
+		markPlayManaged(p, dir, &raw, playSources(dir, bases))
+	}
 	// Not asked for, or the file could not be created: none.
 	if creds != "" && !opts.SkipBuildConfig {
 		if c, ok := readCredentials(creds); !ok {
