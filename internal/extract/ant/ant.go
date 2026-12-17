@@ -243,8 +243,8 @@ func (b *build) walk(file string, n *node) error {
 				b.props.in, b.props.at = c.parent, c.offset
 			}
 			if f := c.attr("file"); f != "" {
-				f, _ = b.props.expand(f)
-				b.props.addFile(resolvePath(file, f))
+				f, _ = b.props.expandNow(f)
+				b.props.addAntFile(resolvePath(file, f))
 			} else if name := c.attr("name"); name != "" {
 				v := c.attr("value")
 				if v == "" {
@@ -257,7 +257,7 @@ func (b *build) walk(file string, n *node) error {
 			continue
 		case "import", "include":
 			if f := c.attr("file"); f != "" && c.parent.name == "project" {
-				target, unresolved := b.props.expand(f)
+				target, unresolved := b.props.expandNow(f)
 				target = resolvePath(file, target)
 				if _, err := os.Stat(target); unresolved != "" || err != nil {
 					if c.attr("optional") != "true" {

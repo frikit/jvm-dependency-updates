@@ -3,6 +3,7 @@ package ant
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -39,6 +40,9 @@ type propSource struct {
 	// expands with the properties set when its target runs.
 	final bool
 	raw   string
+	// frozen holds the values of a file Ant loaded, as Ant set them
+	// (freeze); Ivy expands them again, so it reads the file's own.
+	frozen map[string]string
 }
 
 func (p *props) define(name, value string) {
@@ -63,6 +67,39 @@ func (p *props) defineElement(name, raw string) {
 	p.sources = append(p.sources, propSource{name: name, value: v, target: p.in, at: p.at, raw: raw})
 }
 
+// addAntFile adds the properties of a <property file> element. Ant expands
+// their values as it loads the file, with the properties set by then and
+// the file's own, and keeps them (Property.resolveAllProperties; observed
+// with Ant 1.10.15 and <echo>): outside targets now, in a target as it runs
+// (ran) (#115).
+func (p *props) addAntFile(path string) {
+	q := p.ran(nil, nil, 0)
+	n := len(p.sources)
+	p.addFile(path)
+	if len(p.sources) > n && p.in == nil {
+		freeze(q, &p.sources[n])
+	}
+}
+
+// freeze sets the values of the file s holds as Ant sets them after the
+// properties of q.
+func freeze(q *props, s *propSource) {
+	r := &props{sources: append(slices.Clone(q.sources), propSource{file: s.file})}
+	s.frozen = map[string]string{}
+	for k, v := range javaprops.Map(string(s.file)) {
+		s.frozen[k], _ = r.expandExact(v)
+	}
+}
+
+// expandNow expands s as Ant does when it reads the element that holds it:
+// outside targets with the properties set before it outside targets (#115).
+func (p *props) expandNow(s string) (string, string) {
+	if p.in == nil {
+		return p.ran(nil, nil, 0).expand(s)
+	}
+	return p.expand(s)
+}
+
 // ran returns the properties set once the targets in ran have run, in
 // that order, and, of target in, those set before at: first those set
 // outside targets, then those of each target in the order it ran, since
@@ -78,6 +115,9 @@ func (p *props) ran(ran []*node, in *node, at int64) *props {
 				// Set as the target runs, with what is set by then.
 				s.value, _ = q.expandExact(s.raw)
 				s.final = true
+			}
+			if s.target != nil && s.file != nil {
+				freeze(q, &s)
 			}
 			q.sources = append(q.sources, s)
 		}
@@ -151,6 +191,9 @@ func (p *props) lookupFinal(name string, exact bool) (string, bool, bool) {
 func (p *props) lookupExact(name string) (string, bool, bool) {
 	for _, s := range p.sources {
 		if s.file != nil {
+			if v, ok := s.frozen[name]; ok && !p.ivy {
+				return v, true, true
+			}
 			if v, _, ok := extract.PropertyExact(s.file, name); ok {
 				return v, true, false
 			}

@@ -135,7 +135,9 @@ func evalsMavenArgs(mavenVersion string) bool {
 // getenv; a word without quotes or backslashes is split again at the white
 // space its expansions hold, and its file name patterns are expanded
 // against dir (globArgs). A word jvmup cannot evaluate (command
-// substitution, an unbalanced quote) is kept as written.
+// substitution, an unbalanced quote) is kept as written. The raw text of
+// an argument jvmup evaluated is its value in single quotes, which the
+// script's eval gives back when the argument goes into MAVEN_ARGS again.
 func evalArgs(s string, getenv func(string) string, dir string) []argToken {
 	var out []argToken
 	for {
@@ -157,17 +159,21 @@ func evalArgs(s string, getenv func(string) string, dir string) []argToken {
 		raw := s[:n]
 		s = s[n:]
 		if strings.ContainsAny(raw, `'"\`) {
-			out = append(out, argToken{value, raw})
+			out = append(out, argToken{value, shellQuote(value)})
 			continue
 		}
-		for i, f := range strings.Fields(value) {
-			r := raw
-			if i > 0 {
-				r = ""
+		for _, f := range strings.Fields(value) {
+			for _, a := range globArgs([]argToken{{f, f}}, dir) {
+				out = append(out, argToken{a.value, shellQuote(a.value)})
 			}
-			out = append(out, globArgs([]argToken{{f, r}}, dir)...)
 		}
 	}
+}
+
+// shellQuote quotes s for the shell: in single quotes, each single quote of
+// s closing them, escaped with a backslash, and opening them again.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // globArgs expands the file name patterns (*, ? and [...]) in args as sh
@@ -592,7 +598,7 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		files.rest = strings.Join(rest, " ")
 	}
 	if name := cycle(); name != "" {
-		files.warnings = append(files.warnings, fmt.Sprintf("Maven stops on the property cycle through %q in the -D options of %s, %s or the JVM (\"recursive expression cycle\"); jvmup leaves ${%s} as written", name, fromConfig, files.envArgs, name))
+		files.warnings = append(files.warnings, fmt.Sprintf("Maven stops on the property cycle through %q in the -D options of %s, %s or the JVM (Maven 3: \"recursive expression cycle\", Maven 4: \"recursive variable reference\"); jvmup leaves ${%s} as written", name, fromConfig, files.envArgs, name))
 	}
 	if files.global == "" {
 		files.global = globalSettings(dir, home, env)
@@ -948,8 +954,8 @@ func mavenConfigFile(dir string, env mavenEnv) []string {
 // A name whose value leads back to it stays as written; cycle returns the
 // first such name met, also among the -D options of config and cli that
 // nothing uses: Maven expands each of them and stops on a cycle ("recursive
-// expression cycle", observed with Maven 3.9.9, 3.10.3 and 4.0.0-rc-7, also
-// the -f cases above) (#115).
+// expression cycle"; Maven 4 "recursive variable reference"; observed with
+// Maven 3.9.9, 3.10.3 and 4.0.0-rc-7, also the -f cases above) (#115).
 func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) (expand func(string) string, cycle func() string) {
 	system := map[string]jvmProperty{}
 	// The JVM's own, which -D options replace; the launcher's last.

@@ -453,6 +453,45 @@ func TestPropertyExpandedWhenSet(t *testing.T) {
 	}
 }
 
+// A property file's values are expanded as Ant loads it, with the
+// properties set by then and the file's own, and its path too (observed
+// with Ant 1.10.15 and <echo>) (#115).
+func TestPropertyFileExpandedWhenLoaded(t *testing.T) {
+	dep := `<resolver:resolve><dependencies><dependency groupId="com.example" artifactId="lib" version="${v}"/></dependencies></resolver:resolve>`
+	for _, tc := range []struct {
+		name, build, props, want, unresolved string
+	}{
+		{name: "a property set before", build: `<property name="a" value="1"/><property name="v" value="${a}.0"/>`, want: "1.0"},
+		{name: "file: one set before and its own", build: `<property name="a" value="1"/><property file="a.properties"/>`,
+			props: "w=${a}.2\nv=${w}.3\n", want: "1.2.3"},
+		{name: "file: one set later", build: `<property file="a.properties"/><property name="later" value="1.0"/>`,
+			props: "v=${later}\n", unresolved: "unresolved property ${later}"},
+		{name: "file: its path names one set later", build: `<property file="${d}/a.properties"/><property name="d" value="."/><property name="v" value="2.0"/>`,
+			props: "v=1.0\n", want: "2.0"},
+		{name: "file: its path names one set in a target", build: `<target name="x"><property name="d" value="."/></target><property file="${d}/a.properties"/><property name="v" value="2.0"/>`,
+			props: "v=1.0\n", want: "2.0"},
+		{name: "file: its path names one set before", build: `<property name="d" value="."/><property file="${d}/a.properties"/><property name="v" value="2.0"/>`,
+			props: "v=1.0\n", want: "1.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"build.xml": `<project xmlns:resolver="antlib:org.apache.maven.resolver.ant">` + tc.build + dep + `</project>`}
+			if tc.props != "" {
+				files["a.properties"] = tc.props
+			}
+			write(t, dir, files)
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := module(t, got, "build.xml").Dependencies[0]
+			if d.Version != tc.want && tc.want != "" || d.UncheckedReason != tc.unresolved {
+				t.Errorf("version %q (%s), want %q (%s)", d.Version, d.UncheckedReason, tc.want, tc.unresolved)
+			}
+		})
+	}
+}
+
 // Ivy expands a variable's value again, also one Ant set with a reference
 // it could not resolve then (observed with Ant 1.10.15 and Ivy 2.5.3: <echo>
 // showed the reference, Ivy's requests the expanded URL) (#115).

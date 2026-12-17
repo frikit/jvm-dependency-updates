@@ -482,3 +482,23 @@ func TestJARWrapperArgs(t *testing.T) {
 		})
 	}
 }
+
+// With Maven 4.0.0-rc-4 and rc-5, MAVEN_ARGS without its -s and -gs goes
+// through the script's eval again: each argument is single-quoted, so eval
+// gives back the value jvmup read (observed with the rc-4 script running a
+// java that printed its arguments) (#115).
+func TestEvalMavenArgsRest(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"conf/ci.xml": "<settings/>"})
+	env := mavenEnv{getenv: func(k string) string {
+		return map[string]string{"MAVEN_ARGS": `$OPTS conf/*.xml "x y" -Dq=it\'s $(cmd)`, "OPTS": "-B -s"}[k]
+	}, lookPath: func(string) (string, error) { return "", errors.New("not found") }, version: "4.0.0-rc-4", goos: "linux"}
+	got := mavenSettingsFiles(true, dir, t.TempDir(), env)
+	want := filepath.Join(dir, "conf", "ci.xml")
+	if got.user != want || !slices.Equal(got.args, []string{"-s", want}) {
+		t.Errorf("user %q args %q, want %q", got.user, got.args, want)
+	}
+	if w := `'-B' 'x y' '-Dq=it'\''s' $(cmd)`; got.rest != w {
+		t.Errorf("rest %s, want %s", got.rest, w)
+	}
+}
