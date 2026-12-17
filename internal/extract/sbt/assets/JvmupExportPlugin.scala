@@ -166,16 +166,33 @@ object JvmupPlay {
         .distinct.sorted
     } catch { case _: Throwable => Nil }
 
-  // json with a playVersion field holding the constants and a
-  // playComponents field, if any.
+  // The twirl-api version sbt-twirl sets by default, read as it reads it.
+  def twirlVersion(loader: ClassLoader): Option[String] =
+    try {
+      val in = loader.getResourceAsStream("twirl.version.properties")
+      if (in == null) None
+      else
+        try {
+          val props = new java.util.Properties
+          props.load(in)
+          Option(props.getProperty("twirl.api.version")).map(_.trim).filter(_.nonEmpty)
+        } finally in.close()
+    } catch { case _: Throwable => None }
+
+  // json with fields for the constants (playVersion), the components
+  // (playComponents) and sbt-twirl's default version (twirlVersion), when
+  // the meta-build has them.
   def withConstants(json: String): String = {
     val loader = getClass.getClassLoader
     val cs = constants(loader)
-    if (cs.isEmpty || !json.startsWith("{") || !json.endsWith("}")) json
-    else
-      json.stripSuffix("}") + (if (json == "{}") "" else ",") + JvmupJson.q("playVersion") + ":" +
-        JvmupJson.obj(cs.map { case (k, v) => (k, JvmupJson.q(v)) }) + "," + JvmupJson.q("playComponents") + ":" +
-        components(loader).map(JvmupJson.q).mkString("[", ",", "]") + "}"
+    val fields =
+      (if (cs.isEmpty) Nil
+       else Seq(
+         "playVersion" -> JvmupJson.obj(cs.map { case (k, v) => (k, JvmupJson.q(v)) }),
+         "playComponents" -> components(loader).map(JvmupJson.q).mkString("[", ",", "]")
+       )) ++ twirlVersion(loader).map(v => "twirlVersion" -> JvmupJson.q(v)).toSeq
+    if (fields.isEmpty || !json.startsWith("{") || !json.endsWith("}")) json
+    else json.stripSuffix("}") + (if (json == "{}") "" else ",") + fields.map { case (k, v) => JvmupJson.q(k) + ":" + v }.mkString(",") + "}"
   }
 }
 

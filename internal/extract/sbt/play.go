@@ -79,8 +79,9 @@ func playGoverns(constant, group, name string) bool {
 }
 
 // playImport matches an import of PlayVersion's members:
-// play.core.PlayVersion._ or .* (Scala 3), .{a, b => c} or .name.
-var playImport = regexp.MustCompile(`\bimport\s+(?:_root_\s*\.\s*)?play\s*\.\s*core\s*\.\s*PlayVersion\s*\.\s*(_|\*|\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)`)
+// play.core.PlayVersion._ or .* (Scala 3), .{a, b => c}, .name or .name as
+// n (Scala 3).
+var playImport = regexp.MustCompile(`\bimport\s+(?:_root_\s*\.\s*)?play\s*\.\s*core\s*\.\s*PlayVersion\s*\.\s*(_|\*|\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)(?:[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*))?`)
 
 // playMember matches a member of PlayVersion named through the object.
 var playMember = regexp.MustCompile(`\bPlayVersion\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)`)
@@ -404,7 +405,7 @@ func newPlayFile(src string) playFile {
 				}
 			}
 		default:
-			f.imported[sel] = sel
+			f.imported[cmp.Or(m[2], sel)] = sel
 		}
 	}
 	return f
@@ -438,6 +439,32 @@ func expression(s string) string {
 type playSrc struct {
 	files     []playFile
 	constants map[string]string
+	// defs are the vals and defs of the sources by name, indexed once.
+	defs map[string][]playDef
+	// memo holds the constant each name defined in the sources resolves
+	// to ("" for none); a name being resolved is in it as "\x00".
+	memo map[string]string
+}
+
+// playDef is a val or def of the sources: its file and the version
+// expression it is set to.
+type playDef struct {
+	file int
+	expr string
+}
+
+// definition matches a val, var or def with no parameters and its '='.
+var definition = regexp.MustCompile(`\b(?:val|var|def)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[A-Za-z_][A-Za-z0-9_.]*\s*)?=([^=>]|$)`)
+
+// index records the vals and defs of the sources.
+func (s *playSrc) index() {
+	s.defs, s.memo = map[string][]playDef{}, map[string]string{}
+	for i, f := range s.files {
+		for _, m := range definition.FindAllStringSubmatchIndex(f.lits, -1) {
+			name := f.lits[m[2]:m[3]]
+			s.defs[name] = append(s.defs[name], playDef{i, expression(f.lits[m[4]:])})
+		}
+	}
 }
 
 // declarations returns the version expressions that the sources give the
@@ -462,9 +489,11 @@ func (s *playSrc) quoted(name string) bool {
 
 // resolve returns the PlayVersion constant that the expression expr of
 // file f stands for: PlayVersion.x (or through a renamed object), a name
-// imported from it, or a val or def of the sources that holds one.
-func (s *playSrc) resolve(f int, expr string, depth int) (string, bool) {
-	if depth > 8 || expr == "" || expr[0] == '"' {
+// imported from it, or a val or def of the sources that holds one. A name
+// with several definitions (Versions.pekko and Other.pekko) resolves only
+// when all of them hold the same constant; a cycle resolves to none.
+func (s *playSrc) resolve(f int, expr string) (string, bool) {
+	if expr == "" || expr[0] == '"' {
 		return "", false
 	}
 	segs := strings.Split(expr, ".")
@@ -473,17 +502,24 @@ func (s *playSrc) resolve(f int, expr string, depth int) (string, bool) {
 		_, ok := s.constants[last]
 		return last, ok
 	}
-	def := regexp.MustCompile(`\b(?:val|var|def)\s+` + regexp.QuoteMeta(last) + `\s*(?::\s*[A-Za-z_][A-Za-z0-9_.]*\s*)?=([^=>]|$)`)
-	defined := false
-	for g, file := range s.files {
-		for _, m := range def.FindAllStringSubmatchIndex(file.lits, -1) {
-			defined = true
-			if n, ok := s.resolve(g, expression(file.lits[m[2]:]), depth+1); ok {
-				return n, true
+	if defs := s.defs[last]; len(defs) > 0 {
+		n, seen := s.memo[last]
+		if !seen {
+			s.memo[last] = "\x00"
+			n = ""
+			for i, d := range defs {
+				c, ok := s.resolve(d.file, d.expr)
+				if !ok || i > 0 && c != n {
+					n = ""
+					break
+				}
+				n = c
 			}
+			s.memo[last] = n
 		}
+		return n, n != "" && n != "\x00"
 	}
-	if defined || len(segs) > 1 {
+	if len(segs) > 1 {
 		return "", false
 	}
 	if n, ok := s.files[f].imported[last]; ok {
@@ -497,9 +533,6 @@ func (s *playSrc) resolve(f int, expr string, depth int) (string, bool) {
 // twirlKey matches sbt-twirl's setting as a version: twirlVersion.value.
 var twirlKey = regexp.MustCompile(`^(?:TwirlKeys\.)?twirlVersion\.value$`)
 
-// twirlSet matches a build that sets twirlVersion itself.
-var twirlSet = regexp.MustCompile(`\btwirlVersion\s*(?::=|~=|<<=)`)
-
 // markPlayManaged sets managedBy on the dependencies of build b's projects
 // (p's modules, in raw's order) whose version follows Play's or Twirl's
 // sbt plugin; sources are the build's definition files.
@@ -511,7 +544,11 @@ var twirlSet = regexp.MustCompile(`\btwirlVersion\s*(?::=|~=|<<=)`)
 // do not name comes from a plugin: one of Play's modules at
 // PlayVersion.current, in a project with Play's AutoPlugins or as one of
 // PlayImport's components (guice, ws), and twirl-api at sbt-twirl's
-// twirlVersion are the plugin's. Otherwise, for one the sources name
+// twirlVersion are the plugin's, when that is the version sbt-twirl
+// sets itself (not one the build set). A module is managed only when every
+// declaration that may give it its version holds a constant of that value:
+// a literal of it or an expression jvmup cannot follow, in any project,
+// keeps it checked. Otherwise, for one the sources name
 // without a declaration jvmup can follow (a helper), a constant the
 // sources name marks the modules of its family (playGoverns) at its value.
 func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []int, sources []string) {
@@ -533,7 +570,7 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 			referenced[n] = true
 		}
 	}
-	twirlOverridden := slices.ContainsFunc(src.files, func(f playFile) bool { return twirlSet.MatchString(f.code) })
+	src.index()
 	plugin := playPlugin(b.meta)
 	owner := func(n string) string {
 		if plugin != "" {
@@ -544,22 +581,34 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 	twirlOwner := "plugin " + twirlPlugin(b.meta) + " (twirlVersion)"
 	ownerOf := func(d *model.Dependency, m *rawModule) string {
 		name := cmp.Or(d.Name, d.Artifact)
-		twirl := m.TwirlVersion != "" && d.Version == m.TwirlVersion && name == "twirl-api" &&
-			(d.Group == "org.playframework.twirl" || d.Group == "com.typesafe.play") && !twirlOverridden
+		twirl := m.TwirlVersion != "" && d.Version == m.TwirlVersion && m.TwirlVersion == b.meta.TwirlVersion && name == "twirl-api" &&
+			(d.Group == "org.playframework.twirl" || d.Group == "com.typesafe.play")
 		files, exprs := src.declarations(name)
-		if slices.Contains(exprs, `"`+d.Version+`"`) {
-			return ""
-		}
+		found := ""
 		for i, e := range exprs {
-			if twirl && twirlKey.MatchString(e) {
-				return twirlOwner
+			var o string
+			switch n, ok := src.resolve(files[i], e); {
+			case twirlKey.MatchString(e):
+				if !twirl {
+					return ""
+				}
+				o = twirlOwner
+			case ok && constants[n] == d.Version:
+				o = owner(n)
+			case ok || strings.HasPrefix(e, `"`) && e != `"`+d.Version+`"`:
+				// Another constant's or another version: not this row's.
+				continue
+			default:
+				// The version itself, or one jvmup cannot follow.
+				return ""
 			}
-			if n, ok := src.resolve(files[i], e, 0); ok && constants[n] == d.Version {
-				return owner(n)
+			if found != "" && found != o {
+				return ""
 			}
+			found = o
 		}
-		if len(exprs) > 0 {
-			return ""
+		if found != "" || len(exprs) > 0 {
+			return found
 		}
 		if !src.quoted(name) {
 			if twirl {

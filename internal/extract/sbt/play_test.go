@@ -326,6 +326,7 @@ func TestExtractPlayManaged(t *testing.T) {
 	sample := strings.NewReplacer(
 		`"file:/b/"`, jsonString(fileURI(dir)),
 		`"base":"/b"`, `"base":`+jsonString(core)+`,"playPlugins":["play.sbt.PlayScala"],"twirlVersion":"2.0.9"`,
+		`"playVersion":{`, `"twirlVersion":"2.0.9","playVersion":{`,
 		`"file:/elsewhere/"`, jsonString(fileURI(other)),
 		`"base":"/elsewhere"`, `"base":`+jsonString(other),
 		`"org.apache.pekko","name":"pekko-slf4j","artifact":"pekko-slf4j_3","version":"1.0.2"`, `"org.playframework.twirl","name":"twirl-api","artifact":"twirl-api_3","version":"2.0.9"`,
@@ -410,6 +411,29 @@ func TestMarkPlayDeclarations(t *testing.T) {
 		{"renamed import", []string{"import play.core.PlayVersion.{pekkoVersion => pv}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pv"}, playOwner("pekkoVersion")},
 		{"renamed object", []string{"import play.core.{PlayVersion => PV}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % PV.pekkoVersion"}, playOwner("pekkoVersion")},
 		{"wildcard import", []string{"import play.core.PlayVersion._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, playOwner("pekkoVersion")},
+		{"Scala 3 renamed member", []string{"import play.core.PlayVersion.pekkoVersion as pv\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pv"}, playOwner("pekkoVersion")},
+		// Two projects declare it at the same version: one follows the
+		// constant, the other's version jvmup cannot follow.
+		{"two declarations", []string{
+			`lazy val a = project.settings(libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion)`,
+			`lazy val b = project.settings(libraryDependencies += "org.apache.pekko" %% "pekko-stream" % sys.props.getOrElse("v", "1.0.3"))`,
+		}, ""},
+		// Another project's declaration at another version is not this row's.
+		{"declaration at another version", []string{
+			`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`,
+			`"org.apache.pekko" %% "pekko-stream" % "1.0.2"`,
+			`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoHttpVersion`,
+		}, playOwner("pekkoVersion")},
+		// Two definitions of the name: which one is meant is not known.
+		{"ambiguous val", []string{
+			"object Versions { val pekko = \"1.0.3\" }\nobject Other { val pekko = PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, ""},
+		{"same constant twice", []string{
+			"object Versions { val pekko = PlayVersion.pekkoVersion }\nobject Other { val pekko = play.core.PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"cycle", []string{"val a = b\nval b = a\nx += \"org.apache.pekko\" %% \"pekko-stream\" % a"}, ""},
 		{"name without import", []string{"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
 		{"wildcard in another file", []string{"import play.core.PlayVersion._", "x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
 		{"local val shadows", []string{"import play.core.PlayVersion._\nval pekkoVersion = \"1.0.3\"\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
@@ -532,7 +556,11 @@ func TestMarkTwirl(t *testing.T) {
 		{"Twirl 1", play3, nil, "com.typesafe.play", "2.0.9", nil, "plugin org.playframework:sbt-plugin (twirlVersion)"},
 		{"other group", play3, nil, "com.example", "2.0.9", nil, ""},
 		{"other version", play3, nil, "org.playframework.twirl", "2.0.8", nil, ""},
-		{"twirlVersion set", play3, nil, "org.playframework.twirl", "2.0.9", []string{`ThisBuild / twirlVersion := "2.0.9"`}, ""},
+		// The project's twirlVersion is not sbt-twirl's own.
+		{"twirlVersion set", play3, nil, "org.playframework.twirl", "2.0.9", []string{"default:2.0.8"}, ""},
+		{"default unknown", play3, nil, "org.playframework.twirl", "2.0.9", []string{"default:"}, ""},
+		{"declared with the setting, set", play3, nil, "org.playframework.twirl", "2.0.9",
+			[]string{"default:2.0.8", `libraryDependencies += "org.playframework.twirl" %% "twirl-api" % twirlVersion.value`}, ""},
 		{"declared with the setting", play3, nil, "org.playframework.twirl", "2.0.9",
 			[]string{`libraryDependencies += "org.playframework.twirl" %% "twirl-api" % TwirlKeys.twirlVersion.value`}, "plugin org.playframework:sbt-plugin (twirlVersion)"},
 		{"declared with a literal", play3, nil, "org.playframework.twirl", "2.0.9",
@@ -545,8 +573,14 @@ func TestMarkTwirl(t *testing.T) {
 				raw.Meta.Dependencies = c.plugins
 			}
 			raw.Modules[0].TwirlVersion = "2.0.9"
+			raw.Meta.TwirlVersion = "2.0.9"
+			sources := c.sources
+			if len(sources) > 0 && strings.HasPrefix(sources[0], "default:") {
+				raw.Meta.TwirlVersion = strings.TrimPrefix(sources[0], "default:")
+				sources = sources[1:]
+			}
 			p := toModel("/b", raw)
-			markRoot(p, raw, c.sources)
+			markRoot(p, raw, sources)
 			if got := p.Modules[0].Dependencies[0].ManagedBy; got != c.want {
 				t.Errorf("got %q, want %q", got, c.want)
 			}

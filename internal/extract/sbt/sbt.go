@@ -109,6 +109,9 @@ type rawMeta struct {
 	// PlayComponents are the modules of play.sbt.PlayImport's components
 	// (guice, ws, ...), "group:name".
 	PlayComponents []string `json:"playComponents"`
+	// TwirlVersion is the twirl-api version sbt-twirl on the meta-build's
+	// classpath sets by default (its twirl.version.properties).
+	TwirlVersion string `json:"twirlVersion"`
 }
 
 // rawBuild is a build other than the root one, which a ProjectRef brings.

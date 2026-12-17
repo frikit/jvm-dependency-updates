@@ -95,10 +95,13 @@ folder), without comments, and follows each declaration of the module
 * a version that is a constant marks the module when it is the constant's
   value: `PlayVersion.pekkoVersion`, the same through a renamed object
   (`import play.core.{PlayVersion => PV}`, Scala 3 `as`), a name imported
-  from it (`import play.core.PlayVersion.{pekkoVersion => v}`, or after
+  from it (`import play.core.PlayVersion.{pekkoVersion => v}`, Scala 3
+  `import play.core.PlayVersion.pekkoVersion as v`, or after
   `import play.core.PlayVersion._` in the same file), or a `val` or `def`
   of the sources that holds one (`Versions.pekko` with
-  `object Versions { val pekko = PlayVersion.pekkoVersion }`). Any constant
+  `object Versions { val pekko = PlayVersion.pekkoVersion }`; when the
+  sources define that name more than once, all of them must hold the same
+  constant). Any constant
   counts, a future one too, except `scalaVersion` and `sbtVersion`: the
   build picks its own;
 * a literal of the module's version (`"pekko-testkit" % "1.0.3"`) keeps
@@ -106,6 +109,11 @@ folder), without comments, and follows each declaration of the module
   the build's own. So does any other version jvmup cannot follow: a call
   (`sys.env.getOrElse(...)`), an operation, or a name that the sources
   neither define nor import.
+
+Every declaration of the module in the build counts, in whichever
+project: it is managed only when all those that can give it its version
+hold the constant. A literal or a constant of another value is another
+project's version and is left aside.
 
 A module the sources write by name but never declare that way, as in a
 helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`),
@@ -139,8 +147,9 @@ The plugins add dependencies of their own, which the sources do not name:
 * `twirl-api` at sbt-twirl's `twirlVersion` is managed by the plugin that
   brings sbt-twirl (`plugin org.playframework:sbt-plugin (twirlVersion)`,
   or sbt-twirl itself), as is a declaration of it with
-  `twirlVersion.value`. A build that sets `twirlVersion` itself keeps it
-  checked.
+  `twirlVersion.value`, when the project's `twirlVersion` is the one
+  sbt-twirl sets itself (its `twirl.version.properties`). A project whose
+  build sets another keeps it checked.
 
 A literal version that happens to equal a constant in a build that never
 names it stays checked. A project of another build (`ProjectRef`) is
