@@ -1613,7 +1613,9 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   port the repository's URL names, or any port when it names none
   (observed with Gradle 9.9.4 through a logging server). After a
   redirect to another host they send nothing, also when that host has an
-  entry of its own, and so does jvmup. From 7.1 the maven resolver
+  entry of its own, and so does jvmup, whose 401 then says why; a 401
+  from another port where the entry is bound, after the repository's own,
+  is answered again. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 
