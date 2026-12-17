@@ -68,12 +68,30 @@ type mavenEnv struct {
 // 3.9 and later adds (none for an earlier Maven).
 func (e mavenEnv) envArgs() ([]argToken, string) {
 	if e.config {
-		return splitMavenArgs(e.getenv("MAVEN_CONFIG"), e.goos), fromConfigEnv
+		return e.splitEnvArgs(e.getenv("MAVEN_CONFIG")), fromConfigEnv
 	}
 	if !readsMavenArgs(e.version) {
 		return nil, fromArgs
 	}
-	return splitMavenArgs(e.getenv("MAVEN_ARGS"), e.goos), fromArgs
+	return e.splitEnvArgs(e.getenv("MAVEN_ARGS")), fromArgs
+}
+
+// splitEnvArgs splits MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based wrapper,
+// as the launcher puts it on Maven's command line: the mvn script of Maven
+// 3.10.1 and later 3.x parses quotes in MAVEN_ARGS, earlier ones, Maven
+// 4.0.0-rc-7's and the wrapper's mvnw (maven-wrapper 3.3.2, $MAVEN_CONFIG)
+// split at white space (checked with the scripts of Maven 3.9.16, 3.10.0,
+// 3.10.1, 3.10.3 and 4.0.0-rc-7, and with Maven 3.9.9 and 3.10.3:
+// MAVEN_ARGS='-s "/a b/s.xml"') (#70).
+func (e mavenEnv) splitEnvArgs(s string) []argToken {
+	return splitMavenArgs(s, e.goos, !e.config && parsesQuotes(e.version))
+}
+
+// parsesQuotes reports whether the Unix mvn script of the Maven version
+// parses quotes in MAVEN_ARGS, as 3.10.1 and later 3.x do, not Maven 4; an
+// unknown version is taken as a current one.
+func parsesQuotes(mavenVersion string) bool {
+	return mavenVersion == "" || version.Compare(mavenVersion, "3.10.1") >= 0 && version.Compare(mavenVersion, "4.0.0-alpha-1") < 0
 }
 
 // envArgValues are the values of envArgs.
@@ -302,10 +320,13 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	if !maven {
 		return files
 	}
+	interpolates := interpolatesArgs(env.version)
 	expand := func(p string) string {
-		p = strings.ReplaceAll(p, "${maven.multiModuleProjectDirectory}", dir)
-		p = strings.ReplaceAll(p, "${session.rootDirectory}", dir)
-		p = strings.ReplaceAll(p, "${user.home}", home)
+		if interpolates {
+			p = strings.ReplaceAll(p, "${maven.multiModuleProjectDirectory}", dir)
+			p = strings.ReplaceAll(p, "${session.rootDirectory}", dir)
+			p = strings.ReplaceAll(p, "${user.home}", home)
+		}
 		if !filepath.IsAbs(p) && dir != "" {
 			p = filepath.Join(dir, p)
 		}
@@ -318,11 +339,11 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		}
 	}
 	cfg := settingsOptions(config)
-	args := splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos)
+	args := env.splitEnvArgs(env.getenv("MAVEN_ARGS"))
 	if env.config {
 		// The wrapper passes MAVEN_CONFIG on itself, before the export's
 		// arguments, so nothing is passed again.
-		args, files.envArgs = splitMavenArgs(env.getenv("MAVEN_CONFIG"), env.goos), fromConfigEnv
+		args, files.envArgs = env.splitEnvArgs(env.getenv("MAVEN_CONFIG")), fromConfigEnv
 	}
 	cli := settingsOptions(args)
 	if cfg.user != "" {
@@ -371,13 +392,8 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 		return file
 	}
 	jvm := map[string]jvmProperty{}
-	if dir != "" && readsMvnDir(env.version) {
-		if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil {
-			// The mvn script joins the lines and expands
-			// ${MAVEN_PROJECTBASEDIR}.
-			text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
-			addJVMProperties(jvm, jvmArgs(text), "")
-		}
+	if text, ok := jvmConfig(dir, env); ok {
+		addJVMProperties(jvm, jvmArgs(text), "")
 	}
 	addJVMProperties(jvm, jvmArgs(env.getenv("MAVEN_OPTS")), "")
 	p, ok := jvm["settings.security"]
@@ -459,10 +475,18 @@ type argToken struct{ value, raw string }
 // splitMavenArgs splits MAVEN_ARGS into arguments as the mvn script does:
 // at white space, and on Windows (mvn.cmd puts MAVEN_ARGS on the java
 // command line) also honouring double quotes, which group and are removed.
-func splitMavenArgs(s, goos string) []argToken {
+// quotes is true for the Unix script of Maven 3.10.1 and later, which
+// splits at spaces, tabs and newlines outside quotes, and takes single or
+// double quotes as grouping, removed, with nothing else special
+// (splitEnvArgs). Without it the Unix script splits at white space ($IFS)
+// and keeps quotes.
+func splitMavenArgs(s, goos string, quotes bool) []argToken {
+	if goos != "windows" && quotes {
+		return splitQuotedArgs(s)
+	}
 	if goos != "windows" {
 		var args []argToken
-		for _, f := range strings.Fields(s) {
+		for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' }) {
 			args = append(args, argToken{f, f})
 		}
 		return args
@@ -478,6 +502,48 @@ func splitMavenArgs(s, goos string) []argToken {
 				start, in = i, true
 			}
 		case (r == ' ' || r == '\t') && !quoted:
+			if in {
+				args = append(args, argToken{value.String(), s[start:i]})
+				value.Reset()
+				in = false
+			}
+		default:
+			if !in {
+				start, in = i, true
+			}
+			value.WriteRune(r)
+		}
+	}
+	if in {
+		args = append(args, argToken{value.String(), s[start:]})
+	}
+	return args
+}
+
+// splitQuotedArgs splits MAVEN_ARGS as the Unix mvn script of Maven 3.10.1
+// and later does: words end at a space, tab or newline outside quotes; a
+// single or double quote opens a part that ends at the same quote, holds
+// everything between them and makes a word even when empty; an unclosed
+// quote runs to the end. raw is the word as written, quotes and all.
+func splitQuotedArgs(s string) []argToken {
+	var args []argToken
+	var value strings.Builder
+	start, in := 0, false
+	var quote rune
+	for i, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				value.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			if !in {
+				start, in = i, true
+			}
+		case r == ' ' || r == '\t' || r == '\n':
 			if in {
 				args = append(args, argToken{value.String(), s[start:i]})
 				value.Reset()
@@ -546,6 +612,40 @@ func readsLines(mavenVersion string) bool {
 // readsMavenArgs reports whether the mvn script of the Maven version adds
 // MAVEN_ARGS to the command line, as Maven 3.9 and later do.
 func readsMavenArgs(mavenVersion string) bool { return readsLines(mavenVersion) }
+
+// interpolatesArgs reports whether the Maven of that version expands
+// ${...} in the values of its options, from .mvn/maven.config, MAVEN_ARGS
+// and the command line alike: Maven 3.9.2 and later do (MavenCli.properties),
+// earlier ones take -s and -gs as written, relative to the folder Maven
+// runs in (checked with Maven 3.8.8, 3.9.0, 3.9.9 and 3.10.3, and with a
+// JAR-based wrapper's MAVEN_CONFIG under Maven 3.2.5 and 3.9.9; 3.9.1 and
+// 3.9.2 from their sources) (#70). An unknown version is taken as a
+// current one.
+func interpolatesArgs(mavenVersion string) bool {
+	return mavenVersion == "" || version.Compare(mavenVersion, "3.9.2") >= 0
+}
+
+// jvmConfig returns the options of .mvn/jvm.config in dir as Maven's JVM
+// gets them, false when it does not: the mvn script of Maven 3.3.1 and
+// later reads the file, and from 3.10.0 (mvn and mvn.cmd; Maven 4's own
+// parser too) replaces ${MAVEN_PROJECTBASEDIR} and $MAVEN_PROJECTBASEDIR in
+// it; a JAR-based wrapper's mvnw and mvnw.cmd read it themselves for every
+// Maven version and replace nothing (maven-wrapper 3.3.2). Checked with
+// Maven 3.2.5 and 3.9.9 under that wrapper, and Maven 3.3.9, 3.9.9, 3.10.0
+// and 3.10.3's mvn (#70).
+func jvmConfig(dir string, env mavenEnv) (string, bool) {
+	if dir == "" || !env.config && !readsMvnDir(env.version) {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config"))
+	if err != nil {
+		return "", false
+	}
+	if env.config || env.version != "" && version.Compare(env.version, "3.10.0") < 0 {
+		return string(data), true
+	}
+	return strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data)), true
+}
 
 // readsMvnDir reports whether the Maven of that version reads
 // .mvn/maven.config and .mvn/jvm.config: Maven 3.3.1 and later do, 3.2.5
@@ -761,8 +861,7 @@ func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 	inv.Config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
 	inv.Args = env.envArgValues()
 	jvm := map[string]jvmProperty{}
-	if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil && readsMvnDir(env.version) {
-		text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))
+	if text, ok := jvmConfig(dir, env); ok {
 		addJVMProperties(jvm, jvmArgs(text), "")
 	}
 	addJVMProperties(jvm, jvmArgs(env.getenv("MAVEN_OPTS")), "")

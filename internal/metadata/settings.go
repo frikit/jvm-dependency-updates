@@ -313,6 +313,9 @@ type settings struct {
 	// socksForProxy sends the connection to an HTTP proxy through the
 	// socket's SOCKS proxy, as Gradle's HTTP client does.
 	socksForProxy bool
+	// jdkRedirects is the http.maxRedirects of the tool's JVM, nil when
+	// jvmup did not read its properties (jdkRedirectLimit).
+	jdkRedirects *int
 	// mirrorMode is how the build tool applies settings.xml mirrors;
 	// tool names it in messages.
 	mirrorMode mirrorMode
@@ -1369,6 +1372,8 @@ func (s *settings) readProxies(opts Options, home string) error {
 			}
 		}
 	}
+	limit := jdkRedirectLimit(props)
+	s.jdkRedirects = &limit
 	tool := opts.Tool
 	lookupEnv, getenv := os.LookupEnv, os.Getenv
 	switch tool {

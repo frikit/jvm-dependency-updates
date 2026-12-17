@@ -104,6 +104,9 @@ argument per line, so `-s` and the path go on separate lines:
 ${user.home}/.m2/corp-settings.xml
 ```
 
+Maven expands `${user.home}` there from 3.9.2; for an older Maven, write
+the full path.
+
 jvmup passes a `-s` from `MAVEN_ARGS` to Maven itself, so it works with
 Maven before 3.9 as well, and reads the same file for its own lookups. See
 [repositories and credentials](repositories-and-credentials.md#4-maven-settingsxml-servers).

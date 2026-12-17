@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"maps"
@@ -80,6 +81,32 @@ func TestMavenSettingsFiles(t *testing.T) {
 		{name: "user.home in the path", maven: true,
 			files: map[string]string{".mvn/maven.config": "-s\n${user.home}/work.xml\n"},
 			want:  want{user: "home:work.xml"}},
+		// Maven 3.9.2 and later expand ${...} in option values, earlier ones
+		// take them as written, relative to the build (checked with Maven
+		// 3.8.8, 3.9.0, 3.9.9 and 3.10.3) (#70).
+		{name: "3.9.2: user.home expanded", maven: true, version: "3.9.2",
+			files: map[string]string{".mvn/maven.config": "-s\n${user.home}/work.xml\n"},
+			want:  want{user: "home:work.xml"}},
+		{name: "3.9.1: user.home as written", maven: true, version: "3.9.1",
+			files: map[string]string{".mvn/maven.config": "-s\n${user.home}/work.xml\n"},
+			want:  want{user: "build:${user.home}/work.xml"}},
+		{name: "3.9.0: MAVEN_ARGS as written", maven: true, version: "3.9.0",
+			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${session.rootDirectory}/s.xml"},
+			want: want{user: "build:${session.rootDirectory}/s.xml", global: "build:${maven.multiModuleProjectDirectory}/g.xml"}},
+		{name: "3.10.3: MAVEN_ARGS expanded", maven: true, version: "3.10.3",
+			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
+			want: want{user: "home:s.xml", global: "build:g.xml"}},
+		// The mvn script of Maven 3.10.1 and later parses quotes in
+		// MAVEN_ARGS; 3.10.0's keeps them (#70).
+		{name: "3.10.1: quoted MAVEN_ARGS", maven: true, version: "3.10.1",
+			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml" -gs 'c d.xml'`},
+			want: want{user: "build:a b/s.xml", global: "build:c d.xml"}},
+		{name: "3.10.0: quotes kept", maven: true, version: "3.10.0",
+			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
+			want: want{user: `build:"a`}},
+		{name: "4.0.0-rc-7: quotes kept", maven: true, version: "4.0.0-rc-7",
+			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
+			want: want{user: `build:"a`}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
 			want:  want{user: "home:.m2/settings.xml"}},
@@ -142,6 +169,65 @@ func TestMavenSettingsFiles(t *testing.T) {
 				t.Errorf("userDefault = %v", got.userDefault)
 			}
 		})
+	}
+}
+
+// A JAR-based wrapper's mvnw puts $MAVEN_CONFIG on Maven's command line
+// split at white space, quotes kept, whatever the Maven version; Maven 3.9.2
+// and later then expand ${user.home} (checked with Maven 3.2.5 and 3.9.9
+// under maven-wrapper 3.3.2), and jvmup passes nothing again (#70).
+func TestJARWrapperMavenConfig(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	for _, tc := range []struct{ version, value, user string }{
+		{"3.10.3", `-s "a b.xml"`, filepath.Join(dir, `"a`)},
+		{"3.9.9", "-s ${user.home}/w.xml", filepath.Join(home, "w.xml")},
+		{"3.2.5", "-s ${user.home}/w.xml", filepath.Join(dir, "${user.home}", "w.xml")},
+	} {
+		env := mavenEnv{config: true, goos: "linux", version: tc.version, lookPath: func(string) (string, error) { return "", errors.New("none") },
+			getenv: func(k string) string {
+				return map[string]string{"MAVEN_CONFIG": tc.value, "MAVEN_ARGS": "-s other.xml"}[k]
+			}}
+		f := mavenSettingsFiles(true, dir, home, env)
+		if f.user != tc.user || f.userFrom != fromConfigEnv || f.args != nil || f.rest != "" {
+			t.Errorf("%s %q: %+v, want user %q", tc.version, tc.value, f, tc.user)
+		}
+	}
+}
+
+// A JAR-based wrapper's mvnw reads .mvn/jvm.config itself for every Maven
+// version, and replaces no ${MAVEN_PROJECTBASEDIR} in it; Maven's mvn script
+// reads it from Maven 3.3.1, and replaces it from 3.10.0 (checked with Maven
+// 3.2.5 and 3.9.9 under maven-wrapper 3.3.2, and Maven 3.3.9, 3.9.9, 3.10.0
+// and 3.10.3's mvn) (#70).
+func TestJARWrapperJVMConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml\n-DsocksProxyHost=socks.example\n-Dbase=$MAVEN_PROJECTBASEDIR/x"})
+	none := func(string) string { return "" }
+	for _, tc := range []struct {
+		version   string
+		config    bool
+		base, sec string // "" when jvm.config is not read
+	}{
+		{"3.2.5", true, "$MAVEN_PROJECTBASEDIR/x", "${MAVEN_PROJECTBASEDIR}/sec.xml"},
+		{"3.9.9", true, "$MAVEN_PROJECTBASEDIR/x", "${MAVEN_PROJECTBASEDIR}/sec.xml"},
+		{"3.2.5", false, "", ""},
+		{"3.9.9", false, "$MAVEN_PROJECTBASEDIR/x", "${MAVEN_PROJECTBASEDIR}/sec.xml"},
+		{"3.10.0", false, dir + "/x", dir + "/sec.xml"},
+		{"", false, dir + "/x", dir + "/sec.xml"},
+	} {
+		env := mavenEnv{config: tc.config, goos: "linux", version: tc.version, getenv: none}
+		inv := readMavenInvocation(dir, env)
+		if inv.JVMProperties["base"] != tc.base {
+			t.Errorf("%s wrapper %v: invocation %q", tc.version, tc.config, inv.JVMProperties)
+		}
+		sec := mavenSecurityFile(true, dir, "/home/me", env)
+		if want := cmp.Or(tc.sec, filepath.Join("/home/me", ".m2", "settings-security.xml")); sec != want {
+			t.Errorf("%s wrapper %v: security file %q, want %q", tc.version, tc.config, sec, want)
+		}
+		props := mavenJVMProperties(dir, env)
+		if got := props["socksProxyHost"]; (got.value != "") != (tc.base != "") || got.value != "" && got.source != ".mvn/jvm.config" {
+			t.Errorf("%s wrapper %v: JVM properties %q", tc.version, tc.config, props)
+		}
 	}
 }
 

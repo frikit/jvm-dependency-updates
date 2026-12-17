@@ -289,9 +289,13 @@ files, as Maven reads them:
 * **Maven builds** also take `-s` / `--settings` and `-gs` /
   `--global-settings` from `.mvn/maven.config` and `MAVEN_ARGS`. A file
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
-  path is resolved from the build root; `${maven.multiModuleProjectDirectory}`
-  and `${user.home}` are expanded. `.mvn/maven.config` is read as the Maven
-  that runs reads it (see [below](#how-mvnmavenconfig-is-read)).
+  path is resolved from the build root; `${maven.multiModuleProjectDirectory}`,
+  `${session.rootDirectory}` and `${user.home}` are expanded when the Maven
+  that runs is 3.9.2 or later (or not known), which expands them; an older
+  Maven takes them as written, a folder named `${user.home}` in the build
+  root, and so does jvmup (checked with Maven 3.8.8, 3.9.0, 3.9.9 and
+  3.10.3). `.mvn/maven.config` is read as the Maven that runs reads it (see
+  [below](#how-mvnmavenconfig-is-read)).
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
@@ -397,9 +401,15 @@ passes `MAVEN_CONFIG` itself, and ignores `MAVEN_ARGS`. Values of
 password-like `-D` options in `MAVEN_CONFIG`, `MAVEN_ARGS` and
 `MAVEN_OPTS` are masked in the output, also those the rc files set. jvmup
 never names a file you did not name: without `-s`, Maven reads
-`~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
-quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`
-script splits `MAVEN_ARGS` at every space, so there it cannot contain one.
+`~/.m2/settings.xml` on its own. A path with spaces can be quoted in
+`MAVEN_ARGS`: on Windows with double quotes (`-s "C:\My Settings\settings.xml"`),
+and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
+single quotes (`-s "/My Settings/settings.xml"`), which group and are
+removed, nothing else being special; jvmup splits it the same way. The Unix
+script of earlier versions and of Maven 4.0.0-rc-7, and a JAR-based
+wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
+quotes, so there a path cannot contain one (checked with the scripts of
+Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7).
 
 #### How `.mvn/maven.config` is read
 
@@ -420,7 +430,13 @@ reads the same under both rules.
 * **Maven before 3.9** splits the whole file at white space. A comment line
   is split too, and Maven stops on it.
 * **Maven before 3.3.1** (3.2.5) reads neither `.mvn/maven.config` nor
-  `.mvn/jvm.config`, and jvmup ignores them for it too.
+  `.mvn/jvm.config`, and jvmup ignores them for it too. A JAR-based
+  wrapper's `mvnw` and `mvnw.cmd` read `.mvn/jvm.config` themselves, for
+  every Maven version, and leave `${MAVEN_PROJECTBASEDIR}` in it as
+  written, as Maven's own `mvn` does before 3.10.0 (it replaces
+  `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` from 3.10.0); jvmup
+  reads it the same way (checked with maven-wrapper 3.3.2 and Maven 3.2.5
+  and 3.9.9, and Maven 3.3.9, 3.9.9, 3.10.0 and 3.10.3's `mvn`).
 
 Either way, Maven then joins an argument that starts with `"` with the ones
 after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and
@@ -954,7 +970,19 @@ own, and jvmup sends it the same way: see
   observed with sbt 1.11.7: a 302 was followed, a 308 was not). A
   `300 Multiple Choices` with a `Location` is followed as a 302 there, and
   by jvmup too (observed with Ant 1.10.15 and Ivy 2.5.3 on JDK 21, also
-  for a relative `Location`); over HttpClient it is not. When the
+  for a relative `Location`); over HttpClient it is not. Over the JDK, the
+  20th redirect of a chain fails, or the `http.maxRedirects`th when the
+  tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`
+  for Ant); jvmup stops there too, for every repository read through Ivy,
+  and at the 10th for other clients. A `305 Use Proxy` is answered as the
+  JDK answers it, and counts as a redirect: the same request goes once
+  more, to the host and port of its `Location` (80 or 443 without one; a
+  relative `Location` names the repository), over http as it would go to
+  the repository, over https through a `CONNECT` tunnel, and without the
+  credentials Ivy answered a challenge with or the repository's own
+  headers; the redirect after it goes as any request does. A `Location`
+  on another scheme, or none, leaves the 305 as the answer (observed with
+  JDK 21 and 25, and with Ant 1.10.15 and Ivy 2.5.3). When the
   repository offers Digest as well as Basic, the JDK answers with Digest,
   so nothing. HttpClient reads only the challenge that starts each
   `WWW-Authenticate` field, the last field of a scheme winning, so a
@@ -1005,8 +1033,22 @@ own, and jvmup sends it the same way: see
   first definition that names it, also a `<typedef>`, `<componentdef>` or
   `<scriptdef>` of another library, and keeps that definition's class path
   for every later one, so jvmup reads that first definition's; those
-  outside targets run first, and with the property `ant.reuse.loader` set
-  a `classpathref` shares the loader `ant.loader.<path id>`; observed with
+  outside targets run first (also in a top-level `<sequential>`), then
+  those in targets as Ant runs the
+  targets: each target's `depends` first, left to right and depth first,
+  and only targets that run, those the default target runs when it runs
+  Ivy's definition, else those the first target that uses an Ivy task
+  runs, else Ivy's own target and its `depends`, skipping a target whose
+  `if` or `unless` does not hold (an imported target that the main file
+  overrides is not run; an included file's targets carry its prefix,
+  nested includes both, `outer.inner.name`); a
+  `<javaresource loaderref>` never makes one, since Ant fails when the
+  loader does not exist yet; with the property `ant.reuse.loader` set
+  a `classpathref` shares the loader `ant.loader.<path id>`; when the
+  definition that makes the loader has no Ivy on its class path and Ant's
+  own class path has none either, nor a jar's manifest `Class-Path`, Ant
+  cannot define the Ivy tasks ("failed to create task or type") and jvmup
+  warns; observed with
   Ant 1.10.15, Ivy 2.5.3 and HttpClient 4.5.14; paths, `<pathelement>` and
   `<fileset>`s with their includes and excludes, in Ant's pattern syntax,
   with properties expanded and nested patterns counted only when their

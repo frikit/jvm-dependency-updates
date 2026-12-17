@@ -2,6 +2,7 @@ package ant
 
 import (
 	"archive/zip"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -74,7 +75,28 @@ func (b *build) ivyClient() string {
 	if home := antHome(); home != "" {
 		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
 	}
-	task := b.ivyTaskClasspath()
+	var task []string
+	if ivy, ok := b.ivyDefinition(); ok {
+		maker := ivy
+		key := b.loaderKey(ivy.n)
+		if key != "" {
+			maker = b.loaderMaker(key, ivy)
+		}
+		b.gaps = 0
+		task = b.definitionClasspath(maker.n)
+		// A shared loader made without Ivy, when Ant's own class path has
+		// none either, leaves Ant unable to define the Ivy tasks: "failed to
+		// create task or type antlib:org.apache.ivy.ant:settings" (observed
+		// with Ant 1.10.15 and Ivy 2.5.3) (#70). Said only when jvmup read
+		// that class path whole, with no jar naming more in its manifest's
+		// Class-Path (which Ant's loader follows), and Ivy's own definition
+		// names Ivy.
+		if maker.n != ivy.n && b.gaps == 0 && !hasClass(core, ivyClass) && !hasClass(task, ivyClass) &&
+			!manifestClassPath(task) && hasClass(b.definitionClasspath(ivy.n), ivyClass) {
+			b.warn(ivy.file, ivy.n.line, "Ivy's <%s> shares the class loader %q, which the <%s> at %s:%d makes first without Ivy on its class path: Ant cannot define the Ivy tasks and the build fails",
+				ivy.n.name, key, maker.n.name, maker.file, maker.n.line)
+		}
+	}
 	loader := core
 	if !hasClass(core, ivyClass) {
 		loader = append(append([]string(nil), core...), task...)
@@ -181,6 +203,38 @@ func jarsIn(dir string) []string {
 
 func hasClass(entries []string, class string) bool { return firstWith(entries, class) != "" }
 
+// manifestClassPath reports whether a jar in entries names a Class-Path in
+// its manifest.
+func manifestClassPath(entries []string) bool {
+	for _, e := range entries {
+		r, err := zip.OpenReader(e)
+		if err != nil {
+			continue
+		}
+		found := false
+		for _, f := range r.File {
+			if f.Name != "META-INF/MANIFEST.MF" {
+				continue
+			}
+			if rc, err := f.Open(); err == nil {
+				data, _ := io.ReadAll(io.LimitReader(rc, 1<<20))
+				rc.Close()
+				for line := range strings.Lines(strings.ReplaceAll(string(data), "\r", "")) {
+					if len(line) > 11 && strings.EqualFold(line[:11], "Class-Path:") {
+						found = true
+					}
+				}
+			}
+			break
+		}
+		r.Close()
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
 // firstWith returns the first jar or class folder that holds class.
 func firstWith(entries []string, class string) string {
 	for _, e := range entries {
@@ -209,37 +263,39 @@ func firstWith(entries []string, class string) string {
 	return ""
 }
 
-// ivyTaskClasspath returns the jars and folders of the class path of the
-// <taskdef> or <typedef> that defines Ivy's resolve task: Ant gives each
-// definition a class loader of its own, and shares one only through
-// loaderref, where the first definition's class path makes the loader
-// (ClasspathUtils.Delegate.getClassLoader in Ant 1.10). Without one that
-// defines resolve, the first that defines an Ivy task counts.
-func (b *build) ivyTaskClasspath() []string {
-	var ivy []*node
-	resolve := -1
+// ivyDefinition is the <taskdef> or <typedef> that defines Ivy's resolve
+// task: Ant gives each definition a class loader of its own, and shares one
+// only through loaderref, where the first definition's class path makes the
+// loader (ClasspathUtils.Delegate.getClassLoader in Ant 1.10; loaderMaker).
+// Without one that defines resolve, the first that defines an Ivy task
+// counts. ok is false when the build defines no Ivy task.
+func (b *build) ivyDefinition() (ivy located, ok bool) {
 	for _, t := range b.taskdefs {
 		n := t.n
 		if !strings.Contains(n.attr("resource"), "org/apache/ivy") && !strings.Contains(n.attr("uri"), "org.apache.ivy") &&
 			!strings.HasPrefix(n.attr("classname"), "org.apache.ivy") {
 			continue
 		}
-		if resolve < 0 && (n.attr("classname") == "" || n.attr("classname") == "org.apache.ivy.ant.IvyResolve") {
-			resolve = len(ivy)
+		if n.attr("classname") == "" || n.attr("classname") == "org.apache.ivy.ant.IvyResolve" {
+			return t, true
 		}
-		ivy = append(ivy, n)
+		if !ok {
+			ivy, ok = t, true
+		}
 	}
-	if len(ivy) == 0 {
-		return nil
-	}
-	n := ivy[max(resolve, 0)]
-	if key := b.loaderKey(n); key != "" {
-		n = b.loaderMaker(key)
-	}
+	return ivy, ok
+}
+
+// definitionClasspath returns the jars and folders of the class path of
+// the definition n: its classpath, classpathref and nested <classpath>.
+func (b *build) definitionClasspath(n *node) []string {
 	out := b.pathAttr(n.attr("classpath"))
 	if ref := n.attr("classpathref"); ref != "" {
 		// Ant expands properties in a reference, as loaderKey does.
-		ref, _ = b.props.expand(ref)
+		ref, unresolved := b.props.expand(ref)
+		if unresolved != "" {
+			b.gaps++
+		}
 		out = append(out, b.pathRef(ref, map[string]bool{})...)
 	}
 	for _, c := range n.children {
@@ -268,28 +324,6 @@ func (b *build) loaderKey(n *node) string {
 	return ""
 }
 
-// loaderMaker is the definition that makes the class loader kept under
-// key: the first that runs with that key, whatever it defines, since Ant
-// reuses a loader once it exists and ignores the class path of every later
-// definition (ClasspathUtils.getClassLoaderForPath in Ant 1.10.15) (#54).
-// Definitions outside targets run first, as Ant parses the files; those in
-// targets run later, taken here in the order they are written.
-func (b *build) loaderMaker(key string) *node {
-	var later *node
-	for _, t := range b.taskdefs {
-		if b.loaderKey(t.n) != key {
-			continue
-		}
-		if t.n.parent == nil || t.n.parent.name == "project" {
-			return t.n
-		}
-		if later == nil {
-			later = t.n
-		}
-	}
-	return later
-}
-
 // pathAttr reads a path list attribute, relative to the project's basedir.
 func (b *build) pathAttr(list string) []string {
 	if list == "" {
@@ -297,11 +331,23 @@ func (b *build) pathAttr(list string) []string {
 	}
 	expanded, unresolved := b.props.expand(list)
 	if unresolved != "" {
+		b.gaps++
 		return nil
 	}
 	var entries []string
 	for _, e := range antPathTokens(expanded, runtime.GOOS == "windows") {
 		entries = append(entries, b.resolve(e))
+	}
+	return b.taskPathEntries(entries)
+}
+
+// taskPathEntries is pathEntries for a task's path, counting each entry
+// that does not exist as a gap.
+func (b *build) taskPathEntries(entries []string) []string {
+	for _, e := range entries {
+		if _, err := os.Stat(e); err != nil {
+			b.gaps++
+		}
 	}
 	return pathEntries(entries, false)
 }
@@ -318,6 +364,9 @@ func (b *build) resolve(p string) string {
 
 func (b *build) pathRef(id string, seen map[string]bool) []string {
 	def, ok := b.paths[id]
+	if !ok {
+		b.gaps++
+	}
 	if !ok || seen[id] {
 		return nil
 	}
@@ -335,7 +384,9 @@ func (b *build) pathElement(n *node, seen map[string]bool) []string {
 	out = append(out, b.pathAttr(n.attr("path"))...)
 	if loc := n.attr("location"); loc != "" {
 		if expanded, unresolved := b.props.expand(loc); unresolved == "" {
-			out = append(out, pathEntries([]string{b.resolve(expanded)}, false)...)
+			out = append(out, b.taskPathEntries([]string{b.resolve(expanded)})...)
+		} else {
+			b.gaps++
 		}
 	}
 	for _, c := range n.children {
@@ -381,9 +432,13 @@ func (b *build) holds(n *node) bool {
 func (b *build) fileset(n *node) []string {
 	dir, unresolved := b.props.expand(n.attr("dir"))
 	if dir == "" || unresolved != "" {
+		b.gaps++
 		return nil
 	}
 	dir = b.resolve(dir)
+	if _, err := os.Stat(dir); err != nil {
+		b.gaps++
+	}
 	// Properties in the patterns are expanded; one that is not set stays
 	// as written, as in Ant.
 	expand := func(s string) string {

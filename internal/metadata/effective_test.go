@@ -15,24 +15,40 @@ import (
 func TestSplitMavenArgs(t *testing.T) {
 	for _, tc := range []struct {
 		in, goos string
+		quotes   bool
 		values   []string
 		raws     []string
 	}{
-		{"", "linux", nil, nil},
-		{"  -B\t-s  a.xml \n", "linux", []string{"-B", "-s", "a.xml"}, []string{"-B", "-s", "a.xml"}},
-		// The Unix mvn script does not remove quotes.
-		{`-s "a b.xml"`, "darwin", []string{"-s", `"a`, `b.xml"`}, []string{"-s", `"a`, `b.xml"`}},
-		{`-s "C:\My Settings\s.xml" -B`, "windows", []string{"-s", `C:\My Settings\s.xml`, "-B"}, []string{"-s", `"C:\My Settings\s.xml"`, "-B"}},
-		{`--settings="C:\a b\s.xml"`, "windows", []string{`--settings=C:\a b\s.xml`}, []string{`--settings="C:\a b\s.xml"`}},
-		{`-Dx=""  -B`, "windows", []string{"-Dx=", "-B"}, []string{`-Dx=""`, "-B"}},
+		{"", "linux", false, nil, nil},
+		{"  -B\t-s  a.xml \n", "linux", false, []string{"-B", "-s", "a.xml"}, []string{"-B", "-s", "a.xml"}},
+		// The Unix mvn script before 3.10.1 does not remove quotes, and
+		// splits at $IFS only.
+		{`-s "a b.xml"`, "darwin", false, []string{"-s", `"a`, `b.xml"`}, []string{"-s", `"a`, `b.xml"`}},
+		{"-Dx=a\u00a0b\r", "linux", false, []string{"-Dx=a\u00a0b\r"}, []string{"-Dx=a\u00a0b\r"}},
+		// That of 3.10.1 and later groups with single or double quotes and
+		// removes them; a quoted part may be empty or sit inside a word, an
+		// unclosed quote runs to the end (Maven 3.10.3: the file "/a b/s.xml")
+		// (#70).
+		{`-s "/a b/s.xml" -B`, "linux", true, []string{"-s", "/a b/s.xml", "-B"}, []string{"-s", `"/a b/s.xml"`, "-B"}},
+		{"-gs '/c d'\"/e\"f.xml\t-Dx=''\n-Dy=\"it's\" '-Dz=1 \"2\"'", "darwin", true,
+			[]string{"-gs", "/c d/ef.xml", "-Dx=", "-Dy=it's", `-Dz=1 "2"`},
+			[]string{"-gs", `'/c d'"/e"f.xml`, "-Dx=''", `-Dy="it's"`, `'-Dz=1 "2"'`}},
+		{`-Dx="a b`, "linux", true, []string{"-Dx=a b"}, []string{`-Dx="a b`}},
+		{`""`, "linux", true, []string{""}, []string{`""`}},
+		{`-s "C:\My Settings\s.xml" -B`, "windows", false, []string{"-s", `C:\My Settings\s.xml`, "-B"}, []string{"-s", `"C:\My Settings\s.xml"`, "-B"}},
+		{`--settings="C:\a b\s.xml"`, "windows", false, []string{`--settings=C:\a b\s.xml`}, []string{`--settings="C:\a b\s.xml"`}},
+		{`-Dx=""  -B`, "windows", false, []string{"-Dx=", "-B"}, []string{`-Dx=""`, "-B"}},
+		// mvn.cmd puts MAVEN_ARGS on the java command line whatever the
+		// version.
+		{`-s 'a b.xml'`, "windows", true, []string{"-s", "'a", "b.xml'"}, []string{"-s", "'a", "b.xml'"}},
 	} {
 		var values, raws []string
-		for _, a := range splitMavenArgs(tc.in, tc.goos) {
+		for _, a := range splitMavenArgs(tc.in, tc.goos, tc.quotes) {
 			values = append(values, a.value)
 			raws = append(raws, a.raw)
 		}
 		if !reflect.DeepEqual(values, tc.values) || !reflect.DeepEqual(raws, tc.raws) {
-			t.Errorf("splitMavenArgs(%q, %s) = %q %q, want %q %q", tc.in, tc.goos, values, raws, tc.values, tc.raws)
+			t.Errorf("splitMavenArgs(%q, %s, %v) = %q %q, want %q %q", tc.in, tc.goos, tc.quotes, values, raws, tc.values, tc.raws)
 		}
 	}
 }

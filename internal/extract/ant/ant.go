@@ -126,6 +126,17 @@ type build struct {
 	// main build file's <project basedir>, else its folder, also for the
 	// files it imports.
 	basedir string
+	// targets are the targets by name (targets.go), defaultTarget the main
+	// file's <project default>; file is the build file being read.
+	targets       map[string]*target
+	targetOf      map[*node]*target
+	targetList    []*target
+	extensions    map[string][]string
+	defaultTarget string
+	file          buildFile
+	// gaps counts the parts of a class path that jvmup could not read (an
+	// undefined property, a missing file or reference): see knownPath.
+	gaps int
 }
 
 type located struct {
@@ -138,11 +149,14 @@ func (b *build) read(file string) error {
 		return nil
 	}
 	b.visited[file] = true
+	b.file.index = len(b.visited)
 	root, err := readXML(file)
 	if err != nil {
 		return err
 	}
+	b.file.setPrefix(root.attr("name"))
 	if len(b.visited) == 1 {
+		b.defaultTarget = root.attr("default")
 		if dir := root.attr("basedir"); dir != "" {
 			if dir, unresolved := b.props.expand(dir); unresolved == "" {
 				// ${basedir} too (ProjectHelper2 in Ant 1.10.15).
@@ -188,10 +202,20 @@ func (b *build) walk(file string, n *node) error {
 					if c.attr("optional") != "true" {
 						b.warn(file, c.line, "imported file %s not found", f)
 					}
-				} else if err := b.read(target); err != nil {
-					return err
+				} else {
+					outer := b.file
+					b.file = importedFile(c, outer, b.props)
+					err := b.read(target)
+					b.file = outer
+					if err != nil {
+						return err
+					}
 				}
 				continue
+			}
+		case "target", "extension-point":
+			if c.parent.name == "project" {
+				b.addTarget(c)
 			}
 		case "settings", "configure":
 			if f := c.attr("file"); f != "" && b.ivySettings == "" && (ivyNamespace(c) || strings.Contains(strings.ToLower(f), "ivy")) {
