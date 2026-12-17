@@ -463,6 +463,13 @@ func TestSecretsBuild(t *testing.T) {
 // it, such as JVMUP_REPO_<ID>_*, which may let the lookup succeed; then it
 // is missing (#52).
 func TestCheckModelQueryCredentialsElsewhere(t *testing.T) {
+	// No credentials or proxies of the machine's own.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, k := range []string{"COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(k, "")
+	}
 	s := repoServer(t)
 	m := `{"schemaVersion":1,"tool":"test","modules":[{"name":"core",
 	  "repositories":[{"id":"qc-52","url":"` + s.URL + `/","queryCredentials":"access_token"}],
