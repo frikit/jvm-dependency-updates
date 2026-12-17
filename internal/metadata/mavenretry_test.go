@@ -505,10 +505,19 @@ func TestMavenRetryOptionsRefused(t *testing.T) {
 		{"Wagon: a class with a space", "3.8.8", jvm(`"-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.net.UnknownHostException, java.io.IOException" -Dmaven.wagon.http.retryHandler.class=default`), 0,
 			"retryHandler.nonRetryableClasses names a class it cannot load"},
 		{"Wagon: a class under the relocated package", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.http.NoHttpResponseException"), 0, "cannot load"},
-		{"Wagon 3.9: the native transport would read it", "3.9.11", map[string]string{
+		{"Wagon 3.9 cannot load: the native transport reads them", "3.9.11", map[string]string{
 			".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Daether.connector.http.retryHandler.count=-1\n",
 			".mvn/jvm.config":   "-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.maven.wagon.providers.http.httpclient.NoHttpResponseException\n"}, 0,
-			"which jvmup does not follow"},
+			"not sent: Maven 3.9.11 refuses the repository, as aether.connector.http.retryHandler.count is below 0"},
+		// Maven 3.9 and 3.10 take maven.resolver.transport as written, and
+		// fail the build on any other value (observed with 3.9.16 and
+		// 3.10.3) (#110).
+		{"transport in capitals", "3.10.3", cfg("-Dmaven.resolver.transport=WAGON"), 0,
+			"not sent: Maven 3.10.3 fails the build, as maven.resolver.transport is not wagon, native, auto or default"},
+		{"transport with a space", "3.9.16", cfg("-Dmaven.resolver.transport= wagon"), 0, "maven.resolver.transport is not wagon"},
+		{"empty transport", "3.9.16", cfg("-Dmaven.resolver.transport="), 0, "maven.resolver.transport is not wagon"},
+		{"transport auto", "3.9.16", cfg("-Dmaven.resolver.transport=auto"), 1, ""},
+		{"transport default", "3.10.3", cfg("-Dmaven.resolver.transport=default"), 1, ""},
 		{"Wagon: an empty strategy", "3.8.8", jvm("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), 0, "serviceUnavailableRetryStrategy.class names a class"},
 		{"Wagon: no retries for the strategy", "3.8.8", jvm("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=standard -Dmaven.wagon.http.serviceUnavailableRetryStrategy.maxRetries=0"), 0,
 			"-Dmaven.wagon.http.serviceUnavailableRetryStrategy.maxRetries is not above 0"},
@@ -566,7 +575,13 @@ func TestMavenWagonRetryHandler(t *testing.T) {
 		{"SocketException, trailing comma", "3.9.11", wagon39(def + "java.net.SocketException,"), reset5, 1, "metadata request failed"},
 		{"the list without default", "3.9.11", wagon39("-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.io.IOException"), close5, 4, "(after 4 attempts"},
 		{"a known handler class", "3.9.11", wagon39("-Dmaven.wagon.http.retryHandler.class=org.apache.http.impl.client.StandardHttpRequestRetryHandler -Dmaven.wagon.http.retryHandler.count=1"), close5, 4, "(after 4 attempts"},
-		{"Wagon 3.9 cannot load: not followed", "3.10.3", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), []string{"503", "503", "503", "503", "503"}, 0, "which jvmup does not follow"},
+		// From Maven 3.9 the native transport reads the repository then
+		// (observed with 3.9.11, 3.9.16 and 3.10.3) (#110); Maven 4 is not
+		// measured.
+		{"Wagon 3.10 cannot load: the native transport", "3.10.3", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), []string{"503:0", "503:0", "503:0", "503:0", "503:0"}, 4,
+			"HTTP 503 (after 4 attempts, as Maven 3.10.3 makes)"},
+		{"Wagon 3.9 cannot load: the native transport", "3.9.16", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 4, "(after 4 attempts, as Maven 3.9.16 makes)"},
+		{"Wagon of Maven 4 cannot load: not followed", "4.0.0-rc-7", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 0, "which jvmup does not follow"},
 		{"a class jvmup does not know", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry"), close5, 1,
 			"(not sent again: Maven 3.8.8 (Wagon) retries with a handler class jvmup does not know (-Dmaven.wagon.http.retryHandler.class))"},
 		{"a class jvmup does not know, and the default strategy", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=default -Dmaven.wagon.http.serviceUnavailableRetryStrategy.retryInterval=1"), []string{"503"}, 2, ""},
@@ -884,5 +899,52 @@ func TestMavenResendsGiveUp(t *testing.T) {
 	}
 	if n := count("/org/example/lib/maven-metadata.xml"); n != 5 {
 		t.Errorf("%d requests, want 4 and then 1", n)
+	}
+}
+
+// One transport per Maven build, which the retries, the encoding, the
+// session and the proxies follow: Maven 3.9 and 3.10 take
+// maven.resolver.transport as written and fail the build on another value,
+// and read with the native transport when Wagon cannot load (observed with
+// 3.9.11, 3.9.16 and 3.10.3) (#110).
+func TestMavenTransportOf(t *testing.T) {
+	broken := map[string]string{"maven.wagon.http.serviceUnavailableRetryStrategy.class": ""}
+	for _, tc := range []struct {
+		version, transport string // transport "-" for none
+		wagon              map[string]string
+		kind               mavenTransportKind
+		refuse             string
+	}{
+		{"3.10.3", "-", nil, transportNative, ""},
+		{"3.10.3", "wagon", nil, transportWagon, ""},
+		{"3.10.3", "native", nil, transportNative, ""},
+		{"3.9.16", "auto", nil, transportNative, ""},
+		{"3.9.16", "default", nil, transportNative, ""},
+		{"3.10.3", "WAGON", nil, transportNative, "Maven 3.10.3 fails the build, as maven.resolver.transport is not"},
+		{"3.9.16", " wagon", nil, transportNative, "maven.resolver.transport is not"},
+		{"3.9.16", "", nil, transportNative, "maven.resolver.transport is not"},
+		{"", "jdk", nil, transportNative, "maven.resolver.transport is not"},
+		{"3.10.3", "wagon", broken, transportNative, ""},
+		{"3.9.0", "wagon", broken, transportNative, ""},
+		{"3.8.8", "-", nil, transportWagon, ""},
+		{"3.8.8", "native", nil, transportWagon, ""},
+		{"3.8.8", "-", broken, transportWagon, "Maven 3.8.8 (Wagon) cannot load its HTTP transport"},
+		{"4.0.0-rc-5", "-", nil, transportJDK, ""},
+		{"4.0.0-rc-5", "wagon", nil, transportWagon, ""},
+		{"4.0.0-rc-7", "-", nil, transportNative, ""},
+		{"4.0.0-rc-7", "wagon", broken, transportWagon, "which jvmup does not follow"},
+	} {
+		props := map[string]string{}
+		if tc.transport != "-" {
+			props["maven.resolver.transport"] = tc.transport
+		}
+		got := mavenTransportOf(tc.version, props, tc.wagon)
+		name := tc.version + " " + tc.transport
+		if got.kind != tc.kind {
+			t.Errorf("%s: kind %d, want %d", name, got.kind, tc.kind)
+		}
+		if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || !strings.Contains(got.refuse.Error(), tc.refuse)) {
+			t.Errorf("%s: refuse %v, want %q", name, got.refuse, tc.refuse)
+		}
 	}
 }

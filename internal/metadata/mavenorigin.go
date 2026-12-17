@@ -56,16 +56,16 @@ const (
 
 // mavenSession sets what Maven's repository session takes from the
 // settings and the session's properties (Maven's
-// DefaultRepositorySystemSessionFactory): whether Wagon is the transport,
-// which then also sends the <httpConfiguration> headers of all and GET
-// requests, and, for Maven 3.10, how server credentials are scoped to
+// DefaultRepositorySystemSessionFactory): when Wagon is the transport
+// (s.mavenTransport), it also sends the <httpConfiguration> headers of all
+// and GET requests; for Maven 3.10, how server credentials are scoped to
 // the origins declared for their ID. version is the Maven version, "" if
 // not known (taken as a current Maven); env is the environment of the
 // Maven that runs the build (forBuild), with that version.
 func (s *settings) mavenSession(dir string, env mavenEnv) {
 	version := env.version
 	props := s.mavenProperties(dir, env)
-	if wagonTransport(version, props["maven.resolver.transport"]) {
+	if s.mavenTransport.kind == transportWagon {
 		for i := range s.Servers {
 			v := &s.Servers[i]
 			if v.unresolved == "" {
@@ -99,16 +99,6 @@ func (s *settings) mavenSession(dir string, env mavenEnv) {
 	}
 	s.repositoryOrigins = readsRepositoryOrigins(version)
 	s.origins = s.declaredOrigins()
-}
-
-// wagonTransport reports whether the Maven of this version reaches
-// repositories with Wagon: Maven before 3.9 always does, Maven 3.9 and
-// later when maven.resolver.transport is wagon.
-func wagonTransport(mavenVersion, transport string) bool {
-	if mavenVersion != "" && version.Compare(mavenVersion, "3.9.0") < 0 {
-		return true
-	}
-	return transport == "wagon"
 }
 
 // originScoped reports whether the Maven of this version scopes server

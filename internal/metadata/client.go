@@ -344,15 +344,11 @@ func (c *Client) init() {
 	c.retry = defaultRetrier(c.opts, &c.settings, home)
 	c.retryScalafmt = scalafmtRetrier(c.opts, home)
 	if c.opts.Tool == "maven" {
-		// The properties of the requested settings profiles come below
-		// the system properties and -D options.
-		env := defaultMavenEnv.forBuild(c.opts.ProjectDir, launcherOf(c.opts))
-		env.version = c.opts.ToolVersion
-		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
-		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))
-		// Maven retries as its transport does: the resolver's options as
-		// its session has them, Wagon's from the system properties.
-		c.retry = mavenRetrier(c.opts.ToolVersion, wo.maven, mavenSystemProperties(c.opts.ProjectDir, env, mavenWagonKey))
+		// Maven retries and encodes as its transport does
+		// (readSettings): the resolver's options as its session has
+		// them, Wagon's from the system properties.
+		wo.maven, wo.mavenTransport = c.settings.mavenResolver, c.settings.mavenTransport
+		c.retry = mavenRetrier(c.settings.mavenTransport, c.settings.mavenResolver, c.settings.mavenWagon)
 	}
 	if c.opts.Tool == "bazel" {
 		wo.bazelResolver = c.opts.BazelResolver

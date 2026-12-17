@@ -608,15 +608,13 @@ func resolverFlag(props map[string]jvmProperty, key, id string) bool {
 // -Daether.transport.apache.useSystemProperties=true, or the key for the
 // repository id (mavenRepoTransportKey). Checked with Maven 3.8.8, 3.9.11,
 // 3.10.3 and 4.0.0-rc-7 through logging proxies. An unknown version is
-// taken as a current one.
-func mavenUsesJVMProxies(version string, props map[string]jvmProperty, id string) bool {
+// taken as a current one. wagon says that Maven reads the repositories
+// with Wagon (mavenTransportOf).
+func mavenUsesJVMProxies(version string, wagon bool, props map[string]jvmProperty, id string) bool {
+	if wagon {
+		return true
+	}
 	major, minor := mavenMajorMinor(version)
-	if major == 3 && minor < 9 {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon") {
-		return true
-	}
 	key := "aether.transport.apache.useSystemProperties"
 	if major == 3 && minor == 9 {
 		key = "aether.connector.http.useSystemProperties"
@@ -635,29 +633,22 @@ func mavenUsesJVMProxies(version string, props map[string]jvmProperty, id string
 // for http and https repositories. It sends them only in answer to a 407
 // (challengeEach), also to a settings.xml proxy without credentials of its
 // own at that host and port. An unknown version is taken as a current one.
-func mavenSendsJVMProxyAuth(version string, props map[string]jvmProperty, id string) bool {
+func mavenSendsJVMProxyAuth(version string, wagon bool, props map[string]jvmProperty, id string) bool {
 	if major, minor := mavenMajorMinor(version); version != "" && (major != 3 || minor < 10) {
 		return false
 	}
-	if mavenWagon(version, props) {
+	if wagon {
 		return false
 	}
 	return resolverFlag(props, "aether.transport.apache.useSystemProperties", id)
 }
 
-// mavenWagon reports whether the Maven of that version resolves with
-// Wagon: before 3.9, or with -Dmaven.resolver.transport=wagon.
-func mavenWagon(version string, props map[string]jvmProperty) bool {
-	if major, minor := mavenMajorMinor(version); major == 3 && minor < 9 {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(props["maven.resolver.transport"].value), "wagon")
-}
-
 // mavenJVM is what decides, per repository, whether Maven routes through
-// the JVM's proxies and sends their credentials.
+// the JVM's proxies and sends their credentials; wagon says that it reads
+// the repositories with Wagon (mavenTransportOf).
 type mavenJVM struct {
 	version string
+	wagon   bool
 	props   map[string]jvmProperty
 }
 
@@ -666,7 +657,7 @@ type mavenJVM struct {
 // in answer to a 407, when they are for its host and port (observed with
 // Maven 3.10.3 through a logging proxy).
 func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
-	if d.socks() || d.proxy.User != nil || !mavenSendsJVMProxyAuth(m.version, m.props, id) {
+	if d.socks() || d.proxy.User != nil || !mavenSendsJVMProxyAuth(m.version, m.wagon, m.props, id) {
 		return d
 	}
 	auth := mavenJVMProxyAuth(m.props, strings.ToLower(u.Scheme), d.proxy)
@@ -683,11 +674,11 @@ func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
 // unless it uses the JVM's proxies for it, and without credentials unless
 // it sends them, with a note when there were some.
 func (m *mavenJVM) jvmProxy(defs []proxyDef, u *url.URL, id string) *proxyDef {
-	if !mavenUsesJVMProxies(m.version, m.props, id) {
+	if !mavenUsesJVMProxies(m.version, m.wagon, m.props, id) {
 		return nil
 	}
 	d := proxyFor(defs, u, false)
-	if d == nil || mavenSendsJVMProxyAuth(m.version, m.props, id) {
+	if d == nil || mavenSendsJVMProxyAuth(m.version, m.wagon, m.props, id) {
 		return d
 	}
 	c, p := *d, *d.proxy

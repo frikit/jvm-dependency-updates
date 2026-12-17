@@ -72,18 +72,119 @@ import (
 // build ("Internal error"), 3.10 and 4 the repository; observed with
 // 3.9.9, 3.9.16, 3.10.3 and 4.0.0-rc-7. Wagon, whose options are static,
 // fails to load when its retry handler or one of its non-retryable classes
-// cannot be loaded (observed with 3.8.8 and 3.9.11).
+// cannot be loaded (observed with 3.8.8 and 3.9.11); Maven 3.9 and 3.10
+// then read with the native transport (mavenTransportOf).
 
-// mavenRetrier is the retrier of a Maven build: props are the resolver's
-// configuration properties (mavenResolverProperties, with those of the
-// settings profiles below them), wagon the maven.wagon.* system properties
-// of its JVM.
-func mavenRetrier(mavenVersion string, props, wagon map[string]string) *retrier {
+// mavenRetrier is the retrier of a Maven build: t is the transport it
+// reads repositories with, props the resolver's configuration properties
+// (mavenResolverProperties, with those of the settings profiles below
+// them), wagon the maven.wagon.* system properties of its JVM.
+func mavenRetrier(t mavenTransport, props, wagon map[string]string) *retrier {
 	return &retrier{
-		policy:  mavenRetryPolicy(mavenVersion, props, wagon, ""),
-		forRepo: func(id string) *retryPolicy { return mavenRetryPolicy(mavenVersion, props, wagon, id) },
+		policy:  mavenTransportPolicy(t, props, wagon, ""),
+		forRepo: func(id string) *retryPolicy { return mavenTransportPolicy(t, props, wagon, id) },
 		sleep:   retrySleep, now: retryNow, jitter: retryJitter,
 	}
+}
+
+// mavenTransportKind is the transport Maven reads repositories with.
+type mavenTransportKind int
+
+const (
+	// transportNative is maven-resolver's own HTTP transport (Apache
+	// HttpClient), Maven's default from 3.9.
+	transportNative mavenTransportKind = iota
+	// transportWagon is Wagon: Maven before 3.9, and maven.resolver.transport=wagon.
+	transportWagon
+	// transportJDK is maven-resolver's JDK transport (mavenJDKTransport).
+	transportJDK
+)
+
+// mavenTransport is the transport the Maven of a build reads its
+// repositories with. jvmup decides it once per build
+// (mavenTransportOf), and its retries (mavenTransportPolicy), the
+// encoding of what it sends (wireFor), the headers of the servers
+// (mavenSession) and the proxies (mavenJVM) follow it.
+type mavenTransport struct {
+	version string // the Maven version, "" if not known
+	kind    mavenTransportKind
+	// refuse, when set, says why Maven reads no repository: jvmup sends
+	// nothing.
+	refuse error
+}
+
+// mavenTransportOf is the transport of the Maven of that version (""
+// if not known, taken as the latest), with the resolver configuration
+// props (mavenResolverProperties, with those of the settings profiles
+// below them) and the maven.wagon.* system properties wagon:
+//
+//   - Maven before 3.9 has only Wagon. When Wagon cannot load
+//     (mavenWagonPolicy), it reads no repository.
+//   - Maven 3.9 and 3.10 take maven.resolver.transport as it is written:
+//     wagon picks Wagon; default, auto and native, or no value, the native
+//     transport; anything else, also WAGON, " wagon" or an empty value,
+//     fails the build before any request ("Unknown resolver transport";
+//     observed with 3.9.16 and 3.10.3). When Wagon cannot load, they read
+//     with the native transport, its retries, encoding, headers and
+//     proxies (observed with 3.9.11, 3.9.16 and 3.10.3: a Wagon class
+//     that is not found, then the native transport's retries, ISO-8859-1
+//     credentials, no <httpConfiguration> headers, no JVM proxy and, in
+//     3.9, no query).
+//   - Maven 4: the JDK transport where mavenJDKTransport says so, else
+//     Wagon for wagon and the native transport otherwise. A Wagon that
+//     cannot load leaves another transport, which jvmup has not measured:
+//     it sends nothing.
+func mavenTransportOf(mavenVersion string, props, wagon map[string]string) mavenTransport {
+	v := strings.TrimSpace(mavenVersion)
+	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
+	maven4 := v != "" && version.Compare(v, "4.0.0-alpha") >= 0
+	t := mavenTransport{version: v}
+	tool := "Maven"
+	if v != "" {
+		tool += " " + v
+	}
+	value, set := props["maven.resolver.transport"]
+	switch {
+	case before("3.9.0"):
+		t.kind = transportWagon
+	case maven4:
+		switch {
+		case mavenJDKTransport(v, value):
+			t.kind = transportJDK
+		case value == "wagon":
+			t.kind = transportWagon
+		}
+	default:
+		switch {
+		case value == "wagon":
+			t.kind = transportWagon
+		case !set, value == "default", value == "auto", value == "native":
+		default:
+			// The option, not its value (see mavenWagonPolicy).
+			t.refuse = fmt.Errorf("not sent: %s fails the build, as maven.resolver.transport is not wagon, native, auto or default", tool)
+		}
+	}
+	if t.kind != transportWagon {
+		return t
+	}
+	pkg := "org.apache.http"
+	if before("3.9.0") {
+		pkg = wagonShadedHTTPClient
+	}
+	p := &retryPolicy{tool: tool + " (Wagon)"}
+	mavenWagonPolicy(p, wagon, pkg)
+	switch {
+	case p.refuse == nil:
+	case before("3.9.0"):
+		t.refuse = p.refuse
+	case maven4:
+		// jvmup would send its credentials, headers and proxies as
+		// Wagon's.
+		t.refuse = fmt.Errorf("%w; Maven then reads the repository with another transport, which jvmup does not follow", p.refuse)
+	default:
+		t.kind = transportNative
+	}
+	return t
 }
 
 // mavenWagonKey selects the system properties Wagon reads.
@@ -319,36 +420,36 @@ func wagonRelocated(name, pkg string) bool {
 const wagonShadedHTTPClient = "org.apache.maven.wagon.providers.http.httpclient"
 
 // mavenRetryPolicy is how the Maven of that version repeats a request to the
-// repository with that ID (the mirror's when a mirror stands in).
+// repository with that ID (the mirror's when a mirror stands in), with the
+// transport mavenTransportOf picks.
 func mavenRetryPolicy(mavenVersion string, props, wagon map[string]string, id string) *retryPolicy {
-	v := strings.TrimSpace(mavenVersion)
+	return mavenTransportPolicy(mavenTransportOf(mavenVersion, props, wagon), props, wagon, id)
+}
+
+// mavenTransportPolicy is how Maven repeats a request with transport t to
+// the repository with that ID.
+func mavenTransportPolicy(t mavenTransport, props, wagon map[string]string, id string) *retryPolicy {
+	v := t.version
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
 	tool := "Maven"
 	if v != "" {
 		tool += " " + v
 	}
-	p := &retryPolicy{attempts: 1, tool: tool, hops: true}
+	p := &retryPolicy{attempts: 1, tool: tool, hops: true, refuse: t.refuse}
 	p.kind = func(int) retryKind { return final }
-	transport := props["maven.resolver.transport"]
-	if wagonTransport(v, transport) {
+	if t.refuse != nil {
+		return p
+	}
+	if t.kind == transportWagon {
 		p.tool += " (Wagon)"
 		pkg := "org.apache.http"
 		if before("3.9.0") {
 			pkg = wagonShadedHTTPClient
 		}
 		mavenWagonPolicy(p, wagon, pkg)
-		if p.refuse != nil && !before("3.9.0") {
-			// From Maven 3.9, a Wagon that cannot load leaves the native
-			// transport to read the repository (observed with 3.9.11,
-			// 3.9.16 and 3.10.3: a Wagon class that is not found, then the
-			// native transport's retries). jvmup would send its
-			// credentials, headers and proxies as Wagon's, so it sends
-			// nothing.
-			p.refuse = fmt.Errorf("%w; Maven then reads the repository with its native transport, which jvmup does not follow", p.refuse)
-		}
 		return p
 	}
-	if mavenJDKTransport(v, transport) {
+	if t.kind == transportJDK {
 		// The JDK's HttpClient sends a request again once, at once, after
 		// a connection closed or reset before the answer or a refused one
 		// (MultiExchange in JDK 21: ConnectionExpiredException and

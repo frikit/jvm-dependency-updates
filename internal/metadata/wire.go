@@ -165,8 +165,10 @@ const (
 // tool and its version.
 type wireOptions struct {
 	// maven are the resolver configuration properties of a Maven build
-	// (mavenResolverProperties).
-	maven map[string]string
+	// (mavenResolverProperties), mavenTransport the transport they make
+	// it read repositories with (mavenTransportOf).
+	maven          map[string]string
+	mavenTransport mavenTransport
 	// bazelResolver is the resolver of a Bazel build: coursier, maven or
 	// gradle.
 	bazelResolver string
@@ -203,7 +205,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		switch {
 		case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") >= 0:
 		case version.Compare(toolVersion, "3.9.0") < 0 || version.Compare(toolVersion, "3.10.0") >= 0 ||
-			wagonTransport(toolVersion, o.maven["maven.resolver.transport"]):
+			o.mavenTransport.kind == transportWagon:
 			w.query = queryBeforePath
 		default:
 			w.query = queryDropped
@@ -217,7 +219,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// Maven 3.9 and later: maven-resolver's credentialEncoding,
 			// ISO-8859-1 by default (observed with 3.9.11 and 3.10.3), and
 			// its options per repository (forRepo).
-			w.maven = &mavenWire{version: toolVersion, props: o.maven}
+			w.maven = &mavenWire{version: toolVersion, props: o.maven, wagon: o.mavenTransport.kind == transportWagon}
 			// Its native transport's Apache HttpClient reads the
 			// challenges of a proxy that waits for them.
 			w.reader = readHTTPClient
@@ -299,13 +301,17 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 type mavenWire struct {
 	version string
 	props   map[string]string
+	// wagon: the build reads its repositories with Wagon
+	// (mavenTransportOf).
+	wagon bool
 }
 
 // forRepo returns the encoding Maven uses for repository id (the mirror's
 // ID when a mirror stands in), as its resolver configuration sets it
 // (observed with Maven 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3):
 //
-//   - maven.resolver.transport=wagon sends as Maven 3.8 does.
+//   - Wagon (maven.resolver.transport=wagon, unless Wagon cannot load:
+//     mavenTransportOf) sends as Maven 3.8 does.
 //   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver
 //     1.9; aether.transport.http.* in 3.10, resolver 2), for the
 //     repository (with the suffix .<id>) or for all, sets the charset of
@@ -318,7 +324,7 @@ func (w wire) forRepo(id string) wire {
 	if m == nil {
 		return w
 	}
-	if strings.EqualFold(strings.TrimSpace(m.props["maven.resolver.transport"]), "wagon") {
+	if m.wagon {
 		w.basic, w.proxy, w.userinfo = utf8Bytes, asciiBytes, userinfoRaw
 		return w
 	}

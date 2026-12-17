@@ -240,7 +240,15 @@ type settings struct {
 	// scopes server credentials to origins (Maven 3.10), else "";
 	// origins are the origins declared per server ID (mavenSession).
 	credentialScope string
-	origins         map[string][]string
+	// mavenResolver are the resolver configuration properties of a Maven
+	// build (those of the requested settings profiles, then
+	// mavenResolverProperties), mavenWagon the maven.wagon.* system
+	// properties of its JVM, and mavenTransport the transport they make
+	// it read repositories with (mavenTransportOf).
+	mavenResolver  map[string]string
+	mavenWagon     map[string]string
+	mavenTransport mavenTransport
+	origins        map[string][]string
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
@@ -548,6 +556,14 @@ func readSettings(opts Options) (s settings, err error) {
 		return s, err
 	}
 	if opts.Tool == "maven" {
+		// The properties of the requested settings profiles come below
+		// the system properties and -D options. One transport for the
+		// build: the retries, the encoding, the session and the proxies
+		// follow it.
+		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
+		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
+		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
+		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
 		s.warnings = append(s.warnings, rc.warnings...)
@@ -1567,7 +1583,7 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's JVM proxies serve the repositories no settings.xml proxy
 		// serves, when it uses system properties for them (mavenJVM);
 		// SOCKS is left to the socket.
-		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, props: props}
+		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon, props: props}
 		for _, d := range jvmProxies(props, "") {
 			if d.scheme == "socket" || d.socks() {
 				continue
@@ -1578,7 +1594,7 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// The native transport answers a 407 with settings.xml proxy
 		// credentials and keeps sending them; Wagon sends them at once
 		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3).
-		if !mavenWagon(opts.ToolVersion, props) {
+		if s.mavenTransport.kind != transportWagon {
 			for i := range s.proxies {
 				s.proxies[i].challenge = challengeOnce
 			}

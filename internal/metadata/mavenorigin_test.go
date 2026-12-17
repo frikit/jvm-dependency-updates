@@ -88,8 +88,9 @@ func TestUndecryptablePasswordKeepsHeaders(t *testing.T) {
 // Wagon's legacy <httpConfiguration> headers of all and GET requests go
 // with <httpHeaders> when Wagon is the transport: Maven before 3.9, or
 // maven.resolver.transport=wagon. They win over <httpHeaders>, and GET's
-// over all's; Maven 3.9 and later send only <httpHeaders> otherwise
-// (observed with 3.5.4, 3.6.0, 3.6.2, 3.8.8, 3.9.16 and 3.10.3) (#23).
+// over all's; Maven 3.9 and later send only <httpHeaders> otherwise, also
+// when Wagon cannot load (observed with 3.5.4, 3.6.0, 3.6.2, 3.8.8, 3.9.16
+// and 3.10.3) (#23, #110).
 func TestWagonHTTPConfigurationHeaders(t *testing.T) {
 	isolateMaven(t)
 	server := `<server><id>corp</id><configuration>
@@ -121,6 +122,11 @@ func TestWagonHTTPConfigurationHeaders(t *testing.T) {
 		{name: "MAVEN_ARGS wins", version: "3.10.3", env: map[string]string{"MAVEN_OPTS": "-Dmaven.resolver.transport=wagon", "MAVEN_ARGS": "-Dmaven.resolver.transport=native"}, want: native},
 		{name: "settings profile", version: "3.10.3", profiles: `<profiles><profile><id>w</id><properties><maven.resolver.transport>wagon</maven.resolver.transport></properties></profile></profiles><activeProfiles><activeProfile>w</activeProfile></activeProfiles>`, want: wagon},
 		{name: "inactive settings profile", version: "3.10.3", profiles: `<profiles><profile><id>w</id><properties><maven.resolver.transport>wagon</maven.resolver.transport></properties></profile></profiles>`, want: native},
+		// Wagon that cannot load leaves the native transport (observed
+		// with 3.9.16 and 3.10.3) (#110).
+		{name: "Wagon that cannot load, 3.10", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=\n"}, want: native},
+		{name: "Wagon that cannot load, 3.9", version: "3.9.16", env: map[string]string{"MAVEN_OPTS": "-Dmaven.resolver.transport=wagon -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=standard -Dmaven.wagon.http.serviceUnavailableRetryStrategy.maxRetries=0"}, want: native},
+		{name: "JAVA_TOOL_OPTIONS", version: "3.10.3", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dmaven.resolver.transport=wagon"}, want: wagon},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for k, v := range tc.env {
