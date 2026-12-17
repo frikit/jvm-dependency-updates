@@ -208,6 +208,31 @@ func TestBuildStop(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Pants stops: x") {
 		t.Errorf("error %v", err)
 	}
+	// Every module stops, BOM-managed rows included (#50).
+	if got, stop := c.ModuleStop(model.Module{Name: "any"}), c.BuildStop(); got != "Pants stops: x" || stop != got {
+		t.Errorf("module stop %q, build stop %q", got, stop)
+	}
+}
+
+// A stop of Bazel itself, such as the .netrc of its archive downloads,
+// stops every module, not only those whose coursier reads ~/.netrc (#50).
+func TestBazelBuildStop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example\nport 443\n"})
+	c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier", Build: &model.BuildConfig{}})
+	want := "Bazel stops: ~/.netrc has an unexpected token on line 2"
+	if got := c.ModuleStop(model.Module{Name: "maven"}); got != want || c.BuildStop() != want {
+		t.Errorf("module stop %q, build stop %q", got, c.BuildStop())
+	}
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password p\n"})
+	c = NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "coursier", Build: &model.BuildConfig{}})
+	if got := c.ModuleStop(model.Module{Name: "maven"}); got != "" || c.BuildStop() != "" {
+		t.Errorf("a good ~/.netrc: module stop %q, build stop %q", got, c.BuildStop())
+	}
 }
 
 // A ~/.netrc that stops rules_jvm_external's coursier fails the lookups of

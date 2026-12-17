@@ -2130,6 +2130,11 @@ repository rule, which Bazel builds from its own environment and the
   to 65536 options, as configs that keep naming the next one twice do),
   every lookup fails too, as part of the options could send other
   credentials or proxies than all of them.
+* A stop of the whole build (the `.bazelrc` files above, Bazelisk, the
+  `.netrc` of Bazel's archive downloads, a lock file Bazel refuses) is
+  one error of the report, and every dependency is unchecked with it,
+  also those a BOM manages, which are otherwise reported as managed.
+  jvmup looks nothing up then.
 * `--repo_env=NAME=VALUE` sets a variable, `--repo_env=NAME` takes the
   value of Bazel's environment if it has one, and `--repo_env==NAME`
   removes it (Bazel 9). Before Bazel 9 `--action_env=NAME=VALUE` sets it

@@ -278,6 +278,11 @@ type settings struct {
 	// netrcStop says why rules_jvm_external's coursier stops at ~/.netrc:
 	// the lookups of the repositories that read it fail.
 	netrcStop string
+	// stop says why the build tool stops before it resolves anything
+	// (model.BuildConfig.Stop, or Bazel's own: Bazelisk, the .bazelrc
+	// files, the archive downloads' .netrc), "" when it does not: every
+	// lookup fails with it.
+	stop string
 	// bazelNetrcModules are the modules whose coursier reads ~/.netrc
 	// (model.BuildConfig), which netrcStop leaves unchecked; bazelMixed
 	// the repositories whose installs use different resolvers, which get
@@ -331,6 +336,7 @@ func readSettings(opts Options) (s settings, err error) {
 	// themselves: they are skipped, and a 401 or 403 says why.
 	if opts.Build != nil {
 		if opts.Build.Stop != "" {
+			s.stop = opts.Build.Stop
 			return s, errors.New(opts.Build.Stop)
 		}
 		s.build = opts.Build.Credentials
@@ -340,6 +346,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.bazel = newBazelSetup(opts, home)
 		s.warnings = append(s.warnings, s.bazel.warnings...)
 		if s.bazel.stop != "" {
+			s.stop = s.bazel.stop
 			return s, errors.New(s.bazel.stop)
 		}
 		lookupEnv = s.bazel.lookupEnv

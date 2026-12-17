@@ -53,6 +53,14 @@ type ModuleStopClient interface {
 	ModuleStop(model.Module) string
 }
 
+// BuildStopClient is implemented by metadata clients that know the build
+// tool stops before it resolves anything: the reason is an error of the
+// report, and every dependency is unchecked with it (ModuleStop says so
+// for each module).
+type BuildStopClient interface {
+	BuildStop() string
+}
+
 // WarningClient is a MetadataClient with configuration warnings for the
 // report.
 type WarningClient interface {
@@ -196,6 +204,11 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	if p == nil {
 		report.Errors = append(report.Errors, "no project supplied")
 		return report
+	}
+	if sc, ok := opts.MetadataClient.(BuildStopClient); ok {
+		if reason := sc.BuildStop(); reason != "" {
+			report.Errors = append(report.Errors, reason)
+		}
 	}
 	cache := make(map[coordinate]*lookup)
 	// retiredSeen collects the retired repositories left out, for one

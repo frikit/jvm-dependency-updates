@@ -1631,13 +1631,24 @@ func scopeOf(ctx context.Context) credScope {
 }
 
 // ModuleStop says why the build tool stops before it resolves the
-// dependencies of module m, "" when it does not: rules_jvm_external's
-// coursier stops at a ~/.netrc it cannot parse for each install that reads
-// it, whichever repositories the install shares with others.
+// dependencies of module m, "" when it does not: a stop of the whole build
+// (BuildStop) stops every module, and rules_jvm_external's coursier stops
+// at a ~/.netrc it cannot parse for each install that reads it, whichever
+// repositories the install shares with others.
 func (c *Client) ModuleStop(m model.Module) string {
-	c.once.Do(c.init)
+	if stop := c.BuildStop(); stop != "" {
+		return stop
+	}
 	if c.initErr != nil || c.settings.netrcStop == "" || !slices.Contains(c.settings.bazelNetrcModules, m.Name) {
 		return ""
 	}
 	return c.settings.netrcStop
+}
+
+// BuildStop says why the build tool stops before it resolves anything, ""
+// when it does not: for Bazel, Bazelisk's error, a .bazelrc Bazel stops
+// at, the .netrc of its archive downloads or a lock file it refuses.
+func (c *Client) BuildStop() string {
+	c.once.Do(c.init)
+	return c.settings.stop
 }
