@@ -36,7 +36,7 @@ func init() {
 	}
 	// Ctrl-C reaches the whole process group: the child outlives the test
 	// process it waits for.
-	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Ignore(childIgnores...)
 	runChild(rec, os.Stdin, time.Second)
 	os.Exit(0)
 }
