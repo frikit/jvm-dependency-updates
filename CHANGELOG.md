@@ -6,6 +6,32 @@ change behaviour.
 
 ## Unreleased
 
+## 0.22.0 — 2026-12-17
+
+### Fixed
+
+- Ant: when Ivy's `<taskdef>` shares a `loaderref` with a definition that
+  ran before it (also a `<typedef>`, `<componentdef>` or `<scriptdef>` of
+  another library), Ivy's class path is that first definition's, as in Ant,
+  so Apache HttpClient found there makes jvmup send Ivy's credentials as
+  US-ASCII. Definitions outside targets count first, and `ant.reuse.loader`
+  shares the loader of a `classpathref` (#54).
+- Ivy over the JDK (Ant, Groovy Grape, sbt without coursier): a
+  `300 Multiple Choices` with a `Location` on the same scheme is followed
+  like a 302, as the JDK's `HttpURLConnection` follows it, instead of being
+  reported as a failed lookup; over Apache HttpClient it is still not
+  followed (#54).
+- Maven: a build run by a JAR-based Maven wrapper (an `mvnw` that starts
+  `MavenWrapperMain`) no longer takes `-s`, `-gs`, `-D` or `-P` from
+  `MAVEN_ARGS`, which that wrapper never passes to Maven, and jvmup no
+  longer passes them on its command line; it reads `MAVEN_CONFIG` instead,
+  from the environment or the rc files (on Windows `mavenrc_pre.bat` and
+  `.cmd`), whatever the Maven version; `--command mvnw` counts as the
+  wrapper found on `PATH`. Error hints name `MAVEN_CONFIG` for such
+  builds, and password-like `-D` values in `MAVEN_CONFIG`, and those the rc
+  files put in `MAVEN_OPTS`, `MAVEN_ARGS` or `MAVEN_CONFIG`, are masked in
+  the output (#54).
+
 ## 0.21.0 — 2026-12-17
 
 ### Fixed
