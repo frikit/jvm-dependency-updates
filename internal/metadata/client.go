@@ -1305,10 +1305,19 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				break
 			}
 			at := effectiveURL(resp, u)
-			ic, ok, realms := c.settings.ivyFor(at, realm)
-			if !cred.sends() && len(realms) == 0 {
-				// No entry for the host that asks: nothing to send or say.
-				break
+			host := ivyHost(at, hc)
+			ic, ok, realms := c.settings.ivyFor(host, realm)
+			if len(realms) == 0 {
+				// No entry for the host that asks: nothing to send, and
+				// nothing to say unless the entries name it in another case
+				// (for sbt, sbtPortNote says so).
+				if hosts := c.settings.ivyEntryHosts(host); len(hosts) > 0 && c.settings.tool != "sbt" {
+					note, cred = ivyHostNote(hosts, host, hc), server{}
+					break
+				}
+				if !cred.sends() {
+					break
+				}
 			}
 			if !cred.sends() {
 				cred.source = "Ivy's credentials for " + at.Hostname()
@@ -1323,7 +1332,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// 4.5) and falls back to Basic when it cannot answer Digest; a
 				// Digest challenge without parameters
 				// (DigestScheme.processChallenge) ends the authentication.
-				_, digestEntry, _ := c.settings.ivyFor(at, ivyRealm(digest.realm()))
+				_, digestEntry, _ := c.settings.ivyFor(host, ivyRealm(digest.realm()))
 				if !basic || digest.empty || digestEntry && httpClientDigest(digest) {
 					note, cred = digestNote, server{}
 					break
@@ -1759,6 +1768,16 @@ func heldNote(cred server, realm string) string {
 
 // ivyNote explains Ivy credentials that were not sent: no entry of the
 // host has the challenge's realm. Realms are not secrets.
+// ivyHostNote says why Ivy sends none of its entries whose hosts (hosts)
+// are the host it asks for (host) in another case.
+func ivyHostNote(hosts []string, host string, httpClient bool) string {
+	how := "as the repository's URL writes it"
+	if httpClient {
+		how = "in lower case, as Apache HttpClient asks for it"
+	}
+	return fmt.Sprintf("Ivy's credentials for host %s not sent: Ivy looks the host up case-sensitively, %s, and asked for %s", strings.Join(hosts, ", "), how, host)
+}
+
 func ivyNote(cred server, realms []string, realm string, basic, sbt bool) string {
 	quoted := make([]string, len(realms))
 	for i, r := range realms {

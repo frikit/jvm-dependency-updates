@@ -1119,7 +1119,16 @@ own, and jvmup sends it the same way: see
   realm, as does an entry whose `realm` is only white space (observed with
   Ivy 2.6.0 on JDK 21 and 25, also over HttpClient; sbt's Ivy keys its
   entries the same way). The entries of a host answer it on any port.
-  When no entry matches, nothing
+  Ivy looks the host up case-sensitively, as each entry writes it: over the
+  JDK the host as the repository's URL (or the redirect that asked) writes
+  it, so an entry for `repo.example.com` does not answer
+  `https://Repo.Example.com/`; over HttpClient only a repository whose URL
+  writes the host as an entry does is authenticated at all, and then with
+  the entry for that host in lower case, so an entry whose host has an
+  upper-case letter never answers there (observed with Ivy 2.6.0 over the
+  JDK and HttpClient 4.5.14; sbt's Ivy keys its entries the same way).
+  jvmup does the same, and a 401 names the entries it skipped for their
+  case. When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
   credentials for host repo.example.com and realm "Nexus" not sent: Ivy
   sends an entry only for exactly the realm of the challenge; the entries

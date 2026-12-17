@@ -223,6 +223,56 @@ func TestIvyAuthPreference(t *testing.T) {
 	}
 }
 
+// Ivy keeps its entries by host as written and looks hosts up
+// case-sensitively: over the JDK the URL's host as written, over
+// HttpClient that host in lower case, once an entry names the URL's host
+// as written (#111; observed with Ivy 2.6.0 over JDK 21.0.13 and over
+// HttpClient 4.5.14).
+func TestIvyHostCase(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	entry := func(host, user string) model.Credential {
+		return model.Credential{Host: host, Realm: "b", Username: user, Password: "p", Ivy: true, Source: "ivysettings.xml"}
+	}
+	sent := func(user string) [][]string { return [][]string{nil, {hexOf(user + ":p")}} }
+	none := [][]string{nil}
+	for _, tc := range []struct {
+		name, client, host string
+		entries            []model.Credential
+		want               [][]string
+		note               string
+	}{
+		{"JDK: the host as written", model.ClientIvy, "LocalHost", []model.Credential{entry("LocalHost", "u")}, sent("u"), ""},
+		{"JDK: another case", model.ClientIvy, "LocalHost", []model.Credential{entry("localhost", "u")}, none,
+			"Ivy's credentials for host localhost not sent: Ivy looks the host up case-sensitively, as the repository's URL writes it, and asked for LocalHost"},
+		{"JDK: an entry in upper case", model.ClientIvy, "localhost", []model.Credential{entry("LOCALHOST", "u")}, none, "for host LOCALHOST not sent"},
+		{"HttpClient: lower case", model.ClientIvyHTTPClient, "localhost", []model.Credential{entry("localhost", "u")}, sent("u"), ""},
+		{"HttpClient: the lower-case entry answers", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("LocalHost", "u"), {Host: "localhost", Realm: "b", Username: "v", Password: "p", Ivy: true, Source: "src"}}, sent("v"), ""},
+		{"HttpClient: an entry as written never answers", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("LocalHost", "u")}, none,
+			"Ivy's credentials for host LocalHost not sent: Ivy looks the host up case-sensitively, in lower case, as Apache HttpClient asks for it, and asked for localhost"},
+		{"HttpClient: no entry for the host as written", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("localhost", "u")}, none, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := ivyRepo(t, 401, `Basic realm="b"`)
+			_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: tc.entries}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://" + tc.host + ":" + port + "/m2/", Client: tc.client}, "g", "a")
+			got := seen()
+			if len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
+				t.Errorf("Authorization %q, want %q first", got, tc.want)
+			}
+			for _, a := range got {
+				if len(tc.want) == 1 && a != nil {
+					t.Errorf("Authorization %q, want none", got)
+					break
+				}
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+		})
+	}
+}
+
 // Ivy's entries never go to a repository the build reads otherwise, such as
 // one of the Resolver Ant tasks on the same host, and JVMUP_REPO_<ID>_*
 // still wins, sent at once.

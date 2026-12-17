@@ -1168,6 +1168,13 @@ func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, 
 			continue
 		}
 		sameHost := strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())
+		if bc.Ivy {
+			// Ivy keeps the hosts it has entries for as written and looks a
+			// URL's host up in them, case and all
+			// (CredentialsStore.hasCredentials), before Ivy over HttpClient
+			// authenticates (#111).
+			sameHost = bc.Host == javaHost(u)
+		}
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
 			sameURL := bc.RepositoryURL == "" || strings.TrimRight(bc.RepositoryURL, "/") == strings.TrimRight(strings.TrimSpace(repo.URL), "/")
@@ -1251,7 +1258,7 @@ func fromBuild(bc model.Credential) server {
 		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly}
 }
 
-// ivyFor returns the Ivy entry for u's host (on any port) whose realm is
+// ivyFor returns the Ivy entry for host (on any port) whose realm is
 // exactly realm (ivyRealm), "" for a challenge that names none, as Ivy's
 // CredentialsStore looks up realm@host; the last of equal entries wins.
 // sbt's Ivy (useCoursier := false) holds sbt's credentials and, without an
@@ -1260,17 +1267,18 @@ func fromBuild(bc model.Credential) server {
 // 1.11.7: an entry without a realm answered a challenge for realm R, one
 // for realm R a challenge without a realm did not) (#53). The realms of
 // the host's entries are returned for messages.
-func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realms []string) {
+//
+// The store is a HashMap keyed by the host as the entry writes it, so
+// host must be the one Ivy asks for, case and all (ivyHost): the URL's
+// host as written over the JDK, in lower case over HttpClient (observed
+// with Ivy 2.6.0 over JDK 21.0.13 and over HttpClient 4.5.14; sbt's Ivy
+// 2.3.0-sbt-77cc781 keys its store the same way, by its bytecode) (#111).
+func (s *settings) ivyFor(host, realm string) (cred server, ok bool, realms []string) {
 	var fallback server
 	var hasFallback bool
 	for _, bc := range s.build {
-		// sbt's Ivy compares the host in the same case (observed with sbt
-		// 1.13.1 and 1.13.2) (#104).
-		sameHost := strings.EqualFold(bc.Host, u.Hostname())
-		if s.tool == "sbt" {
-			sameHost = bc.Host == u.Hostname()
-		}
-		if s.tool == "sbt" && !sbtHostCredential(bc) || s.tool != "sbt" && !bc.Ivy || bc.Empty() || !sameHost {
+		// Ivy and sbt's Ivy compare the host in the same case (#104, #111).
+		if s.tool == "sbt" && !sbtHostCredential(bc) || s.tool != "sbt" && !bc.Ivy || bc.Empty() || bc.Host != host {
 			continue
 		}
 		if !slices.Contains(realms, bc.Realm) {
@@ -1364,6 +1372,41 @@ func (s *settings) sbtPortNote(repo model.Repository, u *url.URL) string {
 		}
 	}
 	return ""
+}
+
+// ivyEntryHosts returns the hosts of Ivy's entries (as ivyFor picks them)
+// that are host in another case, for messages.
+func (s *settings) ivyEntryHosts(host string) []string {
+	var out []string
+	for _, bc := range s.build {
+		if s.tool == "sbt" && !sbtHostCredential(bc) || s.tool != "sbt" && !bc.Ivy || bc.Empty() {
+			continue
+		}
+		if bc.Host != host && strings.EqualFold(bc.Host, host) && !slices.Contains(out, bc.Host) {
+			out = append(out, bc.Host)
+		}
+	}
+	return out
+}
+
+// ivyHost is the host Ivy looks u's credentials up by: java.net.URL's
+// getHost (javaHost), which the JDK's Authenticator is asked with, or over
+// Apache HttpClient that host in lower case, as AuthScope keeps it.
+func ivyHost(u *url.URL, httpClient bool) string {
+	if httpClient {
+		return strings.ToLower(javaHost(u))
+	}
+	return javaHost(u)
+}
+
+// javaHost is java.net.URL's getHost: the host as written, an IPv6 address
+// in brackets.
+func javaHost(u *url.URL) string {
+	h := u.Hostname()
+	if strings.Contains(h, ":") {
+		return "[" + h + "]"
+	}
+	return h
 }
 
 // ivyRealm is the realm as Ivy's credentials key (Credentials.buildKey)
