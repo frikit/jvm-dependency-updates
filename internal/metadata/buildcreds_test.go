@@ -250,10 +250,12 @@ func TestBuildCredentialsHeldBack(t *testing.T) {
 // location is https://, or http:// with httpsOnly false; then the user,
 // password and headers all go along. Other build credentials stay with the
 // same host, port and scheme. Observed with Mill 1.0.0, 1.0.5, 1.1.0 and
-// 1.4.1 against a local server.
+// 1.4.1 against a local server; a Gradle repository's HTTP header
+// credentials too, observed with Gradle 8.5 and 9.9.4 (#119).
 func TestBuildCredentialsOnRedirect(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
+		gradle            bool
 		coursier          bool
 		pass, httpsOnly   bool
 		otherHost         bool
@@ -268,6 +270,8 @@ func TestBuildCredentialsOnRedirect(t *testing.T) {
 		{name: "coursier: passed to another host", coursier: true, pass: true, otherHost: true, wantUser: true, wantHdr: true},
 		{name: "coursier: https only keeps them from http", coursier: true, pass: true, httpsOnly: true, otherHost: true},
 		{name: "coursier: headers alone are passed, without Basic", coursier: true, pass: true, otherHost: true, headerOnly: true, wantHdr: true},
+		{name: "gradle: a header stays on the same host", gradle: true, headerOnly: true, wantHdr: true},
+		{name: "gradle: a header leaves another host", gradle: true, headerOnly: true, otherHost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotUser, gotHdr, gotAuth atomic.Bool
@@ -299,7 +303,11 @@ func TestBuildCredentialsOnRedirect(t *testing.T) {
 				c.Username, c.Password = "", ""
 			}
 			build := &model.BuildConfig{Credentials: []model.Credential{c}}
-			vs, err := NewClient(Options{HomeDir: t.TempDir(), Build: build}).Versions(t.Context(), model.Repository{ID: "corp", URL: start.URL + "/m2"}, "g", "a")
+			opts := Options{HomeDir: t.TempDir(), Build: build}
+			if tc.gradle {
+				opts.Tool, opts.ToolVersion = "gradle", "9.9.4"
+			}
+			vs, err := NewClient(opts).Versions(t.Context(), model.Repository{ID: "corp", URL: start.URL + "/m2"}, "g", "a")
 			if err != nil || len(vs) != 2 {
 				t.Fatalf("got %v, %v", vs, err)
 			}

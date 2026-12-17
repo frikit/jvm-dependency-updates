@@ -342,6 +342,7 @@ func TestCredentialPrecedence(t *testing.T) {
 	servers := []server{{ID: "corp", Username: "maven", Password: "p"}}
 	gradle := map[string]gradleProperty{"corpUsername": {"gradle", "g"}, "corpPassword": {"p", "g"}, "halfUsername": {"x", "g"},
 		"emptyUsername": {"", "g"}, "emptyPassword": {"", "g"}}
+	unsent := []model.Credential{{RepositoryID: "corp", Unsent: true, Source: "Gradle's credentials for repository corp"}}
 	for _, tc := range []struct {
 		name     string
 		s        settings
@@ -362,6 +363,13 @@ func TestCredentialPrecedence(t *testing.T) {
 		{"empty Gradle properties are placeholders", settings{coursier: coursier, gradle: gradle}, "empty", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"Gradle only for Gradle builds", settings{coursier: coursier}, "corp", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"environment over everything", settings{coursier: coursier, Servers: servers, gradle: gradle}, "corp", true,
+			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
+		// Gradle sends neither its HTTP header credentials without an
+		// HttpHeaderAuthentication nor the repository's Gradle properties
+		// (#119).
+		{"Gradle's unsent credentials over everything", settings{coursier: coursier, Servers: servers, gradle: gradle, build: unsent}, "corp", true, nil,
+			" from Gradle's credentials for repository corp"},
+		{"environment over Gradle's unsent credentials", settings{gradle: gradle, build: unsent}, "corp", true,
 			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

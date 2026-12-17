@@ -674,8 +674,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// tunnels: a repository without credentials, or with only a user
 		// and password in its URL, was asked for the proxy's again at each
 		// request; one with a username and password, or with an HTTP
-		// header, was not; the export passes no HTTP header credentials on,
-		// so those repositories wait for a 407 at each request here).
+		// header (which the export passes on), was not).
 		if b := r.c.settings.bazel; r.c.opts.Tool == "gradle" || b != nil && b.resolver == "gradle" {
 			if has, _ := req.Context().Value(repoCredentialsKey{}).(bool); !has {
 				mode = challengeEach
@@ -716,11 +715,13 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// A tool that follows the charset of a 407 (noteProxyChallenge) answers
 	// each 407 to credentials it sent in that 407's charset: jvmup sends
 	// them once more when that changes their bytes, and never the same
-	// bytes twice in a row. (The JDK's HttpURLConnection and HttpClient,
-	// with an Authenticator that always answers, repeat the same bytes up
-	// to their retry limits, 20 and 3 retries in JDK 21 and 25; the tools'
-	// own Authenticators decide how often, and jvmup does not follow
-	// that.)
+	// bytes twice in a row. (The tools' Authenticators answer every time:
+	// coursier's proxy setup (2.1.25), so the JDK's HttpURLConnection
+	// makes 20 requests or CONNECTs before it fails (observed with
+	// scala-cli 1.20.0), and rules_jvm_external 7.2's maven resolver from
+	// ~/.netrc, so the JDK's HttpClient retries 3 times. The same bytes
+	// cannot change a refusing proxy's answer, and the lookup fails either
+	// way; jvmup does not repeat them.)
 	if strings.EqualFold(req.URL.Scheme, "https") {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse notes the challenge of a 407.
@@ -1399,8 +1400,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
 	// Gradle keeps a proxy's answer for a repository with credentials of
 	// its own, whether or not its URL's user and password win over them,
-	// and not for one with only those (roundTrip).
-	has := cred.sends()
+	// and whether or not it sends them (model.Credential's Unsent), and not
+	// for one with only those (roundTrip).
+	has := cred.sends() || cred.unsent
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic

@@ -208,6 +208,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 func registerSecrets(dir string) {
 	entries, _ := readCredentials(dir)
 	for _, e := range append(entries, readSecrets(dir)...) {
+		if e.HeaderName != "" {
+			// With the credentials of a scheme (Bearer t0ken) on their own.
+			redact.Credential(model.Credential{Headers: map[string]string{e.HeaderName: e.HeaderValue}})
+			continue
+		}
 		redact.Credentials(e.Username, e.Password)
 		if e.Password == "" {
 			// A token given as the user.

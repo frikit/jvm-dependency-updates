@@ -14,12 +14,17 @@ import (
 // repoCredential is one entry of the credentials files the init script
 // writes next to the exports (credentials.json for the main build,
 // credentials-<hash>.json for a nested build): the username and password
-// Gradle resolved for one of the build's Maven repositories.
+// Gradle resolved for one of the build's Maven repositories, or the HTTP
+// header it sends to one with an HttpHeaderAuthentication. Unsent marks HTTP
+// header credentials it holds but does not send (model.Credential's Unsent).
 type repoCredential struct {
-	ID       string `json:"id"`
-	URL      string `json:"url"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	ID          string `json:"id"`
+	URL         string `json:"url"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	HeaderName  string `json:"headerName"`
+	HeaderValue string `json:"headerValue"`
+	Unsent      bool   `json:"unsent"`
 }
 
 // readCredentials reads every credentials file in dir. A file that cannot
@@ -82,7 +87,23 @@ func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
 	return entries, ok
 }
 
-type userPass struct{ username, password string }
+// userPass is what Gradle sends to a repository: a username and password,
+// or an HTTP header; or that it sends nothing it holds (unsent).
+type userPass struct {
+	username, password, headerName, headerValue string
+	unsent                                      bool
+}
+
+// credential is c as a credential of the model, for jvmup to send as Gradle
+// does: the header with every request to the repository's host and port,
+// as the username and password are.
+func (c userPass) credential(source string) model.Credential {
+	cred := model.Credential{Username: c.username, Password: c.password, Source: source, Unsent: c.unsent}
+	if c.headerName != "" {
+		cred.Headers = map[string]string{c.headerName: c.headerValue}
+	}
+	return cred
+}
 
 // buildCredentials matches the credentials Gradle resolved to the
 // repositories of the merged model p. Gradle names repositories per
@@ -95,11 +116,11 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	byURL := map[string]userPass{}
 	conflict := map[string]bool{}
 	for _, e := range entries {
-		if e.Username == "" || e.URL == "" {
+		if e.Username == "" && e.HeaderName == "" && !e.Unsent || e.URL == "" {
 			continue
 		}
 		k := normURL(e.URL)
-		c := userPass{e.Username, e.Password}
+		c := userPass{e.Username, e.Password, e.HeaderName, e.HeaderValue, e.Unsent}
 		if old, ok := byURL[k]; ok && old != c {
 			conflict[k] = true
 		}
@@ -152,7 +173,8 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	for _, id := range ids {
 		urls := urlsOf[id]
 		if c, ok := same(urls); ok && id != "" {
-			cred := model.Credential{RepositoryID: id, Username: c.username, Password: c.password, Source: "Gradle's credentials for repository " + id}
+			cred := c.credential("Gradle's credentials for repository " + id)
+			cred.RepositoryID = id
 			if hosts := distinctHosts(urls); len(hosts) == 1 {
 				cred.Host = hosts[0]
 			}
@@ -169,7 +191,9 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			}
 			if c, ok := same(urlsAt[h]); ok && h != "" {
 				usedHost[h] = true
-				creds = append(creds, model.Credential{Host: h, Username: c.username, Password: c.password, Source: "Gradle's credentials for repository " + id})
+				cred := c.credential("Gradle's credentials for repository " + id)
+				cred.Host = h
+				creds = append(creds, cred)
 				continue
 			}
 			warnings = append(warnings, fmt.Sprintf("Gradle's credentials for repository %s are not used: other repositories named %s or on the same host get other credentials; give the repository a name of its own", id, id))
