@@ -156,6 +156,12 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"))
+	// Bazelisk stops before Bazel reads anything when it can pick no Bazel
+	// version (USE_BAZEL_FALLBACK_VERSION=error:...).
+	home, _ := os.UserHomeDir()
+	if _, stop := metadata.BazelVersion(root, home); stop != "" {
+		r.stop = stop
+	}
 	// rules_jvm_external before 6.1 adds up the repositories of the tags
 	// of one name (maven.bzl in 6.0 and 5.3); a version jvmup cannot tell
 	// counts as the latest.
@@ -1002,7 +1008,8 @@ func (r *reader) lockedVersion(file string) {
 	// The schema: BazelLockFileFunction reads only its own lockFileVersion
 	// (-1 without one); with --lockfile_mode=error it stops at another.
 	home, _ := os.UserHomeDir()
-	bazel := metadata.BazelVersion(r.root, home)
+	// A Bazelisk stop wins after this (Extract).
+	bazel, _ := metadata.BazelVersion(r.root, home)
 	have := -1
 	if lock.LockFileVersion != nil {
 		have = *lock.LockFileVersion

@@ -369,33 +369,128 @@ func TestBazelVersion(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
 	env := map[string]string{}
 	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
-	if v := bazelVersion(dir, home, lookup); v != "" {
+	version := func() string {
+		t.Helper()
+		v, stop := bazelVersion(dir, home, lookup)
+		if stop != "" {
+			t.Errorf("stop %q", stop)
+		}
+		return v
+	}
+	if v := version(); v != "" {
 		t.Errorf("none: %q", v)
 	}
-	writeFiles(t, dir, map[string]string{".bazelversion": " 7.4.1 \n8.0.0\n"})
-	if v := bazelVersion(dir, home, lookup); v != "7.4.1" {
+	writeFiles(t, dir, map[string]string{".bazelversion": "7.4.1\r\n8.0.0\n"})
+	if v := version(); v != "7.4.1" {
 		t.Errorf(".bazelversion: %q", v)
 	}
 	writeFiles(t, home, map[string]string{".bazeliskrc": "BAZELISK_BASE_URL=x\nUSE_BAZEL_VERSION=8.x\n"})
-	if v := bazelVersion(dir, home, lookup); v != "8.x" {
+	if v := version(); v != "8.x" {
 		t.Errorf("home .bazeliskrc: %q", v)
 	}
 	writeFiles(t, dir, map[string]string{".bazeliskrc": "USE_BAZEL_VERSION=6.5.0\n"})
-	if v := bazelVersion(dir, home, lookup); v != "6.5.0" {
+	if v := version(); v != "6.5.0" {
 		t.Errorf("workspace .bazeliskrc: %q", v)
 	}
-	for v, want := range map[string]string{"warn:7.4.1": "7.4.1", "silent:8.x": "8.x", "error:set a version": "error"} {
-		fallback := t.TempDir()
-		env["USE_BAZEL_FALLBACK_VERSION"] = v
-		if got := bazelVersion(fallback, fallback, lookup); got != want {
-			t.Errorf("USE_BAZEL_FALLBACK_VERSION=%s: %q", v, got)
-		}
+	// An empty environment value falls through.
+	env["USE_BAZEL_VERSION"] = ""
+	if v := version(); v != "6.5.0" {
+		t.Errorf("empty USE_BAZEL_VERSION: %q", v)
 	}
-	delete(env, "USE_BAZEL_FALLBACK_VERSION")
 	env["USE_BAZEL_VERSION"] = "fork/9.1.0"
-	if v := bazelVersion(dir, home, lookup); v != "fork/9.1.0" {
+	if v := version(); v != "fork/9.1.0" {
 		t.Errorf("USE_BAZEL_VERSION: %q", v)
 	}
+}
+
+// Bazelisk 1.31.0 (core.go GetBazelVersion, config.go), checked by running
+// it with a local Bazel binary as the version.
+func TestBazelVersionBazelisk(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		env                  map[string]string
+		files                map[string]string // ws/ is the workspace, home/ the home folder
+		version, stopPattern string
+	}{
+		{name: "fallback in the workspace .bazeliskrc", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=silent:7.7.3\n"}, version: "7.7.3"},
+		{name: "fallback in the home .bazeliskrc", files: map[string]string{"home/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:7.7.3\n"}, version: "7.7.3"},
+		{name: "the environment's fallback first", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "8.4.2"},
+			files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n"}, version: "8.4.2"},
+		{name: "the workspace fallback before the home one", files: map[string]string{
+			"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n", "home/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=error:\n"}, version: "7.7.3"},
+		{name: "a bare fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n"}, version: "7.7.3"},
+		{name: "a fallback with no version", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=warn:\n"}, version: "latest"},
+		{name: "an empty fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=\n"}, version: ""},
+		{name: "a fork fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=silent:fork/7.7.3\n"}, version: "fork/7.7.3"},
+		{name: "an error fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=error:7.7.3\n"},
+			stopPattern: `Bazelisk stops: could not get Bazel version: not allowed to use fallback version "7.7.3"`},
+		{name: "an error fallback with no version", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "error:"},
+			stopPattern: `not allowed to use fallback version "latest"`},
+		{name: "an unknown fallback mode", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=loud:7.7.3\n"},
+			stopPattern: `Bazelisk stops: could not get Bazel version: invalid fallback version format "loud:7.7.3" (effectively "loud:7.7.3")`},
+		{name: "an error fallback after a .bazelversion", files: map[string]string{"ws/.bazelversion": "8.4.2\n", "ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=error:\n"}, version: "8.4.2"},
+		{name: "an empty .bazelversion line", files: map[string]string{"ws/.bazelversion": "\n8.4.2\n", "ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=7.7.3\n"}, version: "7.7.3"},
+		{name: "an empty .bazelversion line and no fallback", files: map[string]string{"ws/.bazelversion": "\r\n8.4.2\n"}, version: ""},
+		{name: "a .bazelversion line as it stands", files: map[string]string{"ws/.bazelversion": " 8.4.2\n"}, version: " 8.4.2"},
+		{name: "a .bazelversion above the workspace", files: map[string]string{".bazelversion": "8.4.2\n"}, version: "8.4.2"},
+		{name: "a .bazelversion folder", files: map[string]string{"ws/.bazelversion/x": "", ".bazelversion": "8.4.2\n"}, version: "8.4.2"},
+		{name: "a .bazeliskrc above the workspace", files: map[string]string{".bazeliskrc": "USE_BAZEL_VERSION=8.4.2\n"}, version: "8.4.2"},
+		{name: "the nearest .bazeliskrc only", files: map[string]string{".bazeliskrc": "USE_BAZEL_VERSION=8.4.2\n", "ws/.bazeliskrc": "X=1\n"}, version: ""},
+		{name: "the last line of a key", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_VERSION=6.5.0\nUSE_BAZEL_VERSION=7.7.3\n"}, version: "7.7.3"},
+		{name: "an empty last line falls through to the home file", files: map[string]string{
+			"ws/.bazeliskrc": "USE_BAZEL_VERSION=6.5.0\nUSE_BAZEL_VERSION=\n", "home/.bazeliskrc": "USE_BAZEL_VERSION=8.x\n"}, version: "8.x"},
+		{name: "spaces, comments and CRLF", files: map[string]string{
+			"ws/.bazeliskrc": "# USE_BAZEL_VERSION=1.0.0\r\nnot a setting\r\n USE_BAZEL_VERSION = 7.7.3 \r\n"}, version: "7.7.3"},
+		{name: "an unreadable home .bazeliskrc", files: map[string]string{"home/.bazeliskrc/x": ""}, stopPattern: "Bazelisk stops: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFiles(t, root, map[string]string{"ws/MODULE.bazel": "", "home/.keep": ""})
+			writeFiles(t, root, tc.files)
+			lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
+			v, stop := bazelVersion(filepath.Join(root, "ws"), filepath.Join(root, "home"), lookup)
+			if v != tc.version {
+				t.Errorf("version %q, want %q", v, tc.version)
+			}
+			if !strings.Contains(stop, tc.stopPattern) || (stop == "") != (tc.stopPattern == "") {
+				t.Errorf("stop %q, want %q", stop, tc.stopPattern)
+			}
+		})
+	}
+}
+
+// A .bazelversion Bazelisk cannot read stops it.
+func TestBazelVersionUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("file modes")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelversion": "8.4.2\n"})
+	if err := os.Chmod(filepath.Join(dir, ".bazelversion"), 0); err != nil {
+		t.Fatal(err)
+	}
+	none := func(string) (string, bool) { return "", false }
+	if _, stop := bazelVersion(dir, "", none); !strings.Contains(stop, "Bazelisk stops: could not get Bazel version: could not read") {
+		t.Errorf("stop %q", stop)
+	}
+}
+
+// Bazelisk stops before Bazel reads the .bazelrc files.
+func TestBazelVersionStop(t *testing.T) {
+	t.Setenv("USE_BAZEL_VERSION", "")
+	t.Setenv("USE_BAZEL_FALLBACK_VERSION", "")
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelrc": "build --config=missing\n", ".bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=error:\n"})
+	_, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: dir})
+	if err == nil || !strings.Contains(err.Error(), `Bazelisk stops: could not get Bazel version: not allowed to use fallback version "latest"`) {
+		t.Errorf("error %v", err)
+	}
+	if v, stop := BazelVersion(dir, ""); v != "" || stop == "" {
+		t.Errorf("BazelVersion %q, %q", v, stop)
+	}
+}
+
+func TestBazelMajor(t *testing.T) {
 	// Only Bazelisk's version selectors tell the major version: a commit
 	// that starts with a digit does not (-1), nor latest-N.
 	for v, want := range map[string]int{"7.4.1": 7, "8.x": 8, "8.*": 8, "fork/7.1.0rc1": 7, "8.0.0rc3": 8, "latest": 0, "": 0, "last_green": 0, "rolling": 0,
