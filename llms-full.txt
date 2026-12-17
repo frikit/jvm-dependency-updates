@@ -959,9 +959,11 @@ never sbt's, at each request, as coursier does
 repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own
 credentials are dropped. It compares their host, as written, with the
-URL's host, on any port, sends them over HTTP too unless they say
-`https-only=true`, and asks once more without credentials when a 4xx
-names a realm it had not seen. In inline `COURSIER_CREDENTIALS`, one line
+URL's host, on any port and in the same case, sends them over HTTP too
+unless they say `https-only=true`, sends them after a 408 or 429 too,
+whatever the sbt version, and asks once more without credentials when a
+4xx names a realm it had not seen; a 401 there names coursier's
+credentials, not sbt's. In inline `COURSIER_CREDENTIALS`, one line
 whose host has a scheme or a port makes it ignore every line, as jvmup
 does for these lookups (observed with sbt 1.13.2 and sbt-scalafmt 2.5.6
 against a local server). `credentials +=` on the root project is not sent for a
@@ -1565,7 +1567,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port | every build but sbt |
+| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -1749,7 +1751,16 @@ corp.pass-on-redirect=false
 
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
-  (`http://nexus.internal:8081`, that scheme and port only).
+  (`http://nexus.internal:8081`, that scheme and port only). Coursier
+  before 2.1.27 (Mill before 1.4.0, scala-cli before 1.20.0, bleep,
+  rules_jvm_external, Pants unless `[coursier].version` is 2.1.27)
+  compares the host, as written, with the URL's host on any port: an
+  entry with a port or a scheme never matches there, and jvmup follows
+  the tool's version (observed with Mill 1.1.10 and 1.4.1 against a local
+  server). Every coursier compares the host in the same case:
+  `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
+  does the same; for builds that do not resolve with coursier, jvmup
+  ignores the case.
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
@@ -1790,9 +1801,14 @@ corp.pass-on-redirect=false
   scala-cli 1.20.0 and Mill 1.4.1 against a local server; see
   [redirects](#redirects) for the hosts of a redirect chain). A 408
   or 429 is one with coursier before 2.1.26 (Mill before 1.3.0, scala-cli
-  before 1.18.0, sbt 1.x, rules_jvm_external), and is retried without them
+  before 1.18.0, sbt before 1.13.2, rules_jvm_external, Pants' default
+  coursier, sbt-scalafmt's scalafmt-dynamic), and is retried without them
   from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
-  or 401 is asked again with them, a 408 five times without). For other
+  or 401 is asked again with them, a 408 five times without). Coursier
+  before 2.1.26 also holds an entry it picks at a 4xx back for one more
+  request, and asks once more without credentials when a 4xx names a
+  realm it had not seen; jvmup does the same for those versions
+  (observed with Mill 1.1.10; Mill 1.4.1 does neither). For other
   builds, entries without a realm go with the first request; sbt builds
   use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
@@ -1812,7 +1828,12 @@ with `http://`; rules_jvm_external's coursier (2.1.24 and older) sends them
 to http repositories too (observed inline with rules_jvm_external 6.7).
 Bazel's maven and gradle resolvers read no coursier credentials (added in
 0.17.0). As in
-coursier, one malformed line makes the whole value ignored. An entry or
+coursier, one malformed line makes the whole value ignored. Coursier
+before 2.1.27 reads no scheme or port in an inline entry: for those tools
+one line with either makes the whole value ignored, as Mill 1.1.10 does
+(observed against a local server), and a 401 says so. rules_jvm_external
+passes each `~/.netrc` entry to its coursier the same way, so a machine
+with a port stops it (from its `coursier.bzl` and coursier's sources). An entry or
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
 order above, and entries in a file sorted by prefix.
@@ -2309,10 +2330,10 @@ coursier takes them as coursier takes its own entries, and so does jvmup:
 they are matched by host, over HTTP too, and held back: the first request
 goes without them, and they are sent when the repository answers with a
 4xx that may ask for them; with a realm, only when that answer is a Basic
-challenge for exactly that realm. sbt 1.x (coursier before 2.1.26) also
-sends them after a 408 or 429; sbt 2 retries those without them (checked
-against a local server with sbt 1.11.7 and 2.1.3, which sent them over
-HTTP as well). sbt before 1.13.2 and sbt 2 before 2.0.10 (coursier before
+challenge for exactly that realm. sbt before 1.13.2 (coursier before
+2.1.26) also sends them after a 408 or 429; sbt 1.13.2 and later and sbt
+2 retry those without them (checked against a local server with sbt
+1.11.7, 1.13.1, 1.13.2 and 2.1.3, which sent them over HTTP as well). sbt before 1.13.2 and sbt 2 before 2.0.10 (coursier before
 2.1.26) send one more request without them when a 4xx names a realm the
 lookup had not seen: before the entry for that realm, and before giving
 up when there is none; jvmup does the same (observed with sbt 1.13.1 and
@@ -2329,10 +2350,12 @@ entry's host, as written and in the same case, with the URL's host, on
 any port, so `repo.example:8443` never matches and `repo.example` matches
 every port. jvmup follows the sbt version, for the same entry in an
 [sbt credentials file](#2-sbt-credentials-files) too, and a 401 says why
-the entry was not sent; it ignores the case of the host, which sbt's
-export gives in lower case (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1 against a
+the entry was not sent (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1 against a
 local server; the coursier versions from the bytecode of their
-`DirectCredentials`). sbt also
+`DirectCredentials`). sbt's coursier and Ivy compare the host in the same
+case, and the export keeps it: an entry for `Repo.Example` does not go to
+`repo.example`, nor one in a credentials file of `~/.sbt`, and a 401 says
+why (observed with sbt 1.13.1 and 1.13.2). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)):
@@ -4205,11 +4228,11 @@ changed between its versions:
 | coursier | Tools | Asked again | Waits |
 |---|---|---|---|
 | 2.0.15 to 2.1.10 | sbt 1.5 to 1.10.4 (earlier sbt taken as the same), scala-cli up to 1.5.0, Pants up to 2.30, rules_jvm_external before 6.7 | a TLS failure, 3 more times | none |
-| 2.1.13 to 2.1.24, 2.1.25-M13 to M19 | sbt 1.10.5 to 1.12, Mill 1.0.x, scala-cli 1.5.1 to 1.10, Pants 2.31 and later, rules_jvm_external 6.7 and later | nothing | |
+| 2.1.13 to 2.1.24, 2.1.25-M13 to M19 | sbt 1.10.5 to 1.13.1, Mill 1.0.x, scala-cli 1.5.1 to 1.10, Pants 2.31 and later, rules_jvm_external 6.7 and later | nothing | |
 | 2.1.25-M20 to M24 | Mill 1.1.0 to 1.1.6, scala-cli 1.11 to 1.13 | HTTP 5xx | 10 ms, doubling; coursier without end, jvmup 5 attempts |
 | 2.1.25-M25 | sbt 2.0.0, scala-cli 1.14 | HTTP 5xx; a refused or reset connection, a TLS failure | 5 attempts: 10, 20, 40, 80 ms |
 | 2.1.25-M26 | sbt 2.0.1 to 2.0.9, Mill 1.1.7 to 1.1.10, scala-cli 1.15 to 1.17 | as M25, and HTTP 429 | 5 attempts: 10, 20, 40, 80 ms, or `Retry-After` |
-| 2.1.26 and later | sbt 2.0.10 and later, Mill 1.3.0 and later, scala-cli 1.18.0 and later, bleep | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
+| 2.1.26 and later | sbt 1.13.2 and later 1.x, sbt 2.0.10 and later, Mill 1.3.0 and later, scala-cli 1.18.0 and later, bleep | HTTP 408, 500, 502, 503, 504, 522, 524 | 5 attempts: 1, 2, 4, 8 s, or `Retry-After` |
 | 2.1.26 and later | the same | a refused or reset connection, a timeout, an unknown host, a TLS failure | 5 attempts (with the HTTP ones): 10, 20, 40, 80 ms |
 | 2.1.26 and later | the same | HTTP 429 | the host's pause (see below) |
 
@@ -4225,7 +4248,7 @@ again).
 
 This was checked against a server that logs each request: sbt 1.11.7
 gives up after a 503 but survives a reset connection (sent again at
-once); sbt 2.1.3 and scala-cli 1.19.0 repeat a 503 after a second, and a
+once); sbt 1.13.2, sbt 2.1.3 and scala-cli 1.19.0 repeat a 503 after a second, and a
 connection that is always reset 10 times (5 attempts of 2 requests), a
 read that always times out 5 times; Mill as in the table (1.0.6, 1.1.0,
 1.1.10, 1.3.1, 1.4.1). The other rows, and which coursier each tool
