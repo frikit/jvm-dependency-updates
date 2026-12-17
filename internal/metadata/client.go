@@ -107,9 +107,10 @@ type Client struct {
 	poms     map[pomKey]*pomCall
 	// wire is how the build tool encodes credentials.
 	wire wire
-	// proxyUTF8 holds the hosts of proxies whose challenge asked for UTF-8
-	// credentials; h1 the scheme://host of repositories that answered over
-	// HTTP/1.1, where the JDK's HttpClient sends header values as US-ASCII.
+	// proxyUTF8 holds the proxies whose challenge asked for UTF-8
+	// credentials, by proxyCharsetKey; h1 the scheme://host of
+	// repositories that answered over HTTP/1.1, where the JDK's HttpClient
+	// sends header values as US-ASCII.
 	proxyUTF8, h1 sync.Map
 	// proxyAsked holds the repository ID and proxy host pairs whose proxy
 	// asked for credentials (challengeOnce).
@@ -223,7 +224,8 @@ func (c *Client) init() {
 		if m, _ := ctx.Value(connectKey{}).(connectMode); m == connectWithheld {
 			return nil, nil
 		}
-		if v := c.proxyAuthorization(ctx); v != "" {
+		// net/http tunnels only to https:// repositories.
+		if v := c.proxyAuthorization(ctx, "https"); v != "" {
 			return http.Header{"Proxy-Authorization": {v}}, nil
 		}
 		return nil, nil
@@ -234,7 +236,7 @@ func (c *Client) init() {
 	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, _ *http.Request, resp *http.Response) error {
 		m, tracked := ctx.Value(connectKey{}).(connectMode)
 		if m != connectWithheld {
-			c.noteProxyChallenge(ctx, proxyURL.Host, resp)
+			c.noteProxyChallenge(ctx, c.proxyCharsetKey("https", proxyURL.Host), resp)
 		}
 		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
 			_, text, _ := strings.Cut(resp.Status, " ")
@@ -435,7 +437,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if d == nil || d.proxy.User == nil {
 		return r.t.RoundTrip(req)
 	}
-	_, utf8 := r.c.proxyUTF8.Load(d.proxy.Host)
+	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
+	_, utf8 := r.c.proxyUTF8.Load(charsetKey)
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
@@ -480,7 +483,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// OnProxyConnectResponse notes the challenge of a 407.
 		if mode == preemptive {
 			resp, err := r.t.RoundTrip(req)
-			if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+			if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
 				return r.t.RoundTrip(req)
 			}
 			return resp, err
@@ -498,12 +501,12 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 				return nil, pc
 			}
 			if held {
-				r.c.noteProxyChallenge(req.Context(), d.proxy.Host, &http.Response{StatusCode: http.StatusProxyAuthRequired,
+				r.c.noteProxyChallenge(req.Context(), charsetKey, &http.Response{StatusCode: http.StatusProxyAuthRequired,
 					Header: http.Header{"Proxy-Authenticate": pc.challenges}})
 			}
 		}
 		resp, err := r.t.RoundTrip(with(connectSent))
-		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+		if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
 			resp, err = r.t.RoundTrip(with(connectSent))
 		}
 		settle(err == nil || errors.As(err, &pc), err != nil)
@@ -514,7 +517,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	send := func(auth bool) (*http.Response, error) {
 		out := req.Clone(req.Context())
 		if auth {
-			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context()))
+			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context(), req.URL.Scheme))
 		}
 		return r.t.RoundTrip(out)
 	}
@@ -522,7 +525,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	sent := !withhold
 	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		if held {
-			r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
+			r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -533,8 +536,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		settle(sent, resp.StatusCode == http.StatusProxyAuthRequired)
 	}
 	if err == nil && resp.StatusCode == http.StatusProxyAuthRequired && !utf8 {
-		r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
-		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); now {
+		r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
+		if _, now := r.c.proxyUTF8.Load(charsetKey); now {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			return send(true)
@@ -601,21 +604,23 @@ func (c *Client) requestWire(ctx context.Context) wire {
 }
 
 // proxyAuthorization is the Proxy-Authorization value for the HTTP proxy
-// of the request in ctx, "" when it has none or no credentials.
-func (c *Client) proxyAuthorization(ctx context.Context) string {
+// of the request in ctx to a URL of scheme, "" when it has none or no
+// credentials.
+func (c *Client) proxyAuthorization(ctx context.Context, scheme string) string {
 	rt, ok := ctx.Value(routeKey{}).(route)
 	if !ok || rt.http == nil || rt.http.proxy.User == nil {
 		return ""
 	}
 	d := rt.http
 	pass, _ := d.proxy.User.Password()
-	_, utf8 := c.proxyUTF8.Load(d.proxy.Host)
+	_, utf8 := c.proxyUTF8.Load(c.proxyCharsetKey(scheme, d.proxy.Host))
 	return c.requestWire(ctx).proxyAuth(d.proxy.User.Username(), pass, utf8)
 }
 
-// noteProxyChallenge remembers that the proxy at host asked for UTF-8
-// credentials, when the tool follows that and its credentials then change.
-func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http.Response) {
+// noteProxyChallenge remembers that the proxy of key (proxyCharsetKey)
+// asked for UTF-8 credentials, when the tool follows that and its
+// credentials then change.
+func (c *Client) noteProxyChallenge(ctx context.Context, key string, resp *http.Response) {
 	if resp.StatusCode != http.StatusProxyAuthRequired {
 		return
 	}
@@ -630,8 +635,23 @@ func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http
 	user := rt.http.proxy.User.Username()
 	pass, _ := rt.http.proxy.User.Password()
 	if w.proxyAuth(user, pass, true) != w.proxyAuth(user, pass, false) {
-		c.proxyUTF8.Store(host, true)
+		c.proxyUTF8.Store(key, true)
 	}
+}
+
+// proxyCharsetKey is the key of proxyUTF8 for the proxy at host (host:port)
+// and a request to a URL of scheme: the proxy alone, or for
+// rules_jvm_external's maven resolver the proxy and the scheme, as the
+// JDK's HttpClient keeps a proxy's answer, the charset it was sent in
+// included, per proxy and scheme (AuthenticationFilter's
+// proxy.http://host:port/ and proxy.https://host:port/ in JDK 21 and 25;
+// observed with both: after a 407 for UTF-8 to an http:// request, a
+// CONNECT whose own 407 names no charset was answered in ISO-8859-1).
+func (c *Client) proxyCharsetKey(scheme, host string) string {
+	if b := c.settings.bazel; b != nil && b.resolver == "maven" {
+		return strings.ToLower(scheme) + "\x00" + host
+	}
+	return host
 }
 
 // Warnings are problems with the configuration jvmup read for its lookups,

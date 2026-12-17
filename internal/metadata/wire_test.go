@@ -941,6 +941,61 @@ func TestBazelResolverProxyAnswerKept(t *testing.T) {
 	}
 }
 
+// The maven resolver's JDK HttpClient keeps the charset a proxy asked for
+// per proxy and scheme, as it keeps the proxy's answer: after a 407 for
+// UTF-8 to an http:// request, a CONNECT whose own 407 names no charset
+// is answered in ISO-8859-1 (AuthenticationFilter in JDK 21 and 25;
+// observed with both, Basic tunnelling enabled). Other clients keep it per
+// proxy (#90).
+func TestBazelMavenResolverProxyCharsetPerScheme(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	latin1, utf8 := wireHex(latin1Bytes, "pu", "pé"), wireHex(utf8Bytes, "pu", "pé")
+	var mu sync.Mutex
+	var seen []string
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := basicHex(r.Header.Get("Proxy-Authorization"))
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodConnect {
+			seen = append(seen, "CONNECT "+got)
+			if got != latin1 {
+				w.Header().Set("Proxy-Authenticate", `Basic realm="p"`)
+				w.WriteHeader(http.StatusProxyAuthRequired)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		seen = append(seen, got)
+		if got != utf8 {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="p", charset="UTF-8"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	defer p.Close()
+	pu, _ := url.Parse(p.URL)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".netrc": "machine " + pu.Hostname() + " login pu password pé\n"})
+	t.Setenv("JDK_JAVA_OPTIONS", strings.NewReplacer("HOST", pu.Hostname(), "PORT", pu.Port()).Replace(
+		"-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttps.proxyHost=HOST -Dhttps.proxyPort=PORT -Djdk.http.auth.tunneling.disabledSchemes="))
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1,
+		BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "a", URL: "http://a.example.invalid/m2/"}, "g", "x"); err != nil {
+		t.Errorf("http: %v", err)
+	}
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "b", URL: "https://b.example.invalid/m2/"}, "g", "y"); err == nil {
+		t.Error("https: no error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"", utf8, "CONNECT ", "CONNECT " + latin1}; !slices.Equal(seen, want) {
+		t.Errorf("proxy saw %q, want %q", seen, want)
+	}
+}
+
 // A Bazel build's lookups encode credentials as its resolver does
 // (observed with rules_jvm_external 7.2 on Bazel 8.9.0 through a logging
 // proxy and repository): the gradle resolver as Gradle, US-ASCII (é goes
