@@ -394,11 +394,15 @@ func sweep(base, own string, now time.Time) {
 	}
 	// Claimed records do not keep each other's matches: they all ended.
 	listed := func(p string) bool { return inUse(base, claimed, p) }
-	for _, c := range claims {
+	for i, c := range claims {
 		unlock, ok := lockBase(base)
 		if !ok {
-			c.f.Close()
-			continue
+			// The lock is stuck: waiting again for each record would hold
+			// up the end of this test process. The records stay.
+			for _, c := range claims[i:] {
+				c.f.Close()
+			}
+			return
 		}
 		kept := removeEntries(c.list, true, 0, listed)
 		unlock()

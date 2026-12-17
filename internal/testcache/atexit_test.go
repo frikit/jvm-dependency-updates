@@ -2,6 +2,7 @@ package testcache
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -541,16 +542,29 @@ func TestSweepLock(t *testing.T) {
 		t.Errorf("record %q %v", data, err)
 	}
 	StopAtExit()
-	gone := filepath.Join(t.TempDir(), "gone")
-	mkdirs(t, gone)
-	line, _ = json.Marshal(atExitEntry{Dir: gone, Pattern: "."})
-	if err := os.WriteFile(filepath.Join(dead, entriesFile), append(line, '\n'), 0o600); err != nil {
-		t.Fatal(err)
+	// Many ended records wait once, not once each.
+	var gone []string
+	for i := range 20 {
+		target := filepath.Join(t.TempDir(), "gone")
+		mkdirs(t, target)
+		rec := filepath.Join(base, fmt.Sprintf("dead%d", i))
+		mkdirs(t, rec)
+		line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+		if err := os.WriteFile(filepath.Join(rec, entriesFile), append(line, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(rec, old, old)
+		gone = append(gone, target, rec)
 	}
-	os.Chtimes(dead, old, old)
+	start := time.Now()
 	sweep(base, "", time.Now())
-	if !exists(gone) || !exists(dead) {
-		t.Errorf("swept without the lock: target kept %v, record kept %v", exists(gone), exists(dead))
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("sweep took %v without the lock", took)
+	}
+	for _, p := range gone {
+		if !exists(p) {
+			t.Errorf("swept %s without the lock", p)
+		}
 	}
 }
 
