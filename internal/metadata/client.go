@@ -114,6 +114,8 @@ type Client struct {
 	met sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
+	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
+	useProxy *http.Transport
 	// retryableAsks makes a 408 and a 429 also release held-back
 	// credentials (coursierReleasesOnRetryable).
 	retryableAsks bool
@@ -237,6 +239,7 @@ func (c *Client) init() {
 		}
 		return nil
 	}
+	c.useProxy = newUseProxyTransport(t)
 	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		// coursier's requests follow their redirects one hop at a time
@@ -244,7 +247,7 @@ func (c *Client) init() {
 		if manual, _ := req.Context().Value(hopsKey{}).(bool); manual {
 			return http.ErrUseLastResponse
 		}
-		if len(via) >= 10 {
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -252,6 +255,9 @@ func (c *Client) init() {
 		// a token in the query would reach the next origin. The build
 		// tools' Java clients send none, and neither does jvmup.
 		req.Header.Del("Referer")
+		if followUseProxy(req) {
+			return nil
+		}
 		first := via[0].URL
 		sent, _ := req.Context().Value(sentKey{}).(server)
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
@@ -380,17 +386,25 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp.StatusCode = http.StatusFound
 		}
 	}
+	// And a 305 Use Proxy (asUseProxy) (#70).
+	if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); err == nil && repo.Client == model.ClientIvy {
+		asUseProxy(req, resp)
+	}
 	return resp, err
 }
 
 // restoreStatus gives a 300 that went on as a 302 its own code again.
 func restoreStatus(resp *http.Response) {
+	restoreUseProxy(resp)
 	if resp != nil && resp.StatusCode == http.StatusFound && strings.HasPrefix(resp.Status, "300") {
 		resp.StatusCode = http.StatusMultipleChoices
 	}
 }
 
 func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := req.Context().Value(useProxyKey{}).(string); ok {
+		return r.c.useProxy.RoundTrip(req)
+	}
 	if r.c.settings.proxyEnv {
 		return r.t.RoundTrip(req)
 	}
