@@ -84,7 +84,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, err
 		}
 		defer os.RemoveAll(logDir)
-		log = newHeldLog(logDir, opts.Log)
+		log = &heldLog{dir: logDir}
 		defer log.replay(opts.Log)
 	}
 	// Check the Mill version before running anything: Mill 0.x rejects the

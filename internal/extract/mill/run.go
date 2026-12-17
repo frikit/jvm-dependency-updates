@@ -49,15 +49,6 @@ type heldRun struct {
 	note string
 }
 
-// newHeldLog returns a heldLog with its files in dir, a temporary directory
-// that jvmup removes, or nil when there is no log.
-func newHeldLog(dir string, log io.Writer) *heldLog {
-	if log == nil {
-		return nil
-	}
-	return &heldLog{dir: dir}
-}
-
 // start holds the output of a new run.
 func (h *heldLog) start() (*extract.HeldLog, error) {
 	if h == nil {
