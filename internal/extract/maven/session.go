@@ -121,17 +121,25 @@ func parseRuntime(out []byte) *mavenRuntime {
 
 // askRuntime runs mvn -v, which prints the versions of Maven and of the
 // Java it runs on, and the OS as Maven sees it (lower case), without
-// reading the POM. -q would shorten that, so it is taken out of MAVEN_ARGS.
+// reading the POM. -q would shorten that, so it is taken out of MAVEN_ARGS
+// and of MAVEN_CONFIG, which a JAR-based Maven wrapper passes to Maven.
 func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 	cmd := extract.Command(ctx, root, command, "-v", "-B")
-	if args, ok := os.LookupEnv("MAVEN_ARGS"); ok {
+	for _, name := range []string{"MAVEN_ARGS", "MAVEN_CONFIG"} {
+		args, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
 		var kept []string
 		for _, a := range strings.Fields(args) {
 			if a != "-q" && a != "--quiet" {
 				kept = append(kept, a)
 			}
 		}
-		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+strings.Join(kept, " "))
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, name+"="+strings.Join(kept, " "))
 	}
 	var out extract.Tail
 	cmd.Stdout, cmd.Stderr = &out, &out

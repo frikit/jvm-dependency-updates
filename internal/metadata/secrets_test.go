@@ -39,11 +39,13 @@ func TestRegisterSecrets(t *testing.T) {
 	t.Setenv("CORP_DEPLOY_PASSWORD", "envVarPw52")
 	t.Setenv("NEXUS_API_TOKEN", "envVarTok52")
 	t.Setenv("JVMUP_TEST_PLAIN_52", "plainValue52")
+	// A JAR-based Maven wrapper passes MAVEN_CONFIG to Maven (#54).
+	t.Setenv("MAVEN_CONFIG", "-Dhttp.proxyPassword=mavenConfigPw1")
 	for _, tool := range []string{"maven", "gradle", "bazel"} {
 		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: tool,
 			Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "b", Username: "u", Password: "buildPw1"}}}})
 	}
-	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52"
+	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52 mavenConfigPw1"
 	if got := redact.Text(all); strings.Trim(strings.ReplaceAll(got, "***", ""), " ") != "" {
 		t.Errorf("%q", got)
 	}
@@ -129,6 +131,31 @@ func TestRegisterSecretsOfLauncher(t *testing.T) {
 	RegisterSecrets(Options{Tool: "maven", ToolVersion: "3.9.11", HomeDir: home, ProjectDir: dir,
 		Build: &model.BuildConfig{MavenCommand: filepath.Join(selected, "bin", "mvn")}})
 	if got := redact.Text("x LauncherPw1 y"); got != "x *** y" {
+		t.Errorf("%q", got)
+	}
+}
+
+// Password-like -D values that Maven's rc files put in MAVEN_CONFIG (for a
+// JAR-based wrapper), MAVEN_ARGS or MAVEN_OPTS reach Maven, so they are
+// masked too (#54).
+func TestRegisterMavenrcSecrets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	home, project := t.TempDir(), t.TempDir()
+	writeFiles(t, project, map[string]string{"mvnw": "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain $MAVEN_CONFIG \"$@\"\n"})
+	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_CONFIG=-Dhttp.proxyPassword=rcConfigPw1\nMAVEN_OPTS=-Dhttps.proxyPassword=rcOptsPw1\n"})
+	t.Setenv("HOME", home)
+	t.Setenv("MAVEN_SKIP_RC", "")
+	t.Setenv("MAVEN_CONFIG", "")
+	t.Setenv("MAVEN_OPTS", "")
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("rcConfigPw1 rcOptsPw1"); got != "*** ***" {
 		t.Errorf("%q", got)
 	}
 }

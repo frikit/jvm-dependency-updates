@@ -17,7 +17,8 @@ import (
 // properties that look like passwords or tokens, JVMUP_REPO_<ID>_PASSWORD,
 // the build's credentials (opts.Build), and the values of password-like -D
 // options in the environment's *_OPTS and *_OPTIONS variables (MAVEN_OPTS,
-// JAVA_TOOL_OPTIONS and the like), MAVEN_ARGS and the project's JVM option
+// JAVA_TOOL_OPTIONS and the like), MAVEN_ARGS, MAVEN_CONFIG (which a
+// JAR-based Maven wrapper passes to Maven) and the project's JVM option
 // files, and of the environment variables whose names look like those of a
 // password or a token (CORP_PASSWORD, NEXUS_TOKEN). It reads files only, and is called before the build tool runs, so
 // that its output is masked too. Before the Maven version is known, the
@@ -35,6 +36,14 @@ func RegisterSecrets(opts Options) {
 		}
 	}
 	projectSecrets(opts.ProjectDir)
+	if opts.Tool == "maven" {
+		// The options Maven's rc files set reach Maven too: MAVEN_CONFIG
+		// for a JAR-based wrapper (#54), MAVEN_ARGS and MAVEN_OPTS.
+		env := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
+		for _, name := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_CONFIG"} {
+			redact.JVMOptions(env.getenv(name))
+		}
+	}
 }
 
 // registerSecrets takes the secrets s holds, and those of the environment
@@ -91,7 +100,7 @@ func (s *settings) registerSecrets() {
 			// Basic authentication of the pair.
 			user := os.Getenv(strings.TrimSuffix(name, "PASSWORD") + "USERNAME")
 			redact.Credentials(user, v)
-		case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS":
+		case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS" || name == "MAVEN_CONFIG":
 			redact.JVMOptions(v)
 		default:
 			// A variable that build code may read and print

@@ -234,6 +234,7 @@ func (c *Client) init() {
 	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
+			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
 		// net/http names the URL it came from, query and all, in a Referer:
@@ -246,13 +247,14 @@ func (c *Client) init() {
 		// Ivy over the JDK, in Ant, Grape and sbt (whose Ivy registers no
 		// URL handler of its own): HttpURLConnection follows only 300 to
 		// 307, and only to the same scheme (followRedirect in JDK 21); Ivy
-		// then fails on the 3xx.
+		// then fails on the 3xx. A 300 comes here as a 302 (RoundTrip).
 		if repo.Client == model.ClientIvy {
 			status := 0
 			if req.Response != nil {
 				status = req.Response.StatusCode
 			}
 			if status > 307 || !strings.EqualFold(req.URL.Scheme, via[len(via)-1].URL.Scheme) {
+				restoreStatus(req.Response)
 				return http.ErrUseLastResponse
 			}
 		}
@@ -347,6 +349,29 @@ type routing struct {
 }
 
 func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.roundTrip(req)
+	// The JDK's HttpURLConnection, over which Ivy reads, follows a 300
+	// with a Location as it follows a 302 (followRedirect in JDK 21 and
+	// 25; observed with Ant 1.10.15 and Ivy 2.5.3, also for a relative
+	// Location); net/http follows none. The 300 goes on as a 302 that
+	// keeps its own status line, and CheckRedirect gives it back its code
+	// where it stops (#54).
+	if err == nil && resp.StatusCode == http.StatusMultipleChoices && resp.Header.Get("Location") != "" {
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); repo.Client == model.ClientIvy {
+			resp.StatusCode = http.StatusFound
+		}
+	}
+	return resp, err
+}
+
+// restoreStatus gives a 300 that went on as a 302 its own code again.
+func restoreStatus(resp *http.Response) {
+	if resp != nil && resp.StatusCode == http.StatusFound && strings.HasPrefix(resp.Status, "300") {
+		resp.StatusCode = http.StatusMultipleChoices
+	}
+}
+
+func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if r.c.settings.proxyEnv {
 		return r.t.RoundTrip(req)
 	}

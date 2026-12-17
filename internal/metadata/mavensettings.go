@@ -25,14 +25,21 @@ type mavenFiles struct {
 	userFrom, globalFrom string
 	// args are the -s and -gs options of MAVEN_ARGS that decided the files,
 	// with absolute paths; rest is MAVEN_ARGS without any -s or -gs option.
+	// Both are empty for a JAR-based wrapper, which passes MAVEN_CONFIG on
+	// itself.
 	args []string
 	rest string
+	// envArgs is the variable whose arguments the launcher puts on
+	// Maven's command line: MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based
+	// wrapper.
+	envArgs string
 }
 
 // Where a settings option was found.
 const (
-	fromConfig = ".mvn/maven.config"
-	fromArgs   = "MAVEN_ARGS"
+	fromConfig    = ".mvn/maven.config"
+	fromArgs      = "MAVEN_ARGS"
+	fromConfigEnv = "MAVEN_CONFIG"
 )
 
 // mavenEnv is what mavenSettingsFiles reads from the environment; tests
@@ -47,6 +54,94 @@ type mavenEnv struct {
 	// base is the process environment under getenv's rc files, nil when
 	// getenv is not read through them (tests).
 	base func(string) string
+	// config is true when a JAR-based Maven wrapper (wrapperMain) runs the
+	// build: its mvnw starts MavenWrapperMain with MAVEN_CONFIG and its own
+	// arguments, so MAVEN_CONFIG is on Maven's command line whatever the
+	// Maven version, and MAVEN_ARGS, which only Maven's bin/mvn reads, is
+	// not (maven-wrapper 3.3.2) (#54).
+	config bool
+}
+
+// envArgs returns the arguments Maven's launcher puts on Maven's command
+// line from the environment, and the variable they come from: MAVEN_CONFIG
+// for a JAR-based wrapper, else MAVEN_ARGS, which the mvn script of Maven
+// 3.9 and later adds (none for an earlier Maven).
+func (e mavenEnv) envArgs() ([]argToken, string) {
+	if e.config {
+		return splitMavenArgs(e.getenv("MAVEN_CONFIG"), e.goos), fromConfigEnv
+	}
+	if !readsMavenArgs(e.version) {
+		return nil, fromArgs
+	}
+	return splitMavenArgs(e.getenv("MAVEN_ARGS"), e.goos), fromArgs
+}
+
+// envArgValues are the values of envArgs.
+func (e mavenEnv) envArgValues() []string {
+	tokens, _ := e.envArgs()
+	var out []string
+	for _, a := range tokens {
+		out = append(out, a.value)
+	}
+	return out
+}
+
+// wrapperMainClass is the class a JAR-based Maven wrapper's mvnw and
+// mvnw.cmd start; the script-only wrapper runs the distribution's bin/mvn.
+const wrapperMainClass = "org.apache.maven.wrapper.MavenWrapperMain"
+
+// wrapperMain reports whether script is the mvnw or mvnw.cmd of a
+// JAR-based Maven wrapper (maven-wrapper's types bin and script): it starts
+// MavenWrapperMain from .mvn/wrapper/maven-wrapper.jar, not bin/mvn.
+func wrapperMain(script string) bool {
+	if script == "" || script == wrapperLauncher {
+		return false
+	}
+	data, err := os.ReadFile(script)
+	return err == nil && strings.Contains(string(data), wrapperMainClass)
+}
+
+// wrapperScript is the Maven wrapper script that runs the build in dir
+// (l): l.Command when it names mvnw or mvnw.cmd, found as the export
+// starts it (a bare name on PATH, a relative path from dir, on Windows
+// with .cmd added when it has no extension); with no command, the wrapper
+// that the export runs (mvnw, or mvnw.cmd on Windows, in dir or a parent up
+// to the repository root); else "".
+func wrapperScript(dir string, l MavenLauncher, goos string, lookPath func(string) (string, error)) string {
+	if l.Command != "" {
+		path := l.Command
+		switch {
+		case !strings.ContainsAny(path, `/\`):
+			if lookPath == nil {
+				return ""
+			}
+			p, err := lookPath(path)
+			if err != nil {
+				return ""
+			}
+			path = p
+		case !filepath.IsAbs(path):
+			path = filepath.Join(dir, path)
+		}
+		if goos == "windows" && filepath.Ext(path) == "" && isFile(path+".cmd") {
+			path += ".cmd"
+		}
+		if name := strings.ToLower(filepath.Base(path)); name == "mvnw" || name == "mvnw.cmd" {
+			return path
+		}
+		return ""
+	}
+	if dir == "" {
+		return ""
+	}
+	name := "mvnw"
+	if goos == "windows" {
+		name = "mvnw.cmd"
+	}
+	if w := extract.WrapperDir(dir, name); w != "" {
+		return filepath.Join(w, name)
+	}
+	return ""
 }
 
 // wrapperLauncher stands for the launcher of a build that runs its Maven
@@ -69,8 +164,12 @@ type MavenLauncher struct{ Home, Command string }
 // maven-wrapper.properties names when installed, else wrapperLauncher,
 // Apache Maven's own files, which both wrapper scripts and the
 // distribution source; else the script l.Command names; else "", the mvn
-// on PATH.
+// on PATH. A JAR-based wrapper (wrapperMain) is the script itself: it
+// sources the rc files and never runs bin/mvn.
 func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
+	if script := wrapperScript(dir, l, e.goos, e.lookPath); wrapperMain(script) {
+		return script
+	}
 	if l.Home != "" {
 		return filepath.Join(l.Home, "bin", "mvn")
 	}
@@ -116,7 +215,11 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 // Every reader of MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME for a Maven build
 // takes its environment from here.
 func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
-	if e.base != nil && e.goos != "windows" {
+	e.config = wrapperMain(wrapperScript(dir, l, e.goos, e.lookPath))
+	// On Windows the rc files are mavenrc_pre.bat and .cmd whatever runs,
+	// which the JAR-based wrapper's mvnw.cmd calls too; it reads
+	// MAVEN_CONFIG from them.
+	if e.base != nil && (e.goos != "windows" || e.config) {
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, mavenLauncher(dir, l, e))
 	}
 	return e
@@ -153,18 +256,24 @@ type MavenSettings struct {
 	// that runs the build (GlobalFrom is then ""), or "" if none is found.
 	Global string
 	// UserFrom and GlobalFrom name where the option was found:
-	// ".mvn/maven.config" or "MAVEN_ARGS"; "" when it was not given.
+	// ".mvn/maven.config", "MAVEN_ARGS" or, for a JAR-based wrapper,
+	// "MAVEN_CONFIG"; "" when it was not given.
 	UserFrom, GlobalFrom string
 	// Args are the -s and -gs options from MAVEN_ARGS, with absolute
 	// paths, to pass on Maven's command line: Maven before 3.9 ignores
 	// MAVEN_ARGS. Options from .mvn/maven.config are not repeated: every
-	// Maven since 3.3.1 reads that file itself.
+	// Maven since 3.3.1 reads that file itself. Empty for a JAR-based
+	// wrapper, which passes MAVEN_CONFIG on itself.
 	Args []string
 	// MavenArgs is MAVEN_ARGS without its -s and -gs options, to put in
 	// Maven's environment in place of MAVEN_ARGS when Args is not empty, so
 	// that Maven 3.9 and later do not see an option twice: Maven keeps the
 	// first value of an option, and MAVEN_ARGS comes first.
 	MavenArgs string
+	// EnvArgs is the variable whose arguments the launcher puts on
+	// Maven's command line: "MAVEN_ARGS", or "MAVEN_CONFIG" when a
+	// JAR-based Maven wrapper runs the build.
+	EnvArgs string
 }
 
 // FindMavenSettings returns the settings files of the Maven build in dir,
@@ -176,7 +285,7 @@ func FindMavenSettings(dir, home, mavenVersion string, l MavenLauncher) MavenSet
 	env := defaultMavenEnv.forBuild(dir, l)
 	env.version = mavenVersion
 	f := mavenSettingsFiles(true, dir, home, env)
-	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest}
+	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest, EnvArgs: f.envArgs}
 }
 
 // mavenSettingsFiles returns the settings files Maven uses for the build in
@@ -186,9 +295,10 @@ func FindMavenSettings(dir, home, mavenVersion string, l MavenLauncher) MavenSet
 // mvn on PATH, else MAVEN_HOME. Other builds use ~/.m2/settings.xml only.
 //
 // As in Maven, MAVEN_ARGS (part of the command line) wins over
-// .mvn/maven.config, and within one source the first option wins.
+// .mvn/maven.config, and within one source the first option wins. For a
+// JAR-based wrapper MAVEN_CONFIG takes the place of MAVEN_ARGS.
 func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
-	files := mavenFiles{user: filepath.Join(home, ".m2", "settings.xml"), userDefault: true}
+	files := mavenFiles{user: filepath.Join(home, ".m2", "settings.xml"), userDefault: true, envArgs: fromArgs}
 	if !maven {
 		return files
 	}
@@ -209,6 +319,11 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	}
 	cfg := settingsOptions(config)
 	args := splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos)
+	if env.config {
+		// The wrapper passes MAVEN_CONFIG on itself, before the export's
+		// arguments, so nothing is passed again.
+		args, files.envArgs = splitMavenArgs(env.getenv("MAVEN_CONFIG"), env.goos), fromConfigEnv
+	}
 	cli := settingsOptions(args)
 	if cfg.user != "" {
 		files.user, files.userDefault, files.userFrom = expand(cfg.user), false, fromConfig
@@ -217,20 +332,26 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		files.global, files.globalFrom = expand(cfg.global), fromConfig
 	}
 	if cli.user != "" {
-		files.user, files.userDefault, files.userFrom = expand(cli.user), false, fromArgs
-		files.args = append(files.args, "-s", files.user)
-	}
-	if cli.global != "" {
-		files.global, files.globalFrom = expand(cli.global), fromArgs
-		files.args = append(files.args, "-gs", files.global)
-	}
-	var rest []string
-	for i, a := range args {
-		if !cli.used[i] {
-			rest = append(rest, a.raw)
+		files.user, files.userDefault, files.userFrom = expand(cli.user), false, files.envArgs
+		if !env.config {
+			files.args = append(files.args, "-s", files.user)
 		}
 	}
-	files.rest = strings.Join(rest, " ")
+	if cli.global != "" {
+		files.global, files.globalFrom = expand(cli.global), files.envArgs
+		if !env.config {
+			files.args = append(files.args, "-gs", files.global)
+		}
+	}
+	if !env.config {
+		var rest []string
+		for i, a := range args {
+			if !cli.used[i] {
+				rest = append(rest, a.raw)
+			}
+		}
+		files.rest = strings.Join(rest, " ")
+	}
 	if files.global == "" {
 		files.global = globalSettings(dir, home, env)
 	}
@@ -265,11 +386,7 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	if dir != "" {
 		cli = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
 	}
-	if readsMavenArgs(env.version) {
-		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-			cli = append(cli, a.value)
-		}
-	}
+	cli = append(cli, env.envArgValues()...)
 	if v, set := defineOption(cli, "settings.security"); set {
 		property, ok = v, true
 	}
@@ -642,11 +759,7 @@ func ReadMavenInvocation(dir, mavenVersion string, l MavenLauncher) MavenInvocat
 func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 	var inv MavenInvocation
 	inv.Config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
-	if readsMavenArgs(env.version) {
-		for _, a := range splitMavenArgs(env.getenv("MAVEN_ARGS"), env.goos) {
-			inv.Args = append(inv.Args, a.value)
-		}
-	}
+	inv.Args = env.envArgValues()
 	jvm := map[string]jvmProperty{}
 	if data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config")); err == nil && readsMvnDir(env.version) {
 		text := strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data))

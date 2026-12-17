@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.21.0
+VERSION=0.22.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.21.1-0.20261217120000-abcdef123456`.
+`0.22.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -764,8 +764,11 @@ jvmup reads the POM files itself. It never downloads anything for this.
   `revision`, `sha1` and `changelist` from outside its own properties.
   Maven 3.9 and later read `.mvn/maven.config` one option per line; for an
   older Maven (from the wrapper or `mvn -v`) it is split at white space and
-  `MAVEN_ARGS` is ignored, as that Maven does. The settings files are found
-  with the same rules ([details](repositories-and-credentials.md#how-mvnmavenconfig-is-read)).
+  `MAVEN_ARGS` is ignored, as that Maven does. A JAR-based Maven wrapper
+  (an `mvnw` that starts `MavenWrapperMain`) never passes `MAVEN_ARGS` and
+  passes `MAVEN_CONFIG` instead, with any Maven version, so jvmup reads
+  `MAVEN_CONFIG` in its place wherever `MAVEN_ARGS` is named here. The
+  settings files are found with the same rules ([details](repositories-and-credentials.md#how-mvnmavenconfig-is-read)).
 * **Profiles.** From 0.10.2 they are activated as Maven 3.10.3 activates
   them, for each POM: `-P` from `.mvn/maven.config` and `MAVEN_ARGS`
   (`!id` or `-id` deactivates), `<activeByDefault>` (off when another
@@ -1598,7 +1601,8 @@ files, as Maven reads them:
 instead), `/etc/mavenrc` and `~/.mavenrc`; `mvn.cmd` calls
 `%USERPROFILE%\mavenrc_pre.bat` and then `mavenrc_pre.cmd`; `MAVEN_SKIP_RC`
 turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
-3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` and `JAVA_HOME` they
+3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` (`MAVEN_CONFIG` for
+a [JAR-based wrapper](#4-maven-settingsxml-servers)) and `JAVA_HOME` they
 set wherever it reads those variables for a Maven build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
@@ -1614,7 +1618,8 @@ runs its Maven wrapper (`mvnw`, in the project or a parent up to the
 repository root, as the export runs it), `bin/mvn` of the distribution
 `maven-wrapper.properties` names when it is installed, else Apache
 Maven's own files, which both wrapper scripts of maven-wrapper 3.3.2 and
-the distribution they start source; else the script `--command` names;
+the distribution they start source (for a JAR-based wrapper, which never
+runs `bin/mvn`, the files its `mvnw` sources); else the script `--command` names;
 else that of the `mvn` on `PATH`. A model checked later has no command,
 so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
@@ -1663,7 +1668,25 @@ files it reads itself. `-s` and `-gs` found in `MAVEN_ARGS` are passed to
 Maven on the command line (Maven before 3.9 ignores `MAVEN_ARGS`) and taken
 out of the `MAVEN_ARGS` that Maven sees, so Maven 3.9 and later, which keep
 the first value of an option, never get two. Options in
-`.mvn/maven.config` are left to Maven, which reads that file itself. jvmup
+`.mvn/maven.config` are left to Maven, which reads that file itself.
+
+**The JAR-based Maven wrapper.** maven-wrapper has two kinds of `mvnw`
+(and `mvnw.cmd`). The script-only one (type `only-script`) runs the
+distribution's `bin/mvn`, so everything above applies. The JAR-based one
+(types `bin` and `script`, whose script starts
+`org.apache.maven.wrapper.MavenWrapperMain` from
+`.mvn/wrapper/maven-wrapper.jar`) sources the same rc files itself and
+starts Maven without `bin/mvn`: Maven never sees `MAVEN_ARGS`, and gets
+`MAVEN_CONFIG` before the command's own arguments, whatever the Maven
+version (observed with maven-wrapper 3.3.2 and Maven 3.9.11). When such an
+`mvnw` runs the build (also one that `--command mvnw` finds on `PATH`),
+jvmup reads `MAVEN_CONFIG` (from the environment or the rc files, on
+Windows `mavenrc_pre.bat` and `mavenrc_pre.cmd`, which `mvnw.cmd` calls
+too) where it would read `MAVEN_ARGS`: `-s`, `-gs`, `-D` options and
+`-P`. It passes nothing again on the command line, since the wrapper
+passes `MAVEN_CONFIG` itself, and ignores `MAVEN_ARGS`. Values of
+password-like `-D` options in `MAVEN_CONFIG`, `MAVEN_ARGS` and
+`MAVEN_OPTS` are masked in the output, also those the rc files set. jvmup
 never names a file you did not name: without `-s`, Maven reads
 `~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
 quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`
@@ -2198,7 +2221,10 @@ own, and jvmup sends it the same way: see
   one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
   the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
   a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
-  observed with sbt 1.11.7: a 302 was followed, a 308 was not). When the
+  observed with sbt 1.11.7: a 302 was followed, a 308 was not). A
+  `300 Multiple Choices` with a `Location` is followed as a 302 there, and
+  by jvmup too (observed with Ant 1.10.15 and Ivy 2.5.3 on JDK 21, also
+  for a relative `Location`); over HttpClient it is not. When the
   repository offers Digest as well as Basic, the JDK answers with Digest,
   so nothing. HttpClient reads only the challenge that starts each
   `WWW-Authenticate` field, the last field of a scheme winning, so a
@@ -2245,7 +2271,13 @@ own, and jvmup sends it the same way: see
   `classpath`, `classpathref` or nested `<classpath>` of the
   `<taskdef>` or `<typedef>` in `build.xml` and its imports that defines
   Ivy's resolve task is read too (each definition has a class loader of
-  its own unless they share a `loaderref`; paths, `<pathelement>` and
+  its own unless they share a `loaderref`; a shared loader is made by the
+  first definition that names it, also a `<typedef>`, `<componentdef>` or
+  `<scriptdef>` of another library, and keeps that definition's class path
+  for every later one, so jvmup reads that first definition's; those
+  outside targets run first, and with the property `ant.reuse.loader` set
+  a `classpathref` shares the loader `ant.loader.<path id>`; observed with
+  Ant 1.10.15, Ivy 2.5.3 and HttpClient 4.5.14; paths, `<pathelement>` and
   `<fileset>`s with their includes and excludes, in Ant's pattern syntax,
   with properties expanded and nested patterns counted only when their
   `if` and `unless` hold), relative
@@ -4351,7 +4383,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.21.0
+          VERSION: 0.22.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4416,8 +4448,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.21.0/jvmup_0.21.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.21.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.21.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.22.0/jvmup_0.22.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.22.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.22.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6135,6 +6167,32 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.22.0 — 2026-12-17
+
+### Fixed
+
+- Ant: when Ivy's `<taskdef>` shares a `loaderref` with a definition that
+  ran before it (also a `<typedef>`, `<componentdef>` or `<scriptdef>` of
+  another library), Ivy's class path is that first definition's, as in Ant,
+  so Apache HttpClient found there makes jvmup send Ivy's credentials as
+  US-ASCII. Definitions outside targets count first, and `ant.reuse.loader`
+  shares the loader of a `classpathref` (#54).
+- Ivy over the JDK (Ant, Groovy Grape, sbt without coursier): a
+  `300 Multiple Choices` with a `Location` on the same scheme is followed
+  like a 302, as the JDK's `HttpURLConnection` follows it, instead of being
+  reported as a failed lookup; over Apache HttpClient it is still not
+  followed (#54).
+- Maven: a build run by a JAR-based Maven wrapper (an `mvnw` that starts
+  `MavenWrapperMain`) no longer takes `-s`, `-gs`, `-D` or `-P` from
+  `MAVEN_ARGS`, which that wrapper never passes to Maven, and jvmup no
+  longer passes them on its command line; it reads `MAVEN_CONFIG` instead,
+  from the environment or the rc files (on Windows `mavenrc_pre.bat` and
+  `.cmd`), whatever the Maven version; `--command mvnw` counts as the
+  wrapper found on `PATH`. Error hints name `MAVEN_CONFIG` for such
+  builds, and password-like `-D` values in `MAVEN_CONFIG`, and those the rc
+  files put in `MAVEN_OPTS`, `MAVEN_ARGS` or `MAVEN_CONFIG`, are masked in
+  the output (#54).
 
 ## 0.21.0 — 2026-12-17
 

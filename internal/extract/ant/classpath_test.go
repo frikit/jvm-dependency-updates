@@ -146,6 +146,41 @@ func TestIvyClient(t *testing.T) {
 		{"separate Ivy taskdefs", taskdef(`<taskdef name="resolve" classname="org.apache.ivy.ant.IvyResolve" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar"/>
 <taskdef name="report" classname="org.apache.ivy.ant.IvyReport" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar:lib/httpclient.jar"/>`),
 			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		// A loader shared through loaderref is made by the first definition
+		// that runs with it, whatever that defines; a later one's class path
+		// is ignored (ClasspathUtils.getClassLoaderForPath in Ant 1.10.15;
+		// observed with Ant 1.10.15, Ivy 2.5.3 and HttpClient 4.5.14: Ivy sent
+		// US-ASCII credentials) (#54).
+		{"a shared loader made by another definition", taskdef(`<typedef name="x" classname="com.example.X" loaderref="shared"><classpath><fileset dir="lib" includes="*.jar"/></classpath></typedef>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="shared" classpath="lib/ivy.jar"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"a shared loader made by Ivy's definition", taskdef(`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="shared" classpath="lib/ivy.jar"/>
+<typedef name="x" classname="com.example.X" loaderref="shared"><classpath><fileset dir="lib" includes="*.jar"/></classpath></typedef>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
+		{"a shared loader made by a componentdef", taskdef(`<componentdef name="x" classname="com.example.X" loaderref="shared" classpath="lib/ivy.jar:lib/httpclient.jar"/>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="shared" classpath="lib/ivy.jar"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		// Definitions outside targets run while Ant parses the file, before
+		// any target (#54).
+		{"a shared loader made outside a target", `<project xmlns:ivy="antlib:org.apache.ivy.ant"><target name="init"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="shared" classpath="lib/ivy.jar"/></target>
+<typedef name="x" classname="com.example.X" loaderref="shared"><classpath><fileset dir="lib" includes="*.jar"/></classpath></typedef>
+<target name="r" depends="init"><ivy:resolve/></target></project>`,
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		// With the property ant.reuse.loader set, a classpathref keeps its
+		// loader under "ant.loader." and the path's id (#54).
+		{"ant.reuse.loader", taskdef(`<property name="ant.reuse.loader" value="true"/><path id="ivy.path"><pathelement location="lib/ivy.jar"/></path>
+<typedef name="x" classname="com.example.X" loaderref="ant.loader.ivy.path" classpath="lib/ivy.jar:lib/httpclient.jar"/>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="ivy.path"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		// A reference named by a property is expanded (#54).
+		{"a shared loader's classpathref from a property", taskdef(`<property name="cp.id" value="all"/><path id="all"><fileset dir="lib" includes="*.jar"/></path>
+<typedef name="x" classname="com.example.X" loaderref="shared" classpathref="${cp.id}"/>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="shared" classpath="lib/ivy.jar"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		{"no ant.reuse.loader", taskdef(`<path id="ivy.path"><pathelement location="lib/ivy.jar"/></path>
+<typedef name="x" classname="com.example.X" loaderref="ant.loader.ivy.path" classpath="lib/ivy.jar:lib/httpclient.jar"/>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="ivy.path"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

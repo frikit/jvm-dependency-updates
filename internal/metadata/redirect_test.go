@@ -125,6 +125,13 @@ func TestIvyJDKRedirects(t *testing.T) {
 		{"sbt", model.ClientIvy, http.StatusFound, true, false},
 		{"ant", model.ClientIvyHTTPClient, http.StatusPermanentRedirect, false, true},
 		{"sbt", "", http.StatusPermanentRedirect, false, true},
+		// The JDK follows a 300 with a Location as a 302; Apache HttpClient
+		// and coursier do not (#54).
+		{"ant", model.ClientIvy, http.StatusMultipleChoices, false, true},
+		{"sbt", model.ClientIvy, http.StatusMultipleChoices, false, true},
+		{"ant", model.ClientIvy, http.StatusMultipleChoices, true, false},
+		{"ant", model.ClientIvyHTTPClient, http.StatusMultipleChoices, false, false},
+		{"sbt", "", http.StatusMultipleChoices, false, false},
 	} {
 		t.Run(fmt.Sprintf("%s %s %d https=%v", tc.tool, tc.client, tc.status, tc.https), func(t *testing.T) {
 			target, seen := ivyRepo(t, 404, "")
@@ -332,6 +339,50 @@ func TestUserinfoLookupNotSharedWithMirror(t *testing.T) {
 			} else {
 				check(mirrored, false)
 				check(direct, true)
+			}
+		})
+	}
+}
+
+// A 300 with a Location, which Ivy over the JDK follows, gives the
+// versions at the new location; one that is not followed (another scheme,
+// no Location, Apache HttpClient) is reported as the 300 it was (#54;
+// observed with Ant 1.10.15 and Ivy 2.5.3 on JDK 21, also for a relative
+// Location; with HttpClient 4.5.14 Ivy stopped at the 300).
+func TestIvyMultipleChoices(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	const metadata = `<metadata><versioning><versions><version>1.0</version><version>2.0</version></versions></versioning></metadata>`
+	for _, tc := range []struct {
+		name, client, location string
+		want                   []string
+	}{
+		{"relative Location", model.ClientIvy, "/target", []string{"1.0", "2.0"}},
+		{"another scheme", model.ClientIvy, "https://127.0.0.1:1/target", nil},
+		{"no Location", model.ClientIvy, "", nil},
+		{"Apache HttpClient", model.ClientIvyHTTPClient, "/target", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if rest, ok := strings.CutPrefix(r.URL.Path, "/target/"); ok && strings.HasSuffix(rest, "maven-metadata.xml") {
+					fmt.Fprint(w, metadata)
+					return
+				}
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location+strings.TrimPrefix(r.URL.Path, "/m2"))
+				}
+				w.WriteHeader(http.StatusMultipleChoices)
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant"})
+			got, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
+			if tc.want != nil {
+				if err != nil || !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("versions %q, %v; want %q", got, err, tc.want)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "300") || strings.Contains(err.Error(), "302") {
+				t.Errorf("versions %q, error %v; want the 300", got, err)
 			}
 		})
 	}

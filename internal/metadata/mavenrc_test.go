@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -272,4 +273,79 @@ func TestMavenrcOfMavenHome(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A JAR-based Maven wrapper's mvnw sources the rc files itself and passes
+// MAVEN_CONFIG, not MAVEN_ARGS, to Maven: jvmup reads MAVEN_CONFIG from
+// them, names it in its warnings, and takes the system files from that
+// mvnw (maven-wrapper 3.3.2) (#54).
+func TestMavenrcOfJARWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix mvnw script")
+	}
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	var scripts []string
+	mavenrcSystemFiles = func(script string) []string {
+		scripts = append(scripts, script)
+		return nil
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	mvnw := filepath.Join(dir, "mvnw")
+	writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain $MAVEN_CONFIG \"$@\"\n"})
+	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_CONFIG=\"-s rc.xml\"\nMAVEN_ARGS=\"-s args.xml\"\n"})
+	base := func(k string) string { return map[string]string{"HOME": home}[k] }
+	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
+	f := mavenSettingsFiles(true, dir, home, env)
+	if f.user != filepath.Join(dir, "rc.xml") || f.userFrom != "MAVEN_CONFIG" {
+		t.Errorf("user %q from %q", f.user, f.userFrom)
+	}
+	if len(scripts) == 0 || scripts[0] != mvnw {
+		t.Errorf("system rc files of %q, want %q", scripts, mvnw)
+	}
+	if rc := readMavenrcOf(base, "linux", mvnw); !rc.config || !rc.mentions("export MAVEN_CONFIG") || rc.mentions("export MAVEN_ARGS") {
+		t.Errorf("the JAR wrapper's rc files: %+v", rc)
+	}
+	if rc := readMavenrcOf(base, "linux", wrapperLauncher); rc.config || rc.mentions("export MAVEN_CONFIG") || !rc.mentions("export MAVEN_ARGS") {
+		t.Errorf("bin/mvn's rc files: %+v", rc)
+	}
+	rc := mavenrc{config: true}
+	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG or JAVA_HOME") {
+		t.Errorf("warnings %q", rc.warnings)
+	}
+}
+
+// On Windows the JAR-based wrapper's mvnw.cmd calls mavenrc_pre.bat and
+// mavenrc_pre.cmd too, and passes the MAVEN_CONFIG they set (maven-wrapper
+// 3.3.2, source); --command mvnw is the wrapper found on PATH (#54).
+func TestJARWrapperRCAndCommand(t *testing.T) {
+	const jar = "@REM\r\nset WRAPPER_LAUNCHER=org.apache.maven.wrapper.MavenWrapperMain\r\n"
+	notFound := func(string) (string, error) { return "", errors.New("not found") }
+	t.Run("mavenrc_pre.cmd", func(t *testing.T) {
+		dir, profile := t.TempDir(), t.TempDir()
+		writeFiles(t, dir, map[string]string{"mvnw.cmd": jar})
+		writeFiles(t, profile, map[string]string{"mavenrc_pre.cmd": "set \"MAVEN_CONFIG=-s ci.xml\"\r\n"})
+		base := func(k string) string { return map[string]string{"USERPROFILE": profile}[k] }
+		env := mavenEnv{getenv: base, base: base, goos: "windows", lookPath: notFound}.forBuild(dir, MavenLauncher{})
+		if f := mavenSettingsFiles(true, dir, t.TempDir(), env); f.user != filepath.Join(dir, "ci.xml") || f.userFrom != "MAVEN_CONFIG" {
+			t.Errorf("user %q from %q", f.user, f.userFrom)
+		}
+	})
+	t.Run("--command mvnw on PATH", func(t *testing.T) {
+		dir, bin := t.TempDir(), t.TempDir()
+		writeFiles(t, bin, map[string]string{"mvnw": jar})
+		getenv := func(k string) string {
+			return map[string]string{"MAVEN_CONFIG": "-s ci.xml", "MAVEN_ARGS": "-s args.xml"}[k]
+		}
+		onPath := func(string) (string, error) { return filepath.Join(bin, "mvnw"), nil }
+		for _, tc := range []struct {
+			lookPath func(string) (string, error)
+			want     string
+		}{{onPath, "MAVEN_CONFIG"}, {notFound, "MAVEN_ARGS"}} {
+			env := mavenEnv{getenv: getenv, goos: "linux", lookPath: tc.lookPath}.forBuild(dir, MavenLauncher{Command: "mvnw"})
+			if f := mavenSettingsFiles(true, dir, t.TempDir(), env); f.userFrom != tc.want {
+				t.Errorf("user %q from %q, want from %q", f.user, f.userFrom, tc.want)
+			}
+		}
+	})
 }

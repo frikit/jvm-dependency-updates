@@ -117,7 +117,8 @@ type build struct {
 	tasks       []located          // resolve tasks
 	ivySettings string
 	warnings    []string
-	// taskdefs are the <taskdef> and <typedef> elements, paths the <path>
+	// taskdefs are the <taskdef>, <typedef>, <componentdef> and
+	// <scriptdef> elements (each may make a shared loader), paths the <path>
 	// elements by id: they give Ivy's class path (ivyClient).
 	taskdefs []located
 	paths    map[string]located
@@ -232,7 +233,7 @@ func (b *build) walk(file string, n *node) error {
 				}
 			}
 			continue
-		case "taskdef", "typedef":
+		case "taskdef", "typedef", "componentdef", "scriptdef":
 			b.taskdefs = append(b.taskdefs, located{file, c})
 		case "path":
 			if id := c.attr("id"); id != "" {

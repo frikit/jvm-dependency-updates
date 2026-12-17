@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -306,6 +307,62 @@ func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
 			}
 			if got := s.requests()[0].Get("Authorization"); got != want {
 				t.Errorf("Authorization %q, want %q (%s)", got, want, tc.want)
+			}
+		})
+	}
+}
+
+// The mvnw of a JAR-based Maven wrapper (maven-wrapper 3.3.2, types bin and
+// script) starts MavenWrapperMain with $MAVEN_CONFIG and its own
+// arguments: Maven never sees MAVEN_ARGS, which only bin/mvn reads, and
+// sees MAVEN_CONFIG whatever its version. The script-only mvnw runs the
+// distribution's bin/mvn, which reads MAVEN_ARGS and not MAVEN_CONFIG
+// (observed with Maven 3.9.11: -X names the user settings read) (#54).
+func TestJARWrapperArgs(t *testing.T) {
+	const jarMvnw = "#!/bin/sh\nWRAPPER_LAUNCHER=org.apache.maven.wrapper.MavenWrapperMain\nexec \"$JAVACMD\" $MAVEN_OPTS -classpath \"$MAVEN_PROJECTBASEDIR/.mvn/wrapper/maven-wrapper.jar\" ${WRAPPER_LAUNCHER} $MAVEN_CONFIG \"$@\"\n"
+	const scriptMvnw = "#!/bin/sh\nexec \"$MAVEN_HOME/bin/$MVN_CMD\" \"$@\"\n"
+	for _, tc := range []struct {
+		name, mvnw, command, version string
+		wantUser, wantFrom           string
+		wantArgs                     []string
+		wantInv                      []string
+	}{
+		{"JAR wrapper", jarMvnw, "", "3.9.11", "config.xml", "MAVEN_CONFIG", nil, []string{"-s", "config.xml", "-Dc=1"}},
+		{"JAR wrapper, Maven before 3.9", jarMvnw, "", "3.8.8", "config.xml", "MAVEN_CONFIG", nil, []string{"-s", "config.xml", "-Dc=1"}},
+		{"JAR wrapper named by --command", jarMvnw, "./mvnw", "3.9.11", "config.xml", "MAVEN_CONFIG", nil, []string{"-s", "config.xml", "-Dc=1"}},
+		{"script-only wrapper", scriptMvnw, "", "3.9.11", "args.xml", "MAVEN_ARGS", []string{"-s", "args.xml"}, []string{"-s", "args.xml", "-Da=1"}},
+		{"mvn, with a JAR wrapper in the build", jarMvnw, "mvn", "3.9.11", "args.xml", "MAVEN_ARGS", []string{"-s", "args.xml"}, []string{"-s", "args.xml", "-Da=1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, home := t.TempDir(), t.TempDir()
+			name := "mvnw"
+			if runtime.GOOS == "windows" {
+				name = "mvnw.cmd"
+			}
+			writeFiles(t, dir, map[string]string{name: tc.mvnw, ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.9.11-bin.zip\n"})
+			vars := map[string]string{"MAVEN_ARGS": "-s args.xml -Da=1", "MAVEN_CONFIG": "-s config.xml -Dc=1"}
+			command := tc.command
+			if command == "./mvnw" && runtime.GOOS == "windows" {
+				command = filepath.Join(dir, name)
+			}
+			env := mavenEnv{getenv: func(k string) string { return vars[k] }, lookPath: func(string) (string, error) { return "", errors.New("not found") }, goos: runtime.GOOS, version: tc.version}.
+				forBuild(dir, MavenLauncher{Command: command})
+			got := mavenSettingsFiles(true, dir, home, env)
+			if got.user != filepath.Join(dir, tc.wantUser) || got.userFrom != tc.wantFrom || got.envArgs != tc.wantFrom {
+				t.Errorf("user %q from %q (%q), want %q from %q", got.user, got.userFrom, got.envArgs, tc.wantUser, tc.wantFrom)
+			}
+			var want []string
+			for i, a := range tc.wantArgs {
+				if i%2 == 1 {
+					a = filepath.Join(dir, a)
+				}
+				want = append(want, a)
+			}
+			if !slices.Equal(got.args, want) {
+				t.Errorf("args passed %q, want %q", got.args, want)
+			}
+			if inv := readMavenInvocation(dir, env); !slices.Equal(inv.Args, tc.wantInv) {
+				t.Errorf("invocation args %q, want %q", inv.Args, tc.wantInv)
 			}
 		})
 	}
