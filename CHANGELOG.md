@@ -6,6 +6,30 @@ change behaviour.
 
 ## Unreleased
 
+## 0.21.0 — 2026-12-17
+
+### Fixed
+
+- Bazel: the Bazel version is picked as Bazelisk 1.31.0 picks it:
+  `USE_BAZEL_FALLBACK_VERSION` is read from `.bazeliskrc` (workspace and
+  home) as well as the environment, the last line of a key in
+  `.bazeliskrc` wins, an empty value or an empty first line of
+  `.bazelversion` falls through, and `.bazelversion` and `.bazeliskrc` are
+  also found in the folders above the workspace (#57).
+- Bazel: a bare `USE_BAZEL_FALLBACK_VERSION` value is read as `silent:`
+  and an empty fallback version as the latest; `error:`, an unknown mode
+  or a `.bazeliskrc`/`.bazelversion` that cannot be read now stops every
+  lookup with Bazelisk's reason (credentials in the value masked) instead
+  of continuing with an unknown version; a `warn:` fallback adds
+  Bazelisk's warning to the report (#57).
+
+### Changed
+
+- Bazel: the first line of `.bazelversion` and a `USE_BAZEL_VERSION`
+  environment value are taken as they stand, as Bazelisk takes them: a
+  value with stray spaces is no longer trimmed, so jvmup treats it as an
+  unknown version (Bazelisk cannot run it either) (#57).
+
 ## 0.20.1 — 2026-12-17
 
 ### Fixed
