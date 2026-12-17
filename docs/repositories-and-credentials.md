@@ -2429,7 +2429,12 @@ proxy and repository):
   goes with them: after a 407 that asked for UTF-8 on an `http://`
   request, a CONNECT to an `https://` repository through the same proxy
   is answered in the charset of its own 407 (observed with JDK 21 and 25,
-  `Basic` tunnelling enabled).
+  `Basic` tunnelling enabled). Gradle keeps them for the later requests
+  of a repository it has credentials for (a `~/.netrc` entry for its
+  host), and sends them again only after a new 407 for each request to a
+  repository without (it shares the proxy's answer only between the
+  requests of a repository with credentials; observed with Gradle 9.9.4
+  through a logging proxy); jvmup does the same.
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
 
