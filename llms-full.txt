@@ -3722,12 +3722,29 @@ Proxy credentials:
   Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII; Mill
   (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and UTF-8
   once the proxy's 407 challenge asks for `charset="UTF-8"` (of several
-  Basic challenges, the last one, as `HttpURLConnection` keeps it). jvmup sends
-  them with the first request and, for Mill, scala-cli, Pants and Bazel,
-  once more as UTF-8 after such a challenge (Bazel checked with
-  rules_jvm_external 6.7 on Bazel 8.9.0 and 9.3.3, which sends them only
-  after a 407; Pants not checked on the wire). Gradle and Maven ignore the charset. Credentials in
+  Basic challenges, the last one, as `HttpURLConnection` keeps it). The JDK
+  answers each 407 in that 407's charset and keeps it for the next
+  requests: after a 407 for UTF-8, a later 407 that names no charset is
+  answered in ISO-8859-1 again (observed with JDK 21 and 25,
+  `HttpURLConnection` and `HttpClient`, through a logging proxy). jvmup
+  sends them with the first request (Gradle and Maven 3.9 and later: see
+  below) and, for Mill, scala-cli, Pants and Bazel, once more after a 407
+  whose charset changes their bytes, never the same bytes twice in a row,
+  where the JDK, with an `Authenticator` that always answers, repeats them
+  up to its retry limit (Bazel checked with rules_jvm_external 6.7 on
+  Bazel 8.9.0 and 9.3.3, which sends them only after a 407; Pants not
+  checked on the wire). Gradle and Maven ignore the charset. Credentials in
   `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
+* Gradle sends them only in answer to the proxy's 407, on a CONNECT
+  tunnel too, and only when the 407 asks for Basic authentication as
+  Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
+  answered, `Negotiate, Basic realm="p"` in one header is not). It keeps
+  the proxy's answer for the later requests of a repository with
+  credentials of its own (a username and password, or an HTTP header), and
+  waits for a new 407 at each request to a repository without, or with
+  only a user and password in its URL (observed with Gradle 9.9.4 through
+  a logging proxy). jvmup does the same, so a proxy that never asks never
+  sees them, and a 407 it does not answer says why.
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
   (next section).
 * The JDK sends Basic proxy credentials on an https tunnel only when
