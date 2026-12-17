@@ -13,10 +13,11 @@ import (
 
 // envRead matches build code that reads an environment variable by a
 // literal name: sys.env("X"), sys.env.get("X"), sys.env.getOrElse("X", …)
-// and Properties.envOrElse("X", …) in Scala; System.getenv("X"),
+// and Properties.envOrElse("X", …) in Scala; Task.env("X") and
+// Task.env.get("X") (T.env in older builds) in Mill; System.getenv("X"),
 // System.getenv().get("X") and System.getenv()["X"] in Java, Groovy and
 // Kotlin; providers.environmentVariable("X") in Gradle.
-var envRead = regexp.MustCompile(`(?:\bsys\s*\.\s*env(?:\s*\.\s*(?:get|getOrElse|apply))?|\bSystem\s*\.\s*getenv(?:\s*\(\s*\)\s*(?:\.\s*get)?)?|\benvironmentVariable|\benvOr(?:Else|None|Some))\s*[(\[]\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
+var envRead = regexp.MustCompile(`(?:\b(?:sys|Task|T)\s*\.\s*env(?:\s*\.\s*(?:get|getOrElse|apply))?|\bSystem\s*\.\s*getenv(?:\s*\(\s*\)\s*(?:\.\s*get)?)?|\benvironmentVariable|\benvOr(?:Else|None|Some))\s*[(\[]\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
 
 // propRead matches build code that reads a Java system property by a
 // literal name: sys.props("x"), sys.props.get("x"),

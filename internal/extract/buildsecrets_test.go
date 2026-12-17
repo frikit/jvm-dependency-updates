@@ -17,11 +17,12 @@ func TestReadNames(t *testing.T) {
 val d = scala.util.Properties.envOrElse("D", "") + Properties.envOrNone("E")
 def f = System.getenv("F") + System.getenv().get("G") + System.getenv()['H'] + System.getenv( 'I' )
 password = providers.environmentVariable("J").get()
+def k = Task { Task.env("K") + Task.env.get("L") + T.env("M") }
 val p = sys.props("corp.pw") + sys.props.get("p2") + System.getProperty("p3") + providers.systemProperty("p4").get() + Properties.propOrElse("p5", "")
 val n = sys.env(name) // not literal
 val m = mysys.env("NOT")`
 	env, props := ReadNames([]byte(src + "\n" + src))
-	if want := []string{"A_PW", "B", "C", "D", "E", "F", "G", "H", "I", "J"}; !reflect.DeepEqual(env, want) {
+	if want := []string{"A_PW", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M"}; !reflect.DeepEqual(env, want) {
 		t.Errorf("env %q, want %q", env, want)
 	}
 	if want := []string{"corp.pw", "p2", "p3", "p4", "p5"}; !reflect.DeepEqual(props, want) {
