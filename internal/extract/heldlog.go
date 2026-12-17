@@ -3,7 +3,6 @@ package extract
 import (
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -17,9 +16,9 @@ import (
 type HeldLog struct{ f *os.File }
 
 // HoldLog creates the file of a HeldLog in dir, a temporary directory
-// that jvmup removes.
+// that jvmup removes; each HeldLog has a file of its own (0600).
 func HoldLog(dir string) (*HeldLog, error) {
-	f, err := os.OpenFile(filepath.Join(dir, "held.log"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := os.CreateTemp(dir, "held-*.log")
 	if err != nil {
 		return nil, err
 	}
