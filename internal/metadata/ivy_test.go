@@ -97,6 +97,55 @@ func TestIvyCredentialsFollowTheRealm(t *testing.T) {
 	}
 }
 
+// The realm as Ivy keys it: an empty or blank realm, of an entry or of a
+// challenge, is no realm (Credentials.buildKey trims it), and a realm is
+// read from the header one ISO-8859-1 character a byte, so the UTF-8
+// bytes of "é" ask for the realm "Ã©". Over HttpClient a Basic challenge
+// RFC 9110 calls malformed is answered too, with the realm HttpClient
+// reads: a quoted string without its end runs to the end of the field,
+// and of a parameter given twice the last counts (#98; observed with Ivy
+// 2.6.0 over JDK 21.0.13 and 25 and over HttpClient 4.5.14, through a
+// logging repository).
+func TestIvyRealmAsIvyKeysIt(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	entry := func(realm, user string) model.Credential {
+		return model.Credential{Host: "127.0.0.1", Realm: realm, Username: user, Password: "p", Ivy: true, Source: "ivysettings.xml"}
+	}
+	sent := func(user string) [][]string { return [][]string{nil, {hexOf(user + ":p")}} }
+	none := [][]string{nil}
+	for _, tc := range []struct {
+		name, challenge string
+		entries         []model.Credential
+		jdk, hc         [][]string
+	}{
+		{"a blank realm asks for the entry without one", `Basic realm=" "`, []model.Credential{entry("", "u")}, sent("u"), sent("u")},
+		{"a blank entry is one without a realm", `Basic`, []model.Credential{entry(" \t", "u")}, sent("u"), sent("u")},
+		{"a blank entry answers no realm", `Basic realm="R"`, []model.Credential{entry(" ", "u")}, none, none},
+		{"a realm is not trimmed", `Basic realm="R"`, []model.Credential{entry(" R ", "u")}, none, none},
+		{"UTF-8 bytes are two characters", "Basic realm=\"\xc3\xa9\"", []model.Credential{entry("é", "u"), entry("Ã©", "v")}, sent("v"), sent("v")},
+		{"an ISO-8859-1 byte is one", "Basic realm=\"\xe9\"", []model.Credential{entry("é", "u")}, sent("u"), sent("u")},
+		{"a quote without its end", `Basic realm="p`, []model.Credential{entry("p", "u")}, sent("u"), sent("u")},
+		{"a realm twice", `Basic realm="p", realm="q"`, []model.Credential{entry("p", "u"), entry("q", "v")}, sent("u"), sent("v")},
+		{"two quoted strings in one value", `Basic realm="p" realm="q"`, []model.Credential{entry("p", "u"), entry("p realm=q", "v")}, sent("u"), sent("v")},
+		{"a backslash kept", `Basic realm="a\b"`, []model.Credential{entry(`a\b`, "u"), entry("ab", "v")}, sent("u"), sent("u")},
+	} {
+		for _, client := range []string{model.ClientIvy, model.ClientIvyHTTPClient} {
+			t.Run(tc.name+" "+client, func(t *testing.T) {
+				want := tc.jdk
+				if client == model.ClientIvyHTTPClient {
+					want = tc.hc
+				}
+				srv, seen := ivyRepo(t, 401, tc.challenge)
+				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: tc.entries}})
+				c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: client}, "g", "a")
+				if got := seen(); len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
+					t.Errorf("Authorization %q, want %q first", got, want)
+				}
+			})
+		}
+	}
+}
+
 // Ivy's entries never go to a repository the build reads otherwise, such as
 // one of the Resolver Ant tasks on the same host, and JVMUP_REPO_<ID>_*
 // still wins, sent at once.

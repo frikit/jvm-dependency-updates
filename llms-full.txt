@@ -1769,8 +1769,11 @@ corp.pass-on-redirect=false
   realm=Corp` names no realm, and neither does a Basic challenge in an
   earlier header or after another challenge in its header (`BasicRealm`
   in coursier 2.1.24 to 2.1.27; checked with scala-cli 1.20.0 against a
-  local server). jvmup reads it the same way, for every tool that
-  resolves with coursier and for sbt's credentials.
+  local server). Java reads each byte of the header as one ISO-8859-1
+  character, so a realm sent as the UTF-8 bytes of `é` is `Ã©` and an
+  entry for `é` does not answer it (checked with scala-cli 1.20.0). jvmup
+  reads it the same way, for every tool that resolves with coursier and
+  for sbt's credentials.
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
   resolve with coursier, an entry goes as coursier sends it: not with the
   first request, but again after a 4xx that may ask for credentials, for
@@ -2556,14 +2559,21 @@ own, and jvmup sends it the same way: see
   string without its end runs to the end of the header; and a header
   without a scheme (`realm="x"`) fails the request, so nothing is sent
   (observed with Groovy 6.0.1 and with JDK 21 and 25 through a logging
-  repository). jvmup reads them the same way. Over HttpClient, jvmup
-  reads challenges strictly as RFC 9110 writes them: a
-  challenge that is not well formed (a parameter twice, a parameter
-  without its value, a quoted string without its end, bytes after a value
-  other than a comma, or a comma followed by neither a parameter nor a
-  challenge) gets nothing, and the rest of its field is not read. jvmup does the same, for the repositories Ivy reads in that
-  build, on any port of the host (observed with Ant 1.10.18, Ivy 2.6.0
-  and HttpClient 4.5.14). When no entry matches, nothing
+  repository). jvmup reads them the same way. Over HttpClient, Ivy reads
+  the challenge that starts each `WWW-Authenticate` header, up to its first
+  white space, and the rest of the header as its parameters, however it
+  is written: a quoted string without its end runs to the end of the
+  header, of a parameter given twice the last one counts, and a value runs
+  to the next comma or semicolon outside quotes (`realm="p" realm="q"` is
+  the realm `p realm=q`). jvmup reads them the same way (observed with Ivy
+  2.6.0 and HttpClient 4.5.14). Either way, Java reads each byte of the
+  header as one ISO-8859-1 character, so a realm sent as the UTF-8 bytes
+  of `é` asks for the entry for `Ã©`, and a realm that is empty or only
+  white space (`realm=""`, `realm=" "`) asks for the entry without a
+  realm, as does an entry whose `realm` is only white space (observed with
+  Ivy 2.6.0 on JDK 21 and 25, also over HttpClient; sbt's Ivy keys its
+  entries the same way). The entries of a host answer it on any port.
+  When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
   credentials for host repo.example.com and realm "Nexus" not sent: Ivy
   sends an entry only for exactly the realm of the challenge; the entries
@@ -3654,7 +3664,22 @@ Proxy credentials:
   (checked with Mill 1.4.1 and coursier 2.1.24). scala-cli ignores the
   property and always sends them (checked with scala-cli 1.19.0); jvmup
   takes Pants' native coursier to do the same (not checked). Gradle's HTTP
-  client ignores it too (checked with Gradle 9.9.4).
+  client ignores it too (checked with Gradle 9.9.4). The same properties
+  can disable the other schemes: a proxy that offers Digest and Basic gets
+  Digest from the JDK, but Basic, in the charset its Basic challenge asks
+  for, when the property names `Digest`. For Mill and Bazel jvmup reads the
+  proxy's 407 the same way, and sends the credentials once more as UTF-8
+  when that Basic challenge asks for it (observed with JDK 21 and 25
+  through a logging proxy). The JDK splits the list at commas and the
+  white space around them, so `Basic, Digest` names both, but in
+  ` Digest` the leading space stays and names no scheme.
+* When a proxy or repository also offers `Negotiate` or `Kerberos`, the
+  JDK answers with that only when it can start a Kerberos context: a
+  Kerberos login (a ticket) and a KDC to ask. Without one it reads the
+  other challenges as if those were not there (observed with JDK 21 and
+  25). jvmup does the same and cannot send Negotiate, so when the build's
+  JVM has a Kerberos login it may authenticate where jvmup's Basic
+  credentials are refused.
 * sbt and the other tools send no proxy credentials, and neither does
   jvmup.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:

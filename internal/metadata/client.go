@@ -242,7 +242,8 @@ func (c *Client) init() {
 		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
 			_, text, _ := strings.Cut(resp.Status, " ")
 			ch := resp.Header.Values("Proxy-Authenticate")
-			return &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).asksForBasic(ch, false)}
+			rt, _ := ctx.Value(routeKey{}).(route)
+			return &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).forProxy(rt.http).asksForBasic(ch, false)}
 		}
 		return nil
 	}
@@ -594,7 +595,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp, err := send(!withhold)
 	sent := !withhold
-	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
+	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		if held {
 			r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		}
@@ -700,10 +701,10 @@ func (c *Client) noteProxyChallenge(ctx context.Context, key string, resp *http.
 		return
 	}
 	rt, ok := ctx.Value(routeKey{}).(route)
-	w := c.requestWire(ctx)
 	if !ok || rt.http == nil || rt.http.proxy.User == nil {
 		return
 	}
+	w := c.requestWire(ctx).forProxy(rt.http)
 	if !w.proxyChallenge || !w.basicUTF8(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		return
 	}
@@ -1172,16 +1173,20 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		w0 := w
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
-			// The JDK's HttpURLConnection, or Apache HttpClient.
-			jdk := urlConnChallenges(challenges)
+			// The JDK's HttpURLConnection, or Apache HttpClient, which
+			// answers a field that starts with Basic however the rest is
+			// written (#98).
+			jdk := urlConnChallenges(challenges, nil)
 			realm, basic := jdk.realm(), jdk.isBasic()
 			hc := repo.Client == model.ClientIvyHTTPClient
-			var hcChallenges map[string]Challenge
+			var hcChallenges map[string]httpClientChallenge
 			if hc {
 				hcChallenges = httpClientChallenges(challenges)
-				b, ok := hcChallenges["basic"]
-				realm, basic = b.Params["realm"], ok && !b.Malformed
+				var b httpClientChallenge
+				b, basic = hcChallenges["basic"]
+				realm = b.realm()
 			}
+			realm = ivyRealm(realm)
 			if resp.StatusCode != http.StatusUnauthorized {
 				cred = server{}
 				break
@@ -1203,10 +1208,10 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// HttpClient takes the first scheme in Digest, Basic order that
 				// has an entry (AuthenticationStrategyImpl.select in HttpClient
 				// 4.5) and falls back to Basic when it cannot answer Digest; a
-				// Digest challenge it cannot read at all (no parameters,
-				// DigestScheme.processChallenge) ends the authentication.
-				_, digestEntry, _ := c.settings.ivyFor(at, digest.Params["realm"])
-				if !basic || digest.Malformed || len(digest.Params) == 0 || digestEntry && httpClientDigest(digest) {
+				// Digest challenge without parameters
+				// (DigestScheme.processChallenge) ends the authentication.
+				_, digestEntry, _ := c.settings.ivyFor(at, ivyRealm(digest.realm()))
+				if !basic || digest.empty || digestEntry && httpClientDigest(digest) {
 					note, cred = digestNote, server{}
 					break
 				}
@@ -1243,7 +1248,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			// Another URL (after a redirect) that asks again is answered
 			// again, unless the answer would be the same: the same host,
 			// port and realm.
-			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && urlConnChallenges(resp.Header.Values("WWW-Authenticate")).realm() == realm {
+			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil).realm()) == realm {
 				break
 			}
 			cred = server{}
@@ -1368,7 +1373,8 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u, repo.ID)
-		if ch := resp.Header.Values("Proxy-Authenticate"); !w.asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID) {
+		rt, _ := c.settings.route(u, repo.ID)
+		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID) {
 			if hint == "" {
 				hint = " ()"
 			}

@@ -1178,7 +1178,7 @@ func fromBuild(bc model.Credential) server {
 }
 
 // ivyFor returns the Ivy entry for u's host (on any port) whose realm is
-// exactly realm, "" for a challenge that names none, as Ivy's
+// exactly realm (ivyRealm), "" for a challenge that names none, as Ivy's
 // CredentialsStore looks up realm@host; the last of equal entries wins.
 // sbt's Ivy (useCoursier := false) holds sbt's credentials and, without an
 // entry for the realm, answers with the host's entry without a realm
@@ -1196,10 +1196,10 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 		if !slices.Contains(realms, bc.Realm) {
 			realms = append(realms, bc.Realm)
 		}
-		if bc.Realm == realm {
+		if ivyRealm(bc.Realm) == realm {
 			cred, ok = fromBuild(bc), true
 		}
-		if bc.Realm == "" && s.tool == "sbt" {
+		if ivyRealm(bc.Realm) == "" && s.tool == "sbt" {
 			fallback, hasFallback = fromBuild(bc), true
 		}
 	}
@@ -1244,6 +1244,19 @@ func (s *settings) sbtPortNote(repo model.Repository, u *url.URL) string {
 		return fmt.Sprintf("%s (%s) not sent: %s matches credentials by host name alone, without a port; write the host as %s", bc.Host, bc.Source, reader, u.Hostname())
 	}
 	return ""
+}
+
+// ivyRealm is the realm as Ivy's credentials key (Credentials.buildKey)
+// holds it, of an entry or of a challenge: none ("") when it is empty or
+// only white space (String.trim: U+0000 to U+0020), else as written, so
+// realm="" and realm=" " ask for the entry without a realm, and an entry
+// for realm " " is one without a realm (checked with Ivy 2.6.0 over the
+// JDK and HttpClient 4.5.14, and in Ivy 2.3.0-sbt-77cc781) (#98).
+func ivyRealm(r string) string {
+	if strings.TrimFunc(r, func(c rune) bool { return c <= ' ' }) == "" {
+		return ""
+	}
+	return r
 }
 
 // sbtHostCredential reports whether bc is one of sbt's credentials

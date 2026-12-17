@@ -211,13 +211,19 @@ func FuzzChallengeReaders(f *testing.F) {
 		for _, h2 := range []bool{false, true} {
 			jdkBasic(fields, h2)
 		}
-		c := urlConnChallenges(fields)
+		c := urlConnChallenges(fields, []string{"digest"})
 		c.utf8()
-		if r := c.realm(); r != "" && !strings.Contains(strings.ReplaceAll(s, "\t", " "), r) {
+		// Realms are read one character a byte (headerChars).
+		if r := c.realm(); r != "" && !strings.Contains(headerChars(strings.ReplaceAll(s, "\t", " ")), r) {
 			t.Fatalf("realm %q not in %q", r, s)
 		}
-		if r, _ := coursierRealm(fields); !strings.Contains(strings.ReplaceAll(fields[len(fields)-1], "\t", " "), r) {
+		if r, _ := coursierRealm(fields); !strings.Contains(headerChars(strings.ReplaceAll(fields[len(fields)-1], "\t", " ")), r) {
 			t.Fatalf("coursier realm %q not in %q", r, s)
+		}
+		for _, hc := range httpClientChallenges(fields) {
+			if hc.empty && len(hc.params) > 0 {
+				t.Fatalf("%q: empty with parameters %q", s, hc.params)
+			}
 		}
 	})
 }
