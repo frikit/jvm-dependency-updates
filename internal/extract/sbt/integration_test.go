@@ -3,6 +3,7 @@ package sbt
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -427,5 +428,54 @@ func writeFiles(t *testing.T, base string, files map[string]string) {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A version taken from a play.core.PlayVersion constant, here in a
+// project's own .sbt file, is managed by Play; the same value written as a
+// literal in a module released apart from Pekko is not. The meta-build
+// defines the object, as Play's sbt plugin does, so no Play is downloaded.
+func TestIntegrationPlayVersion(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	files := map[string]string{
+		"project/PlayVersion.scala": "package play.core\n\nobject PlayVersion {\n  val current = \"3.0.12\"\n  val pekkoVersion = \"1.0.3\"\n}\n",
+		"core/build.sbt":            "import play.core.PlayVersion\n\nlibraryDependencies += \"org.apache.pekko\" %% \"pekko-stream\" % PlayVersion.pekkoVersion\n",
+		"build.sbt":                 "+\nlibraryDependencies += \"org.apache.pekko\" %% \"pekko-connectors-csv\" % \"1.0.3\"\n",
+		// sbt-scalafmt 2.5.0 has no sbt 2 build.
+		"project/plugins.sbt": "",
+	}
+	for _, tc := range []struct{ name, sbt string }{{"sbt 1", ""}, {"sbt 2", "sbt.version=2.1.1\n"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := maps.Clone(files)
+			if tc.sbt != "" {
+				edits["project/build.properties"] = tc.sbt
+			}
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "..", "testdata", "sbt1-basic"))); err != nil {
+				t.Fatal(err)
+			}
+			for file, content := range edits {
+				if strings.HasPrefix(content, "+") {
+					old, err := os.ReadFile(filepath.Join(dir, file))
+					if err != nil {
+						t.Fatal(err)
+					}
+					edits[file] = string(old) + content[1:]
+				}
+			}
+			writeFiles(t, dir, edits)
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := find(p, "pekko-stream_2.13"); d == nil || d.ManagedBy != "plugin play.core.PlayVersion.pekkoVersion" {
+				t.Errorf("pekko-stream: %+v", d)
+			}
+			if d := find(p, "pekko-connectors-csv_2.13"); d == nil || d.ManagedBy != "" {
+				t.Errorf("pekko-connectors-csv: %+v", d)
+			}
+		})
 	}
 }

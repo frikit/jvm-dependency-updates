@@ -20,7 +20,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.27.0
+VERSION=0.28.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -78,7 +78,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.27.1-0.20261217120000-abcdef123456`.
+`0.28.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -152,8 +152,9 @@ Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. o
 
 See [troubleshooting](troubleshooting.md).
 
-Up-to-date and BOM-managed dependencies are hidden; add `--show-current` to
-list them. `--format json` always lists them.
+Up-to-date and managed dependencies (a BOM, parent or plugin owns the
+version) are hidden; add `--show-current` to list them. `--format json`
+always lists them.
 
 ## 4. Next steps
 

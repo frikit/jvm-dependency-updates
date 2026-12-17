@@ -306,7 +306,7 @@ func TestDefaultClientUsesModuleFileRepository(t *testing.T) {
 }
 
 func TestManagedOwnersSkipLookup(t *testing.T) {
-	for _, owner := range []string{"parent org.springframework.boot:spring-boot-starter-parent", "dependencyManagement", "pluginManagement", "bom org.example:versions", "platform(project(:versions))"} {
+	for _, owner := range []string{"parent org.springframework.boot:spring-boot-starter-parent", "dependencyManagement", "pluginManagement", "bom org.example:versions", "platform(project(:versions))", "plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)"} {
 		t.Run(owner, func(t *testing.T) {
 			dep := library("owned", "1")
 			dep.ManagedBy = owner
@@ -372,6 +372,10 @@ func TestManagedOwners(t *testing.T) {
 		{"bom com.example:a, com.example:b", true},
 		{"platform", true},
 		{"platform(project(:versions))", true},
+		{"plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)", true},
+		{"plugin play.core.PlayVersion.current", true},
+		{"plugins", false},
+		{"plugin-x", false},
 		{"", false},
 		{"bombastic", false},
 		{"parentheses", false},
