@@ -18,7 +18,10 @@ change behaviour.
   or the build header) already holds `-i`, `--interactive` or
   `--no-server`, that flag is passed instead, since Mill stops when it is
   given two different ones; before, jvmup's plugin run failed on such a
-  build (#81).
+  build. On Windows the flag follows `--ticker false`, since `mill.bat`
+  turns the commas of task selectors into spaces when a flag comes first;
+  Mill 1.0.0 to 1.0.4, which read it only in front, run there with their
+  daemon as before (#81).
 
 ### Changed
 

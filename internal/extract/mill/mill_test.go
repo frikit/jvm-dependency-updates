@@ -443,3 +443,34 @@ func TestNoDaemonFlag(t *testing.T) {
 		})
 	}
 }
+
+// The flag for running without a daemon comes first, except on Windows,
+// where it follows --ticker false for Mill 1.0.5 and later and is left out
+// for older ones (#81).
+func TestTaskArgs(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-opts": "-i\n"})
+	for _, tc := range []struct {
+		goos, version, dir, want string
+	}{
+		{"linux", "1.4.1", "", "--no-daemon --ticker false resolve __"},
+		{"darwin", "1.0.0", dir, "-i --ticker false resolve __"},
+		{"windows", "1.4.1-native", "", "--ticker false --no-daemon resolve __"},
+		{"windows", "1.0.5", dir, "--ticker false -i resolve __"},
+		{"windows", "1.0.4-jvm", "", "--ticker false resolve __"},
+		{"windows", "1.0.0", dir, "--ticker false resolve __"},
+		{"windows", "", "", "--no-daemon --ticker false resolve __"},
+	} {
+		saved := hostOS
+		hostOS = tc.goos
+		d := tc.dir
+		if d == "" {
+			d = t.TempDir()
+		}
+		got := strings.Join(taskArgs(d, tc.version, "resolve", "__"), " ")
+		hostOS = saved
+		if got != tc.want {
+			t.Errorf("%s %s: %q, want %q", tc.goos, tc.version, got, tc.want)
+		}
+	}
+}

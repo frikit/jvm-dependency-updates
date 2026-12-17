@@ -38,6 +38,24 @@ func scriptedMill(args []string) int {
 		fmt.Fprintln(f, strings.Join(args, " "))
 		f.Close()
 	}
+	if os.Getenv("JVMUP_FAKE_BAT") == "1" {
+		args = millBat(args)
+	}
+	// Mill reads the flag that runs it without a daemon after --ticker
+	// false too, and an old Mill on Windows gets none (see taskArgs); the
+	// answers are found with --no-daemon in front.
+	if len(args) > 2 && args[0] == "--ticker" {
+		if slices.Contains(daemonFree, args[2]) {
+			args = append([]string{args[2], args[0], args[1]}, args[3:]...)
+		} else {
+			args = append([]string{"--no-daemon"}, args...)
+		}
+	}
+	// A selector that lost its commas is a parse error, as in Mill.
+	if i := slices.Index(args, "showNamed"); i >= 0 && i+1 < len(args) && strings.Contains(args[i+1], " ") {
+		fmt.Fprintf(os.Stderr, "[error] showNamed Parsing exception Position 1:1, found %q\n", args[i+1])
+		return 1
+	}
 	name := ""
 	rest := strings.Join(args, " ")
 	switch {
@@ -81,6 +99,21 @@ func scriptedMill(args []string) int {
 	fmt.Fprintln(os.Stderr, "[info] compiling")
 	os.Stdout.Write(data)
 	return 0
+}
+
+// millBat passes args on as mill.bat (1.0.0 to 1.4.1) does when the first
+// one is a flag for running without a daemon: it reads the others again
+// with for /f "tokens=1*" %%a in ("%*"), where cmd.exe makes a space of each
+// ',', ';' and '=' in them, since jvmup quotes every argument.
+func millBat(args []string) []string {
+	if len(args) == 0 || !slices.Contains(daemonFree, args[0]) {
+		return args
+	}
+	out := []string{args[0]}
+	for _, a := range args[1:] {
+		out = append(out, strings.NewReplacer(",", " ", ";", " ", "=", " ").Replace(a))
+	}
+	return out
 }
 
 // fakePlugin plays jvmup's plugin: it checks that the plugin's repository
@@ -536,6 +569,49 @@ func TestMillVersionThatRuns(t *testing.T) {
 			}
 			if n := slices.Index(callsOf(t, calls), "-i --version"); (n >= 0) != (tc.probes > 0) {
 				t.Errorf("calls %q", callsOf(t, calls))
+			}
+		})
+	}
+}
+
+// On Windows the flag for running without a daemon comes after --ticker
+// false, so that mill.bat does not turn the commas of a selector into
+// spaces (#81); Mill 1.0.0 to 1.0.4, which cannot read it there, run with
+// their daemon. Elsewhere it stays in front.
+func TestExtractThroughMillBat(t *testing.T) {
+	t.Setenv("JVMUP_FAKE_BAT", "1")
+	for _, tc := range []struct {
+		goos, version string
+		show          string // the showNamed call
+		warning       bool
+	}{
+		{"windows", "1.4.1", "--ticker false --no-daemon showNamed {", false},
+		{"windows", "1.0.5-native", "--ticker false --no-daemon showNamed {", false},
+		{"windows", "1.0.4", "--ticker false showNamed {", false},
+		{"windows", "1.0.0-jvm", "--ticker false showNamed {", false},
+		// The order of the other systems' launchers, which keep the
+		// arguments as they are; mill.bat breaks the selector.
+		{"linux", "1.4.1", "--no-daemon --ticker false showNamed {", true},
+	} {
+		t.Run(tc.goos+" "+tc.version, func(t *testing.T) {
+			saved := hostOS
+			hostOS = tc.goos
+			t.Cleanup(func() { hostOS = saved })
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{"build.mill": "package build\n"})
+			bin, calls := scripted(t, map[string]string{
+				"version": "Mill Build Tool version " + tc.version + "\n",
+				"resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`,
+			})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(p.Warnings) > 0 && strings.HasPrefix(p.Warnings[0], "Mill task listing failed"); got != tc.warning {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+			if !slices.ContainsFunc(callsOf(t, calls), func(c string) bool { return strings.HasPrefix(c, tc.show) }) {
+				t.Errorf("no call %q in %q", tc.show, callsOf(t, calls))
 			}
 		})
 	}

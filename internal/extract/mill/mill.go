@@ -25,6 +25,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	jvmversion "github.com/frikit/jvm-dependency-updates/internal/version"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
@@ -115,9 +116,8 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, fmt.Errorf("Mill %s does not read %s (%s); rename it to build.mill", version, name, where)
 		}
 	}
-	daemonFlag := noDaemon(dir)
 	run := func(args ...string) (map[string]json.RawMessage, error) {
-		stdout, stderr, err := runMill(ctx, dir, bin, log, append([]string{daemonFlag, "--ticker", "false"}, args...)...)
+		stdout, stderr, err := runMill(ctx, dir, bin, log, taskArgs(dir, version, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
@@ -133,7 +133,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// whole showNamed call.
 	var warnings []string
 	values, err := func() (map[string]json.RawMessage, error) {
-		paths, err := resolveTasks(ctx, bin, dir, log)
+		paths, err := resolveTasks(ctx, bin, dir, version, log)
 		if err != nil {
 			return nil, err
 		}
@@ -424,6 +424,38 @@ func noDaemon(dir string) string {
 	return daemonFree[0]
 }
 
+// hostOS is the system jvmup runs on; tests replace it.
+var hostOS = runtime.GOOS
+
+// taskArgs are the arguments of a Mill task run in dir with the Mill
+// version that runs: noDaemon's flag, --ticker false, then args.
+//
+// On Windows the flag comes after --ticker false. mill.bat (1.0.0 to
+// 1.4.1) keeps a first -i, --interactive, --no-server or --no-daemon in
+// front of the -D it adds by reading the rest of its arguments again,
+//
+//	for /f "tokens=1*" %%a in ("%*") do (
+//	  set "MILL_PARAMS=%%b"
+//	)
+//
+// and in there cmd.exe turns each ',', ';' and '=' of the arguments, which
+// jvmup quotes, into a space: the selector {a,b} reaches Mill as "{a b}".
+// Mill 1.0.5 and later read the flag in any place. Mill 1.0.0 to 1.0.3
+// refuse it there ("must be passed in as the first argument") and 1.0.4
+// starts its daemon anyway (checked), so on Windows those versions run with
+// their daemon. An unknown version gets the flag first.
+func taskArgs(dir, version string, args ...string) []string {
+	flag := noDaemon(dir)
+	if hostOS != "windows" || version == "" {
+		return append([]string{flag, "--ticker", "false"}, args...)
+	}
+	lead := []string{"--ticker", "false"}
+	if v := strings.TrimSuffix(strings.TrimSuffix(version, "-native"), "-jvm"); jvmversion.Compare(v, "1.0.5") >= 0 {
+		lead = append(lead, flag)
+	}
+	return append(lead, args...)
+}
+
 // millOpts are the options of every place Mill's launcher reads mill-opts
 // from (it takes the first that exists): .mill-opts and .config/mill-opts,
 // one per line, and the mill-opts entry, a string or a list, of
@@ -475,8 +507,8 @@ func millOpts(dir string) []string {
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
-func resolveTasks(ctx context.Context, bin, dir string, log *heldLog) ([]string, error) {
-	stdout, stderr, err := runMill(ctx, dir, bin, log, noDaemon(dir), "--ticker", "false", "resolve", "__")
+func resolveTasks(ctx context.Context, bin, dir, version string, log *heldLog) ([]string, error) {
+	stdout, stderr, err := runMill(ctx, dir, bin, log, taskArgs(dir, version, "resolve", "__")...)
 	if err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
 	}

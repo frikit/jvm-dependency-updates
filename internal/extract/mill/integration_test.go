@@ -76,6 +76,10 @@ func TestIntegrationKeepsRunningDaemon(t *testing.T) {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
 	dir := fixture(t, "mill-java")
+	// The daemon must outlive the export, which takes minutes on a Windows
+	// runner: the tests' own minute without a client (testcache) is too
+	// short. The test's cleanup stops it.
+	t.Setenv("MILL_SERVER_TIMEOUT_MILLIS", "1800000")
 	runWithDaemon(t, dir)
 	before := daemonProcess(t, dir)
 	if before == "" {
