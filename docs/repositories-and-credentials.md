@@ -230,7 +230,15 @@ corp.pass-on-redirect=false
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
   resolve with coursier, an entry goes as coursier sends it: not with the
   first request, but again after a 4xx that may ask for credentials, for
-  a realm-bound entry only after a Basic challenge for that realm. A 408
+  a realm-bound entry only after a Basic challenge for that realm. Which
+  entry goes is picked for each request, as coursier does: the first
+  entry for the URL without a realm, held back until that URL asks; when
+  the host has none, the first for the realm the challenge names. So a
+  host with an entry without a realm and one for realm `R` gets the one
+  without a realm, also when it asks for `R`, and a host with entries for
+  `R1` and `R2` that asks for `R2` gets the `R2` one (checked with
+  scala-cli 1.20.0 and Mill 1.4.1 against a local server; see
+  [redirects](#redirects) for the hosts of a redirect chain). A 408
   or 429 is one with coursier before 2.1.26 (Mill before 1.3.0, scala-cli
   before 1.18.0, sbt 1.x, rules_jvm_external), and is retried without them
   from 2.1.26 (checked with scala-cli 1.19.0 against a local server: a 404
@@ -696,18 +704,30 @@ own `update` sends: the `credentials` of `ThisBuild`, the root project and
 each project, including entries added in build code, `Credentials(file)`
 files (a missing or unreadable file is skipped, with sbt's own warning),
 `SBT_CREDENTIALS`, global settings in `~/.sbt/<version>/` and the
-meta-build's (`project/*.sbt`). They are matched by host, like sbt's credentials
-files, and held back as sbt's coursier does: the first request goes
-without them, and they are sent when the repository answers with a 4xx
-that may ask for them; with a realm, only when that answer is a Basic
+meta-build's (`project/*.sbt`), one per host and realm, as sbt keeps
+them (the same user and password for two realms are two entries). sbt's
+coursier takes them as coursier takes its own entries, and so does jvmup:
+they are matched by host, over HTTP too, and held back: the first request
+goes without them, and they are sent when the repository answers with a
+4xx that may ask for them; with a realm, only when that answer is a Basic
 challenge for exactly that realm. sbt 1.x (coursier before 2.1.26) also
 sends them after a 408 or 429; sbt 2 retries those without them (checked
 against a local server with sbt 1.11.7 and 2.1.3, which sent them over
-HTTP as well). When a host has several, the one without a realm, else the
-first realm in alphabetical order, is used. sbt also
+HTTP as well). The entry is picked for each request, by the URL that asks
+and its realm: the host's entry without a realm when it has one, else the
+one for the realm of the challenge, and after a redirect the entry of the
+new host (see [redirects](#redirects); checked with sbt 1.11.7 and 2.1.3
+against a local server: a host with entries for realms `R1` and `R2` that
+asks for `R2` gets the `R2` one). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
-[Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)).
+[Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)):
+only after a 401, through the JDK, with the entry for the host that asks
+and exactly the realm of its challenge, else the host's entry without a
+realm (sbt's Ivy falls back to it); an entry for a realm answers no
+challenge without one, and an entry whose host has a port matches no
+host, as the JDK names the host without it (checked with sbt 1.11.7
+against a local server).
 The plugins follow the meta-build's own `useCoursier`: a
 `useCoursier := false` in `build.sbt` does not reach `project/`, so sbt
 resolves the plugins with coursier unless `project/*.sbt` sets it too
@@ -1262,10 +1282,20 @@ Wagon, sends them on to the other host; jvmup does not follow that). A coursier 
 with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
 `https-only=false`), and a coursier entry that matches the new host is used
 there, as coursier does. For a tool that resolves with coursier (Mill,
-scala-cli, bleep, Pants, Bazel's coursier resolver) that entry waits for
-the new location to ask for credentials, as coursier's own entries do, and
-the entry for that location and its realm then goes to it, also in place
-of build credentials the redirect drops. Mill's and bleep's credentials are dropped on any
+scala-cli, bleep, Pants, Bazel's coursier resolver) and for sbt with its
+own credentials, jvmup follows the redirects one at a time and picks the
+credentials at each, as coursier does: at a redirect, the first entry for
+the new location without a realm takes the place of what was sent,
+held back until that location asks (an entry for the same host is picked
+again and waits too); at a challenge, the entry in hand goes, or else the
+one for that location and its realm. So in a chain from host A, which
+asks for its entry and redirects, to host B, which asks for its own, each
+gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
+2.1.3 against a local server, also for a chain back to A). Like
+coursier, jvmup does not follow a redirect from `https://` to `http://`
+for these tools: the lookup fails. sbt sends none
+of coursier's entries there either. sbt's Ivy answers each 401 of a chain
+with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
 on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
@@ -1326,7 +1356,11 @@ check the build itself rather than the saved model. When jvmup has such
 credentials for the repository (from any source above, or those of a
 `settings.xml` mirror that stands in for it), the lookup may succeed with
 them, so there is no such reason: a dependency the repository lacks is
-missing. Where the lookups put the query is
+missing. Some of those go only when the repository asks for them, such
+as a coursier entry or sbt credential for a realm, which goes only to a
+challenge for that realm: a lookup that finds nothing with a request that
+sent no credentials (after a redirect, the last one) fails instead (`not found, perhaps for want of
+credentials`), and the dependency is unchecked. Where the lookups put the query is
 the tool's, observed on the wire with `?access_token=T&x=1`:
 
 | Tool | The query in the URLs asked for |

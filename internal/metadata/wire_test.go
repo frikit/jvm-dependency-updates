@@ -741,11 +741,14 @@ func TestChallengeCharset(t *testing.T) {
 // An sbt build whose projects resolve with Ivy has its plugins resolved by
 // the meta-build's coursier (observed with sbt 1.11.7): the same repository
 // is asked once as each, and a mirror is read as the repository it stands
-// in for (#37).
+// in for (#37). Both hold sbt's credentials until the repository asks, and
+// answer its challenge for UTF-8 in UTF-8 (#53).
 func TestChallengeCharsetPerRepository(t *testing.T) {
-	latin1, utf8 := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
+	utf8 := wireHex(utf8Bytes, wireUser, wirePass)
 	srv, seen := wireRepo(t, `Basic realm="r", charset="UTF-8"`, utf8)
-	cred := model.Credential{Host: strings.TrimPrefix(srv.URL, "http://"), Username: wireUser, Password: wirePass, Source: "src"}
+	// sbt's Ivy matches the host name alone, so the entry names no port
+	// (#53).
+	cred := model.Credential{Host: "127.0.0.1", Username: wireUser, Password: wirePass, Source: "src", Optional: true}
 	home := t.TempDir()
 	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><mirrors><mirror><id>m</id><mirrorOf>https://elsewhere.invalid/m2</mirrorOf><url>` + srv.URL + `/m2/</url></mirror></mirrors></settings>`})
 	t.Setenv("COURSIER_MAVEN_SETTINGS", "")
@@ -756,8 +759,8 @@ func TestChallengeCharsetPerRepository(t *testing.T) {
 		mirrored      bool
 		want          [][]string
 	}{
-		{"sbt", "1.11.7", false, [][]string{{latin1}, {utf8}, {utf8}}},
-		{"a mirror", "1.13.2", true, [][]string{{latin1}, {utf8}, {utf8}}},
+		{"sbt", "1.11.7", false, [][]string{nil, {utf8}, nil, {utf8}}},
+		{"a mirror", "1.13.2", true, [][]string{nil, {utf8}, nil, {utf8}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := len(seen())

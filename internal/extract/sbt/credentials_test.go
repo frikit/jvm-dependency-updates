@@ -44,11 +44,15 @@ func TestReadCredentials(t *testing.T) {
 			{"host":"Repo.Example.com","realm":"Artifactory Realm","username":"u","password":"p"},
 			{"host":"a.example.com","realm":"","username":"v","password":""},
 			{"host":"repo.example.com","realm":"Other","username":"u","password":"p"},
+			{"host":"repo.example.com","realm":"Other","username":"u","password":"p"},
 			{"host":"","realm":"x","username":"w","password":"q"},
 			{"host":"b.example.com","realm":"x","username":"","password":"q"}
 		]`), []model.Credential{
 			cred("a.example.com", "v", "", "sbt's credentials for host a.example.com"),
 			cred("repo.example.com", "u", "p", "sbt's credentials for host repo.example.com (realm Artifactory Realm)"),
+			// The same user and password for another realm answer that realm
+			// too (#53).
+			cred("repo.example.com", "u", "p", "sbt's credentials for host repo.example.com (realm Other)"),
 		}, true},
 		{"several for a host, sorted", ptr(`[
 			{"host":"h","realm":"z","username":"u2","password":"p2"},

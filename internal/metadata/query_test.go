@@ -3,6 +3,7 @@ package metadata
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -171,6 +172,9 @@ func TestQueryCredentialDeclarationsDoNotShareLookups(t *testing.T) {
 // SendsCredentials tells whether a lookup in a repository sends
 // credentials from any source, so that a saved model's repository that
 // lost its query credentials is not taken as lacking all of them (#52).
+// An entry held back for a realm may go: whether it does depends on the
+// challenge, and the lookup that sent none says so (TestQueryLostRealm,
+// #53).
 func TestSendsCredentials(t *testing.T) {
 	home, project := t.TempDir(), t.TempDir()
 	writeFile(t, home+"/.m2/settings.xml", `<settings><servers><server><id>server-52</id><username>u</username><password>settings-pass</password></server></servers>
@@ -260,4 +264,135 @@ func TestSendsCredentialsBazelNetrc(t *testing.T) {
 			t.Errorf("%s resolver, netrc %q: %v", tc.resolver, tc.mode, got)
 		}
 	}
+}
+
+// A saved model's repository that lost its query credentials and has
+// other credentials only held back for what the repository asks: a lookup
+// that found nothing without sending any fails, so that what the
+// repository lacks is unchecked, not missing; one that sent them finds
+// nothing as usual (#53).
+func TestQueryLostRealm(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR")
+	unsetRepoEnv(t, "qc")
+	var mu sync.Mutex
+	var auth []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth = append(auth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(s.Close)
+	for _, tc := range []struct {
+		name, entry string
+		sent        bool
+	}{
+		{"an entry without a realm goes after the 404", s.URL + " u:p", true},
+		{"an entry for a realm does not", s.URL + "(Corp) u:p", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			mu.Lock()
+			auth = nil
+			mu.Unlock()
+			t.Setenv("COURSIER_CREDENTIALS", tc.entry)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1})
+			repo := model.Repository{ID: "qc", URL: s.URL + "/m2", QueryCredentials: "access_token"}
+			if !c.SendsCredentials(repo) {
+				t.Fatal("SendsCredentials: false")
+			}
+			vs, err := c.Versions(t.Context(), repo, "org.example", "absent")
+			mu.Lock()
+			sent := slices.ContainsFunc(auth, func(a string) bool { return a != "" })
+			mu.Unlock()
+			if sent != tc.sent {
+				t.Errorf("credentials sent: %v", sent)
+			}
+			failed := err != nil && strings.Contains(err.Error(), "perhaps for want of credentials") && strings.Contains(err.Error(), "access_token")
+			if failed == tc.sent || vs != nil {
+				t.Errorf("got %v, %v", vs, err)
+			}
+			// With the parameters in the build (a live export), nothing changes.
+			c = NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "qc", FromURL: s.URL + "/m2", Query: "access_token=t"}}}})
+			if vs, err := c.Versions(t.Context(), repo, "org.example", "absent"); err != nil || vs != nil {
+				t.Errorf("with the query: %v, %v", vs, err)
+			}
+		})
+	}
+}
+
+// sbt's own credentials are picked by sbt's coursier or Ivy at each
+// request, so an entry for the repository's host may go, whatever its
+// realm (#53).
+func TestSendsCredentialsSbt(t *testing.T) {
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	unsetRepoEnv(t, "corp")
+	build := &model.BuildConfig{Credentials: []model.Credential{
+		{Host: "sbt.example", Realm: "Corp", Username: "u", Password: "sbt-pass-53", Source: "sbt's credentials for host sbt.example", Optional: true}}}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: build})
+	for _, tc := range []struct {
+		repo model.Repository
+		want bool
+	}{
+		{model.Repository{ID: "corp", URL: "https://sbt.example/m2"}, true},
+		{model.Repository{ID: "corp", URL: "http://sbt.example/m2"}, true},
+		{model.Repository{ID: "corp", URL: "https://sbt.example/m2", Client: model.ClientIvy}, true},
+		{model.Repository{ID: "corp", URL: "https://other.example/m2"}, false},
+		{model.Repository{ID: "corp", URL: "https://other.example/m2", Client: model.ClientIvy}, false},
+	} {
+		if got := c.SendsCredentials(tc.repo); got != tc.want {
+			t.Errorf("%s %s: %v", tc.repo.URL, tc.repo.Client, got)
+		}
+	}
+}
+
+// The lookup counts the credentials of the request whose answer it took,
+// not those of an earlier hop, and two declarations that share a mirror do
+// not share a miss when only one of them lost its query credentials (#53).
+func TestQueryLostLastHop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS")
+	unsetRepoEnv(t, "qc", "plain")
+	notFound := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(notFound.Close)
+	t.Run("credentials on the first hop only", func(t *testing.T) {
+		fakeRetryClock(t)
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, ok := r.BasicAuth(); !ok {
+				w.Header().Set("WWW-Authenticate", "Basic")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, notFound.URL+r.URL.Path, http.StatusFound)
+		}))
+		t.Cleanup(origin.Close)
+		t.Setenv("COURSIER_CREDENTIALS", origin.URL+" u:p")
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1})
+		vs, err := c.Versions(t.Context(), model.Repository{ID: "qc", URL: origin.URL + "/m2", QueryCredentials: "access_token"}, "org.example", "absent")
+		if err == nil || !strings.Contains(err.Error(), "perhaps for want of credentials") {
+			t.Errorf("got %v, %v", vs, err)
+		}
+	})
+	t.Run("a mirror shared with a declaration that kept its query", func(t *testing.T) {
+		fakeRetryClock(t)
+		home := t.TempDir()
+		writeFiles(t, home, map[string]string{
+			"mirrors.properties": "m.from=https://a.example/m2;https://b.example/m2\nm.to=" + notFound.URL + "/m2\nm.type=maven\n"})
+		t.Setenv("COURSIER_MIRRORS", filepath.Join(home, "mirrors.properties"))
+		t.Setenv("COURSIER_CREDENTIALS", notFound.URL+"(Corp) u:p")
+		c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "mill", ToolVersion: "1.4.1", Concurrency: 1})
+		if vs, err := c.Versions(t.Context(), model.Repository{ID: "plain", URL: "https://a.example/m2"}, "org.example", "absent"); err != nil || vs != nil {
+			t.Fatalf("plain: %v, %v", vs, err)
+		}
+		qc := model.Repository{ID: "qc", URL: "https://b.example/m2", QueryCredentials: "access_token"}
+		if !c.SendsCredentials(qc) {
+			t.Skip("the mirror's entry does not count for the declaration")
+		}
+		vs, err := c.Versions(t.Context(), qc, "org.example", "absent")
+		if err == nil || !strings.Contains(err.Error(), "perhaps for want of credentials") {
+			t.Errorf("qc: %v, %v", vs, err)
+		}
+	})
 }

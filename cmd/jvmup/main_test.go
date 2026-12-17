@@ -499,4 +499,25 @@ func TestCheckModelQueryCredentialsElsewhere(t *testing.T) {
 	if st, why := status(); st != "missing" {
 		t.Errorf("with JVMUP_REPO_QC_52_*: %s (%s)", st, why)
 	}
+	// A tool that resolves with coursier holds its entries back until the
+	// repository asks, and sends one for a realm only to a challenge for
+	// that realm: a repository that answers 404 without asking gets an
+	// entry without a realm, which makes what it lacks missing, but not an
+	// entry for a realm, which leaves it unchecked (#53).
+	t.Setenv("JVMUP_REPO_QC_52_USERNAME", "")
+	t.Setenv("JVMUP_REPO_QC_52_PASSWORD", "")
+	os.Unsetenv("JVMUP_REPO_QC_52_USERNAME")
+	os.Unsetenv("JVMUP_REPO_QC_52_PASSWORD")
+	if err := os.WriteFile(path, []byte(strings.Replace(m, `"tool":"test"`, `"tool":"mill"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ entry, want, why string }{
+		{s.URL + " deployer:cs-pass-53", "missing", ""},
+		{s.URL + "(Corp) deployer:cs-pass-53", "unchecked", "repository lookup failed"},
+	} {
+		t.Setenv("COURSIER_CREDENTIALS", tc.entry)
+		if st, why := status(); st != tc.want || !strings.Contains(why, tc.why) {
+			t.Errorf("coursier entry %q: %s (%s)", strings.TrimPrefix(tc.entry, s.URL), st, why)
+		}
+	}
 }

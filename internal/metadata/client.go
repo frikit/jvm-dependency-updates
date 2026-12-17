@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -74,6 +75,10 @@ type key struct {
 	declared bool
 	// scope is the repository's credential scope (settings.scope).
 	scope credScope
+	// tracked is true for a lookup that records whether its last request
+	// sent credentials (Versions, #53), which a lookup that does not
+	// cannot answer for.
+	tracked bool
 }
 
 type lookup struct {
@@ -233,6 +238,11 @@ func (c *Client) init() {
 	}
 	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// coursier's requests follow their redirects one hop at a time
+		// (coursierHops).
+		if manual, _ := req.Context().Value(hopsKey{}).(bool); manual {
+			return http.ErrUseLastResponse
+		}
 		if len(via) >= 10 {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
@@ -281,9 +291,14 @@ func (c *Client) init() {
 			// A tool that resolves with coursier holds that entry back
 			// until the new location asks (optional = true; getOnce).
 			if sent.passOnRedirect && (scheme == "https" || scheme == "http" && !sent.httpsOnly) {
+				markSent(req.Context())
 				return w.authorize(req, sent, c.http2(req.URL))
 			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld && !scopeOf(req.Context()).mixed {
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
+				markSent(req.Context())
+			} else {
+				// The redirected request goes without credentials.
+				setSent(req.Context(), false)
 			}
 		}
 		return nil
@@ -635,10 +650,19 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 			return true
 		}
 	}
-	// coursier's entries with a realm answer the challenge that names it;
-	// a tool that resolves with coursier holds back all of them, and the
-	// ~/.netrc entries of rules_jvm_external's coursier (coursierAfter).
-	if !c.settings.noMavenSettings(eff) {
+	// A tool's coursier picks its entries for the URL that asks, also
+	// those for a realm (autoFor): whether a realm's entry goes depends on
+	// the challenge, which only the lookup sees; a lookup that found
+	// nothing without sending any credentials says so (Versions). For other
+	// tools, coursier's entries with a realm answer the challenge that names
+	// it.
+	if c.coursierLoop(eff) {
+		for _, cc := range c.settings.autoCredentials(sc) {
+			if cc.matches(u) {
+				return true
+			}
+		}
+	} else if !c.settings.noMavenSettings(eff) {
 		var entries []coursierCredential
 		if !sc.mixed {
 			entries = c.settings.coursier
@@ -686,6 +710,16 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	}
 	sc := c.settings.scope(configured.ID)
 	ctx = context.WithValue(ctx, scopeKey{}, sc)
+	// A saved model's repository whose URL lost its credential parameters
+	// leaves what it lacks unchecked unless SendsCredentials finds other
+	// credentials for it (extract.QueryReasons); whether those go may
+	// depend on what the repository asks (a realm, a 4xx). A lookup that
+	// found nothing and sent none is not taken as "not there" (#53).
+	var sentAny *atomic.Bool
+	if _, kept := c.settings.urlQuery(configured, true); configured.QueryCredentials != "" && !kept && c.SendsCredentials(configured) {
+		sentAny = new(atomic.Bool)
+		ctx = context.WithValue(ctx, sentTracker{}, sentAny)
+	}
 	mirror := ""
 	if repo != configured {
 		mirror = repo.ID
@@ -697,7 +731,7 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 	}
 	// A mirror may stand for repositories whose installs read ~/.netrc
 	// differently.
-	k := key{repoKey(repo), group, artifact, repo == configured, sc}
+	k := key{repoKey(repo), group, artifact, repo == configured, sc, sentAny != nil}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, &Error{message: err.Error(), cause: err}
@@ -725,6 +759,11 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 			<-c.slots
 			if why := c.settings.withheldFor(configured.ID); why != "" && call.err == nil && len(call.versions) == 0 {
 				call.err = &Error{message: "not found, perhaps for want of credentials: " + why}
+			}
+			if sentAny != nil && call.err == nil && len(call.versions) == 0 && !sentAny.Load() {
+				call.err = &Error{message: "not found, perhaps for want of credentials: jvmup searched repository " + configured.ID +
+					" without the credential parameters of its URL (" + configured.QueryCredentials +
+					"), which a saved model does not keep, and the repository was sent no other credentials: check the build itself"}
 			}
 		case <-ctx.Done():
 			call.err = ctx.Err()
@@ -798,7 +837,7 @@ type repoCtxKey struct{}
 // ivyJDK reports whether Ant's Ivy or Groovy Grape reads repo over the
 // JDK's HttpURLConnection.
 func (c *Client) ivyJDK(repo model.Repository) bool {
-	return repo.Client == model.ClientIvy && c.settings.noMavenSettings(repo)
+	return repo.Client == model.ClientIvy && (c.settings.noMavenSettings(repo) || c.settings.tool == "sbt")
 }
 
 // sameOrigin reports whether a and b have the same scheme, host and port,
@@ -855,11 +894,12 @@ const maxBufferedBody = 16 << 20
 
 // getOnce requests u from repository repo with its credentials. declared is
 // false when a settings.xml mirror stands in for the declared repository.
-// A 401 that names a Basic realm is retried once with a coursier entry for
-// that realm, as coursier does. Build credentials with a realm or marked
-// optional are held back from the first request and sent on a retry when
-// the repository asks for them, as coursier's CacheUrl does. hint explains a
-// 401 or 403.
+// A tool that reads repo with coursier picks its credentials at each hop of
+// redirects and challenges, as coursier does (coursierHops); for other
+// tools a 401 that names a Basic realm is retried once with a coursier entry
+// for that realm, and build credentials with a realm or marked optional are
+// held back from the first request and sent on a retry when the repository
+// asks for them. hint explains a 401 or 403.
 func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
 	ctx = context.WithValue(ctx, repoCtxKey{}, repo)
 	w := c.wire.forRepository(repo)
@@ -896,6 +936,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if cred.Password != "" {
 		redact.Credentials(cred.Username, cred.Password)
 	}
+	if c.coursierLoop(repo) {
+		resp, cred, note, err = c.coursierHops(ctx, w, u, cred, note, sc)
+		if err != nil {
+			return nil, "", err
+		}
+		u = effectiveURL(resp, u)
+		return c.answered(ctx, w, repo, u, resp, cred, note)
+	}
 	held := cred.held()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
@@ -905,16 +953,6 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
-	// The URL that answered, after any redirect. A tool that resolves
-	// with coursier drops the request's credentials at a redirect unless
-	// they pass on (CheckRedirect) and takes that URL's own coursier entry
-	// in their place (CacheUrl.scala v2.1.27).
-	asked := u
-	if resp.Request != nil && resp.Request.URL != nil {
-		asked = resp.Request.URL
-	}
-	redirected := asked.String() != u.String()
-	dropped := redirected && c.settings.coursierHeld && cred.sends() && !keptOnRedirect(cred, u, asked)
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -925,63 +963,87 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// 1.10.18 and Ivy 2.6.0). The JDK's Authenticator answers any host
 		// (IvyAuthenticator); HttpClient authenticates only a request to a
 		// host with an entry (HttpClientHandler.hasCredentialsConfigured in
-		// Ivy 2.5.3), which held && cred.ivy says.
-		challenges := resp.Header.Values("WWW-Authenticate")
-		b, basic := firstBasic(challenges)
-		realm := b.Params["realm"]
-		hc := repo.Client == model.ClientIvyHTTPClient
-		var hcChallenges map[string]Challenge
-		if hc {
-			hcChallenges = httpClientChallenges(challenges)
-			b, ok := hcChallenges["basic"]
-			realm, basic = b.Params["realm"], ok && !b.Malformed
-		}
-		if resp.StatusCode != http.StatusUnauthorized {
-			cred = server{}
-			break
-		}
-		at := effectiveURL(resp, u)
-		ic, ok, realms := c.settings.ivyFor(at, realm)
-		if !cred.sends() && len(realms) == 0 {
-			// No entry for the host that asks: nothing to send or say.
-			break
-		}
-		if !cred.sends() {
-			cred.source = "Ivy's credentials for " + at.Hostname()
-		}
-		digestNote := fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
-		if digest, isDigest := hcChallenges["digest"]; hc && isDigest {
-			// HttpClient takes the first scheme in Digest, Basic order that
-			// has an entry (AuthenticationStrategyImpl.select in HttpClient
-			// 4.5) and falls back to Basic when it cannot answer Digest; a
-			// Digest challenge it cannot read at all (no parameters,
-			// DigestScheme.processChallenge) ends the authentication.
-			_, digestEntry, _ := c.settings.ivyFor(at, digest.Params["realm"])
-			if !basic || digest.Malformed || len(digest.Params) == 0 || digestEntry && httpClientDigest(digest) {
+		// Ivy 2.5.3), which held && cred.ivy says. sbt's Ivy answers with
+		// sbt's credentials, for the realm or else without one (ivyFor),
+		// also per host after a redirect (observed with sbt 1.11.7) (#53).
+		// The JDK answers each 401 of a redirect chain: a host after the
+		// first gets its own entry (observed with sbt 1.11.7: A's entry,
+		// a redirect to B, B's entry).
+		w0 := w
+		for hops := 0; ; hops++ {
+			challenges := resp.Header.Values("WWW-Authenticate")
+			b, basic := firstBasic(challenges)
+			realm := b.Params["realm"]
+			hc := repo.Client == model.ClientIvyHTTPClient
+			var hcChallenges map[string]Challenge
+			if hc {
+				hcChallenges = httpClientChallenges(challenges)
+				b, ok := hcChallenges["basic"]
+				realm, basic = b.Params["realm"], ok && !b.Malformed
+			}
+			if resp.StatusCode != http.StatusUnauthorized {
+				cred = server{}
+				break
+			}
+			at := effectiveURL(resp, u)
+			ic, ok, realms := c.settings.ivyFor(at, realm)
+			if !cred.sends() && len(realms) == 0 {
+				// No entry for the host that asks: nothing to send or say.
+				break
+			}
+			if !cred.sends() {
+				cred.source = "Ivy's credentials for " + at.Hostname()
+				if c.settings.tool == "sbt" {
+					cred.source = "sbt's credentials for host " + at.Hostname()
+				}
+			}
+			digestNote := fmt.Sprintf("credentials from %s not sent: the repository offers Digest authentication, which Ivy uses rather than Basic and jvmup cannot send", cred.source)
+			if digest, isDigest := hcChallenges["digest"]; hc && isDigest {
+				// HttpClient takes the first scheme in Digest, Basic order that
+				// has an entry (AuthenticationStrategyImpl.select in HttpClient
+				// 4.5) and falls back to Basic when it cannot answer Digest; a
+				// Digest challenge it cannot read at all (no parameters,
+				// DigestScheme.processChallenge) ends the authentication.
+				_, digestEntry, _ := c.settings.ivyFor(at, digest.Params["realm"])
+				if !basic || digest.Malformed || len(digest.Params) == 0 || digestEntry && httpClientDigest(digest) {
+					note, cred = digestNote, server{}
+					break
+				}
+			} else if _, isDigest := firstScheme(challenges, "digest"); !hc && isDigest && basic {
+				// The JDK picks Digest whatever its entries, and sent nothing
+				// (observed with Ivy 2.6.0).
 				note, cred = digestNote, server{}
 				break
 			}
-		} else if _, isDigest := firstScheme(challenges, "digest"); !hc && isDigest && basic {
-			// The JDK picks Digest whatever its entries, and sent nothing
-			// (observed with Ivy 2.6.0).
-			note, cred = digestNote, server{}
-			break
-		}
-		if !basic || !ok {
-			note = ivyNote(cred, realms, realm, basic)
+			if !basic || !ok {
+				note = ivyNote(cred, realms, realm, basic, c.settings.tool == "sbt")
+				cred = server{}
+				break
+			}
+			cred = ic
+			// Each challenge says its own charset.
+			w = w0
+			if utf, changed := w0.followChallenge(cred, challenges); changed {
+				w = utf
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, at, cred); err != nil {
+				return nil, "", err
+			}
+			u = at
+			if repo.Client != model.ClientIvy || hops >= maxCoursierHops || resp.StatusCode != http.StatusUnauthorized {
+				break
+			}
+			// Another URL (after a redirect) that asks again is answered
+			// again, unless the answer would be the same: the same host,
+			// port and realm.
+			nb, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
+			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && nb.Params["realm"] == realm {
+				break
+			}
 			cred = server{}
-			break
 		}
-		cred = ic
-		if utf, changed := w.followChallenge(cred, challenges); changed {
-			w = utf
-		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		if resp, err = c.send(ctx, w, at, cred); err != nil {
-			return nil, "", err
-		}
-		u = at
 	case held && cred.afterBasic:
 		// URL userinfo for Leiningen, the Clojure CLI and JBang
 		// (wire.userinfoAfterBasic) and ~/.netrc for Bazel's maven and
@@ -1021,7 +1083,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			return nil, "", err
 		}
 		u = at
-	case held && !dropped:
+	case held:
 		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
 		realm := b.Params["realm"]
 		if !c.asksForCredentials(resp.StatusCode) {
@@ -1038,35 +1100,6 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		if resp, err = c.send(ctx, w, u, cred); err != nil {
 			return nil, "", err
 		}
-	case (!cred.sends() || dropped) && c.settings.coursierHeld:
-		// coursier's own credentials, held back by a tool that resolves
-		// with coursier. After a redirect, coursier picks them for the
-		// URL that asks, an entry without a realm first (taken at the
-		// redirect), and asks that URL again (CacheUrl.scala v2.1.27).
-		if dropped {
-			cred = server{}
-		}
-		if !c.asksForCredentials(resp.StatusCode) {
-			break
-		}
-		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
-		cc, ok := c.settings.coursierAfter(asked, b.Params["realm"], sc)
-		if redirected && !sc.mixed {
-			if rc, found := c.settings.coursierFor(asked, ""); found {
-				cc, ok = rc, true
-			}
-		}
-		if ok {
-			if cc.Password != "" {
-				redact.Credentials(cc.Username, cc.Password)
-			}
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-			resp.Body.Close()
-			if resp, err = c.send(ctx, w, asked, cc); err != nil {
-				return nil, "", err
-			}
-			cred = cc
-		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
 		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
 		if realm := b.Params["realm"]; realm != "" && !sc.mixed {
@@ -1080,6 +1113,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 		}
 	}
+	return c.answered(ctx, w, repo, u, resp, cred, note)
+}
+
+// answered finishes getOnce for the response resp to u, after cred was
+// sent (none when it does not send): the JDK and sbt's Ivy are asked
+// again in UTF-8 when the challenge asks for it, and hint explains a 401,
+// 403 or 407.
+func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u *url.URL, resp *http.Response, cred server, note string) (_ *http.Response, hint string, err error) {
 	// The JDK and sbt's Ivy answer a challenge for UTF-8 with UTF-8.
 	if resp.StatusCode == http.StatusUnauthorized && cred.sends() {
 		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate")); changed {
@@ -1123,6 +1164,155 @@ func keptOnRedirect(cred server, u, to *url.URL) bool {
 	return cred.passOnRedirect && (scheme == "https" || scheme == "http" && !cred.httpsOnly)
 }
 
+// hopsKey marks the requests of coursierHops, whose redirects net/http
+// leaves to it.
+type hopsKey struct{}
+
+// coursierLoop reports whether the tool reads repository repo with
+// coursier's own requests (CacheUrl): a tool that resolves with coursier,
+// and sbt for a repository it does not read through Ivy; not
+// sbt-scalafmt's scalafmt-dynamic, whose credentials are keyed to its
+// repositories.
+func (c *Client) coursierLoop(repo model.Repository) bool {
+	return (c.settings.coursierHeld || c.settings.tool == "sbt") && repo.Client == ""
+}
+
+// maxCoursierHops is coursier's default maxRedirections, which counts the
+// requests after a redirect and those after a 4xx.
+const maxCoursierHops = 20
+
+// coursierHops requests u as coursier's CacheUrl.urlConnectionMaybePartial
+// (v2.1.27, L504-581) does, one hop at a time, and returns the last
+// response, the credentials sent with it (none when it went without) and
+// a note on credentials held back. auth is the repository's own
+// authentication; without one, the tool's first coursier credential for u
+// without a realm (autoFor), held back until u asks. At each hop:
+//
+//   - credentials go when they are not held back and have no realm or the
+//     realm of the challenge that asked;
+//   - at a redirect, they go on only when they pass on (keptOnRedirect),
+//     else the first credential for the new URL without a realm takes
+//     their place, held back, and the realm is forgotten;
+//   - at a 4xx that may ask for credentials (asksForCredentials), the
+//     credentials in hand go, or else the first for the URL without a
+//     realm or with the challenge's realm, unless that would send the
+//     same request again.
+//
+// So each host of a redirect chain gets its own entry, and one realm of a
+// host with several gets its own. Observed with scala-cli 1.20.0 and Mill
+// 1.4.1 (COURSIER_CREDENTIALS) and sbt 1.11.7 and 2.1.3 (sbt's
+// credentials) against a logging repository (#53).
+func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
+	ctx = context.WithValue(ctx, hopsKey{}, true)
+	if !auth.sends() {
+		auth, _ = c.settings.autoFor(u, "", sc)
+	}
+	realm, realmKnown := "", false
+	for hops := 0; ; hops++ {
+		sent = server{}
+		if auth.sends() && !auth.optional && (auth.realm == "" || realmKnown && auth.realm == realm) {
+			sent = auth
+		}
+		if sent.Password != "" {
+			redact.Credentials(sent.Username, sent.Password)
+		}
+		if resp, err = c.send(ctx, w, u, sent); err != nil {
+			return nil, server{}, "", err
+		}
+		if to, ok := redirectTarget(resp, u); ok {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if hops >= maxCoursierHops {
+				return nil, server{}, "", errors.New("too many redirects")
+			}
+			if !auth.sends() || !keptOnRedirect(auth, u, to) {
+				auth, _ = c.settings.autoFor(to, "", sc)
+			}
+			u, realm, realmKnown = to, "", false
+			continue
+		}
+		if !c.asksForCredentials(resp.StatusCode) {
+			return resp, sent, note, nil
+		}
+		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
+		asked := b.Params["realm"]
+		next := auth
+		if !next.sends() {
+			next, _ = c.settings.autoFor(u, asked, sc)
+		}
+		next.optional = false
+		// coursier's nothingLeftToTry: the same credentials as before, which
+		// the repository has already seen with its realm.
+		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
+		stop := same && (!auth.sends() || asked == "" || realmKnown && realm == asked)
+		if !stop && hops >= maxCoursierHops {
+			// coursier's maxRedirections counts these retries too.
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			return nil, server{}, "", errors.New("too many redirects")
+		}
+		if stop {
+			if sent.sends() {
+				return resp, sent, note, nil
+			}
+			if auth.sends() && auth.realm != "" && auth.realm != asked {
+				note = heldNote(auth, asked)
+			} else if !auth.sends() {
+				for _, cc := range c.settings.autoCredentials(sc) {
+					if cc.realm != "" && cc.realm != asked && cc.matches(u) {
+						note = heldNote(server{source: cc.source, realm: cc.realm}, asked)
+						break
+					}
+				}
+			}
+			return resp, sent, note, nil
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		auth, realm, realmKnown = next, asked, asked != ""
+	}
+}
+
+// redirectTarget returns where resp, the answer to u, redirects, as
+// coursier follows it: a 301, 302, 303, 304, 307 or 308 with a Location
+// on http or https (CacheUrl.redirectTo), but not from https to http, which
+// coursier's FileCache does not follow (followHttpsToHttpRedirections is
+// false; none of the tools sets it): the 3xx is then the answer.
+func redirectTarget(resp *http.Response, u *url.URL) (*url.URL, bool) {
+	switch resp.StatusCode {
+	case 301, 302, 303, 304, 307, 308:
+	default:
+		return nil, false
+	}
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return nil, false
+	}
+	to, err := u.Parse(loc)
+	if err != nil || to.Scheme != "http" && to.Scheme != "https" || strings.EqualFold(u.Scheme, "https") && to.Scheme == "http" {
+		return nil, false
+	}
+	to.Fragment, to.RawFragment = "", ""
+	return to, true
+}
+
+// sentTracker records whether the last request of a lookup sent
+// credentials (markSent), the one whose answer the lookup took.
+type sentTracker struct{}
+
+// markSent records in ctx's sentTracker, if any, that credentials went.
+func markSent(ctx context.Context) {
+	setSent(ctx, true)
+}
+
+// setSent records in ctx's sentTracker, if any, whether the last request
+// sent credentials.
+func setSent(ctx context.Context, sent bool) {
+	if t, ok := ctx.Value(sentTracker{}).(*atomic.Bool); ok {
+		t.Store(sent)
+	}
+}
+
 // send requests u with cred encoded as w says. A repository that answers
 // over HTTP/1.1 where jvmup took the JDK's HttpClient to use HTTP/2 is asked
 // again with the header values the JDK sends over HTTP/1.1, and from then
@@ -1159,6 +1349,7 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 	if err := w.authorize(req, cred, h2); err != nil {
 		return nil, err
 	}
+	setSent(ctx, cred.sends() || cred.extraAuthorization != "" || req.Header.Get("Authorization") != "")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// net/http wraps errors with the requested URL (possibly containing secrets).
@@ -1193,7 +1384,7 @@ func heldNote(cred server, realm string) string {
 
 // ivyNote explains Ivy credentials that were not sent: no entry of the
 // host has the challenge's realm. Realms are not secrets.
-func ivyNote(cred server, realms []string, realm string, basic bool) string {
+func ivyNote(cred server, realms []string, realm string, basic, sbt bool) string {
 	quoted := make([]string, len(realms))
 	for i, r := range realms {
 		quoted[i] = strconv.Quote(r)
@@ -1208,7 +1399,11 @@ func ivyNote(cred server, realms []string, realm string, basic bool) string {
 	case basic:
 		asked = fmt.Sprintf("asked for realm %q", realm)
 	}
-	return fmt.Sprintf("credentials from %s not sent: Ivy sends an entry only for exactly the realm of the challenge; the entries for this host are for %s and the repository %s", cred.source, strings.Join(quoted, ", "), asked)
+	rule := "Ivy sends an entry only for exactly the realm of the challenge"
+	if sbt {
+		rule = "sbt's Ivy sends the entry for exactly the realm of the challenge, else the host's entry without a realm"
+	}
+	return fmt.Sprintf("credentials from %s not sent: %s; the entries for this host are for %s and the repository %s", cred.source, rule, strings.Join(quoted, ", "), asked)
 }
 
 func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool, group, artifact string) ([]string, error) {
