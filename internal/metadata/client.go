@@ -256,7 +256,9 @@ func (c *Client) init() {
 		if manual, _ := req.Context().Value(hopsKey{}).(bool); manual {
 			return http.ErrUseLastResponse
 		}
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) {
+		// Ivy over the JDK counts its redirects across the 401s it
+		// answers (jdkHop); other clients each request's own.
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -1090,6 +1092,9 @@ const maxBufferedBody = 16 << 20
 // asks for them. hint explains a 401 or 403.
 func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (resp *http.Response, hint string, err error) {
 	ctx = context.WithValue(ctx, repoCtxKey{}, repo)
+	if repo.Client == model.ClientIvy {
+		ctx = withJDKHops(ctx)
+	}
 	w := c.wire.forRepository(repo)
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none
@@ -1228,6 +1233,13 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			if !basic || !ok {
 				note = ivyNote(cred, realms, realm, basic, c.settings.tool == "sbt")
+				cred = server{}
+				break
+			}
+			if !jdkHop(ctx, c.maxRedirects(repo)) {
+				// The JDK's redirect budget ran out: the 401 stays the
+				// answer (#97).
+				note = fmt.Sprintf("credentials from %s not sent: the JDK counts each 401 it answers as a redirect, and the redirect limit (http.maxRedirects, %d) ran out first", cred.source, c.maxRedirects(repo))
 				cred = server{}
 				break
 			}

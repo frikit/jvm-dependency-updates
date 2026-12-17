@@ -1014,9 +1014,17 @@ own, and jvmup sends it the same way: see
   by jvmup too (observed with Ant 1.10.15 and Ivy 2.5.3 on JDK 21, also
   for a relative `Location`); over HttpClient it is not. Over the JDK, the
   20th redirect of a chain fails, or the `http.maxRedirects`th when the
-  tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`
-  for Ant); jvmup stops there too, for every repository read through Ivy,
-  and at the 10th for other clients. A `305 Use Proxy` is answered as the
+  tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning; sbt's JVM
+  as the export reads it); jvmup stops there too, for every repository
+  read through Ivy, and at the 10th for other clients. Each 401 the JDK
+  answers counts as one more redirect in the same budget: when it would be
+  the last, the 401 stays the answer and no credentials go (observed with
+  JDK 21 and `-Dhttp.maxRedirects=3`: a redirect and a 401 send them, two
+  redirects and a 401 do not). The limit and the 305 below hold for Ant,
+  sbt's Ivy and Groovy Grape alike (observed with Ant 1.10.15 and Ivy
+  2.5.3, sbt 1.11.7 with `useCoursier := false`, and Groovy 6.0.1 with Ivy
+  2.6.0). A `305 Use Proxy` is answered as the
   JDK answers it, and counts as a redirect: the same request goes once
   more, to the host and port of its `Location` (80 or 443 without one; a
   relative `Location` names the repository), over http as it would go to
@@ -2006,6 +2014,10 @@ jvmup uses the proxy the build tool would use:
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
   `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
+  * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
+    the command line of its JVM, so it wins (observed with Ant 1.10.15 and
+    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` set in
+    `~/.antrc` or `ant.conf` is not seen;
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;

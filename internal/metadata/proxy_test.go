@@ -195,6 +195,31 @@ func TestJVMProxyProperties(t *testing.T) {
 	}
 }
 
+// Ant's JVM gets ANT_OPTS on its command line, after JDK_JAVA_OPTIONS and
+// JAVA_TOOL_OPTIONS: the later wins (observed with Ant 1.10.15 and Ivy
+// 2.5.3 on JDK 21, for http.maxRedirects and http.proxyHost) (#97).
+func TestAntJVMProperties(t *testing.T) {
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-Dhttp.maxRedirects=3 -Dhttp.proxyHost=tool.example",
+		"JDK_JAVA_OPTIONS":  "-Dhttp.maxRedirects=4 -Dhttp.proxyPort=1",
+		"ANT_OPTS":          `-Xmx1g -Dhttp.maxRedirects=25 -Dhttp.nonProxyHosts="a.example|b.example"`,
+	}
+	props := jvmProxyProperties("ant", t.TempDir(), t.TempDir(), func(k string) string { return env[k] })
+	for k, want := range map[string]jvmProperty{
+		"http.maxRedirects":  {"25", "ANT_OPTS"},
+		"http.proxyHost":     {"tool.example", "JAVA_TOOL_OPTIONS"},
+		"http.proxyPort":     {"1", "JDK_JAVA_OPTIONS"},
+		"http.nonProxyHosts": {"a.example|b.example", "ANT_OPTS"},
+	} {
+		if props[k] != want {
+			t.Errorf("%s: %v, want %v", k, props[k], want)
+		}
+	}
+	if got := jdkRedirectLimit(props); got != 25 {
+		t.Errorf("redirect limit %d", got)
+	}
+}
+
 // Mill's launcher gives the JVM that resolves JDK_JAVA_OPTIONS and
 // JAVA_OPTS through JDK_JAVA_OPTIONS, and .mill-jvm-opts on its command
 // line; the JVM launcher adds its own system properties after them (checked

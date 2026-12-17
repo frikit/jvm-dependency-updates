@@ -57,6 +57,36 @@ func (c *Client) maxRedirects(repo model.Repository) int {
 	return 10
 }
 
+// jdkHopsKey holds, in the context of one lookup by Ivy over the JDK, the
+// count of the redirects it followed and the 401s it answered so far.
+type jdkHopsKey struct{}
+
+// withJDKHops gives ctx a fresh count (jdkHop).
+func withJDKHops(ctx context.Context) context.Context {
+	return context.WithValue(ctx, jdkHopsKey{}, new(int))
+}
+
+// jdkHop takes one step of the JDK's redirect budget, if ctx has one: it
+// reports false, taking nothing, when max steps are already used up or
+// this one would use the last. HttpURLConnection counts a 401 it answers
+// with its Authenticator as a redirect, in one budget with the redirects
+// of the same request, and stops when the count reaches http.maxRedirects:
+// a redirect then fails ("Server redirected too many times"), and a 401
+// stays the answer (getResponseCode gives 401). Observed with JDK 21 and
+// -Dhttp.maxRedirects=3: two redirects and a 401 end at the 401 without
+// credentials sent, one redirect and a 401 send them (#97).
+func jdkHop(ctx context.Context, max int) bool {
+	n, ok := ctx.Value(jdkHopsKey{}).(*int)
+	if !ok {
+		return true
+	}
+	if *n+1 >= max {
+		return false
+	}
+	*n++
+	return true
+}
+
 // useProxyKey holds, in the context of the request that follows a 305 Use
 // Proxy, the host:port it goes to.
 type useProxyKey struct{}

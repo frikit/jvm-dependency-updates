@@ -297,7 +297,8 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 
 // jvmProxyProperties returns the JVM system properties the build tool's JVM
 // starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool
-// that runs on a JVM, and the options files and variables of sbt (with its
+// that runs on a JVM, and the options files and variables of Ant
+// (JDK_JAVA_OPTIONS, ANT_OPTS), sbt (with its
 // global sbtopts), Mill, scala-cli, Gradle (with org.gradle.jvmargs and
 // systemProp.* properties) and rules_jvm_external's coursier
 // (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
@@ -344,6 +345,15 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JAVA_TOOL_OPTIONS")
 	}
 	switch tool {
+	case "ant":
+		// Ant's launcher script runs java with ANT_OPTS on its command
+		// line, after the java launcher's JDK_JAVA_OPTIONS: ANT_OPTS wins,
+		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
+		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
+		// http.proxyHost) (#97). ~/.antrc and ant.conf, which may set
+		// ANT_OPTS, are not read.
+		env("JDK_JAVA_OPTIONS")
+		env("ANT_OPTS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
 		// after the java launcher's JDK_JAVA_OPTIONS.
