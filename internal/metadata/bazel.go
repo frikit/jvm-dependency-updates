@@ -438,6 +438,13 @@ func bazeliskParseStop(v, goos string, lookupEnv func(string) (string, bool)) st
 		"invalid version %q, could not parse version with more than one slash", redact.URL(v))
 }
 
+// bazelLocalBinary reports whether Bazelisk takes the version v as a path
+// to a local Bazel binary, whose version it does not know ("unknown"): an
+// absolute path, or one in the home folder (bazeliskParseStop).
+func bazelLocalBinary(v string) bool {
+	return strings.HasPrefix(v, "~") || filepath.IsAbs(v)
+}
+
 // bazelVersionSelector is bazelVersion before Bazelisk reads the version
 // it picked.
 func bazelVersionSelector(projectDir, home string, lookupEnv func(string) (string, bool)) (version, stop, warning string) {
@@ -583,9 +590,13 @@ func findUp(dir, name string) string {
 // optional fork/ prefix: an exact version (7.4.1, 8.0.0rc3,
 // 5.0.0-pre.20210317.1) or a series (8.x, 8.*). It is 0 for the latest
 // release or newer (none set, latest, last_rc, last_green, rolling), and
-// -1 when the selector does not tell: a commit hash, latest-N, or a name
-// Bazelisk does not know.
+// -1 when the selector does not tell: a commit hash, latest-N, a name
+// Bazelisk does not know, or a local Bazel binary (bazelLocalBinary),
+// whatever its file name.
 func bazelMajor(v string) int {
+	if bazelLocalBinary(v) {
+		return -1
+	}
 	if i := strings.LastIndex(v, "/"); i >= 0 {
 		v = v[i+1:]
 	}
@@ -818,6 +829,9 @@ var errTooLarge = errors.New("too large")
 // from 8.7.0. Only an exact version before it, or a series before 8
 // (7.7.3, the latest 7, ignores the line), is known not to.
 func bazelHasConditionalImport(version string) bool {
+	if bazelLocalBinary(version) {
+		return true
+	}
 	if i := strings.LastIndex(version, "/"); i >= 0 {
 		version = version[i+1:]
 	}

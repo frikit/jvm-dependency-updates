@@ -273,9 +273,11 @@ func TestEncryptedSettingsPasswords(t *testing.T) {
 
 // A password that cannot be decrypted is never sent: the server or proxy
 // is skipped, and the 401 or proxy error says why, without the value. The
-// developer's proxy variables stay out of the proxy hint (#94).
+// developer's proxy variables and JVM options stay out of the proxy hint
+// (#94).
 func TestUndecryptablePasswords(t *testing.T) {
 	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
 	settingsXML := `<settings><servers>
 <server><id>corp</id><username>reader</username><password>` + testSecretEncrypted + `</password></server>
 <server><id>m4</id><username>reader</username><password>{[name=master,cipher=AES/GCM/NoPadding,version=4.0]vvq66pZ7rkvzSPStGTI9q4QDnsmu==}</password></server>

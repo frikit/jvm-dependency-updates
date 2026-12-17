@@ -595,6 +595,15 @@ func TestBazelMajor(t *testing.T) {
 			t.Errorf("bazelMajor(%q) = %d, want %d", v, got, want)
 		}
 	}
+	// A local Bazel binary's file name tells nothing (#94).
+	for _, v := range []string{filepath.Join(t.TempDir(), "8.4.2"), filepath.ToSlash(filepath.Join(t.TempDir(), "latest")), "~/bin/7.7.3", "~"} {
+		if got := bazelMajor(v); got != -1 {
+			t.Errorf("bazelMajor(%q) = %d, want -1", v, got)
+		}
+		if !bazelHasConditionalImport(v) {
+			t.Errorf("bazelHasConditionalImport(%q) = false", v)
+		}
+	}
 }
 
 // Bazel before 8 passes a variable's UTF-8 bytes on as if they were
