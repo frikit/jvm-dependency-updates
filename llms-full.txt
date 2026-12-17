@@ -2841,7 +2841,9 @@ repositories configured by then.
 A build tool that fails or is stopped (Ctrl-C) before it reports what it
 resolved gives none: an sbt build that fails while sbt loads it (a setting
 that throws), since jvmup's plugin only runs once the build has loaded, and
-a Gradle or sbt run stopped before then. jvmup then also masks the values
+a Gradle or sbt run stopped before then. A stopped Gradle run counts as one
+even after the main build reported, since an included build that only
+jvmup's `:help` configures may not have. jvmup then also masks the values
 that the build definition reads by a literal name: environment variables
 (`sys.env("CORP_PW")`, `sys.env.get(...)`, `System.getenv(...)`,
 `providers.environmentVariable(...)`), system properties (`sys.props(...)`,
