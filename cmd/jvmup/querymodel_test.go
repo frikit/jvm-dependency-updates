@@ -38,31 +38,36 @@ func TestCheckModelQueryCredentialsRedirect(t *testing.T) {
 		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
 	}))
 	t.Cleanup(origin.Close)
-	m := `{"schemaVersion":1,"tool":"mill","modules":[{"name":"core",
+	// Mill's coursier picks the entry when the target asks; Maven sends
+	// coursier's entry for the target with the redirected request
+	// (CheckRedirect).
+	for _, tool := range []string{"mill", "maven"} {
+		m := `{"schemaVersion":1,"tool":"` + tool + `","modules":[{"name":"core",
 	  "repositories":[{"id":"qc-80","url":"` + origin.URL + `/","queryCredentials":"access_token"}],
 	  "dependencies":[{"group":"com.example","artifact":"absent","version":"1.0"}]}]}`
-	path := filepath.Join(t.TempDir(), "model.json")
-	if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct{ entry, want, why string }{
-		// An entry for the target alone (with its scheme, so over HTTP).
-		{target.URL + " u:p", "missing", ""},
-		{"", "unchecked", ""},
-		// An entry for another host: nothing went.
-		{"other.example u:p", "unchecked", "repository lookup failed"},
-	} {
-		t.Setenv("COURSIER_CREDENTIALS", tc.entry)
-		var out, errOut bytes.Buffer
-		run([]string{"check", "--model", path, "--format", "json"}, &out, &errOut)
-		var doc struct {
-			Results []struct{ Status, Reason string }
+		path := filepath.Join(t.TempDir(), "model.json")
+		if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Results) != 1 {
-			t.Fatalf("%v: %s %s", err, out.String(), errOut.String())
-		}
-		if st, why := doc.Results[0].Status, doc.Results[0].Reason; st != tc.want || !strings.Contains(why, tc.why) {
-			t.Errorf("entry %q: %s (%s)", tc.entry, st, why)
+		for _, tc := range []struct{ entry, want, why string }{
+			// An entry for the target alone (with its scheme, so over HTTP).
+			{target.URL + " u:p", "missing", ""},
+			{"", "unchecked", ""},
+			// An entry for another host: nothing went.
+			{"other.example u:p", "unchecked", "repository lookup failed"},
+		} {
+			t.Setenv("COURSIER_CREDENTIALS", tc.entry)
+			var out, errOut bytes.Buffer
+			run([]string{"check", "--model", path, "--format", "json"}, &out, &errOut)
+			var doc struct {
+				Results []struct{ Status, Reason string }
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Results) != 1 {
+				t.Fatalf("%s: %v: %s %s", tool, err, out.String(), errOut.String())
+			}
+			if st, why := doc.Results[0].Status, doc.Results[0].Reason; st != tc.want || !strings.Contains(why, tc.why) {
+				t.Errorf("%s, entry %q: %s (%s)", tool, tc.entry, st, why)
+			}
 		}
 	}
 }

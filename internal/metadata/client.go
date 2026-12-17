@@ -712,6 +712,14 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 				return true
 			}
 		}
+		// After a redirect to another host, coursier's entry without a
+		// realm for the new location goes (CheckRedirect): one for any
+		// host may (#80).
+		if !c.settings.coursierHeld && !sc.mixed && slices.ContainsFunc(c.settings.coursier, func(cc coursierCredential) bool {
+			return cc.realm == "" && cc.username != ""
+		}) {
+			return true
+		}
 	}
 	w := c.wire.forRepository(eff)
 	if u.User != nil {
