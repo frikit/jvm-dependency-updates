@@ -710,13 +710,13 @@ gradle.settingsEvaluated { settings ->
                     gradle.rootProject.allprojects.collectMany { [it.repositories, it.buildscript.repositories] }
                 def masked = []
                 def credentials = repositoryCredentials(handlers, settings.providers, problems, masked)
-                if (credentials) writePrivate(credentialsFile(gradle.rootProject.projectDir), JsonOutput.toJson(credentials))
-                if (masked) writePrivate(maskedFile(gradle.rootProject.projectDir), JsonOutput.toJson(masked.unique()))
+                if (credentials) writePrivate(credentialsFile(settings.settingsDir), JsonOutput.toJson(credentials))
+                if (masked) writePrivate(maskedFile(settings.settingsDir), JsonOutput.toJson(masked.unique()))
             } catch (Throwable e) {
                 problems << [error: e.class.name]
             }
             // Read by jvmup to warn that it could not read some credentials.
-            if (problems) problemsFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(problems.unique()), 'UTF-8')
+            if (problems) problemsFile(settings.settingsDir).setText(JsonOutput.toJson(problems.unique()), 'UTF-8')
             // The JVM is the same for every build of the tree; it may hold a proxy password.
             if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
             exported = true

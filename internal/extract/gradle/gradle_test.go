@@ -1041,14 +1041,16 @@ func TestMaskBuildReadsBareNames(t *testing.T) {
 	root := filepath.Join(base, "my-service-117")
 	writeFile(t, filepath.Join(root, "settings.gradle"), "rootProject.name = appName\ninclude moduleName\n")
 	writeFile(t, filepath.Join(root, "core-module-117", "build.gradle"), "")
+	// A folder that is not a project's: a password may equal its name.
+	writeFile(t, filepath.Join(root, "core-module-117", "src", "main", "resources", "staging-117", "app.conf"), "")
 	writeFile(t, filepath.Join(root, "gradle.properties"), "appName=my-service-117\nmoduleName=core-module-117\n"+
 		"kotlin_version=2.0.21\nguavaVersion=33.3.1-jre\nVERSION_JUNIT=5.10.0-M1\nspringBootVer=3.3.0.RELEASE\n"+
-		"releaseTag=2.5-Winter2024\nplainNumbers=4.5.6\nconversionRate=1.5-Beta2\nqualified=32.1.2-android\n")
+		"releaseTag=2.5-Winter2024\nplainNumbers=4.5.6\nconversionRate=1.5-Beta2\nqualified=32.1.2-android\nrepoPw=staging-117\n")
 	writeFile(t, filepath.Join(root, "build.gradle"), "println \"$kotlin_version ${guavaVersion} $VERSION_JUNIT $springBootVer\"\n"+
-		"println \"$releaseTag $plainNumbers ${conversionRate} $project.qualified\"\n")
+		"println \"$releaseTag $plainNumbers ${conversionRate} $project.qualified\"\nrepositories { maven { credentials { password = repoPw } } }\n")
 	maskBuildReads(root, root)
-	in := root + " my-service-117 core-module-117 2.0.21 33.3.1-jre 5.10.0-M1 3.3.0.RELEASE 4.5.6 | 2.5-Winter2024 1.5-Beta2 32.1.2-android"
-	want := root + " my-service-117 core-module-117 2.0.21 33.3.1-jre 5.10.0-M1 3.3.0.RELEASE 4.5.6 | *** *** ***"
+	in := root + " my-service-117 core-module-117 2.0.21 33.3.1-jre 5.10.0-M1 3.3.0.RELEASE 4.5.6 | 2.5-Winter2024 1.5-Beta2 32.1.2-android staging-117"
+	want := root + " my-service-117 core-module-117 2.0.21 33.3.1-jre 5.10.0-M1 3.3.0.RELEASE 4.5.6 | *** *** *** ***"
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

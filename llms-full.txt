@@ -3386,7 +3386,8 @@ with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
 `appendReplacement` makes it, as Mill passes it, and as it is; when the
 version of the Mill that runs is unknown, the text on each side of
-`$MILL_VERSION` is masked, each part on its own) or a
+`$MILL_VERSION` is masked, each part on its own, so a part shorter than 6
+characters is not) or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
@@ -3401,9 +3402,10 @@ property's name says it is a version (a word `version` or `ver`:
 `guavaVersion`, `VERSION_JUNIT`), also with short qualifiers such as
 `-RC1`, `.RELEASE` or `-jre` (under another name `2.5-Winter2024` is
 masked), unless the property's name holds `password`, `token` or the
-like; so is a bare-named value that is the name of a folder of the build,
-such as a project name (`rootProject.name = appName`), which masked would
-hide every path to that folder). The build definition is, for sbt, the `.sbt` files of the
+like; so is a bare-named value that is the name of a project's folder of
+the build (one with a build or settings script), such as a project name
+(`rootProject.name = appName`), which masked would hide every path to that
+folder). The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
 the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
 `sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,

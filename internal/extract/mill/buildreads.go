@@ -30,7 +30,8 @@ const maxBuildFile = 1 << 20
 // the variables in them replaced as Mill's launcher does
 // (launcherInterpolation), millVersion being the version of the Mill that
 // runs. When it is unknown (""), the text on each side of $MILL_VERSION is
-// masked, each part on its own.
+// masked, each part on its own, so a part shorter than redact.MinSecret is
+// not.
 func maskBuildReads(dir, millVersion string) {
 	var env, props []string
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {

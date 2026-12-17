@@ -128,8 +128,10 @@ func maskBuildReads(root string, builds ...string) {
 			}
 		}
 	}
-	// folders are the names of the folders of the builds, which a project
-	// name read by a bare name may equal (rootProject.name = appName).
+	// folders are the names of the folders of the builds' projects (those
+	// with a build or settings script), which a project name read by a
+	// bare name may equal (rootProject.name = appName); not of other
+	// folders (src/main/resources/staging), whose names a password may be.
 	folders := map[string]bool{}
 	// sources: all Groovy, Kotlin and Java files are build code (an
 	// included build); otherwise those of buildSrc only.
@@ -142,11 +144,13 @@ func maskBuildReads(root string, builds ...string) {
 				if path != top && skippedDirs[d.Name()] {
 					return filepath.SkipDir
 				}
-				folders[filepath.Base(path)] = true
 				return nil
 			}
 			switch filepath.Ext(path) {
 			case ".gradle", ".kts":
+				if name := d.Name(); strings.HasPrefix(name, "build.gradle") || strings.HasPrefix(name, "settings.gradle") {
+					folders[filepath.Base(filepath.Dir(path))] = true
+				}
 				read(path)
 			case ".groovy", ".kt", ".java":
 				// Build logic of buildSrc or an included build; other
