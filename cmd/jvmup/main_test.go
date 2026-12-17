@@ -445,6 +445,87 @@ func TestModelSelectorsReachLookups(t *testing.T) {
 	}
 }
 
+// A Bazel lock file that Bazel refuses with --lockfile_mode=error stops
+// the check of a saved model as it stops jvmup check: jvmup export writes
+// the stop, and check --model reports it once, leaves every row unchecked,
+// BOM-managed ones too, and looks nothing up (#90).
+func TestBazelLockStopInSavedModel(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	for _, name := range []string{"USE_BAZEL_FALLBACK_VERSION", "BAZELRC", "NETRC", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+		"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR"} {
+		t.Setenv(name, "")
+	}
+	// Bazel 8.4 reads lock files of schema 18 only.
+	t.Setenv("USE_BAZEL_VERSION", "8.4.2")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"MODULE.bazel": `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["com.example:lib", "com.example:other:1.0"], boms = ["com.example:bom:1.0"], repositories = ["` + srv.URL + `/m2"])
+`,
+		"MODULE.bazel.lock": `{"lockFileVersion": 28}`,
+		".bazelrc":          "common --lockfile_mode=error\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stop = "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel."
+	var exported, errOut bytes.Buffer
+	if code := run([]string{"export", dir}, &exported, &errOut); code != 0 {
+		t.Fatalf("export: exit %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(exported.String(), `"stop": "`+stop) {
+		t.Fatalf("the model has no stop: %s", exported.String())
+	}
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, exported.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The saved model's check, as jvmup check of the build itself.
+	for _, args := range [][]string{{"--model", path}, {dir}} {
+		var out bytes.Buffer
+		errOut.Reset()
+		if code := run(append([]string{"check", "--format", "json", "--strict"}, args...), &out, &errOut); code != 3 {
+			t.Fatalf("check %q: exit %d, want 3: %s %s", args, code, errOut.String(), out.String())
+		}
+		var report struct {
+			Errors  []string `json:"errors"`
+			Results []struct {
+				Dependency struct {
+					ManagedBy string `json:"managedBy"`
+				} `json:"dependency"`
+				Status, Reason string
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Errors) != 1 || !strings.HasPrefix(report.Errors[0], stop) {
+			t.Errorf("check %q: errors %q", args, report.Errors)
+		}
+		if len(report.Results) != 3 {
+			t.Errorf("check %q: results %+v", args, report.Results)
+		}
+		for _, r := range report.Results {
+			if r.Status != "unchecked" || !strings.HasPrefix(r.Reason, stop) || r.Dependency.ManagedBy != "" {
+				t.Errorf("check %q: result %+v", args, r)
+			}
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("%d requests", n)
+	}
+}
+
 // The secrets registered before a Maven build runs are those of the
 // settings that --command's Maven reads (#44).
 func TestSecretsBuild(t *testing.T) {

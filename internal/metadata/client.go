@@ -50,6 +50,10 @@ type Options struct {
 	// (model.Project.BazelResolver, CoursierVersion and RulesJVMExternal),
 	// "" when not known. Build's RulesJVMExternal wins when it has one.
 	BazelResolver, CoursierVersion, RulesJVMExternal string
+	// Stop is the model's (model.Project.Stop): why the build tool stops
+	// before it resolves anything, "" when it does not. Build's Stop wins
+	// when it has one. Every lookup then fails with it.
+	Stop string
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,

@@ -348,11 +348,16 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	// Unusable coursier or Gradle credentials never fail a lookup by
 	// themselves: they are skipped, and a 401 or 403 says why.
+	// A saved model (jvmup check --model) has no Build, only its own stop.
+	stop := opts.Stop
+	if opts.Build != nil && opts.Build.Stop != "" {
+		stop = opts.Build.Stop
+	}
+	if stop != "" {
+		s.stop = stop
+		return s, errors.New(stop)
+	}
 	if opts.Build != nil {
-		if opts.Build.Stop != "" {
-			s.stop = opts.Build.Stop
-			return s, errors.New(opts.Build.Stop)
-		}
 		s.build = opts.Build.Credentials
 	}
 	lookupEnv := toolEnv(opts)

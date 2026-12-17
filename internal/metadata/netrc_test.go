@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -211,6 +212,40 @@ func TestBuildStop(t *testing.T) {
 	// Every module stops, BOM-managed rows included (#50).
 	if got, stop := c.ModuleStop(model.Module{Name: "any"}), c.BuildStop(); got != "Pants stops: x" || stop != got {
 		t.Errorf("module stop %q, build stop %q", got, stop)
+	}
+}
+
+// A saved model's stop (jvmup check --model, no Build) fails every lookup
+// and stops every module too, before Bazel's own setup is read; a check
+// that ran the build takes its Build's (#90).
+func TestModelStop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC")
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Add(1) }))
+	defer srv.Close()
+	const lock = "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel."
+	for _, tc := range []struct {
+		name  string
+		build *model.BuildConfig
+		want  string
+	}{
+		{"a saved model", nil, lock},
+		{"a check that ran the build", &model.BuildConfig{Stop: "Bazel stops: other"}, "Bazel stops: other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "maven", Stop: lock, Build: tc.build})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2"}, "g", "a")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want %q", err, tc.want)
+			}
+			if got := c.ModuleStop(model.Module{Name: "maven"}); got != tc.want || c.BuildStop() != tc.want {
+				t.Errorf("module stop %q, build stop %q", got, c.BuildStop())
+			}
+		})
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("%d requests", n)
 	}
 }
 
