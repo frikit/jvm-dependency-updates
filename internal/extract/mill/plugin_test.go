@@ -335,7 +335,7 @@ func TestResolvedRepositoriesErrors(t *testing.T) {
 		{"not json", "jvmup's Mill plugin wrote no repositories: ", ""},
 	} {
 		bin, _ := scripted(t, map[string]string{"plugin": tc.plugin})
-		_, err := resolvedRepositories(context.Background(), dir, bin, "1.4.1", nil, false, nil)
+		_, err := resolvedRepositories(context.Background(), dir, bin, "1.4.1", nil, nil, false, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), tc.prefix) || !strings.Contains(err.Error(), tc.contains) || strings.Contains(err.Error(), "hidden-pw") {
 			t.Errorf("%s: error %v", tc.plugin, err)
 		}
@@ -776,7 +776,7 @@ func TestVerboseLogOnFailure(t *testing.T) {
 	t.Cleanup(func() { hostOS = saved })
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-version": "1.0.4\n", "build.mill": "package build\n"})
-	bin, _ := scripted(t, map[string]string{"launchfail-resolve": "always", "stderr-fallback": "fallback ran\n"})
+	bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version 1.0.4\n", "launchfail-resolve": "always", "stderr-fallback": "fallback ran\n"})
 	var log strings.Builder
 	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log}); err == nil {
 		t.Fatal("no error")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -494,6 +495,30 @@ func TestTaskArgs(t *testing.T) {
 		hostOS = saved
 		if got != tc.want {
 			t.Errorf("%s %s: %q, want %q", tc.goos, tc.version, got, tc.want)
+		}
+	}
+}
+
+// Where mill.bat would turn the commas of a {a,b} selector into spaces,
+// each task name is shown with __.<name>, or with its only path when that
+// holds none of the characters cmd.exe changes (#112).
+func TestShowSelectors(t *testing.T) {
+	for _, tc := range []struct {
+		paths      []string
+		commasLost bool
+		want       []string
+	}{
+		{nil, true, nil},
+		{[]string{"mvnDeps"}, false, []string{"mvnDeps"}},
+		{[]string{"mvnDeps", "core.mvnDeps"}, false, []string{"{mvnDeps,core.mvnDeps}"}},
+		{[]string{"mvnDeps"}, true, []string{"mvnDeps"}},
+		{[]string{"mvnDeps", "core.repositories", "core.mvnDeps"}, true, []string{"__.mvnDeps", "core.repositories"}},
+		// A cross module of two axes, as Mill 1.0.x names it.
+		{[]string{"core[2.13,jvm].mvnDeps"}, true, []string{"__.mvnDeps"}},
+		{[]string{"core[2.13,jvm].mvnDeps"}, false, []string{"core[2.13,jvm].mvnDeps"}},
+	} {
+		if got := showSelectors(tc.paths, tc.commasLost); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q (commas lost %v): %q, want %q", tc.paths, tc.commasLost, got, tc.want)
 		}
 	}
 }

@@ -258,6 +258,59 @@ func TestIntegrationUnknownVersionNoDaemonInMillOpts(t *testing.T) {
 	}
 }
 
+// The build's pin does not choose the flag when the probe of a given command
+// failed (#112): with MILL_VERSION=0.12.17, which the launcher takes over
+// the pin of 1.4.1, and mill-opts --no-daemon, the probe fails, and
+// --no-daemon first would start Mill 0.12's server.
+func TestIntegrationPinWithFailedProbe(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	bin := versionedMill(t, "0.12.17")
+	dir := fixtureFor(t, "mill-java", bin)
+	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err == nil {
+		t.Fatalf("Mill 0.12.17 exported the build: %+v", p)
+	}
+	noServerStarted(t, dir)
+	if _, err := os.Stat(filepath.Join(dir, "out", "mill-no-server")); err != nil {
+		t.Errorf("Mill 0.12.17 did not run without its server: %v", err)
+	}
+}
+
+// A Mill 1.x of unknown version whose mill-opts hold --no-daemon refuses -i
+// once; the export's later runs get --no-daemon at once (#112). The command
+// fails --version, so that the version is not known.
+func TestIntegrationOneRefusedLaunch(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the command is a shell script")
+	}
+	launcher := versionedMill(t, "1.4.1")
+	bin := filepath.Join(t.TempDir(), "mill-without-version")
+	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && exit 1; done\nexec '" + launcher + "' \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := fixtureFor(t, "mill-java", bin)
+	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
+	var log strings.Builder
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDaemonStarted(t, dir)
+	if n := strings.Count(log.String(), flagRefused); n != 1 {
+		t.Errorf("Mill refused -i %d times, want once:\n%s", n, log.String())
+	}
+	if len(p.Warnings) != 0 || len(p.Modules) == 0 || len(p.Modules[0].Dependencies) != 4 {
+		t.Errorf("warnings %v, modules %+v", p.Warnings, p.Modules)
+	}
+}
+
 // noServerStarted fails the test when a Mill 0.x server or Mill 1.x daemon
 // was started in dir.
 func noServerStarted(t *testing.T, dir string) {

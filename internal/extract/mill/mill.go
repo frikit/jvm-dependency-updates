@@ -124,8 +124,16 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// all (Homebrew's launcher runs its own version whatever the build
 	// pins), so it is asked, and the pin stands only when it cannot say.
 	// The lookups follow this version too; the mill-dist row keeps the pin.
+	//
+	// The flag that runs Mill without a daemon, and its place, follow
+	// launched: the version when it is known to be the one that runs, ""
+	// when not. A pin that stands because the probe of such a command
+	// failed is not known to be: that command may run another Mill (with
+	// MILL_VERSION=0.12.17 and a build's mill-opts --no-daemon, Mill 0.12
+	// fails the probe, and the pin's --no-daemon would start its server).
 	version, where := millVersion, "pinned in "+relPath(dir, versionFile)
 	probed := false
+	launched := ""
 	if opts.Command == "" && bin != "mill" {
 		if env := strings.TrimSpace(os.Getenv("MILL_VERSION")); env != "" {
 			version, where = env, "set by MILL_VERSION"
@@ -134,10 +142,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			probed = true
 			version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
 		}
+		launched = version
 	} else {
 		probed = true
 		if v := probeMillVersion(ctx, bin, dir); v != "" {
-			version, where = v, "reported by "+bin+" --version"
+			version, where, launched = v, "reported by "+bin+" --version", v
 		}
 	}
 	// A cancelled probe reports no version: the export ends there.
@@ -152,8 +161,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, fmt.Errorf("Mill %s does not read %s (%s); rename it to build.mill", version, name, where)
 		}
 	}
+	runs := &session{}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
-		stdout, stderr, err := runMill(ctx, dir, bin, log, taskArgs(dir, version, args...)...)
+		stdout, stderr, err := runMill(ctx, dir, bin, log, runs, taskArgs(dir, launched, args...)...)
 		if err != nil {
 			failed = true
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
@@ -164,13 +174,26 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		return out, nil
 	}
+	// show runs showNamed for the task paths, after lead (--meta-level 1),
+	// once for each selector (showSelectors), and merges the values.
+	show := func(lead []string, paths []string) (map[string]json.RawMessage, error) {
+		values := map[string]json.RawMessage{}
+		for _, selector := range showSelectors(paths, commasLost(launched)) {
+			out, err := run(append(slices.Clip(lead), "showNamed", selector)...)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(values, out)
+		}
+		return values, nil
+	}
 
 	// List every task first and ask only for the ones that exist: one missing
 	// name in a selector (e.g. scalaVersion in a Java-only build) fails the
 	// whole showNamed call.
 	var warnings []string
 	values, err := func() (map[string]json.RawMessage, error) {
-		paths, err := resolveTasks(ctx, bin, dir, version, log)
+		paths, err := resolveTasks(ctx, bin, dir, launched, log, runs)
 		if err != nil {
 			return nil, err
 		}
@@ -178,18 +201,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		var selected []string
 		for _, path := range paths {
 			// Root-module tasks have no module prefix ("mvnDeps").
-			if want[path[strings.LastIndex(path, ".")+1:]] {
+			if want[taskName(path)] {
 				selected = append(selected, path)
 			}
 		}
-		if len(selected) == 0 {
-			return map[string]json.RawMessage{}, nil
-		}
-		selector := selected[0]
-		if len(selected) > 1 {
-			selector = "{" + strings.Join(selected, ",") + "}"
-		}
-		return run("showNamed", selector)
+		return show(nil, selected)
 	}()
 	if err != nil {
 		failed = true
@@ -236,15 +252,15 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	meta := model.Module{Name: metaModule, Repositories: []model.Repository{model.MavenCentral}}
 	var metaRepos []string
 	plugins := false
-	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
+	metaValues, metaErr := show([]string{"--meta-level", "1"}, []string{depsTask, "repositories"})
 	if metaErr != nil && ctx.Err() != nil {
 		return nil, cancelled(ctx, metaErr)
 	}
-	if metaErr != nil && (version == "" || strings.HasPrefix(version, "1.0.")) {
+	if metaErr != nil && (launched == "" || strings.HasPrefix(launched, "1.0.")) {
 		// Mill 1.0.x fails to show the tasks a build header sets: read it,
-		// with $MILL_VERSION the version of the Mill that runs, as Mill
-		// puts it in, without the -jvm or -native the launcher takes off
-		// (mill script 1.4.1).
+		// with $MILL_VERSION the version of the Mill that runs (the best
+		// guess when it is not known), as Mill puts it in, without the
+		// -jvm or -native the launcher takes off (mill script 1.4.1).
 		running := strings.TrimSuffix(strings.TrimSuffix(version, "-native"), "-jvm")
 		if header, ok := headerMetaBuild(dir, buildFile, running); ok {
 			metaValues, metaErr = header, nil
@@ -299,7 +315,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if len(p.Modules) > 0 || plugins || len(tool.Dependencies) > 0 {
 		// The credentials are asked for with jvmup export too, which keeps
 		// none: they are masked in Mill's output.
-		out, err := resolvedRepositories(ctx, dir, bin, version, log, metaErr == nil, metaRepos)
+		out, err := resolvedRepositories(ctx, dir, bin, launched, log, runs, metaErr == nil, metaRepos)
 		reported = out != nil
 		if err != nil {
 			failed = true
@@ -478,15 +494,16 @@ var daemonFree = []string{"--no-daemon", "-i", "--interactive", "--no-server"}
 // Each of them runs without a daemon alone, so one found in a place a
 // given Mill does not read does no harm.
 //
-// When the version is not known (its probe failed and nothing pins it),
-// the flag is -i, which Mill 1.x reads as --no-daemon and Mill 0.x as
+// When the version is not known (its probe failed and nothing pins it, or
+// the probe of a --command or a mill on PATH failed, whatever the pin), the
+// flag is -i, which Mill 1.x reads as --no-daemon and Mill 0.x as
 // --no-server; Mill 0.x would read --no-daemon as a task and start its
 // server to run it. A flag of the build's own is reused then only when
 // Mill 0.x reads it too (-i, --interactive, --no-server): Mill 0.12.17
 // puts its mill-opts in front of the command line and starts its server
 // unless the first flag on the command line is one of those. Mill 1.x
 // refuses -i next to a --no-daemon of mill-opts, and runMill runs it again
-// with that flag (flagRefused).
+// with that flag (flagRefused), as it runs the export's later commands.
 func noDaemon(dir, version string) string {
 	opt := optsFlag(dir)
 	switch {
@@ -529,7 +546,8 @@ var hostOS = runtime.GOOS
 // Mill 1.0.5 and later read the flag in any place. Mill 1.0.0 to 1.0.3
 // refuse it there ("must be passed in as the first argument") and 1.0.4
 // starts its daemon anyway (checked), so on Windows those versions run with
-// their daemon. An unknown version gets the flag first.
+// their daemon. An unknown version gets the flag first, and its showNamed
+// selectors hold no comma (commasLost).
 func taskArgs(dir, version string, args ...string) []string {
 	flag := noDaemon(dir, version)
 	if hostOS != "windows" || version == "" {
@@ -540,6 +558,58 @@ func taskArgs(dir, version string, args ...string) []string {
 		lead = append(lead, flag)
 	}
 	return append(lead, args...)
+}
+
+// commasLost reports whether mill.bat turns the commas of the arguments of
+// a task run with the Mill version that runs into spaces: on Windows, when
+// taskArgs puts the flag first, for a Mill of unknown version.
+func commasLost(version string) bool {
+	return hostOS == "windows" && version == ""
+}
+
+// showSelectors are the selectors of the showNamed runs that show the task
+// paths: one, {a,b} for more than one path, or, when the commas would be
+// lost (commasLost), one for each task name, __.<name>, which selects every
+// task of that name, the root module's too (Mill 1.0.0, 1.0.6 and 1.4.1),
+// or the path itself when it is the only one of its name and holds none
+// of the characters cmd.exe changes. A path of Mill 1.0.x names a cross
+// module of two axes with a comma ("core[2.13,jvm].mvnDeps").
+// Space-separated selectors do not do: Mill 1.4.1 takes the second for an
+// argument of the first and Mill 1.0 shows only the first, and of
+// "showNamed a + showNamed b" Mill prints only the first's output.
+func showSelectors(paths []string, commasLost bool) []string {
+	switch {
+	case len(paths) == 0:
+		return nil
+	case !commasLost && len(paths) == 1:
+		return paths
+	case !commasLost:
+		return []string{"{" + strings.Join(paths, ",") + "}"}
+	}
+	byName := map[string][]string{}
+	var names []string
+	for _, path := range paths {
+		name := taskName(path)
+		if byName[name] == nil {
+			names = append(names, name)
+		}
+		byName[name] = append(byName[name], path)
+	}
+	var selectors []string
+	for _, name := range names {
+		if same := byName[name]; len(same) == 1 && !strings.ContainsAny(same[0], ",;=") {
+			selectors = append(selectors, same[0])
+		} else {
+			selectors = append(selectors, "__."+name)
+		}
+	}
+	return selectors
+}
+
+// taskName is the last segment of a task path: "mvnDeps" of
+// "core.test.mvnDeps".
+func taskName(path string) string {
+	return path[strings.LastIndex(path, ".")+1:]
 }
 
 // millOpts are the options of every place Mill's launcher reads mill-opts
@@ -599,8 +669,8 @@ func launcherOptions(dir, name string) []string {
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
-func resolveTasks(ctx context.Context, bin, dir, version string, log *heldLog) ([]string, error) {
-	stdout, stderr, err := runMill(ctx, dir, bin, log, taskArgs(dir, version, "resolve", "__")...)
+func resolveTasks(ctx context.Context, bin, dir, version string, log *heldLog, s *session) ([]string, error) {
+	stdout, stderr, err := runMill(ctx, dir, bin, log, s, taskArgs(dir, version, "resolve", "__")...)
 	if err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))
 	}
