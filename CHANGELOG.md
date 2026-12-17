@@ -6,6 +6,27 @@ change behaviour.
 
 ## Unreleased
 
+## 0.25.0 — 2026-12-17
+
+### Fixed
+
+- Mill: jvmup no longer leaves a Mill daemon running in the checked
+  project. Every Mill command it runs, the version check included, now runs
+  without a daemon (`--no-daemon`, and `-i --version` for the version
+  check). A daemon you already run in the project is neither used nor
+  stopped. When the build's `mill-opts` (`.mill-opts`, `.config/mill-opts`
+  or the build header) already holds `-i`, `--interactive` or
+  `--no-server`, that flag is passed instead, since Mill stops when it is
+  given two different ones; before, jvmup's plugin run failed on such a
+  build (#81).
+
+### Changed
+
+- Mill: an export no longer reuses a Mill daemon that is already running,
+  so repeated runs in a project with a warm daemon take a few seconds
+  longer (about 9.5 s instead of 4.2 s for a small build with Mill 1.4.1);
+  a first run, as in CI, takes about the same time (#81).
+
 ## 0.24.0 — 2026-12-17
 
 ### Changed
