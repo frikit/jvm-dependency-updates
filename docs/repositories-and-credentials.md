@@ -766,7 +766,16 @@ and its realm: the host's entry without a realm when it has one, else the
 one for the realm of the challenge, and after a redirect the entry of the
 new host (see [redirects](#redirects); checked with sbt 1.11.7 and 2.1.3
 against a local server: a host with entries for realms `R1` and `R2` that
-asks for `R2` gets the `R2` one). sbt also
+asks for `R2` gets the `R2` one). An entry whose host has a port
+(`Credentials(realm, "repo.example:8443", user, password)`) goes only
+with sbt 1.13.2 and later and sbt 2.1.1 and later, whose coursier matches
+the host and port: sbt before 1.13.2 and sbt 2 before 2.1.1 compare the
+entry's host, as written and in the same case, with the URL's host, on
+any port, so `repo.example:8443` never matches and `repo.example` matches
+every port. jvmup follows the sbt version, and a 401 says why the entry
+was not sent (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1 against a
+local server; the coursier versions from the bytecode of their
+`DirectCredentials`). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)):
@@ -774,8 +783,8 @@ only after a 401, through the JDK, with the entry for the host that asks
 and exactly the realm of its challenge, else the host's entry without a
 realm (sbt's Ivy falls back to it); an entry for a realm answers no
 challenge without one, and an entry whose host has a port matches no
-host, as the JDK names the host without it (checked with sbt 1.11.7
-against a local server).
+host, as the JDK names the host without it (checked with sbt 1.11.7 and
+1.13.2 against a local server).
 The plugins follow the meta-build's own `useCoursier`: a
 `useCoursier := false` in `build.sbt` does not reach `project/`, so sbt
 resolves the plugins with coursier unless `project/*.sbt` sets it too

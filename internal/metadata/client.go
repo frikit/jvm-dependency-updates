@@ -1198,6 +1198,9 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	// What the tool cannot send either.
 	replaced := w.replaced(cred, c.http2(u))
 	hint = c.settings.authHint(resp.StatusCode, repo.ID, u, cred, note)
+	if why := c.settings.sbtPortNote(repo, u); why != "" && hint != "" && note == "" && !cred.sends() {
+		hint = strings.TrimSuffix(hint, ")") + "; " + why + ")"
+	}
 	if hint != "" && note == "" && len(replaced) > 0 {
 		// The build fails the same way.
 		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))

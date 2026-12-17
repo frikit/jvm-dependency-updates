@@ -1,0 +1,103 @@
+package metadata
+
+import (
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// The coursier inside each sbt, as far as its credentials go (#80).
+func TestSbtCoursierVersion(t *testing.T) {
+	for v, want := range map[string]string{
+		"": "", "1.9.9": "2.1.23", "1.11.7": "2.1.23", "1.13.1": "2.1.23", "1.13.2": "2.1.27", "1.14.0": "2.1.27",
+		"2.0.0-RC1": "2.1.25-M26", "2.0.0-M5": "2.1.25-M26", "2.0.9": "2.1.25-M26", "2.0.10": "2.1.26", "2.1.0-RC2": "2.1.26",
+		"2.1.0": "2.1.26", "2.1.1": "2.1.27", "2.1.3": "2.1.27",
+	} {
+		if got := sbtCoursierVersion(v); got != want {
+			t.Errorf("sbt %q: %q, want %q", v, got, want)
+		}
+	}
+}
+
+// Before 2.1.27, coursier compares an entry's host, as written, with the
+// URL's host, whatever the port: one with a port or a scheme never
+// matches, and neither does one in another case (#80).
+func TestCoursierHostOnly(t *testing.T) {
+	for _, tc := range []struct {
+		host, url    string
+		httpsOnly    bool
+		old, current bool
+	}{
+		{"repo.example", "https://repo.example:8443/m2", true, true, true},
+		{"repo.example", "http://repo.example/m2", false, true, true},
+		{"repo.example", "http://repo.example/m2", true, false, false},
+		{"repo.example:8443", "https://repo.example:8443/m2", true, false, true},
+		{"https://repo.example", "https://repo.example/m2", true, false, true},
+		{"Repo.Example", "https://repo.example/m2", true, false, true},
+		{"[::1]", "http://[::1]:8080/m2", false, true, true},
+		{"::1", "http://[::1]:8080/m2", false, false, true},
+	} {
+		u, _ := url.Parse(tc.url)
+		cc := newCoursierCredential(tc.host, "u", "p", "src")
+		cc.httpsOnly = tc.httpsOnly
+		if got := cc.matches(u); got != tc.current {
+			t.Errorf("%s for %s: %v, want %v", tc.host, tc.url, got, tc.current)
+		}
+		cc.hostOnly = true
+		if got := cc.matches(u); got != tc.old {
+			t.Errorf("%s for %s, host only: %v, want %v", tc.host, tc.url, got, tc.old)
+		}
+	}
+}
+
+// sbt's credentials for host:port go with sbt's coursier from 2.1.27
+// (sbt 1.13.2 and 2.1.1), never before and never with sbt's Ivy; a 401
+// then says why (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1, and
+// Ivy in sbt 1.13.2, against a logging repository) (#80).
+func TestSbtHostPortCredential(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	for _, tc := range []struct {
+		version, client string
+		sent            bool
+		note            string
+	}{
+		{"1.11.7", "", false, "sbt's coursier matches credentials by host name alone"},
+		{"1.13.1", "", false, "sbt's coursier matches credentials by host name alone"},
+		{"2.0.9", "", false, "sbt's coursier matches credentials by host name alone"},
+		{"2.1.0", "", false, "sbt's coursier matches credentials by host name alone"},
+		{"1.13.2", "", true, ""},
+		{"2.1.1", "", true, ""},
+		{"", "", true, ""},
+		{"1.13.2", model.ClientIvy, false, "sbt's Ivy matches credentials by host name alone"},
+	} {
+		t.Run(tc.version+" "+tc.client, func(t *testing.T) {
+			unsetRepoEnv(t, "corp")
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			var seen []string
+			s := chainServer(t, "u", "p", `Basic realm="R"`, func() string { return "" }, &seen, &mu)
+			hostPort := strings.TrimPrefix(s.URL, "http://")
+			creds := []model.Credential{{Host: hostPort, Realm: "R", Username: "u", Password: "p", Source: "sbt's credentials for host " + hostPort, Optional: true}}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version, Concurrency: 1,
+				Build: &model.BuildConfig{Credentials: creds}})
+			repo := model.Repository{ID: "corp", URL: s.URL + "/m2", Client: tc.client}
+			if got := c.SendsCredentials(repo); tc.client == "" && got != tc.sent {
+				t.Errorf("SendsCredentials: %v", got)
+			}
+			vs, err := c.Versions(t.Context(), repo, "org.example", "lib")
+			mu.Lock()
+			defer mu.Unlock()
+			if sent := slices.Contains(seen, "u:p"); sent != tc.sent {
+				t.Errorf("requests %q (%v, %v), sent %v", seen, vs, err, tc.sent)
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), hostPort+" (sbt's credentials for host "+hostPort+") not sent: "+tc.note)) {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
+}

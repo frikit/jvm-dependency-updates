@@ -145,6 +145,10 @@ func TestParseCoursierProperties(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, notes := parseCoursierProperties(tc.text, "f")
+			// The host as written: TestCoursierHostOnly.
+			for i := range got {
+				got[i].written = ""
+			}
 			if !reflect.DeepEqual(got, tc.want) || !reflect.DeepEqual(notes, tc.notes) {
 				t.Errorf("got %+v %q, want %+v %q", got, notes, tc.want, tc.notes)
 			}
@@ -167,6 +171,9 @@ func TestParseCoursierInline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, notes := parseCoursierInline(tc.value)
+			for i := range got {
+				got[i].written = ""
+			}
 			for i := range tc.want {
 				tc.want[i].httpsOnly, tc.want[i].auto, tc.want[i].source = true, true, "COURSIER_CREDENTIALS"
 			}

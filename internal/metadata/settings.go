@@ -253,6 +253,9 @@ type settings struct {
 	// until a repository asks and picked by URL and realm at each hop
 	// (CoursierInputsTasks.credentialsTask in sbt 1.11.7 and 2.1.3).
 	sbtAuto []coursierCredential
+	// sbtHostOnly: sbt's coursier compares the host of its credentials,
+	// as written, with the URL's (coursierCredential.hostOnly).
+	sbtHostOnly bool
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -383,10 +386,13 @@ func readSettings(opts Options) (s settings, err error) {
 		// a local repository), so jvmup does not either; a 401 names them
 		// (authHint).
 		s.sbtCoursier, s.coursier, s.notes = s.coursier, nil, nil
+		// sbt's coursier before 2.1.27 compares an entry's host, as
+		// written, with the URL's: one for host:port never goes.
+		s.sbtHostOnly = coursierBefore(sbtCoursierVersion(opts.ToolVersion), "2.1.27")
 		for _, bc := range s.build {
 			if sbtHostCredential(bc) {
 				cc := newCoursierCredential(bc.Host, bc.Username, bc.Password, bc.Source)
-				cc.realm, cc.httpsOnly, cc.httpsOnlySet = bc.Realm, false, true
+				cc.realm, cc.httpsOnly, cc.httpsOnlySet, cc.hostOnly = bc.Realm, false, true, s.sbtHostOnly
 				s.sbtAuto = append(s.sbtAuto, cc)
 			}
 		}
@@ -965,7 +971,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	if s.tool == "sbt" && !scalafmt {
 		var picked *model.Credential
 		for i, bc := range s.build {
-			if sbtHostCredential(bc) && (strings.EqualFold(bc.Host, u.Host) || strings.EqualFold(bc.Host, u.Hostname())) &&
+			if sbtHostCredential(bc) && s.sbtHostMatches(bc, repo, u) &&
 				(picked == nil || picked.Realm != "" && bc.Realm == "") {
 				picked = &s.build[i]
 			}
@@ -1161,6 +1167,35 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 		return fallback, true, realms
 	}
 	return cred, ok, realms
+}
+
+// sbtHostMatches reports whether sbt's credential bc is for u's host as
+// sbt reads repo: by host name, and also as host:port for sbt's coursier
+// from 2.1.27 (sbtHostOnly); sbt's Ivy never takes host:port (ivyFor;
+// observed with sbt 1.11.7 and 1.13.2) (#80).
+func (s *settings) sbtHostMatches(bc model.Credential, repo model.Repository, u *url.URL) bool {
+	return strings.EqualFold(bc.Host, u.Hostname()) || !s.sbtHostOnly && !repo.ReadByIvy() && strings.EqualFold(bc.Host, u.Host)
+}
+
+// sbtPortNote explains sbt's credentials for u's host that name a port
+// and that sbt does not send to repository repo: its Ivy, and its
+// coursier before 2.1.27, match credentials by host name alone (#80).
+func (s *settings) sbtPortNote(repo model.Repository, u *url.URL) string {
+	if s.tool != "sbt" || u == nil || !s.sbtHostOnly && !repo.ReadByIvy() {
+		return ""
+	}
+	for _, bc := range s.build {
+		host, port, err := net.SplitHostPort(bc.Host)
+		if !sbtHostCredential(bc) || err != nil || port == "" || !strings.EqualFold(host, u.Hostname()) {
+			continue
+		}
+		reader := "sbt's coursier"
+		if repo.ReadByIvy() {
+			reader = "sbt's Ivy"
+		}
+		return fmt.Sprintf("%s (%s) not sent: %s matches credentials by host name alone, without a port; write the host as %s", bc.Host, bc.Source, reader, u.Hostname())
+	}
+	return ""
 }
 
 // sbtHostCredential reports whether bc is one of sbt's credentials

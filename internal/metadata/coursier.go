@@ -24,6 +24,11 @@ type coursierCredential struct {
 	auto               bool // false: never matched by host
 	passOnRedirect     bool
 	source             string
+	// written is the host as the entry gives it; hostOnly says that the
+	// tool's coursier compares it, whole, with the URL's host (before
+	// 2.1.27), so a port or a scheme in it never matches.
+	written  string
+	hostOnly bool
 }
 
 // coursierHost splits [scheme://]host[:port][/] as coursier does; other
@@ -31,7 +36,7 @@ type coursierCredential struct {
 var coursierHost = regexp.MustCompile(`^(?:([a-zA-Z][a-zA-Z0-9+.-]*)://)?(\[[^\]/]*\]|[^:/\[\]]*)(?::([0-9]+))?/?$`)
 
 func newCoursierCredential(host, user, pass, source string) coursierCredential {
-	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, source: source}
+	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, source: source, written: host}
 	if m := coursierHost.FindStringSubmatch(host); m != nil {
 		c.scheme, c.host, c.port = strings.ToLower(m[1]), m[2], m[3]
 	} else {
@@ -53,12 +58,25 @@ func defaultPort(scheme string) string {
 
 // matches reports whether the credential may be sent to u: a bare host
 // matches HTTPS on any port (and HTTP when https-only is false); a host with
-// a scheme matches only that scheme and port, ignoring https-only.
+// a scheme matches only that scheme and port, ignoring https-only. With
+// hostOnly, the host as written must be the URL's host (java.net.URI's
+// getHost, IPv6 in brackets), on any port, over HTTPS or, when https-only
+// is false, HTTP (DirectCredentials.matches before coursier 2.1.27, from
+// the bytecode of 2.1.24 to 2.1.26 and of the coursier in sbt 1.13.1 and
+// 2.1.0; observed with sbt 1.13.1 and 2.1.0, which never send an entry
+// for 127.0.0.1:<port>, and 1.13.2 and 2.1.1, which do) (#80).
 func (c coursierCredential) matches(u *url.URL) bool {
 	if !c.auto || c.username == "" {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
+	if c.hostOnly {
+		host := u.Hostname()
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return (scheme == "https" || scheme == "http" && !c.httpsOnly) && c.written == host
+	}
 	switch {
 	case c.scheme != "" && scheme != c.scheme:
 		return false
