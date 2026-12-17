@@ -836,8 +836,9 @@ Your build files are not changed.
   not found), and so does jvmup. Upgrade Mill, or unset
   `repositories.default` (or point `SCALA_CLI_CONFIG` at another file)
   for that build.
-* **Side effects.** Mill runs without its daemon for that one run, so a
-  running daemon keeps its loaded build. The run writes the meta-build's
+* **Side effects.** Mill runs without its daemon for that run, as for
+  every Mill command jvmup runs, so jvmup leaves no Mill process behind
+  and a daemon you run keeps its loaded build. The run writes the meta-build's
   and the evaluated tasks' entries in `out/`, and the plugin's own
   `out/jvmup.MillRepositories/` (no credentials are stored there); your
   next Mill run re-evaluates those few tasks, which took under a second in
@@ -1846,9 +1847,9 @@ jvmup uses the proxy the build tool would use:
   itself (next item). They go to a file in jvmup's temporary directory
   that only you can read, never into the model or the log. `jvmup export`
   does not ask for them. Mill's daemon sets the launcher's properties
-  before each command, so it resolves with the same ones as the run
-  without the daemon that jvmup's plugin uses (checked with Mill 1.0.6 and
-  1.4.1 through logging proxies). A daemon that is already running keeps
+  before each command, so it resolves with the same ones as a run
+  without a daemon, which is how jvmup runs Mill (checked with Mill 1.0.6
+  and 1.4.1 through logging proxies). A daemon that is already running keeps
   the JVM it started with, though: Mill 1.4.1 starts a new one when
   `JAVA_OPTS` changes, but not for `JAVA_TOOL_OPTIONS`; Mill 1.0.6 keeps
   it for a change of either (checked). By Mill's source, a change of
