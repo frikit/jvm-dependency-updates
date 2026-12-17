@@ -102,14 +102,29 @@ func wrapperMain(script string) bool {
 }
 
 // wrapperScript is the Maven wrapper script that runs the build in dir
-// (l): l.Command when it names mvnw or mvnw.cmd; with no command, the
-// wrapper that the export runs (mvnw, or mvnw.cmd on Windows, in dir or a
-// parent up to the repository root); else "".
-func wrapperScript(dir string, l MavenLauncher, goos string) string {
+// (l): l.Command when it names mvnw or mvnw.cmd, found as the export
+// starts it (a bare name on PATH, a relative path from dir, on Windows
+// with .cmd added when it has no extension); with no command, the wrapper
+// that the export runs (mvnw, or mvnw.cmd on Windows, in dir or a parent up
+// to the repository root); else "".
+func wrapperScript(dir string, l MavenLauncher, goos string, lookPath func(string) (string, error)) string {
 	if l.Command != "" {
 		path := l.Command
-		if !filepath.IsAbs(path) && strings.ContainsAny(path, `/\`) {
+		switch {
+		case !strings.ContainsAny(path, `/\`):
+			if lookPath == nil {
+				return ""
+			}
+			p, err := lookPath(path)
+			if err != nil {
+				return ""
+			}
+			path = p
+		case !filepath.IsAbs(path):
 			path = filepath.Join(dir, path)
+		}
+		if goos == "windows" && filepath.Ext(path) == "" && isFile(path+".cmd") {
+			path += ".cmd"
 		}
 		if name := strings.ToLower(filepath.Base(path)); name == "mvnw" || name == "mvnw.cmd" {
 			return path
@@ -152,7 +167,7 @@ type MavenLauncher struct{ Home, Command string }
 // on PATH. A JAR-based wrapper (wrapperMain) is the script itself: it
 // sources the rc files and never runs bin/mvn.
 func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
-	if script := wrapperScript(dir, l, e.goos); wrapperMain(script) {
+	if script := wrapperScript(dir, l, e.goos, e.lookPath); wrapperMain(script) {
 		return script
 	}
 	if l.Home != "" {
@@ -200,8 +215,11 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 // Every reader of MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME for a Maven build
 // takes its environment from here.
 func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
-	e.config = wrapperMain(wrapperScript(dir, l, e.goos))
-	if e.base != nil && e.goos != "windows" {
+	e.config = wrapperMain(wrapperScript(dir, l, e.goos, e.lookPath))
+	// On Windows the rc files are mavenrc_pre.bat and .cmd whatever runs,
+	// which the JAR-based wrapper's mvnw.cmd calls too; it reads
+	// MAVEN_CONFIG from them.
+	if e.base != nil && (e.goos != "windows" || e.config) {
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, mavenLauncher(dir, l, e))
 	}
 	return e

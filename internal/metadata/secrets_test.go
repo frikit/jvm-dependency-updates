@@ -134,3 +134,28 @@ func TestRegisterSecretsOfLauncher(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Password-like -D values that Maven's rc files put in MAVEN_CONFIG (for a
+// JAR-based wrapper), MAVEN_ARGS or MAVEN_OPTS reach Maven, so they are
+// masked too (#54).
+func TestRegisterMavenrcSecrets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	home, project := t.TempDir(), t.TempDir()
+	writeFiles(t, project, map[string]string{"mvnw": "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain $MAVEN_CONFIG \"$@\"\n"})
+	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_CONFIG=-Dhttp.proxyPassword=rcConfigPw1\nMAVEN_OPTS=-Dhttps.proxyPassword=rcOptsPw1\n"})
+	t.Setenv("HOME", home)
+	t.Setenv("MAVEN_SKIP_RC", "")
+	t.Setenv("MAVEN_CONFIG", "")
+	t.Setenv("MAVEN_OPTS", "")
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("rcConfigPw1 rcOptsPw1"); got != "*** ***" {
+		t.Errorf("%q", got)
+	}
+}

@@ -172,6 +172,11 @@ func TestIvyClient(t *testing.T) {
 <typedef name="x" classname="com.example.X" loaderref="ant.loader.ivy.path" classpath="lib/ivy.jar:lib/httpclient.jar"/>
 <taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="ivy.path"/>`),
 			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
+		// A reference named by a property is expanded (#54).
+		{"a shared loader's classpathref from a property", taskdef(`<property name="cp.id" value="all"/><path id="all"><fileset dir="lib" includes="*.jar"/></path>
+<typedef name="x" classname="com.example.X" loaderref="shared" classpathref="${cp.id}"/>
+<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="shared" classpath="lib/ivy.jar"/>`),
+			map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}, nil, false, model.ClientIvyHTTPClient},
 		{"no ant.reuse.loader", taskdef(`<path id="ivy.path"><pathelement location="lib/ivy.jar"/></path>
 <typedef name="x" classname="com.example.X" loaderref="ant.loader.ivy.path" classpath="lib/ivy.jar:lib/httpclient.jar"/>
 <taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="ivy.path"/>`),

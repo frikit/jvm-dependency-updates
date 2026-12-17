@@ -367,11 +367,14 @@ distribution's `bin/mvn`, so everything above applies. The JAR-based one
 starts Maven without `bin/mvn`: Maven never sees `MAVEN_ARGS`, and gets
 `MAVEN_CONFIG` before the command's own arguments, whatever the Maven
 version (observed with maven-wrapper 3.3.2 and Maven 3.9.11). When such an
-`mvnw` runs the build, jvmup reads `MAVEN_CONFIG` (from the environment or
-the rc files) where it would read `MAVEN_ARGS`: `-s`, `-gs`, `-D` options
-and `-P`. It passes nothing again on the command line, since the wrapper
+`mvnw` runs the build (also one that `--command mvnw` finds on `PATH`),
+jvmup reads `MAVEN_CONFIG` (from the environment or the rc files, on
+Windows `mavenrc_pre.bat` and `mavenrc_pre.cmd`, which `mvnw.cmd` calls
+too) where it would read `MAVEN_ARGS`: `-s`, `-gs`, `-D` options and
+`-P`. It passes nothing again on the command line, since the wrapper
 passes `MAVEN_CONFIG` itself, and ignores `MAVEN_ARGS`. Values of
-password-like `-D` options in `MAVEN_CONFIG` are masked in the output. jvmup
+password-like `-D` options in `MAVEN_CONFIG`, `MAVEN_ARGS` and
+`MAVEN_OPTS` are masked in the output, also those the rc files set. jvmup
 never names a file you did not name: without `-s`, Maven reads
 `~/.m2/settings.xml` on its own. On Windows, a path with spaces can be
 quoted in `MAVEN_ARGS` (`-s "C:\My Settings\settings.xml"`); the Unix `mvn`

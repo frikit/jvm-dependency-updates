@@ -238,6 +238,8 @@ func (b *build) ivyTaskClasspath() []string {
 	}
 	out := b.pathAttr(n.attr("classpath"))
 	if ref := n.attr("classpathref"); ref != "" {
+		// Ant expands properties in a reference, as loaderKey does.
+		ref, _ = b.props.expand(ref)
 		out = append(out, b.pathRef(ref, map[string]bool{})...)
 	}
 	for _, c := range n.children {

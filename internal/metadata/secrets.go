@@ -36,6 +36,14 @@ func RegisterSecrets(opts Options) {
 		}
 	}
 	projectSecrets(opts.ProjectDir)
+	if opts.Tool == "maven" {
+		// The options Maven's rc files set reach Maven too: MAVEN_CONFIG
+		// for a JAR-based wrapper (#54), MAVEN_ARGS and MAVEN_OPTS.
+		env := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
+		for _, name := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_CONFIG"} {
+			redact.JVMOptions(env.getenv(name))
+		}
+	}
 }
 
 // registerSecrets takes the secrets s holds, and those of the environment

@@ -314,3 +314,38 @@ func TestMavenrcOfJARWrapper(t *testing.T) {
 		t.Errorf("warnings %q", rc.warnings)
 	}
 }
+
+// On Windows the JAR-based wrapper's mvnw.cmd calls mavenrc_pre.bat and
+// mavenrc_pre.cmd too, and passes the MAVEN_CONFIG they set (maven-wrapper
+// 3.3.2, source); --command mvnw is the wrapper found on PATH (#54).
+func TestJARWrapperRCAndCommand(t *testing.T) {
+	const jar = "@REM\r\nset WRAPPER_LAUNCHER=org.apache.maven.wrapper.MavenWrapperMain\r\n"
+	notFound := func(string) (string, error) { return "", errors.New("not found") }
+	t.Run("mavenrc_pre.cmd", func(t *testing.T) {
+		dir, profile := t.TempDir(), t.TempDir()
+		writeFiles(t, dir, map[string]string{"mvnw.cmd": jar})
+		writeFiles(t, profile, map[string]string{"mavenrc_pre.cmd": "set \"MAVEN_CONFIG=-s ci.xml\"\r\n"})
+		base := func(k string) string { return map[string]string{"USERPROFILE": profile}[k] }
+		env := mavenEnv{getenv: base, base: base, goos: "windows", lookPath: notFound}.forBuild(dir, MavenLauncher{})
+		if f := mavenSettingsFiles(true, dir, t.TempDir(), env); f.user != filepath.Join(dir, "ci.xml") || f.userFrom != "MAVEN_CONFIG" {
+			t.Errorf("user %q from %q", f.user, f.userFrom)
+		}
+	})
+	t.Run("--command mvnw on PATH", func(t *testing.T) {
+		dir, bin := t.TempDir(), t.TempDir()
+		writeFiles(t, bin, map[string]string{"mvnw": jar})
+		getenv := func(k string) string {
+			return map[string]string{"MAVEN_CONFIG": "-s ci.xml", "MAVEN_ARGS": "-s args.xml"}[k]
+		}
+		onPath := func(string) (string, error) { return filepath.Join(bin, "mvnw"), nil }
+		for _, tc := range []struct {
+			lookPath func(string) (string, error)
+			want     string
+		}{{onPath, "MAVEN_CONFIG"}, {notFound, "MAVEN_ARGS"}} {
+			env := mavenEnv{getenv: getenv, goos: "linux", lookPath: tc.lookPath}.forBuild(dir, MavenLauncher{Command: "mvnw"})
+			if f := mavenSettingsFiles(true, dir, t.TempDir(), env); f.userFrom != tc.want {
+				t.Errorf("user %q from %q, want from %q", f.user, f.userFrom, tc.want)
+			}
+		}
+	})
+}
