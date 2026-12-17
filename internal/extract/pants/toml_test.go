@@ -53,6 +53,8 @@ func TestReadTOML(t *testing.T) {
 		{"escapes", `a = "q\"b\\t\t\n\r\b\f"` + "\n", "a=\"q\\\"b\\\\t\\t\\n\\r\\b\\f\""},
 		{"literal string keeps backslashes", `a = 'C:\Users\x'` + "\n", `a="C:\\Users\\x"`},
 		{"multi-line basic", "a = \"\"\"\nx\ny\"\"\"\nb = 1\n", `a="x\ny" b="1"`},
+		// One or two quotes may come just before the closing three (#95).
+		{"quotes before the closing ones", `a = """x""""` + "\n" + `b = """y"""""` + "\n" + "c = '''z''''\nd = '''w'''''\ne = \"\"\"\"\"\"\n", `a="x\"" b="y\"\"" c="z'" d="w''" e=""`},
 		{"multi-line literal crlf", "a = '''\r\nx\r\n'''\r\nb = 1\r\n", `a="x\r\n" b="1"`},
 		{"crlf", "[a]\r\nb = \"x\"\r\nc = [\r\n  \"y\",\r\n]\r\n", `a.b="x" a.c=["y"]`},
 		{"unicode", "[a]\nnom = \"日本\"\n", `a.nom="日本"`},
@@ -79,7 +81,10 @@ func TestReadTOML(t *testing.T) {
 
 func TestReadTOMLErrors(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
-		{"missing equals", "a\n", "pants.toml:1: expected = after key a"},
+		{"missing equals", "a\n", "pants.toml:1: expected = after a key"},
+		// The text of a key is never quoted: it may hold a password.
+		{"a URL as a key", "\"https://user:secret@repo.example/m2\"\n", "pants.toml:1: expected = after a key"},
+		{"six quotes", `a = """x""""""` + "\n", "pants.toml:1: unexpected '\"'"},
 		{"missing key", "= 1\n", "pants.toml:1: expected a key"},
 		{"empty table name", "[]\n", "pants.toml:1: expected a key"},
 		{"array table not closed", "[[a]\n", "pants.toml:1: expected ] after table name"},

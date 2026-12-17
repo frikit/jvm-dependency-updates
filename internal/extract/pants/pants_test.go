@@ -580,8 +580,27 @@ func TestInvalidTOMLEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := p.Modules[0].Dependencies
-	want := "Pants stops: Pants config file pants.ci.toml (PANTS_CONFIG_FILES) is not valid TOML: "
-	if len(deps) != 1 || !strings.HasPrefix(deps[0].UncheckedReason, want) || !strings.HasSuffix(deps[0].UncheckedReason, ":2: invalid escape sequence in string") {
+	want := "Pants stops: Pants config file pants.ci.toml (PANTS_CONFIG_FILES) is not valid TOML (line 2)"
+	if len(deps) != 1 || deps[0].UncheckedReason != want {
 		t.Errorf("dependencies %+v", deps)
+	}
+	// The reason never quotes the file: a key may hold a password.
+	write(t, dir, map[string]string{"pants.ci.toml": "[coursier]\n\"https://user:secret@repo.example/m2\"\n"})
+	p, err = Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != want {
+		t.Errorf("dependencies %+v", deps)
+	}
+	// A limit of jvmup is not text that is not TOML: the file is skipped
+	// with a warning, as one that cannot be read.
+	write(t, dir, map[string]string{"pants.ci.toml": "a = " + strings.Repeat("[", maxTOMLDepth+1) + strings.Repeat("]", maxTOMLDepth+1) + "\n"})
+	p, err = Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != "" || !slices.Contains(p.Warnings, "Pants config file pants.ci.toml (PANTS_CONFIG_FILES) cannot be read; its options are not used") {
+		t.Errorf("dependencies %+v, warnings %q", deps, p.Warnings)
 	}
 }

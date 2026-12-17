@@ -78,13 +78,17 @@ type tomlReader struct {
 // cannot exhaust the stack or build ever longer keys.
 const maxTOMLDepth = 64
 
-// tomlError is text that is not TOML, at a line of a file.
-type tomlError struct{ msg string }
+// tomlError is text that is not TOML, at a line of a file. The message
+// never quotes the text: a key or value may hold a password.
+type tomlError struct {
+	msg  string
+	line int
+}
 
 func (e *tomlError) Error() string { return e.msg }
 
 func (t *tomlReader) errorf(format string, args ...any) error {
-	return &tomlError{fmt.Sprintf("%s:%d: %s", t.name, t.line, fmt.Sprintf(format, args...))}
+	return &tomlError{fmt.Sprintf("%s:%d: %s", t.name, t.line, fmt.Sprintf(format, args...)), t.line}
 }
 
 func (t *tomlReader) peek() byte {
@@ -147,7 +151,7 @@ func (t *tomlReader) document() error {
 				return err
 			}
 			if t.peek() != '=' {
-				return t.errorf("expected = after key %s", strings.Join(key, "."))
+				return t.errorf("expected = after a key")
 			}
 			t.pos++
 			t.space(false)
@@ -212,7 +216,8 @@ func (t *tomlReader) value(path []string) error {
 	key := strings.Join(path, ".")
 	t.table(path[:len(path)-1])
 	if t.depth >= maxTOMLDepth {
-		return t.errorf("arrays and inline tables nested deeper than %d", maxTOMLDepth)
+		// A limit of jvmup, not text that is not TOML.
+		return fmt.Errorf("%s:%d: arrays and inline tables nested deeper than %d", t.name, t.line, maxTOMLDepth)
 	}
 	t.depth++
 	defer func() { t.depth-- }()
@@ -333,7 +338,16 @@ func (t *tomlReader) str() (string, error) {
 			return "", t.errorf("unterminated string")
 		}
 		if strings.HasPrefix(t.src[t.pos:], delim) {
-			t.pos += len(delim)
+			// One or two quotes may come just before the closing three
+			// (a sixth is text after the string, which fails).
+			extra := 0
+			if len(delim) == 3 {
+				for extra < 2 && t.pos+3+extra < len(t.src) && t.src[t.pos+3+extra] == q {
+					extra++
+				}
+			}
+			b.WriteString(t.src[t.pos : t.pos+extra])
+			t.pos += len(delim) + extra
 			return b.String(), nil
 		}
 		c := t.src[t.pos]

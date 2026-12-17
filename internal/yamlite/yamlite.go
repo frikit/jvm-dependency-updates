@@ -193,11 +193,17 @@ func stripComment(s string) (string, error) {
 			}
 		case c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
 			return s[:i], nil
-		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t[{,", s[i-1]) >= 0):
+		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t[{,", s[i-1]) >= 0 || afterQuotedKey(s, i)):
 			quote = c
 		}
 	}
 	return s, nil
+}
+
+// afterQuotedKey reports whether s[i] follows the ':' of a quoted key, as
+// in ["key":"value"], where a quoted value may start without a space.
+func afterQuotedKey(s string, i int) bool {
+	return i >= 2 && s[i-1] == ':' && (s[i-2] == '"' || s[i-2] == '\'')
 }
 
 func (p *parser) peek() *line {
@@ -635,8 +641,19 @@ func (f *flow) parse() (*Node, error) {
 		}
 		f.i += end
 		return &Node{Kind: Scalar, Line: f.line, Value: v, Quoted: true}, nil
-	case '&', '*', '!', '|', '>', ',', ']', '}':
+	case '&':
+		return nil, f.err("anchors are not supported")
+	case '*':
+		return nil, f.err("aliases are not supported")
+	case '!':
+		return nil, f.err("tags are not supported")
+	case '|', '>', ',', ']', '}', '@', '`', '%':
+		// '@', '`' and '%' are indicators no plain scalar starts with.
 		return nil, f.err(fmt.Sprintf("unexpected %q in flow collection", f.s[f.i]))
+	case '-':
+		if f.i+1 == len(f.s) || f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t' {
+			return nil, f.err("unexpected list item in flow collection")
+		}
 	}
 	if f.s[f.i] == '?' && f.i+1 < len(f.s) && (f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t') {
 		return nil, f.err("complex keys are not supported")

@@ -57,6 +57,8 @@ func TestParse(t *testing.T) {
 			"{a@1=[{x@1=1@1}@1 y@1 {q@1=z@1}@1 {r@1=[1@1]@1}@1 {s@1={t@1=u@1}@1}@1 {n@1=@1}@1 {m@1=@1}@1 o:p@1]@1}"},
 		{"map in multi-line flow list", "a: [x: 1,\n  y : 2]\n", "{a@1=[{x@1=1@1}@1 {y@1=2@1}@1]@1}"},
 		{"map at the end of a flow list", "- [x: ]\n", "[[{x@1=@1}@1]@1]"},
+		{"quoted value right after a quoted key", "a: [\"k\":\"x # y\", 'l':'z # w'] # c\n", "{a@1=[{k@1=\"x # y\"@1}@1 {l@1=\"z # w\"@1}@1]@1}"},
+		{"dashes in flow scalars", "a: [-1, -x, a-b]\n", "{a@1=[-1@1 -x@1 a-b@1]@1}"},
 		{"multi-line flow", "a: [\n  x,\n  y\n]\nb: 1\n", "{a@1=[x@1 y@1]@1 b@5=1@5}"},
 		{"folded plain", "a: one\n  two\nb: 3\n", "{a@1=one two@1 b@3=3@3}"},
 		{"nested lists", "- - a\n  - b\n- c\n", "[[a@1 b@2]@1 c@3]"},
@@ -140,6 +142,8 @@ func TestUnsupported(t *testing.T) {
 		"a: [[x]: 1]\n":     true,
 		"a: [? x : 1]\n":    true,
 		"a: [: x]\n":        false,
+		"a: [k: &v x]\n":    true,
+		"a: [k: @x]\n":      false,
 	} {
 		_, err := Parse([]byte(text))
 		var e *Error
