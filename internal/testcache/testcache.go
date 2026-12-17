@@ -3,7 +3,9 @@
 // tests never write to the developer's coursier cache, runs Gradle without a
 // daemon, so none is left running (#47), and has Mill's daemons stop
 // themselves after a minute without a client, so one whose test never
-// stopped it does not keep running (#55).
+// stopped it does not keep running (#55). RemoveAtExit removes what a test
+// process leaves when a go test -timeout panic or a signal skips its
+// cleanups (#60).
 //
 // Integration tests run those tools against local test servers. Left to
 // their defaults, the tools would cache the servers' responses in the
@@ -21,7 +23,9 @@
 // the folder cannot be locked, has a space in its path (the sbt script would
 // split the pin) or is reached through a link or junction (which could lead
 // into a cache of the developer's), the process uses a private cache in the
-// temp folder instead and removes it at the end; when that cannot be made
+// temp folder instead and removes it at the end, or, when a go test -timeout
+// panic or a signal ends the process before that, a child process removes it
+// once the process has ended (RemoveAtExit); when that cache cannot be made
 // either, Use fails and the integration tests do not run. JVM options of the
 // developer's that choose another cache are left out of the test process's
 // environment. A COURSIER_CACHE the developer set is
@@ -44,6 +48,9 @@ import (
 
 // userCacheDir is os.UserCacheDir; tests replace it.
 var userCacheDir = os.UserCacheDir
+
+// removeAtExit is RemoveAtExit; tests replace it.
+var removeAtExit = RemoveAtExit
 
 // tempBases are the folders a private cache may go in, in order.
 var tempBases = func() []string {
@@ -90,7 +97,14 @@ func Use() (done func(), err error) {
 	if base, err := userCacheDir(); err == nil {
 		root = filepath.Join(base, "jvmup-integration-tests")
 	}
-	return use(root, runtime.GOOS, os.Getenv, os.Setenv, exec.LookPath)
+	release, err := use(root, runtime.GOOS, os.Getenv, os.Setenv, exec.LookPath)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		release()
+		StopAtExit()
+	}, nil
 }
 
 func use(root, goos string, getenv func(string) string, setenv func(string, string) error, lookPath func(string) (string, error)) (func(), error) {
@@ -220,6 +234,11 @@ func choose(root string) (home string, release func(), err error) {
 			continue
 		}
 		if dir, err := os.MkdirTemp(base, "jvmup-coursier-"); err == nil {
+			// Also when a go test -timeout panic or a signal skips the
+			// release (#60).
+			if err := removeAtExit(dir, "."); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
 			return dir, func() { os.RemoveAll(dir) }, nil
 		}
 	}

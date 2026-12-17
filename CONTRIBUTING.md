@@ -71,19 +71,24 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   using the folder (a file lock; not on Windows). If the folder is reached
   through a link or junction, is not a folder, has a space in its path or
   cannot be locked, each test process uses a private cache in the temp
-  folder instead; if that cannot be made either (a temp folder with a
-  space: set `TMPDIR`), the integration tests stop rather than use your
-  cache. A `COURSIER_CACHE` you set is replaced for the run. Tests that run Maven
+  folder instead, removed at the end; if that cannot be made either (a temp
+  folder with a space: set `TMPDIR`), the integration tests stop rather than
+  use your cache. A `COURSIER_CACHE` you set is replaced for the run. Tests that run Maven
   against a test repository give it a local repository of their own (a
   `mvnw` in the build passes it to your Maven on its command line), and the
   tests that run Mill keep its daemon in the build's own `out` folder and
-  stop it, also just before the `go test -timeout` deadline (the timeout's
-  panic skips the cleanups); a daemon left by a signal stops itself after a
-  minute without a client (`MILL_SERVER_TIMEOUT_MILLIS=60000`). Gradle runs without a daemon
+  stop it when they end. A `go test -timeout` panic or a signal skips the
+  tests' cleanups, so a child process of each test process waits for it to
+  end and then stops those Mill daemons and removes the private cache and
+  the tests' copies of the fixtures (`testcache.RemoveAtExit`); a daemon
+  left some other way stops itself after a minute without a client
+  (`MILL_SERVER_TIMEOUT_MILLIS=60000`). Gradle runs without a daemon
   (`-Dorg.gradle.daemon=false` in `GRADLE_OPTS`; the Gradle exporter's
   tests also pass `--no-daemon`, since a Gradle wrapper takes
   `systemProp.org.gradle.daemon=true` from your `gradle.properties` over
-  `GRADLE_OPTS`). CI runs the same way.
+  `GRADLE_OPTS`; one test checks this with the real wrapper and a temporary
+  Gradle user home, into which it copies a Gradle distribution already on
+  your machine, and is skipped when there is none). CI runs the same way.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

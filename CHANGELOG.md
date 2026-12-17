@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.22.1 — 2026-12-17
+
+### Fixed
+
+- Integration tests: a Mill daemon is no longer stopped shortly before the
+  `go test -timeout` deadline, which could fail a test still running Mill
+  then. A child process of the test process now waits for that process to
+  end, however it ends, and only then stops the daemons the test process
+  left (#60).
+- Integration tests: after a `go test -timeout` panic or a signal, the
+  private coursier cache in the temp folder (used when the tests' shared
+  cache cannot be) and the tests' copies of the fixtures are removed once
+  the test process has ended. Before this they stayed in the temp folder
+  (#60).
+
+### Added
+
+- Integration tests: a test runs the real Gradle wrapper with a temporary
+  Gradle user home whose `gradle.properties` sets
+  `systemProp.org.gradle.daemon=true`, and checks that no daemon is left. It
+  copies a Gradle distribution already on the machine into that home and
+  downloads none; with none to copy it is skipped (#60).
+
 ## 0.22.0 — 2026-12-17
 
 ### Fixed
