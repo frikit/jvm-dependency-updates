@@ -1394,6 +1394,7 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 // status asks the hop that answered with it (lookupRetry.takeResume).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
+	ctx = context.WithValue(ctx, repoURLKey{}, repo.URL)
 	ctx = withIvy(ctx, repo.ReadByIvy())
 	r := c.retry
 	if c.retryScalafmt != nil && repo.Client == model.ClientScalafmtDynamic {

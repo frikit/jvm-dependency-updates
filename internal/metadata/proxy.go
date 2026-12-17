@@ -1687,6 +1687,10 @@ type routeKey struct{}
 // (Client.get), for route.
 type repoIDKey struct{}
 
+// repoURLKey marks a request's context with the URL of its repository as
+// the build declares it (model.Repository.URL).
+type repoURLKey struct{}
+
 // route picks the proxies for u as the build tool's JVM would. Without an
 // HTTP proxy, or under Gradle (whose HTTP client opens plain sockets) also
 // with one, the connection goes through the socket's SOCKS proxy unless

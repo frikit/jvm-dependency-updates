@@ -99,7 +99,7 @@ func resolverRetrier(tool string) *retrier {
 		p.tool = name
 		return p
 	}
-	return &retrier{policy: policy(""), forRepo: policy, noIvy: true,
+	return &retrier{policy: policy(""), forRepo: func(id, _ string) *retryPolicy { return policy(id) }, noIvy: true,
 		sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
 
@@ -125,7 +125,10 @@ func withIvy(ctx context.Context, ivy bool) context.Context {
 //     in 7.0), whose retry options come from the system properties of the
 //     pin's JVM (its session's configuration is System.getProperties()):
 //     as Maven 3.9.6 does. rules_jvm_external names each repository by its
-//     URL, so the options for one repository are not read;
+//     URL as the build writes it (RemoteRepositoryFactory.createFor and
+//     ResolutionRequest.addRepository: URI.create(url).toString()), so an
+//     option for one repository ends with that URL
+//     (...retryHandler.count.https://repo.example/maven2/);
 //   - from 7.1 it reads them through its HttpDownloader (rjeDownloaderPolicy);
 //   - the gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from
 //     7.1) through the tooling API, with Gradle's retries and the Java
@@ -141,6 +144,7 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 		props[k] = p.value
 	}
 	var p *retryPolicy
+	var forRepo func(id, url string) *retryPolicy
 	switch {
 	case b.resolver == "gradle":
 		gradle := "9.5.0"
@@ -149,11 +153,13 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 		}
 		p = gradleNamedPolicy(name+"'s gradle resolver (Gradle "+gradle+")", props)
 	case b.before("7.1"):
-		p = mavenTransportPolicy(mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}, props, nil, "")
+		t := mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}
+		p = mavenTransportPolicy(t, props, nil, "")
+		forRepo = func(_, url string) *retryPolicy { return mavenTransportPolicy(t, props, nil, url) }
 	default:
 		p = rjeDownloaderPolicy(name+"'s maven resolver", props)
 	}
-	return &retrier{policy: p, sleep: retrySleep, now: retryNow, jitter: retryJitter}
+	return &retrier{policy: p, forRepo: forRepo, sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
 
 // rjeDownloaderPolicy is how the HttpDownloader of rules_jvm_external 7.1

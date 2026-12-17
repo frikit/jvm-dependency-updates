@@ -84,7 +84,7 @@ import (
 func mavenRetrier(t mavenTransport, props, wagon map[string]string) *retrier {
 	return &retrier{
 		policy:  mavenTransportPolicy(t, props, wagon, ""),
-		forRepo: func(id string) *retryPolicy { return mavenTransportPolicy(t, props, wagon, id) },
+		forRepo: func(id, _ string) *retryPolicy { return mavenTransportPolicy(t, props, wagon, id) },
 		sleep:   retrySleep, now: retryNow, jitter: retryJitter,
 	}
 }

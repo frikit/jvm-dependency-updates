@@ -6229,15 +6229,22 @@ of the build (an unknown one is taken as the latest):
   when its connection was reset or refused (a refused one not when the
   pin JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`). A refused connection or an
   unknown host is not tried again. jvmup does the same, and stops within
-  its own limit (15 s of waiting). rules_jvm_external then reports any
+  its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
-  is not found; jvmup reports them as errors.
+  is not there, and goes on with the next repository
+  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3). jvmup asks the
+  other repositories too, but keeps the failure: the row names that
+  repository under `failedRepositories`, or, when no repository answers,
+  carries the error, rather than call the dependency missing.
 * The maven resolver before 7.1 (6.1 to 7.0) reads through maven-resolver
   1.9's native transport, which jvmup follows as Maven 3.9's below, with
   the retry options of the pin's JVM (`JAVA_TOOL_OPTIONS` and
   `JDK_JAVA_OPTIONS`, as for its [proxies](#proxies)). rules_jvm_external
-  names each repository by its URL, so options for one repository ID are
-  not read.
+  names each repository by its URL as the build writes it, so an option
+  for one repository ends with that URL, trailing slash included
+  (`-Daether.connector.http.retryHandler.count.https://repo.example/maven2/=0`),
+  and jvmup reads it so; it matches the URL without any user and password
+  in it.
 * The gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from 7.1),
   which asks again as [Gradle](#gradle) does, with
   `org.gradle.internal.repository.max.tentatives` and

@@ -525,8 +525,9 @@ func classifyFailure(err error) netFailure {
 type retrier struct {
 	policy *retryPolicy
 	// forRepo, when set, is the policy for the repository with that ID
-	// (Maven reads its retry settings per repository).
-	forRepo func(id string) *retryPolicy
+	// and URL (Maven reads its retry settings per repository ID;
+	// rules_jvm_external's maven resolver names a repository by its URL).
+	forRepo func(id, url string) *retryPolicy
 	// noIvy: a repository read through Ivy is asked once (withIvy).
 	noIvy  bool
 	sleep  func(ctx context.Context, d time.Duration) error
@@ -564,7 +565,8 @@ func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	}
 	if r.forRepo != nil {
 		id, _ := ctx.Value(repoIDKey{}).(string)
-		return r.forRepo(id)
+		u, _ := ctx.Value(repoURLKey{}).(string)
+		return r.forRepo(id, u)
 	}
 	return r.policy
 }
