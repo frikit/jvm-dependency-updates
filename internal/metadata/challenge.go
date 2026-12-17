@@ -32,10 +32,6 @@ type Challenge struct {
 	// must select no credentials. Except for a parameter given twice, the
 	// rest of its header field is not read.
 	Malformed bool
-	// Lead is set for the challenge that starts its header field: the
-	// only one some clients read (Apache HttpClient 4.5 indexes each field
-	// by its first scheme).
-	Lead bool
 }
 
 // ParseChallenges reads the challenges of the values of WWW-Authenticate
@@ -68,7 +64,7 @@ func parseField(v string) []Challenge {
 // as written, for messages.
 func scanField(v string) (out []Challenge, names []string) {
 	p := challengeParser{s: v}
-	for lead := true; ; lead = false {
+	for {
 		p.skip(", \t")
 		if p.end() {
 			return out, names
@@ -82,7 +78,7 @@ func scanField(v string) (out []Challenge, names []string) {
 			return out, names
 		}
 		names = append(names, scheme)
-		c := Challenge{Scheme: strings.ToLower(scheme), Params: map[string]string{}, Lead: lead}
+		c := Challenge{Scheme: strings.ToLower(scheme), Params: map[string]string{}}
 		spaces := p.skip(" ")
 		p.skip("\t")
 		if p.end() || p.peek() == ',' {

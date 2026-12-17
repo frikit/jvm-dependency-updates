@@ -31,44 +31,44 @@ func hexOf(s string) string { return hex.EncodeToString([]byte(s)) }
 // parameters as tokens or quoted strings (RFC 9110, section 11.3).
 func TestParseChallenges(t *testing.T) {
 	type pm = map[string]string
-	ch := func(scheme string, params pm, lead bool) Challenge {
+	ch := func(scheme string, params pm) Challenge {
 		if params == nil {
 			params = pm{}
 		}
-		return Challenge{Scheme: scheme, Params: params, Lead: lead}
+		return Challenge{Scheme: scheme, Params: params}
 	}
 	bad := func(c Challenge) Challenge { c.Malformed = true; return c }
 	for _, tc := range []struct {
 		in   []string
 		want []Challenge
 	}{
-		{[]string{`Basic realm="R"`}, []Challenge{ch("basic", pm{"realm": "R"}, true)}},
+		{[]string{`Basic realm="R"`}, []Challenge{ch("basic", pm{"realm": "R"})}},
 		{[]string{`Basic realm=public, Bearer realm="private"`},
-			[]Challenge{ch("basic", pm{"realm": "public"}, true), ch("bearer", pm{"realm": "private"}, false)}},
+			[]Challenge{ch("basic", pm{"realm": "public"}), ch("bearer", pm{"realm": "private"})}},
 		{[]string{`Newauth realm="apps", type=1, title="Login to \"apps\"", Basic realm="simple"`},
-			[]Challenge{ch("newauth", pm{"realm": "apps", "type": "1", "title": `Login to "apps"`}, true), ch("basic", pm{"realm": "simple"}, false)}},
+			[]Challenge{ch("newauth", pm{"realm": "apps", "type": "1", "title": `Login to "apps"`}), ch("basic", pm{"realm": "simple"})}},
 		{[]string{`Basic`, `Negotiate abc+/12==, Basic REALM = "R" , CharSet=UTF-8`},
-			[]Challenge{ch("basic", nil, true), {Scheme: "negotiate", Token68: "abc+/12==", Params: pm{}, Lead: true},
-				ch("basic", pm{"realm": "R", "charset": "UTF-8"}, false)}},
+			[]Challenge{ch("basic", nil), {Scheme: "negotiate", Token68: "abc+/12==", Params: pm{}},
+				ch("basic", pm{"realm": "R", "charset": "UTF-8"})}},
 		{[]string{`Digest realm="R", nonce="n", qop="auth", Basic realm="R"`},
-			[]Challenge{ch("digest", pm{"realm": "R", "nonce": "n", "qop": "auth"}, true), ch("basic", pm{"realm": "R"}, false)}},
-		{[]string{`Basic, , Bearer`}, []Challenge{ch("basic", nil, true), ch("bearer", nil, false)}},
+			[]Challenge{ch("digest", pm{"realm": "R", "nonce": "n", "qop": "auth"}), ch("basic", pm{"realm": "R"})}},
+		{[]string{`Basic, , Bearer`}, []Challenge{ch("basic", nil), ch("bearer", nil)}},
 		// Malformed: a quoted string without its end, a parameter twice, a
 		// parameter without its value, bytes after a value; the rest of
 		// the field is not read (#43).
-		{[]string{``, `,`, `Basic realm="unterminated`}, []Challenge{bad(ch("basic", nil, true))}},
+		{[]string{``, `,`, `Basic realm="unterminated`}, []Challenge{bad(ch("basic", nil))}},
 		{[]string{`Basic realm="public", REALM="private", Bearer realm=x`},
-			[]Challenge{bad(ch("basic", pm{"realm": "private"}, true)), ch("bearer", pm{"realm": "x"}, false)}},
-		{[]string{`Basic realm="corp", charset=`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
-		{[]string{`Basic realm="corp", charset = , Basic realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
-		{[]string{`Basic realm="corp"junk`, `Bearer realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true)), ch("bearer", pm{"realm": "x"}, true)}},
-		{[]string{`Basic realm="corp" junk, Basic realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
-		{[]string{`Basic realm=corp;x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
-		{[]string{`Basic	realm=corp`}, []Challenge{bad(ch("basic", nil, true))}},
+			[]Challenge{bad(ch("basic", pm{"realm": "private"})), ch("bearer", pm{"realm": "x"})}},
+		{[]string{`Basic realm="corp", charset=`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}))}},
+		{[]string{`Basic realm="corp", charset = , Basic realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}))}},
+		{[]string{`Basic realm="corp"junk`, `Bearer realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"})), ch("bearer", pm{"realm": "x"})}},
+		{[]string{`Basic realm="corp" junk, Basic realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}))}},
+		{[]string{`Basic realm=corp;x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}))}},
+		{[]string{`Basic	realm=corp`}, []Challenge{bad(ch("basic", nil))}},
 		// After a comma, neither a parameter nor a challenge.
-		{[]string{`Basic realm="corp", "junk"`, `Bearer realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true)), ch("bearer", pm{"realm": "x"}, true)}},
-		{[]string{`Basic realm="corp", =x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}, true))}},
-		{[]string{`Basic, "junk"`}, []Challenge{bad(ch("basic", nil, true))}},
+		{[]string{`Basic realm="corp", "junk"`, `Bearer realm=x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"})), ch("bearer", pm{"realm": "x"})}},
+		{[]string{`Basic realm="corp", =x`}, []Challenge{bad(ch("basic", pm{"realm": "corp"}))}},
+		{[]string{`Basic, "junk"`}, []Challenge{bad(ch("basic", nil))}},
 	} {
 		if got := ParseChallenges(tc.in); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q:\n got %+v\nwant %+v", tc.in, got, tc.want)
