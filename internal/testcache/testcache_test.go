@@ -157,6 +157,8 @@ func TestTempRoot(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, base)
 	}
+	// t.TempDir takes GOTMPDIR before the temporary folder.
+	t.Setenv("GOTMPDIR", t.TempDir())
 	done, err := TempRoot(".bazelversion", ".bazeliskrc")
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +167,7 @@ func TestTempRoot(t *testing.T) {
 	if filepath.Dir(root) != base {
 		t.Fatalf("temporary folder %q, not in %q", root, base)
 	}
-	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
 		if os.Getenv(name) != root {
 			t.Errorf("%s=%q", name, os.Getenv(name))
 		}

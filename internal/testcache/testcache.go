@@ -84,8 +84,9 @@ const millIdleTimeout = "60000"
 // scala-cli and Gradle's scripts read them too.
 var javaOptions = []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTS"}
 
-// TempRoot points the temporary folder (TMPDIR, and TMP and TEMP, which
-// Windows reads) at a new folder in it that holds an empty file for each of
+// TempRoot points the temporary folder (TMPDIR, TMP and TEMP, which
+// Windows reads, and GOTMPDIR, which t.TempDir reads first) at a new
+// folder in it that holds an empty file for each of
 // names, and returns a function that removes that folder. Code that looks
 // for a file in the folders above its own, as Bazelisk does for
 // .bazelversion and .bazeliskrc, then finds the empty file before one of
@@ -102,7 +103,7 @@ func TempRoot(names ...string) (done func(), err error) {
 			return nil, err
 		}
 	}
-	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR"} {
 		os.Setenv(name, root)
 	}
 	return func() { os.RemoveAll(root) }, nil

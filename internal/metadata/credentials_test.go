@@ -31,6 +31,15 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	// An empty home folder of its own: Bazel's lookups read ~/.netrc from
+	// HOME (and USERPROFILE on Windows) as well as from Options.HomeDir
+	// (#69). It goes with the temporary folder.
+	home, err := os.MkdirTemp("", "home")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
 	for _, name := range []string{"COURSIER_CONFIG_DIR", "GRADLE_USER_HOME", "XDG_CONFIG_HOME", "APPDATA"} {
 		os.Setenv(name, empty)
 	}
