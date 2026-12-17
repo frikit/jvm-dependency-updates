@@ -132,7 +132,11 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   observed with JDK 21 and 25, and with Maven 3.10.3's HttpClient). They
   answer the URL that asked, with the entry of its host: after a
   redirect, jvmup sends the entry of the host that answered with the 401,
-  if it has one, and nothing to the URL that redirected. From 7.1 the maven resolver
+  if it has one, and nothing to the URL that redirected. The maven
+  resolver does that also when the repository's own host has no entry
+  (its Authenticator answers any host; checked with JDK 21's HttpClient
+  and that Authenticator); the gradle resolver then sends nothing, as it
+  gives Gradle only the entry of the repository's host. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 

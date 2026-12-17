@@ -954,6 +954,15 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
+	// The maven resolver's Authenticator answers the 401 of any host with
+	// that host's ~/.netrc entry, also when the repository's own host has
+	// none, as after a redirect to another host (rules_jvm_external 7.2's
+	// HttpDownloader; observed with JDK 21's HttpClient and that
+	// Authenticator: an entry for the redirect's target alone went to it).
+	// The gradle resolver gives Gradle the entry of the repository's host
+	// only (GradleResolver.createRepository).
+	netrcAsked := !cred.sends() && resp.StatusCode == http.StatusUnauthorized && sc.netrc == "resolver" && !sc.mixed &&
+		c.settings.bazel != nil && c.settings.bazel.resolver == "maven"
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -1045,7 +1054,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			cred = server{}
 		}
-	case held && cred.afterBasic:
+	case held && cred.afterBasic, netrcAsked:
 		// URL userinfo for Leiningen, the Clojure CLI and JBang
 		// (wire.userinfoAfterBasic) and ~/.netrc for Bazel's maven and
 		// gradle resolvers go after a 401 that asks for Basic
@@ -1063,7 +1072,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			cred = server{}
 			break
 		}
-		if cred.netrcHost {
+		if cred.netrcHost || netrcAsked {
 			var ok bool
 			if cred, ok = c.settings.resolverNetrc(at); !ok {
 				break

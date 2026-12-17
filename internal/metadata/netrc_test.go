@@ -420,21 +420,26 @@ func TestBazelNetrcAfterRedirect(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	// One entry for both servers: 127.0.0.1, on two ports.
 	u, _ := url.Parse(s.URL)
+	origin := "machine " + u.Hostname() + " login nu password p\n"
 	for _, tc := range []struct {
-		path, netrc string
-		want        []string
+		name, path, netrc, resolver string
+		want                        []string
 	}{
-		{"same", "", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"away", "", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
-		{"named", "", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
-		{"named", "machine localhost login lu password lp\n", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		{"same", "same", origin, "maven", []string{"/same/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"away", "away", origin, "maven", []string{"/away/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml nu"}},
+		{"named", "named", origin, "maven", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
+		{"named, both", "named", origin + "machine localhost login lu password lp\n", "maven", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		// An entry for the target alone answers its 401 too (#50).
+		{"named, the target's only", "named", "machine localhost login lu password lp\n", "maven", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml lu"}},
+		// Gradle gets the entry of the repository's host only.
+		{"gradle, the target's only", "named", "machine localhost login lu password lp\n", "gradle", []string{"/named/g/a/maven-metadata.xml ", "/target/g/a/maven-metadata.xml "}},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
-			writeFiles(t, home, map[string]string{".netrc": "machine " + u.Hostname() + " login nu password p\n" + tc.netrc})
+		t.Run(tc.name, func(t *testing.T) {
+			writeFiles(t, home, map[string]string{".netrc": tc.netrc})
 			mu.Lock()
 			sent = nil
 			mu.Unlock()
-			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2",
+			c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: "7.2",
 				BazelNetrc: map[string]string{"r": "resolver"}}})
 			c.Versions(t.Context(), model.Repository{ID: "r", URL: s.URL + "/" + tc.path}, "g", "a")
 			mu.Lock()
