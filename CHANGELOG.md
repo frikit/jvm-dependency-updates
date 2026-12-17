@@ -6,6 +6,31 @@ change behaviour.
 
 ## Unreleased
 
+## 0.23.0 — 2026-12-17
+
+### Security
+
+- Gradle: the values of HTTP header credentials (`HttpHeaderCredentials`),
+  AWS credentials (secret key and session token, set in the build or by
+  `credentials(...)` from Gradle properties) and the passwords of Ivy
+  repositories are masked in the `-v` log and in errors, whether the build
+  succeeds or fails while Gradle configures it. They never reach the model
+  (#61).
+- Mill: the `-v` log is held until jvmup's plugin has reported the
+  credentials Mill resolved, then shown without them; `jvmup export` asks
+  for them too, only to mask them (#61).
+- sbt: the passwords of the file `SBT_CREDENTIALS` names (relative to the
+  build) and of `Credentials(Path.userHome / ...)`, `Credentials(file(...))`
+  files in the build are masked from the start, trimmed as sbt reads them
+  (#61).
+- A Gradle or sbt run that fails or is stopped before it reports the
+  credentials it resolved (an sbt build that fails to load, Ctrl-C) now also
+  masks the values the build files read by name from environment
+  variables, system properties and Gradle properties (`sys.env("CORP_PW")`,
+  `System.getenv(...)`, `findProperty(...)`), also those of an included
+  build Gradle was configuring when stopped. The output is still shown, and
+  ends with a line saying it may show another secret (#61).
+
 ## 0.22.1 — 2026-12-17
 
 ### Fixed

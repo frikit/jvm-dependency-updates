@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.22.1
+VERSION=0.23.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.22.2-0.20261217120000-abcdef123456`.
+`0.23.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4422,7 +4422,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.22.1
+          VERSION: 0.23.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4487,8 +4487,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.22.1/jvmup_0.22.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.22.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.22.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.23.0/jvmup_0.23.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.23.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.23.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6211,6 +6211,31 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.23.0 — 2026-12-17
+
+### Security
+
+- Gradle: the values of HTTP header credentials (`HttpHeaderCredentials`),
+  AWS credentials (secret key and session token, set in the build or by
+  `credentials(...)` from Gradle properties) and the passwords of Ivy
+  repositories are masked in the `-v` log and in errors, whether the build
+  succeeds or fails while Gradle configures it. They never reach the model
+  (#61).
+- Mill: the `-v` log is held until jvmup's plugin has reported the
+  credentials Mill resolved, then shown without them; `jvmup export` asks
+  for them too, only to mask them (#61).
+- sbt: the passwords of the file `SBT_CREDENTIALS` names (relative to the
+  build) and of `Credentials(Path.userHome / ...)`, `Credentials(file(...))`
+  files in the build are masked from the start, trimmed as sbt reads them
+  (#61).
+- A Gradle or sbt run that fails or is stopped before it reports the
+  credentials it resolved (an sbt build that fails to load, Ctrl-C) now also
+  masks the values the build files read by name from environment
+  variables, system properties and Gradle properties (`sys.env("CORP_PW")`,
+  `System.getenv(...)`, `findProperty(...)`), also those of an included
+  build Gradle was configuring when stopped. The output is still shown, and
+  ends with a line saying it may show another secret (#61).
 
 ## 0.22.1 — 2026-12-17
 
