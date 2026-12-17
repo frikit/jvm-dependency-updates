@@ -95,7 +95,14 @@ func scriptedMill(args []string) int {
 	case rest == "--no-daemon --ticker false resolve __":
 		name = "resolve"
 	case rest == "--no-daemon --ticker false showNamed __.mvnDeps":
+		// Also the run of the name mvnDeps where mill.bat would lose the
+		// commas (showSelectors): "show" answers it when there is no
+		// "fallback".
 		name = "fallback"
+		_, noFallback := os.Stat(filepath.Join(dir, "fallback"))
+		if _, err := os.Stat(filepath.Join(dir, "show")); err == nil && noFallback != nil {
+			name = "show"
+		}
 	case strings.HasPrefix(rest, "--no-daemon --ticker false --meta-level 1 showNamed "):
 		name = "meta"
 	case strings.HasPrefix(rest, "--no-daemon --ticker false showNamed "):
@@ -837,16 +844,20 @@ func TestUnknownVersionWithNoDaemonInMillOpts(t *testing.T) {
 // mill on PATH failed: that command may run another Mill. With
 // MILL_VERSION=0.12.17 and the build's mill-opts --no-daemon, Mill 0.12
 // fails the probe, and --no-daemon first, the flag for the pinned 1.4.1,
-// starts its server (#112). The pin still names the version reported.
+// starts its server (#112). The pin still names the version reported. The
+// build header is read when the meta-build cannot be shown, as for Mill
+// 1.0.x, since that Mill may be one, with the pin for $MILL_VERSION.
 func TestPinWithFailedProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name, opts string
 		mill0      bool
 		goos       string
+		noMeta     bool
 	}{
-		{"Mill 0.12 with mill-opts --no-daemon", "--no-daemon\n", true, "linux"},
-		{"Mill 1.x", "", false, "linux"},
-		{"Mill 1.x on Windows", "", false, "windows"},
+		{"Mill 0.12 with mill-opts --no-daemon", "--no-daemon\n", true, "linux", false},
+		{"Mill 1.x", "", false, "linux", false},
+		{"Mill 1.x on Windows", "", false, "windows", false},
+		{"Mill 1.0.x", "", false, "linux", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saved := hostOS
@@ -856,10 +867,14 @@ func TestPinWithFailedProbe(t *testing.T) {
 				t.Setenv("JVMUP_FAKE_BAT", "1")
 			}
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", ".mill-opts": tc.opts, "build.mill": "package build\n"})
+			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", ".mill-opts": tc.opts,
+				"build.mill": "//| mvnDeps:\n//| - com.example::mill-plugin::$MILL_VERSION\npackage build\n"})
 			answers := map[string]string{"resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`}
 			if tc.mill0 {
 				answers["mill0"] = ""
+			}
+			if tc.noMeta {
+				delete(answers, "meta")
 			}
 			bin, calls := scripted(t, answers)
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
@@ -879,6 +894,9 @@ func TestPinWithFailedProbe(t *testing.T) {
 			}
 			if p.ToolVersion != "1.4.1" || len(p.Warnings) != 0 || len(p.Modules) < 3 {
 				t.Errorf("tool version %q, warnings %q, modules %+v", p.ToolVersion, p.Warnings, p.Modules)
+			}
+			if got := slices.Contains(summarize(p), "mill-build: com.example:mill-plugin_mill1_3:1.4.1:build plugin"); got != tc.noMeta {
+				t.Errorf("plugin from the header %v, want %v: %q", got, tc.noMeta, summarize(p))
 			}
 		})
 	}
