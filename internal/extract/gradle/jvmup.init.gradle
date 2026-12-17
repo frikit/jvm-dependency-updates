@@ -32,6 +32,14 @@ def secretsFile = { File dir ->
     new File(out.parentFile, nested ? 'secrets-' + dir.canonicalPath.md5() + '.json' : 'secrets.json')
 }
 
+// The values of the other credentials Gradle sends to the repositories (HTTP
+// header and AWS credentials, the password credentials of Ivy repositories),
+// for jvmup to mask in Gradle's output alone: they never reach the model.
+def maskedFile = { File dir ->
+    def out = new File(System.getProperty('jvmup.out'))
+    new File(out.parentFile, nested ? 'masked-' + dir.canonicalPath.md5() + '.json' : 'masked.json')
+}
+
 // Credentials Gradle has that could not be read, without their values.
 def problemsFile = { File dir ->
     def out = new File(System.getProperty('jvmup.out'))
@@ -410,7 +418,7 @@ def libraryDependencies(project) {
 // is a provider of the Gradle properties <name>Username and <name>Password;
 // it is read only when both exist, because Gradle fails the build once such a
 // provider was asked for missing properties. Any other provider is not read.
-// HTTP header and AWS credentials are not reported.
+// HTTP header and AWS credentials are not returned (maskedCredentials).
 // These are Gradle internals (checked with Gradle 8.5 to 9.9): a value held
 // by a provider of another kind, or a failure, is added to `problems` with
 // the class name only, never a message, which could quote a secret.
@@ -436,15 +444,59 @@ def passwordCredentials(repo, providers, problems) {
     null
 }
 
+// The values of the HTTP header and AWS credentials Gradle sends to a
+// repository, added to `masked` as [header: value] or [secret: value]: the
+// header's value, the AWS secret key and session token. A value set in the
+// build is read from the repository; credentials(HttpHeaderCredentials),
+// credentials(AwsCredentials) and credentials(PasswordCredentials) are
+// providers of the Gradle properties <name>AuthHeaderValue, <name>SecretKey,
+// <name>SessionToken and <name>Password, which are read themselves: asking
+// such a provider fails the build when a property is missing, and nothing
+// tells their kinds apart (checked with Gradle 8.5 and 9.9.4). Failures are
+// ignored.
+def maskedCredentials(repo, providers, masked) {
+    try {
+        def property = repo.configuredCredentials
+        def kind = property.provider.class.name
+        if (kind.endsWith('$FixedValueProvider')) {
+            def credentials = property.getOrNull()
+            if (credentials instanceof org.gradle.api.credentials.HttpHeaderCredentials) {
+                if (credentials.value) masked << [header: credentials.value]
+            } else if (credentials instanceof org.gradle.api.credentials.AwsCredentials) {
+                [credentials.secretKey, credentials.sessionToken].each { if (it) masked << [secret: it] }
+            }
+        } else if (kind.endsWith('.MappingProvider')) {
+            [AuthHeaderValue: 'header', SecretKey: 'secret', SessionToken: 'secret', Password: 'secret'].each { suffix, key ->
+                def value = providers.gradleProperty(repo.name + suffix).getOrNull()
+                if (value) masked << [(key): value]
+            }
+        }
+    } catch (Throwable ignored) {
+    }
+}
+
 // The credentials of the Maven repositories in the handlers, by repository
-// name and URL, for jvmup to match to the model's repositories.
-def repositoryCredentials(handlers, providers, problems) {
+// name and URL, for jvmup to match to the model's repositories. The values of
+// the other credentials of every repository go to `masked`, password
+// credentials of an Ivy repository set in the build as
+// [username: …, password: …].
+def repositoryCredentials(handlers, providers, problems, masked) {
     def entries = []
     handlers.each { handler ->
         try {
-            handler.withType(MavenArtifactRepository).each { repo ->
-                def credentials = passwordCredentials(repo, providers, problems)
-                if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
+            handler.each { repo ->
+                if (!repo.metaClass.respondsTo(repo, 'getConfiguredCredentials')) return
+                maskedCredentials(repo, providers, masked)
+                if (repo instanceof MavenArtifactRepository) {
+                    def credentials = passwordCredentials(repo, providers, problems)
+                    if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
+                } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                    // Another kind of repository (Ivy): its credentials set
+                    // in the build. Those of Gradle properties are read by
+                    // maskedCredentials, without asking the provider.
+                    def credentials = passwordCredentials(repo, providers, [])
+                    if (credentials) masked << credentials
+                }
             }
         } catch (Throwable e) {
             problems << [error: e.class.name]
@@ -504,8 +556,10 @@ try {
             def settings = configuredSettings
             def handlers = [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories,
                             settings.buildscript.repositories] + projectRepositories
-            def credentials = repositoryCredentials(handlers, settings.providers, [])
+            def masked = []
+            def credentials = repositoryCredentials(handlers, settings.providers, [], masked)
             if (credentials) writePrivate(secretsFile(settings.settingsDir), JsonOutput.toJson(credentials))
+            if (masked) writePrivate(maskedFile(settings.settingsDir), JsonOutput.toJson(masked.unique()))
             if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
         } catch (Throwable ignored) {
         }
@@ -588,8 +642,10 @@ gradle.settingsEvaluated { settings ->
             try {
                 def handlers = [pluginRepos, management.repositories, settings.buildscript.repositories] +
                     gradle.rootProject.allprojects.collectMany { [it.repositories, it.buildscript.repositories] }
-                def credentials = repositoryCredentials(handlers, settings.providers, problems)
+                def masked = []
+                def credentials = repositoryCredentials(handlers, settings.providers, problems, masked)
                 if (credentials) writePrivate(credentialsFile(gradle.rootProject.projectDir), JsonOutput.toJson(credentials))
+                if (masked) writePrivate(maskedFile(gradle.rootProject.projectDir), JsonOutput.toJson(masked.unique()))
             } catch (Throwable e) {
                 problems << [error: e.class.name]
             }

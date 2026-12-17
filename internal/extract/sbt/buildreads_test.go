@@ -1,0 +1,147 @@
+package sbt
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
+)
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The build definition sbt loads before jvmup's plugin can run: the .sbt
+// files of the build, project/ (also its project/), and the global
+// settings and plugins of sbt.global.base; not the sources of the build,
+// nor target/ (#61).
+func TestReadBuild(t *testing.T) {
+	dir, home, global := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1")
+	t.Setenv("SBT_OPTS", `-Dsbt.global.base="`+global+`"`)
+	writeTree(t, dir, map[string]string{
+		"build.sbt": `credentials += Credentials(Path.userHome / ".ivy2" / ".credentials")
+credentials += Credentials(file("creds/corp.properties"))
+ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
+		"Main.scala":                     `object Main { sys.env("APP_ENV") }`,
+		".sbtopts":                       "-J-Dfrom.sbtopts=2\n# -Dfrom.sbtopts=commented\n",
+		".jvmopts":                       "-Dfrom.jvmopts=3 # -Dfrom.jvmopts=trailing\r\n#-Dfrom.jvmopts=commented\n",
+		"project/Deps.scala":             `object Deps { System.getenv("META_ENV") }`,
+		"project/project/plugins.sbt":    `val x = sys.env.get("META_META_ENV")`,
+		"project/target/Generated.scala": `object G { sys.env("TARGET_ENV") }`,
+	})
+	writeTree(t, global, map[string]string{
+		"global.sbt":         `credentials += Credentials(new File("` + filepath.ToSlash(filepath.Join(global, "g.credentials")) + `"))`,
+		"plugins/Glob.scala": `object Glob { System.getProperty("global.prop") }`,
+		"other/Skip.scala":   `object Skip { sys.env("SKIPPED_ENV") }`,
+	})
+	r := readBuild(dir)
+	slices.Sort(r.env)
+	if want := []string{"META_ENV", "META_META_ENV", "ROOT_ENV"}; !reflect.DeepEqual(r.env, want) {
+		t.Errorf("env %q, want %q", r.env, want)
+	}
+	slices.Sort(r.props)
+	if want := []string{"global.prop", "root.prop"}; !reflect.DeepEqual(r.props, want) {
+		t.Errorf("props %q, want %q", r.props, want)
+	}
+	slices.Sort(r.credentials)
+	want := []string{filepath.Join(global, "g.credentials"), filepath.Join(dir, "creds", "corp.properties"), filepath.Join(home, ".ivy2", ".credentials")}
+	slices.Sort(want)
+	if !reflect.DeepEqual(r.credentials, want) {
+		t.Errorf("credentials %q, want %q", r.credentials, want)
+	}
+	for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": "2", "from.jvmopts": "3", "sbt.global.base": global} {
+		if r.sysProps[k] != v {
+			t.Errorf("system property %s = %q, want %q", k, r.sysProps[k], v)
+		}
+	}
+}
+
+// The passwords of the credentials files SBT_CREDENTIALS and the build
+// name are masked before sbt runs, under each key sbt reads, trimmed as sbt
+// trims them, with their Basic authentication; a relative SBT_CREDENTIALS
+// is read from the build directory, where sbt runs, and only regular files
+// are read (#61).
+func TestRegisterCredentialsFiles(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"conf/env.properties": "realm=Env\nhost=env.example\nuser=envuser\npassword=Env-Passw0rd-61\n",
+		"build.properties":    "realm=Corp\nhost=repo.example\nusername=deployer \npwd=Build-Passw0rd-61  \n",
+		"big.properties":      "password=Big-Passw0rd-61\n" + strings.Repeat("#\n", maxBuildFile/2),
+	})
+	if err := os.Mkdir(filepath.Join(dir, "a-directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	t.Setenv("SBT_CREDENTIALS", filepath.Join("conf", "env.properties"))
+	registerCredentialsFiles(dir, []string{filepath.Join(dir, "build.properties"), filepath.Join(dir, "missing"),
+		filepath.Join(dir, "a-directory"), filepath.Join(dir, "big.properties")})
+	basic := base64.StdEncoding.EncodeToString([]byte("deployer:Build-Passw0rd-61"))
+	if got := redact.Values("Env-Passw0rd-61 Build-Passw0rd-61 " + basic + " Big-Passw0rd-61"); got != "*** *** *** Big-Passw0rd-61" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// sbt failed to load the build (a setting that throws), or was stopped
+// while loading it, before the plugin reported the credentials: what the
+// build definition reads from the environment or a system property is
+// masked in the log and the error, which say that the output may still
+// show a secret (#61). Before, a password from a variable such as CORP_PW
+// was printed.
+func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
+	const env, prop = "Env-Valu3-61", "Prop-Valu3-61"
+	for _, stopped := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{"build.sbt": `ThisBuild / version := { sys.error("bad: " + sys.env("JVMUP_T_CORP_PW") + sys.props("corp.pw")) }`})
+		t.Setenv("JVMUP_T_CORP_PW", env)
+		t.Setenv("SBT_OPTS", "-Dcorp.pw="+prop)
+		t.Setenv("JVMUP_FAKE_EXIT", "1")
+		ctx := t.Context()
+		if stopped {
+			t.Setenv("JVMUP_FAKE_SLEEP", "1")
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+		}
+		command := fakeTool(t, "credentials", "[error] bad: "+env+" "+prop+"\n", "")
+		var log bytes.Buffer
+		_, err := Extractor{}.Extract(ctx, dir, extract.Options{Command: command, Log: &log})
+		note := "jvmup: sbt failed before it reported the repository credentials it resolved;"
+		if stopped {
+			note = "jvmup: sbt was stopped before it reported the repository credentials it resolved;"
+		}
+		const masked = "[error] bad: *** ***\n"
+		if err == nil || !strings.Contains(err.Error(), masked) || !strings.Contains(err.Error(), note) {
+			t.Errorf("stopped %v: error %v", stopped, err)
+		}
+		if l := log.String(); l != masked+extract.UnreportedNote("sbt", stopped) {
+			t.Errorf("stopped %v: log %q", stopped, l)
+		}
+	}
+}

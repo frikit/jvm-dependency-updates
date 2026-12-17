@@ -24,7 +24,8 @@ import (
 // resolve __, "show" for the showNamed of the build, "fallback" for
 // showNamed __.mvnDeps and "meta" for the meta-build. A missing file makes
 // the call fail, writing "failed: <args>" on stderr; "launchfail-<name>"
-// makes it fail as a daemon that did not start. Every call is appended to
+// makes it fail as a daemon that did not start; "stderr-<name>" is written
+// on stderr first (the plugin's name is "plugin"). Every call is appended to
 // the file "calls".
 //
 // The run of jvmup's plugin (see fakePlugin) writes the file "plugin" to the
@@ -51,6 +52,12 @@ func scriptedMill(args []string) int {
 	case strings.HasPrefix(rest, "--ticker false showNamed "):
 		name = "show"
 	case strings.HasPrefix(rest, "--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:") && strings.HasSuffix(rest, " jvmup.MillRepositories/write"):
+		name = "plugin"
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "stderr-"+name)); err == nil && name != "" {
+		os.Stderr.Write(data)
+	}
+	if name == "plugin" {
 		return fakePlugin(dir)
 	}
 	// A file "launchfail-<name>" makes that call fail as a daemon that did
@@ -78,7 +85,8 @@ func scriptedMill(args []string) int {
 
 // fakePlugin plays jvmup's plugin: it checks that the plugin's repository
 // holds the jar, records the environment it was given in "plugin-env", and
-// writes "plugin" (with "ERROR" it fails instead) to the output file.
+// writes "plugin" (with "ERROR" it fails instead) to the output file; with
+// a file "plugin-fails-after" it fails after that.
 func fakePlugin(dir string) int {
 	var env []string
 	for _, k := range []string{envCoursierRepo, envOriginal, envRepository, envCredentials, envMeta, envMetaRepos, envProperties} {
@@ -110,6 +118,10 @@ func fakePlugin(dir string) int {
 		return 1
 	}
 	if err := os.WriteFile(os.Getenv(envOutput), data, 0o600); err != nil {
+		return 1
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plugin-fails-after")); err == nil {
+		// Mill fails after the plugin wrote its output.
 		return 1
 	}
 	return 0

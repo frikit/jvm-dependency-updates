@@ -351,3 +351,44 @@ func TestIntegrationVerboseLogResolvedPassword(t *testing.T) {
 		})
 	}
 }
+
+// A build that fails while sbt loads it, with a setting that throws with a
+// password from a variable whose name does not look like one (#61): the
+// plugin never runs, so jvmup masks what the build definition reads, and
+// the error and the -v log show the load error without the password.
+func TestIntegrationLoadFailureMasked(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const password = "load-secret-7e1f"
+	t.Setenv("JVMUP_IT_CORP_PW", password)
+	for _, version := range []string{"1.9.9", "2.1.1"} {
+		t.Run(version, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			dir := t.TempDir()
+			for name, content := range map[string]string{
+				"project/build.properties": "sbt.version=" + version + "\n",
+				"build.sbt": "ThisBuild / version := { sys.error(\"bad: \" + sys.env(\"JVMUP_IT_CORP_PW\")) }\n" +
+					"resolvers += \"corp\" at \"https://repo.example/maven\"\n",
+			} {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var log bytes.Buffer
+			_, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Log: &log})
+			if err == nil || strings.Contains(err.Error(), password) || !strings.Contains(err.Error(), "bad: ***") ||
+				!strings.Contains(err.Error(), "jvmup: sbt failed before it reported the repository credentials it resolved") {
+				t.Errorf("error %v", err)
+			}
+			if l := log.String(); strings.Contains(l, password) || !strings.Contains(l, "bad: ***") {
+				t.Errorf("log %q", l)
+			}
+		})
+	}
+}

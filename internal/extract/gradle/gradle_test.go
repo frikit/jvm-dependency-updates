@@ -2,6 +2,7 @@ package gradle
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -126,6 +127,114 @@ func TestVerboseLogWithoutResolvedPassword(t *testing.T) {
 		if l := log.String(); strings.Contains(l, pass) || strings.Contains(l, basic) || !strings.Contains(l, "resolved *** for corp") || !strings.Contains(l, "BUILD FAILED") {
 			t.Errorf("export %v: log %q", skip, l)
 		}
+	}
+}
+
+// The values of the HTTP header, AWS and Ivy password credentials that the
+// init script writes to masked.json are masked in the -v log and the
+// error, with jvmup export too; they never reach the model (#61).
+func TestVerboseLogWithoutOtherCredentials(t *testing.T) {
+	const header, aws, ivy = "Hdr-T0ken-61a", "Aws-S3cret-61b", "Ivy-Passw0rd-61c"
+	for _, skip := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		t.Setenv("JVMUP_FAKE_FILE", "masked.json")
+		command := fakeTool(t, "credentials", "> Configure project :\nheader Bearer "+header+", token "+header+", aws "+aws+", ivy "+ivy+"\nBUILD FAILED\n",
+			`[{"header":"Bearer `+header+`"},{"secret":"`+aws+`"},{"username":"ivy","password":"`+ivy+`"}]`)
+		var log bytes.Buffer
+		_, err := (Extractor{}).Extract(t.Context(), t.TempDir(), extract.Options{Command: command, Log: &log, SkipBuildConfig: skip})
+		const want = "header ***, token ***, aws ***, ivy ***"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("export %v: error %v", skip, err)
+		}
+		if l := log.String(); !strings.Contains(l, want) || strings.Contains(l, "jvmup: Gradle") {
+			t.Errorf("export %v: log %q", skip, l)
+		}
+	}
+}
+
+// Gradle failed, or was stopped, before the init script wrote what it
+// resolved: the values that the build files read by name from the
+// environment, Gradle properties and system properties are masked as well,
+// but not a path, and the log and the error say that the output may still
+// show a secret (#61).
+func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
+	const env, prop, sys = "Env-Valu3-61", "Prop-Valu3-61", "Sys-Valu3-61"
+	// Gradle reads gradle.properties as ISO-8859-1.
+	const latin = "Lat\u00e9n-Valu3-61"
+	for _, stopped := range []bool{false, true} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		dir, userHome := t.TempDir(), t.TempDir()
+		writeFile(t, filepath.Join(dir, "settings.gradle"), "println System.getProperty('corp.sys')\n")
+		writeFile(t, filepath.Join(dir, "app", "build.gradle.kts"), `val pw = System.getenv("JVMUP_T_CORP_PW") + findProperty("corpPw") + System.getenv("JVMUP_T_DIR") + property("latinPw")`+"\n")
+		writeFile(t, filepath.Join(userHome, "gradle.properties"), "corpPw="+prop+"\nlatinPw=Lat\xe9n-Valu3-61\n")
+		t.Setenv("GRADLE_USER_HOME", userHome)
+		t.Setenv("GRADLE_OPTS", "-Dcorp.sys="+sys)
+		t.Setenv("JVMUP_T_CORP_PW", env)
+		t.Setenv("JVMUP_T_DIR", dir)
+		t.Setenv("JVMUP_FAKE_UNREPORTED", "1")
+		ctx := t.Context()
+		if stopped {
+			t.Setenv("JVMUP_FAKE_SLEEP", "1")
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+		}
+		command := fakeTool(t, "credentials", "read "+env+" "+prop+" "+sys+" "+latin+" in "+dir+"\n", "")
+		var log bytes.Buffer
+		_, err := (Extractor{}).Extract(ctx, dir, extract.Options{Command: command, Log: &log})
+		masked := "read *** *** *** *** in " + dir + "\n"
+		note := "jvmup: Gradle failed before it reported the repository credentials it resolved;"
+		if stopped {
+			note = "jvmup: Gradle was stopped before it reported the repository credentials it resolved;"
+		}
+		if err == nil || !strings.Contains(err.Error(), masked) || !strings.Contains(err.Error(), note) {
+			t.Errorf("stopped %v: error %v", stopped, err)
+		}
+		if l := log.String(); !strings.Contains(l, masked) || !strings.HasPrefix(l[strings.Index(l, masked)+len(masked):], note) {
+			t.Errorf("stopped %v: log %q", stopped, l)
+		}
+	}
+}
+
+// Gradle was stopped while it configured an included build, outside the
+// build's directory, that only jvmup's :help configures: the main build had
+// reported its credentials, the included build had not. What the included
+// build's scripts read is masked, and the log says so (#61).
+func TestStoppedInForcedIncludedBuild(t *testing.T) {
+	const secret = "Incl-Valu3-61"
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir, included, userHome := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "settings.gradle"), "includeBuild '"+filepath.ToSlash(included)+"'\n")
+	writeFile(t, filepath.Join(included, "build.gradle"), "println System.getenv('JVMUP_T_INCLUDED_PW')\n")
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	t.Setenv("JVMUP_T_INCLUDED_PW", secret)
+	t.Setenv("JVMUP_FAKE_SLEEP", "1")
+	model, _ := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "root": dir, "modules": []map[string]string{{"name": ":"}},
+		"includedBuilds": []map[string]string{{"name": "incl", "dir": included}}, "forcedBuilds": []string{"incl"}})
+	t.Setenv("JVMUP_FAKE_MODEL", string(model))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	command := fakeTool(t, "credentials", "> Configure project :incl\n"+secret+"\n", "[]")
+	var log bytes.Buffer
+	_, err := (Extractor{}).Extract(ctx, dir, extract.Options{Command: command, Log: &log})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("error %v", err)
+	}
+	if l := log.String(); strings.Contains(l, secret) || !strings.Contains(l, "jvmup: Gradle was stopped before it reported") {
+		t.Errorf("log %q", l)
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

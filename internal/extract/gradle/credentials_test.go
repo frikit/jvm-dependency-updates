@@ -562,3 +562,65 @@ func TestIntegrationConfigurationFailureMasked(t *testing.T) {
 		})
 	}
 }
+
+// A build that prints the values of the HTTP header and AWS credentials of
+// its repositories, set in the build or by credentials(HttpHeaderCredentials)
+// and credentials(AwsCredentials) from Gradle properties, and the password
+// of an Ivy repository: none is in the -v log, the error or the model,
+// whether the build succeeds or fails while Gradle configures it (#61).
+func TestIntegrationOtherCredentialsMasked(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g"}
+	build := `repositories {
+  maven { name = 'fixHdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials) { name = 'Authorization'; value = 'Bearer fixed-header-61a' }; authentication { header(HttpHeaderAuthentication) } }
+  maven { name = 'fixAws'; url = 's3://bucket.example/m'; credentials(AwsCredentials) { accessKey = 'AKIAEXAMPLE'; secretKey = 'fixed-aws-61b'; sessionToken = 'fixed-session-61c' } }
+  maven { name = 'propHdr'; url = 'https://repo.example/p'; credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } }
+  ivy { name = 'ivyPw'; url = 'https://repo.example/ivy'; credentials { username = 'ivyuser'; password = 'ivy-password-61e' } }
+  maven { name = 'propAws'; url = 's3://bucket.example/p'; credentials(AwsCredentials) }
+}
+println "printed ` + strings.Join(secrets, " ") + `"
+if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + strings.Join(secrets, " ") + `")
+`
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail %v", fail), func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			dir, userHome := t.TempDir(), t.TempDir()
+			for name, content := range map[string]string{
+				filepath.Join(dir, "settings.gradle"): "rootProject.name = 'other'\n",
+				filepath.Join(dir, "build.gradle"):    build,
+				filepath.Join(dir, "gradle.properties"): "propHdrAuthHeaderName=X-Token\npropHdrAuthHeaderValue=prop-header-61d\n" +
+					"propAwsAccessKey=AKIAEXAMPLE\npropAwsSecretKey=prop-aws-61f\npropAwsSessionToken=prop-session-61g\n",
+				filepath.Join(userHome, "gradle.properties"): "org.gradle.daemon=false\n",
+			} {
+				if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("GRADLE_USER_HOME", userHome)
+			if fail {
+				t.Setenv("JVMUP_IT_FAIL", "1")
+			}
+			var log bytes.Buffer
+			p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+			if fail != (err != nil) {
+				t.Fatalf("error %v\n%s", err, log.String())
+			}
+			text := log.String() + fmt.Sprint(err)
+			if p != nil {
+				exported, _ := json.Marshal(p)
+				text += string(exported)
+			}
+			for _, s := range secrets {
+				if strings.Contains(text, s) {
+					t.Errorf("%s is in the output:\n%s", s, text)
+				}
+			}
+			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** ***") {
+				t.Errorf("log %q", log.String())
+			}
+		})
+	}
+}

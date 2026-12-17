@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -74,6 +73,20 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 	}
 	bin := millCommand(dir, opts.Command, runtime.GOOS)
+	// Mill's output is held for the log until jvmup's plugin, which runs
+	// last, has reported the credentials Mill resolved, then passed on,
+	// redacted, on every way out: the build may print one jvmup does not
+	// read itself.
+	var log *heldLog
+	if opts.Log != nil {
+		logDir, err := extract.TempDir("jvmup-mill-log-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(logDir)
+		log = &heldLog{dir: logDir}
+		defer log.replay(opts.Log)
+	}
 	// Check the Mill version before running anything: Mill 0.x rejects the
 	// flags used below, and a Mill that does not read the build file
 	// reports its own internals instead of the build.
@@ -103,7 +116,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 	}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
-		stdout, stderr, err := runMill(ctx, dir, bin, opts.Log, append([]string{"--ticker", "false"}, args...)...)
+		stdout, stderr, err := runMill(ctx, dir, bin, log, append([]string{"--ticker", "false"}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
@@ -119,7 +132,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// whole showNamed call.
 	var warnings []string
 	values, err := func() (map[string]json.RawMessage, error) {
-		paths, err := resolveTasks(ctx, bin, dir, opts.Log)
+		paths, err := resolveTasks(ctx, bin, dir, log)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +250,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	metaName, toolName := freeName(metaModule, taken), freeName(toolModule, taken)
 	if len(p.Modules) > 0 || plugins || len(tool.Dependencies) > 0 {
-		out, err := resolvedRepositories(ctx, dir, bin, opts.Log, !opts.SkipBuildConfig, metaErr == nil, metaRepos)
+		// The credentials are asked for with jvmup export too, which keeps
+		// none: they are masked in Mill's output.
+		out, err := resolvedRepositories(ctx, dir, bin, log, metaErr == nil, metaRepos)
 		if err != nil {
 			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
 			if files := repositoriesTaskOverrides(dir); len(files) > 0 {
@@ -386,7 +401,7 @@ func proxyProperties(values map[string]string) model.JVMProperties {
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
-func resolveTasks(ctx context.Context, bin, dir string, log io.Writer) ([]string, error) {
+func resolveTasks(ctx context.Context, bin, dir string, log *heldLog) ([]string, error) {
 	stdout, stderr, err := runMill(ctx, dir, bin, log, "--ticker", "false", "resolve", "__")
 	if err != nil {
 		return nil, fmt.Errorf("mill resolve __: %v\n%s", err, stderr.Tail(30))

@@ -645,7 +645,8 @@ them. They win over the files jvmup reads itself (sources 1 to 5);
 The credentials go to a file in jvmup's own temporary directory that only
 the user can read, and the directory is removed after the export. They
 never appear in `jvmup export`, the model, reports, warnings or the
-`--verbose` log; `jvmup export` does not ask for them at all. `jvmup check --model FILE` has no build tool run behind it,
+`--verbose` log; `jvmup export` asks for them only to mask them in the
+build tool's output, and keeps none. `jvmup check --model FILE` has no build tool run behind it,
 so it reads the credential files above, as before.
 
 **Gradle** reports the username and password of each Maven repository it
@@ -674,7 +675,13 @@ nothing:
   and a Java class name, never a value. jvmup then uses the credential files
   it reads itself; set `JVMUP_REPO_<ID>_*` if those do not have them.
 * HTTP header credentials (`HttpHeaderCredentials`) and AWS credentials are
-  not reported; use `JVMUP_REPO_<ID>_*` for such repositories.
+  not reported; use `JVMUP_REPO_<ID>_*` for such repositories. Their
+  values (the header's value, the AWS secret key and session token), set
+  in the build or taken from the Gradle properties `<name>AuthHeaderValue`,
+  `<name>SecretKey` and `<name>SessionToken` by
+  `credentials(HttpHeaderCredentials)` and `credentials(AwsCredentials)`,
+  and the passwords of Ivy repositories, are written to a file of their own
+  and only masked in Gradle's output (checked with Gradle 8.5 and 9.9.4).
 * Credentials are matched by repository name. Gradle names unnamed
   repositories `maven`, `maven2` and so on in each project, so when
   repositories with the same name get different credentials (or some get
@@ -783,8 +790,9 @@ Your build files are not changed.
   (checked against a local server).
 * **How credentials are used.** They are matched by the repository's ID
   (its host, see above) and win over sources 1 to 5; `JVMUP_REPO_*` still
-  wins over them. `jvmup export` does not ask for them, and they never
-  appear in the model, the report or messages. jvmup sends them to every
+  wins over them. `jvmup export` asks for them only to mask them in Mill's
+  output, and keeps none; they never appear in the model, the report or
+  messages. jvmup sends them to every
   repository with that ID, so they are used only when every repository on
   that host carries the same ones. Otherwise none are used, and the export
   warns: set `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` for that host.
@@ -1161,8 +1169,8 @@ too, and one that works works.
 | Bazel, rules_jvm_external's gradle resolver (7.2) | after a Basic 401, US-ASCII as Gradle, whatever the challenge asks for | — | observed on the wire, over TLS (Bazel 7 sends a fetch-time `JDK_JAVA_OPTIONS` `é` as `??`) |
 | Please 17 | the bytes of the file, unchanged | — | source |
 
-jvmup does not read header credentials from Gradle (`HttpHeaderCredentials`);
-the header column matters for the tools whose headers it reads (Maven's
+jvmup does not use header credentials from Gradle (`HttpHeaderCredentials`),
+it only masks their values; the header column matters for the tools whose headers it reads (Maven's
 `<httpHeaders>`, JeKa, bleep, Mill).
 
 So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
@@ -1501,21 +1509,52 @@ they are). It reads them before the build tool runs:
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
 
+* for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
+  which sbt adds to every project, and of the files that
+  `Credentials(Path.userHome / ...)`, `Credentials(file("..."))` or
+  `Credentials(new File("..."))` in the build definition name;
+
 and, once the build is read, the build's own credentials and the
-userinfo and query credentials of its repository URLs. Gradle's and sbt's
-output with `-v` is held until jvmup has read the credentials the tool
-resolved for the build's repositories and the proxy passwords of its JVM
-(for `jvmup export` too, whose model keeps none of them), then passed on
-without them; so is the end of that output an error quotes. A password
+userinfo and query credentials of its repository URLs. Gradle's, sbt's and
+Mill's output with `-v` is held until jvmup has read the credentials the
+tool resolved for the build's repositories and the proxy passwords of its
+JVM (for `jvmup export` too, whose model keeps none of them), then passed
+on without them; so is the end of that output an error quotes. A password
 that build code takes from a source jvmup does not read
 (`sys.env("CORP_PW")`, `System.getenv(...)`) is masked that way. A Gradle
 build that fails while Gradle configures it (its settings script or a
 project's build script throws) still gives the credentials of the
-repositories configured by then. An sbt build that fails while sbt loads
-it (a setting that throws) gives none: jvmup's plugin only runs once the
-build has loaded, so a password the build printed before that is not
-masked (seen with sbt 1.9.9 and 2.1.1), unless jvmup knows it another way,
-such as from an environment variable named like a password (above). Each is masked as written,
+repositories configured by then.
+
+A build tool that fails or is stopped (Ctrl-C) before it reports what it
+resolved gives none: an sbt build that fails while sbt loads it (a setting
+that throws), since jvmup's plugin only runs once the build has loaded, and
+a Gradle or sbt run stopped before then. A stopped Gradle run counts as one
+even after the main build reported, since an included build that only
+jvmup's `:help` configures may not have. jvmup then also masks the values
+that the build definition reads by a literal name: environment variables
+(`sys.env("CORP_PW")`, `sys.env.get(...)`, `System.getenv(...)`,
+`providers.environmentVariable(...)`), system properties (`sys.props(...)`,
+`System.getProperty(...)`, as `-D` options in `JAVA_TOOL_OPTIONS`,
+`JDK_JAVA_OPTIONS`, `JAVA_OPTS`, `SBT_OPTS`, `GRADLE_OPTS`, `.jvmopts`,
+`.sbtopts`, `org.gradle.jvmargs` or a `systemProp.` set them) and, for
+Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
+`providers.gradleProperty(...)`, from the `gradle.properties` of the build
+and of the Gradle user home and `ORG_GRADLE_PROJECT_<name>`). The build
+definition is, for sbt, the build's `.sbt` files, `project/` and the global
+settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or `sbt.global.base`); for
+Gradle, its `.gradle` and `.kts` files, `buildSrc` and the init scripts of
+the Gradle user home. A value that is an existing file or directory, or a
+URL without userinfo, is not masked. The output, still shown so that a load
+error can be read, ends with a line that says so:
+
+```
+jvmup: sbt failed before it reported the repository credentials it resolved; its output is masked with the secrets jvmup reads itself and the values of the environment variables and properties that the build files read by name, and may still show another secret
+```
+
+A secret the build reads another way (a name it builds at run time, a file
+it reads, a plugin that reads the environment) may still show then (seen
+with sbt 1.9.9 and 2.1.1 and Gradle 9.9.4). Each is masked as written,
 percent-encoded (upper- or lower-case hex)
 and percent-decoded (a query value with `+` as a space too),
 escaped as JSON, in base64, and as the Basic authentication of its user

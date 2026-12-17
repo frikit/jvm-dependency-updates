@@ -2,6 +2,7 @@ package extract
 
 import (
 	"bytes"
+	"runtime"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
@@ -25,9 +26,18 @@ func TestHeldLog(t *testing.T) {
 	if err := held.Replay(&out, true); err != nil || out.String() != "resolved ***\nGET https://h/m2?x=1&*** failed\nlast ***" {
 		t.Errorf("replayed %q, %v", out.String(), err)
 	}
-	// One log a directory.
-	if _, err := HoldLog(dir); err == nil {
-		t.Error("a second held log in the same directory")
+	// Each log has a file of its own, only the user can read (Mill holds
+	// one a run).
+	other, err := HoldLog(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if other.f.Name() == held.f.Name() {
+		t.Error("two held logs share a file")
+	}
+	if info, err := other.f.Stat(); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Errorf("held log file %v, %v", info.Mode(), err)
 	}
 	if err := held.Replay(&out, false); err == nil {
 		t.Error("replayed a closed log")

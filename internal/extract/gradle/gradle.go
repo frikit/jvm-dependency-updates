@@ -83,6 +83,23 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	cmd.Stdout, cmd.Stderr = held, held
 	runErr := run(cmd)
 	registerSecrets(tmp)
+	// Gradle failed, or was stopped, before the init script wrote what it
+	// resolved (the proxy file, which it writes with the credentials, also
+	// for a build that failed while Gradle configured it): the build may
+	// still have printed a secret, which it read from the environment, a
+	// system property or a Gradle property. A stopped run may have stopped
+	// in an included build that only jvmup's :help configures, after the
+	// main build reported: its directory is read too.
+	unreported := runErr != nil && (ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile)))
+	if unreported {
+		roots := []string{root}
+		if main, err := readExport(output); err == nil {
+			for _, b := range main.extras.IncludedBuilds {
+				roots = append(roots, b.Dir)
+			}
+		}
+		maskBuildReads(roots...)
+	}
 	var tail extract.Tail
 	var sinks io.Writer = &tail
 	if opts.Log != nil {
@@ -90,6 +107,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	if err := held.Replay(sinks, runErr != nil); err != nil {
 		return nil, fmt.Errorf("pass on Gradle's output: %w", err)
+	}
+	if unreported {
+		io.WriteString(sinks, extract.UnreportedNote("Gradle", ctx.Err() != nil))
 	}
 	if runErr != nil && ctx.Err() != nil {
 		runErr = ctx.Err()
@@ -166,9 +186,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 }
 
 // registerSecrets takes the credentials Gradle resolved for the builds'
-// repositories and the proxy passwords of its JVM, which the init script
-// wrote to dir, as values to mask in all output (redact.Secret): also those
-// of a build that failed while Gradle configured it (readSecrets).
+// repositories, the values of their other credentials (readMasked) and the
+// proxy passwords of its JVM, which the init script wrote to dir, as values
+// to mask in all output (redact.Secret): also those of a build that failed
+// while Gradle configured it (readSecrets).
 func registerSecrets(dir string) {
 	entries, _ := readCredentials(dir)
 	for _, e := range append(entries, readSecrets(dir)...) {
@@ -176,6 +197,19 @@ func registerSecrets(dir string) {
 		if e.Password == "" {
 			// A token given as the user.
 			redact.Secret(e.Username)
+		}
+	}
+	for _, m := range readMasked(dir) {
+		switch {
+		case m.Header != "":
+			// With the credentials of a scheme (Bearer t0ken) on their own.
+			redact.Credential(model.Credential{Headers: map[string]string{"header": m.Header}})
+		case m.Password != "":
+			redact.Credentials(m.Username, m.Password)
+		case m.Username != "":
+			redact.Secret(m.Username)
+		default:
+			redact.Secret(m.Secret)
 		}
 	}
 	if props, ok := extract.ReadProxyProperties(filepath.Join(dir, extract.ProxyFile)); ok {
