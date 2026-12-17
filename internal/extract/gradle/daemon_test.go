@@ -51,15 +51,8 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	// JVM options of the developer's that would point Gradle at another
 	// Gradle user home or daemon registry, the developer's own.
 	for _, name := range []string{"GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"} {
-		opts := os.Getenv(name)
-		var kept []string
-		for _, arg := range strings.Fields(opts) {
-			if a := strings.Trim(arg, `"'`); !strings.HasPrefix(a, "-Dgradle.user.home=") && !strings.HasPrefix(a, "-Dorg.gradle.daemon.registry.base=") {
-				kept = append(kept, arg)
-			}
-		}
-		if len(kept) != len(strings.Fields(opts)) {
-			t.Setenv(name, strings.Join(kept, " "))
+		if opts := os.Getenv(name); withoutGradleHomes(opts) != opts {
+			t.Setenv(name, withoutGradleHomes(opts))
 		}
 	}
 	// A daemon that is left anyway stops itself after a minute.
@@ -133,6 +126,26 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 		if row[1] != "STOPPED" {
 			t.Errorf("daemon left in the Gradle user home %s: %q\n%s", userHome, strings.TrimSpace(row[0]), status)
 		}
+	}
+}
+
+// withoutGradleHomes drops the options that choose a Gradle user home or
+// daemon registry from JVM options, each whole argument as Gradle's start
+// script splits them (quotes group), the others kept as written (#72).
+func withoutGradleHomes(opts string) string {
+	return testcache.WithoutProperties(opts, "-Dgradle.user.home=", "-Dorg.gradle.daemon.registry.base=")
+}
+
+// A quoted option value with several spaces in a row keeps them, and a
+// quoted Gradle user home with a space goes whole: Gradle 9.9.4's start
+// script passes -Dfoo="a   b" as -Dfoo=a   b (#72).
+func TestWithoutGradleHomes(t *testing.T) {
+	opts := `-Dfoo="a   b" "-Dgradle.user.home=/x y" -Dorg.gradle.daemon.registry.base=/r -Xmx1g`
+	if got, want := withoutGradleHomes(opts), `-Dfoo="a   b" -Xmx1g`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := withoutGradleHomes(`-Dfoo="a   b"`); got != `-Dfoo="a   b"` {
+		t.Errorf("changed %q", got)
 	}
 }
 
