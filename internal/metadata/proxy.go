@@ -477,8 +477,11 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 }
 
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
-// JAVA_TOOL_OPTIONS, .mvn/jvm.config, then MAVEN_OPTS, a later one winning
-// (the mvn script puts jvm.config before MAVEN_OPTS). Maven then sets the
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher of JDK 9
+// and later puts before its command line), .mvn/jvm.config, then
+// MAVEN_OPTS, a later one winning (the mvn script puts jvm.config before
+// MAVEN_OPTS; the order observed with Maven 3.10.3 on JDK 21, through
+// -Daether.transport.http.retryHandler.count in each). Maven then sets the
 // -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
 // system properties before it resolves anything, so the JDK's proxy
 // settings (netPropertyKeys) and the resolver's transport settings
@@ -488,6 +491,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
+	addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
 	if text, ok := jvmConfig(dir, env); ok {
 		addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")
 	}
@@ -512,7 +516,8 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 // mavenResolverProperties returns the configuration properties of
 // maven-resolver that change how Maven sends credentials (aether.* and
 // maven.resolver.transport), as Maven puts them in its session: the system
-// properties of its JVM (JAVA_TOOL_OPTIONS, .mvn/jvm.config, MAVEN_OPTS),
+// properties of its JVM (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+// .mvn/jvm.config, MAVEN_OPTS),
 // then the -D options of .mvn/maven.config and MAVEN_ARGS, which win.
 // Properties of the requested settings.xml profiles, which come below
 // these, are added by the caller (resolverProfileProperties). -D options

@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -385,6 +386,39 @@ type routing struct {
 }
 
 func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
+	l := lookupOf(req.Context())
+	if l == nil {
+		return r.roundTripHop(req)
+	}
+	// The tool's own re-sends of this request, a hop of a redirect chain
+	// (sendHop). net/http sends a GET once more by itself when a reused
+	// connection closes before the answer (persistConn.shouldRetryRequest);
+	// that send counts as one of the tool's. Over HTTP/1.1 (http, which
+	// net/http never sends over HTTP/2 here), a body net/http cannot replay
+	// keeps it from sending it at all, so that a count of 0 holds too; an
+	// empty body is no body on the wire: no Content-Length nor
+	// Transfer-Encoding for a GET (transferWriter.probeRequestBody). Over
+	// TLS the connection may be HTTP/2, where such a body would be sent as
+	// a DATA frame.
+	return l.r.sendHop(req.Context(), l.p, l.b, func() (*http.Response, int, error) {
+		var sends atomic.Int32
+		once := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { sends.Add(1) },
+		}))
+		if strings.EqualFold(req.URL.Scheme, "http") {
+			once.Body, once.GetBody, once.ContentLength = io.NopCloser(strings.NewReader("")), nil, 0
+		}
+		resp, err := r.roundTripHop(once)
+		if resp != nil {
+			// The request the tool sent, as net/http's client sees it.
+			resp.Request = req
+		}
+		return resp, max(int(sends.Load()), 1), err
+	})
+}
+
+// roundTripHop sends one request.
+func (r routing) roundTripHop(req *http.Request) (*http.Response, error) {
 	resp, err := r.roundTrip(req)
 	// The JDK's HttpURLConnection, over which Ivy reads, follows a 300
 	// with a Location as it follows a 302 (followRedirect in JDK 21 and
@@ -980,9 +1014,12 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 
 // get requests u from repository repo, as getOnce, again for as long as
 // the build tool's coursier, or Maven's transport, would when the answer
-// is one worth trying again (retryPolicy).
+// is one worth trying again (retryPolicy). The transport repeats a single
+// request of a redirect chain (sendHop), and Maven's next attempt after a
+// status asks the hop that answered with it (lookupRetry.takeResume).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
+	ctx = c.retry.withLookup(ctx)
 	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
 		resp, hint, err := c.getOnce(ctx, repo, declared, u)
 		if err != nil || resp.StatusCode != http.StatusOK {
@@ -1528,6 +1565,12 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 		return nil, err
 	}
 	setSent(ctx, cred.sends() || cred.extraAuthorization != "" || req.Header.Get("Authorization") != "")
+	if hop := lookupOf(ctx).takeResume(req); hop != nil {
+		// Maven asks again the hop that answered with the status, with
+		// what that request carried.
+		req = hop
+		setSent(ctx, req.Header.Get("Authorization") != "")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// net/http wraps errors with the requested URL (possibly containing secrets).

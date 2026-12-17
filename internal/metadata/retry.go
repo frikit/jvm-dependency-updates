@@ -110,11 +110,24 @@ type retryPolicy struct {
 	tool          string // "Mill 1.4.1", for messages
 	// immediate are the times Maven's Apache HttpClient sends a request
 	// that got no answer again at once (its retry handler's count): after
-	// a connection that closed or was reset before the answer's headers;
-	// not after a refused connection, an unknown host, a TLS failure or a
-	// timeout, nor once the body of an answer is being read. They count
-	// again from 0 for each attempt of an HTTP status.
-	immediate int
+	// a connection that closed or was reset before the answer's headers
+	// (immediateOn says which failures, when set); not after a refused
+	// connection, an unknown host, a TLS failure or a timeout, nor once the
+	// body of an answer is being read. They count again from 0 for each
+	// attempt of an HTTP status. Like resend, they repeat one hop of a
+	// redirect chain (sendHop).
+	immediate   int
+	immediateOn func(err error) bool
+	// immediateNote, when set, says why a request that got no answer was
+	// not sent again (a retry handler jvmup does not know).
+	immediateNote string
+	// hops: an HTTP status is asked again of the hop of a redirect chain
+	// that answered with it, not of the repository (Maven's HttpClient);
+	// coursier starts the chain over.
+	hops bool
+	// refuse, when set, is why the tool refuses the repository: no request
+	// is sent.
+	refuse error
 	// httpWait, when set, is the wait before the attempt that follows the
 	// n-th (from 1) answer to retry, in place of delay and retryAfter; a
 	// note that is not empty says why the tool does not retry it.
@@ -656,49 +669,86 @@ func (r *retrier) holdOff(ctx context.Context, p *retryPolicy, h *hostState, gav
 	}
 }
 
-// sendOnce runs send, again at once where the JDK, coursier or Maven
-// would: once after a connection that failed after the request went out
-// (resend), for coursier before 2.1.13 up to 3 more times after a TLS
-// failure, and for Maven up to its retry handler's count after a
-// connection that closed before the answer (immediate); not once jvmup
-// starts no further attempt.
+// sendOnce runs send, again at once where coursier before 2.1.13 would:
+// up to 3 more times after a TLS failure, from the start of a redirect
+// chain (Downloader.downloading in 2.1.9); not once jvmup starts no
+// further attempt. Re-sends of one hop are sendHop's.
 func (r *retrier) sendOnce(ctx context.Context, p *retryPolicy, b *budget, send func() (*http.Response, string, error)) (*http.Response, string, error) {
 	resp, hint, err := send()
-	ssl, resent, immediate, sends := p.sslRetries, false, p.immediate, 1
+	for ssl := p.sslRetries; err != nil && ctx.Err() == nil && ssl > 0 && classifyFailure(err) == tlsFail && !b.late(); ssl-- {
+		resp, hint, err = send()
+	}
+	return resp, hint, err
+}
+
+// sendHop runs send, one request of a redirect chain, again at once where
+// the JDK or Maven would: once after a connection that failed after the
+// request went out and before its answer (resend: the JDK's
+// HttpURLConnection, under coursier), and up to the retry handler's count
+// after a failure immediateOn takes (immediate: Maven's HttpClient, or the
+// JDK's HttpClient); not once jvmup starts no further attempt. Both repeat
+// the hop that failed (observed with sbt 1.11.7 and Maven 3.8.8 to 3.10.3
+// and 4.0.0-rc-5: after a redirect to another host that closes the
+// connection, that host is asked again). send returns how many times
+// net/http sent the request, its own re-sends included, which count as the
+// tool's.
+func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send func() (*http.Response, int, error)) (*http.Response, error) {
+	resent, immediate, sends := false, p.immediate, 0
+	sent := func() (*http.Response, error) {
+		resp, n, err := send()
+		sends += n
+		for ; n > 1; n-- {
+			// net/http's own re-send after a reused connection closed.
+			if p.resend && !resent {
+				resent = true
+			} else {
+				immediate = max(immediate-1, 0)
+			}
+		}
+		return resp, err
+	}
+	resp, err := sent()
 	for err != nil && ctx.Err() == nil {
-		var body *bodyError
 		f := classifyFailure(err)
-		again := f == resetFail && p.resend && !resent || f == tlsFail && ssl > 0 ||
-			f == resetFail && immediate > 0 && !errors.As(err, &body)
+		again := f == resetFail && p.resend && !resent || immediate > 0 && p.retriesAtOnce(err)
 		if !again {
 			break
 		}
 		if b.late() {
 			if p.immediate > 0 {
-				return resp, hint, mavenNote(p, err, sends, fmt.Sprintf("jvmup starts none after %v, %s would try again", maxRetryTime, p.tool))
+				return resp, immediateNote(p, err, sends, fmt.Sprintf("jvmup starts none after %v, %s would try again", maxRetryTime, p.tool))
 			}
 			break
 		}
-		switch {
-		case f == resetFail && p.resend && !resent:
+		if f == resetFail && p.resend && !resent {
 			resent = true
-		case f == tlsFail && ssl > 0:
-			ssl--
-		default:
+		} else {
 			immediate--
 		}
-		sends++
-		resp, hint, err = send()
+		resp, err = sent()
 	}
 	if ctx.Err() != nil {
-		return resp, hint, err
+		return resp, err
 	}
-	return resp, hint, mavenNote(p, err, sends, "")
+	if err != nil && p.immediateNote != "" && classifyFailure(err) != notNetwork {
+		return resp, &retryError{err, " (" + p.immediateNote + ")"}
+	}
+	return resp, immediateNote(p, err, sends, "")
 }
 
-// mavenNote explains a request that Maven's retry handler sent more than
-// once and that still got no answer.
-func mavenNote(p *retryPolicy, err error, sends int, why string) error {
+// retriesAtOnce reports whether the retry handler sends a request that
+// failed with err again at once: immediateOn, else a connection closed or
+// reset before the answer.
+func (p *retryPolicy) retriesAtOnce(err error) bool {
+	if p.immediateOn != nil {
+		return p.immediateOn(err)
+	}
+	return classifyFailure(err) == resetFail
+}
+
+// immediateNote explains a request that Maven's retry handler sent more
+// than once and that still got no answer.
+func immediateNote(p *retryPolicy, err error, sends int, why string) error {
 	switch {
 	case err == nil || p.immediate == 0 || sends < 2 && why == "":
 		return err
@@ -718,6 +768,86 @@ type bodyError struct{ err error }
 func (e *bodyError) Error() string { return e.err.Error() }
 func (e *bodyError) Unwrap() error { return e.err }
 
+// lookupRetry is the retry state of one request of a lookup, from the
+// first attempt to the last: what the transport needs to repeat a hop
+// (sendHop), and the hop to ask again in place of the repository.
+type lookupRetry struct {
+	r *retrier
+	p *retryPolicy
+	b *budget
+	// resume is the hop of a redirect chain that answered with a status
+	// to ask again; the next attempt sends it in place of the first
+	// request of the chain, which start names (takeResume).
+	mu     sync.Mutex
+	resume *http.Request
+	start  string
+}
+
+// lookupRetryKey marks a request's context with its lookupRetry.
+type lookupRetryKey struct{}
+
+// withLookup returns ctx with the retry state of a new request; ctx is
+// unchanged when the tool repeats nothing.
+func (r *retrier) withLookup(ctx context.Context) context.Context {
+	if r == nil {
+		return ctx
+	}
+	p := r.policyFor(ctx)
+	if p == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, lookupRetryKey{}, &lookupRetry{r: r, p: p, b: &budget{start: r.now(), now: r.now}})
+}
+
+// lookupOf returns the retry state of the request whose context is ctx,
+// nil for none.
+func lookupOf(ctx context.Context) *lookupRetry {
+	l, _ := ctx.Value(lookupRetryKey{}).(*lookupRetry)
+	return l
+}
+
+// chainKey identifies the first request of a redirect chain: its URL and
+// the authorization it carries.
+func chainKey(req *http.Request) string {
+	for req.Response != nil && req.Response.Request != nil {
+		req = req.Response.Request
+	}
+	return req.URL.String() + "\x00" + req.Header.Get("Authorization")
+}
+
+// setResume records hop, the request of a redirect chain that answered
+// with a status to ask again, for the next attempt; nothing when hop is
+// the chain's first request.
+func (l *lookupRetry) setResume(hop *http.Request) {
+	if l == nil || hop == nil || hop.Response == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.resume, l.start = hop, chainKey(hop)
+}
+
+// takeResume returns, for req, the first request of a redirect chain, the
+// hop to send in its place: a copy of the recorded hop in req's context,
+// when it was reached from the same request; nil otherwise. The record is
+// used once.
+func (l *lookupRetry) takeResume(req *http.Request) *http.Request {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	hop := l.resume
+	if hop == nil || l.start != chainKey(req) {
+		l.mu.Unlock()
+		return nil
+	}
+	l.resume, l.start = nil, ""
+	l.mu.Unlock()
+	next := hop.Clone(req.Context())
+	next.Response, next.Body, next.GetBody, next.ContentLength = nil, nil, nil, 0
+	return next
+}
+
 // do runs send until its answer is not one to try again, the policy's
 // attempts or jvmup's waits run out, or ctx ends. The note explains a last
 // answer that was retried, for the error message.
@@ -725,9 +855,16 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	if r == nil {
 		return send()
 	}
+	l := lookupOf(ctx)
 	p := r.policyFor(ctx)
+	if l != nil {
+		p = l.p
+	}
 	if p == nil {
 		return send()
+	}
+	if p.refuse != nil {
+		return nil, "", p.refuse
 	}
 	scope := ""
 	if r.forRepo != nil {
@@ -739,6 +876,9 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	gaveUp := h.gaveUp
 	r.mu.Unlock()
 	b := &budget{start: r.now(), now: r.now}
+	if l != nil {
+		b = l.b
+	}
 	attempt, httpFailures, netFailures, sends := 1, 0, 0, 0
 	var deadline time.Time
 	giveUp := func() {
@@ -908,6 +1048,10 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if p.httpWait != nil {
 			resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(nil))
+		}
+		if kind == failed && p.hops {
+			// The next attempt asks the hop that answered.
+			l.setResume(resp.Request)
 		}
 		if err := r.sleep(ctx, wait); err != nil {
 			return nil, "", err
