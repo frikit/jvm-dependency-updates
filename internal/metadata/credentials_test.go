@@ -52,6 +52,11 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("BAZELRC")
 	os.Unsetenv("NETRC")
 	BazelrcSystemFiles = func() []string { return nil }
+	// The developer's JVM options too, whose proxy properties the build
+	// tools' JVMs read; a test that needs them sets its own (#106).
+	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS", "COURSIER_OPTS", "SBT_OPTS", "GRADLE_OPTS", "MAVEN_OPTS"} {
+		os.Unsetenv(name)
+	}
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }
