@@ -1064,6 +1064,14 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	} else if hc, ok := s.hostFile(u.Hostname()); ok && !ivyOnly && !scalafmt {
 		c = hc
 	}
+	// sbt hands them to its coursier, which before 2.1.27 sends none to a
+	// URL whose scheme is not written in lower case (observed with sbt
+	// 1.9.9) (#120).
+	fileNote := ""
+	if written := writtenScheme(repo.URL, u); c.sends() && s.sbtHostOnly() && !repo.ReadByIvy() && !scalafmt && written != strings.ToLower(written) {
+		fileNote = fmt.Sprintf("credentials from %s not sent: %s", c.source, lowerSchemeWhy(strings.ToLower(written)))
+		c = server{}
+	}
 	// Realm-bound coursier entries wait for a challenge naming the realm;
 	// a tool that resolves with coursier holds them all back
 	// (autoFor), and so the ~/.netrc entries rules_jvm_external's
@@ -1078,7 +1086,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			}
 		}
 	}
-	var note string
+	note := fileNote
 	// withheld is true when the settings.xml server's username and
 	// password are held back (note says why).
 	withheld := false
@@ -1550,6 +1558,12 @@ func (s *settings) autoFor(u *url.URL, scheme, realm string, sc credScope) (serv
 	return server{}, false
 }
 
+// lowerSchemeWhy says why coursier before 2.1.27 sends no credentials to
+// a URL whose scheme is not written in lower case (#120).
+func lowerSchemeWhy(lower string) string {
+	return "coursier before 2.1.27 sends credentials only to a URL whose scheme is written http or https, in lower case; write the repository's URL with " + lower + "://"
+}
+
 // schemeNote explains an entry of the tool's coursier (autoCredentials)
 // for u, with no realm or the challenge's, that is not sent only because
 // u's scheme is not written in lower case, which coursier before 2.1.27
@@ -1561,7 +1575,7 @@ func (s *settings) schemeNote(u *url.URL, scheme, realm string, sc credScope) st
 	}
 	for _, cc := range s.autoCredentials(sc) {
 		if (cc.realm == "" || cc.realm == realm) && cc.hostOnly && cc.matchesAs(u, lower) {
-			return fmt.Sprintf("credentials from %s not sent: coursier before 2.1.27 sends credentials only to a URL whose scheme is written http or https, in lower case; write the repository's URL with %s://", cc.source, lower)
+			return fmt.Sprintf("credentials from %s not sent: %s", cc.source, lowerSchemeWhy(lower))
 		}
 	}
 	return ""

@@ -475,6 +475,8 @@ func TestCoursierSchemeCase(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
 	unsetRepoEnv(t, "corp")
+	// No scala-cli configuration of the developer's.
+	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
 	const auth = "Basic dTpw"
 	sbtCred := []model.Credential{{Host: "127.0.0.1", Username: "u", Password: "p", Source: "sbt's credentials", Optional: true}}
 	note := "coursier before 2.1.27 sends credentials only to a URL whose scheme is written http or https, in lower case; write the repository's URL with http://"
@@ -535,8 +537,11 @@ func TestCoursierSchemeCase(t *testing.T) {
 			mu.Lock()
 			var got []string
 			for _, a := range seen {
-				if strings.Contains(a, "dTpw") {
+				switch {
+				case strings.Contains(a, "dTpw"):
 					a = auth
+				case a != "":
+					a = "other credentials"
 				}
 				got = append(got, a)
 			}
@@ -566,5 +571,62 @@ func TestWrittenScheme(t *testing.T) {
 		if got, ok := uriScheme(tc.ref); got != tc.want || ok != tc.ok {
 			t.Errorf("uriScheme(%q) = %q, %v", tc.ref, got, ok)
 		}
+	}
+}
+
+// sbt's credentials files, read for an sbt model without credentials, go
+// to sbt's coursier too: before 2.1.27 none to a URL whose scheme is not
+// written in lower case (observed with sbt 1.9.9), and Ivy takes them
+// whatever the case (#120).
+func TestCoursierSchemeCaseSbtFile(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS", "SBT_CREDENTIALS")
+	unsetRepoEnv(t, "corp")
+	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	for _, tc := range []struct {
+		name, version string
+		upper, ivy    bool
+		sent          bool
+	}{
+		{"sbt 1.9.9, HTTP", "1.9.9", true, false, false},
+		{"sbt 1.9.9, http", "1.9.9", false, false, true},
+		{"sbt 1.13.2, HTTP", "1.13.2", true, false, true},
+		{"sbt 1.9.9, HTTP through Ivy", "1.9.9", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			sent := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "" {
+					w.Header().Set("WWW-Authenticate", `Basic realm="Realm"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				mu.Lock()
+				sent = true
+				mu.Unlock()
+				fmt.Fprint(w, fixture)
+			}))
+			t.Cleanup(srv.Close)
+			home := t.TempDir()
+			writeFile(t, filepath.Join(home, ".sbt", ".credentials"), "host=127.0.0.1\nuser=u\npassword=p\n")
+			repoURL := srv.URL + "/"
+			if tc.upper {
+				repoURL = "HTTP" + strings.TrimPrefix(repoURL, "http")
+			}
+			repo := model.Repository{ID: "corp", URL: repoURL}
+			if tc.ivy {
+				repo.Client = model.ClientIvy
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version, Concurrency: 1})
+			_, err := c.Versions(t.Context(), repo, "org.example", "lib")
+			if sent != tc.sent {
+				t.Errorf("sent %v, want %v (%v)", sent, tc.sent, err)
+			}
+			if !tc.sent && (err == nil || !strings.Contains(err.Error(), "not sent: coursier before 2.1.27")) {
+				t.Errorf("error %v", err)
+			}
+		})
 	}
 }
