@@ -3893,8 +3893,24 @@ Proxy credentials:
   native coursier to do the same (not checked); so does Ivy over Apache
   HttpClient, which prefers Digest, then Basic (checked with Ivy 2.6.0
   and HttpClient 4.5.14).
-* sbt and the other tools send no proxy credentials, and neither does
-  jvmup.
+* Ivy (Ant, Groovy Grape, sbt with `useCoursier := false`) answers a
+  proxy its own way. Over the JDK, its Authenticator gives
+  `-Dhttp.proxyUser` and `-Dhttp.proxyPassword` (empty when not set), as
+  written, for http and https repositories alike, unless the user is blank;
+  never `-Dhttps.proxyUser`. The JDK sends them as for coursier above:
+  after the proxy's 407, in the charset it asks for, then with every
+  request through that proxy; not through a tunnel while
+  `jdk.http.auth.tunneling.disabledSchemes` names `Basic`, as it does by
+  default. Over Apache HttpClient (Ant), Ivy ignores those properties and
+  answers with its own `<credentials>` entry for the proxy's host, in lower
+  case, and the realm of the proxy's Basic challenge, in US-ASCII, only for
+  a repository whose host it has an entry for (as the URL writes it), and
+  again for each request, a tunnel included (observed with Ivy 2.6.0 over
+  JDK 21 and 25 and over HttpClient 4.5.14 through a logging proxy; sbt's
+  Ivy reads the same properties, by its bytecode). jvmup does the same for
+  the repositories Ivy reads, and a 407 says why nothing was sent.
+* sbt's coursier and the other tools send no proxy credentials, and
+  neither does jvmup.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
   the JDK does not read them, although its documentation says it does. A
   SOCKS5 proxy that asks for a user name and password gets your user name

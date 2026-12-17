@@ -364,14 +364,20 @@ func (w wire) forRepo(id string) wire {
 // ISO-8859-1, or UTF-8 when the challenge asks for it (observed with sbt
 // 1.11.7, Groovy 6.0.1 and Ant 1.10.18 with Ivy 2.5.3 and 2.6.0); over
 // Apache HttpClient 4 US-ASCII, whatever the challenge asks for (observed
-// with Ant 1.10.18, Ivy 2.5.3 and 2.6.0 and HttpClient 4.5.14).
+// with Ant 1.10.18, Ivy 2.5.3 and 2.6.0 and HttpClient 4.5.14). The
+// proxy's credentials go the same way, read from the proxy's challenge as
+// each client reads it (Ivy 2.6.0 over JDK 21.0.13 and HttpClient 4.5.14)
+// (#111).
 func (w wire) forRepository(repo model.Repository) wire {
 	w = w.forRepo(repo.ID)
 	switch repo.Client {
 	case model.ClientIvy:
 		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readURLConnection
+		// The JDK answers the proxy the same way (#111).
+		w.proxy, w.proxyChallenge = latin1Bytes, true
 	case model.ClientIvyHTTPClient:
-		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readStrict
+		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readHTTPClient
+		w.proxy, w.proxyChallenge = asciiBytes, false
 	}
 	return w
 }

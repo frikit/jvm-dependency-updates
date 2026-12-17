@@ -497,7 +497,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		return r.base(req)
 	}
 	id, _ := req.Context().Value(repoIDKey{}).(string)
-	rt, err := r.c.settings.route(req.URL, id)
+	repo, ok := req.Context().Value(repoCtxKey{}).(model.Repository)
+	if !ok {
+		repo = model.Repository{ID: id}
+	}
+	rt, err := r.c.settings.routeFor(req.URL, repo)
 	if err != nil {
 		if req.Body != nil {
 			req.Body.Close()
@@ -506,10 +510,18 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
 	d := rt.http
-	if d == nil || d.proxy.User == nil {
+	if d == nil || d.proxy.User == nil && d.answer == nil {
 		return r.base(req)
 	}
 	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
+	// Credentials picked by the proxy's challenge (proxyDef.answer) go
+	// in d, the request's own copy, once the proxy asks.
+	answers := func(challenges []string) bool {
+		if d.answer != nil {
+			d.proxy.User = d.answer(challenges)
+		}
+		return d.proxy.User != nil
+	}
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
@@ -612,7 +624,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			if !errors.As(err, &pc) {
 				return resp, err
 			}
-			if !pc.basic {
+			if !pc.basic || !answers(pc.challenges) {
 				return nil, pc
 			}
 			if held {
@@ -654,7 +666,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp, err = send(first)
 	sent := !withhold
-	if withhold && is407() && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
+	if withhold && is407() && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) &&
+		answers(resp.Header.Values("Proxy-Authenticate")) {
 		if held {
 			r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		}
@@ -1521,9 +1534,9 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		hint = c.settings.proxyHint(u, repo.ID)
-		rt, _ := c.settings.route(u, repo.ID)
-		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID, w.proxyHeld) {
+		hint = c.settings.proxyHintFor(u, repo)
+		rt, _ := c.settings.routeFor(u, repo)
+		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuthFor(u, repo, w.proxyHeld) {
 			if hint == "" {
 				hint = " ()"
 			}
@@ -1866,9 +1879,9 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	u = w.under(u, query, false, append(parts, "maven-metadata.xml")...)
 	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
-		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u, repo.ID)
+		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(u, repo)
 		if errors.Is(err, context.DeadlineExceeded) {
-			message = "metadata request timed out" + c.settings.proxyHint(u, repo.ID)
+			message = "metadata request timed out" + c.settings.proxyHintFor(u, repo)
 		}
 		if errors.Is(err, context.Canceled) {
 			message = "metadata request canceled"
@@ -1958,7 +1971,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 	listing := *dir
 	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
-		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing, repo.ID), cause: err}
+		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(&listing, repo), cause: err}
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

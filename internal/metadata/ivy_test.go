@@ -1,12 +1,15 @@
 package metadata
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -268,6 +271,93 @@ func TestIvyHostCase(t *testing.T) {
 			}
 			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
 				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+		})
+	}
+}
+
+// Ivy answers a proxy's 407 its own way. Over the JDK, IvyAuthenticator
+// gives -Dhttp.proxyUser and -Dhttp.proxyPassword, for http and https
+// repositories, which the JDK sends only in answer to a Basic challenge it
+// does not disable (Basic through a tunnel by default), in the charset it
+// asks for, then with every request through that proxy. Over HttpClient,
+// Ivy answers with its entry for the proxy's host (lower case) and realm,
+// only for a repository whose host it has an entry for, in US-ASCII, and
+// again for each request (#111; observed with Ivy 2.6.0 over JDK 21.0.13
+// and 25 and over HttpClient 4.5.14 through a logging proxy).
+func TestIvyProxyCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "corp")
+	latin1, utf8, ascii := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass), wireHex(asciiBytes, wireUser, wirePass)
+	const plain, utf8Challenge = `Basic realm="proxy"`, `Basic realm="proxy", charset="UTF-8"`
+	repoEntry := model.Credential{Host: "repo.example.invalid", Realm: "r", Username: "ru", Password: "rp", Ivy: true, Source: "ivysettings.xml"}
+	proxyEntry := func(host, realm string) model.Credential {
+		return model.Credential{Host: host, Realm: realm, Username: wireUser, Password: wirePass, Ivy: true, Source: "ivysettings.xml"}
+	}
+	for _, tc := range []struct {
+		name, tool, client, scheme, opts, challenge, accept string
+		entries                                             func(proxyHost string) []model.Credential
+		want                                                []string // the first requests the proxy saw
+		later                                               string   // what every later request carries
+		note                                                string
+	}{
+		{name: "JDK", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, challenge: plain, accept: latin1, want: []string{"", latin1}, later: latin1},
+		{name: "JDK: UTF-8 when the proxy asks", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, challenge: utf8Challenge, accept: utf8, want: []string{"", utf8}, later: utf8},
+		{name: "JDK: the password defaults to empty", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, accept: wireHex(latin1Bytes, wireUser, ""), want: []string{"", wireHex(latin1Bytes, wireUser, "")}},
+		{name: "JDK: none to a proxy that does not ask", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser, want: []string{""}, later: ""},
+		{name: "JDK CONNECT: Basic disabled by default", client: model.ClientIvy, scheme: "https", opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, want: []string{"CONNECT "},
+			note: "the JDK does not send Ivy's -Dhttp.proxyUser (JAVA_TOOL_OPTIONS) through a tunnel: jdk.http.auth.tunneling.disabledSchemes disables Basic authentication by default"},
+		{name: "JDK CONNECT: Basic enabled", client: model.ClientIvy, scheme: "https", opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass + " -Djdk.http.auth.tunneling.disabledSchemes=", challenge: plain, accept: latin1, want: []string{"CONNECT ", "CONNECT " + latin1}},
+		{name: "JDK: Basic disabled for plain requests", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Djdk.http.auth.proxying.disabledSchemes=Basic", challenge: plain, want: []string{""},
+			note: "-Djdk.http.auth.proxying.disabledSchemes (JAVA_TOOL_OPTIONS) disables Basic authentication"},
+		{name: "JDK: not https.proxyUser", client: model.ClientIvy, opts: "-Dhttps.proxyUser=" + wireUser, challenge: plain, want: []string{""}, note: "not -Dhttps.proxyUser (JAVA_TOOL_OPTIONS)"},
+		{name: "JDK: a blank user", client: model.ClientIvy, opts: `"-Dhttp.proxyUser= "`, challenge: plain, want: []string{""}},
+		{name: "JDK: Basic preferred to Digest", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass + " -Dhttp.auth.preference=basic",
+			challenge: `Digest realm="d", nonce="n", algorithm=SHA-256` + "\n" + plain, accept: latin1, want: []string{"", latin1}},
+		{name: "sbt's Ivy", tool: "sbt", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, challenge: plain, accept: latin1, want: []string{"", latin1}, later: latin1},
+		{name: "not sbt's coursier", tool: "sbt", opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, want: []string{""}},
+		{name: "not the Maven tasks' repositories", opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, want: []string{""}},
+		{name: "HttpClient", client: model.ClientIvyHTTPClient, challenge: utf8Challenge, accept: ascii,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "proxy")} }, want: []string{"", ascii, "", ascii}},
+		{name: "HttpClient CONNECT", client: model.ClientIvyHTTPClient, scheme: "https", challenge: plain, accept: ascii,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "proxy")} }, want: []string{"CONNECT ", "CONNECT " + ascii}},
+		{name: "HttpClient: not -Dhttp.proxyUser", client: model.ClientIvyHTTPClient, opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain,
+			entries: func(string) []model.Credential { return []model.Credential{repoEntry} }, want: []string{""}, note: "only with its <credentials> for the proxy's host"},
+		{name: "HttpClient: no entry for the repository's host", client: model.ClientIvyHTTPClient, challenge: plain,
+			entries: func(h string) []model.Credential { return []model.Credential{proxyEntry(h, "proxy")} }, want: []string{""}, note: "only requests to a host it has <credentials> for"},
+		{name: "HttpClient: another realm", client: model.ClientIvyHTTPClient, challenge: plain,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "other")} }, want: []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A proxy that asks takes nothing but tc.accept.
+			p, seen := wireProxy(t, tc.challenge, cmp.Or(tc.accept, "none"))
+			pu, _ := url.Parse(p.URL)
+			t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttps.proxyHost="+pu.Hostname()+" -Dhttps.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts= "+tc.opts)
+			var build *model.BuildConfig
+			if tc.entries != nil {
+				build = &model.BuildConfig{Credentials: tc.entries(pu.Hostname())}
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: cmp.Or(tc.tool, "ant"), Build: build})
+			repo := model.Repository{ID: "corp", URL: cmp.Or(tc.scheme, "http") + "://repo.example.invalid/m2/", Client: tc.client}
+			_, err := c.Versions(t.Context(), repo, "g", "a")
+			// A second lookup, for what goes with later requests.
+			c.Versions(t.Context(), repo, "g", "b")
+			got := seen()
+			if len(got) < len(tc.want) || !slices.Equal(got[:len(tc.want)], tc.want) {
+				t.Errorf("proxy saw %q, want %q first", got, tc.want)
+			} else if later := cmp.Or(tc.later, tc.want[0]); tc.later != "" || len(tc.want) == 1 {
+				for _, g := range got[len(tc.want):] {
+					if g != later {
+						t.Errorf("proxy saw %q, want %q after %q", got, later, tc.want)
+						break
+					}
+				}
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+			if err != nil && strings.Contains(err.Error(), "pé") {
+				t.Errorf("the error shows the password: %v", err)
 			}
 		})
 	}
