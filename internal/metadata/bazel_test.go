@@ -428,6 +428,11 @@ func TestBazelVersionBazelisk(t *testing.T) {
 			stopPattern: `not allowed to use fallback version "https://bazel.example/bazel"`},
 		{name: "an unknown fallback mode with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "https://user:secret@bazel.example/bazel"},
 			stopPattern: `invalid fallback version format "https://bazel.example/bazel" (effectively "https://bazel.example/bazel")`},
+		// A scheme-relative URL too (#69).
+		{name: "a scheme-relative error fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "error://user:secret@bazel.example/bazel"},
+			stopPattern: `not allowed to use fallback version "//bazel.example/bazel"`},
+		{name: "a scheme-relative warn fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "warn://user:secret@bazel.example/bazel"},
+			version: "//user:secret@bazel.example/bazel", warning: `Bazelisk: used fallback version "//bazel.example/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
 		{name: "an overlong .bazelversion line", files: map[string]string{"ws/.bazelversion": strings.Repeat("8", 70000) + "\n"},
 			stopPattern: "Bazelisk stops: could not get Bazel version: could not read version from file"},
 		{name: "an empty fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=\n"}, version: ""},
@@ -1119,8 +1124,15 @@ func TestBazelUnknownVersion(t *testing.T) {
 func TestBazelUnknownVersionRedacted(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC", "COURSIER_OPTS", "BAZELRC")
-	const version = "https://user:Secr3tPw69@repo.example/bazel"
-	const shown = `"https://repo.example/bazel"`
+	for _, tc := range []struct{ name, version, shown string }{
+		{"a URL", "https://user:Secr3tPw69@repo.example/bazel", `"https://repo.example/bazel"`},
+		{"a scheme-relative URL", "//user:Secr3tPw69@repo.example/bazel", `"//repo.example/bazel"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testBazelUnknownVersionRedacted(t, tc.version, tc.shown) })
+	}
+}
+
+func testBazelUnknownVersionRedacted(t *testing.T, version, shown string) {
 	check := func(what, msg, prefix string) {
 		t.Helper()
 		if !strings.HasPrefix(msg, prefix) || strings.Contains(msg, "Secr3tPw69") || !strings.Contains(msg, shown) {
