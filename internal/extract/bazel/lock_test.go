@@ -185,6 +185,36 @@ maven.install(artifacts = ["a:b:1"])
 	}
 }
 
+// The Bazel version comes from USE_BAZEL_FALLBACK_VERSION in .bazeliskrc
+// too, and Bazelisk's error: fallback stops before Bazel reads the lock.
+func TestLockedVersionBazeliskrc(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	t.Setenv("USE_BAZEL_VERSION", "")
+	t.Setenv("USE_BAZEL_FALLBACK_VERSION", "")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/6.7/source.json": "bb"}}`
+	for _, tc := range []struct{ name, bazeliskrc, stop string }{
+		{name: "a fallback", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=silent:8.4.2\n",
+			stop: "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel. Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."},
+		{name: "the last fallback", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=8.4.2\nUSE_BAZEL_FALLBACK_VERSION=8.9.0\n"},
+		{name: "an error fallback", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n",
+			stop: `Bazelisk stops: could not get Bazel version: not allowed to use fallback version "latest" (USE_BAZEL_FALLBACK_VERSION, with no USE_BAZEL_VERSION or .bazelversion)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": registry,
+				".bazelrc": "common --lockfile_mode=error\n", ".bazeliskrc": tc.bazeliskrc})
+			if p.Build.Stop != tc.stop {
+				t.Errorf("stop %q, want %q", p.Build.Stop, tc.stop)
+			}
+		})
+	}
+}
+
 // --lockfile_mode=error also stops Bazel at a lock file of another schema
 // (lockFileVersion; BazelLockFileValue.LOCK_FILE_VERSION of each release),
 // and at an out-of-date one whatever overrides rules_jvm_external.

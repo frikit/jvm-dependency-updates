@@ -244,8 +244,8 @@ as `fileOverride` are skipped.
   `maven.from_toml` are not read. The rules_jvm_external version
   (`MODULE.bazel.lock` from 0.17.0, else its `bazel_dep`, or its `http_archive` or
   `git_repository` in `WORKSPACE`), the
-  `resolver` of `maven.install`, `.bazelversion` and the `.bazelrc` files
-  decide the proxies and mirrors of the lookups (see
+  `resolver` of `maven.install`, the Bazel version (`.bazelversion`,
+  `.bazeliskrc`) and the `.bazelrc` files decide the proxies and mirrors of the lookups (see
   [Bazel proxies](repositories-and-credentials.md#bazel)).
 
 ## Pants

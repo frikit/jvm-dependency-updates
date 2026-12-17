@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.20.1
+VERSION=0.21.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.20.2-0.20261217120000-abcdef123456`.
+`0.21.1-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -887,8 +887,8 @@ as `fileOverride` are skipped.
   `maven.from_toml` are not read. The rules_jvm_external version
   (`MODULE.bazel.lock` from 0.17.0, else its `bazel_dep`, or its `http_archive` or
   `git_repository` in `WORKSPACE`), the
-  `resolver` of `maven.install`, `.bazelversion` and the `.bazelrc` files
-  decide the proxies and mirrors of the lookups (see
+  `resolver` of `maven.install`, the Bazel version (`.bazelversion`,
+  `.bazeliskrc`) and the `.bazelrc` files decide the proxies and mirrors of the lookups (see
   [Bazel proxies](repositories-and-credentials.md#bazel)).
 
 ## Pants
@@ -3345,11 +3345,26 @@ repository rule, which Bazel builds from its own environment and the
   names, so `HOME`, `NETRC`, `COURSIER_OPTS` and the proxy variables are
   unset unless `--repo_env` passes them (checked with Bazel 9.3.3): no
   `~/.netrc` credentials for the coursier resolver then.
-* The Bazel version is `USE_BAZEL_VERSION`, else that of `.bazeliskrc` in
-  the workspace or the home folder, else `.bazelversion`, else
-  `USE_BAZEL_FALLBACK_VERSION` (`warn:` or `silent:` and a version); when
-  none is set jvmup takes the latest, as for `latest`, `last_rc`,
-  `last_green` and `rolling`. An exact version (`8.4.2`, `8.0.0rc3`,
+* The Bazel version is the one Bazelisk picks (checked with Bazelisk
+  1.31.0): `USE_BAZEL_VERSION`, else the first line of the nearest
+  `.bazelversion` (in the workspace or, from 0.21.0, a folder above it),
+  else `USE_BAZEL_FALLBACK_VERSION`. Each of the two settings is the
+  first non-empty value of the environment, the nearest `.bazeliskrc` (in
+  the workspace or, from 0.21.0, a folder above it) and `~/.bazeliskrc`
+  (`USE_BAZEL_FALLBACK_VERSION` there from 0.21.0); in a `.bazeliskrc`
+  the last line of a key wins (from 0.21.0), also an empty one, which
+  falls through to the next file. An empty first line of `.bazelversion`
+  falls through to the fallback; from 0.21.0 the line, like the
+  environment value, is otherwise taken as it stands, not trimmed.
+  `USE_BAZEL_FALLBACK_VERSION` is `silent:`, `warn:` or `error:` and a
+  version, a bare version being `silent:`, and an empty version the
+  latest; `warn:` adds Bazelisk's warning to the report (from 0.21.0).
+  With `error:`, or another mode, Bazelisk runs no Bazel and every lookup
+  fails with its reason (from 0.21.0), as it does when a `.bazeliskrc` or
+  `.bazelversion` it finds cannot be read (or a first line over 64 KiB).
+  When none is set jvmup takes
+  the latest, as for `latest`, `last_rc`, `last_green` and `rolling`. An
+  exact version (`8.4.2`, `8.0.0rc3`,
   `5.0.0-pre.20210317.1`) or a series (`8.x`, `8.*`), with an optional
   `fork/`, gives the major version; a commit, `latest-N` or another name
   does not, and every lookup fails where that matters: an `--action_env`
@@ -4336,7 +4351,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.20.1
+          VERSION: 0.21.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4401,8 +4416,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.20.1/jvmup_0.20.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.20.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.20.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.21.0/jvmup_0.21.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.21.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.21.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6120,6 +6135,30 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.21.0 — 2026-12-17
+
+### Fixed
+
+- Bazel: the Bazel version is picked as Bazelisk 1.31.0 picks it:
+  `USE_BAZEL_FALLBACK_VERSION` is read from `.bazeliskrc` (workspace and
+  home) as well as the environment, the last line of a key in
+  `.bazeliskrc` wins, an empty value or an empty first line of
+  `.bazelversion` falls through, and `.bazelversion` and `.bazeliskrc` are
+  also found in the folders above the workspace (#57).
+- Bazel: a bare `USE_BAZEL_FALLBACK_VERSION` value is read as `silent:`
+  and an empty fallback version as the latest; `error:`, an unknown mode
+  or a `.bazeliskrc`/`.bazelversion` that cannot be read now stops every
+  lookup with Bazelisk's reason (credentials in the value masked) instead
+  of continuing with an unknown version; a `warn:` fallback adds
+  Bazelisk's warning to the report (#57).
+
+### Changed
+
+- Bazel: the first line of `.bazelversion` and a `USE_BAZEL_VERSION`
+  environment value are taken as they stand, as Bazelisk takes them: a
+  value with stray spaces is no longer trimmed, so jvmup treats it as an
+  unknown version (Bazelisk cannot run it either) (#57).
 
 ## 0.20.1 — 2026-12-17
 

@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 		os.Setenv(name, empty)
 	}
 	os.Unsetenv("COURSIER_CREDENTIALS")
+	// The developer's Bazelisk settings too.
+	os.Unsetenv("USE_BAZEL_VERSION")
+	os.Unsetenv("USE_BAZEL_FALLBACK_VERSION")
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }
