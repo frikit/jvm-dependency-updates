@@ -1,0 +1,173 @@
+package metadata
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// writeJar writes a jar with these entries at file.
+func writeJar(t *testing.T, file string, entries ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	for _, e := range entries {
+		if _, err := z.Create(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeMavenHome is a Maven installation whose m2.conf is that of Maven 4
+// (it reads ~/.m2/ext too), with a handler class in lib/ext.
+func fakeMavenHome(t *testing.T) (home, userHome string) {
+	t.Helper()
+	home, userHome = t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{"bin/m2.conf": `
+set maven.mainClass default org.apache.maven.cling.MavenCling
+
+main is ${maven.mainClass} from plexus.core
+
+set maven.conf default ${maven.home}/conf
+
+[plexus.core]
+load       ${maven.conf}/logging
+optionally ${maven.home}/lib/ext/redisson/*.jar
+optionally ${user.home}/.m2/ext/*.jar
+optionally ${maven.home}/lib/ext/*.jar
+load       ${maven.home}/lib/maven-*.jar
+load       ${maven.home}/lib/*.jar
+`, "conf/logging/com/example/Logged.class": ""})
+	writeJar(t, filepath.Join(home, "lib", "httpclient-4.5.14.jar"), "org/apache/http/impl/client/DefaultHttpRequestRetryHandler.class", "org/apache/http/NoHttpResponseException.class")
+	writeJar(t, filepath.Join(home, "lib", "ext", "handler.jar"), "com/example/Handler.class", "com/example/Strategy.class")
+	writeJar(t, filepath.Join(home, "lib", "ext", "redisson", "r.jar"), "org/example/Redis.class")
+	writeJar(t, filepath.Join(userHome, ".m2", "ext", "user.jar"), "org/example/UserExt.class")
+	return home, userHome
+}
+
+func TestMavenClassPath(t *testing.T) {
+	home, userHome := fakeMavenHome(t)
+	cp := newMavenClassPath(home, userHome, nil)
+	for name, want := range map[string]bool{
+		"com.example.Handler": true, "org.apache.http.NoHttpResponseException": true, "org.example.Redis": true,
+		"org.example.UserExt": true, "com.example.Logged": true, "com.example.Missing": false, "java.lang.String": false,
+	} {
+		if found, known := cp.has(name); found != want || !known {
+			t.Errorf("%s: found %v known %v, want %v", name, found, known, want)
+		}
+	}
+	// -Dmaven.conf moves the configuration folder.
+	if found, _ := newMavenClassPath(home, userHome, map[string]string{"maven.conf": filepath.Join(home, "elsewhere")}).has("com.example.Logged"); found {
+		t.Error("maven.conf not followed")
+	}
+	if cp := newMavenClassPath("", userHome, nil); cp != nil {
+		t.Error("no home")
+	}
+	if cp := newMavenClassPath(t.TempDir(), userHome, nil); cp != nil {
+		t.Error("no m2.conf")
+	}
+	if _, known := (*mavenClassPath)(nil).has("com.example.Handler"); known {
+		t.Error("nil is not known")
+	}
+	for name, want := range map[string]bool{"com.example.Handler": true, "Handler": true, "a.b-c.D$E": true,
+		"org/example/Handler": false, "com.example.": false, ".x": false, "a..b": false, " com.example.X": false, "[Lx;": false, "": false} {
+		if got := javaBinaryName(name); got != want {
+			t.Errorf("javaBinaryName(%q) = %v", name, got)
+		}
+	}
+}
+
+// Wagon fails to load when a class its options name is not on Maven's
+// class path: the handler and the strategy must be there, a
+// nonRetryableClasses entry may also be a JDK class; Maven 3.9 and 3.10
+// then read with the native transport (observed with Maven 3.9.16 and a
+// handler jar in lib/ext) (#125).
+func TestMavenWagonClasses(t *testing.T) {
+	home, userHome := fakeMavenHome(t)
+	cp := newMavenClassPath(home, userHome, nil)
+	const (
+		handlerKey  = "maven.wagon.http.retryHandler.class"
+		strategyKey = "maven.wagon.http.serviceUnavailableRetryStrategy.class"
+		listKey     = "maven.wagon.http.retryHandler.nonRetryableClasses"
+	)
+	for _, tc := range []struct {
+		name  string
+		wagon map[string]string
+		cp    *mavenClassPath
+		kind  mavenTransportKind
+	}{
+		{"a handler in lib/ext", map[string]string{handlerKey: "com.example.Handler"}, cp, transportWagon},
+		{"a handler that is not there", map[string]string{handlerKey: "com.example.Missing"}, cp, transportNative},
+		{"a JDK class as the handler", map[string]string{handlerKey: "java.lang.String"}, cp, transportNative},
+		{"a name with a slash", map[string]string{handlerKey: "com/example/Handler"}, cp, transportNative},
+		{"a name with a slash, class path not known", map[string]string{handlerKey: "org/example/Handler"}, nil, transportNative},
+		{"a missing handler, class path not known", map[string]string{handlerKey: "com.example.Missing"}, nil, transportWagon},
+		{"a strategy in lib/ext", map[string]string{strategyKey: "com.example.Strategy"}, cp, transportWagon},
+		{"a strategy that is not there", map[string]string{strategyKey: "com.example.Missing"}, cp, transportNative},
+		{"JDK classes not to retry", map[string]string{handlerKey: "default", listKey: "java.io.IOException,java.net.http.HttpTimeoutException,java.sql.SQLException"}, cp, transportWagon},
+		{"Maven's classes not to retry", map[string]string{handlerKey: "default", listKey: "org.apache.http.NoHttpResponseException,com.example.Handler"}, cp, transportWagon},
+		{"a missing class not to retry", map[string]string{handlerKey: "default", listKey: "java.io.IOException,com.example.MissingException"}, cp, transportNative},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mavenTransportOf("3.9.16", map[string]string{"maven.resolver.transport": "wagon"}, tc.wagon, tc.cp)
+			if got.kind != tc.kind || got.refuse != nil {
+				t.Errorf("kind %d refuse %v, want %d", got.kind, got.refuse, tc.kind)
+			}
+		})
+	}
+	// Maven 3.8 reads no repository then.
+	got := mavenTransportOf("3.8.8", nil, map[string]string{handlerKey: "com.example.Missing"}, cp)
+	if got.refuse == nil || !strings.Contains(got.refuse.Error(), "-Dmaven.wagon.http.retryHandler.class names a class it cannot load") {
+		t.Errorf("3.8.8: %v", got.refuse)
+	}
+}
+
+// The class path is that of the Maven installation the build names
+// (Build.MavenHome), from the client down: Maven 3.9 with Wagon and a
+// handler class that is not there reads with the native transport, which
+// sends a closed connection again 3 times (#125).
+func TestMavenWagonClassesFromClient(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	home, _ := fakeMavenHome(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	for _, tc := range []struct {
+		class    string
+		requests int
+	}{
+		{"com.example.Handler", 1},
+		{"com.example.Missing", 4},
+	} {
+		t.Run(tc.class, func(t *testing.T) {
+			fakeRetryClock(t)
+			srv, count := actionServer(t, []string{"close", "close", "close", "close", "close"})
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n",
+				".mvn/jvm.config": "-Dmaven.wagon.http.retryHandler.class=" + tc.class + "\n"})
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "3.9.16", Build: &model.BuildConfig{MavenHome: home}})
+			if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil {
+				t.Error("no error")
+			}
+			if n := count(path); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+}

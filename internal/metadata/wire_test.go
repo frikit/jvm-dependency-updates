@@ -254,7 +254,7 @@ func TestMavenForRepo(t *testing.T) {
 		{name: "3.10.2 ignores the 3.9 name", version: "3.10.2", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "preemptiveAuth false", version: "3.9.11", props: map[string]string{"aether.connector.http.preemptiveAuth": "false"}, basic: latin1Bytes, proxy: latin1Bytes},
 	} {
-		w := wireFor("maven", tc.version, wireOptions{maven: tc.props, mavenTransport: mavenTransportOf(tc.version, tc.props, nil)}).forRepo("corp")
+		w := wireFor("maven", tc.version, wireOptions{maven: tc.props, mavenTransport: mavenTransportOf(tc.version, tc.props, nil, nil)}).forRepo("corp")
 		if w.basic != tc.basic || w.proxy != tc.proxy || w.userinfo != tc.userinfo {
 			t.Errorf("%s: got basic %d proxy %d userinfo %d", tc.name, w.basic, w.proxy, w.userinfo)
 		}

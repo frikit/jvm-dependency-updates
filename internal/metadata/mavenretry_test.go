@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -589,7 +590,10 @@ func TestMavenWagonRetryHandler(t *testing.T) {
 		{"Wagon 3.10 cannot load: the native transport", "3.10.3", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), []string{"503:0", "503:0", "503:0", "503:0", "503:0"}, 4,
 			"HTTP 503 (after 4 attempts, as Maven 3.10.3 makes)"},
 		{"Wagon 3.9 cannot load: the native transport", "3.9.16", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 4, "(after 4 attempts, as Maven 3.9.16 makes)"},
-		{"Wagon of Maven 4 cannot load: not followed", "4.0.0-rc-7", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 0, "which jvmup does not follow"},
+		// Maven 4 reads with the next transport by priority (observed
+		// with rc-5 and rc-7) (#125).
+		{"Wagon of Maven 4 cannot load: the native transport", "4.0.0-rc-7", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 4, "(after 4 attempts, as Maven 4.0.0-rc-7 makes)"},
+		{"Wagon of Maven 4.0.0-rc-5 cannot load: the JDK transport", "4.0.0-rc-5", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 2, "(after 2 attempts, as Maven 4.0.0-rc-5 (JDK transport) makes)"},
 		{"a class jvmup does not know", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry"), close5, 1,
 			"(not sent again: Maven 3.8.8 (Wagon) retries with a handler class jvmup does not know (-Dmaven.wagon.http.retryHandler.class))"},
 		{"a class jvmup does not know, and the default strategy", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=default -Dmaven.wagon.http.serviceUnavailableRetryStrategy.retryInterval=1"), []string{"503"}, 2, ""},
@@ -1045,6 +1049,102 @@ func TestMavenRejectedTransportLocalRepository(t *testing.T) {
 // maven.resolver.transport as written and fail the build on another value,
 // and read with the native transport when Wagon cannot load (observed with
 // 3.9.11, 3.9.16 and 3.10.3) (#110).
+// Maven 3.9 and later pick the transporter factory of the highest
+// priority, aether.priority.<class>, <SimpleName> or the name without
+// Factory, the first Float.parseFloat reads; maven.resolver.transport
+// raises one simple name to Float.MAX_VALUE; NaN turns a factory off; a
+// tie or aether.priority.implicit goes by the order of registration
+// (observed with mvn -X on 3.9.16, 3.10.3, 4.0.0-rc-5 and rc-7) (#125).
+func TestMavenTransportPriorities(t *testing.T) {
+	const (
+		wagonKey  = "aether.priority.WagonTransporterFactory"
+		wagonFQCN = "aether.priority.org.eclipse.aether.transport.wagon.WagonTransporterFactory"
+	)
+	broken := map[string]string{"maven.wagon.http.retryHandler.class": "org/example/Handler"}
+	for _, tc := range []struct {
+		name, version string
+		props, wagon  map[string]string
+		kind          mavenTransportKind
+		refuse        string
+	}{
+		{"Wagon above", "3.9.16", map[string]string{wagonKey: "1000"}, nil, transportWagon, ""},
+		{"Wagon above, 3.10", "3.10.3", map[string]string{wagonKey: "1000"}, nil, transportWagon, ""},
+		{"Wagon above, unknown version", "", map[string]string{wagonKey: "1e3f"}, nil, transportWagon, ""},
+		{"a tie goes to the native transport", "3.10.3", map[string]string{wagonKey: "5"}, nil, transportNative, ""},
+		{"the name without Factory", "3.9.16", map[string]string{"aether.priority.WagonTransporter": "6"}, nil, transportWagon, ""},
+		{"the class name", "3.9.16", map[string]string{wagonFQCN: "6"}, nil, transportWagon, ""},
+		{"a value it cannot read leaves the next key", "3.10.3", map[string]string{wagonKey: "x", "aether.priority.WagonTransporter": "7"}, nil, transportWagon, ""},
+		{"the class name wins", "3.10.3", map[string]string{wagonFQCN: "-7", wagonKey: "7"}, nil, transportNative, ""},
+		{"auto keeps the priorities", "3.10.3", map[string]string{"maven.resolver.transport": "auto", wagonKey: "6"}, nil, transportWagon, ""},
+		{"native, and Wagon at Infinity", "3.9.16", map[string]string{"maven.resolver.transport": "native", wagonKey: "Infinity"}, nil, transportWagon, ""},
+		{"native, and Wagon beyond a float", "3.10.3", map[string]string{"maven.resolver.transport": "native", wagonFQCN: "3.5e38"}, nil, transportWagon, ""},
+		{"native, and Wagon at MAX_VALUE: a tie", "3.10.3", map[string]string{"maven.resolver.transport": "native", wagonKey: "3.4028235E38"}, nil, transportNative, ""},
+		{"wagon, and the native class at Infinity", "3.9.16", map[string]string{"maven.resolver.transport": "wagon",
+			"aether.priority.org.eclipse.aether.transport.http.HttpTransporterFactory": "Infinity"}, nil, transportNative, ""},
+		{"3.10 reads the Apache class", "3.10.3", map[string]string{"maven.resolver.transport": "wagon",
+			"aether.priority.org.eclipse.aether.transport.http.HttpTransporterFactory": "Infinity"}, nil, transportWagon, ""},
+		{"the native transport off", "3.9.16", map[string]string{"aether.priority.HttpTransporterFactory": "NaN"}, nil, transportWagon, ""},
+		{"the native transport below Wagon", "3.10.3", map[string]string{"aether.priority.ApacheTransporter": "-2"}, nil, transportWagon, ""},
+		{"both off", "3.10.3", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN", wagonKey: "NaN"}, nil, transportNative,
+			"not sent: Maven 3.10.3 has no transport for the repository, as aether.priority turns off ApacheTransporterFactory and WagonTransporterFactory"},
+		{"Wagon off, 3.8", "3.8.8", map[string]string{wagonKey: " NaN "}, nil, transportWagon, "turns off WagonTransporterFactory"},
+		{"the native transport off, Wagon cannot load", "3.10.3", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, broken, transportWagon,
+			"not sent: Maven 3.10.3 (Wagon) cannot load its HTTP transport: -Dmaven.wagon.http.retryHandler.class names a class it cannot load, and aether.priority turns off ApacheTransporterFactory"},
+		{"implicit order", "3.10.3", map[string]string{"aether.priority.implicit": "TRUE", wagonKey: "1000"}, nil, transportNative, ""},
+		{"implicit order ignores NaN", "3.9.16", map[string]string{"aether.priority.implicit": "true", "aether.priority.HttpTransporterFactory": "NaN"}, nil, transportNative, ""},
+		{"rc-5: the JDK transport", "4.0.0-rc-5", nil, nil, transportJDK, ""},
+		{"rc-5: a tie with the JDK transport", "4.0.0-rc-5", map[string]string{"aether.priority.ApacheTransporterFactory": "10"}, nil, transportJDK, ""},
+		{"rc-5: JDK off", "4.0.0-rc-5", map[string]string{"aether.priority.JdkTransporterFactory": "NaN"}, nil, transportNative, ""},
+		{"rc-5: JDK off, Wagon ties", "4.0.0-rc-5", map[string]string{"aether.priority.JdkTransporterFactory": "NaN", wagonKey: "5"}, nil, transportWagon, ""},
+		{"rc-5: apache, and JDK at Infinity", "4.0.0-rc-5", map[string]string{"maven.resolver.transport": "apache", "aether.priority.JdkTransporterFactory": "Infinity"}, nil, transportJDK, ""},
+		{"rc-5: implicit", "4.0.0-rc-5", map[string]string{"aether.priority.implicit": "true", "aether.priority.JdkTransporterFactory": "NaN"}, nil, transportJDK, ""},
+		{"rc-5: Wagon cannot load, JDK off", "4.0.0-rc-5", map[string]string{"maven.resolver.transport": "wagon", "aether.priority.JdkTransporterFactory": "NaN"}, broken, transportNative, ""},
+		{"rc-7: a tie goes to the native transport", "4.0.0-rc-7", map[string]string{wagonKey: "5"}, nil, transportNative, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil)
+			if got.kind != tc.kind {
+				t.Errorf("kind %d, want %d", got.kind, tc.kind)
+			}
+			if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || got.refuse.Error() != tc.refuse && !strings.Contains(got.refuse.Error(), tc.refuse)) {
+				t.Errorf("refuse %v, want %q", got.refuse, tc.refuse)
+			}
+			if got.failsBuild {
+				t.Error("fails the build")
+			}
+		})
+	}
+}
+
+// Float.parseFloat: white space around, a sign, NaN, Infinity, decimal and
+// hexadecimal numbers with an f or d after them, rounded to a float.
+func TestJavaFloat(t *testing.T) {
+	inf := float32(math.Inf(1))
+	for in, want := range map[string]float32{
+		"5": 5, " 1000 ": 1000, "\t-1\n": -1, "+2.5": 2.5, "1e3f": 1000, "1E3D": 1000, ".5": 0.5, "5.": 5,
+		"0x1p3": 8, "0X.8P1f": 1, "Infinity": inf, "+Infinity": inf, "-Infinity": -inf, "3.5e38": inf,
+		"3.4028235E38": math.MaxFloat32, "1e-50": 0,
+	} {
+		if got, ok := javaFloat(in); !ok || got != want {
+			t.Errorf("%q: %v %v, want %v", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"NaN", "-NaN", " NaN"} {
+		if got, ok := javaFloat(in); !ok || got == got {
+			t.Errorf("%q: %v %v, want NaN", in, got, ok)
+		}
+	}
+	for _, in := range []string{"", "x", "inf", "nan", "INFINITY", "1_000", "0x1", "1e", "e3", "1f2", "1.0.0", "--1", "0x1p3x"} {
+		if got, ok := javaFloat(in); ok {
+			t.Errorf("%q: %v, want none", in, got)
+		}
+	}
+	negZero := float32(math.Copysign(0, -1))
+	if javaFloatCompare(negZero, 0) != -1 || javaFloatCompare(0, negZero) != 1 || javaFloatCompare(1, 1) != 0 || javaFloatCompare(inf, math.MaxFloat32) != 1 {
+		t.Error("compare")
+	}
+}
+
 func TestMavenTransportOf(t *testing.T) {
 	broken := map[string]string{"maven.wagon.http.serviceUnavailableRetryStrategy.class": ""}
 	for _, tc := range []struct {
@@ -1070,13 +1170,23 @@ func TestMavenTransportOf(t *testing.T) {
 		{"4.0.0-rc-5", "-", nil, transportJDK, ""},
 		{"4.0.0-rc-5", "wagon", nil, transportWagon, ""},
 		{"4.0.0-rc-7", "-", nil, transportNative, ""},
-		{"4.0.0-rc-7", "wagon", broken, transportWagon, "which jvmup does not follow"},
+		{"4.0.0-rc-7", "wagon", broken, transportNative, ""},
+		{"4.0.0-rc-5", "wagon", broken, transportJDK, ""},
+		// Maven 4 fails on a value it does not know too (observed with
+		// rc-5 and rc-7), and rc-7 has no JDK transport for jdk (#125).
+		{"4.0.0-rc-7", "bogus", nil, transportNative, "Maven 4.0.0-rc-7 fails the build, as maven.resolver.transport is not wagon, apache, native, jdk, auto or default"},
+		{"4.0.0-rc-5", "WAGON", nil, transportNative, "maven.resolver.transport is not"},
+		{"4.0.0-rc-7", "jdk", nil, transportNative, ""},
+		{"4.0.0-rc-5", "jdk", nil, transportJDK, ""},
+		{"4.0.0-rc-5", "apache", nil, transportNative, ""},
+		{"4.0.0-rc-5", "native", nil, transportNative, ""},
+		{"3.10.3", "apache", nil, transportNative, "maven.resolver.transport is not wagon, native, auto or default"},
 	} {
 		props := map[string]string{}
 		if tc.transport != "-" {
 			props["maven.resolver.transport"] = tc.transport
 		}
-		got := mavenTransportOf(tc.version, props, tc.wagon)
+		got := mavenTransportOf(tc.version, props, tc.wagon, nil)
 		name := tc.version + " " + tc.transport
 		if got.kind != tc.kind {
 			t.Errorf("%s: kind %d, want %d", name, got.kind, tc.kind)

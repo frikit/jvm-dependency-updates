@@ -691,7 +691,17 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
 		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
-		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
+		// Wagon loads the classes its options name from Maven's own
+		// class path, whose ~/.m2/ext is that of its JVM's user.home.
+		jvm := map[string]string{}
+		for k, p := range mavenJVMProperties(opts.ProjectDir, mavenEnv) {
+			jvm[k] = p.value
+		}
+		userHome := home
+		if h := jvm["user.home"]; h != "" {
+			userHome = h
+		}
+		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon, newMavenClassPath(mavenHomeOf(opts), userHome, jvm))
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
 		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)
