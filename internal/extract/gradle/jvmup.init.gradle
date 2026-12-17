@@ -25,6 +25,13 @@ def credentialsFile = { File dir ->
     new File(out.parentFile, nested ? 'credentials-' + dir.canonicalPath.md5() + '.json' : 'credentials.json')
 }
 
+// The credentials of a build that failed before it was exported, for jvmup to
+// mask in Gradle's output alone: they never reach the model.
+def secretsFile = { File dir ->
+    def out = new File(System.getProperty('jvmup.out'))
+    new File(out.parentFile, nested ? 'secrets-' + dir.canonicalPath.md5() + '.json' : 'secrets.json')
+}
+
 // Credentials Gradle has that could not be read, without their values.
 def problemsFile = { File dir ->
     def out = new File(System.getProperty('jvmup.out'))
@@ -473,6 +480,40 @@ def proxyProperties() {
     }
 }
 
+// A build that fails while Gradle configures it (its settings script or a
+// project's build script throws) never gets to projectsEvaluated, but may
+// have printed a password it resolved: the credentials of the repositories
+// configured by then go to secretsFile, for jvmup to mask in the output
+// alone. buildFinished runs after such a failure too (Gradle 8.5 to 9.9; jvmup
+// runs without the configuration cache). A project that failed refuses its
+// repositories then, so each project's are kept as it is evaluated.
+def configuredSettings = null
+def projectRepositories = []
+def exported = false
+gradle.beforeSettings { settings -> configuredSettings = settings }
+gradle.afterProject { project ->
+    try {
+        projectRepositories << project.repositories << project.buildscript.repositories
+    } catch (Throwable ignored) {
+    }
+}
+try {
+    gradle.buildFinished { result ->
+        if (exported || result.failure == null || configuredSettings == null || System.getProperty('jvmup.credentials') == 'false') return
+        try {
+            def settings = configuredSettings
+            def handlers = [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories,
+                            settings.buildscript.repositories] + projectRepositories
+            def credentials = repositoryCredentials(handlers, settings.providers, [])
+            if (credentials) writePrivate(secretsFile(settings.settingsDir), JsonOutput.toJson(credentials))
+            if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
+        } catch (Throwable ignored) {
+        }
+    }
+} catch (Throwable ignored) {
+    // A Gradle without buildFinished: such a failure stays unmasked.
+}
+
 gradle.settingsEvaluated { settings ->
     gradle.projectsEvaluated {
         // Gradle has configured the included builds that the main build needs. One
@@ -556,6 +597,7 @@ gradle.settingsEvaluated { settings ->
             if (problems) problemsFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(problems.unique()), 'UTF-8')
             // The JVM is the same for every build of the tree; it may hold a proxy password.
             if (!nested) writePrivate(new File(new File(System.getProperty('jvmup.out')).parentFile, 'proxy.json'), JsonOutput.toJson(proxyProperties()))
+            exported = true
         }
         exportFile(gradle.rootProject.projectDir).setText(JsonOutput.toJson(model), 'UTF-8')
     }

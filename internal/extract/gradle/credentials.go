@@ -26,7 +26,21 @@ type repoCredential struct {
 // readCredentials reads every credentials file in dir. A file that cannot
 // be read or decoded is skipped; ok is false when that happened.
 func readCredentials(dir string) (entries []repoCredential, ok bool) {
-	files, err := filepath.Glob(filepath.Join(dir, "credentials*.json"))
+	return readEntries(dir, "credentials*.json")
+}
+
+// readSecrets reads the files the init script writes, in the same form,
+// for a build that failed before it was exported (secrets.json,
+// secrets-<hash>.json): their credentials are only masked in Gradle's
+// output, never matched to the model's repositories.
+func readSecrets(dir string) []repoCredential {
+	entries, _ := readEntries(dir, "secrets*.json")
+	return entries
+}
+
+// readEntries reads the files in dir that match pattern.
+func readEntries(dir, pattern string) (entries []repoCredential, ok bool) {
+	files, err := filepath.Glob(filepath.Join(dir, pattern))
 	if err != nil {
 		return nil, false
 	}

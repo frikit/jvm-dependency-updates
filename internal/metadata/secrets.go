@@ -18,7 +18,8 @@ import (
 // the build's credentials (opts.Build), and the values of password-like -D
 // options in the environment's *_OPTS and *_OPTIONS variables (MAVEN_OPTS,
 // JAVA_TOOL_OPTIONS and the like), MAVEN_ARGS and the project's JVM option
-// files. It reads files only, and is called before the build tool runs, so
+// files, and of the environment variables whose names look like those of a
+// password or a token (CORP_PASSWORD, NEXUS_TOKEN). It reads files only, and is called before the build tool runs, so
 // that its output is masked too. Before the Maven version is known, the
 // settings every Maven reading of .mvn/maven.config selects are read;
 // call it again once the version is known.
@@ -92,6 +93,12 @@ func (s *settings) registerSecrets() {
 			redact.Credentials(user, v)
 		case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS":
 			redact.JVMOptions(v)
+		default:
+			// A variable that build code may read and print
+			// (sys.env("CORP_PASSWORD"), System.getenv("NEXUS_TOKEN")):
+			// masked even when the build fails before jvmup learns which
+			// credentials it resolved.
+			redact.Property(name, v)
 		}
 	}
 }

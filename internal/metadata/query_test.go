@@ -167,3 +167,97 @@ func TestQueryCredentialDeclarationsDoNotShareLookups(t *testing.T) {
 		}
 	}
 }
+
+// SendsCredentials tells whether a lookup in a repository sends
+// credentials from any source, so that a saved model's repository that
+// lost its query credentials is not taken as lacking all of them (#52).
+func TestSendsCredentials(t *testing.T) {
+	home, project := t.TempDir(), t.TempDir()
+	writeFile(t, home+"/.m2/settings.xml", `<settings><servers><server><id>server-52</id><username>u</username><password>settings-pass</password></server></servers>
+<mirrors><mirror><id>server-52</id><mirrorOf>mirrored-52</mirrorOf><url>https://mirror.example/m2</url></mirror></mirrors></settings>`)
+	t.Setenv("COURSIER_CREDENTIALS", "realm.example(Corp Realm) u:realm-pass-52\nheld.example u:held-pass-52")
+	t.Setenv("JVMUP_REPO_ENV_52_USERNAME", "u")
+	t.Setenv("JVMUP_REPO_ENV_52_PASSWORD", "env-pass-52")
+	build := &model.BuildConfig{Credentials: []model.Credential{
+		{RepositoryID: "url-52", FromURL: "https://url.example/m2", Username: "u", Password: "url-pass-52", Source: "the repository URL"},
+		{RepositoryID: "build-52", Username: "u", Password: "build-pass-52", Source: "the build"},
+	}}
+	c := NewClient(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.11", Build: build})
+	for _, tc := range []struct {
+		repo model.Repository
+		want bool
+	}{
+		{model.Repository{ID: "none-52", URL: "https://none.example/m2", QueryCredentials: "token"}, false},
+		{model.Repository{ID: "env-52", URL: "https://env.example/m2"}, true},
+		{model.Repository{ID: "server-52", URL: "https://server.example/m2"}, true},
+		{model.Repository{ID: "build-52", URL: "https://build.example/m2"}, true},
+		{model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true}, true},
+		{model.Repository{ID: "mirrored-52", URL: "https://mirrored.example/m2"}, true},
+		{model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, true},
+		{model.Repository{ID: "bad-52", URL: "::"}, false},
+	} {
+		if got := c.SendsCredentials(tc.repo); got != tc.want {
+			t.Errorf("%s: %v", tc.repo.ID, got)
+		}
+	}
+	// What each tool sends: sbt sends neither a URL's user information nor
+	// coursier's entries; a tool that resolves with coursier holds back
+	// every entry until the repository asks; Ivy's <credentials> go to the
+	// repositories Ivy reads, after a challenge for their realm (#43, #44).
+	ivyBuild := &model.BuildConfig{Credentials: append(slices.Clone(build.Credentials),
+		model.Credential{Host: "ivy.example", Realm: "Corp", Ivy: true, Username: "u", Password: "ivy-pass-52", Source: "ivysettings.xml"})}
+	for _, tc := range []struct {
+		tool string
+		repo model.Repository
+		want bool
+	}{
+		{"sbt", model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true}, false},
+		{"sbt", model.Repository{ID: "inline-52", URL: "https://u:p@inline.example/m2"}, false},
+		{"sbt", model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, false},
+		{"sbt", model.Repository{ID: "build-52", URL: "https://build.example/m2"}, true},
+		{"maven", model.Repository{ID: "inline-52", URL: "https://u:p@inline.example/m2"}, true},
+		{"maven", model.Repository{ID: "held-52", URL: "https://held.example/m2"}, true},
+		{"mill", model.Repository{ID: "held-52", URL: "https://held.example/m2"}, true},
+		{"mill", model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, true},
+		{"ant", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2", Client: model.ClientIvy}, true},
+		{"ant", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2", Client: model.ClientIvyHTTPClient}, true},
+		{"ant", model.Repository{ID: "held-52", URL: "https://held.example/m2", Client: model.ClientIvy}, false},
+		{"ant", model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true, Client: model.ClientIvy}, false},
+		{"maven", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2"}, false},
+	} {
+		c := NewClient(Options{HomeDir: home, ProjectDir: project, Tool: tc.tool, Build: ivyBuild})
+		if got := c.SendsCredentials(tc.repo); got != tc.want {
+			t.Errorf("%s %s %s: %v", tc.tool, tc.repo.ID, tc.repo.Client, got)
+		}
+	}
+}
+
+// A Bazel repository whose installs read ~/.netrc gets its entry, held
+// until the repository asks: rules_jvm_external's coursier and its maven
+// and gradle resolvers (#45). One whose installs do not read it gets none.
+func TestSendsCredentialsBazelNetrc(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeFiles(t, home, map[string]string{".netrc": "machine netrc.example login nu password netrc-pass-52\n"})
+	for _, tc := range []struct {
+		resolver, mode string
+		want           bool
+	}{
+		{"coursier", "coursier", true},
+		{"maven", "resolver", true},
+		{"coursier", "", false},
+		{"maven", "", false},
+	} {
+		build := &model.BuildConfig{}
+		if tc.mode != "" {
+			build.BazelNetrc = map[string]string{"corp": tc.mode}
+		}
+		c := NewClient(Options{HomeDir: home, Tool: "bazel", ProjectDir: t.TempDir(), Build: build, BazelResolver: tc.resolver})
+		if got := c.SendsCredentials(model.Repository{ID: "corp", URL: "https://netrc.example/m2"}); got != tc.want {
+			t.Errorf("%s resolver, netrc %q: %v", tc.resolver, tc.mode, got)
+		}
+	}
+}

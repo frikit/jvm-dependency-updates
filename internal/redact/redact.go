@@ -109,10 +109,18 @@ scheme:
 }
 
 // RefusedError reports a repository URL that is not searched because a
-// password in it would move its host; URL is the URL, redacted.
-type RefusedError struct{ URL string }
+// password in it would move its host, or because a URL in its path or query
+// (Nested) has user information; URL is the URL, redacted.
+type RefusedError struct {
+	URL    string
+	Nested bool
+}
 
 func (e *RefusedError) Error() string {
+	if e.Nested {
+		return "repository " + e.URL + " is not searched: a URL in its path or query has user information; " +
+			"percent-encode that URL (%3A for :, %2F for / and %40 for @) or give the credentials as JVMUP_REPO_<ID>_USERNAME and _PASSWORD"
+	}
 	return "repository " + e.URL + " is not searched: a password with an unencoded /, ?, # or @ may have changed its host; " +
 		"percent-encode the URL (%2F for / and %40 for @, in a password or a path) or give the credentials as JVMUP_REPO_<ID>_USERNAME and _PASSWORD"
 }
@@ -135,8 +143,23 @@ func Repository(raw string) (*url.URL, error) {
 		return nil, errors.New("invalid URL")
 	}
 	after := afterAuthority(raw)
-	if strings.Contains(raw, "@") && (u.Host == "" || strings.Contains(after, "@") && movedHost(u) || nestedUserinfo(after)) {
+	if !strings.Contains(raw, "@") {
+		u.User = nil
+		return u, nil
+	}
+	if u.Host == "" || strings.Contains(after, "@") && movedHost(u) {
 		return nil, &RefusedError{URL: URL(raw)}
+	}
+	if nestedUserinfo(after) {
+		// The host stands, as for https://host/path@v2: the message names
+		// the repository as declared, without the userinfo of the URL in
+		// it, not the host of that URL. An @ left in its path is written
+		// %40, so that the message reads no userinfo there.
+		shown := Text(raw[:len(raw)-len(after)]) + strings.ReplaceAll(Text(after), "@", "%40")
+		if URLHasUserinfo(shown) {
+			shown = URL(raw)
+		}
+		return nil, &RefusedError{URL: shown, Nested: true}
 	}
 	u.User = nil
 	return u, nil

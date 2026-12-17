@@ -168,6 +168,21 @@ func TestRepository(t *testing.T) {
 			t.Errorf("Repository(%q) = %v, %v", in, u, err)
 		}
 	}
+	// A URL with userinfo in the query of a repository URL whose host
+	// stands: the message names the repository as declared, without that
+	// userinfo, not the host of the URL in it (#52).
+	for in, want := range map[string]string{
+		"https://repo.example/m2?next=https://u:Zq9@cdn.example/m2":       "repository https://repo.example/m2?next=https://cdn.example/m2 is not searched: a URL in its path or query has user information",
+		"https://repo.example/m2?next='https://u:Zq9@cdn.example/m2'&x=1": "repository https://repo.example/m2?next='https://cdn.example/m2'&x=1 is not searched: a URL in its path or query",
+		// An @ in the path is written %40.
+		"https://repo.example/m2@v2?next=https://u:Zq9@cdn.example/m2": "repository https://repo.example/m2%40v2?next=https://cdn.example/m2 is not searched: a URL in its path or query",
+		// A host a password may have given: all up to the last @ goes.
+		"https://u:p@repo.example/m2?next=https://x:Zq9@cdn.example/m2": "repository https://cdn.example/m2 is not searched: a password",
+	} {
+		if _, err := Repository(in); !Refused(err) || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "Zq9") {
+			t.Errorf("Repository(%q): %v", in, err)
+		}
+	}
 	// Other parse errors are not refusals, and quote no URL.
 	if _, err := Repository("http://[::1"); err == nil || Refused(err) || strings.Contains(err.Error(), "::1") {
 		t.Errorf("got %v", err)
@@ -295,7 +310,20 @@ func TestTextProperties(t *testing.T) {
 		// The JVM splits the variable at line breaks too, and prints it as
 		// it is: lines that start with an option go on with the record
 		// (JDK 21 and 25: p.password = first\nSECOND).
-		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=\"first\nSECOND\"\n  -Dq.token=t\nOpenJDK 64-Bit -Dx.token=\"a\nb\"", "Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=***\n  -Dq.token=***\nOpenJDK 64-Bit -Dx.token=***\nb\""},
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=\"first\nSECOND\"\n  -Dq.token=t\nOpenJDK 64-Bit Server VM\n-Dx.token=\"a\nb\"", "Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=***\n  -Dq.token=***\nOpenJDK 64-Bit Server VM\n-Dx.token=***\nb\""},
+		// A line that holds an option after a word that is none goes on
+		// with the record too: with -XX:+IgnoreUnrecognizedVMOptions the
+		// JVM reads it (JDK 21: p.password = first\nSECOND) (#52).
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\n-XX:+IgnoreUnrecognizedVMOptions foo \"-Dp.password=first\nSECOND\"\nnext", "Picked up JAVA_TOOL_OPTIONS: -Da=b\n-XX:+IgnoreUnrecognizedVMOptions foo \"-Dp.password=***\"\nnext"},
+		{"Picked up JAVA_TOOL_OPTIONS: -XX:+IgnoreUnrecognizedVMOptions\nfoo \"-Dp.password=first\nSECOND\"\nnext", "Picked up JAVA_TOOL_OPTIONS: -XX:+IgnoreUnrecognizedVMOptions\nfoo \"-Dp.password=***\"\nnext"},
+		{"NOTE: Picked up JDK_JAVA_OPTIONS: -Da=b\nfoo -Xmx1g\n-Dp.password='first\nSECOND'\nnext", "NOTE: Picked up JDK_JAVA_OPTIONS: -Da=b\nfoo -Xmx1g\n-Dp.password=***\nnext"},
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\nfoo -\"D\"p.password=\"first\nSECOND\"\nnext", "Picked up JAVA_TOOL_OPTIONS: -Da=b\nfoo -\"D\"p.password=***\nnext"},
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\nx --add-opens=a ''-Dp.password=\"first\nSECOND\"\nnext", "Picked up JAVA_TOOL_OPTIONS: -Da=b\nx --add-opens=a ''-Dp.password=***\nnext"},
+		// A word before a colon may be one of the variable: only a
+		// message level makes the line a message (#52).
+		{"Picked up JAVA_TOOL_OPTIONS: -XX:+IgnoreUnrecognizedVMOptions\nignored: \"-Dp.password=first\nSECOND\"\nnext", "Picked up JAVA_TOOL_OPTIONS: -XX:+IgnoreUnrecognizedVMOptions\nignored: \"-Dp.password=***\"\nnext"},
+		// A line with no option ends the record: --- and -1 are none.
+		{"Picked up JAVA_TOOL_OPTIONS: -Da=b\n[INFO] --- -1 x\n-Dx.token=\"a\nb\"", "Picked up JAVA_TOOL_OPTIONS: -Da=b\n[INFO] --- -1 x\n-Dx.token=***\nb\""},
 		// Quotes in the -D itself, which the JVM also reads (JDK 21 and 25).
 		{`x -"D"p.password=SECRET -Da=b`, `x -"D"p.password=*** -Da=b`},
 		{`x '-D'p.password=SECRET -Da=b`, `x '-D'p.password=*** -Da=b`},
@@ -471,13 +499,15 @@ func FuzzProperties(f *testing.F) {
 			if jvm && strings.ContainsAny(before, "\n\r") {
 				// The JVM reads before's quotes across lines (they were
 				// read a line at a time above), and a line of the startup
-				// record that starts with no option cannot be told from
-				// the output that follows it: a known limit.
+				// record that holds no option cannot be told from the
+				// output that follows it, nor one that reads as a message
+				// ("warning: -D..."): known limits. The last line holds
+				// the option.
 				lines := strings.Split(strings.ReplaceAll(before, "\r", "\n"), "\n")
 				last := len(lines) - 1
 				if strings.ContainsAny(before, `"'`) || slices.ContainsFunc(lines[1:last], func(l string) bool {
-					return l != "" && !strings.HasPrefix(strings.TrimLeft(l, " \t"), "-")
-				}) || strings.TrimLeft(lines[last], " \t") != "" && !strings.HasPrefix(strings.TrimLeft(lines[last], " \t"), "-") {
+					return strings.Trim(l, " \t\f\v") != "" && !optionLine(l)
+				}) || strings.Trim(lines[last], " \t\f\v") != "" && !optionLine(lines[last]+"-Dx") {
 					continue
 				}
 			}

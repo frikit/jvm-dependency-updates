@@ -346,6 +346,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	client := metadata.NewClient(lookupOptions(p, c.concurrency, c.timeout))
+	// A saved model's repository whose URL lost its credential parameters
+	// makes what it lacks unchecked, unless the lookups have other
+	// credentials for it (JVMUP_REPO_<ID>_* and the like).
+	extract.QueryReasons(p, client.SendsCredentials)
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,

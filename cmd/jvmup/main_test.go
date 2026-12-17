@@ -457,3 +457,46 @@ func TestSecretsBuild(t *testing.T) {
 		t.Errorf("gradle: %+v", b)
 	}
 }
+
+// A saved model whose repository lost the credential parameters of its
+// URL: what it lacks is unchecked, unless jvmup has other credentials for
+// it, such as JVMUP_REPO_<ID>_*, which may let the lookup succeed; then it
+// is missing (#52).
+func TestCheckModelQueryCredentialsElsewhere(t *testing.T) {
+	// No credentials or proxies of the machine's own.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, k := range []string{"COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "XDG_CONFIG_HOME", "LOCALAPPDATA", "NETRC",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(k, "")
+	}
+	s := repoServer(t)
+	m := `{"schemaVersion":1,"tool":"test","modules":[{"name":"core",
+	  "repositories":[{"id":"qc-52","url":"` + s.URL + `/","queryCredentials":"access_token"}],
+	  "dependencies":[{"group":"com.example","artifact":"absent","version":"1.0"}]}]}`
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status := func() (string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		run([]string{"check", "--model", path, "--format", "json"}, &out, &errOut)
+		var doc struct {
+			Results []struct{ Status, Reason string }
+		}
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Results) != 1 {
+			t.Fatalf("%v: %s %s", err, out.String(), errOut.String())
+		}
+		return doc.Results[0].Status, doc.Results[0].Reason
+	}
+	if st, why := status(); st != "unchecked" || !strings.Contains(why, "without the credential parameters") {
+		t.Errorf("without other credentials: %s (%s)", st, why)
+	}
+	t.Setenv("JVMUP_REPO_QC_52_USERNAME", "deployer")
+	t.Setenv("JVMUP_REPO_QC_52_PASSWORD", "env-pass-52")
+	if st, why := status(); st != "missing" {
+		t.Errorf("with JVMUP_REPO_QC_52_*: %s (%s)", st, why)
+	}
+}
