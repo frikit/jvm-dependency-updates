@@ -178,6 +178,31 @@ func TestLauncherInterpolation(t *testing.T) {
 	if got := launcherInterpolation("${PWD_URI}", dir, ""); len(got) != 1 || !strings.HasPrefix(got[0], "file:///") || !strings.HasSuffix(got[0], "/ws/") {
 		t.Errorf("PWD_URI %q", got)
 	}
+	// An unknown version is not put in as "" (#117).
+	if got := launcherInterpolation("-Dx=a${MILL_VERSION}b", dir, ""); !slices.Equal(got, []string{"-Dx=a" + unknownVersion + "b"}) {
+		t.Errorf("unknown MILL_VERSION: %q", got)
+	}
+}
+
+// When the version of the Mill that runs is unknown, the text on each side
+// of $MILL_VERSION in a value the build reads is masked, each part on its
+// own (#117).
+func TestMaskBuildReadsUnknownVersion(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-jvm-opts": "-Dsplit.pw=Head-Valu3-117/${MILL_VERSION}/Tail-Valu3-117\n",
+		"build.mill":     "package build\nval q = sys.props(\"split.pw\")\n",
+	})
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
+	maskBuildReads(dir, "")
+	in := "Head-Valu3-117/1.4.1/Tail-Valu3-117 and /Tail-Valu3-117"
+	if got, want := redact.Values(in), "***1.4.1*** and ***"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
 
 // What Java's Matcher.appendReplacement appends for a replacement (#101).

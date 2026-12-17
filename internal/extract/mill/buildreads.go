@@ -29,7 +29,8 @@ const maxBuildFile = 1 << 20
 // (read the same way), which set system properties for the build too, with
 // the variables in them replaced as Mill's launcher does
 // (launcherInterpolation), millVersion being the version of the Mill that
-// runs ("" when unknown).
+// runs. When it is unknown (""), the text on each side of $MILL_VERSION is
+// masked, each part on its own.
 func maskBuildReads(dir, millVersion string) {
 	var env, props []string
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -66,7 +67,11 @@ func maskBuildReads(dir, millVersion string) {
 		for _, o := range launcherInterpolation(opt, dir, millVersion) {
 			one := map[string]string{}
 			extract.SystemProperties(one, []string{o})
-			extract.MaskReadValues(nil, props, one)
+			for k, v := range one {
+				for _, part := range strings.Split(v, unknownVersion) {
+					extract.MaskReadValues(nil, props, map[string]string{k: part})
+				}
+			}
 		}
 	}
 }
@@ -80,13 +85,17 @@ func maskBuildReads(dir, millVersion string) {
 // which takes \x for x and $1 for a group of the match (javaReplacement):
 // opt is returned that way, and also with the values as they are, which
 // differ when a value holds \ or $. A variable that is not set gives
-// nothing here; Mill fails on it.
+// nothing here; Mill fails on it. MILL_VERSION gives unknownVersion when
+// millVersion is "".
 func launcherInterpolation(opt, dir, millVersion string) []string {
 	if !strings.Contains(opt, "$") {
 		return []string{opt}
 	}
 	// MILL_VERSION without the -jvm or -native the launcher takes off.
 	running := strings.TrimSuffix(strings.TrimSuffix(millVersion, "-native"), "-jvm")
+	if running == "" {
+		running = unknownVersion
+	}
 	vars := map[string]string{"PWD": dir, "PWD_URI": fileURL(dir, runtime.GOOS) + "/", "WORKSPACE": dir,
 		"MILL_VERSION": running, "MILL_BIN_PLATFORM": "1"}
 	var plain, java strings.Builder
@@ -126,6 +135,10 @@ func launcherInterpolation(opt, dir, millVersion string) []string {
 	}
 	return []string{java.String(), plain.String()}
 }
+
+// unknownVersion stands for $MILL_VERSION in launcherInterpolation when
+// the version of the Mill that runs is unknown: no option holds it.
+const unknownVersion = "\x00"
 
 // javaReplacement returns what Java's Matcher.appendReplacement appends for
 // the replacement r of a match whose groups are groups (the match, then

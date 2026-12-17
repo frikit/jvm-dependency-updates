@@ -1268,10 +1268,12 @@ func readMillVersion(dir string) (version, file string) {
 
 // headerMetaBuild reads the meta-build's mvnDeps and repositories from the
 // "//|" header of the build file, as the showNamed output would give them,
-// with $VAR and ${VAR} put in as Mill does. ok is false when the header
-// sets neither or cannot be read (Mill fails on it too), or a mill-build/
-// folder may set them as well, or it uses $MILL_VERSION and millVersion,
-// the version of the Mill that runs, is not known ("").
+// with $VAR and ${VAR} put in as Mill 1.0.x does (interpolate): its own
+// PWD, PWD_URI, MILL_VERSION and MILL_BIN_PLATFORM over the environment,
+// without WORKSPACE (mill.exec.GroupExecution, Mill 1.0.0 to 1.0.6). ok is
+// false when the header sets neither or cannot be read (Mill fails on it
+// too), when a value names MILL_VERSION and millVersion is "" (unknown),
+// or when a mill-build/ folder may set them as well.
 func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMessage, bool) {
 	if buildFile == "" || exists(filepath.Join(dir, "mill-build")) {
 		return nil, false
@@ -1293,7 +1295,7 @@ func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMes
 		return nil, false
 	}
 	abs, _ := filepath.Abs(dir)
-	vars := map[string]string{"PWD": abs, "PWD_URI": fileURL(abs, runtime.GOOS) + "/", "WORKSPACE": abs, "MILL_BIN_PLATFORM": "1"}
+	vars := map[string]string{"PWD": abs, "PWD_URI": fileURL(abs, runtime.GOOS) + "/", "MILL_BIN_PLATFORM": "1"}
 	if millVersion != "" {
 		vars["MILL_VERSION"] = millVersion
 	}
@@ -1309,7 +1311,7 @@ func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMes
 			for _, item := range n.Items {
 				v, ok := item.Text()
 				if ok {
-					v, ok = interpolate(v, vars)
+					v, ok = interpolate(v, vars, "MILL_VERSION")
 				}
 				if !ok {
 					return nil, false
@@ -1330,29 +1332,47 @@ func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMes
 var envVar = regexp.MustCompile(`\$\{(\$|[A-Z_][A-Z0-9_]*)\}|\$(\$|[A-Z_][A-Z0-9_]*)`)
 
 // interpolate puts the environment, with Mill's own variables vars over
-// it, into a header value as Mill does; ok is false when a variable is not
-// set, which fails Mill too.
-func interpolate(s string, vars map[string]string) (string, bool) {
-	ok := true
-	out := envVar.ReplaceAllStringFunc(s, func(m string) string {
-		sub := envVar.FindStringSubmatch(m)
-		name := cmp.Or(sub[1], sub[2])
+// it, into a header value as Mill does (mill.constants.Util.
+// interpolateEnvVars): each value goes in through Java's
+// Matcher.appendReplacement, which takes \x for x and $1 for a group of
+// the match (javaReplacement). ok is false when a variable is not set, or
+// a value is one appendReplacement rejects, which fail Mill too, and when
+// s names one of unknown that vars does not hold: Mill sets it, to a
+// value jvmup does not know.
+func interpolate(s string, vars map[string]string, unknown ...string) (string, bool) {
+	var b strings.Builder
+	last := 0
+	for _, loc := range envVar.FindAllStringSubmatchIndex(s, -1) {
+		groups := make([]string, 3)
+		for g := range groups {
+			if loc[2*g] >= 0 {
+				groups[g] = s[loc[2*g]:loc[2*g+1]]
+			}
+		}
+		b.WriteString(s[last:loc[0]])
+		last = loc[1]
+		name := cmp.Or(groups[1], groups[2])
 		if name == "$" {
-			return "$"
+			b.WriteString("$")
+			continue
 		}
-		if v, set := vars[name]; set {
-			return v
+		v, set := vars[name]
+		if !set {
+			if slices.Contains(unknown, name) {
+				return "", false
+			}
+			if v, set = os.LookupEnv(name); !set {
+				return "", false
+			}
 		}
-		if name == "MILL_VERSION" {
-			// Mill's own, never the environment's: not known.
-			ok = false
-			return ""
+		r, ok := javaReplacement(v, groups)
+		if !ok {
+			return "", false
 		}
-		v, set := os.LookupEnv(name)
-		ok = ok && set
-		return v
-	})
-	return out, ok
+		b.WriteString(r)
+	}
+	b.WriteString(s[last:])
+	return b.String(), true
 }
 
 // headerValue cleans a "mill-version:" value as the launcher does: drops a

@@ -518,7 +518,11 @@ func TestHeaderMetaBuild(t *testing.T) {
 	t.Setenv("JVMUP_T_USER", "u")
 	t.Setenv("JVMUP_T_PW", "p")
 	t.Setenv("MILL_VERSION", "from-env")
+	t.Setenv("JVMUP_T_ESC", `a\$b$2`)
+	t.Setenv("JVMUP_T_BAD", "x$y")
 	os.Unsetenv("JVMUP_T_UNSET")
+	t.Setenv("WORKSPACE", "")
+	os.Unsetenv("WORKSPACE")
 	for _, tc := range []struct {
 		name, header string
 		files        map[string]string
@@ -538,6 +542,13 @@ func TestHeaderMetaBuild(t *testing.T) {
 		{"variables", "//| repositories: [\"https://${JVMUP_T_USER}:$JVMUP_T_PW@r.example/$MILL_VERSION/$$x\"]\n", nil,
 			`{"mvnDeps":null,"repositories":["https://u:p@r.example/1.0.0/$x"]}`},
 		{"unset variable", "//| repositories: [\"https://${JVMUP_T_UNSET}@r.example/\"]\n", nil, ""},
+		// A value goes in through Java's appendReplacement: \x is x, $1 a
+		// group of the match; a $ that names no group fails Mill (#117).
+		{"escaped value", "//| repositories: [\"https://r.example/$JVMUP_T_ESC\"]\n", nil,
+			`{"mvnDeps":null,"repositories":["https://r.example/a$bJVMUP_T_ESC"]}`},
+		{"value Java rejects", "//| repositories: [\"https://r.example/$JVMUP_T_BAD\"]\n", nil, ""},
+		// Mill 1.0.x's header has no WORKSPACE of its own (#117).
+		{"WORKSPACE", "//| repositories: [\"file://${WORKSPACE}/repo\"]\n", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -556,6 +567,13 @@ func TestHeaderMetaBuild(t *testing.T) {
 	}
 	if _, ok := headerMetaBuild(t.TempDir(), "", "1.0.0"); ok {
 		t.Error("no build file")
+	}
+	// The version of the Mill that runs is unknown: a value that names it
+	// is not read, with the environment's MILL_VERSION or with "" (#117).
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"build.mill": "//| repositories: [\"https://r.example/$MILL_VERSION/\"]\n"})
+	if got, ok := headerMetaBuild(dir, filepath.Join(dir, "build.mill"), ""); ok {
+		t.Errorf("unknown MILL_VERSION: %s", got)
 	}
 }
 

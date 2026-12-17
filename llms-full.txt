@@ -2451,9 +2451,14 @@ Your build files are not changed.
   `//| repositories:` header, read with `mill --meta-level 1`) followed by
   coursier's defaults, as the plugin reads them. Mill 1.0.x cannot show
   header values at `--meta-level 1`, so there jvmup reads the `//|` header
-  of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill does
-  (environment variables, and Mill's `PWD_URI`, `MILL_BIN_PLATFORM` and
-  the like). A `mill-build/build.mill` that overrides `repositoriesTask`
+  of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill 1.0.x
+  does (environment variables, and Mill's `PWD`, `PWD_URI`,
+  `MILL_VERSION` and `MILL_BIN_PLATFORM`; `WORKSPACE` only from the
+  environment), each value as Java's `appendReplacement` makes it (`\x`
+  gives `x`, `$1` a group of the match). A value Mill would fail on (an
+  unset variable, a `$` that names no group), or one that names
+  `MILL_VERSION` when the version of the Mill that runs is unknown, leaves
+  the header unread. A `mill-build/build.mill` that overrides `repositoriesTask`
   keeps its `repositories` and Maven Central, with a warning.
 * **Mill itself and scalafmt.** Mill resolves its own jars and the
   scalafmt of `.scalafmt.conf` from coursier's defaults alone, never from
@@ -3379,7 +3384,9 @@ environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 (`.mill-jvm-opts`, `.config/mill-jvm-opts` or the build header, each read,
 with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
-`appendReplacement` makes it, as Mill passes it, and as it is) or a
+`appendReplacement` makes it, as Mill passes it, and as it is; when the
+version of the Mill that runs is unknown, the text on each side of
+`$MILL_VERSION` is masked, each part on its own) or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
