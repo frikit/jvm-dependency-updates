@@ -23,7 +23,11 @@ type coursierCredential struct {
 	httpsOnlySet       bool // https-only written in the entry
 	auto               bool // false: never matched by host
 	passOnRedirect     bool
-	source             string
+	// optional: held back until the repository asks (coursier's default);
+	// false sends it with the first request (optional in scala-cli's
+	// configuration; observed with scala-cli 1.20.0) (#120).
+	optional bool
+	source   string
 	// written is the host as the entry gives it; hostOnly says that the
 	// tool's coursier compares it, whole, with the URL's host (before
 	// 2.1.27), so a port or a scheme in it never matches.
@@ -41,7 +45,7 @@ type coursierCredential struct {
 var coursierHost = regexp.MustCompile(`^(?:([a-zA-Z][a-zA-Z0-9+.-]*)://)?(\[[^\]/]*\]|[^:/\[\]]*)(?::([0-9]+))?/?$`)
 
 func newCoursierCredential(host, user, pass, source string) coursierCredential {
-	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, source: source, written: host}
+	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, optional: true, source: source, written: host}
 	if m := coursierHost.FindStringSubmatch(host); m != nil {
 		c.scheme, c.port = strings.ToLower(m[1]), m[3]
 	}

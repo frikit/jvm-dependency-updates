@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
+| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -327,6 +327,40 @@ with a port stops it (from its `coursier.bzl` and coursier's sources). An entry 
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
 order above, and entries in a file sorted by prefix.
+
+**scala-cli's `repositories.credentials`.** Coursier 2.1.0-RC1 and later
+also reads the entries set with `scala-cli --power config
+repositories.credentials`, before `COURSIER_CREDENTIALS` or the files
+above (even when `COURSIER_CREDENTIALS` is set), so for Mill, scala-cli,
+bleep, Pants from 2.18 (or with a `[coursier].version` from 2.1.0-RC1)
+and rules_jvm_external from 5.0 they come first, and jvmup reads them the
+same way (observed with scala-cli 1.20.0 and Mill 1.4.1 against a local
+server; the versions from the bytecode of coursier 2.1.0-M7 and
+2.1.0-RC1). sbt sends none of them, as for coursier's other entries
+(observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
+file is the one of [scala-cli's mirrors](#coursier-mirrors), a JSON
+document such as:
+
+```json
+{"repositories": {"credentials": [
+  {"host": "repo.example.com", "user": "value:reader", "password": "env:CORP_PASSWORD",
+   "realm": "Corp", "httpsOnly": false, "optional": true, "matchHost": true, "passOnRedirect": false}
+]}}
+```
+
+* `host` is matched as a `credentials.properties` host is, and `realm`,
+  `httpsOnly`, `matchHost` (`auto`) and `passOnRedirect` mean the same.
+* `user` and `password` are `value:<text>`, `env:<variable>` (the tool's
+  environment), `file:<path>` (the whole file, its last newline included,
+  as coursier reads it) or `command:<command>`: jvmup does not run
+  commands, so such an entry is not used, and a 401 says so.
+* `optional` (default `true`): the entry waits for the repository to ask;
+  with `false` it goes with the first request (observed with scala-cli
+  1.20.0).
+* Coursier stops the build on a file that is not valid JSON, an entry
+  without a host, a user or password of another form, a variable that is
+  not set or a file it cannot read; jvmup then sends none of the entries
+  and warns.
 
 ### 4. Maven settings.xml servers
 

@@ -238,7 +238,7 @@ func TestScalafmtAuthHint(t *testing.T) {
 		sbtHost               string // an sbt credential for this host, {host} is 127.0.0.1:<port>
 		want, not             []string
 	}{
-		{"none", "", "", "", []string{"scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties), not sbt's",
+		{"none", "", "", "", []string{"scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties, and scala-cli's repositories.credentials), not sbt's",
 			"or set JVMUP_REPO_CORP_USERNAME"}, []string{"sbt does not send coursier's credentials", "add them to sbt's `credentials`"}},
 		{"an inline value with a port", "{host} u:p", "", "", []string{"COURSIER_CREDENTIALS ignored: an entry has a scheme or a port"},
 			[]string{"sbt does not send coursier's credentials"}},

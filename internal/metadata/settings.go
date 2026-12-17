@@ -439,6 +439,24 @@ func readSettings(opts Options) (s settings, err error) {
 	} else {
 		s.coursierVersion, s.coursierTool = toolCoursier(opts.Tool, opts.ToolVersion, "", true, pinnedCoursier(opts))
 	}
+	// The repositories.credentials of scala-cli's configuration come
+	// before the others, for the tools whose coursier reads them
+	// (readScalaCliCredentials) (#120).
+	if coursierTools[opts.Tool] && (s.bazel == nil || s.bazel.resolver == "coursier") && s.readsScalaCliCredentials() {
+		cget := getenv
+		if s.bazel != nil {
+			cget = s.bazel.coursierGetenv
+		}
+		file := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(opts.Tool, opts.ProjectDir, home, cget))
+		cli, dropped, notes, warning := readScalaCliCredentials(file, opts.ProjectDir, lookupEnv)
+		s.coursier = append(cli, s.coursier...)
+		s.ignoredCoursier = append(s.ignoredCoursier, dropped...)
+		s.notes = append(notes, s.notes...)
+		if warning != "" {
+			s.warnings = append(s.warnings, warning)
+			s.notes = append(s.notes, warning)
+		}
+	}
 	// An entry that does not say https-only takes the default of the
 	// tool's coursier: HTTPS only from 2.1.27, any scheme before
 	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
@@ -465,7 +483,9 @@ func readSettings(opts Options) (s settings, err error) {
 		old := s.coursierOlder(credScope{}, "2.1.27")
 		if old {
 			var note string
-			s.coursier, s.ignoredCoursier, note = oldInline(s.coursier)
+			var ignored []coursierCredential
+			s.coursier, ignored, note = oldInline(s.coursier)
+			s.ignoredCoursier = append(s.ignoredCoursier, ignored...)
 			if note != "" {
 				s.notes = append(s.notes, note)
 			}
@@ -1481,6 +1501,24 @@ func (s *settings) oldHops(sc credScope) bool {
 	return s.coursierOlder(sc, "2.1.26")
 }
 
+// readsScalaCliCredentials reports whether the tool's coursier reads the
+// repositories.credentials of scala-cli's configuration: coursier
+// 2.1.0-RC1 and later (from the bytecode of coursier-cache 2.1.0-M7 and
+// 2.1.0-RC1), so not Pants' default before Pants 2.18 nor
+// rules_jvm_external before 5.0; for sbt, scalafmt-dynamic's (2.1.24), as
+// sbt sends none of coursier's own (observed with sbt 1.9.9) (#120).
+func (s *settings) readsScalaCliCredentials() bool {
+	switch {
+	case s.tool == "sbt":
+		return true
+	case s.bazel != nil && s.bazel.coursier != "":
+		return !coursierBefore(s.bazel.coursier, "2.1.0-RC1")
+	case s.bazel != nil:
+		return !s.bazel.before("5.0")
+	}
+	return s.coursierTool && !coursierBefore(s.coursierVersion, "2.1.0-RC1")
+}
+
 // coursierOlder reports whether the coursier that reads a repository of
 // scope sc is older than version than: scalafmt-dynamic's (2.1.24), or
 // the tool's when it resolves with coursier (toolCoursier) (#104).
@@ -1501,7 +1539,7 @@ func (s *settings) coursierOlder(sc credScope, than string) bool {
 func (s *settings) autoFor(u *url.URL, scheme, realm string, sc credScope) (server, bool) {
 	for _, cc := range s.autoCredentials(sc) {
 		if (cc.realm == "" || cc.realm == realm) && cc.matchesAs(u, scheme) {
-			return server{Username: cc.username, Password: cc.password, source: cc.source, realm: cc.realm, optional: true,
+			return server{Username: cc.username, Password: cc.password, source: cc.source, realm: cc.realm, optional: cc.optional,
 				coursierRedirects: true, passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
 		}
 	}
@@ -1556,7 +1594,7 @@ func (s *settings) authHintFor(status int, repo model.Repository, u *url.URL, se
 		return s.authHint(status, repo.ID, u, sent, note)
 	}
 	parts := slices.Clone(s.scalafmtNotes)
-	hint := "no credentials found; scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties), not sbt's"
+	hint := "no credentials found; scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties, and scala-cli's repositories.credentials), not sbt's"
 	if repo.ID != "" {
 		hint += "; or set " + envPrefix(repo.ID) + "USERNAME and " + envPrefix(repo.ID) + "PASSWORD"
 	}
