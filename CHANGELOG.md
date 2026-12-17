@@ -6,6 +6,41 @@ change behaviour.
 
 ## Unreleased
 
+## 0.32.0 — 2026-12-17
+
+### Fixed
+
+- Tools that resolve with coursier (Mill, scala-cli, bleep, Pants,
+  Bazel's coursier resolver) and sbt's credentials: the realm of a 401 is
+  read as coursier reads it. Only the last `WWW-Authenticate` header
+  counts, when it starts with `Basic` and spaces, and only a quoted realm.
+  So an entry for realm `Corp` is no longer sent after
+  `Basic realm=Corp`, and after the headers `Basic realm="R1"` and
+  `Basic realm="R2"` the entry for `R2` is sent, not the one for `R1`
+  (checked with scala-cli 1.20.0 and coursier-cache 2.1.24 to 2.1.27)
+  (#74).
+- Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
+  and the proxy credentials of Mill, scala-cli, Pants and Bazel's coursier
+  resolver: of several Basic challenges, the last one is answered, with
+  its own realm and charset, as the JDK's `HttpURLConnection` does. A
+  repository that offers NTLM next to Basic gets nothing from Ivy, as it
+  already did for Digest, and the 401 says so (checked with JDK 21 and 25
+  and Groovy 6.0.1) (#74).
+- Bazel's maven resolver: UTF-8 is used when the header value it answers
+  has `charset=UTF-8` anywhere, also in a later Digest challenge, and not
+  when the charset has spaces around its `=`. Over HTTP/2 a tab after
+  `Basic` gets no answer; over HTTP/1.1 it still does (checked with JDK 21
+  and 25 over HTTP/1.1 and HTTP/2) (#74).
+
+### Changed
+
+- Ivy over the JDK: challenges are read as `HttpURLConnection` reads them,
+  not strictly as RFC 9110 writes them. `Basic realm="unterminated`,
+  a realm given twice (the first counts) and bytes after a quoted realm
+  now get the entry for that realm, as Ivy sends it (checked with Groovy
+  6.0.1). A header without a scheme, such as `realm="x"`, still gets
+  nothing, as the JDK fails that request (#74).
+
 ## 0.31.0 — 2026-12-17
 
 ### Fixed
