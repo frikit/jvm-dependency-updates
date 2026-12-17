@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
@@ -1867,10 +1868,36 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		Artifact: value(doc.relocation.Artifact, artifact),
 		Version:  value(doc.relocation.Version, version),
 	}
-	if *rel == (Relocation{group, artifact, version}) {
+	if *rel == (Relocation{group, artifact, version}) || !rel.valid() {
 		return nil, nil
 	}
 	return rel, nil
+}
+
+// mavenID is what Maven accepts as a groupId or artifactId.
+var mavenID = regexp.MustCompile(`^[A-Za-z0-9_.\-]+$`)
+
+// valid reports whether the relocation is a Maven coordinate, so that it can
+// be printed in a "(moved to ...)" label: the group and artifact match
+// Maven's id pattern, and the version has none of the characters Maven bans
+// in a version (\/:"<>|?*) and no tab, newline or other unprintable
+// character. Maven itself refuses a relocation with a control character, a
+// slash, a backslash, a colon or "..".
+func (r Relocation) valid() bool {
+	if !mavenID.MatchString(r.Group) || !mavenID.MatchString(r.Artifact) || r.Version == "" {
+		return false
+	}
+	for _, s := range []string{r.Group, r.Artifact, r.Version} {
+		if s == ".." {
+			return false
+		}
+	}
+	for _, c := range r.Version {
+		if strings.ContainsRune(`\/:"<>|?*`, c) || !unicode.IsPrint(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // scopeKey holds a request's credScope in its context: that of the
