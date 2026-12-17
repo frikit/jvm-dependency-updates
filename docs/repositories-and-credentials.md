@@ -776,8 +776,10 @@ with sbt 1.13.2 and later and sbt 2.1.1 and later, whose coursier matches
 the host and port: sbt before 1.13.2 and sbt 2 before 2.1.1 compare the
 entry's host, as written and in the same case, with the URL's host, on
 any port, so `repo.example:8443` never matches and `repo.example` matches
-every port. jvmup follows the sbt version, and a 401 says why the entry
-was not sent (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1 against a
+every port. jvmup follows the sbt version, for the same entry in an
+[sbt credentials file](#2-sbt-credentials-files) too, and a 401 says why
+the entry was not sent; it ignores the case of the host, which sbt's
+export gives in lower case (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1 against a
 local server; the coursier versions from the bytecode of their
 `DirectCredentials`). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
@@ -1461,7 +1463,9 @@ them, so there is no such reason: a dependency the repository lacks is
 missing. So may an entry for another host, when the tool picks the
 credentials of each host a redirect leads to (coursier's entries for
 Mill, scala-cli, bleep, Pants and Bazel's coursier, sbt's credentials,
-Ivy's over the JDK; see [redirects](#redirects)): a repository without
+Ivy's over the JDK, and for other tools coursier's entries without a
+realm, sent with the request a redirect leads to; see
+[redirects](#redirects)): a repository without
 credentials of its own that redirects to that host gets the entry there. Some of those go only when the repository asks for them, such
 as a coursier entry or sbt credential for a realm, which goes only to a
 challenge for that realm: a lookup that finds nothing with a request that

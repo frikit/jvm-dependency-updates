@@ -264,8 +264,10 @@ and for the host a redirect leads to, where the repository's own
 credentials are dropped. It compares their host, as written, with the
 URL's host, on any port, sends them over HTTP too unless they say
 `https-only=true`, and asks once more without credentials when a 4xx
-names a realm it had not seen (observed with sbt 1.13.2 and sbt-scalafmt
-2.5.6 against a local server). `credentials +=` on the root project is not sent for a
+names a realm it had not seen. In inline `COURSIER_CREDENTIALS`, one line
+whose host has a scheme or a port makes it ignore every line, as jvmup
+does for these lookups (observed with sbt 1.13.2 and sbt-scalafmt 2.5.6
+against a local server). `credentials +=` on the root project is not sent for a
 subproject (observed with sbt 1.12.15 and sbt-scalafmt 2.5.6; with sbt
 1.11.7, credentials for `LOCALHOST` and then `localhost` sent the
 second). So a subproject whose credentials differ gets a lookup of its
