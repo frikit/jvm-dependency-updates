@@ -4,6 +4,7 @@ package extracttest
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -93,9 +94,12 @@ func CopyWithSpaces(t *testing.T, src string) string {
 
 // RealMill prepares a test that runs the Mill command bin in dir: the
 // daemon's state stays in dir/out (a MILL_OUTPUT_DIR of the developer's
-// would share it with other builds), and the daemon is stopped when the test
-// ends, before the folder is removed. The stop is bounded: a child of
-// mill.bat that keeps the output open does not hold the suite.
+// would share it with other builds), and a daemon started there is stopped
+// when the test ends, before the folder is removed. The stop is bounded: a
+// child of mill.bat that keeps the output open does not hold the suite.
+// When no daemon was started there (no out/mill-daemon/processId, which
+// every Mill 1.x daemon writes), nothing is run: mill shutdown would start
+// a daemon, and compile the build, only to stop it (#83).
 //
 // A go test -timeout panic or a signal skips that stop (#55). So the daemon
 // is also stopped once the test process has ended, and only then (#60): a
@@ -113,6 +117,9 @@ func RealMill(t *testing.T, dir, bin string) {
 		t.Logf("the Mill daemon in %s is not stopped if the test process ends early: %v", dir, err)
 	}
 	t.Cleanup(func() {
+		if _, err := os.Stat(filepath.Join(dir, "out", "mill-daemon", "processId")); errors.Is(err, fs.ErrNotExist) {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cmd := extract.Command(ctx, dir, bin, "shutdown")

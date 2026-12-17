@@ -1,6 +1,7 @@
 package extracttest
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,48 @@ import (
 	"testing"
 	"time"
 )
+
+// The test binary doubles as a fake Mill: JVMUP_EXTRACTTEST_FAKE_MILL names
+// the file it writes its arguments to.
+func TestMain(m *testing.M) {
+	if marker := os.Getenv("JVMUP_EXTRACTTEST_FAKE_MILL"); marker != "" {
+		if err := os.WriteFile(marker, []byte(strings.Join(os.Args[1:], " ")), 0o600); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// RealMill's cleanup runs mill shutdown only where a daemon was started:
+// where none was, it would start one only to stop it (#83).
+func TestRealMillStopsOnlyAStartedDaemon(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		dir := t.TempDir()
+		marker := filepath.Join(t.TempDir(), "ran")
+		t.Run(fmt.Sprint("daemon started ", started), func(t *testing.T) {
+			t.Setenv("JVMUP_EXTRACTTEST_FAKE_MILL", marker)
+			RealMill(t, dir, os.Args[0])
+			if !started {
+				return
+			}
+			id := filepath.Join(dir, "out", "mill-daemon", "processId")
+			if err := os.MkdirAll(filepath.Dir(id), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(id, []byte("1"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		})
+		args, err := os.ReadFile(marker)
+		switch {
+		case !started && err == nil:
+			t.Errorf("no daemon started, but the cleanup ran mill %s", args)
+		case started && (err != nil || string(args) != "shutdown"):
+			t.Errorf("daemon started: mill %q, %v; want mill shutdown", args, err)
+		}
+	}
+}
 
 // A go test -timeout panic skips the test's cleanups: the Mill daemon's
 // processId file is removed once the test process has ended, which stops
