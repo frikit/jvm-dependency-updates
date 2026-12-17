@@ -262,6 +262,11 @@ func TestInterpolation(t *testing.T) {
 		{name: "an unknown placeholder in an array of tables",
 			toml: "[other]\nvalues = [{message = '%(missing)s'}]\n",
 			stop: "Pants stops: Unknown value for placeholder `missing` in config file pants.toml, section other, key values"},
+		// Also in each table of an [[array]] of tables, not only the last
+		// (Pants 2.33.2, #122).
+		{name: "an unknown placeholder in an earlier table of an array of tables",
+			toml: "[coursier]\nrepos = ['https://a.example/m2']\n[[other.values]]\nmessage = '%(missing)s'\n[[other.values]]\nmessage = 'ok'\n",
+			stop: "Pants stops: Unknown value for placeholder `missing` in config file pants.toml, section other, key values"},
 		{name: "an unknown placeholder in a nested array",
 			toml: "[other]\nvalues = [['a', ['%(missing)s']], 1]\n",
 			stop: "Pants stops: Unknown value for placeholder `missing` in config file pants.toml, section other, key values"},
@@ -308,6 +313,19 @@ func TestInterpolation(t *testing.T) {
 		{name: "an array default_resolve",
 			toml: "[jvm]\ndefault_resolve = ['a']\n",
 			stop: "Pants stops: pants.toml: Expected [jvm] default_resolve to be a string but given an array"},
+		// A quoted key keeps its dot: "repos.add" is not an edit of repos
+		// (#122; Pants then fails on the unknown option, which jvmup does
+		// not check).
+		{name: "a quoted key with a dot",
+			toml:  "[coursier]\nrepos = ['https://a.example/m2']\n\"repos.add\" = ['https://b.example/m2']\n",
+			repos: "https://a.example/m2"},
+		// An [[array]] of tables is an array of tables, not a table (Pants
+		// 2.33.2: "Expected repos to be an array of strings but given
+		// [{ add = [...] }] containing non-string item", #122).
+		{name: "an array of tables as a list option",
+			toml:  "[[coursier.repos]]\nadd = ['https://b.example/m2']\n",
+			repos: "https://maven-central.storage-download.googleapis.com/maven2,central",
+			stop:  "Pants stops: pants.toml: Expected repos to be an array of strings but given an array containing a non-string item"},
 		{name: "environment values are not interpolated",
 			toml:  "",
 			env:   map[string]string{"PANTS_COURSIER_JVM_OPTIONS": "-Dx=%(buildroot)s"},
@@ -941,8 +959,9 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 }
 
 // Empty YAML keys, and TOML that Pants fails on or reads deeper than
-// jvmup did (#108). Each case was run through Pants 2.33.2 (help-advanced
-// coursier with repos set to the value).
+// jvmup did (#108); keys, line breaks, flow scalars and text that Pants
+// reads otherwise (#122). Each case was run through Pants 2.33.2
+// (help-advanced coursier with repos set to the value).
 func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 	const repos = "repos:\n  - https://repo.example/m2\n"
 	const ok = "=https://repo.example/m2"
@@ -978,7 +997,31 @@ func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 		{"a repeated table", "d.toml", tomlRepos + "[x]\n[x]\n", "@d.toml:repos", invalid("d.toml", "TOML")},
 		{"a control character", "d.toml", tomlRepos + "x = 'a\x01b'\n", "@d.toml:repos", invalid("d.toml", "TOML")},
 		{"a control character in a comment", "d.toml", tomlRepos + "x = 1 # a\x7fb\n", "@d.toml:repos", invalid("d.toml", "TOML")},
-		{"text that is not UTF-8", "d.toml", tomlRepos + "x = 'a\xffb'\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		// Pants reads every @file as UTF-8 text first ("stream did not
+		// contain valid UTF-8").
+		{"text that is not UTF-8", "d.toml", tomlRepos + "x = 'a\xffb'\n", "@d.toml:repos", invalid("d.toml", "UTF-8")},
+		{"JSON that is not UTF-8", "d.json", `{"repos": ["https://repo.example/m2"], "x": "a` + "\xff" + `b"}`, "@d.json:repos", invalid("d.json", "UTF-8")},
+		{"a JSON list that is not UTF-8", "d.json", `["https://repo.example/m2` + "\xff" + `"]`, "@d.json", invalid("d.json", "UTF-8")},
+		{"a text file that is not UTF-8", "d.txt", "https://repo.example/m2\xff", "@d.txt", invalid("d.txt", "UTF-8")},
+
+		{"a dotted and a quoted key", "d.toml", "a.repos = ['https://repo.example/m2']\n\"a.repos\" = ['https://other.example/m2']\n", "@d.toml:a.repos", ok},
+		{"a quoted and a dotted key", "d.toml", "\"a.repos\" = ['https://other.example/m2']\na.repos = ['https://repo.example/m2']\n", "@d.toml:a.repos", ok},
+		{"a quoted key alone", "d.toml", "\"a.repos\" = ['https://other.example/m2']\n", "@d.toml:a.repos", "error: Pants stops: @d.toml has no value for a"},
+		{"a CRLF in a multi-line string", "d.toml", "repos = ['''https://repo.example/m2\r\nx''', \"\"\"y\r\nz\"\"\"]\n", "@d.toml:repos", ok + "\nx,y\nz"},
+		{"an array of tables", "d.toml", "[[repos]]\nurl = 'https://repo.example/m2'\n", "@d.toml:repos", "error: Pants stops: @d.toml does not hold a list of strings"},
+
+		// libyaml's rules, which serde_yaml follows and SnakeYAML does not.
+		{"a colon before a question mark", "e.yaml", "[https://repo.example/m2, a:?x]\n", "@e.yaml", invalid("e.yaml", "YAML")},
+		{"a colon before a comma", "e.yaml", repos + "extra: [a:, b]\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a colon before a closing brace", "e.yaml", repos + "extra: {a:}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a blank and a colon before a bracket", "e.yaml", repos + "extra: [a :]\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a flow key split over lines", "e.yaml", repos + "extra: {a\n  : x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a block key past 1024 bytes", "e.yaml", repos + strings.Repeat("a", 1025) + ": x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a flow key past 1024 bytes", "e.yaml", repos + "extra: {" + strings.Repeat("a", 1025) + ": x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a block key of 1024 bytes", "e.yaml", repos + strings.Repeat("a", 1024) + ": x\n", "@e.yaml:repos", ok},
+		{"colons inside flow scalars", "e.yaml", "[https://repo.example/m2, a:b, a::b, a :b]\n", "@e.yaml", ok + ",a:b,a::b,a :b"},
+		{"a key with two colons", "e.yaml", repos + "extra: {a::b: s}\n", "@e.yaml:repos", ok},
+		{"a key with two colons and no value", "e.yaml", repos + "extra: {a::b}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml holds a null, which Pants does not read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

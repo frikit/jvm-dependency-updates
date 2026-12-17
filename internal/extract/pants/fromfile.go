@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
@@ -332,6 +333,11 @@ func (r *fromfileRequest) read(root string) (string, bool, error) {
 		}
 		return "", false, fmt.Errorf(stopPrefix+"@%s cannot be read", r.path)
 	}
+	if !utf8.Valid(data) {
+		// Pants reads every @file as UTF-8 text first, and fails: "stream
+		// did not contain valid UTF-8" (checked with Pants 2.33.2, #122).
+		return "", false, fmt.Errorf(stopPrefix+"@%s is not valid UTF-8", r.path)
+	}
 	return string(data), true, nil
 }
 
@@ -363,7 +369,10 @@ func deserialize(path, content string, typed bool) (fileValue, error) {
 		}
 		return jsonValue(v), nil
 	case "yaml":
-		n, err := yamlite.ParseWith([]byte(content), yamlite.Options{DuplicateKeys: true})
+		// Pants' serde_yaml reads with libyaml, which refuses some flow
+		// scalars and long or split keys that SnakeYAML reads (checked
+		// with Pants 2.33.2, #122).
+		n, err := yamlite.ParseWith([]byte(content), yamlite.Options{DuplicateKeys: true, LibYAML: true})
 		var ye *yamlite.Error
 		if errors.As(err, &ye) && ye.Unsupported() && !strings.HasPrefix(ye.Msg, "multiple documents") {
 			// serde_yaml reads these (anchors, aliases, tags, ...); jvmup

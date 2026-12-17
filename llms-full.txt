@@ -1151,8 +1151,10 @@ file may be missing, `@@` for a literal `@`) is read from the file: a
 JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
 `@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file (the
-trail starts at the last `:`, as in Pants). A file Pants cannot use for an
-option jvmup reads stops Pants too, with the same result. This includes
+trail starts at the last `:`, as in Pants; in TOML it names the dotted key
+`a.b`, not a quoted key `"a.b"`). A file Pants cannot use for an
+option jvmup reads stops Pants too, with the same result. So does a file
+of any type that is not UTF-8 (checked with Pants 2.33.2). This includes
 a list at a trail with an item that is not a string (a
 number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
 file with a trail, or read as a dict, that holds a `null` anywhere. Such a
@@ -1168,7 +1170,12 @@ Pants refuses under a key that a later entry replaces still stops Pants
 YAML list read without a trail takes every item as a string, as
 Pants' YAML reader does. A YAML map key that is empty (`{: x}`, `: x`)
 and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
-Pants; a quoted empty key (`{'': x}`) is read. YAML that Pants
+Pants; a quoted empty key (`{'': x}`) is read. Pants reads YAML with
+libyaml, which also refuses, in a flow collection, a `:` inside a plain
+scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
+and `{a::b: x}` are read), a key whose `:` is on a later line, and a key
+whose `:` comes more than 1024 bytes after its start: jvmup does the same
+(checked with Pants 2.33.2). YAML that Pants
 reads and jvmup does not (anchors, aliases, tags, complex keys such as
 `? key` or `[[a]: x]`) is skipped with a
 warning instead. TOML files (`pants.toml`, the rc files, the files
@@ -1179,16 +1186,19 @@ defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
 dotted key `x.a.b`), a control character other than tab in a string,
 comment or bare value (a carriage return only before a line feed), and text that is
 not UTF-8, and arrays and inline tables nested 80 deep or a key or table
-name of 80 parts (79 are read). Pants then fails: jvmup
+name of 80 parts (79 are read), and at the top of a config file (not an
+`@file`) a value that is not a table (`x = 1`, `[[x]]`: Pants expects
+"tables per section"). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
 file (checked with Pants 2.33.2). A byte order mark at the start of a
-TOML file is skipped, as in Pants. When jvmup cannot read `[coursier].repos`,
+TOML file is skipped, as in Pants, and a CRLF line break in a multi-line
+string is read as a line feed. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
 way, or skips them past its limits, every dependency is unchecked
 (`jvmup stops: …`): the repositories or proxy it would fall back to
 could receive private coordinates. A list option of another shape in a
-config file (a string `.add`, an array with a number, a table with other
-keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
+config file (a string `.add`, an array with a number, an `[[array]]` of
+tables, a table with other keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
 the winning `[jvm].default_resolve` cannot be read, a `scala_artifact`
 without its own `resolve` is unchecked: its Scala version is not known.
 
