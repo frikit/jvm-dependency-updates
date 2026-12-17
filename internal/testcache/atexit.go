@@ -108,8 +108,9 @@ func StopAtExit() {
 
 // removeAfter reads what to remove from r until it closes, then removes it,
 // last registered first: a test's Mill daemons stop before the cache they
-// use goes. Matches there again after a pause (a process that was ending
-// wrote them) are removed again, a few times at most.
+// use goes. Matches still there after a pause (a process that was ending
+// held them open, which Windows does not let go, or wrote them again) are
+// removed again, for up to 30 pauses.
 func removeAfter(r io.Reader, pause time.Duration) {
 	var entries []atExitEntry
 	dec := json.NewDecoder(r)
@@ -122,7 +123,7 @@ func removeAfter(r io.Reader, pause time.Duration) {
 	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
-		for try := 0; try < 3; try++ {
+		for try := 0; try < 30; try++ {
 			matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
 			if len(matches) == 0 {
 				break

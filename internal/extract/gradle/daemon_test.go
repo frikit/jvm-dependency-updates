@@ -37,21 +37,35 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 			developerHome = filepath.Join(home, ".gradle")
 		}
 	}
-	userHome, err := os.MkdirTemp("", "jvmup-gradle-home-")
+	root, err := os.MkdirTemp("", "jvmup-gradle-daemon-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Best effort: on Windows a daemon that did not stop holds its files.
-	t.Cleanup(func() { os.RemoveAll(userHome) })
-	if err := testcache.RemoveAtExit(userHome, "."); err != nil {
-		t.Logf("%s is left if the test process ends early: %v", userHome, err)
+	t.Cleanup(func() { os.RemoveAll(root) })
+	if err := testcache.RemoveAtExit(root, "."); err != nil {
+		t.Logf("%s is left if the test process ends early: %v", root, err)
 	}
+	userHome, dir := filepath.Join(root, "home"), filepath.Join(root, "project")
 	t.Setenv("GRADLE_USER_HOME", userHome)
+	// JVM options of the developer's that would point Gradle at another
+	// Gradle user home or daemon registry, the developer's own.
+	for _, name := range []string{"GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		opts := os.Getenv(name)
+		var kept []string
+		for _, arg := range strings.Fields(opts) {
+			if a := strings.Trim(arg, `"'`); !strings.HasPrefix(a, "-Dgradle.user.home=") && !strings.HasPrefix(a, "-Dorg.gradle.daemon.registry.base=") {
+				kept = append(kept, arg)
+			}
+		}
+		if len(kept) != len(strings.Fields(opts)) {
+			t.Setenv(name, strings.Join(kept, " "))
+		}
+	}
 	// A daemon that is left anyway stops itself after a minute.
 	writeFiles(t, userHome, map[string]string{
 		"gradle.properties": "systemProp.org.gradle.daemon=true\norg.gradle.daemon=true\norg.gradle.daemon.idletimeout=60000\n",
 	})
-	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"settings.gradle": "rootProject.name = 'daemon-check'\n",
 		"build.gradle":    "plugins { id 'java-library' }\nrepositories { mavenCentral() }\ndependencies { api 'com.example:lib:1.0' }\n",
@@ -112,6 +126,9 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	wantDependency(t, p.Modules[0], "com.example", "lib", "1.0", "api", "library")
 	// "PID STATUS INFO" rows; a daemon stopped since shows as STOPPED.
 	status := gradlew("--status")
+	if !regexp.MustCompile(`(?m)^\s*PID\s+STATUS\b|No Gradle daemons are running`).MatchString(status) {
+		t.Fatalf("gradlew --status printed no daemon table:\n%s", status)
+	}
 	for _, row := range regexp.MustCompile(`(?m)^\s*\d+\s+(\S+).*$`).FindAllStringSubmatch(status, -1) {
 		if row[1] != "STOPPED" {
 			t.Errorf("daemon left in the Gradle user home %s: %q\n%s", userHome, strings.TrimSpace(row[0]), status)
