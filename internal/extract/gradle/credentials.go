@@ -38,8 +38,33 @@ func readSecrets(dir string) []repoCredential {
 	return entries
 }
 
+// maskedValue is one entry of the files the init script writes for the
+// other credentials Gradle sends to the repositories (masked.json,
+// masked-<hash>.json): the value of an HTTP header, an AWS secret key or
+// session token, or the password credentials of an Ivy repository. They are
+// only masked in Gradle's output, never put in the model.
+type maskedValue struct {
+	Header   string `json:"header"`
+	Secret   string `json:"secret"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// readMasked reads the masked files in dir; a file that cannot be read or
+// decoded is skipped.
+func readMasked(dir string) []maskedValue {
+	entries, _ := readFiles[maskedValue](dir, "masked*.json")
+	return entries
+}
+
 // readEntries reads the files in dir that match pattern.
 func readEntries(dir, pattern string) (entries []repoCredential, ok bool) {
+	return readFiles[repoCredential](dir, pattern)
+}
+
+// readFiles reads the files in dir that match pattern, each a JSON list of
+// T. ok is false when one could not be read or decoded.
+func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
 	files, err := filepath.Glob(filepath.Join(dir, pattern))
 	if err != nil {
 		return nil, false
@@ -51,7 +76,7 @@ func readEntries(dir, pattern string) (entries []repoCredential, ok bool) {
 			ok = false
 			continue
 		}
-		var list []repoCredential
+		var list []T
 		// The error is not shown: it could quote a secret.
 		if json.Unmarshal(data, &list) != nil {
 			ok = false

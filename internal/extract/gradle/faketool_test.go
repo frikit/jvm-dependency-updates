@@ -78,8 +78,11 @@ func fakeWrite() int {
 
 // fakeCredentials is a build whose script resolves a repository password
 // and prints it: like the init script, it writes JVMUP_FAKE_CONTENT as
-// credentials.json next to -Djvmup.out unless -Djvmup.credentials=false,
-// then prints JVMUP_FAKE_PREFIX and fails.
+// credentials.json (or JVMUP_FAKE_FILE; "-" for none) and the proxy file
+// next to -Djvmup.out unless -Djvmup.credentials=false, then prints
+// JVMUP_FAKE_PREFIX and fails. With JVMUP_FAKE_UNREPORTED set it writes no
+// file, as a build that failed before the init script wrote them; with
+// JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it.
 func fakeCredentials() int {
 	out := ""
 	for _, arg := range os.Args[1:] {
@@ -91,13 +94,26 @@ func fakeCredentials() int {
 			out = v
 		}
 	}
-	if out != "" {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(out), "credentials.json"), []byte(os.Getenv("JVMUP_FAKE_CONTENT")), 0600); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 2
+	if out != "" && os.Getenv("JVMUP_FAKE_UNREPORTED") == "" {
+		files := map[string]string{"proxy.json": "{}"}
+		switch name := os.Getenv("JVMUP_FAKE_FILE"); name {
+		case "":
+			files["credentials.json"] = os.Getenv("JVMUP_FAKE_CONTENT")
+		case "-":
+		default:
+			files[name] = os.Getenv("JVMUP_FAKE_CONTENT")
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(out), name), []byte(content), 0600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 		}
 	}
 	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))
+	if os.Getenv("JVMUP_FAKE_SLEEP") != "" {
+		time.Sleep(5 * time.Minute)
+	}
 	return 1
 }
 
