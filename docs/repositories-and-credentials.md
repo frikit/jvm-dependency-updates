@@ -936,7 +936,13 @@ own, and jvmup sends it the same way: see
   `classpath`, `classpathref` or nested `<classpath>` of the
   `<taskdef>` or `<typedef>` in `build.xml` and its imports that defines
   Ivy's resolve task is read too (each definition has a class loader of
-  its own unless they share a `loaderref`; paths, `<pathelement>` and
+  its own unless they share a `loaderref`; a shared loader is made by the
+  first definition that names it, also a `<typedef>`, `<componentdef>` or
+  `<scriptdef>` of another library, and keeps that definition's class path
+  for every later one, so jvmup reads that first definition's; those
+  outside targets run first, and with the property `ant.reuse.loader` set
+  a `classpathref` shares the loader `ant.loader.<path id>`; observed with
+  Ant 1.10.15, Ivy 2.5.3 and HttpClient 4.5.14; paths, `<pathelement>` and
   `<fileset>`s with their includes and excludes, in Ant's pattern syntax,
   with properties expanded and nested patterns counted only when their
   `if` and `unless` hold), relative

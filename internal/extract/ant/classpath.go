@@ -233,13 +233,8 @@ func (b *build) ivyTaskClasspath() []string {
 		return nil
 	}
 	n := ivy[max(resolve, 0)]
-	if ref := n.attr("loaderref"); ref != "" {
-		for _, first := range ivy {
-			if first.attr("loaderref") == ref {
-				n = first
-				break
-			}
-		}
+	if key := b.loaderKey(n); key != "" {
+		n = b.loaderMaker(key)
 	}
 	out := b.pathAttr(n.attr("classpath"))
 	if ref := n.attr("classpathref"); ref != "" {
@@ -251,6 +246,46 @@ func (b *build) ivyTaskClasspath() []string {
 		}
 	}
 	return out
+}
+
+// loaderKey is the reference under which Ant keeps the class loader of a
+// definition for others to share (ClasspathUtils.Delegate in Ant 1.10.15):
+// its loaderref; without one, when the property ant.reuse.loader is set,
+// "ant.loader." and its classpathref. "" when the loader is its own.
+func (b *build) loaderKey(n *node) string {
+	if ref := n.attr("loaderref"); ref != "" {
+		v, _ := b.props.expand(ref)
+		return v
+	}
+	if ref := n.attr("classpathref"); ref != "" {
+		if _, set := b.props.lookup("ant.reuse.loader", true); set {
+			v, _ := b.props.expand(ref)
+			return "ant.loader." + v
+		}
+	}
+	return ""
+}
+
+// loaderMaker is the definition that makes the class loader kept under
+// key: the first that runs with that key, whatever it defines, since Ant
+// reuses a loader once it exists and ignores the class path of every later
+// definition (ClasspathUtils.getClassLoaderForPath in Ant 1.10.15) (#54).
+// Definitions outside targets run first, as Ant parses the files; those in
+// targets run later, taken here in the order they are written.
+func (b *build) loaderMaker(key string) *node {
+	var later *node
+	for _, t := range b.taskdefs {
+		if b.loaderKey(t.n) != key {
+			continue
+		}
+		if t.n.parent == nil || t.n.parent.name == "project" {
+			return t.n
+		}
+		if later == nil {
+			later = t.n
+		}
+	}
+	return later
 }
 
 // pathAttr reads a path list attribute, relative to the project's basedir.
