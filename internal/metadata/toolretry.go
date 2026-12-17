@@ -171,10 +171,7 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 // when the pin JVM's system property jdk.httpclient.disableRetryConnect
 // is empty or true (MultiExchange.disableRetryConnect in JDK 21).
 func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
-	noConnectRetry := false
-	if v, ok := props["jdk.httpclient.disableRetryConnect"]; ok {
-		noConnectRetry = v == "" || strings.EqualFold(v, "true")
-	}
+	noConnectRetry := jdkNoConnectRetry(props)
 	p := &retryPolicy{attempts: math.MaxInt32, errAttempts: 4, linear: 500 * time.Millisecond, endless: true, tool: tool}
 	p.kind = func(status int) retryKind {
 		switch status {

@@ -271,8 +271,8 @@ type settings struct {
 	credentialScope string
 	// mavenResolver are the resolver configuration properties of a Maven
 	// build (those of the requested settings profiles, then
-	// mavenResolverProperties), mavenWagon the maven.wagon.* system
-	// properties of its JVM, and mavenTransport the transport they make
+	// mavenResolverProperties), mavenWagon the system properties of its
+	// JVM its transports read (mavenWagonKey), and mavenTransport the transport they make
 	// it read repositories with (mavenTransportOf).
 	mavenResolver  map[string]string
 	mavenWagon     map[string]string

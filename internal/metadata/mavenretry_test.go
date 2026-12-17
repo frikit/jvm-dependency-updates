@@ -667,6 +667,48 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 	if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 2 attempts") {
 		t.Errorf("refused: %v", err)
 	}
+	// jdk.httpclient.disableRetryConnect, empty or true, turns that off,
+	// from the JVM's options and from Maven's -D options alike; a closed
+	// connection is still sent again (observed with rc-5 on JDK 21) (#125).
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		env   map[string]string
+		want  string // in the error; "" for a single attempt
+	}{
+		{"JAVA_TOOL_OPTIONS", nil, map[string]string{"JAVA_TOOL_OPTIONS": "-Djdk.httpclient.disableRetryConnect"}, ""},
+		{"maven.config", map[string]string{".mvn/maven.config": "-Djdk.httpclient.disableRetryConnect=TRUE\n"}, nil, ""},
+		{"MAVEN_ARGS", nil, map[string]string{"MAVEN_ARGS": "-Djdk.httpclient.disableRetryConnect=true"}, ""},
+		{"false", map[string]string{".mvn/jvm.config": "-Djdk.httpclient.disableRetryConnect=false\n"}, nil, "(after 2 attempts"},
+		{"a settings profile is no system property", map[string]string{"home/.m2/settings.xml": `<settings><profiles><profile><id>p</id><properties>
+<jdk.httpclient.disableRetryConnect>true</jdk.httpclient.disableRetryConnect></properties></profile></profiles>
+<activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>`}, nil, "(after 2 attempts"},
+	} {
+		t.Run("refused, "+tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			fakeRetryClock(t)
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			c := NewClient(Options{HomeDir: filepath.Join(dir, "home"), ProjectDir: dir, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			// One attempt names no count.
+			_, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib")
+			if err == nil || tc.want == "" && strings.Contains(err.Error(), "(after") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("closed, disableRetryConnect", func(t *testing.T) {
+		fakeRetryClock(t)
+		srv, count := actionServer(t, close5)
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Djdk.httpclient.disableRetryConnect=true\n"})
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+		if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil || count(path) != 2 {
+			t.Errorf("got %v after %d requests, want 2", err, count(path))
+		}
+	})
 }
 
 // net/http sends a GET once more by itself when a reused connection closes

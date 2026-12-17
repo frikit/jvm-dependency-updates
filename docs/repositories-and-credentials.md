@@ -4187,7 +4187,13 @@ which reads repositories with the JDK's `HttpClient` and is picked by its
 priority unless `-Dmaven.resolver.transport` names `apache`, `native` or
 `wagon`; it reads none of the options below (observed with 4.0.0-alpha-13,
 rc-4 and rc-5 on JDK 21 and 25: 2 requests for a connection that is
-always closed, 1 for a 503). 4.0.0-rc-6 and later ship none.
+always closed, 1 for a 503). The system property
+`jdk.httpclient.disableRetryConnect`, empty or `true`, turns off the
+second try of a refused connection; jvmup reads it from the JVM's options
+and from the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, which
+Maven makes system properties (observed with rc-5 on JDK 21 through the
+`HttpClient`'s debug log), not from a settings profile. 4.0.0-rc-6 and
+later ship none.
 
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK
