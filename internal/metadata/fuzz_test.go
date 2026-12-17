@@ -195,3 +195,29 @@ func FuzzDecryptPBE(f *testing.F) {
 		decryptPBE(s, testMaster)
 	})
 }
+
+// FuzzChallengeReaders checks that the JDK's and coursier's readings of
+// WWW-Authenticate fields never panic, and that a realm read is in the
+// field it came from.
+func FuzzChallengeReaders(f *testing.F) {
+	for _, s := range []string{
+		`Basic realm="R1"` + "\n" + `Basic realm="R2"`, `Basic realm="r" , charset = UTF-8`, "Basic\trealm=\"r\"", `Basic=`, `"`, `=`,
+		`Digest realm="a\", Basic charset=UTF-8 x", qop="auth"`, `realm="x"`, `Basic foo="x"y, realm="r"`, "\n", `Basic realm=""`,
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		fields := strings.Split(s, "\n")
+		for _, h2 := range []bool{false, true} {
+			jdkBasic(fields, h2)
+		}
+		c := urlConnChallenges(fields)
+		c.utf8()
+		if r := c.realm(); r != "" && !strings.Contains(strings.ReplaceAll(s, "\t", " "), r) {
+			t.Fatalf("realm %q not in %q", r, s)
+		}
+		if r, _ := coursierRealm(fields); !strings.Contains(strings.ReplaceAll(fields[len(fields)-1], "\t", " "), r) {
+			t.Fatalf("coursier realm %q not in %q", r, s)
+		}
+	})
+}

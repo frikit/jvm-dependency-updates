@@ -235,7 +235,7 @@ func (c *Client) init() {
 		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
 			_, text, _ := strings.Cut(resp.Status, " ")
 			ch := resp.Header.Values("Proxy-Authenticate")
-			return &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).asksForBasic(ch)}
+			return &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).asksForBasic(ch, false)}
 		}
 		return nil
 	}
@@ -516,7 +516,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp, err := send(!withhold)
 	sent := !withhold
-	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).asksForBasic(resp.Header.Values("Proxy-Authenticate")) {
+	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		if held {
 			r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
 		}
@@ -620,7 +620,7 @@ func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http
 	if !ok || rt.http == nil || rt.http.proxy.User == nil {
 		return
 	}
-	if !w.proxyChallenge || !w.basicUTF8(resp.Header.Values("Proxy-Authenticate")) {
+	if !w.proxyChallenge || !w.basicUTF8(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		return
 	}
 	user := rt.http.proxy.User.Username()
@@ -1020,8 +1020,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		w0 := w
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
-			b, basic := firstBasic(challenges)
-			realm := b.Params["realm"]
+			// The JDK's HttpURLConnection, or Apache HttpClient.
+			jdk := urlConnChallenges(challenges)
+			realm, basic := jdk.realm(), jdk.isBasic()
 			hc := repo.Client == model.ClientIvyHTTPClient
 			var hcChallenges map[string]Challenge
 			if hc {
@@ -1057,9 +1058,13 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 					note, cred = digestNote, server{}
 					break
 				}
-			} else if _, isDigest := firstScheme(challenges, "digest"); !hc && isDigest && basic {
-				// The JDK picks Digest whatever its entries, and sent nothing
-				// (observed with Ivy 2.6.0).
+			} else if !hc && jdk.hasBasic && !basic && jdk.scheme != "" {
+				// The JDK picks Digest, else NTLM, whatever its entries, and
+				// sent nothing (observed with Ivy 2.6.0; NTLM with JDK 21.0.13
+				// and 25).
+				if jdk.scheme == "ntlm" {
+					digestNote = strings.Replace(digestNote, "Digest", "NTLM", 1)
+				}
 				note, cred = digestNote, server{}
 				break
 			}
@@ -1071,7 +1076,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			cred = ic
 			// Each challenge says its own charset.
 			w = w0
-			if utf, changed := w0.followChallenge(cred, challenges); changed {
+			if utf, changed := w0.followChallenge(cred, challenges, resp.ProtoMajor == 2); changed {
 				w = utf
 			}
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -1086,8 +1091,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			// Another URL (after a redirect) that asks again is answered
 			// again, unless the answer would be the same: the same host,
 			// port and realm.
-			nb, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
-			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && nb.Params["realm"] == realm {
+			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && urlConnChallenges(resp.Header.Values("WWW-Authenticate")).realm() == realm {
 				break
 			}
 			cred = server{}
@@ -1108,7 +1112,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
-			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges) {
+			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) {
 				if hops == 0 {
 					cred = server{}
 				}
@@ -1133,7 +1137,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			// Each challenge says its own charset.
 			w = w0
-			if utf, changed := w0.followChallenge(cred, challenges); changed {
+			if utf, changed := w0.followChallenge(cred, challenges, resp.ProtoMajor == 2); changed {
 				w = utf
 			}
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -1144,8 +1148,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			u = at
 		}
 	case held:
-		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
-		realm := b.Params["realm"]
+		// The realm as coursier reads it.
+		realm, _ := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		if !c.asksForCredentials(resp.StatusCode) {
 			cred = server{}
 			break
@@ -1161,8 +1165,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			return nil, "", err
 		}
 	case resp.StatusCode == http.StatusUnauthorized && !cred.sends() && !c.settings.noMavenSettings(repo):
-		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
-		if realm := b.Params["realm"]; realm != "" && !sc.mixed {
+		if realm, _ := coursierRealm(resp.Header.Values("WWW-Authenticate")); realm != "" && !sc.mixed {
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
@@ -1183,7 +1186,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u *url.URL, resp *http.Response, cred server, note string) (_ *http.Response, hint string, err error) {
 	// The JDK and sbt's Ivy answer a challenge for UTF-8 with UTF-8.
 	if resp.StatusCode == http.StatusUnauthorized && cred.sends() {
-		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate")); changed {
+		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2); changed {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if resp, err = c.send(ctx, utf, u, cred); err != nil {
@@ -1201,7 +1204,7 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u, repo.ID)
-		if ch := resp.Header.Values("Proxy-Authenticate"); !w.asksForBasic(ch) && c.settings.withholdsProxyAuth(u, repo.ID) {
+		if ch := resp.Header.Values("Proxy-Authenticate"); !w.asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID) {
 			if hint == "" {
 				hint = " ()"
 			}
@@ -1294,8 +1297,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		if !c.asksForCredentials(resp.StatusCode) {
 			return resp, sent, note, nil
 		}
-		b, _ := firstBasic(resp.Header.Values("WWW-Authenticate"))
-		asked := b.Params["realm"]
+		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		next := auth
 		if !next.sends() {
 			next, _ = c.settings.autoFor(u, asked, sc)
@@ -1304,7 +1306,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		// coursier's nothingLeftToTry: the same credentials as before, which
 		// the repository has already seen with its realm.
 		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
-		stop := same && (!auth.sends() || asked == "" || realmKnown && realm == asked)
+		stop := same && (!auth.sends() || !named || realmKnown && realm == asked)
 		if !stop && hops >= maxCoursierHops {
 			// coursier's maxRedirections counts these retries too.
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -1329,7 +1331,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		auth, realm, realmKnown = next, asked, asked != ""
+		auth, realm, realmKnown = next, asked, named
 	}
 }
 

@@ -283,22 +283,27 @@ func TestIvyDigestOtherRealm(t *testing.T) {
 	}
 }
 
-// A challenge with a parameter twice, or a quoted string without its end,
-// is not well formed (RFC 9110, section 11.3): it selects no credentials
-// (#43).
+// Ivy over the JDK reads a challenge as HttpURLConnection does
+// (urlConnChallenges), not as RFC 9110 writes it: a parameter twice gives
+// the first, a quoted string without its end runs to the end of the
+// field, and bytes after a value start another challenge. So these get
+// the entry for their realm (#43, #74; observed with Groovy 6.0.1's Ivy
+// and with an Authenticator on JDK 21.0.13 and 25 through a logging
+// repository).
 func TestMalformedChallenge(t *testing.T) {
 	unsetRepoEnv(t, "corp")
 	entry := func(realm, user string) model.Credential {
 		return model.Credential{Host: "127.0.0.1", Realm: realm, Username: user, Password: "p", Ivy: true, Source: "ivysettings.xml"}
 	}
 	creds := []model.Credential{entry("public", "pub"), entry("private", "priv"), entry("unterminated", "un"), entry("corp", "corp")}
-	for _, challenge := range []string{`Basic realm="public", REALM="private"`, `Basic realm="unterminated`, `Basic realm="corp", charset=`, `Basic realm="corp"junk`, `Basic realm="corp", "junk"`} {
+	for challenge, want := range map[string]string{`Basic realm="public", REALM="private"`: "pub", `Basic realm="unterminated`: "un", `Basic realm="corp", charset=`: "corp",
+		`Basic realm="corp"junk`: "corp", `Basic realm="corp", "junk"`: "corp"} {
 		t.Run(challenge, func(t *testing.T) {
 			srv, seen := ivyRepo(t, 401, challenge)
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
 			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}, "g", "a")
-			if got := seen(); !reflect.DeepEqual(got, [][]string{nil}) {
-				t.Errorf("Authorization %q, want none", got)
+			if got := seen(); len(got) < 2 || !reflect.DeepEqual(got[:2], [][]string{nil, {hexOf(want + ":p")}}) {
+				t.Errorf("Authorization %q, want none, then %s's", got, want)
 			}
 		})
 	}
