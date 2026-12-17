@@ -313,16 +313,27 @@ func loadBazelrc(dir, home, version string, lookupEnv func(string) (string, bool
 	return rc
 }
 
+// BazelrcSystemFiles are the system rc files Bazel reads first for every
+// workspace (bazelrcSystemFiles). Tests replace it to leave the machine's
+// own out.
+var BazelrcSystemFiles = func() []string { return bazelrcSystemFiles(runtime.GOOS, os.Getenv) }
+
+// bazelrcSystemFiles is Bazel's system rc file: /etc/bazel.bazelrc, and
+// %ProgramData%\bazel.bazelrc on Windows (none when ProgramData is not
+// set, as the unexpanded name names no file).
+func bazelrcSystemFiles(goos string, getenv func(string) string) []string {
+	if goos != "windows" {
+		return []string{"/etc/bazel.bazelrc"}
+	}
+	if pd := getenv("ProgramData"); pd != "" {
+		return []string{filepath.Join(pd, "bazel.bazelrc")}
+	}
+	return nil
+}
+
 // bazelrcFiles are the rc files Bazel reads for a workspace, in order.
 func bazelrcFiles(dir, home string) []string {
-	var files []string
-	if runtime.GOOS == "windows" {
-		if pd := os.Getenv("ProgramData"); pd != "" {
-			files = append(files, filepath.Join(pd, "bazel.bazelrc"))
-		}
-	} else {
-		files = append(files, "/etc/bazel.bazelrc")
-	}
+	files := slices.Clone(BazelrcSystemFiles())
 	if dir != "" {
 		files = append(files, filepath.Join(dir, ".bazelrc"))
 	}
@@ -375,9 +386,61 @@ func (b *bazelSetup) coursierGetenv(name string) string {
 // .bazelversion, else USE_BAZEL_FALLBACK_VERSION. Each setting is the
 // first non-empty value of the environment, the nearest .bazeliskrc and
 // the home folder's .bazeliskrc. The version is "" when none is set (the
-// latest); stop is Bazelisk's error when it runs no Bazel at all, and
-// warning the one Bazelisk logs for a warn: fallback.
+// latest); stop is Bazelisk's error when it runs no Bazel at all, also
+// for a version it cannot parse (bazeliskParseStop), and warning the one
+// Bazelisk logs for a warn: fallback.
 func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)) (version, stop, warning string) {
+	version, stop, warning = bazelVersionSelector(projectDir, home, lookupEnv)
+	if stop == "" {
+		if stop = bazeliskParseStop(version, runtime.GOOS, lookupEnv); stop != "" {
+			return "", stop, ""
+		}
+	}
+	return version, stop, warning
+}
+
+// bazeliskParseStop is Bazelisk 1.31.0's error for a version it cannot
+// run, "" when it can (core.go GetBazelInstallation, checked in its
+// source): a version that starts with ~ is a path in the home folder
+// (go-homedir 1.1.0's Expand, which takes ~ alone or before / or \ only,
+// and the home folder from HOME, else on Windows USERPROFILE or
+// HOMEDRIVE and HOMEPATH); an absolute path is a local Bazel binary; any
+// other version is [fork/]version, so more than one / stops it, a URL
+// included (parseBazelForkAndVersion).
+func bazeliskParseStop(v, goos string, lookupEnv func(string) (string, bool)) string {
+	path := v
+	if strings.HasPrefix(v, "~") {
+		if len(v) > 1 && v[1] != '/' && v[1] != '\\' {
+			return "Bazelisk stops: could not expand home directory in path: cannot expand user-specific home dir"
+		}
+		home, _ := lookupEnv("HOME")
+		if home == "" && goos == "windows" {
+			home, _ = lookupEnv("USERPROFILE")
+			if home == "" {
+				drive, _ := lookupEnv("HOMEDRIVE")
+				p, _ := lookupEnv("HOMEPATH")
+				if drive == "" || p == "" {
+					return "Bazelisk stops: could not expand home directory in path: HOMEDRIVE, HOMEPATH, or USERPROFILE are blank"
+				}
+				home = drive + p
+			}
+		}
+		if home == "" {
+			// Outside Windows the account's home folder, an absolute path.
+			return ""
+		}
+		path = filepath.Join(home, v[1:])
+	}
+	if filepath.IsAbs(path) || strings.Count(v, "/") <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: "+
+		"invalid version %q, could not parse version with more than one slash", redact.URL(v))
+}
+
+// bazelVersionSelector is bazelVersion before Bazelisk reads the version
+// it picked.
+func bazelVersionSelector(projectDir, home string, lookupEnv func(string) (string, bool)) (version, stop, warning string) {
 	get, stop := bazeliskConfig(projectDir, home, lookupEnv)
 	if stop != "" {
 		return "", stop, ""

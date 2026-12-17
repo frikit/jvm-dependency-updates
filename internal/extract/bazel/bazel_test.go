@@ -10,18 +10,20 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // TestMain keeps the developer's Bazelisk and Bazel settings out of the
 // tests: the version variables, BAZELRC and NETRC, the home folder's
-// .bazeliskrc, .bazelrc and .netrc, and a .bazelversion or .bazeliskrc
-// above the temporary folder (#69).
+// .bazeliskrc, .bazelrc and .netrc, a .bazelversion or .bazeliskrc
+// above the temporary folder (#69), and the system bazelrc (#94).
 func TestMain(m *testing.M) {
 	for _, name := range []string{"USE_BAZEL_VERSION", "USE_BAZEL_FALLBACK_VERSION", "BAZELRC", "NETRC"} {
 		os.Unsetenv(name)
 	}
+	metadata.BazelrcSystemFiles = func() []string { return nil }
 	done, err := testcache.TempRoot(".bazelversion", ".bazeliskrc")
 	if err != nil {
 		panic(err)
