@@ -305,10 +305,10 @@ var startupMarkers = []string{"Picked up JAVA_TOOL_OPTIONS:", "Picked up JDK_JAV
 
 // startupRecords are the parts of s that the JVM printed as the options it
 // picked up: from a marker to the end of its line, and on over the lines
-// that follow while a quote is open or while they start with an option
-// (- or a quote and -): the JVM splits the variable at any whitespace,
-// line breaks too, and prints it as it is. The last record runs to the end
-// of s when its last line ends; what follows may still be part of it.
+// that follow while a quote is open or while they hold an option (see
+// optionLine): the JVM splits the variable at any whitespace, line breaks
+// too, and prints it as it is. The last record runs to the end of s when
+// its last line ends; what follows may still be part of it.
 func startupRecords(s string) [][2]int {
 	recs, _ := scanRecords(s)
 	return recs
@@ -364,11 +364,74 @@ func scanRecords(s string) (recs [][2]int, open byte) {
 	return recs, open
 }
 
-// optionLine reports whether line, after leading whitespace, starts with an
-// option: - or a quote and -.
+// optionLine reports whether line, up to its end, holds an option: it
+// starts with - or a quote and -, after leading whitespace, or a later word
+// is an option (optionWord). The JVM reads every word of the variable, and
+// one that is no option does not stop it with -XX:+IgnoreUnrecognizedVMOptions
+// (foo -Dp.password=v on a line of its own, checked with JDK 21 and 25).
+// A message the JVM or the build tool prints next is no such line, though
+// it may name an option (WARNING: Use --enable-native-access=... , [info]
+// ...): one that starts with [ or has a level such as warning: or Error:
+// before the option (messageLevel) is not read as part of the record, so
+// an apostrophe in it holds back no output.
 func optionLine(line string) bool {
 	line = strings.TrimLeft(line, " \t\f\v")
-	return strings.HasPrefix(line, "-") || len(line) > 1 && (line[0] == '"' || line[0] == '\'') && line[1] == '-'
+	if strings.HasPrefix(line, "-") || len(line) > 1 && (line[0] == '"' || line[0] == '\'') && line[1] == '-' {
+		return true
+	}
+	if strings.HasPrefix(line, "[") {
+		return false
+	}
+	// start says that the word has had nothing but quotes so far.
+	start := true
+	var quote byte
+	for i := 0; i < len(line) && line[i] != '\n' && line[i] != '\r'; i++ {
+		c := line[i]
+		switch {
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && space(c):
+			start = true
+		case start && c == '-' && optionWord(line[i+1:]):
+			return !messageLevel(line[:i])
+		default:
+			start = false
+		}
+	}
+	return false
+}
+
+// messageLevel reports whether s holds a word that names the level of a
+// message, then ": " (OpenJDK 64-Bit Server VM warning: , WARNING: ,
+// Error: ): any other word before a colon may be a word of the variable.
+func messageLevel(s string) bool {
+	for {
+		i := strings.Index(s, ": ")
+		if i < 0 {
+			return false
+		}
+		word := strings.ToLower(s[strings.LastIndexAny(s[:i], " \t\f\v")+1 : i])
+		if slices.Contains([]string{"warning", "warn", "error", "note", "info", "severe", "fatal", "debug", "trace", "caution"}, word) {
+			return true
+		}
+		s = s[i+2:]
+	}
+}
+
+// optionWord reports whether rest, which follows the - that starts a word,
+// makes it an option, as the JVM drops quotes: a letter (-D, -X, -ea), or -
+// and a letter (--add-opens); not a word such as --- or -1.
+func optionWord(rest string) bool {
+	var b []byte
+	for i := 0; i < len(rest) && len(b) < 2; i++ {
+		if c := rest[i]; c != '"' && c != '\'' {
+			b = append(b, c)
+		}
+	}
+	letter := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+	return len(b) > 0 && letter(b[0]) || len(b) > 1 && b[0] == '-' && letter(b[1])
 }
 
 // inRecord reports whether position i of s is in one of recs.

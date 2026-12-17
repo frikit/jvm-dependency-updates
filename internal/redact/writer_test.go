@@ -46,6 +46,19 @@ func TestWriterHoldsValueAcrossLines(t *testing.T) {
 	if before != "Picked up JAVA_TOOL_OPTIONS: -Da=b\n-Dp.password=***\n[INFO] next\n" || after != before {
 		t.Errorf("%q, then %q", before, after)
 	}
+	// A message after the record that names an option is not part of it:
+	// an apostrophe in it holds back no output, and opens no value that
+	// would take the lines that follow (#52).
+	for _, msg := range []string{
+		"WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for the module's callers\n",
+		"OpenJDK 64-Bit Server VM warning: Options -Xverify:none and -noverify don't work\n",
+		"[info] it's -Dx=1\n",
+	} {
+		before, after = write(t, false, "Picked up JAVA_TOOL_OPTIONS: -Da=b\n", msg, "[info] done -Dp.password=x y\n", "[info] more\n")
+		if before != "Picked up JAVA_TOOL_OPTIONS: -Da=b\n"+msg+"[info] done -Dp.password=*** y\n[info] more\n" || after != before {
+			t.Errorf("%q, then %q", before, after)
+		}
+	}
 	// A value that never ends is masked to the end.
 	before, after = write(t, false, start, "SECOND\nmore")
 	if before != "" || after != "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***" {

@@ -18,6 +18,29 @@ func knownValues(t *testing.T, values ...string) {
 	Secret(values...)
 }
 
+// The Basic authentication of a pair with characters beyond ASCII is
+// masked in each charset a build tool sends it in: UTF-8, ISO-8859-1 (Maven
+// 3.9 and later, Ivy) with ? for what it cannot hold, ISO-8859-1 without
+// U+0080 to U+009F (Gradle), and US-ASCII (#52).
+func TestCredentialsBasicCharsets(t *testing.T) {
+	knownValues(t)
+	Credentials("d\u00e9ployer", "p\u00e4ss\u20acw\u0085rd")
+	// A token as the user, without a password: Basic of "token:" (#52).
+	Credentials("t\u00f6ken-52", "")
+	for _, pair := range []string{
+		"t\u00f6ken-52:", "t\xf6ken-52:", "t?ken-52:",
+		"d\u00e9ployer:p\u00e4ss\u20acw\u0085rd",
+		"d\xe9ployer:p\xe4ss?w\x85rd",
+		"d\xe9ployer:p\xe4ss?w?rd",
+		"d?ployer:p?ss?w?rd",
+	} {
+		form := base64.StdEncoding.EncodeToString([]byte(pair))
+		if got := Values("Authorization: Basic " + form); got != "Authorization: Basic ***" {
+			t.Errorf("%q: %q", pair, got)
+		}
+	}
+}
+
 // A value jvmup knows is masked wherever it appears, in each form it may be
 // written in; nothing shorter than MinSecret, and no placeholder (#46).
 func TestSecret(t *testing.T) {

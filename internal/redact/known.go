@@ -52,22 +52,54 @@ func Secret(values ...string) {
 }
 
 // Credentials is Secret for a password, or for a user without one (a
-// token written as userinfo), and the Basic authentication of both.
+// token written as userinfo), and the Basic authentication of both, in
+// each charset a build tool may send it in (basicCharsets).
 func Credentials(user, pass string) {
+	// The secret: the password, or the user (a token) without one.
+	secret := pass
 	if pass == "" {
-		Secret(user)
-		return
+		secret = user
 	}
-	Secret(pass)
+	Secret(secret)
 	var forms []string
 	for _, u := range decodings(user) {
 		for _, p := range decodings(pass) {
-			if len(p) >= MinSecret {
-				forms = append(forms, base64.StdEncoding.EncodeToString([]byte(u+":"+p)))
+			if len(p) < MinSecret && (pass != "" || len(u) < MinSecret) {
+				continue
+			}
+			for _, encode := range basicCharsets {
+				forms = append(forms, base64.StdEncoding.EncodeToString(encode(u+":"+p)))
 			}
 		}
 	}
 	add(forms)
+}
+
+// basicCharsets encode the user and password of Basic authentication as
+// the build tools do: UTF-8 (coursier, Mill, scala-cli), ISO-8859-1 with ?
+// for a character above U+00FF (Maven 3.9 and later, Ivy, the JDK),
+// ISO-8859-1 with ? for U+0080 to U+009F too (Gradle, Apache HttpCore), and
+// US-ASCII with ? for every other character (Gradle's userinfo, the JDK's
+// HttpClient over HTTP/1.1).
+var basicCharsets = []func(string) []byte{
+	func(s string) []byte { return []byte(s) },
+	func(s string) []byte { return singleByte(s, 0xFF, false) },
+	func(s string) []byte { return singleByte(s, 0xFF, true) },
+	func(s string) []byte { return singleByte(s, 0x7F, false) },
+}
+
+// singleByte encodes s one byte a character, up to limit, and ? for any
+// other (and for U+0080 to U+009F when c1 is set), as Java's encoders
+// replace what a charset cannot hold.
+func singleByte(s string, limit rune, c1 bool) []byte {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > limit || r == utf8.RuneError || c1 && r >= 0x80 && r <= 0x9F {
+			r = '?'
+		}
+		b = append(b, byte(r))
+	}
+	return b
 }
 
 // ForgetSecrets forgets the values Secret and Credentials took: a run of
