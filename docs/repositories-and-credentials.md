@@ -246,7 +246,7 @@ corp.pass-on-redirect=false
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
-  for a version jvmup does not know), `false`
+  for a Mill or scala-cli version jvmup does not know), `false`
   before, Pants' defaults (2.1.24 from Pants 2.31, older ones before)
   included
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
@@ -255,8 +255,10 @@ corp.pass-on-redirect=false
   `true` for builds that do not resolve with coursier. Bazel's maven and
   gradle resolvers send none of them (added in 0.17.0). A model records the Pants build's coursier
   version (`coursierVersion`) and the Bazel build's resolver
-  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
-  a model written without them keeps `true`.
+  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does.
+  A Pants model written without the coursier version takes Pants' default
+  coursier, `false`, as for its retries; a Bazel model written without the
+  resolver keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does). coursier
   reads the realm from the last `WWW-Authenticate` header only, when it

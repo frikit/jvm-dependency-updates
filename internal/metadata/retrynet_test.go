@@ -506,8 +506,9 @@ func TestPantsCoursierVersionPolicy(t *testing.T) {
 		https     bool
 		releases  bool
 	}{
-		// Not known (a model written before it was recorded): HTTPS only.
-		{"", false, true, true},
+		// Not known (a model written before it was recorded): Pants 2.31's
+		// default, 2.1.24, as for the retries and the hops (#120).
+		{"", false, false, true},
 		{"2.1.24", false, false, true},
 		{"2.1.27", true, true, false},
 		{"2.1.6", false, false, true},
@@ -526,6 +527,18 @@ func TestPantsCoursierVersionPolicy(t *testing.T) {
 	}
 	if _, name, _ := coursierFor("pants", "2.31.0", "", true, "2.1.27"); name != "Pants 2.31.0 with coursier 2.1.27" {
 		t.Errorf("name %q", name)
+	}
+	// Without the coursier version, and with or without the Pants one,
+	// the https-only default, the retries and the credentials' version
+	// all take Pants' default coursier, which is older than 2.1.27 at every
+	// Pants release (#120).
+	for _, pants := range []string{"", "2.5.0", "2.17.0", "2.30.0", "2.31.0", "2.34.0"} {
+		v, ok := toolCoursier("pants", pants, "", true, "")
+		cs, _, _ := coursierFor("pants", pants, "", true, "")
+		if !ok || !coursierBefore(v, "2.1.27") || coursierHTTPSOnly("pants", pants, "") ||
+			coursierBefore(v, "2.1.13") != (cs == csSSL) {
+			t.Errorf("Pants %q without a coursier version: coursier %q, retry class %v, https-only %v", pants, v, cs, coursierHTTPSOnly("pants", pants, ""))
+		}
 	}
 }
 
