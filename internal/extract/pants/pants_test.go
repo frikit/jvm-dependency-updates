@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -545,6 +546,42 @@ scala_artifact(group = "org.typelevel", artifact = "cats-free", version = "2.9.0
 	deps := p.Modules[0].Dependencies
 	if len(deps) != 2 || !strings.HasPrefix(deps[0].UncheckedReason, "the default resolve, and so the Scala version, is not known: ") ||
 		deps[1].UncheckedReason != "" || deps[1].Artifact != "cats-free_3" {
+		t.Errorf("dependencies %+v", deps)
+	}
+}
+
+// Pants fails to parse a config file with an escape TOML 1.0 does not
+// have, such as \e (Pants 2.33.2, #95): in pants.toml or an rc file jvmup
+// fails too, and a file PANTS_CONFIG_FILES adds stops the lookups.
+func TestInvalidTOMLEscape(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	for _, k := range []string{"PANTS_PANTSRC", "PANTS_PANTSRC_FILES", "PANTS_COURSIER_REPOS"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	const bad = "[coursier]\nrepos = [\"https://repo.example/m2\\e\"]\n"
+	build := "jvm_artifact(group='com.example', artifact='a', version='1.0')\n"
+	for _, files := range []map[string]string{{"pants.toml": bad}, {"pants.toml": "", ".pants.rc": bad}} {
+		dir := t.TempDir()
+		files["BUILD"] = build
+		write(t, dir, files)
+		t.Setenv("PANTS_CONFIG_FILES", "")
+		os.Unsetenv("PANTS_CONFIG_FILES")
+		if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err == nil || !strings.Contains(err.Error(), ":2: invalid escape sequence in string") {
+			t.Errorf("%v: %v", slices.Sorted(maps.Keys(files)), err)
+		}
+	}
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"pants.toml": "", "pants.ci.toml": bad, "BUILD": build})
+	t.Setenv("PANTS_CONFIG_FILES", "+['pants.ci.toml']")
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := p.Modules[0].Dependencies
+	want := "Pants stops: Pants config file pants.ci.toml (PANTS_CONFIG_FILES) is not valid TOML: "
+	if len(deps) != 1 || !strings.HasPrefix(deps[0].UncheckedReason, want) || !strings.HasSuffix(deps[0].UncheckedReason, ":2: invalid escape sequence in string") {
 		t.Errorf("dependencies %+v", deps)
 	}
 }

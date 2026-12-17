@@ -59,10 +59,9 @@ func TestReadTOML(t *testing.T) {
 		// \u and \U escapes, and a line-ending backslash in a multi-line
 		// basic string, as in TOML 1.0 (Pants reads them so, #68).
 		{"unicode escapes", `a = "\u00e9\U0001F600"` + "\n", `a="é😀"`},
-		{"bad unicode escapes kept", `a = "\uzzzz\u+0e9\uD800"` + "\n", `a="\\uzzzz\\u+0e9\\uD800"`},
 		{"literal string keeps \\u", `a = '\u00e9'` + "\n", `a="\\u00e9"`},
+		{"literal strings keep any backslash", `a = '\e\x41\q'` + "\nb = '''\\q'''\n", `a="\\e\\x41\\q" b="\\q"`},
 		{"line-ending backslash", "a = \"\"\"x \\  \r\n\n   y\\\n\"\"\"\nb = 1\n", `a="x y" b="1"`},
-		{"backslash in a one-line string", `a = "x\ y"` + "\n", `a="x\\ y"`},
 		{"repeated key keeps the last", "a = 1\na = 2\n", `a="2"`},
 		{"deep but allowed", "a = " + strings.Repeat("[", maxTOMLDepth) + strings.Repeat("]", maxTOMLDepth) + "\n", `a=[]`},
 	} {
@@ -102,6 +101,23 @@ func TestReadTOMLErrors(t *testing.T) {
 		{"too deep tables", "a = " + strings.Repeat("{b=", maxTOMLDepth+1), "nested deeper than 64"},
 		// A byte order mark is not skipped; Python's TOML readers reject it too.
 		{"byte order mark", "\ufeff[a]\n", "pants.toml:1: expected a key"},
+		// Pants 2.33.2 reads TOML 1.0 (the toml crate 0.8): any other
+		// escape fails the file, TOML 1.1's \e and \xHH too (#95).
+		{"escape e", `a = "x\e"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"escape x", `a = "x\x41"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"escape q", `a = "x\q"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"escape a", `a = "x\a"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"escaped slash", `a = "x\/"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"surrogate", `a = "x\uD800"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"past U+10FFFF", `a = "x\U00110000"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"short u", `a = "x\u00e"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"signed u", `a = "x\u+041"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"not hex", `a = "x\uzzzz"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"backslash and space in a one-line string", `a = "x\ y"` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"backslash and text in a multi-line string", `a = """x\ y"""` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"escape in an array", "a = [\n  \"x\\e\",\n]\n", "pants.toml:2: invalid escape sequence"},
+		{"escape in a key", `"a\e" = 1` + "\n", "pants.toml:1: invalid escape sequence"},
+		{"backslash at the end", `a = "x\`, "pants.toml:1: unterminated string"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := readTOML("pants.toml", tc.in)

@@ -78,8 +78,13 @@ type tomlReader struct {
 // cannot exhaust the stack or build ever longer keys.
 const maxTOMLDepth = 64
 
+// tomlError is text that is not TOML, at a line of a file.
+type tomlError struct{ msg string }
+
+func (e *tomlError) Error() string { return e.msg }
+
 func (t *tomlReader) errorf(format string, args ...any) error {
-	return fmt.Errorf("%s:%d: %s", t.name, t.line, fmt.Sprintf(format, args...))
+	return &tomlError{fmt.Sprintf("%s:%d: %s", t.name, t.line, fmt.Sprintf(format, args...))}
 }
 
 func (t *tomlReader) peek() byte {
@@ -336,7 +341,14 @@ func (t *tomlReader) str() (string, error) {
 		case c == '\n' && len(delim) == 1:
 			t.line = startLine
 			return "", t.errorf("unterminated string")
-		case c == '\\' && q == '"' && t.pos+1 < len(t.src):
+		case c == '\\' && q == '"':
+			// TOML 1.0, which the toml crate (0.8) Pants 2.33 reads with
+			// follows: any other escape, TOML 1.1's \e and \xHH too, fails
+			// the file.
+			if t.pos+1 == len(t.src) {
+				t.line = startLine
+				return "", t.errorf("unterminated string")
+			}
 			e := t.src[t.pos+1]
 			if r, ok := map[byte]string{'n': "\n", 't': "\t", 'r': "\r", '"': `"`, '\\': `\`, 'b': "\b", 'f': "\f"}[e]; ok {
 				b.WriteString(r)
@@ -366,8 +378,7 @@ func (t *tomlReader) str() (string, error) {
 					continue
 				}
 			}
-			b.WriteByte(c)
-			t.pos++
+			return "", t.errorf("invalid escape sequence in string")
 		default:
 			if c == '\n' {
 				t.line++
