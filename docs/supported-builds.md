@@ -110,7 +110,10 @@ Names are looked up as Scala and sbt bind them:
 
 * `PlayVersion` is Play's `play.core.PlayVersion` only: in full, imported
   from `play.core`, or by its name where no object of the sources outside
-  `play.core` has that name;
+  `play.core` has that name (a local one in a block or a `def` body
+  too). An import's path is bound by the imports before it, so
+  `import pins.{Versions => PlayVersion}` then `import PlayVersion._` is
+  not Play's;
 * a path names a member of that object of the sources: `Versions.pekko`
   is the `pekko` of `object Versions` (also nested, in a package, or
   imported or renamed: `import build.{Versions => V}`; after
@@ -151,11 +154,12 @@ gives them (observed with sbt 1.11.7 and 2.1.1):
   folder (the root project's for the build's folder). sbt 2 gives the
   statements of the build's own folder to every project, per sbt's
   migration guide;
-* a `val` or `def` (`val common = Seq(...)`) is visible only in its own
-  file, so it counts for the projects that the file's other statements
+* a `val`, `def` or `import` (`val common = Seq(...)`) holds only in its
+  own file, so it counts for the projects that the file's other statements
   give settings to: the folder's and those the file defines (also a
   `lazy val` named as a project, `lazy val web = module("web")`). It counts
-  for every project when one of those statements does, or when jvmup
+  for every project when one of those statements does, or one names the
+  build or another project's scope (a `val` too), or when jvmup
   finds no definition of a project of the build in the `.sbt` files (one
   made by code of `project/`, say);
 * a statement that names the build or another project's scope

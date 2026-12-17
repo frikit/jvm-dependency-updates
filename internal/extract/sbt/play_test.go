@@ -642,6 +642,23 @@ func TestMarkPlayDeclarations(t *testing.T) {
 			"object Versions { val pekko = play.core.PlayVersion.pekkoVersion }",
 			`Seq("pekko-stream").map("org.apache.pekko" %% _ % Versions.pekko)`,
 		}, playOwner("pekkoVersion")},
+		{"Scala 3 indented def body after a signature on lines", []string{
+			"object Versions:\n  import play.core.PlayVersion.*\n  def pinned(\n      n: Int\n  ) =\n    val pekkoVersion = \"1.0.3\"\n    pekkoVersion\n  val pekko = pekkoVersion\n",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		// A local object named PlayVersion is not Play's either.
+		{"PlayVersion local to a def body", []string{
+			"object Deps:\n  def all =\n    object PlayVersion:\n      val pekkoVersion = \"1.0.3\"\n    Seq(\"org.apache.pekko\" %% \"pekko-stream\" % PlayVersion.pekkoVersion)\n",
+		}, ""},
+		// An import's path is bound by the imports before it.
+		{"wildcard of an object renamed PlayVersion", []string{
+			"package pins\nobject Versions { val pekkoVersion = \"1.0.3\" }",
+			"import pins.{Versions => PlayVersion}\nimport PlayVersion._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion",
+		}, ""},
+		{"member of an object renamed PlayVersion", []string{
+			"package pins\nobject Versions { val pekkoVersion = \"1.0.3\" }",
+			"import pins.{Versions => PlayVersion}\nimport PlayVersion.pekkoVersion\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion",
+		}, ""},
 		{"cycle", []string{"val a = b\nval b = a\nx += \"org.apache.pekko\" %% \"pekko-stream\" % a"}, ""},
 		{"name without import", []string{"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
 		{"wildcard in another file", []string{"import play.core.PlayVersion._", "x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
@@ -898,6 +915,7 @@ func TestMarkPlayPerProject(t *testing.T) {
 		{"sbt 2: the root folder's bare settings", map[string]string{"build.sbt": defined + line + "\n"}, "", "", "2.1.1"},
 		{"sbt 2: a project folder's bare settings", map[string]string{"build.sbt": defined, "api/build.sbt": line + "\n"}, "", playOwner("current"), "2.1.1"},
 		{"sbt 1: the root folder's bare settings", map[string]string{"build.sbt": defined + line + "\n"}, playOwner("current"), playOwner("current"), ""},
+		{"val of a folder, through a scoped val", map[string]string{"build.sbt": defined, "api/build.sbt": "val pinned = Seq(" + line + ")\nval shared = LocalProject(\"web\") / libraryDependencies ++= pinned\nshared\n"}, "", "", ""},
 		// A Scala 3 indented def body is one statement.
 		{"Scala 3 def of a folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val other = project\n", "api/build.sbt": "def pinned =\n  val v = \"3.0.12\"\n  Seq(\"org.playframework\" %% \"play-server\" % v)\nlazy val web = (project in file(\"../web\")).settings(libraryDependencies ++= pinned)\n"}, "", "", ""},
 	}
@@ -1009,6 +1027,10 @@ func TestMarkPlayHelperPerProject(t *testing.T) {
 			"project/Deps.scala": "object Deps { def pekko(m: String) = \"org.apache.pekko\" %% m % play.core.PlayVersion.pekkoVersion }\n",
 			"web/build.sbt":      "libraryDependencies += Deps.pekko(\"pekko-stream\")\n",
 		}, playOwner("pekkoVersion"), playOwner("pekkoVersion")},
+		{"an import of a project's folder", map[string]string{
+			"api/build.sbt": "import play.core.PlayVersion.pekkoVersion\n" + helper("pekkoVersion"),
+			"web/build.sbt": helper(`"1.0.3"`),
+		}, playOwner("pekkoVersion"), ""},
 		{"a val of a project's folder", map[string]string{
 			"api/build.sbt": "val v = play.core.PlayVersion.pekkoVersion\n" + helper("v"),
 			"web/build.sbt": helper("mine"),

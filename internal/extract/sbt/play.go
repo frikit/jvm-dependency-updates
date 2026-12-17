@@ -535,8 +535,8 @@ var indentedTemplate = regexp.MustCompile(`(?m)^([ \t]*)(?:[a-z]+[ \t]+)*(object
 
 // indentedBody matches a line that ends in a definition's '=', not in an
 // operator (:=, +=, ==), whose body may be the lines indented deeper
-// (Scala 3): def pinned: String =
-var indentedBody = regexp.MustCompile(`(?m)^([ \t]*)[^ \t\r\n][^\n]*?[^=!<>:+\-*/%&|^~ \t][ \t]*=[ \t]*\r?$`)
+// (Scala 3): def pinned: String =, or ") =" after parameters on lines.
+var indentedBody = regexp.MustCompile(`(?m)^([ \t]*)(?:[^ \t\r\n][^\n]*?)?[^=!<>:+\-*/%&|^~ \t\r\n][ \t]*=[ \t]*\r?$`)
 
 // indentedEnd returns the end of the indented body that starts at s[start:],
 // the end of a line whose indentation is indent: the lines after, while
@@ -787,11 +787,12 @@ var definedName = regexp.MustCompile(`^lazy\s+val\s+([A-Za-z_][A-Za-z0-9_]*|` + 
 //   - any other statement the projects based in the folder; with sbt 2, a
 //     statement of the build's own folder any project's (sbt 2 gives them
 //     to every project);
-//   - a val or def, which only the statements of its file can use, the
-//     projects those statements give settings to: the folder's and those
-//     the file defines (also a lazy val named as a project, made by code
-//     jvmup does not read). It is any project's when the file has a
-//     statement jvmup cannot place, or a project of the build has no
+//   - a val, def or import, which holds in its file only, the projects
+//     the file's statements give settings to: the folder's and those the
+//     file defines (also a lazy val named as a project, made by code jvmup
+//     does not read). It is any project's when the file has a statement
+//     jvmup cannot place or one (a val too) that names the build or
+//     another project's scope, or a project of the build has no
 //     definition jvmup can find (one made by code of project/, say).
 //
 // A statement that names the build or another project's scope and
@@ -852,9 +853,8 @@ func attribute(files []playFile, raw *rawExport, modules []int, base string) {
 				// A quoted name is a project's, or one jvmup cannot tell.
 				return projects[m[1]] || m[2] != "" || projects[strings.Trim(m[3], "`")] || strings.HasPrefix(m[3], "`")
 			}) {
-				if !def {
-					use(nil)
-				}
+				// A val may carry such a setting to the file's statements.
+				use(nil)
 				continue
 			}
 			if m := projectDef.FindStringSubmatchIndex(text); m != nil {
@@ -882,6 +882,8 @@ func attribute(files []playFile, raw *rawExport, modules []int, base string) {
 				}
 				use(s.projects)
 			case strings.HasPrefix(text, "import"):
+				// An import holds in its file only.
+				plain[k] = append(plain[k], j)
 			default:
 				// A lazy val named as a project is its definition, by code
 				// jvmup does not read (lazy val core = module("core")): the
@@ -1084,7 +1086,8 @@ func (s *playSrc) resolveDef(i int) (string, bool) {
 
 // isPlay reports whether the path qual names Play's play.core.PlayVersion:
 // in full, or as PlayVersion where no object of the sources outside
-// play.core has that name.
+// play.core has that name. qual has its imported first name replaced
+// (unalias).
 func (s *playSrc) isPlay(qual []string) bool {
 	if len(qual) > 0 && qual[0] == "_root_" {
 		qual = qual[1:]
@@ -1097,12 +1100,27 @@ func (s *playSrc) isPlay(qual []string) bool {
 	}
 	for _, f := range s.files {
 		for b, k := range f.blocks {
-			if path, ok := f.owner(b); ok && k.kind == 'o' && k.name == "PlayVersion" && !slices.Equal(path, []string{"play", "core", "PlayVersion"}) {
+			// A local object (in a block or a def body) counts too.
+			if path, ok := f.owner(b); k.kind == 'o' && k.name == "PlayVersion" && (!ok || !slices.Equal(path, []string{"play", "core", "PlayVersion"})) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// unalias returns qual with its first name replaced by the path that a
+// visible import of that name (among the first n clauses of the file)
+// gives it, itself unaliased: PV.x after import play.core.{PlayVersion =>
+// PV} is play.core.PlayVersion.x.
+func (f *playFile) unalias(at int, qual []string, n int) []string {
+	for _, k := range f.visible(at, n) {
+		c := f.imports[k]
+		if from, ok := c.names[qual[0]]; ok {
+			return slices.Concat(f.unalias(c.at, c.qual, k), []string{from}, qual[1:])
+		}
+	}
+	return qual
 }
 
 // objectPaths returns the paths of the objects and packages of the sources
@@ -1229,17 +1247,8 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	visible := file.visible(at, all)
 	if len(segs) > 1 {
 		qual := segs[:len(segs)-1]
-		// Play's object, also imported or renamed: PV.x after import
-		// play.core.{PlayVersion => PV}.
-		play := qual
-		for _, k := range visible {
-			c := file.imports[k]
-			if from, ok := c.names[qual[0]]; ok {
-				play = slices.Concat(c.qual, []string{from}, qual[1:])
-				break
-			}
-		}
-		if s.isPlay(play) {
+		// Play's object, also imported or renamed.
+		if s.isPlay(file.unalias(at, qual, all)) {
 			_, ok := s.constants[name]
 			return name, ok
 		}
@@ -1265,7 +1274,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		c := file.imports[k]
 		if from, ok := c.names[name]; ok {
 			named = true
-			if s.isPlay(c.qual) {
+			if s.isPlay(file.unalias(c.at, c.qual, k)) {
 				cands = append(cands, playCand{constant: from, def: -1})
 			} else {
 				cands = append(cands, s.members(f, s.clausePaths(f, k), from)...)
@@ -1281,7 +1290,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		if !c.wildcard || c.selected[name] {
 			continue
 		}
-		if s.isPlay(c.qual) {
+		if s.isPlay(file.unalias(c.at, c.qual, k)) {
 			if _, ok := s.constants[name]; ok {
 				cands = append(cands, playCand{constant: name, def: -1})
 			}
