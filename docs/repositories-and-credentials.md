@@ -2320,6 +2320,9 @@ rules_jvm_external runs coursier on `JAVA_HOME`, else the `java` on
 set to anything (in the environment or a `--repo_env`); jvmup reads that
 JDK's `net.properties`, following a `java` on `PATH` through its links to
 the JDK (macOS's `/usr/bin/java` is not a link, so there none is read).
+It finds that `java` as `repository_ctx.which` does: an executable file
+in an absolute `PATH` entry, so a relative entry or a `java` without
+execute permission is skipped (Bazel 8.0.0's `StarlarkBaseExternalContext`).
 From 6.8 it otherwise runs coursier on Bazel's own JDK, whose
 `net.properties` is the JDK's default: Bazel refuses an install base with
 a changed file ("corrupt installation"), so there is nothing to read

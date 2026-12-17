@@ -1393,7 +1393,8 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 // coursierJavaHome is the JDK whose java runs rules_jvm_external's
 // coursier, when it is not Bazel's own (its _java_path): before 6.8, and
 // from 6.8 with RJE_COURSIER_USE_JAVA_HOME set to anything, JAVA_HOME,
-// else the java on PATH; from 6.8 otherwise Bazel's embedded JDK, whose
+// else the java repository_ctx.which finds on PATH (an executable file in
+// an absolute entry; bazelWhichPath); from 6.8 otherwise Bazel's embedded JDK, whose
 // net.properties is the JDK's default, as Bazel refuses an install base
 // with a changed file ("corrupt installation"), so "" here. A java on PATH
 // that is not a link into a JDK (as macOS's /usr/bin/java) gives "".
@@ -1412,24 +1413,15 @@ func (b *bazelSetup) coursierJavaHome() string {
 	if javaHome, ok := b.lookupEnv("JAVA_HOME"); ok {
 		return javaHome
 	}
-	name := "java"
-	if runtime.GOOS == "windows" {
-		name = "java.exe"
+	// repository_ctx.which("java"), as for test.
+	java := bazelWhichPath(b.getenv("PATH"), "java", runtime.GOOS)
+	if java == "" {
+		return ""
 	}
-	for _, dir := range filepath.SplitList(b.getenv("PATH")) {
-		if dir == "" {
-			continue
-		}
-		java := filepath.Join(dir, name)
-		if fi, err := os.Stat(java); err != nil || fi.IsDir() {
-			continue
-		}
-		if real, err := filepath.EvalSymlinks(java); err == nil {
-			java = real
-		}
-		return filepath.Dir(filepath.Dir(java))
+	if real, err := filepath.EvalSymlinks(java); err == nil {
+		java = real
 	}
-	return ""
+	return filepath.Dir(filepath.Dir(java))
 }
 
 // hasEmbeddedJava reports whether Bazel's embedded java is there, as
@@ -1547,12 +1539,16 @@ func (b *bazelSetup) hasTest() bool {
 	return bazelWhich(b.getenv("PATH"), "test", runtime.GOOS)
 }
 
-// bazelWhich reports whether repository_ctx.which finds program on path,
-// as Bazel 8.0.0 does (StarlarkBaseExternalContext.which): in the
-// absolute entries of PATH only, an executable file of that name, then of
-// that name with the executable extension, ".exe" on Windows (a test.cmd
-// or test.bat is not found).
-func bazelWhich(path, program, goos string) bool {
+// bazelWhich reports whether repository_ctx.which finds program on path
+// (bazelWhichPath).
+func bazelWhich(path, program, goos string) bool { return bazelWhichPath(path, program, goos) != "" }
+
+// bazelWhichPath is the file repository_ctx.which finds for program on
+// path, as Bazel 8.0.0 finds it (StarlarkBaseExternalContext.which): in
+// the absolute entries of PATH only, an executable file of that name, then
+// of that name with the executable extension, ".exe" on Windows (a
+// test.cmd or test.bat is not found); "" when there is none.
+func bazelWhichPath(path, program, goos string) string {
 	names := []string{program}
 	if goos == "windows" {
 		names = append(names, program+".exe")
@@ -1562,13 +1558,14 @@ func bazelWhich(path, program, goos string) bool {
 			if !filepath.IsAbs(dir) {
 				continue
 			}
-			fi, err := os.Stat(filepath.Join(dir, n))
+			file := filepath.Join(dir, n)
+			fi, err := os.Stat(file)
 			if err == nil && fi.Mode().IsRegular() && (goos == "windows" || fi.Mode()&0o111 != 0) {
-				return true
+				return file
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // pinProperties are the Java properties of the JVM that

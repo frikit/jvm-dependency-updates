@@ -560,6 +560,7 @@ func TestBazelRoutes(t *testing.T) {
 		files         map[string]string // in the project; OTHER/ is another folder
 		u             *url.URL
 		want          string
+		unix          bool // only where files have executable bits
 	}{
 		{name: "coursier: https_proxy", env: map[string]string{"https_proxy": "http://127.0.0.1:3128"}, u: central,
 			want: "http://127.0.0.1:3128 from -Dhttps.proxyHost (https_proxy, through rules_jvm_external)"},
@@ -589,6 +590,10 @@ func TestBazelRoutes(t *testing.T) {
 		// and 7.3) (#44).
 		{name: "coursier 6.7: JAVA_HOME's net.properties", rje: "6.7", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
 		{name: "coursier 6.7: the java on PATH", rje: "6.7", env: map[string]string{"PATH": "OTHER/bin"}, files: jdk, u: central, want: fromJDK},
+		// repository_ctx.which skips relative PATH entries and files that
+		// are not executable (Bazel 8.0.0 StarlarkBaseExternalContext) (#50).
+		{name: "coursier 6.7: no java in a relative PATH entry", rje: "6.7", env: map[string]string{"PATH": "bin"}, files: with(jdk, map[string]string{"bin/java": "", "conf/net.properties": "https.proxyHost=n.example\nhttps.proxyPort=3128\n"}), u: central, want: ""},
+		{name: "coursier 6.7: no java that is not executable", rje: "6.7", env: map[string]string{"PATH": "OTHER/xbin"}, files: with(jdk, map[string]string{"OTHER/xbin/java": ""}), u: central, want: "", unix: true},
 		{name: "coursier 6.8: Bazel's embedded JDK", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"}, files: withTest(jdk), u: central, want: ""},
 		// rules_jvm_external looks for the embedded java with test (#44).
 		{name: "coursier 6.8: no test on PATH, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER"}, files: jdk, u: central, want: fromJDK},
@@ -634,6 +639,9 @@ func TestBazelRoutes(t *testing.T) {
 			want: "http://j.example:443 from -Dhttps.proxyHost (JDK_JAVA_OPTIONS)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.unix && runtime.GOOS == "windows" {
+				t.Skip("no executable bits")
+			}
 			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
 			// The java on PATH is followed to its JDK through links.
 			other, _ = filepath.EvalSymlinks(other)
@@ -646,7 +654,7 @@ func TestBazelRoutes(t *testing.T) {
 				content = strings.ReplaceAll(content, "OTHER", filepath.ToSlash(other))
 				if rest, ok := strings.CutPrefix(name, "OTHER/"); ok {
 					writeFiles(t, other, map[string]string{rest: content})
-					if strings.HasPrefix(rest, "tbin/") {
+					if strings.HasPrefix(rest, "tbin/") || strings.HasPrefix(rest, "bin/") {
 						os.Chmod(filepath.Join(other, rest), 0o755)
 					}
 				} else if rest, ok := strings.CutPrefix(name, "HOME/"); ok {
@@ -658,6 +666,8 @@ func TestBazelRoutes(t *testing.T) {
 			for k, v := range tc.env {
 				t.Setenv(k, fix(v))
 			}
+			// A relative PATH entry names a folder of the project.
+			t.Chdir(dir)
 			resolver := tc.resolver
 			if resolver == "" {
 				resolver = "coursier"
