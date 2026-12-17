@@ -91,9 +91,14 @@ func fakeWrite() int {
 	return 1
 }
 
-// fakeTool makes the test binary the build tool for one test.
+// fakeTool makes the test binary the build tool for one test. Extract
+// also reads the build's definition, the global settings and the
+// credentials files sbt would load, and the launcher options: the test
+// gets a home folder of its own and none of the developer's sbt
+// environment (hermetic), so set those variables after calling fakeTool.
 func fakeTool(t *testing.T, mode, prefix, content string) string {
 	t.Helper()
+	hermetic(t)
 	t.Setenv("JVMUP_FAKE_TOOL", mode)
 	t.Setenv("JVMUP_FAKE_PREFIX", prefix)
 	t.Setenv("JVMUP_FAKE_CONTENT", content)
@@ -150,5 +155,19 @@ func within(t *testing.T, d time.Duration, f func()) {
 		killLeaked(os.Getenv("JVMUP_FAKE_LEAK"))
 		<-done
 		t.Fatalf("did not return within %s", d)
+	}
+}
+
+// hermetic gives the test an empty home folder (~/.sbt) and clears the
+// variables that point sbt, and so readBuild and registerCredentialsFiles,
+// at the developer's settings, credentials and system properties.
+func hermetic(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(name, home)
+	}
+	for _, name := range []string{"SBT_CREDENTIALS", "SBT_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(name, "")
 	}
 }

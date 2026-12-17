@@ -37,8 +37,8 @@ var quoted = regexp.MustCompile(`"([^"\n]*)"`)
 // optComment is a comment in a line of .jvmopts or .sbtopts.
 var optComment = regexp.MustCompile(`\s+#.*`)
 
-// readBuild reads the definition of the sbt build in dir: its .sbt files,
-// project/ (the meta-build, its own project/ included) and the global
+// readBuild reads the definition of the sbt build in dir: the .sbt files
+// of its projects (subprojects), project/ (the meta-build, its own project/ included) and the global
 // settings and plugins (sbt.global.base, by default ~/.sbt/1.0 for sbt 1
 // and ~/.sbt/2 for sbt 2).
 func readBuild(dir string) buildReads {
@@ -78,7 +78,7 @@ func readBuild(dir string) buildReads {
 			return nil
 		})
 	}
-	sources(dir, false)
+	subprojects(dir, read)
 	sources(filepath.Join(dir, "project"), true)
 	var globals []string
 	if base := r.sysProps["sbt.global.base"]; base != "" {
@@ -91,6 +91,30 @@ func readBuild(dir string) buildReads {
 		sources(filepath.Join(g, "plugins"), true)
 	}
 	return r
+}
+
+// subprojects calls read with each .sbt file of the build in dir: those of
+// the root project and of every folder below it, where a subproject's
+// .sbt files are (core/build.sbt for project.in(file("core"))), which
+// sbt loads with the build. project/ (the meta-build, read on its own),
+// target/, node_modules/, hidden folders and the project/ folders of
+// subprojects, which sbt does not load, are skipped.
+func subprojects(dir string, read func(string)) {
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if n := d.Name(); path != dir && (n == "project" || n == "target" || n == "node_modules" || strings.HasPrefix(n, ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) == ".sbt" {
+			read(path)
+		}
+		return nil
+	})
 }
 
 // credentialsPath is the file that expression e of Credentials(e) names,
