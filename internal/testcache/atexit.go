@@ -51,8 +51,14 @@ func init() {
 func runChild(rec string, in io.Reader, pause time.Duration) {
 	var held *os.File
 	if filepath.IsAbs(rec) && filepath.Base(filepath.Dir(rec)) == atExitName && ownFolder(filepath.Dir(rec)) == nil {
-		// While the child holds the record, a sweep leaves it alone.
-		held, _ = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY)
+		// While the child holds the record, a sweep leaves it alone. On
+		// Windows another process may have it open alone a moment.
+		for end := time.Now().Add(time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var err error
+			if held, err = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY); err == nil || time.Now().After(end) {
+				break
+			}
+		}
 	}
 	swept := make(chan struct{})
 	go func() {
@@ -535,7 +541,8 @@ func removePass(entries []atExitEntry, inUse func(string) bool) (left, kept bool
 // just been made, and a registration made after the check waits for the
 // claim. Then rec
 // goes, unless a match was kept in the last pass or rec could not be
-// claimed (a sweep has it): it stays for a later sweep.
+// claimed (a sweep has it): it stays for a later sweep. What rec lists is
+// removed too.
 func removeOwn(base, rec string, entries []atExitEntry, done bool, pause time.Duration) {
 	if !canClaim {
 		removeEntries(entries, done, pause)
@@ -549,6 +556,13 @@ func removeOwn(base, rec string, entries []atExitEntry, done bool, pause time.Du
 		f, err := claimOwn(rec)
 		if err != nil {
 			return
+		}
+		if pass == 1 {
+			// The record is written before the child is sent an entry: it
+			// lists one more when the test process ended in between.
+			if list, _ := readEntries(f); len(list) > len(entries) {
+				entries = list
+			}
 		}
 		left, kept := removePass(entries, listed)
 		if !lastPass(pass, done, left) {

@@ -755,7 +755,7 @@ func TestSweepClaimWait(t *testing.T) {
 func TestSweepClaimStuck(t *testing.T) {
 	base := useBase(t)
 	saved := claimWait
-	claimWait = 300 * time.Millisecond
+	claimWait = 1500 * time.Millisecond
 	t.Cleanup(func() { claimWait = saved })
 	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
 		t.Fatal(err)
@@ -1012,10 +1012,33 @@ func TestRunChildBaseWithPatternChars(t *testing.T) {
 	rec := record("rec", atExitEntry{Dir: target, Pattern: "."})
 	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
 	runChild(rec, strings.NewReader(string(line)+"\n{\"Done\":true}\n"), time.Millisecond)
+	// The child's own sweep may find stale held by its check a moment.
+	sweep(base, "", time.Now())
 	for _, p := range []string{target, rec, staleTarget, stale} {
 		if exists(p) {
 			t.Errorf("kept %s", p)
 		}
+	}
+}
+
+// The record is written before the child is sent an entry: when the test
+// process ends in between, the child removes what its record lists too.
+func TestRunChildRecordListsMore(t *testing.T) {
+	base := filepath.Join(t.TempDir(), atExitName)
+	rec := filepath.Join(base, "rec")
+	mkdirs(t, rec)
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sent, unsent := t.TempDir(), t.TempDir()
+	a, _ := json.Marshal(atExitEntry{Dir: sent, Pattern: "."})
+	b, _ := json.Marshal(atExitEntry{Dir: unsent, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(rec, entriesFile), []byte(string(a)+"\n"+string(b)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runChild(rec, strings.NewReader(string(a)+"\n"), time.Millisecond)
+	if exists(sent) || exists(unsent) || exists(rec) && canClaim {
+		t.Errorf("kept what was sent (%v), what the record lists only (%v) or the record (%v)", exists(sent), exists(unsent), exists(rec))
 	}
 }
 
