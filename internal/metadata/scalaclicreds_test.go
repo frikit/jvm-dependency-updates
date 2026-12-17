@@ -109,6 +109,8 @@ func TestScalaCliCredentialsSent(t *testing.T) {
 		{"sbt: no warning, sbt does not read them", "sbt", "1.9.9", "", `{"repositories":{"credentials":[{"host":"127.0.0.1","user":"u","password":"value:p"}]}}`, "", []string{""}, "", ""},
 		{"Pants 2.17's coursier does not read them", "pants", "2.17.0", "2.1.0-M5-18-gfebf9838c", entry("p", ""), "", []string{""}, "", ""},
 		{"Pants 2.18's coursier does", "pants", "2.18.0", "2.1.6", entry("p", ""), "", []string{"", good}, "", ""},
+		{"Pants 2.17 without its coursier version: its default", "pants", "2.17.0", "", entry("p", ""), "", []string{""}, "", ""},
+		{"Pants 2.18 without its coursier version: its default", "pants", "2.18.0", "", entry("p", ""), "", []string{"", good}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeRetryClock(t)
