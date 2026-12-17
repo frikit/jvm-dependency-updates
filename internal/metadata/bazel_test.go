@@ -1166,3 +1166,23 @@ func TestBazelUnknownVersionRedacted(t *testing.T) {
 		check("uncertain", strings.Join(b.uncertain, "\n"), "BAZELRC is set")
 	})
 }
+
+// Bazelisk 1.31.0 reads the nearest .bazelversion and .bazeliskrc only,
+// and an empty .bazelversion falls through to USE_BAZEL_FALLBACK_VERSION.
+// TestMain therefore puts empty ones at the top of the temporary folder:
+// files of the developer's above it stay out of every test (#69).
+func TestBazelVersionStopsAtTheTempRoot(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	for _, name := range []string{".bazelversion", ".bazeliskrc"} {
+		file := findUp(dir, name)
+		if data, err := os.ReadFile(file); file == "" || err != nil || len(data) != 0 || filepath.Dir(file) != os.TempDir() {
+			t.Errorf("%s: %q (%q, %v), want an empty file in %q", name, file, data, err, os.TempDir())
+		}
+	}
+	none := func(string) (string, bool) { return "", false }
+	writeFiles(t, dir, map[string]string{".bazelversion": "7.4.1\n", ".bazeliskrc": "USE_BAZEL_VERSION=8.x\n",
+		"sub/.bazelversion": "\n", "sub/.bazeliskrc": "# none\n"})
+	if v, stop, warning := bazelVersion(filepath.Join(dir, "sub"), home, none); v != "" || stop != "" || warning != "" {
+		t.Errorf("version %q, stop %q, warning %q", v, stop, warning)
+	}
+}

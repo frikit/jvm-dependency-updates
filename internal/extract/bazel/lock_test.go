@@ -4,8 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 )
 
 // Module resolution can raise rules_jvm_external above the root's
@@ -269,5 +273,19 @@ maven.install(artifacts = ["a:b:1"])
 				t.Errorf("warnings %q, want %q", got, tc.warning)
 			}
 		})
+	}
+}
+
+// TestMain's empty .bazelversion and .bazeliskrc at the top of the
+// temporary folder end Bazelisk's search there: a workspace with none of
+// its own gets no version from a file of the developer's above it (#69).
+func TestNoBazelVersionAboveTheTempRoot(t *testing.T) {
+	for _, name := range []string{".bazelversion", ".bazeliskrc"} {
+		if data, err := os.ReadFile(filepath.Join(os.TempDir(), name)); err != nil || len(data) != 0 {
+			t.Errorf("%s in the temporary folder: %q %v", name, data, err)
+		}
+	}
+	if v, stop := metadata.BazelVersion(t.TempDir(), t.TempDir()); v != "" || stop != "" {
+		t.Errorf("version %q, stop %q", v, stop)
 	}
 }
