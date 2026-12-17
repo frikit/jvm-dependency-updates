@@ -550,8 +550,14 @@ func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	return r.policy
 }
 
-func (r *retrier) host(p *retryPolicy, u *url.URL) *hostState {
+// host is the state of u's host; scope, when not empty, keeps it apart
+// per repository (Maven's retries are configured per repository ID, so
+// one that gave up does not stop another on the same host).
+func (r *retrier) host(p *retryPolicy, u *url.URL, scope string) *hostState {
 	key := strings.ToLower(u.Scheme + "://" + u.Host)
+	if scope != "" {
+		key = scope + " " + key
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.hosts == nil {
@@ -723,7 +729,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 	if p == nil {
 		return send()
 	}
-	h := r.host(p, u)
+	scope := ""
+	if r.forRepo != nil {
+		id, _ := ctx.Value(repoIDKey{}).(string)
+		scope = "repository " + id
+	}
+	h := r.host(p, u, scope)
 	r.mu.Lock()
 	gaveUp := h.gaveUp
 	r.mu.Unlock()
@@ -831,10 +842,14 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			return resp, hint + " (not retried: an earlier request to this host was, without success)", nil
 		}
 		// Read what is left of the answer: it counts against the time
-		// jvmup gives the request, and it is kept for the error.
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(body))
+		// jvmup gives the request, and it is kept for the error. Maven
+		// decides on the headers and closes the answer it asks again
+		// (ServiceUnavailableRetryExec), below.
+		if p.httpWait == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		now := r.now()
 		var wait time.Duration
 		note := ""
@@ -889,6 +904,10 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		if note != "" {
 			giveUp()
 			return resp, hint + note, nil
+		}
+		if p.httpWait != nil {
+			resp.Body.Close()
+			resp.Body = io.NopCloser(bytes.NewReader(nil))
 		}
 		if err := r.sleep(ctx, wait); err != nil {
 			return nil, "", err

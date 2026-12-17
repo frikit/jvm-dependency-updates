@@ -2,6 +2,8 @@ package metadata
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // actionServer answers the requests to a path in turn as actions says,
@@ -266,5 +270,129 @@ func TestMavenRetryTimeBudget(t *testing.T) {
 	})
 	if sends != 2 || err != io.EOF {
 		t.Errorf("%d sends, %v", sends, err)
+	}
+}
+
+// The issue's case: an https repository behind a CONNECT proxy that closes
+// the connection on the first GET of a fresh tunnel. Maven opens a new
+// tunnel and asks again (observed with Maven 3.10.3); with
+// retryHandler.count=0 it fails after one request (#78).
+func TestMavenRetryThroughTunnel(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		gets         int
+		err          string
+	}{
+		{"a new tunnel", "", 2, ""},
+		{"count 0", "-Daether.transport.http.retryHandler.count=0\n", 1, "metadata request failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			gets := 0
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				gets++
+				first := gets == 1
+				mu.Unlock()
+				if first {
+					c, _, err := w.(http.Hijacker).Hijack()
+					if err == nil {
+						c.Close()
+					}
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			t.Cleanup(srv.Close)
+			pool := x509.NewCertPool()
+			pool.AddCert(srv.Certificate())
+			p, seen := schemeProxy(t, `Basic realm="p"`, false, 0)
+			clearProxyEnv(t)
+			unsetEnv(t, "JAVA_TOOL_OPTIONS", "MAVEN_ARGS", "MAVEN_OPTS")
+			t.Setenv("MAVEN_SKIP_RC", "1")
+			pu, _ := url.Parse(p.URL)
+			home, dir := t.TempDir(), t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>sps</id><protocol>https</protocol><host>` + pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>su</username><password>sp</password><nonProxyHosts>none</nonProxyHosts></proxy></proxies></settings>`})
+			writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.config})
+			c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: dir, Concurrency: 1})
+			c.tlsConfig = &tls.Config{RootCAs: pool}
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/maven"}, "g", "a")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, want error %q", err, tc.err)
+			}
+			tunnels := 0
+			for _, s := range seen() {
+				if s == "CONNECT tunnel su:sp" {
+					tunnels++
+				}
+			}
+			if gets != tc.gets || tunnels != tc.gets {
+				t.Errorf("%d requests through %d tunnels (%v), want %d", gets, tunnels, seen(), tc.gets)
+			}
+		})
+	}
+}
+
+// Maven decides on a status from its headers and closes the answer: a body
+// that stalls does not hold the retry up (#78).
+func TestMavenRetryDoesNotReadTheBody(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	slept := fakeRetryClock(t)
+	done := make(chan struct{})
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n++
+		first := n == 1
+		mu.Unlock()
+		if !first {
+			fmt.Fprint(w, fixture)
+			return
+		}
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(503)
+		w.Write([]byte("down"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	t.Cleanup(func() { close(done); srv.Close() })
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	start := time.Now()
+	vs, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+	if err != nil || len(vs) != 2 || n != 2 || time.Since(start) > 5*time.Second {
+		t.Errorf("got %v %v after %d requests and %v", vs, err, n, time.Since(start))
+	}
+	if got := slept(); !reflect.DeepEqual(got, []time.Duration{time.Second}) {
+		t.Errorf("waited %v", got)
+	}
+}
+
+// One repository that used up its retries does not stop another one on
+// the same host, whose options differ (#78).
+func TestMavenRetryPerRepository(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	fakeRetryClock(t)
+	srv, count := actionServer(t, []string{"503"})
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Daether.transport.http.retryHandler.count.a=0\n"})
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "3.10.3"})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "a", URL: srv.URL + "/a"}, "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Errorf("a: %v", err)
+	}
+	vs, err := c.Versions(t.Context(), model.Repository{ID: "b", URL: srv.URL + "/b"}, "org.example", "lib")
+	if err != nil || len(vs) != 2 {
+		t.Errorf("b: %v %v", vs, err)
+	}
+	if a, b := count("/a/org/example/lib/maven-metadata.xml"), count("/b/org/example/lib/maven-metadata.xml"); a != 1 || b != 2 {
+		t.Errorf("%d and %d requests, want 1 and 2", a, b)
 	}
 }

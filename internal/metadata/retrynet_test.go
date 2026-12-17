@@ -228,7 +228,7 @@ func TestRetryHoldOffExtended(t *testing.T) {
 	slept := fakeRetryClock(t)
 	r := &retrier{policy: retryPolicyFor("mill", "1.4.1", func(string) (string, bool) { return "", false }, nil, "", true, ""), now: retryNow, jitter: retryJitter}
 	u, _ := url.Parse("https://repo.example/m2/x")
-	h := r.host(r.policy, u)
+	h := r.host(r.policy, u, "")
 	start := retryNow()
 	h.notBefore = start.Add(time.Second)
 	first := true
@@ -432,7 +432,7 @@ func TestRetryNoRequestDuringPause(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, c := testRetrier(t, "mill", "1.4.1", nil)
-			h := r.host(r.policy, u)
+			h := r.host(r.policy, u, "")
 			h.notBefore, h.gaveUp = c.Now().Add(tc.left), tc.gaveUp
 			sent := 0
 			ok := func() (*http.Response, string, error) {
@@ -456,7 +456,7 @@ func TestRetryNoRequestDuringPause(t *testing.T) {
 func TestRetryPauseBeforeBody(t *testing.T) {
 	u, _ := url.Parse("https://repo.example/m2/x")
 	r, c := testRetrier(t, "mill", "1.4.1", nil)
-	h := r.host(r.policy, u)
+	h := r.host(r.policy, u, "")
 	var held []bool
 	sent := 0
 	send := func() (*http.Response, string, error) {
@@ -534,7 +534,7 @@ func TestPantsCoursierVersionPolicy(t *testing.T) {
 func TestRetryPauseAfterGaveUp(t *testing.T) {
 	u, _ := url.Parse("https://repo.example/m2/x")
 	r, c := testRetrier(t, "mill", "1.4.1", nil)
-	h := r.host(r.policy, u)
+	h := r.host(r.policy, u, "")
 	h.gaveUp = true
 	send := func() (*http.Response, string, error) {
 		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"5"}}, Body: http.NoBody}, "", nil

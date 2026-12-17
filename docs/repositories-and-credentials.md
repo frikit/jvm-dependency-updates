@@ -2587,8 +2587,10 @@ wagon, native, auto"). An unknown version is taken as the latest.
 
 jvmup's bounds above hold for Maven too: it waits at most 15 s in all
 for one request (a 503 that stays is asked 3 times, after 5 and 10 s, not
-4), and once a host used up a request's retries, the next requests to
-it are asked once. Go's HTTP client also sends a request once more by
+4), and once a request used up its retries, the next requests to that
+repository are asked once (per repository ID, as Maven's options are). As
+in Maven, the answer to ask again is decided on its headers and closed
+without reading its body. Go's HTTP client also sends a request once more by
 itself when a connection it reused closes before the answer, outside
 the count above, so against such a server jvmup may send one request
 more than Maven.
