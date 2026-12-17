@@ -2863,11 +2863,47 @@ answered it. The script runner's resolver (JBang 0.145.0, which presents
 itself as Maven 3.10.2) also asks a 502 and a 504 again. Observed with
 Leiningen 2.13.1 and JBang 0.145.0 against a server that logs each
 request, also the waits of 5, 10 and 15 s for a server that sends no
-`Retry-After` (Leiningen for a 429 and a 503, JBang for a 503 and a 504); the Clojure CLI is taken as Leiningen (tools.deps uses resolver
-1.9 too), Kotlin scripts as JBang, and the Ant tasks (2.0.0, resolver 2.0)
-as Maven 3.10.0, from their sources. jvmup reads none of their retry
-options. Repositories these tools read through Ivy (Groovy Grape, Ant's
-Ivy tasks) are asked once.
+`Retry-After` (Leiningen for a 429 and a 503, JBang for a 503 and a 504);
+the Clojure CLI is taken as Leiningen (tools.deps uses resolver 1.9 too),
+Kotlin scripts as JBang, and the Ant tasks (2.0.0, resolver 2.0) as Maven
+3.10.0, from their sources. jvmup reads none of their retry options.
+Repositories these tools read through Ivy (Groovy Grape, Ant's Ivy tasks)
+are asked once.
+
+#### Bazel's maven and gradle resolvers
+
+rules_jvm_external's coursier resolver is in the coursier table above. Its
+other resolvers ask again as follows, by the rules_jvm_external version
+of the build (an unknown one is taken as the latest):
+
+* The maven resolver from 7.1 reads through its own `HttpDownloader` on
+  the JDK's `HttpClient`: an HTTP 500, 502, 503 or 504 is asked again
+  without end, and a request that got no answer (a reset, a timeout, a TLS
+  failure) until 4 attempts in all, counted with the HTTP ones; before
+  each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s and
+  so on) and reads no `Retry-After`. Each attempt starts over at the
+  repository's URL, and below it the JDK sends a request once more at once
+  when its connection was reset or refused. A refused connection or an
+  unknown host is not tried again. jvmup does the same, and stops within
+  its own limit (15 s of waiting). rules_jvm_external then reports any
+  answer other than a 2xx, and a refused connection, as an artifact that
+  is not found; jvmup reports them as errors.
+* The maven resolver before 7.1 (6.1 to 7.0) reads through maven-resolver
+  1.9's native transport, which jvmup follows as Maven 3.9's below, with
+  the retry options of the pin's JVM (`JAVA_TOOL_OPTIONS` and
+  `JDK_JAVA_OPTIONS`, as for its [proxies](#proxies)). rules_jvm_external
+  names each repository by its URL, so options for one repository ID are
+  not read.
+* The gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from 7.1),
+  which asks again as [Gradle](#gradle) does, with
+  `org.gradle.internal.repository.max.tentatives` and
+  `org.gradle.internal.repository.initial.backoff` read from the same JVM
+  options.
+
+These come from the sources of rules_jvm_external 6.1 to 7.3; the waits of
+7.1 and later were observed with 7.2 and Bazel 8.9.0 against a server
+that logs each request (8 answers of 503, asked again after 0.5, 1, 1.5
+... 4 s).
 
 #### Maven
 

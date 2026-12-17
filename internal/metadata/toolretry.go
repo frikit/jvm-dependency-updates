@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -36,6 +37,12 @@ func gradleRetryPolicy(toolVersion string, props map[string]string) *retryPolicy
 	if v := strings.TrimSpace(toolVersion); v != "" {
 		tool += " " + v
 	}
+	return gradleNamedPolicy(tool, props)
+}
+
+// gradleNamedPolicy is gradleRetryPolicy for the Gradle that tool names in
+// messages.
+func gradleNamedPolicy(tool string, props map[string]string) *retryPolicy {
 	attempts, backoffMS := 3, 1000
 	if n, ok := javaDecode(props[gradleTentatives]); ok {
 		attempts = n
@@ -106,4 +113,75 @@ func withIvy(ctx context.Context, ivy bool) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, repoIvyKey{}, true)
+}
+
+// bazelResolverRetrier is the retrier of a Bazel build whose
+// rules_jvm_external resolver is maven or gradle (from the sources of
+// rules_jvm_external 6.1 to 7.3; an unknown version is taken as the
+// latest):
+//
+//   - the maven resolver before 7.1 reads repositories with
+//     maven-resolver's native transport (resolver 1.9.18 in 6.1 to 1.9.27
+//     in 7.0), whose retry options come from the system properties of the
+//     pin's JVM (its session's configuration is System.getProperties()):
+//     as Maven 3.9.6 does. rules_jvm_external names each repository by its
+//     URL, so the options for one repository are not read;
+//   - from 7.1 it reads them through its HttpDownloader (rjeDownloaderPolicy);
+//   - the gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from
+//     7.1) through the tooling API, with Gradle's retries and the Java
+//     properties of the pin's JVM, which also give its proxies
+//     (bazelProxies).
+func bazelResolverRetrier(b *bazelSetup) *retrier {
+	name := "rules_jvm_external"
+	if b.rje != "" {
+		name += " " + b.rje
+	}
+	props := map[string]string{}
+	for k, p := range b.pinProperties() {
+		props[k] = p.value
+	}
+	var p *retryPolicy
+	switch {
+	case b.resolver == "gradle":
+		gradle := "9.5.0"
+		if b.before("7.1") {
+			gradle = "8.13"
+		}
+		p = gradleNamedPolicy(name+"'s gradle resolver (Gradle "+gradle+")", props)
+	case b.before("7.1"):
+		p = mavenTransportPolicy(mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}, props, nil, "")
+	default:
+		p = rjeDownloaderPolicy(name + "'s maven resolver")
+	}
+	return &retrier{policy: p, sleep: retrySleep, now: retryNow, jitter: retryJitter}
+}
+
+// rjeDownloaderPolicy is how the HttpDownloader of rules_jvm_external 7.1
+// and later (the maven resolver's transport) repeats a request, from its
+// sources (6.1 to 7.3 alike; with 7.2 and Bazel 8.9.0, 8 answers of 503
+// were asked again after 0.5, 1, 1.5 ... 4 s): an HTTP 500, 502, 503 or 504
+// again without end, a failure without an answer (an IOException) until 4 attempts in
+// all, counted together; before each attempt it waits 0.5 s times the
+// attempts made, and it reads no Retry-After. A refused connection or an
+// unknown host (ConnectException) is not tried again; it calls that "not
+// found", while jvmup keeps it an error. Each attempt starts at the
+// repository's URL, and below it the JDK's HttpClient sends a hop once
+// more at once after a connection closed or refused before the answer
+// (as Maven's JDK transport, mavenTransportPolicy).
+func rjeDownloaderPolicy(tool string) *retryPolicy {
+	p := &retryPolicy{attempts: math.MaxInt32, errAttempts: 4, linear: 500 * time.Millisecond, endless: true, tool: tool}
+	p.kind = func(status int) retryKind {
+		switch status {
+		case 500, 502, 503, 504:
+			return failed
+		}
+		return final
+	}
+	p.errKind = func(f netFailure) bool { return f == resetFail || f == timeoutFail || f == tlsFail }
+	p.immediate = 1
+	p.immediateOn = func(err error) bool {
+		f := classifyFailure(err)
+		return f == resetFail || f == connectFail
+	}
+	return p
 }

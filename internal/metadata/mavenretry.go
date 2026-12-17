@@ -107,7 +107,10 @@ const (
 // (mavenSession) and the proxies (mavenJVM) follow it.
 type mavenTransport struct {
 	version string // the Maven version, "" if not known
-	kind    mavenTransportKind
+	// name, when set, names the tool in messages in place of "Maven
+	// <version>" (a tool that resolves with the resolver of that Maven).
+	name string
+	kind mavenTransportKind
 	// refuse, when set, says why Maven reads no repository: jvmup sends
 	// nothing.
 	refuse error
@@ -434,6 +437,9 @@ func mavenTransportPolicy(t mavenTransport, props, wagon map[string]string, id s
 	tool := "Maven"
 	if v != "" {
 		tool += " " + v
+	}
+	if t.name != "" {
+		tool = t.name
 	}
 	p := &retryPolicy{attempts: 1, tool: tool, hops: true, refuse: t.refuse}
 	p.kind = func(int) retryKind { return final }
