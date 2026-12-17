@@ -3758,6 +3758,12 @@ repository rule, which Bazel builds from its own environment and the
   With `error:`, or another mode, Bazelisk runs no Bazel and every lookup
   fails with its reason (from 0.21.0), as it does when a `.bazeliskrc` or
   `.bazelversion` it finds cannot be read (or a first line over 64 KiB).
+  A version that is an absolute path, or a path in the home folder
+  (`~/bin/bazel`), is a local Bazel binary of a version jvmup cannot
+  tell; any other version is `fork/version`, so with more than one `/`
+  (a URL, for example) Bazelisk runs no Bazel and every lookup fails
+  with its reason (`could not parse version with more than one slash`),
+  as it does for `~user/...`, which Bazelisk cannot expand.
   When none is set jvmup takes
   the latest, as for `latest`, `last_rc`, `last_green` and `rolling`. An
   exact version (`8.4.2`, `8.0.0rc3`,
