@@ -372,10 +372,13 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// line, after the java launcher's JDK_JAVA_OPTIONS: ANT_OPTS wins,
 		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
 		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
-		// http.proxyHost) (#97). ~/.antrc and ant.conf, which may set
-		// ANT_OPTS, are not read.
+		// http.proxyHost) (#97). ANT_OPTS as the files the script sources
+		// first leave it (readAntrc) (#115).
 		env("JDK_JAVA_OPTIONS")
-		env("ANT_OPTS")
+		antenv, _ := AntGetenv(getenv, runtime.GOOS)
+		if v := antenv("ANT_OPTS"); v != "" {
+			addJVMProperties(props, jvmArgs(v), "ANT_OPTS")
+		}
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
 		// after the java launcher's JDK_JAVA_OPTIONS.

@@ -2,6 +2,7 @@ package ant
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -319,5 +320,95 @@ func TestIvyLoaderRunByNameSimulated(t *testing.T) {
 				t.Errorf("warnings %q, want the warning: %v", warnings, tc.warn)
 			}
 		})
+	}
+}
+
+// ant.reuse.loader and Ant's other properties also come from -D in
+// ANT_ARGS (also -Dname value) and from the JVM's system properties
+// (ANT_OPTS, JAVA_TOOL_OPTIONS), any value counting; ANT_OPTS and ANT_ARGS
+// also from Ant's rc files (observed with Ant 1.10.15 and Ivy 2.5.3: each
+// of these made the class path's first loader Ivy's) (#115).
+func TestIvyLoaderReuseFromEnvironment(t *testing.T) {
+	const body = `<path id="cp"><pathelement location="lib/ivy.jar"/></path>` +
+		`<typedef name="x" classname="com.example.X" classpathref="cp"/>` +
+		`<target name="r"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="cp"><classpath><pathelement location="lib/httpclient.jar"/></classpath></taskdef>` + ivyUse + `</target>`
+	rcFile := ".antrc"
+	if runtime.GOOS == "windows" {
+		rcFile = "antrc_pre.bat"
+	}
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		rc   string
+		want string
+	}{
+		{"not set", nil, "", model.ClientIvyHTTPClient},
+		{"ANT_ARGS", map[string]string{"ANT_ARGS": "-Dant.reuse.loader=false"}, "", model.ClientIvy},
+		{"ANT_ARGS, the value apart", map[string]string{"ANT_ARGS": "-emacs -Dant.reuse.loader x"}, "", model.ClientIvy},
+		{"ANT_OPTS", map[string]string{"ANT_OPTS": "-Dant.reuse.loader"}, "", model.ClientIvy},
+		{"JAVA_TOOL_OPTIONS", map[string]string{"JAVA_TOOL_OPTIONS": "-Dant.reuse.loader=1"}, "", model.ClientIvy},
+		{"ANT_OPTS from the rc file", nil, "ANT_OPTS=-Dant.reuse.loader=true", model.ClientIvy},
+		{"ANT_ARGS from the rc file", nil, "ANT_ARGS=-Dant.reuse.loader=true", model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := filepath.Join(dir, "home")
+			if tc.rc != "" {
+				text := tc.rc + "\n"
+				if runtime.GOOS == "windows" {
+					text = "set " + text
+				}
+				write(t, home, map[string]string{rcFile: text})
+			}
+			env := map[string]string{"HOME": home, "USERPROFILE": home, "ANT_HOME": filepath.Join(dir, "anthome")}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, body), "ivy.xml": planIvyXML})
+			writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+			writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
+			lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+			t.Cleanup(noClasspath)
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c := module(t, got, "ivy").Repositories[0].Client; c != tc.want {
+				t.Errorf("client %q, want %q", c, tc.want)
+			}
+		})
+	}
+}
+
+// -lib in an ANT_ARGS that ~/.antrc sets counts for Ant's class path, and
+// a line of the file jvmup cannot read is warned about (#115).
+func TestAntrcClassPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell rc file")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	write(t, home, map[string]string{".antrc": "ANT_ARGS=\"-lib " + filepath.Join(dir, "extra") + "\"\ncase x in *) ANT_OPTS=-Dx ;; esac\n"})
+	write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, `<target name="r">`+jdkDef+ivyUse+`</target>`), "ivy.xml": planIvyXML})
+	writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+	writeJar(t, filepath.Join(dir, "extra", "httpclient.jar"), httpClient...)
+	env := map[string]string{"HOME": home, "ANT_HOME": filepath.Join(dir, "anthome")}
+	lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+	t.Cleanup(noClasspath)
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// HttpClient on Ant's own class path, which the -lib adds, is found
+	// from Ivy's loader, whose parent that is.
+	if c := module(t, got, "ivy").Repositories[0].Client; c != model.ClientIvyHTTPClient {
+		t.Errorf("client %q", c)
+	}
+	warned := false
+	for _, w := range got.Warnings {
+		warned = warned || strings.Contains(w, "~/.antrc line 2")
+	}
+	if !warned {
+		t.Errorf("warnings %q", got.Warnings)
 	}
 }

@@ -1216,7 +1216,9 @@ own, and jvmup sends it the same way: see
   Ant's launcher (`Launcher.getJarArray` in Ant 1.10.15), the first Ivy
   winning: `CLASSPATH` (unless `ANT_ARGS` has `-noclasspath`), each `-lib`
   in `ANT_ARGS`, `~/.ant/lib` (unless `-nouserlib`), then `$ANT_HOME/lib`
-  (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
+  (`ANT_HOME`, else the folder of the `ant` on `PATH`), `ANT_ARGS`,
+  `ANT_HOME` and `CLASSPATH` as Ant's rc files leave them (see `ANT_OPTS`
+  under proxies below); a folder in `-lib`
   stands for the jars in it, a folder in `CLASSPATH` only for itself, as
   Ant's launcher reads them. When Ivy is in none of them, the
   `classpath`, `classpathref` or nested `<classpath>` of the
@@ -1245,7 +1247,10 @@ own, and jvmup sends it the same way: see
   path for every later one, so jvmup reads that first definition's, with
   the properties set when it runs; a `<javaresource loaderref>` never
   makes one, since Ant fails when the loader does not exist yet; with the
-  property `ant.reuse.loader` set a `classpathref` shares the loader
+  property `ant.reuse.loader` set, to any value, in the build, with `-D`
+  in `ANT_ARGS` or in the JVM's options (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS`; Ant makes system properties properties of the
+  build, and `-D` in `ANT_ARGS` wins over every other) a `classpathref` shares the loader
   `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
   `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
   `classpathref`, and XSLT's `<factory><attribute
@@ -2368,8 +2373,14 @@ jvmup uses the proxy the build tool would use:
   `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
-    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` set in
-    `~/.antrc` or `ant.conf` is not seen;
+    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` as the files
+    Ant's launcher runs first leave it: `/etc/ant.conf` (only without
+    `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
+    `~/.antrc` on Unix, `antrc_pre.bat` in `%HOME%`,
+    `%HOMEDRIVE%%HOMEPATH%` and `%USERPROFILE%` on Windows (the scripts of
+    Ant 1.10.15), read as Maven's rc files are, plain assignments only,
+    with a warning for a line jvmup cannot follow; `ant --noconfig` is not
+    seen;
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;

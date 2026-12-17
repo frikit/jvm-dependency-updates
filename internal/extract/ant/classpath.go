@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -45,13 +46,14 @@ const (
 //     not on Ant's own class path: Ant's class loaders ask their parent
 //     first, and Ivy looks HttpClient up from the loader that loaded it.
 //
-// -lib on the command line, ~/.antrc and ant.conf, and jars that the build
-// downloads before it resolves, are not seen.
+// ANT_ARGS, ANT_HOME and CLASSPATH are read as Ant's rc files leave them
+// (b.env). -lib on the command line, and jars that the build downloads
+// before it resolves, are not seen.
 func (b *build) ivyClient() string {
 	// In the launcher's order (Launcher.getJarArray in Ant 1.10.15):
 	// CLASSPATH, -lib, ~/.ant/lib, then $ANT_HOME/lib; the first Ivy wins.
 	var lib []string
-	args := strings.Fields(env("ANT_ARGS"))
+	args := strings.Fields(b.env("ANT_ARGS"))
 	userLib, classPath := true, true
 	for i, a := range args {
 		switch a {
@@ -67,13 +69,13 @@ func (b *build) ivyClient() string {
 	}
 	var core []string
 	if classPath {
-		core = append(core, pathEntries(launcherPath(env("CLASSPATH")), false)...)
+		core = append(core, pathEntries(launcherPath(b.env("CLASSPATH")), false)...)
 	}
 	core = append(core, lib...)
 	if h, err := userHome(); userLib && err == nil && h != "" {
 		core = append(core, jarsIn(filepath.Join(h, ".ant", "lib"))...)
 	}
-	if home := antHome(); home != "" {
+	if home := b.antHome(); home != "" {
 		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
 	}
 	var task []string
@@ -172,7 +174,20 @@ func clientName(client string) string {
 	return "the JDK's HTTP client"
 }
 
-func env(name string) string {
+// env is the environment variable name as Ant's launcher passes it on:
+// ANT_OPTS, ANT_ARGS, ANT_HOME and CLASSPATH as the files it runs first
+// leave them (metadata.AntGetenv) (#115).
+func (b *build) env(name string) string {
+	if b.getenv == nil {
+		var warnings []string
+		b.getenv, warnings = metadata.AntGetenv(processEnv, runtime.GOOS)
+		b.warnings = append(b.warnings, warnings...)
+	}
+	return b.getenv(name)
+}
+
+// processEnv is the environment jvmup runs in.
+func processEnv(name string) string {
 	v, _ := lookupEnv(name)
 	return v
 }
@@ -180,8 +195,8 @@ func env(name string) string {
 // antHome is ANT_HOME, else the installation of the ant on PATH: the
 // launcher script's parent folder, following links, or its libexec folder
 // (Homebrew installs a script that runs libexec/bin/ant). "" when unknown.
-func antHome() string {
-	if h := strings.TrimSpace(env("ANT_HOME")); h != "" {
+func (b *build) antHome() string {
+	if h := strings.TrimSpace(b.env("ANT_HOME")); h != "" {
 		return h
 	}
 	bin, err := lookPath("ant")

@@ -9,12 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -40,6 +43,19 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}, repoDefs: map[string]located{}, paths: map[string]located{}, basedir: root}
 	buildFile := filepath.Join(root, "build.xml")
+	// The -D options of ANT_ARGS are user properties, which win over every
+	// other; then the JVM's system properties (ANT_OPTS and the JVM's own
+	// variables), which Ant makes properties of the build too (Main and
+	// Project.setSystemProperties in Ant 1.10.15; observed with Ant 1.10.15:
+	// -Dant.reuse.loader in ANT_ARGS, in ANT_OPTS from ~/.antrc and in
+	// JAVA_TOOL_OPTIONS) (#115).
+	for _, kv := range antArgDefines(b.env("ANT_ARGS")) {
+		b.props.define(kv[0], kv[1])
+	}
+	system := metadata.AntSystemProperties(processEnv)
+	for _, k := range slices.Sorted(maps.Keys(system)) {
+		b.props.define(k, system[k])
+	}
 	b.props.define("basedir", root)
 	b.props.define("ant.file", buildFile)
 	if _, err := os.Stat(buildFile); err == nil {
@@ -97,6 +113,31 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
+// antArgDefines are the -D options of Ant's arguments args, in order, the
+// last of a name first: -Dname=value, or -Dname followed by the value
+// (Main.handleArgDefine in Ant 1.10.15).
+func antArgDefines(args string) [][2]string {
+	words := strings.Fields(args)
+	var out [][2]string
+	for i := 0; i < len(words); i++ {
+		name, ok := strings.CutPrefix(words[i], "-D")
+		if !ok {
+			continue
+		}
+		var value string
+		if k, v, found := strings.Cut(name, "="); found && k != "" {
+			name, value = k, v
+		} else if i+1 < len(words) {
+			i++
+			value = words[i]
+		} else {
+			continue
+		}
+		out = append([][2]string{{name, value}}, out...)
+	}
+	return out
+}
+
 func dedupe(repos []model.Repository) []model.Repository {
 	var out []model.Repository
 	for _, r := range repos {
@@ -145,6 +186,8 @@ type build struct {
 	seq map[*node]int
 	// ivyNames caches ivyTaskNames.
 	ivyNames map[taskName]bool
+	// getenv caches env.
+	getenv func(string) string
 }
 
 type located struct {
