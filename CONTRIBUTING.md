@@ -50,6 +50,13 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
 
 * Unit tests use local `httptest` servers for repositories; never call the
   real internet from a unit test.
+* Your own Bazel and Bazelisk settings stay out of the Bazel tests: the
+  `TestMain` of `internal/metadata` and `internal/extract/bazel` clears
+  `USE_BAZEL_VERSION`, `USE_BAZEL_FALLBACK_VERSION`, `BAZELRC` and
+  `NETRC`, and `testcache.TempRoot` moves the temp folder into a new one
+  holding an empty `.bazelversion` and `.bazeliskrc`, so a test workspace
+  in `t.TempDir()` never finds one of yours in a folder above it. The
+  Bazel extractor's tests also get an empty home folder.
 * Integration tests are skipped unless `JVMUP_INTEGRATION=1`. They need the
   build tools on `PATH` and download dependencies on first run. The variable
   is for this repository's tests only; the binary does not read it.
