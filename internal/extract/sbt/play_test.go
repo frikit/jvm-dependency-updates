@@ -38,6 +38,13 @@ func TestPlayReferences(t *testing.T) {
 		{"after an escaped character", "val q = '\\''\nval v = PlayVersion.current", []string{"current"}},
 		{"after an escaped quote", `val s = "a\"b"; val v = PlayVersion.current`, []string{"current"}},
 		{"other object", "MyVersion.pekkoVersion", nil},
+		{"renamed object", "import play.core.{PlayVersion => PV}\nval v = PV.pekkoVersion", []string{"pekkoVersion"}},
+		{"renamed object among others", "import _root_.play.core.{BuildLink, PlayVersion => PV}\nval v = PV . current", []string{"current"}},
+		{"Scala 3 renamed object", "import play.core.PlayVersion as PV\nval v = PV.pekkoHttpVersion", []string{"pekkoHttpVersion"}},
+		{"Scala 3 renamed object in braces", "import play.core.{PlayVersion as PV}\nval v = PV.current", []string{"current"}},
+		{"Scala 3 renamed member", "import play.core.PlayVersion.{pekkoVersion as pv}", []string{"pekkoVersion"}},
+		{"object imported, not renamed", "import play.core.{PlayVersion, BuildLink}\nval v = BuildLink.current", nil},
+		{"renamed object, other member", "import play.core.{PlayVersion => PV}\nval v = PV.other", nil},
 		{"unknown member", "PlayVersion.other", nil},
 		{"unterminated comment", "PlayVersion.current /* PlayVersion.pekkoVersion", []string{"current"}},
 		{"unterminated string", "PlayVersion.current \"\"\" PlayVersion.pekkoVersion", []string{"current"}},
@@ -75,12 +82,14 @@ func TestPlayGoverns(t *testing.T) {
 		{"pekkoHttpVersion", "org.apache.pekko", "pekko-http-core", true},
 		{"pekkoHttpVersion", "org.apache.pekko", "pekko-parsing", true},
 		{"pekkoHttpVersion", "org.apache.pekko", "pekko-stream", false},
-		{"pekkoHttpVersion", "org.apache.pekko", "pekko-httpx", false},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-http2-support", true},
+		{"pekkoHttpVersion", "org.apache.pekko", "pekko-connectors-http", false},
 		{"akkaVersion", "com.typesafe.akka", "akka-actor", true},
 		{"akkaVersion", "com.typesafe.akka", "akka-camel", true},
 		{"akkaVersion", "com.typesafe.akka", "akka-http", false},
 		{"akkaVersion", "com.typesafe.akka", "akka-stream-kafka", false},
 		{"akkaHttpVersion", "com.typesafe.akka", "akka-http-spray-json", true},
+		{"akkaHttpVersion", "com.typesafe.akka", "akka-http2-support", true},
 		{"akkaHttpVersion", "org.apache.pekko", "akka-http", false},
 		{"current", "org.playframework", "play-guice", true},
 		{"current", "org.playframework", "play", true},
@@ -230,6 +239,18 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 		if owner != "" {
 			t.Errorf("empty constant: %s managed by %q", a, owner)
 		}
+	}
+
+	// A module the sources also pin with a literal of the same version
+	// keeps its own version, wherever the constant is used.
+	raw = playRaw(t)
+	p = toModel("/b", raw)
+	markPlayManaged(p, "/b", raw, []string{
+		`libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`,
+		"libraryDependencies += \"org.apache.pekko\" %% \"pekko-testkit\"  %  \"1.0.3\" % Test // \"pekko-stream\" % \"1.0.3\"",
+	})
+	if got := managedBy(p.Modules[0]); got["pekko-testkit_3"] != "" || got["pekko-stream_3"] == "" {
+		t.Errorf("literal pin: %v", got)
 	}
 
 	// A version owned elsewhere keeps its owner.

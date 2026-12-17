@@ -739,7 +739,7 @@ org.apache.pekko:pekko-stream [compile]  1.0.3  plugin org.playframework:sbt-plu
 ```
 
 sbt only shows the value, so jvmup reads the constants from the
-meta-build and marks a dependency when both hold:
+meta-build and marks a dependency when all of these hold:
 
 * its version equals the constant, and the constant is the version of its
   module: `current` for the `play` and `play-*` modules of
@@ -751,14 +751,21 @@ meta-build and marks a dependency when both hold:
   `pekko-stream`, `pekko-testkit`, `pekko-cluster-*`, ...; not Pekko HTTP,
   Management, Connectors, gRPC, Projection or the persistence plugins);
   `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
-  and `*-parsing`;
+  (`-http2-support` too) and `*-parsing`;
 * the build's sources name the constant outside comments and string
-  literals: `PlayVersion.pekkoVersion`, an import of it
+  literals: `PlayVersion.pekkoVersion`, the same through a renamed object
+  (`import play.core.{PlayVersion => PV}`, Scala 3 `as`), an import of it
   (`import play.core.PlayVersion.{pekkoVersion => v}`), or the name after
-  `import play.core.PlayVersion._`. The sources are the root build's
-  `.sbt` files, `project/` (`.sbt` and `.scala`, without `target`) and the
-  `.sbt` files of each project's folder. A `val` that holds the constant
-  counts, since the constant is named where it is set.
+  `import play.core.PlayVersion._`;
+* the sources do not also pin the module with a literal of that version
+  (`"pekko-testkit" % "1.0.3"`): that version is the build's own.
+
+The sources are the root build's `.sbt` files, `project/` (`.sbt` and
+`.scala`, without `target`) and the `.sbt` files of each project's folder.
+A `val` that holds the constant counts, since the constant is named where
+it is set. The check is per build, not per declaration: another module of
+the same family at the constant's version, set by an expression jvmup
+cannot follow, is marked too.
 
 A literal version that happens to equal a constant in a build that never
 names it stays checked. So do the versions the plugin adds itself, and the

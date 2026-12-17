@@ -69,11 +69,12 @@ func playGoverns(constant, group, name string) bool {
 	case "pekkoVersion":
 		return group == "org.apache.pekko" && slices.Contains(pekkoCore, strings.TrimPrefix(name, "pekko-")) && strings.HasPrefix(name, "pekko-")
 	case "pekkoHttpVersion":
-		return group == "org.apache.pekko" && (family(name, "pekko-http") || name == "pekko-parsing")
+		// pekko-http, pekko-http-core, pekko-http2-support, ...
+		return group == "org.apache.pekko" && (strings.HasPrefix(name, "pekko-http") || name == "pekko-parsing")
 	case "akkaVersion":
 		return group == "com.typesafe.akka" && slices.Contains(akkaCore, strings.TrimPrefix(name, "akka-")) && strings.HasPrefix(name, "akka-")
 	case "akkaHttpVersion":
-		return group == "com.typesafe.akka" && (family(name, "akka-http") || name == "akka-parsing")
+		return group == "com.typesafe.akka" && (strings.HasPrefix(name, "akka-http") || name == "akka-parsing")
 	case "jettyAlpnAgentVersion":
 		return group == "org.mortbay.jetty.alpn" && name == "jetty-alpn-agent"
 	}
@@ -88,6 +89,23 @@ var playImport = regexp.MustCompile(`\bimport\s+(?:_root_\s*\.\s*)?play\s*\.\s*c
 // playMember matches a member of PlayVersion named through the object.
 var playMember = regexp.MustCompile(`\bPlayVersion\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)`)
 
+// playAlias matches an import that renames the object:
+// play.core.{PlayVersion => PV} or play.core.PlayVersion as PV (Scala 3).
+var playAlias = regexp.MustCompile(`\bimport\s+(?:_root_\s*\.\s*)?play\s*\.\s*core\s*\.\s*(?:\{([^}]*)\}|PlayVersion\s+as\s+([A-Za-z_][A-Za-z0-9_]*))`)
+
+// renamed splits a selector of an import ("a => b", "a as b", "a") into
+// the name it imports and the name it gives.
+func renamed(part string) (from, to string) {
+	part = strings.TrimSpace(part)
+	if a, b, ok := strings.Cut(part, "=>"); ok {
+		return strings.TrimSpace(a), strings.TrimSpace(b)
+	}
+	if f := strings.Fields(part); len(f) == 3 && f[1] == "as" {
+		return f[0], f[2]
+	}
+	return part, part
+}
+
 var scalaIdent = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 
 // playReferences returns the PlayVersion constants among names that the
@@ -100,6 +118,23 @@ func playReferences(src string, names []string) map[string]bool {
 	for _, m := range playMember.FindAllStringSubmatch(code, -1) {
 		refs[m[1]] = true
 	}
+	for _, m := range playAlias.FindAllStringSubmatch(code, -1) {
+		var aliases []string
+		if m[2] != "" {
+			aliases = append(aliases, m[2])
+		}
+		for _, part := range strings.Split(m[1], ",") {
+			if from, to := renamed(part); from == "PlayVersion" && to != "PlayVersion" && to != "_" {
+				aliases = append(aliases, to)
+			}
+		}
+		for _, a := range aliases {
+			member := regexp.MustCompile(`\b` + regexp.QuoteMeta(a) + `\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)`)
+			for _, mm := range member.FindAllStringSubmatch(code, -1) {
+				refs[mm[1]] = true
+			}
+		}
+	}
 	words := map[string]bool{}
 	wildcard := false
 	for _, m := range playImport.FindAllStringSubmatch(code, -1) {
@@ -107,10 +142,9 @@ func playReferences(src string, names []string) map[string]bool {
 		case sel == "_" || sel == "*":
 			wildcard = true
 		case strings.HasPrefix(sel, "{"):
-			// The names before any "=>": {pekkoVersion => pv, current}.
+			// The names imported: {pekkoVersion => pv, current as c}.
 			for _, part := range strings.Split(strings.Trim(sel, "{}"), ",") {
-				name, _, _ := strings.Cut(part, "=>")
-				if name = strings.TrimSpace(name); name == "_" || name == "*" {
+				if name, _ := renamed(part); name == "_" || name == "*" {
 					wildcard = true
 				} else {
 					refs[name] = true
@@ -138,11 +172,15 @@ func playReferences(src string, names []string) map[string]bool {
 // Scala) and the text of its literals: a string becomes "" and a
 // character ' '. An interpolated string (s"...", f"...") is kept whole, as
 // ${...} in it is code.
-func scalaCode(src string) string {
+func scalaCode(src string) string { return scalaSource(src, false) }
+
+// scalaSource is scalaCode, or with keepLiterals src without its comments
+// only.
+func scalaSource(src string, keepLiterals bool) string {
 	var b strings.Builder
 	// literal writes src[i:end], a string literal, or "" for it.
 	literal := func(i, end int) {
-		if i > 0 && (src[i-1] == '_' || unicode.IsLetter(rune(src[i-1])) || unicode.IsDigit(rune(src[i-1]))) {
+		if keepLiterals || i > 0 && (src[i-1] == '_' || unicode.IsLetter(rune(src[i-1])) || unicode.IsDigit(rune(src[i-1]))) {
 			b.WriteString(src[i:end])
 		} else {
 			b.WriteString(`""`)
@@ -185,7 +223,11 @@ func scalaCode(src string) string {
 					j++
 				}
 			}
-			b.WriteString("' '")
+			if keepLiterals {
+				b.WriteString(src[i:min(j+1, len(src))])
+			} else {
+				b.WriteString("' '")
+			}
 			i = min(j+1, len(src))
 		case strings.HasPrefix(src[i:], "//"):
 			j := strings.IndexByte(src[i:], '\n')
@@ -283,7 +325,9 @@ func playPlugin(raw *rawExport) string {
 
 // markPlayManaged sets managedBy on the dependencies of the root build's
 // projects (p's first modules, in raw's order) whose version follows a
-// PlayVersion constant; sources are the build's definition files.
+// PlayVersion constant; sources are the build's definition files. A module
+// that the sources also pin to the same version with a literal
+// ("pekko-testkit" % "1.0.3") is left alone: that version is the build's.
 func markPlayManaged(p *model.Project, dir string, raw *rawExport, sources []string) {
 	constants := raw.Meta.PlayVersion
 	if len(constants) == 0 {
@@ -305,6 +349,14 @@ func markPlayManaged(p *model.Project, dir string, raw *rawExport, sources []str
 	if len(referenced) == 0 {
 		return
 	}
+	var withLiterals []string
+	for _, src := range sources {
+		withLiterals = append(withLiterals, scalaSource(src, true))
+	}
+	pinned := func(name, v string) bool {
+		pin := regexp.MustCompile(`"` + regexp.QuoteMeta(name) + `"\s*%\s*"` + regexp.QuoteMeta(v) + `"`)
+		return slices.ContainsFunc(withLiterals, pin.MatchString)
+	}
 	plugin := playPlugin(raw)
 	root := rootBuild(dir, raw)
 	mark := func(d *model.Dependency) {
@@ -313,7 +365,7 @@ func markPlayManaged(p *model.Project, dir string, raw *rawExport, sources []str
 		}
 		name := cmp.Or(d.Name, d.Artifact)
 		for _, n := range names {
-			if referenced[n] && d.Version == constants[n] && playGoverns(n, d.Group, name) {
+			if referenced[n] && d.Version == constants[n] && playGoverns(n, d.Group, name) && !pinned(name, d.Version) {
 				if plugin != "" {
 					d.ManagedBy = "plugin " + plugin + " (play.core.PlayVersion." + n + ")"
 				} else {
