@@ -53,6 +53,13 @@ func owned(dir string, _ os.FileInfo) bool {
 	if err != nil || home == "" {
 		return false
 	}
+	// Long names for short ones (RUNNER~1), and links resolved.
+	if home, err = filepath.EvalSymlinks(home); err != nil {
+		return false
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return false
+	}
 	rel, err := filepath.Rel(home, dir)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
