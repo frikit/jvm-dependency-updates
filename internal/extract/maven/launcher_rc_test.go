@@ -109,3 +109,18 @@ func TestCommandLinkToInstallation(t *testing.T) {
 		t.Errorf("build config %+v, want the command kept", b)
 	}
 }
+
+// The lookups learn the Java version mvn -v reported, as Java 8 ignores
+// JDK_JAVA_OPTIONS (#110).
+func TestBuildConfigJavaVersion(t *testing.T) {
+	root := t.TempDir()
+	rt := &mavenRuntime{version: "3.9.16", javaVersion: "1.8.0_514", javaHome: filepath.Join(root, "jdk", "jre")}
+	if b := buildConfig(nil, rt, root, "mvn"); b == nil || b.MavenJavaVersion != "1.8.0_514" || b.ProxyProperties["java.home"] != rt.javaHome {
+		t.Errorf("build config %+v", b)
+	}
+	t.Setenv("JAVA_HOME", "")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	if b := buildConfig(nil, nil, root, "mvn"); b != nil && b.MavenJavaVersion != "" {
+		t.Errorf("without mvn -v: %q", b.MavenJavaVersion)
+	}
+}

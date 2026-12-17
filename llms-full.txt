@@ -3622,7 +3622,8 @@ jvmup uses the proxy the build tool would use:
 
   The proxy properties and the transport settings are read from
   `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (which the `java` launcher of
-  JDK 9 and later puts before its command line), `.mvn/jvm.config`,
+  JDK 9 and later puts before its command line; see
+  [Java 8](#maven-on-java-8)), `.mvn/jvm.config`,
   `MAVEN_OPTS`, `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
   last two as system properties before it resolves anything (checked with
   Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies). The
@@ -4490,6 +4491,16 @@ where Maven's session does: the properties of the active settings
 profiles, then `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`
 and `MAVEN_OPTS`, then the `-D` options of `.mvn/maven.config` and
 `MAVEN_ARGS` (Maven 3.9 and later), a later one winning.
+
+<a id="maven-on-java-8"></a>**Maven on Java 8.** The `java` launcher of
+Java 8 ignores `JDK_JAVA_OPTIONS`, so a Maven that runs on Java 8 takes
+none of these options, proxies or the transport from there; jvmup does
+the same (observed with Zulu 8u514 and Maven 3.9.16: a retry count of 0
+in `JDK_JAVA_OPTIONS` leaves 4 requests for a closed connection, in
+`JAVA_TOOL_OPTIONS` 1). jvmup takes the Java version from `mvn -v`, else
+from the `release` file of the JDK in `JAVA_HOME` (as Maven's rc files
+leave it). When neither tells, for example with a Maven wrapper whose
+version is pinned and no `JAVA_HOME`, it takes Java 9 or later.
 
 Wagon reads the system properties `maven.wagon.http.retryHandler.count`
 (3, read as `Integer.getInteger` does: `0x1` and `010` are numbers too) and

@@ -86,6 +86,10 @@ type BuildConfig struct {
 	// or --command's), "" when not known. With MavenHome it names the
 	// Maven whose rc files set MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME.
 	MavenCommand string
+	// MavenJavaVersion is the version of the Java the Maven build ran on,
+	// as mvn -v said it (java.version: "1.8.0_402", "21.0.5"), "" when
+	// not known. Java 8 ignores JDK_JAVA_OPTIONS.
+	MavenJavaVersion string
 	// RulesJVMExternal is the rules_jvm_external version a Bazel build
 	// names in MODULE.bazel or WORKSPACE, "" when it is not known. It
 	// decides the proxies and mirrors of the lookups. BazelResolvers names,

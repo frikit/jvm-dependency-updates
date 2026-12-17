@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -750,6 +751,68 @@ func TestMavenJDKJavaOptions(t *testing.T) {
 			t.Errorf("%s: resolver property %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+// The java launcher of Java 8 ignores JDK_JAVA_OPTIONS: on it, Maven's
+// retries, proxies and transport take nothing from there (observed with
+// Zulu 8u514 and Maven 3.9.16: a retry count of 0 there leaves 4 requests
+// for a closed connection; in JAVA_TOOL_OPTIONS, or on JDK 21, 1). The
+// Java version is what mvn -v said, else the release file of the JDK
+// (#110).
+func TestMavenJDKJavaOptionsOnJava8(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("JDK_JAVA_OPTIONS", "-Daether.connector.http.retryHandler.count=0")
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	close5 := []string{"close", "close", "close", "close", "close"}
+	jdk := func(version string, jre bool) string {
+		home := t.TempDir()
+		writeFiles(t, home, map[string]string{"release": "JAVA_VERSION=\"" + version + "\"\nIMPLEMENTOR=\"Example\"\n"})
+		if jre {
+			return filepath.Join(home, "jre")
+		}
+		return home
+	}
+	for _, tc := range []struct {
+		name     string
+		build    *model.BuildConfig
+		requests int
+	}{
+		{"Java 8, from mvn -v", &model.BuildConfig{MavenJavaVersion: "1.8.0_514"}, 4},
+		{"Java 21, from mvn -v", &model.BuildConfig{MavenJavaVersion: "21.0.13.1"}, 1},
+		{"Java 8, from its release file", &model.BuildConfig{ProxyProperties: model.JVMProperties{"java.home": jdk("1.8.0_514", true)}}, 4},
+		{"Java 11, from its release file", &model.BuildConfig{ProxyProperties: model.JVMProperties{"java.home": jdk("11.0.25", false)}}, 1},
+		{"mvn -v wins", &model.BuildConfig{MavenJavaVersion: "17.0.2", ProxyProperties: model.JVMProperties{"java.home": jdk("1.8.0_514", false)}}, 1},
+		{"unknown: as a current Java", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			srv, count := actionServer(t, close5)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.9.16", Build: tc.build})
+			c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+			if n := count(path); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+	t.Run("JAVA_TOOL_OPTIONS still counts", func(t *testing.T) {
+		fakeRetryClock(t)
+		t.Setenv("JAVA_TOOL_OPTIONS", "-Daether.connector.http.retryHandler.count=0")
+		srv, count := actionServer(t, close5)
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.9.16", Build: &model.BuildConfig{MavenJavaVersion: "1.8.0_514"}})
+		c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+		if n := count(path); n != 1 {
+			t.Errorf("%d requests, want 1", n)
+		}
+	})
+	t.Run("the transport", func(t *testing.T) {
+		t.Setenv("JDK_JAVA_OPTIONS", "-Dmaven.resolver.transport=wagon")
+		s, err := readSettings(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.9.16", Build: &model.BuildConfig{MavenJavaVersion: "1.8.0_514"}})
+		if err != nil || s.mavenTransport.kind != transportNative {
+			t.Errorf("transport %d (%v), want the native one", s.mavenTransport.kind, err)
+		}
+	})
 }
 
 // Over TLS, where the connection may be HTTP/2, net/http's own re-send on a

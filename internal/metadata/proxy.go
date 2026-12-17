@@ -494,7 +494,8 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
 // JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher of JDK 9
-// and later puts before its command line), .mvn/jvm.config, then
+// and later puts before its command line; not when env says Maven runs
+// on Java 8, javaReadsJDKOptions), .mvn/jvm.config, then
 // MAVEN_OPTS, a later one winning (the mvn script puts jvm.config before
 // MAVEN_OPTS; the order observed with Maven 3.10.3 on JDK 21, through
 // -Daether.transport.http.retryHandler.count in each). Maven then sets the
@@ -507,7 +508,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
+	if javaReadsJDKOptions(env.java) {
+		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
+	}
 	if text, ok := jvmConfig(dir, env); ok {
 		addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")
 	}
