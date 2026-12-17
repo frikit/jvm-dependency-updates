@@ -288,6 +288,11 @@ func summarize(p *model.Project) []string {
 // that exist are asked for in one showNamed call, and build plugins come
 // from the meta-build.
 func TestExtractWithFakeMill(t *testing.T) {
+	// The calls below are in the Unix order; TestExtractThroughMillBat and
+	// TestTaskArgs cover the Windows one.
+	saved := hostOS
+	hostOS = "linux"
+	t.Cleanup(func() { hostOS = saved })
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
 	bin, calls := scripted(t, map[string]string{
