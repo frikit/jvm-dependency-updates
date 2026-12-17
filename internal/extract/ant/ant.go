@@ -118,8 +118,10 @@ type build struct {
 	ivySettings string
 	warnings    []string
 	// taskdefs are the <taskdef>, <typedef>, <componentdef> and
-	// <scriptdef> elements (each may make a shared loader), paths the <path>
-	// elements by id: they give Ivy's class path (ivyClient).
+	// <scriptdef> elements, and the other elements that may make a shared
+	// loader (the script components and XSLT's classloaderforpath, see
+	// loaderKey); paths the <path> elements by id: they give Ivy's class
+	// path (ivyClient).
 	taskdefs []located
 	paths    map[string]located
 	// basedir is the folder Ant resolves a task's file names against: the
@@ -181,6 +183,10 @@ func (b *build) walk(file string, n *node) error {
 			if c.parent.name != "project" && c.parent.name != "target" {
 				break // e.g. <ant><property> passes a value to a sub-build
 			}
+			// One in a target is set when the target runs (props.ran).
+			if c.parent.name == "target" {
+				b.props.in, b.props.at = c.parent, c.offset
+			}
 			if f := c.attr("file"); f != "" {
 				f, _ = b.props.expand(f)
 				b.props.addFile(resolvePath(file, f))
@@ -193,6 +199,7 @@ func (b *build) walk(file string, n *node) error {
 				v, _ = b.props.expandExact(v)
 				b.props.define(name, v)
 			}
+			b.props.in, b.props.at = nil, 0
 			continue
 		case "import", "include":
 			if f := c.attr("file"); f != "" && c.parent.name == "project" {
@@ -259,6 +266,17 @@ func (b *build) walk(file string, n *node) error {
 			continue
 		case "taskdef", "typedef", "componentdef", "scriptdef":
 			b.taskdefs = append(b.taskdefs, located{file, c})
+		case "script", "scriptcondition", "scriptselector", "scriptmapper", "scriptfilter":
+			// They make the loader of their classpathref under
+			// ant.reuse.loader when they run (loaderKey) (#97).
+			if c.attr("classpathref") != "" {
+				b.taskdefs = append(b.taskdefs, located{file, c})
+			}
+		case "attribute":
+			// <xslt><factory><attribute classloaderforpath="id"> too.
+			if c.attr("classloaderforpath") != "" && c.parent.name == "factory" {
+				b.taskdefs = append(b.taskdefs, located{file, c})
+			}
 		case "path":
 			if id := c.attr("id"); id != "" {
 				b.paths[id] = located{file, c}

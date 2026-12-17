@@ -15,15 +15,37 @@ import (
 // immutable, so the first definition wins.
 type props struct {
 	sources []propSource
+	// in and at are where the properties being defined come from: the
+	// <target> that holds their <property> (nil outside targets) and its
+	// place in that target's file.
+	in *node
+	at int64
 }
 
 type propSource struct {
 	name, value string
 	file        []byte // a whole .properties file when non-nil
+	// target and at are where it was defined (props.in and props.at): a
+	// property set in a target exists only once the target ran.
+	target *node
+	at     int64
 }
 
 func (p *props) define(name, value string) {
-	p.sources = append(p.sources, propSource{name: name, value: value})
+	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at})
+}
+
+// ran returns the properties set once the targets ran says ran have run,
+// and, of target in, those set before at: those set outside targets, and
+// in a target only once it runs, up to where it is (#97).
+func (p *props) ran(ran map[*node]bool, in *node, at int64) *props {
+	q := &props{}
+	for _, s := range p.sources {
+		if s.target == nil || ran[s.target] || s.target == in && s.at < at {
+			q.sources = append(q.sources, s)
+		}
+	}
+	return q
 }
 
 // replace changes the value of a property defined before, such as basedir.
@@ -61,7 +83,7 @@ func (p *props) addFile(path string) {
 	if data, err := os.ReadFile(path); err == nil {
 		// Ant's <property file> and Ivy's <properties file> load it from an
 		// InputStream: ISO-8859-1.
-		p.sources = append(p.sources, propSource{file: []byte(javaprops.Latin1(data))})
+		p.sources = append(p.sources, propSource{file: []byte(javaprops.Latin1(data)), target: p.in, at: p.at})
 	}
 }
 

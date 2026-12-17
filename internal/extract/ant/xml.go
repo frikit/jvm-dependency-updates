@@ -20,6 +20,9 @@ type node struct {
 	children    []*node
 	parent      *node
 	line        int
+	// offset is where the element starts in its file: the order of
+	// elements within one file.
+	offset int64
 }
 
 func (n *node) attr(name string) string { return n.attrs[name] }
@@ -89,7 +92,7 @@ func readXML(file string) (*node, error) {
 			if i := bytes.IndexByte(data[off:], '<'); i >= 0 {
 				start += int64(i)
 			}
-			n := &node{space: t.Name.Space, name: t.Name.Local, parent: cur, attrs: map[string]string{}, line: lineAt(start)}
+			n := &node{space: t.Name.Space, name: t.Name.Local, parent: cur, attrs: map[string]string{}, line: lineAt(start), offset: start}
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 					continue

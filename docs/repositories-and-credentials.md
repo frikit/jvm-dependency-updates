@@ -1119,23 +1119,33 @@ own, and jvmup sends it the same way: see
   Ant's launcher reads them. When Ivy is in none of them, the
   `classpath`, `classpathref` or nested `<classpath>` of the
   `<taskdef>` or `<typedef>` in `build.xml` and its imports that defines
-  Ivy's resolve task is read too (each definition has a class loader of
+  Ivy's resolve task is read too. Definitions run as Ant runs them:
+  those outside targets first (also in a top-level `<sequential>`), then
+  those in targets as Ant runs the targets: each target's `depends`
+  first, left to right and depth first, and only targets that run, those
+  the default target runs when it runs a target that uses an Ivy task,
+  else those the first target that uses an Ivy task runs, up to the first
+  Ivy task, skipping a target whose `if` or `unless` does not hold with
+  the properties set outside targets and in the targets that ran before
+  it (an imported target that the main file overrides is not run; an
+  included file's targets carry its prefix, nested includes both,
+  `outer.inner.name`). Of the definitions that run, the last one counts,
+  since it replaces the tasks an earlier one defined; one in a target that
+  does not run counts for nothing. Each definition has a class loader of
   its own unless they share a `loaderref`; a shared loader is made by the
-  first definition that names it, also a `<typedef>`, `<componentdef>` or
-  `<scriptdef>` of another library, and keeps that definition's class path
-  for every later one, so jvmup reads that first definition's; those
-  outside targets run first (also in a top-level `<sequential>`), then
-  those in targets as Ant runs the
-  targets: each target's `depends` first, left to right and depth first,
-  and only targets that run, those the default target runs when it runs
-  Ivy's definition, else those the first target that uses an Ivy task
-  runs, else Ivy's own target and its `depends`, skipping a target whose
-  `if` or `unless` does not hold (an imported target that the main file
-  overrides is not run; an included file's targets carry its prefix,
-  nested includes both, `outer.inner.name`); a
-  `<javaresource loaderref>` never makes one, since Ant fails when the
-  loader does not exist yet; with the property `ant.reuse.loader` set
-  a `classpathref` shares the loader `ant.loader.<path id>`; when the
+  first definition that runs with it, also a `<typedef>`, `<componentdef>`
+  or `<scriptdef>` of another library, and keeps that definition's class
+  path for every later one, so jvmup reads that first definition's, with
+  the properties set when it runs; a `<javaresource loaderref>` never
+  makes one, since Ant fails when the loader does not exist yet; with the
+  property `ant.reuse.loader` set a `classpathref` shares the loader
+  `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
+  `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
+  `classpathref`, and XSLT's `<factory><attribute
+  classloaderforpath="id">`, also make when they run. A definition with
+  the same `loaderref` in a target Ant does not run by default, whose
+  class path would give Ivy the other client, gets a warning: run by name
+  first (`ant other …`), it makes the loader. When the
   definition that makes the loader has no Ivy on its class path and Ant's
   own class path has none either, nor a jar's manifest `Class-Path`, Ant
   cannot define the Ivy tasks ("failed to create task or type") and jvmup

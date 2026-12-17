@@ -206,48 +206,168 @@ func (b *build) enclosingTarget(n *node) *target {
 	return nil
 }
 
-// loaderMaker is the definition that makes the class loader kept under
-// key, which Ivy's definition ivy uses: the first that runs with that key,
-// whatever it defines, since Ant reuses a loader once it exists and ignores
-// the class path of every later definition
-// (ClasspathUtils.getClassLoaderForPath in Ant 1.10.15) (#54). Definitions
-// outside targets run first, as Ant reads the files. Those in targets run
-// as Ant runs the targets (#70): jvmup takes the targets that run up to
-// ivy's, in order (runOrder), from the project's default target when that
-// runs ivy's target, else from the first target that uses an Ivy task and
-// runs it, else from ivy's target, and in each target that runs (its if
-// and unless hold) the definitions in the order they are written.
-// A target that does not run that way makes no loader, though running it
-// first by name would (observed with Ant 1.10.15 and Ivy 2.5.3). A
-// <javaresource loaderref> never makes one: Ant fails when its loader does
-// not exist yet (AbstractClasspathResource.getClassLoader; observed with
-// Ant 1.10.15: "Reference shared not found.").
-func (b *build) loaderMaker(key string, ivy located) located {
-	for _, t := range b.taskdefs {
-		if topLevel(t.n) && b.loaderKey(t.n) == key {
-			return t
-		}
-	}
-	own := b.enclosingTarget(ivy.n)
-	if own == nil {
-		return ivy
+// plan is what Ant runs by default up to the first Ivy task, as far as it
+// decides Ivy's class loader: steps are the definitions and other loader
+// makers (build.taskdefs) that run, in the order they run, each with the
+// properties set by then; order the targets in the order Ant runs them; ivy
+// the step of the Ivy definition the first Ivy task gets.
+type plan struct {
+	steps []step
+	order []*target
+	ivy   int
+}
+
+type step struct {
+	located
+	props *props
+}
+
+// plan finds what runs (#70, #97). Definitions outside targets run first,
+// as Ant reads the files. Those in targets run as Ant runs the targets:
+// jvmup takes the targets that run up to the first that uses an Ivy task,
+// in order (runOrder), from the project's default target when that runs
+// such a target, else from the first target that uses one; in each target
+// that runs (its if and unless hold, with the properties set outside
+// targets and in the targets that ran before it) the definitions in the
+// order they are written, in the first that uses an Ivy task those before
+// that task. A later definition of a task replaces an earlier one, so Ivy's
+// definition is the last that runs among those that define Ivy's resolve
+// task, else among those that define an Ivy task. Observed with Ant 1.10.15
+// and Ivy 2.5.3: a definition in a target that does not run makes nothing,
+// and an if that a property of such a target would hold does not hold.
+// When no Ivy definition runs that way, the first in the files counts, run
+// from its own target.
+func (b *build) plan() (plan, bool) {
+	ivyTargets := b.ivyTargets()
+	roots := ivyTargets
+	if t := b.targets[b.defaultTarget]; t != nil {
+		roots = append([]*target{t}, roots...)
 	}
 	var order []*target
-	for _, root := range append([]*target{b.targets[b.defaultTarget]}, append(b.ivyTargets(), own)...) {
-		if order = b.runOrder(root); slices.Contains(order, own) {
+	for _, r := range roots {
+		o := b.runOrder(r)
+		if slices.ContainsFunc(o, func(t *target) bool { return slices.Contains(ivyTargets, t) }) {
+			order = o
 			break
 		}
 	}
-	// Ivy's own target is always scanned and holds ivy, which has key.
-	for _, t := range order {
-		if !b.holds(t.n) && t != own {
-			continue
-		}
-		for _, d := range b.taskdefs {
-			if b.enclosingTarget(d.n) == t && b.loaderKey(d.n) == key {
-				return d
+	if pl, ok := b.planFor(order, ivyTargets); ok {
+		return pl, true
+	}
+	first := -1
+	for i, d := range b.taskdefs {
+		if ivy, resolve := ivyDefinition(d.n); ivy && first < 0 || resolve {
+			if first = i; resolve {
+				break
 			}
 		}
 	}
-	return ivy
+	if first < 0 {
+		return plan{}, false
+	}
+	d := b.taskdefs[first]
+	if own := b.enclosingTarget(d.n); own != nil {
+		if pl, ok := b.planFor(b.runOrder(own), nil); ok {
+			return pl, true
+		}
+	}
+	return plan{steps: []step{{d, b.props}}}, true
+}
+
+// planFor is the plan of the targets order; the first of ivyTargets in it
+// ends it.
+func (b *build) planFor(order, ivyTargets []*target) (plan, bool) {
+	pl := plan{order: order, ivy: -1}
+	ran := map[*node]bool{}
+	add := func(d located, in *node) {
+		pl.steps = append(pl.steps, step{d, b.props.ran(ran, in, d.n.offset)})
+	}
+	for _, d := range b.taskdefs {
+		if topLevel(d.n) {
+			add(d, nil)
+		}
+	}
+	for _, t := range order {
+		if !holds(t.n, b.props.ran(ran, nil, 0)) {
+			continue
+		}
+		stop := int64(-1)
+		if slices.Contains(ivyTargets, t) {
+			stop = firstIvyTask(t.n)
+		}
+		for _, d := range b.taskdefs {
+			if b.enclosingTarget(d.n) == t && (stop < 0 || d.n.offset < stop) {
+				add(d, t.n)
+			}
+		}
+		ran[t.n] = true
+		if stop >= 0 {
+			break
+		}
+	}
+	resolve := -1
+	for i, st := range pl.steps {
+		if ivy, r := ivyDefinition(st.n); ivy {
+			pl.ivy = i
+			if r {
+				resolve = i
+			}
+		}
+	}
+	if resolve >= 0 {
+		pl.ivy = resolve
+	}
+	return pl, pl.ivy >= 0
+}
+
+// firstIvyTask is where the first Ivy task in n starts.
+func firstIvyTask(n *node) int64 {
+	for _, c := range n.children {
+		if ivyNamespace(c) || c.attr("inline") == "true" {
+			return c.offset
+		}
+		if at := firstIvyTask(c); at >= 0 {
+			return at
+		}
+	}
+	return -1
+}
+
+// maker is the step that makes the class loader kept under key, which
+// Ivy's definition uses: the first that runs with that key, whatever it
+// defines, since Ant reuses a loader once it exists and ignores the class
+// path of every later definition (ClasspathUtils.getClassLoaderForPath in
+// Ant 1.10.15) (#54). A <javaresource loaderref> never makes one: Ant fails
+// when its loader does not exist yet (AbstractClasspathResource.
+// getClassLoader; observed with Ant 1.10.15: "Reference shared not
+// found.").
+func (pl plan) maker(b *build, key string) int {
+	for i, st := range pl.steps[:pl.ivy] {
+		if b.loaderKeyAt(st) == key {
+			return i
+		}
+	}
+	return pl.ivy
+}
+
+// loaderKeyAt is loaderKey with the properties set when st runs.
+func (b *build) loaderKeyAt(st step) string {
+	defer b.withProps(st.props)()
+	return b.loaderKey(st.n)
+}
+
+// classpathAt is definitionClasspath with the properties set when st runs.
+func (b *build) classpathAt(st step) []string {
+	defer b.withProps(st.props)()
+	return b.definitionClasspath(st.n)
+}
+
+// withProps reads with p until the function it returns restores the
+// build's own properties.
+func (b *build) withProps(p *props) func() {
+	own := b.props
+	if p != nil {
+		b.props = p
+	}
+	return func() { b.props = own }
 }
