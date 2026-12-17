@@ -157,17 +157,18 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	// Bazelisk stops before Bazel reads anything when it can pick no Bazel
-	// version (USE_BAZEL_FALLBACK_VERSION=error:...).
+	// version (USE_BAZEL_FALLBACK_VERSION=error:...) or cannot parse it.
 	home, _ := os.UserHomeDir()
+	bazel, bazeliskStop := metadata.BazelVersion(root, home)
 	// lockStop is the stop of a lock file Bazel refuses, which the model
 	// keeps: jvmup check --model reads Bazelisk's own again, but not the
-	// lock file.
-	var lockStop string
-	if _, stop := metadata.BazelVersion(root, home); stop != "" {
-		r.stop = stop
-	} else {
-		r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"))
-		lockStop = r.stop
+	// lock file. It is checked after a Bazelisk stop too, for a version
+	// not known, so that a model checked once that stop is gone stops at
+	// the lock file (#106).
+	r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"), bazel, bazeliskStop)
+	lockStop := r.stop
+	if bazeliskStop != "" {
+		r.stop = bazeliskStop
 	}
 	// rules_jvm_external before 6.1 adds up the repositories of the tags
 	// of one name (maven.bzl in 6.0 and 5.3); a version jvmup cannot tell
@@ -994,7 +995,10 @@ var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/sourc
 // its own schema (lockFileVersion): with --lockfile_mode=error it stops at
 // another, and at an out-of-date 7.0 or 7.1 graph, whatever overrides
 // rules_jvm_external; every lookup then fails.
-func (r *reader) lockedVersion(file string) {
+//
+// bazel is the version Bazelisk picks; bazeliskStop, when Bazelisk runs
+// none, makes it a version jvmup cannot tell.
+func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return
@@ -1027,16 +1031,20 @@ func (r *reader) lockedVersion(file string) {
 	}
 	// The schema: BazelLockFileFunction reads only its own lockFileVersion
 	// (-1 without one); with --lockfile_mode=error it stops at another.
-	home, _ := os.UserHomeDir()
-	// Extract has checked that Bazelisk picks a version.
-	bazel, _ := metadata.BazelVersion(r.root, home)
 	have := -1
 	if lock.LockFileVersion != nil {
 		have = *lock.LockFileVersion
 	}
 	want, known := lockFileVersion(bazel)
+	known = known && bazeliskStop == ""
 	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	switch {
+	case !known && mode == "error" && bazeliskStop != "":
+		// Shown only by a model checked once Bazelisk no longer stops
+		// (#106).
+		r.stop = "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the Bazel version was not known " +
+			"when the model was exported (" + bazeliskStop + "); export it again"
+		return
 	case !known && mode == "error":
 		shown := redact.URL(bazel)
 		if shown == "" {

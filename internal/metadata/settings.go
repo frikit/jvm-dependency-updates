@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -347,6 +348,21 @@ func readSettings(opts Options) (s settings, err error) {
 		stop = opts.Build.Stop
 	}
 	if stop != "" {
+		if opts.Tool == "bazel" {
+			// Bazelisk logs its fallback warning, and stops, before Bazel
+			// reads the .bazelrc files or the lock file whose stop a saved
+			// model keeps: its own stop comes first (#106). A missing home
+			// folder leaves out only ~/.bazeliskrc.
+			home := opts.HomeDir
+			if home == "" {
+				home, _ = os.UserHomeDir()
+			}
+			_, bazelisk, warning := bazelVersion(opts.ProjectDir, home, os.LookupEnv)
+			if warning != "" {
+				s.warnings = append(s.warnings, warning)
+			}
+			stop = cmp.Or(bazelisk, stop)
+		}
 		s.stop = stop
 		return s, errors.New(stop)
 	}

@@ -2392,7 +2392,8 @@ repository rule, which Bazel builds from its own environment and the
   environment value, is otherwise taken as it stands, not trimmed.
   `USE_BAZEL_FALLBACK_VERSION` is `silent:`, `warn:` or `error:` and a
   version, a bare version being `silent:`, and an empty version the
-  latest; `warn:` adds Bazelisk's warning to the report (from 0.21.0).
+  latest; `warn:` adds Bazelisk's warning to the report (from 0.21.0),
+  also when Bazelisk or Bazel then stops, as Bazelisk logs it first.
   With `error:`, or another mode, Bazelisk runs no Bazel and every lookup
   fails with its reason (from 0.21.0), as it does when a `.bazeliskrc` or
   `.bazelversion` it finds cannot be read (or a first line over 64 KiB).
@@ -2471,7 +2472,12 @@ to 9.3; with `--lockfile_mode=error` and no exact version in
 `jvmup export` records each of these lock file stops in the model as
 `stop`, so `check --model` stops the same way: one report error, and every
 dependency unchecked with it, BOM-managed ones too (a model from an older
-jvmup has none and looks the dependencies up).
+jvmup has none and looks the dependencies up). When Bazelisk stops, `jvmup
+export` still reads the lock file, for a Bazel version it cannot tell:
+with `--lockfile_mode=error` the model's `stop` says that the version was
+not known, with Bazelisk's reason. `check --model` reports Bazelisk's own
+stop while Bazelisk still stops, and the model's once it does not; export
+the model again then.
 A Bazel 7.2 or later lock file records no module hashes: it shows the
 selection of the last Bazel run (Bazel drops the `source.json` of a
 version it no longer selects when it next resolves; observed with

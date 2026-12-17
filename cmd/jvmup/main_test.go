@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -520,6 +521,99 @@ maven.install(artifacts = ["com.example:lib", "com.example:other:1.0"], boms = [
 				t.Errorf("check %q: result %+v", args, r)
 			}
 		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+// After a Bazelisk stop jvmup export still checks the lock file, for a
+// Bazel version not known, so a saved model checked once the stop is gone
+// stops at it; while Bazelisk stops, its stop comes first, after the
+// fallback warning it logs before it (#106).
+func TestBazeliskStopAndLockInSavedModel(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	for _, name := range []string{"USE_BAZEL_VERSION", "BAZELRC", "NETRC", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+		"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("USE_BAZEL_FALLBACK_VERSION", "warn:https://user:Secr3tPw106@repo.example/bazel")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"MODULE.bazel": `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["com.example:lib:1.0"], repositories = ["` + srv.URL + `/m2"])
+`,
+		"MODULE.bazel.lock": `{"lockFileVersion": 28}`,
+		".bazelrc":          "common --lockfile_mode=error\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const bazelisk = `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://repo.example/bazel", could not parse version with more than one slash`
+	const warning = `Bazelisk: used fallback version "https://repo.example/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`
+	const lock = "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the Bazel version was not known " +
+		"when the model was exported (" + bazelisk + "); export it again"
+	var exported, errOut bytes.Buffer
+	if code := run([]string{"export", dir}, &exported, &errOut); code != 0 {
+		t.Fatalf("export: exit %d: %s", code, errOut.String())
+	}
+	var m model.Project
+	if err := json.Unmarshal(exported.Bytes(), &m); err != nil || m.Stop != lock {
+		t.Fatalf("model stop %q, want %q (%v)", m.Stop, lock, err)
+	}
+	path := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(path, exported.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stop string, warnings []string, args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		errOut.Reset()
+		if code := run(append([]string{"check", "--format", "json", "--strict"}, args...), &out, &errOut); code != 3 {
+			t.Fatalf("check %q: exit %d, want 3: %s %s", args, code, errOut.String(), out.String())
+		}
+		if strings.Contains(out.String(), "Secr3tPw106") {
+			t.Errorf("check %q: the password in %s", args, out.String())
+		}
+		var report struct {
+			Project struct {
+				Warnings []string `json:"warnings"`
+			} `json:"project"`
+			Errors  []string `json:"errors"`
+			Results []struct{ Status, Reason string }
+		}
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Errors) != 1 || !strings.HasPrefix(report.Errors[0], stop) {
+			t.Errorf("check %q: errors %q, want %q", args, report.Errors, stop)
+		}
+		if len(report.Results) != 1 || report.Results[0].Status != "unchecked" || !strings.HasPrefix(report.Results[0].Reason, stop) {
+			t.Errorf("check %q: results %+v", args, report.Results)
+		}
+		if !slices.Equal(report.Project.Warnings, warnings) {
+			t.Errorf("check %q: warnings %q, want %q", args, report.Project.Warnings, warnings)
+		}
+	}
+	// While Bazelisk stops: its stop and warning, once each.
+	check(bazelisk, []string{warning}, dir)
+	check(bazelisk, []string{warning}, "--model", path)
+	// Once it runs a Bazel, of the lock file's schema or another: the lock
+	// file's stop the model keeps.
+	t.Setenv("USE_BAZEL_FALLBACK_VERSION", "")
+	for _, v := range []string{"9.3.3", "8.4.2"} {
+		t.Setenv("USE_BAZEL_VERSION", v)
+		check(lock, []string{}, "--model", path)
 	}
 	if n := asked.Load(); n != 0 {
 		t.Errorf("%d requests", n)
