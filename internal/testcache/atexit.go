@@ -67,8 +67,20 @@ var atExit struct {
 	cmd *exec.Cmd
 }
 
-// atExitBase is the folder of the test processes' record folders.
-var atExitBase = func() string { return filepath.Join(os.TempDir(), "jvmup-at-exit") }
+// atExitBase is the folder of this user's test processes' record folders,
+// in the temp folder the process started with: a test that points TMPDIR at
+// a folder of its own, removed at its end, may make the first registration.
+var atExitBase = func() string { return filepath.Join(startTemp, atExitName) }
+
+var startTemp = os.TempDir()
+
+// atExitName is per user: the temp folder may be shared (/tmp).
+var atExitName = func() string {
+	if uid := os.Getuid(); uid >= 0 {
+		return fmt.Sprintf("jvmup-at-exit-%d", uid)
+	}
+	return "jvmup-at-exit"
+}()
 
 // copyTestBinary runs the child from a copy of the test binary in its record
 // folder: on Windows a running program cannot be removed, and the child
@@ -89,7 +101,7 @@ const sweepGrace = time.Minute
 // registered first, and exits.
 //
 // What is registered is also written to a record folder of this process in
-// the temp folder (jvmup-at-exit), held by this process and the child while
+// the temp folder (atExitBase), held by this process and the child while
 // they run. When both are killed (#72), the child of a later test process
 // sweeps the records that nobody holds: it removes their matches, once, and
 // then the records.

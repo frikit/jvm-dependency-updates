@@ -212,6 +212,22 @@ func TestStopAtExit(t *testing.T) {
 	StopAtExit()
 }
 
+// The records stay in the temp folder the process started with, also when
+// a test points TMPDIR at a folder of its own, and their folder is the
+// user's own.
+func TestAtExitBase(t *testing.T) {
+	want := atExitBase()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, t.TempDir())
+	}
+	if got := atExitBase(); got != want || filepath.Dir(got) != filepath.Clean(startTemp) {
+		t.Errorf("record folder %s, want %s in %s", got, want, startTemp)
+	}
+	if uid := os.Getuid(); uid >= 0 && filepath.Base(want) != "jvmup-at-exit-"+strconv.Itoa(uid) {
+		t.Errorf("record folder %s is not per user", want)
+	}
+}
+
 // The record folder is only this user's: a sweep removes what the records
 // in it list.
 func TestRemoveAtExitForeignBase(t *testing.T) {

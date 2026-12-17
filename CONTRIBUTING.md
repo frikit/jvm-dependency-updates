@@ -93,7 +93,8 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   (`testcache.RemoveAtExit`). On Windows that child runs from a copy of the
   test binary, so `go test` can still remove its work folder. Each test
   process also lists what it registered in a record folder under
-  `jvmup-at-exit` in the temp folder, which it and its child hold while
+  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
+  started with, which it and its child hold while
   they run; when both are killed (say `kill -9` on the process group), the
   child of a later test process removes what the unheld records list. A
   daemon left some other way stops itself after a minute without a client
