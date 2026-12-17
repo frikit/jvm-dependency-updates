@@ -92,9 +92,13 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   `http_archive` downloads read the file too, whatever the installs say,
   and stop at the same tokens, so every lookup fails, naming the line but
   not the token, which may be part of a password (observed with 8.9.0).
-  When `$NETRC` names another file, which those downloads read instead,
-  that file decides whether every lookup fails, and a `~/.netrc` that
-  stops the rule leaves only the dependencies of the installs that read
+  When `$NETRC` is set, those downloads read the file it names instead,
+  and that file decides whether every lookup fails. Bazel reads it as
+  given, with no fallback to `~/.netrc`: a file that does not exist stops
+  every fetch, and so does an empty or relative `$NETRC`, which Bazel
+  reads from the folder of the repository it fetches (observed with Bazel
+  7.7.1 and 9.3.3); with `$NETRC` unset, a missing `~/.netrc` stops
+  nothing. With `$NETRC` set, a `~/.netrc` that stops the rule leaves only the dependencies of the installs that read
   it unchecked, also where they share every repository with installs
   that do not (observed with 8.9.0: only that install's fetch failed).
   Bazel before 8 passes a

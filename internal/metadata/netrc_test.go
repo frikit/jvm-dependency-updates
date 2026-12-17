@@ -574,9 +574,44 @@ func TestBazelArchiveNetrc(t *testing.T) {
 	if err := lookup(); err == nil || !strings.Contains(err.Error(), "Bazel stops: $NETRC has an unexpected token on line 2") {
 		t.Errorf("$NETRC: %v", err)
 	}
+	// A $NETRC naming no file stops every fetch; it does not fall back to
+	// ~/.netrc (observed with Bazel 7.7.1 and 9.3.3).
+	t.Setenv("NETRC", filepath.Join(home, "missing.netrc"))
+	if err := lookup(); err == nil || !strings.Contains(err.Error(), "Bazel stops: $NETRC cannot be read") {
+		t.Errorf("a missing $NETRC: %v", err)
+	}
 	unsetEnv(t, "NETRC")
 	if err := lookup(); err != nil && strings.Contains(err.Error(), "stops") {
 		t.Errorf("a good ~/.netrc: %v", err)
+	}
+}
+
+// A $NETRC that is set is read as given: an empty or relative one names
+// a file in the folder of the repository being fetched, which does not
+// exist yet (observed with Bazel 7.7.1 and 9.3.3); only an unset one falls
+// back to ~/.netrc, which may be missing.
+func TestBazelArchiveNetrcSet(t *testing.T) {
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".netrc": "machine a.example login u password p\n", "good.netrc": "machine b.example login u password p\n"})
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		stop string
+	}{
+		{"empty", map[string]string{"NETRC": "", "HOME": home, "USERPROFILE": home}, "Bazel stops: $NETRC is set but empty"},
+		{"relative", map[string]string{"NETRC": "good.netrc", "HOME": home, "USERPROFILE": home}, "Bazel stops: $NETRC is a relative path"},
+		{"missing", map[string]string{"NETRC": filepath.Join(home, "missing.netrc")}, "Bazel stops: $NETRC cannot be read"},
+		{"a folder", map[string]string{"NETRC": home}, "Bazel stops: $NETRC cannot be read"},
+		{"good", map[string]string{"NETRC": filepath.Join(home, "good.netrc")}, ""},
+		{"unset, no ~/.netrc", map[string]string{"HOME": filepath.Join(home, "none"), "USERPROFILE": filepath.Join(home, "none")}, ""},
+		{"unset, no home", map[string]string{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &bazelSetup{lookupEnv: func(name string) (string, bool) { v, ok := tc.env[name]; return v, ok }}
+			if got := b.archiveNetrcStop(); tc.stop == "" && got != "" || !strings.HasPrefix(got, tc.stop) {
+				t.Errorf("stop %q, want %q", got, tc.stop)
+			}
+		})
 	}
 }
 

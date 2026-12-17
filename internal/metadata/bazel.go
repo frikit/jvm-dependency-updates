@@ -140,9 +140,29 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 // "port" token failed every fetch, and with $NETRC naming a good file only
 // the install that reads ~/.netrc failed). jvmup takes
 // the build to fetch: every lookup fails with Bazel's reason.
+//
+// A $NETRC that is set is read as given, also when it is empty (get_auth
+// tests "NETRC" in the environment): a file that does not exist stops
+// every fetch, and an empty or relative path names a file in the folder of
+// the repository being fetched, which does not exist yet, so it stops too
+// (observed with Bazel 7.7.1 and 9.3.3: FileNotFoundException for the
+// file, for external/<repository>, and for external/<repository>/<path>).
+// A ~/.netrc that does not exist is no file (read_user_netrc).
 func (b *bazelSetup) archiveNetrcStop() string {
-	name, file := "$NETRC", b.getenv("NETRC")
-	if file == "" {
+	name := "$NETRC"
+	var text string
+	var err error
+	if file, set := b.lookupEnv("NETRC"); set {
+		switch {
+		case file == "":
+			return "Bazel stops: $NETRC is set but empty, so Bazel reads the folder of the repository it fetches as the file"
+		case !filepath.IsAbs(file):
+			return "Bazel stops: $NETRC is a relative path, which Bazel reads from the folder of the repository it fetches, where there is no such file"
+		}
+		var data []byte
+		data, err = os.ReadFile(file)
+		text = string(data)
+	} else {
 		home := "HOME"
 		if runtime.GOOS == "windows" {
 			home = "USERPROFILE"
@@ -151,9 +171,9 @@ func (b *bazelSetup) archiveNetrcStop() string {
 		if dir == "" {
 			return ""
 		}
-		name, file = "~/.netrc", netrc.Path(dir)
+		name = "~/.netrc"
+		text, err = netrc.Read(netrc.Path(dir))
 	}
-	text, err := netrc.Read(file)
 	if err != nil {
 		return fmt.Sprintf("Bazel stops: %s cannot be read", name)
 	}
