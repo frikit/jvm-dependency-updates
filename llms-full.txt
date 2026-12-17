@@ -225,7 +225,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.20.0
+VERSION=0.20.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -283,7 +283,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.20.1-0.20261217120000-abcdef123456`.
+`0.20.2-0.20261217120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4336,7 +4336,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.20.0
+          VERSION: 0.20.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4401,8 +4401,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.20.0/jvmup_0.20.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.20.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.20.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.20.1/jvmup_0.20.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.20.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.20.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6120,6 +6120,14 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.20.1 — 2026-12-17
+
+### Fixed
+
+- Tests: the CONNECT proxy in the proxy challenge tests no longer drops
+  the first byte of the TLS handshake now and then, which failed
+  `TestProxyChallengeSchemesConnect/Basic` with `EOF` (#66).
 
 ## 0.20.0 — 2026-12-17
 

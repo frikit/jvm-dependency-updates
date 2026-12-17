@@ -6,6 +6,14 @@ change behaviour.
 
 ## Unreleased
 
+## 0.20.1 — 2026-12-17
+
+### Fixed
+
+- Tests: the CONNECT proxy in the proxy challenge tests no longer drops
+  the first byte of the TLS handshake now and then, which failed
+  `TestProxyChallengeSchemesConnect/Basic` with `EOF` (#66).
+
 ## 0.20.0 — 2026-12-17
 
 ### Changed
