@@ -311,35 +311,52 @@ func TestConfigWarnings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("REPO", "")
 	os.Unsetenv("REPO")
+	// Pants stops at the first reason: the later ones are left out.
 	write(t, dir, map[string]string{"pants.toml": "[coursier]\nrepos = \"%(env.REPO)s https://u:secret@x/\"\n[scala]\nversion_for_resolve = \"not a dict\"\n"})
 	cfg, err := readConfig(filepath.Join(dir, "pants.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.warnings) != 1 || strings.Contains(strings.Join(cfg.warnings, " ")+cfg.stop, "secret") ||
-		cfg.stop != "Pants stops: Unknown value for placeholder `env.REPO` in config file pants.toml, section coursier, key repos" ||
-		!slices.Contains(cfg.warnings, "pants.toml: the value of [scala].version_for_resolve was not understood and was skipped") {
+	if len(cfg.warnings) != 0 || strings.Contains(cfg.stop, "secret") ||
+		cfg.stop != "Pants stops: Unknown value for placeholder `env.REPO` in config file pants.toml, section coursier, key repos" {
+		t.Errorf("warnings %q, stop %q", cfg.warnings, cfg.stop)
+	}
+	// A dict string Pants cannot parse stops it (#68); the reason leaves
+	// the value out.
+	write(t, dir, map[string]string{"pants.toml": "[scala]\nversion_for_resolve = \"{'jvm-default': 'pw-secret'\"\n"})
+	cfg, err = readConfig(filepath.Join(dir, "pants.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.warnings) != 0 || cfg.stop != "Pants stops: pants.toml: [scala].version_for_resolve: not a valid dict" {
 		t.Errorf("warnings %q, stop %q", cfg.warnings, cfg.stop)
 	}
 	// A JVM option the reason would quote is left out of it; a list Pants
 	// cannot parse stops it.
-	write(t, dir, map[string]string{"pants.toml": "[scala]\nversion_for_resolve = \"not a dict\"\n"})
+	write(t, dir, map[string]string{"pants.toml": "", "v.yaml": "base: &b '3.3.4'\njvm-default: *b\n"})
 	t.Setenv("PANTS_COURSIER_JVM_OPTIONS", "+[-Dhttps.proxyPassword=pw-secret")
 	cfg, err = readConfig(filepath.Join(dir, "pants.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.warnings) != 1 || strings.Contains(strings.Join(cfg.warnings, " ")+cfg.stop, "secret") ||
+	if len(cfg.warnings) != 0 || strings.Contains(cfg.stop, "secret") ||
 		cfg.stop != "Pants stops: PANTS_COURSIER_JVM_OPTIONS: [coursier].jvm_options: not a valid string list" {
 		t.Errorf("warnings %q, stop %q", cfg.warnings, cfg.stop)
 	}
 	if repoIDs(model.Module{Repositories: cfg.repos}) != "https://maven-central.storage-download.googleapis.com/maven2,central" {
 		t.Errorf("repos %+v", cfg.repos)
 	}
-	// The dict jvmup does not understand leaves every resolve's Scala
-	// version unknown.
-	if len(cfg.scala.known) != 0 || cfg.scala.all != "pants.toml: the value of [scala].version_for_resolve was not understood and was skipped" {
-		t.Errorf("scala %+v", cfg.scala)
+	// A dict file in YAML jvmup does not read leaves every resolve's
+	// Scala version unknown.
+	os.Unsetenv("PANTS_COURSIER_JVM_OPTIONS")
+	write(t, dir, map[string]string{"pants.toml": "[scala]\nversion_for_resolve = \"@v.yaml\"\n"})
+	cfg, err = readConfig(filepath.Join(dir, "pants.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const skipped = "pants.toml: the value of [scala].version_for_resolve was skipped: @v.yaml uses YAML that jvmup does not read (line 1: anchors are not supported)"
+	if cfg.stop != "" || !slices.Equal(cfg.warnings, []string{skipped}) || len(cfg.scala.known) != 0 || cfg.scala.all != skipped {
+		t.Errorf("warnings %q, stop %q, scala %+v", cfg.warnings, cfg.stop, cfg.scala)
 	}
 	if _, err := readConfig(filepath.Join(dir, "missing.toml")); err == nil {
 		t.Error("missing file: no error")

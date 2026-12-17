@@ -16,13 +16,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/frikit/jvm-dependency-updates/internal/starlark"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
 // This file follows Pants 2.34's options code (src/rust/options:
 // config.rs for %(...)s interpolation, fromfile.rs for @file values,
 // parse.rs for the string forms of lists and dicts), read from its source.
+// The YAML values and dict strings Pants stops at were checked with the
+// Pants 2.33.2 binary, whose fromfile.rs, parse.rs and serde_yaml 0.9.34
+// match main's.
 
 // placeholder is a %(name)s interpolation.
 var placeholder = regexp.MustCompile(`%\(([a-zA-Z0-9_.]+)\)s`)
@@ -362,6 +364,11 @@ func deserialize(path, content string, typed bool) (fileValue, error) {
 		if err != nil {
 			return bad()
 		}
+		if typed {
+			if why := yamlRefused(n, true); why != "" {
+				return fileValue{}, fmt.Errorf(stopPrefix+"@%s %s, which Pants does not read", path, why)
+			}
+		}
 		return yamlValue(n, typed), nil
 	default:
 		m, err := readTOML(path, content)
@@ -415,13 +422,62 @@ func yamlValue(n *yamlite.Node, typed bool) fileValue {
 		}
 		return out
 	case !typed || n.Quoted:
-	case n.Value == "" || n.Value == "~" || n.Value == "null" || n.Value == "Null" || n.Value == "NULL":
+	case yamlNull(n.Value):
 		return fileValue{kind: 'n'}
 	case yamlTyped(n.Value):
 		return fileValue{kind: 'o', falsy: falseOrZero(n.Value)}
 	}
 	return fileValue{kind: 's', str: n.Value}
 }
+
+// yamlNull reports whether a plain YAML scalar is a null in serde_yaml 0.9
+// (parse_null, or empty).
+func yamlNull(v string) bool {
+	switch v {
+	case "", "~", "null", "Null", "NULL":
+		return true
+	}
+	return false
+}
+
+// yamlRefused says where serde_yaml 0.9 fails to read a typed YAML file
+// as Pants' Val (fromfile.rs read_value_from_file: a map of the untagged
+// Val), "" when it does not; checked with Pants 2.33.2. A key of a map
+// below the top-level one must be a string: Val's dict has string keys,
+// and an unquoted null, boolean or number is none (the top-level map's
+// keys are read as strings). An unquoted integer past 64 bits that fits in
+// 128 fails too: serde_yaml hands it on as an i128 or u128, which serde's
+// untagged enums do not take (beyond 128 bits it is a float).
+func yamlRefused(n *yamlite.Node, top bool) string {
+	switch {
+	case n == nil:
+	case n.Kind == yamlite.Map:
+		for _, e := range n.Entries {
+			if !top && !e.KeyQuoted && (yamlNull(e.Key) || yamlTyped(e.Key)) {
+				return fmt.Sprintf("has a map key that is not a string at line %d", e.Line)
+			}
+			if why := yamlRefused(e.Value, false); why != "" {
+				return why
+			}
+		}
+	case n.Kind == yamlite.List:
+		for _, it := range n.Items {
+			if why := yamlRefused(it, false); why != "" {
+				return why
+			}
+		}
+	case !n.Quoted:
+		if i, ok := yamlIntValue(n.Value); ok && (i.Cmp(maxUint64) > 0 || i.Cmp(minInt64) < 0) {
+			return fmt.Sprintf("has an integer past 64 bits at line %d", n.Line)
+		}
+	}
+	return ""
+}
+
+var (
+	maxUint64 = new(big.Int).SetUint64(math.MaxUint64)
+	minInt64  = big.NewInt(math.MinInt64)
+)
 
 // yamlNumber matches what Rust's f64 parser reads, but for inf and NaN
 // (serde_yaml parse_f64 drops values that are not finite).
@@ -463,6 +519,12 @@ func yamlTyped(v string) bool {
 // bits: decimal, or 0x, 0o and 0b with an optional sign, no leading zeros
 // in decimal.
 func yamlInt(v string) bool {
+	_, ok := yamlIntValue(v)
+	return ok
+}
+
+// yamlIntValue is the value of v when yamlInt reads it as an integer.
+func yamlIntValue(v string) (*big.Int, bool) {
 	neg := false
 	u := v
 	switch {
@@ -482,19 +544,20 @@ func yamlInt(v string) bool {
 		}
 	}
 	if u == "" || strings.Trim(strings.ToLower(u), "0123456789abcdef"[:base]) != "" {
-		return false
+		return nil, false
 	}
 	if base == 10 && len(u) > 1 && u[0] == '0' {
-		return false
+		return nil, false
 	}
 	n, ok := new(big.Int).SetString(u, base)
 	if !ok {
-		return false
+		return nil, false
 	}
 	if neg {
-		return n.Cmp(new(big.Int).Lsh(big.NewInt(1), 127)) <= 0
+		fits := n.Cmp(new(big.Int).Lsh(big.NewInt(1), 127)) <= 0
+		return n.Neg(n), fits
 	}
-	return n.BitLen() <= 128
+	return n, n.BitLen() <= 128
 }
 
 // falseOrZero reports whether the text of a boolean or a number in TOML,
@@ -738,43 +801,258 @@ func expandDict(root, v string) ([]dictEdit, error) {
 			return nil, fmt.Errorf(stopPrefix+"@%s does not hold a dict", r.path)
 		}
 	}
-	e, ok := parseDictEdit(text)
-	if !ok {
-		return nil, errNotUnderstood
+	e, err := parseDictEdit(text)
+	if err != nil {
+		// Pants' "Problem parsing ... dict value", or its panic on an
+		// integer past 64 bits. The value is left out: it may hold a
+		// password.
+		if r != nil {
+			return nil, fmt.Errorf(stopPrefix+"@%s is %v", r.path, err)
+		}
+		return nil, errors.New(stopPrefix + err.Error())
 	}
 	return []dictEdit{e}, nil
 }
 
-// parseDictEdit reads "{...}" or "+{...}" with Python literal values.
-func parseDictEdit(s string) (dictEdit, bool) {
-	s = strings.TrimLeft(s, " \t\r\n")
-	e := dictEdit{action: '=', items: map[string]fileValue{}}
-	if rest, ok := strings.CutPrefix(s, "+"); ok {
-		e.action, s = '+', rest
+var (
+	errDictSyntax = errors.New("not a valid dict")
+	errDictInt    = errors.New("a dict with an integer past 64 bits, on which Pants fails")
+)
+
+// parseDictEdit reads a dict option's string value as Pants' dict_edit
+// grammar does (options/src/parse.rs, the same from 2.33 to main; checked
+// with Pants 2.33.2): white space, an optional + (add, else replace), then
+// {...} of 'key': value items with an optional trailing comma, and white
+// space only after it. A key is a quoted string; a value is, in this
+// order, true or false in any case, a float (digits, a dot, optional
+// digits and an optional exponent with its sign), an integer, a quoted
+// string, a list or tuple of values, or a dict. Python's None, .5 and 1e5
+// are not. An integer past 64 bits makes Pants panic (errDictInt); any
+// other text Pants' grammar does not accept stops it (errDictSyntax).
+func parseDictEdit(s string) (dictEdit, error) {
+	p := &dictParser{listParser: listParser{s: s}}
+	p.ws()
+	e := dictEdit{action: '='}
+	if p.eat('+') {
+		e.action = '+'
 	}
-	if !strings.HasPrefix(s, "{") {
-		return e, false
+	items, ok := p.dict()
+	switch {
+	case p.overflow:
+		return e, errDictInt
+	case !ok || p.i != len(s):
+		return e, errDictSyntax
 	}
-	d, ok := pythonValue(s)
-	if !ok || d.Kind != starlark.Dict {
-		return e, false
+	e.items = items
+	return e, nil
+}
+
+// dictParser reads Pants' dict values. overflow is set at an integer past
+// 64 bits, where Pants panics and so stops.
+type dictParser struct {
+	listParser
+	overflow bool
+}
+
+// dict reads {...} and the white space after it.
+func (p *dictParser) dict() (map[string]fileValue, bool) {
+	if !p.eat('{') {
+		return nil, false
 	}
-	for _, en := range d.Entries {
-		if en.Key.Kind != starlark.String {
-			return e, false
+	items := map[string]fileValue{}
+	// dict_item ** ",": a comma not followed by an item is left.
+	if k, v, ok := p.item(); ok {
+		items[k] = v
+		for {
+			save := p.i
+			if !p.eat(',') {
+				break
+			}
+			k, v, ok := p.item()
+			if !ok {
+				p.i = save
+				break
+			}
+			items[k] = v
 		}
-		switch v := en.Value; v.Kind {
-		case starlark.String:
-			e.items[en.Key.Str] = fileValue{kind: 's', str: v.Str}
-		case starlark.None:
-			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: true}
-		case starlark.Bool, starlark.Number:
-			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: falseOrZero(v.Str)}
-		case starlark.List, starlark.Tuple, starlark.Dict:
-			e.items[en.Key.Str] = fileValue{kind: 'o', falsy: len(v.Items) == 0 && len(v.Entries) == 0 && v.Unknown == ""}
+	}
+	p.ws()
+	p.eat(',')
+	p.ws()
+	if !p.eat('}') {
+		return nil, false
+	}
+	p.ws()
+	return items, true
+}
+
+// item reads 'key': value with white space around each, or moves nothing.
+func (p *dictParser) item() (string, fileValue, bool) {
+	save := p.i
+	p.ws()
+	k, ok := p.quoted()
+	if ok {
+		p.ws()
+		ok = p.eat(':')
+	}
+	var v fileValue
+	if ok {
+		p.ws()
+		v, ok = p.val()
+	}
+	if !ok {
+		p.i = save
+		return "", fileValue{}, false
+	}
+	p.ws()
+	return k, v, true
+}
+
+// val reads a value, the first of Pants' val alternatives that matches,
+// or moves nothing.
+func (p *dictParser) val() (fileValue, bool) {
+	save := p.i
+	if b, ok := p.boolean(); ok {
+		return fileValue{kind: 'o', falsy: !b}, true
+	}
+	if f, ok := p.number(true); ok {
+		v, _ := strconv.ParseFloat(f, 64) // past the range: ±Inf, as in Rust
+		return fileValue{kind: 'o', falsy: v == 0}, true
+	}
+	if n, ok := p.number(false); ok {
+		v, err := strconv.ParseInt(n, 10, 64)
+		if err != nil {
+			p.overflow = true
+			return fileValue{}, false
+		}
+		return fileValue{kind: 'o', falsy: v == 0}, true
+	}
+	if s, ok := p.quoted(); ok {
+		return fileValue{kind: 's', str: s}, true
+	}
+	p.i = save
+	for _, br := range []string{"[]", "()"} {
+		if items, ok := p.seq(br[0], br[1]); ok {
+			return fileValue{kind: 'l', list: items}, true
+		}
+		if p.overflow {
+			return fileValue{}, false
+		}
+	}
+	p.ws()
+	if d, ok := p.dict(); ok {
+		return fileValue{kind: 'd', dict: d}, true
+	}
+	p.i = save
+	return fileValue{}, false
+}
+
+// boolean reads true or false, in any case.
+func (p *dictParser) boolean() (bool, bool) {
+	for _, w := range []string{"true", "false"} {
+		if len(p.s)-p.i < len(w) {
+			continue
+		}
+		match := true
+		for j := range len(w) {
+			if c := p.s[p.i+j]; c != w[j] && c != w[j]-('a'-'A') {
+				match = false
+				break
+			}
+		}
+		if match {
+			p.i += len(w)
+			return w == "true", true
+		}
+	}
+	return false, false
+}
+
+// number reads an integer, or a float, with an optional sign, and returns
+// it without its _ separators; it moves nothing when there is none.
+func (p *dictParser) number(float bool) (string, bool) {
+	save := p.i
+	if p.i < len(p.s) && (p.s[p.i] == '+' || p.s[p.i] == '-') {
+		p.i++
+	}
+	ok := p.digits()
+	if ok && float {
+		ok = p.eat('.')
+		if ok {
+			p.digits()
+			// An exponent needs its sign.
+			if at := p.i; at+1 < len(p.s) && (p.s[at] == 'e' || p.s[at] == 'E') && (p.s[at+1] == '+' || p.s[at+1] == '-') {
+				p.i += 2
+				if !p.digits() {
+					p.i = at
+				}
+			}
+		}
+	}
+	if !ok {
+		p.i = save
+		return "", false
+	}
+	return strings.ReplaceAll(p.s[save:p.i], "_", ""), true
+}
+
+// digits reads a digit, then digits each with an optional _ before it.
+func (p *dictParser) digits() bool {
+	isDigit := func(i int) bool { return i < len(p.s) && p.s[i] >= '0' && p.s[i] <= '9' }
+	if !isDigit(p.i) {
+		return false
+	}
+	p.i++
+	for {
+		switch {
+		case isDigit(p.i):
+			p.i++
+		case p.i < len(p.s) && p.s[p.i] == '_' && isDigit(p.i+1):
+			p.i += 2
 		default:
-			e.items[en.Key.Str] = fileValue{kind: 'o'}
+			return true
 		}
 	}
-	return e, true
+}
+
+// seq reads a list or tuple of values: open, values with white space
+// around each, joined by commas, an optional trailing comma, white space,
+// and close. It moves nothing when there is none.
+func (p *dictParser) seq(open, closer byte) ([]fileValue, bool) {
+	save := p.i
+	if !p.eat(open) {
+		return nil, false
+	}
+	items := []fileValue{}
+	element := func() bool {
+		at := p.i
+		p.ws()
+		v, ok := p.val()
+		if !ok {
+			p.i = at
+			return false
+		}
+		p.ws()
+		items = append(items, v)
+		return true
+	}
+	if element() {
+		for {
+			at := p.i
+			if !p.eat(',') {
+				break
+			}
+			if !element() {
+				p.i = at
+				break
+			}
+		}
+	}
+	p.eat(',')
+	p.ws()
+	if p.overflow || !p.eat(closer) {
+		p.i = save
+		return nil, false
+	}
+	return items, true
 }

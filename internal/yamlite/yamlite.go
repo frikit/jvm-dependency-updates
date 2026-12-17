@@ -35,6 +35,9 @@ type Entry struct {
 	Key   string
 	Line  int
 	Value *Node
+	// KeyQuoted is set for a key written in quotes, which is a string
+	// whatever its text.
+	KeyQuoted bool
 }
 
 // Get returns the value of key in a map, or nil.
@@ -296,6 +299,7 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		if !ok {
 			return nil, &Error{l.num, "expected a map key"}
 		}
+		quoted := l.text[0] == '"' || l.text[0] == '\''
 		if seen[key] {
 			return nil, &Error{l.num, fmt.Sprintf("duplicate key %q", key)}
 		}
@@ -310,7 +314,7 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		n.Entries = append(n.Entries, Entry{key, l.num, v})
+		n.Entries = append(n.Entries, Entry{Key: key, Line: l.num, Value: v, KeyQuoted: quoted})
 	}
 }
 
@@ -592,7 +596,7 @@ func (f *flow) parse() (*Node, error) {
 					}
 				}
 			}
-			n.Entries = append(n.Entries, Entry{k.Value, f.line, v})
+			n.Entries = append(n.Entries, Entry{Key: k.Value, Line: f.line, Value: v, KeyQuoted: k.Quoted})
 			if err := f.separator('}'); err != nil {
 				return nil, err
 			}

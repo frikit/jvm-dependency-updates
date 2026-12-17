@@ -332,11 +332,17 @@ of another TOML type (`default_resolve = 7`) stops Pants, as in its
 `config.rs`. `[scala].version_for_resolve` is a dict: a
 table or `"{…}"` replaces it, `{add = {…}}` or `"+{…}"` adds to it, and
 a value of another TOML type (an array, a number) stops Pants. A
-`scala_artifact` is unchecked when the Scala version of its resolve is
-not known: an entry that is not a string (Pants fails on it; `false`,
-`0` and an empty list or table give the default version), an entry
-jvmup skips past its placeholder limits, or a value jvmup cannot read,
-which may set any resolve. Command-line flags are not read.
+dict string Pants' grammar does not accept stops Pants (checked with
+Pants 2.33.2): an empty value (also a set but empty
+`PANTS_SCALA_VERSION_FOR_RESOLVE`), text after the `}`, a space between
+`+` and `{`, an unquoted key, Python's `None`, `.5`, `1e5` (an exponent
+needs its sign: `1.0e+5`), or an integer past 64 bits, on which Pants
+fails. A `scala_artifact` is unchecked when the Scala version of its
+resolve is not known: an entry that is not a string (Pants fails on it;
+`false`, `0` and an empty list or table give the default version), an
+entry jvmup skips past its placeholder limits, or a value jvmup cannot
+read (a YAML file it does not read), which may set any resolve.
+Command-line flags are not read.
 
 As in Pants (read in the 2.34 sources), the strings of the config and rc
 files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
@@ -360,7 +366,12 @@ trail starts at the last `:`, as in Pants). A file Pants cannot use for an
 option jvmup reads stops Pants too, with the same result. This includes
 a list at a trail with an item that is not a string (a
 number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
-file with a trail, or read as a dict, that holds a `null` anywhere. A
+file with a trail, or read as a dict, that holds a `null` anywhere. Such a
+YAML file also stops Pants when it holds, anywhere, a key
+of a nested map that is an unquoted number, boolean or null (`{7: x}`;
+the top-level keys are read as strings), or an unquoted integer past 64
+bits that fits in 128 (from 2^64, or below -2^63; checked with Pants
+2.33.2). A
 YAML list read without a trail takes every item as a string, as
 Pants' YAML reader does. YAML that Pants
 reads and jvmup does not (anchors, aliases, tags) is skipped with a

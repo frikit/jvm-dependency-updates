@@ -140,3 +140,25 @@ func TestUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyQuoted(t *testing.T) {
+	n, err := Parse([]byte("plain: 1\n'single': 2\n\"double\": 3\nflow: {7: a, \"8\": b, '9': c}\nlist:\n  - k: x\n  - 'q': y\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		for _, e := range n.Entries {
+			got = append(got, fmt.Sprintf("%s=%v", e.Key, e.KeyQuoted))
+			walk(e.Value)
+		}
+		for _, it := range n.Items {
+			walk(it)
+		}
+	}
+	walk(n)
+	if want := "plain=false single=true double=true flow=false 7=false 8=true 9=true list=false k=false q=true"; strings.Join(got, " ") != want {
+		t.Errorf("got %s, want %s", strings.Join(got, " "), want)
+	}
+}
