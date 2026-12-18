@@ -1702,16 +1702,19 @@ them in a dependency's POM, also those mixed with text such as
    `project.parent.groupId`, `.artifactId` and `.version` (also with
    `pom.`);
 2. the properties of the POM and of its parent POMs, a child's winning;
-3. in a Maven build, the system properties of the JVM Maven runs in that
-   Maven 3.10 and 4 use in a dependency's POM: `java.*`, `os.*`, `maven.*`,
-   `file.separator`, `path.separator`, `line.separator`, `revision`,
-   `changelist` and `sha1`. Their values are those `mvn -v` shows exactly
-   when `jvmup` ran Maven (`java.version`, `java.home`, `maven.version`,
-   `maven.home`, `os.arch`, `os.name` on macOS and Linux, `os.version`
-   without letters, and the separators), then the `-D` options of
-   `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
-   and `MAVEN_ARGS`, a later one winning (the JVM keeps its own
-   `java.version` over a `-D` option it starts with);
+3. in a Maven build, these system properties of the JVM Maven runs in,
+   which Maven 3.10 and 4 use in a dependency's POM: `java.version`,
+   `java.home`, `os.name`, `os.version`, `os.arch`, `maven.version`,
+   `maven.home`, `file.separator`, `path.separator`, `line.separator`,
+   `revision`, `changelist` and `sha1`. Their values are those `mvn -v`
+   shows exactly when `jvmup` ran it (`os.name` only on macOS and Linux,
+   `os.version` only without letters, as `mvn -v` prints them in lower
+   case), or, when the Maven wrapper names the version and `mvn -v` did not
+   run, that version and the Java version of `JAVA_HOME`'s `release` file;
+   then the `-D` options of `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`,
+   `MAVEN_OPTS`, `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning
+   (the JVM keeps its own `java.version` over a `-D` option it starts
+   with);
 4. the unprefixed `groupId`, `artifactId`, `version` and `parent.groupId`,
    `.artifactId` and `.version`.
 
@@ -1720,18 +1723,22 @@ So, as in Maven, a property of the same name wins over an unprefixed
 build with Maven 4.0.0-rc-5 or later the properties come first, as Maven 4
 lets them win over `${project.*}` too. With Maven before 3.9.0, a `-D`
 `revision`, `changelist` or `sha1` wins over the POM's property of that
-name (CI-friendly versions). Other system properties and environment
-variables (`${user.home}`, `${env.HOME}`, `${HOME}`) are not resolved,
-although Maven 3.9 and older resolve them: a POM could otherwise put a
-secret from your environment into the report. They are not resolved for
-other build tools either.
+name (CI-friendly versions). Other system properties, other `-D` options
+and environment variables (`${user.home}`, `${maven.password}`,
+`${env.HOME}`, `${HOME}`) are not resolved, although Maven resolves some of
+them (Maven 3.9 and older all of them): a POM could otherwise put a secret
+from your environment into the report. No system property is resolved for
+other build tools.
 
 Parent POMs are read however many levels up (up to 32; a parent that comes
-round again ends the chain), from the repository of the POM, else from the
-first other repository the dependency is looked up in that has them, as
-Maven reads a parent from any repository of the build. Repositories that
-only a POM declares (its `<repositories>`), which Maven also reads, are
-not: `jvmup` looks only in the repositories the build declares.
+round again ends the chain), from the first repository the dependency is
+looked up in that has them, in the build's order, as Maven reads a parent
+from any repository of the build. Ivy repositories and repositories with
+content filters, which may exclude the parent's group, are not asked,
+except the repository of the POM itself, which is asked first when it is
+not in that list. Repositories that only a POM declares (its
+`<repositories>`), which Maven also reads, are not: `jvmup` looks only in
+the repositories the build declares.
 
 A field the relocation omits, or one with a placeholder that cannot be
 resolved or that grows past 4096 bytes, keeps the original value. A
