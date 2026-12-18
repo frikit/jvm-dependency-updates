@@ -492,9 +492,13 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("_JAVA_OPTIONS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
-		// after the java launcher's JDK_JAVA_OPTIONS.
+		// after the java launcher's JDK_JAVA_OPTIONS; the JVM reads
+		// _JAVA_OPTIONS after its command line. Bazel's client keeps all
+		// three in the environment it passes on, while its own server
+		// ignores them (blaze.cc in 8.4.2) (#158).
 		env("JDK_JAVA_OPTIONS")
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
+		env("_JAVA_OPTIONS")
 	case "sbt":
 		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
 		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).

@@ -2748,8 +2748,9 @@ whose coursier reads them:
   [proxies](#proxies);
 * Pants: `-D` options in `[coursier].jvm_options`; the variables do not
   reach its coursier (see [Pants](#coursiers-proxy-setup) below);
-* Bazel: `-D` options in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and
-  `COURSIER_OPTS`, as rules_jvm_external's repository rule sees them (see
+* Bazel: `-D` options in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `COURSIER_OPTS` and `_JAVA_OPTIONS`, as rules_jvm_external's repository
+  rule sees them (see
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
 * scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
@@ -3480,6 +3481,11 @@ coursier's `coursier.jar` with `java -jar`, adding `COURSIER_OPTS` (from
 3.2) and JVM options it makes of the proxy variables (evaluated with
 Bazel 9.3.3 for rules_jvm_external 2.9, 3.1, 4.1, 4.2, 4.3, 5.0 and 7.3,
 and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
+`_JAVA_OPTIONS` of the repository rule's environment wins over all of
+them, as the JVM reads it after its command line; Bazel's client passes
+it on, as it does `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, and only
+its own server ignores the three (`blaze.cc` in 8.4.2; not run through
+Bazel).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
@@ -3636,7 +3642,7 @@ version it no longer selects when it next resolves; observed with
 jvmup. jvmup keeps the version such a lock file selects; when it is above
 the root module's `bazel_dep`, it warns with both versions, as it cannot
 tell a raise from another module from a stale lock file. Command-line options are not seen. `-Dscala-cli.config` in
-`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS` names the
 scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
@@ -3675,7 +3681,8 @@ proxy and repository):
   that is `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` of the shell, and
   from 6.8 the repository rule's `JDK_JAVA_OPTIONS`, of which only the
   first word counts (rules_jvm_external puts it unquoted on the command
-  line, so a second word stops the pin). jvmup uses these, the gradle
+  line, so a second word stops the pin), then the shell's
+  `_JAVA_OPTIONS`, which the JVM reads last. jvmup uses these, the gradle
   resolver's with Gradle's proxy rules. The maven resolver uses no SOCKS
   proxy and answers a proxy's 407 only from the `~/.netrc` entry of the
   proxy's host (its `account`, else its login, as the user); the JDK

@@ -85,7 +85,7 @@ var coursierProperties = map[string]string{
 // (-Dlmcoursier.internal.shaded.coursier.mirrors), as shading renamed
 // them (checked with Mill 1.4.1, scala-cli 1.19.0 and sbt 1.9.9, 1.13.2
 // and 2.1.2); for rules_jvm_external's coursier.jar, the -D options of
-// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and COURSIER_OPTS. Pants passes the
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, COURSIER_OPTS and _JAVA_OPTIONS. Pants passes the
 // properties of [coursier].jvm_options in getenv itself (toolEnv). Others
 // read no properties here.
 func coursierEnv(tool, projectDir, home string, getenv func(string) string) func(string) string {
@@ -96,7 +96,7 @@ func coursierEnv(tool, projectDir, home string, getenv func(string) string) func
 		props = jvmProxyProperties(tool, projectDir, home, getenv)
 	case "bazel":
 		// rules_jvm_external's coursier.jar: JAVA_TOOL_OPTIONS,
-		// JDK_JAVA_OPTIONS and COURSIER_OPTS.
+		// JDK_JAVA_OPTIONS, COURSIER_OPTS and _JAVA_OPTIONS.
 		props = jvmProxyProperties(tool, projectDir, home, getenv)
 	case "sbt":
 		props = jvmProxyProperties(tool, projectDir, home, getenv)
