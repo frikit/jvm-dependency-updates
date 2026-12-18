@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -211,7 +212,7 @@ func readProject(root, known string, r io.Reader) (*model.Project, error) {
 	for _, m := range modules {
 		project.Modules = append(project.Modules, m.export(local, byGAV))
 	}
-	wrapper, err := wrapperDependency(root)
+	wrapper, err := wrapperDependency(root, runtime.GOOS)
 	if err != nil {
 		return nil, err
 	}

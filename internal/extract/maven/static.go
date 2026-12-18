@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -168,7 +169,7 @@ func staticProject(root string, s *session) (*model.Project, error) {
 	}
 	project.Warnings = append(r.warnings(), project.Warnings...)
 
-	wrapper, err := wrapperDependency(root)
+	wrapper, err := wrapperDependency(root, runtime.GOOS)
 	if err != nil {
 		return nil, err
 	}

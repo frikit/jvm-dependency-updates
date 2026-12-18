@@ -246,7 +246,7 @@ func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 // mvn.cmd of a Maven 4 on PATH would name (#188).
 func isolateMaven(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_HOME", "M2_HOME", "MAVEN_USER_HOME"} {
+	for _, k := range []string{"MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_HOME", "M2_HOME", "MAVEN_USER_HOME", "MAVEN_BASEDIR"} {
 		unsetenv(t, k)
 	}
 	t.Setenv("PATH", "")

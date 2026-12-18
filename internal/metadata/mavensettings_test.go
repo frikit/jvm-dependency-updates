@@ -323,15 +323,76 @@ func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
 	}
 	dir, home := t.TempDir(), t.TempDir()
 	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
-	writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>"})
 	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
-	if err := os.Chmod(folder, 0o100); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { os.Chmod(folder, 0o755) })
-	env := mavenEnv{getenv: func(string) string { return "" }}
-	if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, "3477a4f1", "conf", "settings.xml"); got != want {
-		t.Errorf("got %q, want %q", got, want)
+	// The JAR-based wrapper hashes the URL as java.util.Properties reads
+	// it (3477a4f1); the only-script mvnw hashes the line as written,
+	// https\://… (e2b92a57; checked with maven-wrapper 3.3.2: it runs the
+	// distribution in that folder only) (#179).
+	for _, tc := range []struct {
+		config      bool
+		hash, other string
+	}{{true, "3477a4f1", "e2b92a57"}, {false, "e2b92a57", "3477a4f1"}} {
+		os.Chmod(folder, 0o755)
+		os.RemoveAll(folder)
+		writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/" + tc.hash + "/conf/settings.xml": "<settings/>"})
+		if err := os.Chmod(folder, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: tc.config}
+		if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, tc.hash, "conf", "settings.xml"); got != want {
+			t.Errorf("JAR-based %v: got %q, want %q", tc.config, got, want)
+		}
+		// The folder of the other wrapper type's hash is not one this
+		// wrapper runs.
+		os.Chmod(folder, 0o755)
+		os.RemoveAll(folder)
+		writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/" + tc.other + "/conf/settings.xml": "<settings/>"})
+		if err := os.Chmod(folder, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		if got := wrapperGlobalSettings(dir, home, env); got != "" {
+			t.Errorf("JAR-based %v: the other type's folder %q", tc.config, got)
+		}
+	}
+}
+
+// When the folder can be listed, the folder the wrapper itself unpacks to
+// is taken before the others of the same distribution (#179).
+func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	writeFiles(t, home, map[string]string{
+		".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9/e2b92a57/conf/settings.xml": "<settings/>",
+	})
+	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
+	for config, hash := range map[bool]string{true: "3477a4f1", false: "e2b92a57"} {
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
+		if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, hash, "conf", "settings.xml"); got != want {
+			t.Errorf("JAR-based %v: got %q, want %q", config, got, want)
+		}
+	}
+}
+
+// The only-script mvnw reads distributionUrl with IFS="=" read -r: the key
+// as written, the rest of the line with every white space taken out, no
+// escape taken out, the last line winning, and no last line without a line
+// feed (checked with maven-wrapper 3.3.2) (#179).
+func TestShellDistributionURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"distributionUrl=https\\://h/a-bin.zip\n":                            "https\\://h/a-bin.zip",
+		"distributionUrl= https://h/ a-bin.zip \r\n":                         "https://h/a-bin.zip",
+		"distributionUrl=https://h/a=b-bin.zip\n":                            "https://h/a=b-bin.zip",
+		"distributionUrl=https://h/1.zip\ndistributionUrl=https://h/2.zip\n": "https://h/2.zip",
+		"distributionUrl = https://h/a-bin.zip\n":                            "",
+		"distributionUrl:https://h/a-bin.zip\n":                              "",
+		"distributionUrl=https://h/a-bin.zip":                                "",
+		"distributionUrl=https://h/\\\n  a-bin.zip\n":                        "https://h/\\",
+	} {
+		if got := shellDistributionURL([]byte(in)); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
 }
 

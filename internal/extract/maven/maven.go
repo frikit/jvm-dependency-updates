@@ -331,10 +331,7 @@ func mavenCommand(root, override, goos string) string {
 	if override != "" {
 		return override
 	}
-	name := "mvnw"
-	if goos == "windows" {
-		name = "mvnw.cmd"
-	}
+	name := wrapperName(goos)
 	dir := extract.WrapperDir(root, name)
 	switch {
 	case dir == "":

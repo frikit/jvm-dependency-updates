@@ -17,10 +17,12 @@ import (
 var distributionName = regexp.MustCompile(`^apache-maven-([0-9][A-Za-z0-9._+-]*)-bin\.(?:zip|tar\.gz)$`)
 
 // wrapperDependency reads the properties of the wrapper that runs the build
-// in root: root's, or those next to mvnw in a parent directory up to the
-// repository root, as mavenCommand finds it.
-func wrapperDependency(root string) (*model.Dependency, error) {
-	dir := extract.WrapperDir(root, "mvnw", "mvnw.cmd")
+// in root on goos: those next to the script mavenCommand runs there (mvnw,
+// or mvnw.cmd on Windows) in root or a parent directory up to the
+// repository root, else root's own. The other system's script runs nothing
+// here, so a parent's properties next to it alone are not read (#179).
+func wrapperDependency(root, goos string) (*model.Dependency, error) {
+	dir := extract.WrapperDir(root, wrapperName(goos))
 	if dir == "" {
 		dir = root
 	}
@@ -74,7 +76,7 @@ func mavenVersion(effective []byte, wrapper *model.Dependency) string {
 // wrapperVersion is the Maven version of the wrapper that runs the build in
 // root, "" if there is none or it names no version.
 func wrapperVersion(root string) string {
-	if w, err := wrapperDependency(root); err == nil {
+	if w, err := wrapperDependency(root, runtime.GOOS); err == nil {
 		return mavenVersion(nil, runningWrapper(root, w))
 	}
 	return ""
@@ -84,12 +86,17 @@ func wrapperVersion(root string) string {
 // script runs the build, else nil: without mvnw jvmup runs mvn, and the
 // Maven version (which decides how .mvn/maven.config is read) is mvn's.
 func runningWrapper(root string, w *model.Dependency) *model.Dependency {
-	name := "mvnw"
-	if runtime.GOOS == "windows" {
-		name = "mvnw.cmd"
-	}
-	if extract.WrapperDir(root, name) == "" {
+	if extract.WrapperDir(root, wrapperName(runtime.GOOS)) == "" {
 		return nil
 	}
 	return w
+}
+
+// wrapperName is the Maven wrapper script the export runs on goos
+// (mavenCommand): mvnw, or mvnw.cmd on Windows.
+func wrapperName(goos string) string {
+	if goos == "windows" {
+		return "mvnw.cmd"
+	}
+	return "mvnw"
 }

@@ -42,6 +42,9 @@ type mavenFiles struct {
 	// Maven's command line: MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based
 	// wrapper.
 	envArgs string
+	// unreadable is the .mvn/maven.config Maven reads when it cannot be
+	// read, else "": Maven stops on it and reads no settings file (#179).
+	unreadable string
 }
 
 // Where a settings option was found.
@@ -1001,6 +1004,15 @@ func javaReadsJDKOptions(javaVersion string) bool {
 	return !strings.HasPrefix(strings.TrimSpace(javaVersion), "1.")
 }
 
+// mavenBaseOf is the folder whose .mvn the Maven that runs the build opts
+// describe reads (mavenEnv.baseDir), "" without a project folder.
+func mavenBaseOf(opts Options) string {
+	if opts.ProjectDir == "" {
+		return ""
+	}
+	return defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts)).baseDir(opts.ProjectDir)
+}
+
 // MavenSettings says which settings files Maven uses for a build and how
 // they were named. jvmup reads the same files for its own lookups.
 type MavenSettings struct {
@@ -1057,6 +1069,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	if !maven {
 		return files
 	}
+	// Maven stops on a maven.config it cannot read, before it reads any
+	// settings: the lookups then read none (readSettings).
+	files.unreadable = env.unreadableConfig(dir)
 	var config []argToken
 	configArgs := mavenConfigFile(dir, env)
 	for _, a := range configArgs {
@@ -1470,6 +1485,9 @@ func (e mavenEnv) baseDir(dir string) string {
 	start := dir
 	if e.script != "" && e.goos != "windows" {
 		start = filepath.Dir(e.script)
+		if !filepath.IsAbs(start) && dir != "" {
+			start = filepath.Join(dir, start)
+		}
 	}
 	if d := mvnFolder(start); d != "" {
 		return d
@@ -1501,7 +1519,32 @@ func mavenConfigFile(dir string, env mavenEnv) []string {
 	if dir == "" {
 		return nil
 	}
-	return mavenConfigArgs(filepath.Join(env.baseDir(dir), ".mvn", "maven.config"), env.version)
+	return mavenConfigArgs(env.mvnFile(dir, "maven.config"), env.version)
+}
+
+// mvnFile is the file name (maven.config, jvm.config) of the .mvn folder
+// that the Maven running the build in dir reads (baseDir), "" without dir.
+func (e mavenEnv) mvnFile(dir, name string) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(e.baseDir(dir), ".mvn", name)
+}
+
+// unreadableConfig is the .mvn/maven.config the Maven running the build in
+// dir reads, when it is there and cannot be read: Maven then stops before
+// it reads any settings (checked with Maven 3.8.8 and 3.10.3, also for a
+// parent's file read from a module); "" otherwise, and for a Maven before
+// 3.3.1, which reads no maven.config.
+func (e mavenEnv) unreadableConfig(dir string) string {
+	if dir == "" || !readsMvnDir(e.version) {
+		return ""
+	}
+	file := e.mvnFile(dir, "maven.config")
+	if _, found, err := readExisting(file); found && err != nil {
+		return file
+	}
+	return ""
 }
 
 // mavenInterpolator expands ${...} in an option value as Maven 3.9.2 and
@@ -1835,24 +1878,33 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 		cache = filepath.Join(home, ".m2")
 	}
 	dists := filepath.Join(cache, "wrapper", "dists")
+	// The folder the wrapper itself unpacks to comes first: the JAR-based
+	// wrapper hashes the URL as java.util.Properties reads it, the
+	// only-script mvnw the line as written, escapes and all (checked with
+	// maven-wrapper 3.3.2: with distributionUrl=https\://… it runs the
+	// distribution in the folder of that text's hash only) (#179).
+	own := wrapperHashes(dist)
+	if !env.config && env.goos != "windows" {
+		if raw := shellDistributionURL(data); raw != "" {
+			own = []string{byteHash(raw)}
+		}
+	}
 	// Wrapper 3.3 unpacks to <name>/<hash>/; older ones to <name>-bin/<hash>/<name>/.
 	// The folders are listed by name, in name order: the cache's path, or
 	// the distribution's name, may hold characters that filepath.Glob
 	// reads as a pattern (a MAVEN_USER_HOME with [), which made it find
-	// none.
+	// none. A folder that cannot be listed is looked in by the wrapper's
+	// own name alone.
 	for _, layout := range []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}} {
 		if layout.dist == "." || layout.dist == ".." {
 			continue
 		}
-		entries, err := os.ReadDir(filepath.Join(dists, layout.dist))
-		hashes := make([]string, 0, len(entries)+2)
+		entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
+		hashes := slices.Clone(own)
 		for _, e := range entries {
-			hashes = append(hashes, e.Name())
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			// A folder that cannot be listed: the folder the wrapper itself
-			// unpacks to is looked for by name.
-			hashes = append(hashes, wrapperHashes(dist)...)
+			if !slices.Contains(hashes, e.Name()) {
+				hashes = append(hashes, e.Name())
+			}
 		}
 		for _, h := range hashes {
 			if conf := filepath.Join(dists, layout.dist, h, layout.inner, "conf", "settings.xml"); isFile(conf) {
@@ -1869,17 +1921,52 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 // with Maven Wrapper 3.3.2), and, when they differ (a URL that is not
 // ASCII), over its UTF-16 code units as Java computes it.
 func wrapperHashes(url string) []string {
-	var b, u uint32
-	for i := 0; i < len(url); i++ {
-		b = b*31 + uint32(url[i])
-	}
+	var u uint32
 	for _, c := range utf16.Encode([]rune(url)) {
 		u = u*31 + uint32(c)
 	}
-	if b == u {
-		return []string{strconv.FormatUint(uint64(b), 16)}
+	b := byteHash(url)
+	if h := strconv.FormatUint(uint64(u), 16); h != b {
+		return []string{b, h}
 	}
-	return []string{strconv.FormatUint(uint64(b), 16), strconv.FormatUint(uint64(u), 16)}
+	return []string{b}
+}
+
+// byteHash is mvnw's hash_string of s: Java's String.hashCode over its
+// bytes, in hex.
+func byteHash(s string) string {
+	var b uint32
+	for i := 0; i < len(s); i++ {
+		b = b*31 + uint32(s[i])
+	}
+	return strconv.FormatUint(uint64(b), 16)
+}
+
+// shellDistributionURL is distributionUrl as the only-script mvnw of
+// maven-wrapper 3.3.2 reads it from maven-wrapper.properties (IFS="=" read
+// -r key value): each line that a line feed ends, whose text before the
+// first = is distributionUrl as written, gives the rest of the line with
+// all white space taken out, the last such line winning. No escape is
+// taken out and no line is continued; a last line without a line feed is
+// not read. "" when no line gives it.
+func shellDistributionURL(data []byte) string {
+	text, url := string(data), ""
+	for {
+		line, rest, ok := strings.Cut(text, "\n")
+		if !ok {
+			return url
+		}
+		text = rest
+		if key, value, _ := strings.Cut(line, "="); key == "distributionUrl" {
+			// tr -d '[:space:]'
+			url = strings.Map(func(r rune) rune {
+				if strings.ContainsRune(" \t\n\v\f\r", r) {
+					return -1
+				}
+				return r
+			}, value)
+		}
+	}
 }
 
 func isFile(p string) bool {

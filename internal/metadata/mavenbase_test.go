@@ -1,12 +1,17 @@
 package metadata
 
 import (
+	"encoding/base64"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Maven 3.9.2 and later expand ${...} in -s and -gs with the session's
@@ -269,5 +274,138 @@ func TestCleanTokens(t *testing.T) {
 	}
 	if want := cleanArgs(plain); !slices.Equal(values, want) {
 		t.Errorf("values %q, cleanArgs %q", values, want)
+	}
+}
+
+// A module run alone reads the .mvn folder Maven reads, MAVEN_PROJECTBASEDIR:
+// its parent's when the module has none (checked with Maven 3.10.3, run from
+// the module: the parent's .mvn/maven.config -s and -gs and its
+// .mvn/jvm.config -Dsettings.security apply). The placeholders are that
+// folder, a relative path is from the module. The settings, settings-security,
+// proxy and resolver readers all read it (#179).
+func TestMavenReadersUseTheBaseDir(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, root, map[string]string{
+		".mvn/maven.config": "-s\nrel.xml\n-gs\n${maven.multiModuleProjectDirectory}/g.xml\n-Dhttps.proxyHost=config.example\n-Daether.connector.http.useSystemProperties=true\n",
+		".mvn/jvm.config":   "-Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml -Dhttp.proxyHost=jvm.example",
+		"app/pom.xml":       "<project/>",
+	})
+	env := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, lookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+	f := mavenSettingsFiles(true, module, home, env)
+	if f.user != filepath.Join(module, "rel.xml") || f.userFrom != fromConfig || f.global != filepath.Join(root, "g.xml") || f.globalFrom != fromConfig {
+		t.Errorf("settings files %+v", f)
+	}
+	if got, want := mavenSecurityFile(true, module, home, env), root+"/sec.xml"; got != want {
+		t.Errorf("settings-security %q, want %q", got, want)
+	}
+	props := mavenJVMProperties(module, env)
+	if props["https.proxyHost"].value != "config.example" || props["http.proxyHost"].value != "jvm.example" {
+		t.Errorf("JVM properties %+v", props)
+	}
+	if got := mavenResolverProperties(module, env)["aether.connector.http.useSystemProperties"]; got != "true" {
+		t.Errorf("resolver property %q", got)
+	}
+	inv := readMavenInvocation(module, env)
+	if !slices.Contains(inv.Config, "-Dhttps.proxyHost=config.example") || inv.JVMProperties["settings.security"] != root+"/sec.xml" {
+		t.Errorf("invocation %+v", inv)
+	}
+
+	// A module with a .mvn of its own: bin/mvn reads that one.
+	writeFiles(t, module, map[string]string{".mvn/jvm.config": ""})
+	if f := mavenSettingsFiles(true, module, home, env); f.user != filepath.Join(home, ".m2", "settings.xml") || f.userFrom != "" {
+		t.Errorf("module's own .mvn: %+v", f)
+	}
+	// MAVEN_BASEDIR wins in every launcher.
+	based := env
+	based.getenv = func(k string) string { return map[string]string{"MAVEN_BASEDIR": root}[k] }
+	if f := mavenSettingsFiles(true, module, home, based); f.user != filepath.Join(module, "rel.xml") {
+		t.Errorf("MAVEN_BASEDIR: %+v", f)
+	}
+	// A JAR-based wrapper's mvnw finds it from its own folder (checked with
+	// maven-wrapper 3.3.2: ../mvnw run from the module read the parent's
+	// .mvn/maven.config); its mvnw.cmd from the folder it runs in.
+	jar := env
+	jar.config, jar.script = true, filepath.Join(root, "mvnw")
+	if f := mavenSettingsFiles(true, module, home, jar); f.user != filepath.Join(module, "rel.xml") {
+		t.Errorf("JAR-based mvnw: %+v", f)
+	}
+	jar.goos, jar.script = "windows", filepath.Join(root, "mvnw.cmd")
+	if f := mavenSettingsFiles(true, module, home, jar); f.userFrom != "" {
+		t.Errorf("JAR-based mvnw.cmd: %+v", f)
+	}
+}
+
+// forBuild keeps the wrapper script the build runs: a JAR-based one decides
+// the .mvn folder (#179).
+func TestForBuildBaseDirOfJARWrapper(t *testing.T) {
+	root := t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, root, map[string]string{
+		"mvnw": "#!/bin/sh\nexec java -cp x " + wrapperMainClass + "\n", ".mvn/maven.config": "-s\nx.xml\n",
+		"app/.mvn/jvm.config": "", "app/pom.xml": "<project/>",
+	})
+	env := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, lookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+	got := env.forBuild(module, MavenLauncher{Command: filepath.Join("..", "mvnw")})
+	if !got.config || got.baseDir(module) != root {
+		t.Errorf("JAR-based ../mvnw: config %v, base %q", got.config, got.baseDir(module))
+	}
+	if b := env.forBuild(module, MavenLauncher{Command: "mvn"}).baseDir(module); b != module {
+		t.Errorf("mvn: base %q", b)
+	}
+}
+
+// Maven stops on a .mvn/maven.config it cannot read, also a parent's read
+// from a module, before it reads any settings (checked with Maven 3.8.8 and
+// 3.10.3). jvmup reads no settings file either: it sends none of
+// ~/.m2/settings.xml's credentials, and the warning says so. Before, it went
+// on with ~/.m2/settings.xml (#179).
+func TestUnreadableMavenConfigReadsNoSettings(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file the user cannot read")
+	}
+	isolateMaven(t)
+	root, home := t.TempDir(), t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>u</username><password>p</password></server></servers></settings>`})
+	writeFiles(t, root, map[string]string{".mvn/maven.config": "", "app/pom.xml": "<project/>"})
+	config := filepath.Join(root, ".mvn", "maven.config")
+	// Maven 3.10 sends a server's username and password after a 401 (#175).
+	s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
+	opts := Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: module}
+	send := func() string {
+		t.Helper()
+		before := len(s.requests())
+		_, err := NewClient(opts).Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL + "/m2"}, "g", "a")
+		r := s.requests()
+		if len(r) == before {
+			t.Fatalf("no request: %v", err)
+		}
+		sent := r[len(r)-1].Get("Authorization")
+		if sent != "" && err != nil {
+			t.Fatal(err)
+		}
+		return sent
+	}
+	if got := send(); got != "Basic "+base64.StdEncoding.EncodeToString([]byte("u:p")) {
+		t.Fatalf("readable: Authorization %q", got)
+	}
+	if err := os.Chmod(config, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(config, 0o644) })
+	if got := send(); got != "" {
+		t.Errorf("unreadable: Authorization %q", got)
+	}
+	st, err := readSettings(opts)
+	if err != nil || len(st.Servers) != 0 || !slices.ContainsFunc(st.warnings, func(w string) bool {
+		return strings.HasPrefix(w, config+" cannot be read: Maven stops on it; jvmup reads no Maven settings file")
+	}) {
+		t.Errorf("settings %+v, %v, warnings %q", st.Servers, err, st.warnings)
+	}
+	// Maven 3.2.5 reads no .mvn folder, and goes on.
+	opts.ToolVersion = "3.2.5"
+	if got := send(); got == "" {
+		t.Error("Maven 3.2.5: no credentials")
 	}
 }
