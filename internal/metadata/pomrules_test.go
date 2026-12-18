@@ -417,3 +417,42 @@ func TestRelocationMavenEnvironment(t *testing.T) {
 		t.Errorf("linux: %v", got)
 	}
 }
+
+// In a Maven build a POM that Maven refuses for its parent's packaging has
+// no prerequisite and no Scala library: Maven uses such a library without
+// its dependencies (checked with Maven 3.9.16, 3.10.3 and 4.0.0-rc-7,
+// #155). sbt reads it.
+func TestPrerequisiteAndScalaParentPackaging(t *testing.T) {
+	isolateMaven(t)
+	root := t.TempDir()
+	body := func(artifact, parent string) string {
+		return `<project><parent><groupId>g</groupId><artifactId>` + parent + `</artifactId><version>1</version></parent>` +
+			`<groupId>g</groupId><artifactId>` + artifact + `</artifactId><version>1</version><prerequisites><maven>3.9.0</maven></prerequisites>` +
+			`<dependencies><dependency><groupId>org.scala-lang</groupId><artifactId>scala3-library_3</artifactId><version>3.8.1</version></dependency></dependencies></project>`
+	}
+	writeFiles(t, root, map[string]string{
+		pomPath("jarparent", "1"): pom("jarparent", "1", "", "jar", ""),
+		pomPath("pomparent", "1"): pom("pomparent", "1", "", "pom", ""),
+		pomPath("bad", "1"):       body("bad", "jarparent"),
+		pomPath("good", "1"):      body("good", "pomparent"),
+	})
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	for _, tc := range []struct {
+		tool, artifact string
+		read           bool
+	}{
+		{"maven", "bad", false},
+		{"maven", "good", true},
+		{"sbt", "bad", true},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: "3.10.3"})
+		req, err := c.MavenPrerequisite(t.Context(), a, "g", tc.artifact, "1")
+		if err != nil || (req == "3.9.0") != tc.read {
+			t.Errorf("%s %s: prerequisite %q, %v", tc.tool, tc.artifact, req, err)
+		}
+		libs, err := c.ScalaLibrary(t.Context(), a, "g", tc.artifact, "1")
+		if err != nil || (libs.Scala3Library == "3.8.1") != tc.read {
+			t.Errorf("%s %s: Scala %+v, %v", tc.tool, tc.artifact, libs, err)
+		}
+	}
+}

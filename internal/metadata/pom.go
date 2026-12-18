@@ -231,8 +231,9 @@ var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
 // its parent POMs (resolve), which are looked for in parentRepos, the
 // build's repositories in order (repo first when they lack it). It returns
 // "" when the POM is absent, declares no prerequisite (prerequisites are
-// not inherited) or the value cannot be resolved or is not a version; an
-// error only when a POM could not be read.
+// not inherited) or the value cannot be resolved or is not a version, and
+// in a Maven build when Maven refuses the POM for its parent's packaging
+// (mavenRejects); an error only when a POM could not be read.
 func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string, parentRepos ...model.Repository) (string, error) {
 	if repo.Ivy() {
 		return "", nil
@@ -240,6 +241,9 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	doc, err := c.pom(ctx, repo, group, artifact, version)
 	if doc == nil || err != nil || doc.prerequisite == "" {
 		return "", err
+	}
+	if c.opts.Tool == "maven" && c.mavenRejects(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc) {
+		return "", nil
 	}
 	value, err := c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc, doc.prerequisite)
 	if value == "" {
@@ -264,15 +268,22 @@ type ScalaLibraries struct {
 // built with there. Properties are resolved as for MavenPrerequisite; a
 // range counts as its lower bound. A field is "" when the POM is absent,
 // names no such dependency or its version cannot be resolved or is not a
-// version; an error only when a POM could not be read.
+// version. In a Maven build both are "" when Maven refuses the POM for its
+// parent's packaging (mavenRejects): Maven then uses the library without
+// its dependencies ("The POM ... is invalid, transitive dependencies (if
+// any) will not be available", checked with Maven 3.9.16, 3.10.3 and
+// 4.0.0-rc-7, #155). An error only when a POM could not be read.
 func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string, parentRepos ...model.Repository) (ScalaLibraries, error) {
 	var found ScalaLibraries
 	if repo.Ivy() {
 		return found, nil
 	}
 	doc, err := c.pom(ctx, repo, group, artifact, ver)
-	if doc == nil || err != nil {
+	if doc == nil || err != nil || len(doc.scalaLibraries) == 0 {
 		return found, err
+	}
+	if c.opts.Tool == "maven" && c.mavenRejects(ctx, pomAt{repo, parentRepos, group, artifact, ver}, doc) {
+		return found, nil
 	}
 	for _, lib := range doc.scalaLibraries {
 		value, err := c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, ver}, doc, lib.version)
