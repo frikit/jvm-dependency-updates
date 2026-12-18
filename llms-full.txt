@@ -3405,7 +3405,8 @@ with `java.net.URI`, and so does jvmup for these tools: one it cannot
 parse (a space, `|`, `"`, `<`, `>` or `[` in the path, a malformed
 percent escape, a byte from 0x80 to 0xA0) fails the lookup (`failed to
 parse the Location header of a redirect`), as does one whose port is not
-a number; one that does not start with `http://` or `https://` once
+a number or whose authority has more than one `@` (Java finds no host
+there); one that does not start with `http://` or `https://` once
 resolved (`http:/path`) is not followed, and the 3xx is the answer; and
 bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
 for percent-encoded as UTF-8 (`é` written as UTF-8 goes as
@@ -3417,12 +3418,15 @@ these tools. Maven and Gradle (Apache HttpClient) send it only when a
 request to the scheme, host and port that `Location` names went without
 credentials and got a 401 that asks for Basic authentication: the user
 and password percent-decoded, a user alone as `user:null`, in the charset
-the tool sends Basic authentication in; a 401 that asks for another
-scheme, or none, gets nothing (observed with Maven 3.8.8 and 3.10.3 and
+the tool sends Basic authentication in, a password without a user as
+`:password`; a 401 that asks for another scheme, or none, gets nothing
+(HttpClient reads only the first scheme of each `WWW-Authenticate` field,
+so `Negotiate, Basic realm="r"` in one field asks for none) (observed with Maven 3.8.8 and 3.10.3 and
 Gradle 9.9.4 against a local server), and so does jvmup. The repository's
 credentials, once sent, go on with a redirect to the same host and port,
 and that userinfo then waits; to another host they do not go, and the
-userinfo answers that host's 401. jvmup does the same for Leiningen, the Clojure CLI, JBang and Kotlin
+userinfo answers that host's 401, and so on along a chain of such
+redirects. jvmup does the same for Leiningen, the Clojure CLI, JBang and Kotlin
 scripts, the Maven Resolver Ant Tasks and the gradle resolver of
 rules_jvm_external, over the same client (not measured). Ivy, over the JDK
 or Apache HttpClient, and the JDK's clients never send it, not even after

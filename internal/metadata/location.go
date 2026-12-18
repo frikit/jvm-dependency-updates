@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -53,6 +54,29 @@ func (l *locationCreds) forURL(u *url.URL) (server, bool) {
 	defer l.mu.Unlock()
 	cred, ok := l.by[originKey(u)]
 	return cred, ok
+}
+
+// locationChallenge returns the userinfo a redirect's Location named for
+// the URL that answered resp, a response to u, and that URL, when the
+// tool sends it now: resp is a 401 to a request that sent no
+// Authorization, and a field of its WWW-Authenticate starts with Basic, as
+// Apache HttpClient reads the challenges (httpClientChallenges; it reads
+// only the first scheme of each field). A Location with a password and no
+// user goes as :password (UsernamePasswordCredentials keeps the empty
+// user; not measured).
+func locationChallenge(w wire, resp *http.Response, u *url.URL, l *locationCreds) (server, *url.URL, bool) {
+	if !w.locationAfterBasic || resp.StatusCode != http.StatusUnauthorized || resp.Request == nil || resp.Request.Header.Get("Authorization") != "" {
+		return server{}, nil, false
+	}
+	if _, ok := httpClientChallenges(resp.Header.Values("WWW-Authenticate"))["basic"]; !ok {
+		return server{}, nil, false
+	}
+	at := effectiveURL(resp, u)
+	cred, ok := l.forURL(at)
+	if ok && cred.Username == "" {
+		cred.extraAuthorization = w.basicAuth("", cred.Password)
+	}
+	return cred, at, ok
 }
 
 // originKey is u's scheme, host and port, the default port of the scheme
@@ -120,6 +144,9 @@ func javaURIDecode(s string) string {
 		}
 		for len(run) > 0 {
 			r, n := utf8.DecodeRune(run)
+			if r == utf8.RuneError && n <= 1 {
+				n = malformedLength(run)
+			}
 			b.WriteRune(r)
 			run = run[n:]
 		}
@@ -139,4 +166,35 @@ func unhex(c byte) byte {
 		return c - 'A' + 10
 	}
 	return c - 'a' + 10
+}
+
+// malformedLength is the length of the malformed UTF-8 sequence at the
+// start of b that Java's UTF-8 decoder replaces with one U+FFFD: the
+// lead byte and the continuation bytes that may follow it, up to the
+// first that may not; an encoded surrogate (ED A0 80) whole (observed
+// with java.net.URI of the JDK 21).
+func malformedLength(b []byte) int {
+	need, lo, hi := 0, byte(0x80), byte(0xBF)
+	switch c := b[0]; {
+	case c >= 0xC2 && c <= 0xDF:
+		need = 1
+	case c == 0xE0:
+		need, lo = 2, 0xA0
+	case c >= 0xE1 && c <= 0xEF:
+		need = 2
+	case c == 0xF0:
+		need, lo = 3, 0x90
+	case c >= 0xF1 && c <= 0xF3:
+		need = 3
+	case c == 0xF4:
+		need, hi = 3, 0x8F
+	}
+	n := 1
+	for ; n <= need && n < len(b); n++ {
+		if b[n] < lo || b[n] > hi {
+			break
+		}
+		lo, hi = 0x80, 0xBF
+	}
+	return n
 }

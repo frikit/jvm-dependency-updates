@@ -1357,21 +1357,21 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// none, from the scheme, host and port a redirect's Location named
 	// with userinfo: Apache HttpClient answers with that userinfo, which
 	// wins over the repository's credentials for that host and port
-	// (observed with Maven 3.10.3 and Gradle 9.9.4) (#151).
-	var fromLocation server
-	located := false
-	if w.locationAfterBasic && resp.StatusCode == http.StatusUnauthorized && resp.Request != nil && resp.Request.Header.Get("Authorization") == "" {
-		fromLocation, located = locations.forURL(effectiveURL(resp, u))
+	// (observed with Maven 3.10.3 and Gradle 9.9.4), and so on along a
+	// chain of such redirects (#151).
+	if fromLocation, at, ok := locationChallenge(w, resp, u, locations); ok {
+		for hops := 0; ok && hops < maxCoursierHops; hops++ {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, at, fromLocation); err != nil {
+				return nil, "", err
+			}
+			u, cred, note = at, fromLocation, ""
+			fromLocation, at, ok = locationChallenge(w, resp, u, locations)
+		}
+		return c.answered(ctx, w, repo, u, resp, cred, note)
 	}
 	switch {
-	case located && w.asksForBasic(resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2):
-		at := effectiveURL(resp, u)
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		if resp, err = c.send(ctx, w, at, fromLocation); err != nil {
-			return nil, "", err
-		}
-		u, cred, note = at, fromLocation, ""
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
 		// credentials provider (HttpClient), with the entry for exactly the
@@ -1836,6 +1836,21 @@ func redirectTarget(resp *http.Response, u *url.URL, scheme string) (*url.URL, b
 	if !coursierFollows(scheme, loc) || !locationAuthority(loc) {
 		return nil, false, nil
 	}
+	// java.net.URL takes an authority with more than one @ for one without
+	// a host, where net/url takes the host after the last: coursier fails
+	// to connect (observed with scala-cli 1.20.0).
+	rest := loc
+	if s, ok := uriScheme(loc); ok {
+		rest = loc[len(s)+1:]
+	}
+	if authority, ok := strings.CutPrefix(rest, "//"); ok {
+		if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+			authority = authority[:i]
+		}
+		if strings.Count(authority, "@") > 1 {
+			return nil, false, errLocationNoHost
+		}
+	}
 	to, err := u.Parse(javaASCII(loc))
 	if err != nil {
 		return nil, false, errLocationUnparsable
@@ -1855,6 +1870,10 @@ func redirectTarget(resp *http.Response, u *url.URL, scheme string) (*url.URL, b
 // be followed: it does not quote the Location, whose userinfo redactURLs
 // may not find (//user:pass@host) (#140).
 var errLocationUnparsable = errors.New("failed to parse the Location header of a redirect")
+
+// errLocationNoHost is the error of a redirect whose Location's authority
+// has more than one @, which Java reads as no host.
+var errLocationNoHost = errors.New("the Location header of a redirect names no host (more than one @ in its authority)")
 
 // coursierLocation returns the Location of resp when coursier reads it:
 // for a 301, 302, 303, 304, 307 or 308 (CacheUrl.redirectTo).

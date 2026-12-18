@@ -184,6 +184,13 @@ func TestLocationUserinfoDecoding(t *testing.T) {
 		{"http://u:%C3%A9@h/x", "u", "é", true},
 		// A malformed sequence is U+FFFD.
 		{"http://u:%C3@h/x", "u", "\ufffd", true},
+		// As the JDK 21's java.net.URI decodes them.
+		{"http://u:%E2%82@h/x", "u", "\ufffd", true},
+		{"http://u:%E2%82x@h/x", "u", "\ufffdx", true},
+		{"http://u:%ED%A0%80@h/x", "u", "\ufffd", true},
+		{"http://u:%E2A@h/x", "u", "\ufffdA", true},
+		{"http://u:%F0%9F%98@h/x", "u", "\ufffd", true},
+		{"http://u:%80%80@h/x", "u", "\ufffd\ufffd", true},
 		{"//tok@h/x", "tok", "null", true},
 		{"http://h/x", "", "", false},
 	} {
@@ -195,5 +202,104 @@ func TestLocationUserinfoDecoding(t *testing.T) {
 		if ok != tc.ok || got.Username != tc.user || got.Password != tc.pass {
 			t.Errorf("%q: %q %q %v", tc.loc, got.Username, got.Password, ok)
 		}
+	}
+}
+
+// Review cases (#151): Apache HttpClient reads only the first scheme of a
+// WWW-Authenticate field, so Negotiate, Basic in one field asks for no
+// Basic authentication while two fields do; a chain of redirects whose
+// Locations carry userinfo answers each host's 401; and a password with
+// no user goes as :password.
+func TestLocationUserinfoChallengesAndChains(t *testing.T) {
+	clearProxyEnv(t)
+	var mu sync.Mutex
+	var got []string
+	var aHost, bHost string
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		name := "a"
+		if r.Host == bHost {
+			name = "b"
+		}
+		mu.Lock()
+		got = append(got, name+" "+strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)[0]+" "+auth)
+		mu.Unlock()
+		path := r.URL.Path
+		redirect := func(loc string) {
+			w.Header().Set("Location", loc+strings.SplitN(strings.TrimPrefix(path, "/"), "/", 2)[1])
+			w.WriteHeader(http.StatusFound)
+		}
+		ask := func(field ...string) {
+			w.Header()["Www-Authenticate"] = field
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+		switch strings.SplitN(strings.TrimPrefix(path, "/"), "/", 2)[0] {
+		case "one":
+			redirect("http://tok151x@" + aHost + "/onefield/")
+		case "two":
+			redirect("http://tok151x@" + aHost + "/twofields/")
+		case "onefield":
+			if auth == "" {
+				ask(`Negotiate, Basic realm="r"`)
+				return
+			}
+			fmt.Fprint(w, fixture)
+		case "twofields":
+			if auth == "" {
+				ask("Negotiate", `Basic realm="r"`)
+				return
+			}
+			fmt.Fprint(w, fixture)
+		case "chain":
+			redirect("http://tokA151@" + aHost + "/achain/")
+		case "achain":
+			if auth == "" {
+				ask(`Basic realm="r"`)
+				return
+			}
+			redirect("http://tokB151@" + bHost + "/bchain/")
+		case "bchain":
+			if auth == "" {
+				ask(`Basic realm="r"`)
+				return
+			}
+			fmt.Fprint(w, fixture)
+		case "nouser":
+			redirect("http://:secret151@" + aHost + "/bchain/")
+		}
+	}
+	a := httptest.NewServer(http.HandlerFunc(handler))
+	t.Cleanup(a.Close)
+	b := httptest.NewServer(http.HandlerFunc(handler))
+	t.Cleanup(b.Close)
+	aHost, bHost = strings.TrimPrefix(a.URL, "http://"), strings.TrimPrefix(b.URL, "http://")
+	for _, tc := range []struct {
+		tool, version, path string
+		sent                []string
+		ok                  bool
+	}{
+		{"gradle", "9.9.4", "/one/", []string{"a one ", "a onefield "}, false},
+		{"maven", "3.8.8", "/one/", []string{"a one ", "a onefield "}, false},
+		{"maven", "3.10.3", "/one/", []string{"a one ", "a onefield "}, false},
+		{"gradle", "9.9.4", "/two/", []string{"a two ", "a twofields ", "a twofields " + basicBytes("tok151x:null")}, true},
+		{"maven", "3.10.3", "/chain/", []string{"a chain ", "a achain ", "a achain " + basicBytes("tokA151:null"), "b bchain ", "b bchain " + basicBytes("tokB151:null")}, true},
+		{"maven", "3.10.3", "/nouser/", []string{"a nouser ", "a bchain ", "a bchain " + basicBytes(":secret151")}, true},
+	} {
+		t.Run(tc.tool+tc.version+tc.path, func(t *testing.T) {
+			mu.Lock()
+			got = nil
+			mu.Unlock()
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: a.URL + tc.path}, "g", "a")
+			mu.Lock()
+			sent := slices.Clone(got)
+			mu.Unlock()
+			if !slices.Equal(sent, tc.sent) {
+				t.Errorf("sent %q, want %q", sent, tc.sent)
+			}
+			if tc.ok != (err == nil && len(vs) > 0) {
+				t.Errorf("versions %v, error %v", vs, err)
+			}
+		})
 	}
 }

@@ -74,6 +74,7 @@ func TestCoursierLocationAsJava(t *testing.T) {
 			"/brackq/":   "/real/?q=[x]&p=",
 			"/eacute/":   "/real/\xc3\xa9/",
 			"/userinfo/": "//reader:pw@bad%host/",
+			"/atat/":     "http://a@b@" + r.Host + "/real/",
 		} {
 			if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
 				w.Header()["Location"] = []string{loc + rest}
@@ -97,6 +98,7 @@ func TestCoursierLocationAsJava(t *testing.T) {
 		{"/euro/", unparsable, nil},
 		{"/badport/", unparsable, nil},
 		{"/userinfo/", unparsable, nil},
+		{"/atat/", "metadata request failed: the Location header of a redirect names no host (more than one @ in its authority)", nil},
 		{"/noauth/", "metadata request returned HTTP 302 (redirect not followed: coursier follows only a Location that starts with http://)", nil},
 		{"/opaque/", "metadata request returned HTTP 302 (redirect not followed: coursier follows only a Location that starts with http://)", nil},
 		{"/brackq/", "", []string{"/real/?q=[x]&p=g/a/maven-metadata.xml"}},
