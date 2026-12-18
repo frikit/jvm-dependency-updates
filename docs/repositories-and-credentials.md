@@ -2597,11 +2597,15 @@ followed by digits anywhere in the file, also in a nested object, with
 no space before the colon; without one it is -1. It parses the JSON only
 when that is its own schema, and stops at a file it cannot parse then,
 such as a merge conflict or a cut-off file, or at a `lockFileVersion`
-beyond Java's `int` range, in every `--lockfile_mode` in which it reads
+beyond Java's `int` range (the first match, or the top-level field),
+in every `--lockfile_mode` in which it reads
 the file: jvmup stops with it, and so does every lookup. With
 `--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
 file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
-7.7.3, 8.9.0, 9.2.0 and 9.3.3). jvmup's JSON check is strict, while
+7.7.3, 8.9.0, 9.2.0 and 9.3.3); with `--noenable_bzlmod` in the
+`.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
+(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3). A byte order mark at
+the start is skipped, as Bazel does. jvmup's JSON check is strict, while
 Bazel's parser also takes comments and unquoted names, which Bazel never
 writes. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
