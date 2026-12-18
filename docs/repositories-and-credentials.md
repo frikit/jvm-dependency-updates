@@ -242,8 +242,9 @@ corp.pass-on-redirect=false
   whose scheme is written `http` or `https`, in lower case (it compares
   the scheme as written; 2.1.27 ignores its case): a repository declared
   `HTTP://repo.example/` gets none, and jvmup does the same (the exports
-  keep the scheme as written), after a
-  redirect with the `Location`'s scheme, and says so in the 401 (observed
+  keep the scheme as written), and says so in the 401 (coursier follows
+  no redirect from such a URL, or to a `Location` written so: see
+  [redirects](#redirects)) (observed
   with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
   their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup

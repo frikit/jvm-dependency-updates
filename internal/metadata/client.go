@@ -1625,7 +1625,9 @@ const maxCoursierHops = 20
 // it has nothing to send (#80). scheme is u's scheme as written (the
 // repository's, writtenScheme), which coursier before 2.1.27 compares in
 // the same case (coursierCredential.matchesAs); after a redirect, the
-// Location's, or the same for one without a scheme (#120).
+// Location's, or the same for one without a scheme (#120). A redirect
+// coursier does not follow (coursierFollows, redirectTarget) is the
+// answer.
 func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
 	ctx = context.WithValue(ctx, hopsKey{}, true)
 	old := c.settings.oldHops(sc)

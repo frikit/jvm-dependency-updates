@@ -495,9 +495,13 @@ func TestCoursierSchemeCase(t *testing.T) {
 		{"Mill 1.1.10, http", "mill", "1.1.10", "127.0.0.1 u:p", false, "", []string{"", auth}, ""},
 		{"Mill 1.4.1, HTTP", "mill", "1.4.1", "http://{host} u:p", true, "", []string{"", auth}, ""},
 		{"scala-cli 1.19.0, HTTP", "scala-cli", "1.19.0", "127.0.0.1 u:p", true, "", []string{""}, "credentials from COURSIER_CREDENTIALS not sent: coursier before 2.1.27"},
-		{"Mill 1.1.10, redirected to HTTP", "mill", "1.1.10", "127.0.0.1 u:p", false, "HTTP://{host}/to", []string{"", "", ""}, ""},
-		{"Mill 1.1.10, HTTP redirected without a scheme", "mill", "1.1.10", "127.0.0.1 u:p", true, "/to", []string{"", "", ""}, ""},
-		{"Mill 1.1.10, HTTP redirected to http", "mill", "1.1.10", "127.0.0.1 u:p", true, "http://{host}/to", []string{"", "", auth}, ""},
+		// coursier follows no redirect to a Location, or from a URL, whose
+		// scheme is not written in lower case: the 302 is the answer
+		// (observed with Mill 1.1.10 and scala-cli 1.20.0) (#135).
+		{"Mill 1.1.10, redirected to HTTP", "mill", "1.1.10", "127.0.0.1 u:p", false, "HTTP://{host}/to", []string{""}, "HTTP 302"},
+		{"Mill 1.1.10, HTTP redirected without a scheme", "mill", "1.1.10", "127.0.0.1 u:p", true, "/to", []string{""}, "HTTP 302"},
+		{"Mill 1.1.10, HTTP redirected to http", "mill", "1.1.10", "127.0.0.1 u:p", true, "http://{host}/to", []string{""}, "HTTP 302"},
+		{"Mill 1.1.10, redirected to http", "mill", "1.1.10", "127.0.0.1 u:p", false, "http://{host}/to", []string{"", "", auth}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeRetryClock(t)
