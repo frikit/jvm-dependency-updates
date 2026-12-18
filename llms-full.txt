@@ -747,7 +747,9 @@ org.apache.pekko:pekko-stream [compile]  1.0.3  plugin org.playframework:sbt-plu
 sbt only shows the value, so jvmup reads the constants from the
 meta-build and the build's sources (its `.sbt` files, `project/` (`.sbt`
 and `.scala`, without `target`) and the `.sbt` files of each project's
-folder), without comments, and follows each declaration of the module
+folder), without comments and the text of string literals (an
+interpolated string's `$name` and `${...}` are code, `s"pekkoVersion"` is
+not), and follows each declaration of the module
 (`"pekko-stream" % <version>`):
 
 * a version that is a constant marks the module when it is the constant's
@@ -784,6 +786,21 @@ Names are looked up as Scala and sbt bind them:
   imported is not in scope, even when its name matches: a library jvmup
   cannot see brings that name. A member of a class or trait, or of an
   object that is not in the sources, is not followed;
+* a wildcard import of a library (`import com.example.lib._`, a path
+  that names nothing of the sources, other than Play's `PlayVersion` and
+  the imports sbt adds to every `.sbt` file: `sbt._`, `Keys._`,
+  `sbt.nio.Keys._`, sbt 2's `sbt.BareBuildSyntax._`) may bring the same name, and Scala binds it to the
+  library's where that has precedence. jvmup follows no version through
+  such a name: with sbt 2 (Scala 3), the wildcard hides a top-level object
+  or definition of another file (of the empty package or the file's own:
+  `object Versions` in `project/Versions.scala`, `Versions.pekko` after
+  `import com.example.lib._` in `build.sbt`); with sbt 1 (Scala 2.12)
+  such an object stays the sources'. With both, a library's wildcard in a
+  block hides what a wildcard import or an `autoImport` of the scope
+  around it brings. A name it hides with its selector
+  (`import com.example.lib.{Versions => _, _}`), and one that another
+  wildcard of the same scope brings, stay the sources' (the build would not
+  compile if both had it; observed with sbt 1.11.7 and 2.1.1);
 * a plain name is, in this order, a `val` or `def` of the block around it
   (hiding the imports), a name imported by name, a member that a wildcard
   import brings (`import play.core.PlayVersion._`, `import Deps._` for an
@@ -793,8 +810,13 @@ Names are looked up as Scala and sbt bind them:
   top-level definition of a Scala 3 `.scala` file of the empty package
   (one of a package only after an import of it). A `val` of another
   object or block does not hide an import;
-* the body of a `def` or `val` is a block: in braces, or (Scala 3) the
-  lines indented deeper after its `=`. Its `val`s are not the object's;
+* the body of a `def` or `val` is a block: in braces, or, with sbt 2
+  (Scala 3), the lines indented deeper after its `=`. Its `val`s are not
+  the object's. sbt 1 (Scala 2.12) has no indented bodies: a
+  deeper-indented line after the value is a statement of its own, a
+  member of the object or a setting of the `.sbt` file (observed with sbt
+  1.11.7 and 2.1.1). The meta-build's Scala version tells them apart, else
+  sbt's;
 * imports hold in the block they are in, after them; sbt applies a `.sbt`
   file's top-level imports to all of it. The `val`s of a `.sbt` file are
   that file's only (observed with sbt 1.11.7 and 2.1.1);
@@ -815,7 +837,11 @@ gives them (observed with sbt 1.11.7 and 2.1.1):
 * a `val`, `def` or `import` (`val common = Seq(...)`) holds only in its
   own file, so it counts for the projects that the file's other statements
   give settings to: the folder's and those the file defines (also a
-  `lazy val` named as a project, `lazy val web = module("web")`). It counts
+  `lazy val` named as a project that has no other definition, made by a
+  helper: of type `Project`, with `project` or `Project` in its value, or
+  a call with the project's id first, as in
+  `lazy val web = module("web")`; not `lazy val web = Seq(...)`, which sbt
+  does not take for a project). It counts
   for every project when one of those statements does, or one names the
   build or another project's scope (a `val` too), or when jvmup
   finds no definition of a project of the build in the `.sbt` files (one
