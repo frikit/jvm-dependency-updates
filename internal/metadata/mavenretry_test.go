@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1215,5 +1217,112 @@ func TestMavenTransportOf(t *testing.T) {
 		if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || !strings.Contains(got.refuse.Error(), tc.refuse)) {
 			t.Errorf("%s: refuse %v, want %q", name, got.refuse, tc.refuse)
 		}
+	}
+}
+
+// Maven 4.0.0-rc-5's JDK transport refuses a repository URL with a query
+// or a fragment, and Maven reads that repository with the next transport:
+// the native one, or Wagon when the native one is off, or none (observed
+// with rc-5 through mvn -X) (#139).
+func TestMavenTransportForURL(t *testing.T) {
+	broken := map[string]string{"maven.wagon.http.serviceUnavailableRetryStrategy.class": ""}
+	for _, tc := range []struct {
+		name, version, url string
+		props, wagon       map[string]string
+		kind               mavenTransportKind
+		refuse             string
+	}{
+		{"plain", "4.0.0-rc-5", "https://repo.example/m2", nil, nil, transportJDK, ""},
+		{"a query", "4.0.0-rc-5", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+		{"an empty query", "4.0.0-rc-5", "https://repo.example/m2?", nil, nil, transportNative, ""},
+		{"a fragment", "4.0.0-rc-5", "https://repo.example/m2#f", nil, nil, transportNative, ""},
+		{"an empty fragment", "4.0.0-rc-5", "https://repo.example/m2#", nil, nil, transportNative, ""},
+		{"jdk asked for", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "jdk"}, nil, transportNative, ""},
+		{"native off", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, nil, transportWagon, ""},
+		{"native off, Wagon cannot load", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, broken, transportJDK,
+			"Maven 4.0.0-rc-5 has no transport for the repository, as its JDK transport refuses a URL with a query or a fragment"},
+		{"Wagon first", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "wagon"}, nil, transportWagon, ""},
+		{"rc-7", "4.0.0-rc-7", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+		{"3.10", "3.10.3", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil).forURL(tc.url)
+			if got.kind != tc.kind {
+				t.Errorf("kind %d, want %d", got.kind, tc.kind)
+			}
+			if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || !strings.Contains(got.refuse.Error(), tc.refuse)) {
+				t.Errorf("refuse %v, want %q", got.refuse, tc.refuse)
+			}
+		})
+	}
+}
+
+// One rc-5 build reads a repository with a query with the native
+// transport (Basic in the first request, the query left out, its retries)
+// and the others with the JDK transport (Basic after a 401), also through
+// a mirror: the URL Maven reads is the mirror's (observed with rc-5
+// through a logging server: http://host/m2?x=1 read as /m2/g/a/..., Basic
+// with each request after the 401 of Maven's own .meta/prefixes.txt)
+// (#139).
+func TestMavenTransportPerRepository(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("cu:cp"))
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI()+" "+auth)
+		mu.Unlock()
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/busy/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, url, mirror string
+		want              []string
+	}{
+		{"plain", srv.URL + "/m2/", "", []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic}},
+		{"a query", srv.URL + "/m2?x=1", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
+		{"a mirror with a query", srv.URL + "/m2/", srv.URL + "/mirror?x=1", []string{"/mirror/g/a/maven-metadata.xml " + basic}},
+		{"a plain mirror", srv.URL + "/m2?x=1", srv.URL + "/mirror/", []string{"/mirror/g/a/maven-metadata.xml ", "/mirror/g/a/maven-metadata.xml " + basic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			home := t.TempDir()
+			settings := `<settings><servers><server><id>corp</id><username>cu</username><password>cp</password></server>` +
+				`<server><id>m</id><username>cu</username><password>cp</password></server></servers>`
+			if tc.mirror != "" {
+				settings += `<mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>` + strings.ReplaceAll(tc.mirror, "&", "&amp;") + `</url></mirror></mirrors>`
+			}
+			writeFiles(t, home, map[string]string{".m2/settings.xml": settings + `</settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: tc.url}, "g", "a"); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(seen, tc.want) {
+				t.Errorf("the server saw %q, want %q", seen, tc.want)
+			}
+		})
+	}
+	// The retries follow the transport: the JDK transport asks a 503
+	// once, the native one again.
+	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)
+	again := func(p *retryPolicy) bool { return p.kind(http.StatusServiceUnavailable) != final }
+	if jdk, native := pol.forRepo("corp", srv.URL+"/m2/"), pol.forRepo("corp", srv.URL+"/m2?x=1"); again(jdk) || !again(native) {
+		t.Errorf("a 503 asked again: JDK %v, native %v", again(jdk), again(native))
 	}
 }

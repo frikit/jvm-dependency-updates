@@ -84,7 +84,7 @@ import (
 func mavenRetrier(t mavenTransport, props, wagon map[string]string) *retrier {
 	return &retrier{
 		policy:  mavenTransportPolicy(t, props, wagon, ""),
-		forRepo: func(id, _ string) *retryPolicy { return mavenTransportPolicy(t, props, wagon, id) },
+		forRepo: func(id, url string) *retryPolicy { return mavenTransportPolicy(t.forURL(url), props, wagon, id) },
 		sleep:   retrySleep, now: retryNow, jitter: retryJitter,
 	}
 }
@@ -104,9 +104,11 @@ const (
 
 // mavenTransport is the transport the Maven of a build reads its
 // repositories with. jvmup decides it once per build
-// (mavenTransportOf), and its retries (mavenTransportPolicy), the
-// encoding of what it sends (wireFor), the headers of the servers
-// (mavenSession) and the proxies (mavenJVM) follow it.
+// (mavenTransportOf), and for a URL the JDK transport refuses once more
+// (forURL); its retries (mavenTransportPolicy), the encoding of what it
+// sends (wireFor) and a settings.xml proxy's wait for a 407 follow the
+// repository's; the headers of the servers (mavenSession) and the JVM's
+// proxies (mavenJVM) follow the build's.
 type mavenTransport struct {
 	version string // the Maven version, "" if not known
 	// name, when set, names the tool in messages in place of "Maven
@@ -122,6 +124,23 @@ type mavenTransport struct {
 	// classes is the class path Wagon loads the classes its options name
 	// from, nil when not known.
 	classes *mavenClassPath
+	// query, when set, is the transport for a repository whose URL has a
+	// query or a fragment, which the JDK transport refuses (forURL).
+	query *mavenTransport
+}
+
+// forURL is the transport Maven reads the repository at url with (the
+// mirror's URL when a mirror stands in). The JDK transport refuses a URL
+// with a query or a fragment, also an empty one (JdkTransporter in
+// resolver 2.0.0-alpha-3 to 2.0.13, Maven 4.0.0-alpha-9 to rc-5), and
+// Maven reads that repository with the next transport, the others with
+// the JDK one (observed with rc-5 through mvn -X: "Using transporter
+// ApacheTransporter" for http://host/m2?x=1 and http://host/m2#f) (#139).
+func (t mavenTransport) forURL(url string) mavenTransport {
+	if t.query != nil && strings.ContainsAny(url, "?#") {
+		return *t.query
+	}
+	return t
 }
 
 // mavenTransportOf is the transport of the Maven of that version (""
@@ -238,21 +257,37 @@ func mavenTransportOf(mavenVersion string, props, wagon map[string]string, class
 		}
 		return a.index - b.index
 	})
+	wagonLoads := func() error {
+		pkg := "org.apache.http"
+		if before("3.9.0") {
+			pkg = wagonShadedHTTPClient
+		}
+		p := &retryPolicy{tool: tool + " (Wagon)"}
+		mavenWagonPolicy(p, wagon, pkg, classes)
+		return p.refuse
+	}
 	var wagonFails error
-	for _, r := range enabled {
+	for i, r := range enabled {
 		if r.kind == transportWagon {
-			pkg := "org.apache.http"
-			if before("3.9.0") {
-				pkg = wagonShadedHTTPClient
-			}
-			p := &retryPolicy{tool: tool + " (Wagon)"}
-			mavenWagonPolicy(p, wagon, pkg, classes)
-			if p.refuse != nil {
-				wagonFails = p.refuse
+			if err := wagonLoads(); err != nil {
+				wagonFails = err
 				continue
 			}
 		}
 		t.kind = r.kind
+		if r.kind == transportJDK {
+			// A URL the JDK transport refuses goes to the next one.
+			q := t
+			q.refuse = fmt.Errorf("not sent: %s has no transport for the repository, as its JDK transport refuses a URL with a query or a fragment", tool)
+			for _, n := range enabled[i+1:] {
+				if n.kind == transportWagon && wagonLoads() != nil {
+					continue
+				}
+				q.kind, q.refuse = n.kind, nil
+				break
+			}
+			t.query = &q
+		}
 		return t
 	}
 	// Nothing is sent; the kind is the one Maven would have tried first.

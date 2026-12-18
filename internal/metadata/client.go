@@ -704,7 +704,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// The JDK's HttpClient answers the first 407 in the charset it asks for.
 	mode := d.challenge
 	w := r.c.requestWire(req.Context()).forProxy(d)
-	if mode == preemptive && w.proxyHeld {
+	// Maven's native transport waits for the proxy's first 407, also for a
+	// repository Maven 4.0.0-rc-5 reads with it while its JDK transport
+	// reads the others (mavenTransport.forURL).
+	if mode == preemptive && (w.proxyHeld || w.proxyOnce) {
 		mode = challengeOnce
 		// Gradle keeps the proxy's answer for the next request of a
 		// repository only when the repository has credentials of its own:

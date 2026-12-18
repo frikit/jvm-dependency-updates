@@ -4458,6 +4458,19 @@ decision:
   JDK transport. When no transport is left, Maven reads no repository
   ("Cannot access ... using the registered transporter factories"), and
   jvmup sends nothing and says so.
+* The JDK transport (4.0.0-alpha-9 to rc-5) refuses a repository URL
+  with a query or a fragment, also an empty one (`m2?`, `m2#`), and
+  Maven reads that repository with the next transport, the native one
+  unless it is off, while the JDK transport reads the others; so does
+  jvmup, through the URL Maven reads (the mirror's when a mirror stands
+  in), with that transport's retries and credentials and a
+  `settings.xml` proxy's wait for a 407. The native transport of these
+  versions leaves the query out (observed with rc-5 through `mvn -X` and
+  a logging server: `http://host/m2?x=1` read as `/m2/g/a/...`, with
+  Basic from the first request after Maven's own `.meta/prefixes.txt`,
+  as jvmup sends it). The JVM's proxies and a Wagon's
+  `<httpConfiguration>` headers still follow the transport the other
+  repositories use.
 
 jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`

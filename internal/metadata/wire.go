@@ -54,6 +54,12 @@ type wire struct {
 	// ISO-8859-1, as UTF-8 when the 401 (407) challenge has
 	// charset="UTF-8", as the JDK's Authenticator and sbt's Ivy do.
 	challenge, proxyChallenge bool
+	// proxyOnce says that a settings.xml proxy's credentials wait for
+	// its first Basic 407 (challengeOnce): Maven's native transport.
+	proxyOnce bool
+	// mavenQuery is the wire of a repository whose URL Maven 4's JDK
+	// transport refuses (mavenTransport.forURL), nil when there is none.
+	mavenQuery *wire
 	// proxyHeld says that the proxy's credentials wait for a Basic 407:
 	// the first request goes without them.
 	proxyHeld bool
@@ -266,6 +272,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// with 3.8.8, 3.9.9, 3.9.11, 3.9.12, 3.9.16, 3.10.2 and 3.10.3).
 		// Maven 4 is not measured.
 		switch {
+		case toolVersion != "" && version.Compare(toolVersion, "4.0.0-alpha-9") >= 0 && version.Compare(toolVersion, "4.0.0-rc-6") < 0 &&
+			o.mavenTransport.kind == transportNative:
+			// The native transport of Maven 4 up to rc-5 leaves it out
+			// (resolver 2.0.13's UriUtils.resolve; observed with rc-5 for a
+			// URL its JDK transport refuses) (#139).
+			w.query = queryDropped
 		case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") >= 0:
 		case version.Compare(toolVersion, "3.9.0") < 0 || version.Compare(toolVersion, "3.10.0") >= 0 ||
 			o.mavenTransport.kind == transportWagon:
@@ -285,8 +297,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.maven = &mavenWire{version: toolVersion, props: o.maven, wagon: o.mavenTransport.kind == transportWagon,
 				jdk: o.mavenTransport.kind == transportJDK}
 			// Its native transport's Apache HttpClient reads the
-			// challenges of a proxy that waits for them.
+			// challenges of a proxy that waits for them, and sends a
+			// settings.xml proxy's credentials once the proxy asked.
 			w.reader = readHTTPClient
+			w.proxyOnce = o.mavenTransport.kind == transportNative
 			// Its AuthCache sends a Location's userinfo at once where one
 			// was accepted: for the whole build in 3.9, per repository in
 			// 3.10 (observed with 3.9.11 and 3.10.3). Maven 4 is not
@@ -315,6 +329,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 				// It never sends a repository URL's userinfo, also not
 				// after a 401 (observed with rc-5 on JDK 21) (#139).
 				w.userinfo = userinfoNone
+			}
+			if q := o.mavenTransport.query; q != nil {
+				// A repository the JDK transport refuses (forURL).
+				o.mavenTransport = *q
+				qw := wireFor(tool, toolVersion, o)
+				w.mavenQuery = &qw
 			}
 		}
 	case "sbt":
@@ -510,12 +530,9 @@ func (w wire) forRepo(id string) wire {
 	// preemptiveAuth they go with the first request (observed with Maven
 	// 3.9.11 and 3.10.3 through a logging server) (#175). Its other
 	// transports, and Maven 4, are not measured.
-	switch strings.ToLower(strings.TrimSpace(m.props["maven.resolver.transport"])) {
-	case "", "default", "native", "apache":
-		if !preemptive && m.version != "" && version.Compare(m.version, "4.0.0-alpha-1") < 0 {
-			w.configuredAfterBasic, w.keepsAnswer, w.prefersDigest = true, true, true
-			w.userinfoAfterBasic, w.answerByHost = true, resolver19
-		}
+	if !preemptive && m.version != "" && version.Compare(m.version, "4.0.0-alpha-1") < 0 {
+		w.configuredAfterBasic, w.keepsAnswer, w.prefersDigest = true, true, true
+		w.userinfoAfterBasic, w.answerByHost = true, resolver19
 	}
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
 		w.preemptiveAuth = true
@@ -536,6 +553,9 @@ func (w wire) forRepo(id string) wire {
 // after a 401 (observed with Ivy 2.6.0 over the JDK 21 and over HttpClient
 // 4.5.14) (#151).
 func (w wire) forRepository(repo model.Repository) wire {
+	if w.mavenQuery != nil && strings.ContainsAny(repo.URL, "?#") {
+		w = *w.mavenQuery
+	}
 	w = w.forRepo(repo.ID)
 	switch repo.Client {
 	// Ivy's own choice between Basic and Digest is getOnce's.

@@ -497,3 +497,19 @@ func TestChallengeSchemesQuoted(t *testing.T) {
 		}
 	}
 }
+
+// A repository Maven 4.0.0-rc-5 reads with its native transport, as its
+// JDK transport refuses the URL's query, waits for the proxy's 407 as
+// that transport does (#139).
+func TestProxyChallengeMaven4QueryRepository(t *testing.T) {
+	p, seen := schemeProxy(t, `Basic realm="p"`, false, 0)
+	c := mavenVersionThroughProxy(t, p, "4.0.0-rc-5")
+	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/corp?x=1"}
+	for _, a := range []string{"a", "b"} {
+		_, _ = c.Versions(t.Context(), repo, "g", a)
+	}
+	const meta = "GET http://repo.example.invalid/corp/g/"
+	if got, want := seen(), []string{meta + "a/maven-metadata.xml", meta + "a/maven-metadata.xml su:sp", meta + "b/maven-metadata.xml su:sp"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("proxy saw %q, want %q", got, want)
+	}
+}

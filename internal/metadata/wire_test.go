@@ -660,7 +660,8 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{after401: true, name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
 		{after401: true, name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
 		{name: "Maven 3.9.11 with Wagon", tool: "maven", version: "3.9.11", project: wagon, want: []string{raw}},
-		{name: "Maven 3.9.16 with Wagon that cannot load", tool: "maven", version: "3.9.16",
+		// The native transport reads it then, and waits for the 401 too.
+		{after401: true, name: "Maven 3.9.16 with Wagon that cannot load", tool: "maven", version: "3.9.16",
 			project: map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=\n"}, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
 		{name: "Mill", tool: "mill", version: "1.4.1", want: []string{raw}},
