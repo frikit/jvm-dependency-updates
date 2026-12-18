@@ -16,7 +16,9 @@ import (
 // credentials-<hash>.json for a nested build): the username and password
 // Gradle resolved for one of the build's Maven repositories, or the HTTP
 // header it sends to one with an HttpHeaderAuthentication. Unsent marks HTTP
-// header credentials it holds but does not send (model.Credential's Unsent).
+// header credentials it holds but does not send (model.Credential's Unsent);
+// Fails names why Gradle fails every request to the repository before it
+// sends anything (failReasons).
 type repoCredential struct {
 	ID          string `json:"id"`
 	URL         string `json:"url"`
@@ -25,6 +27,22 @@ type repoCredential struct {
 	HeaderName  string `json:"headerName"`
 	HeaderValue string `json:"headerValue"`
 	Unsent      bool   `json:"unsent"`
+	Fails       string `json:"fails"`
+}
+
+// failReasons are the reasons the init script gives for a repository
+// Gradle fails every request to before it sends anything (observed with
+// Gradle 8.5 and 9.9.4 through a logging server: no request reached it),
+// as model.Credential's Fails says them.
+var failReasons = map[string]string{
+	// Apache HttpClient takes the URL's user information as the
+	// credentials of its host, which the HttpHeaderAuthentication refuses:
+	// "Only HttpClientHttpHeaderCredentials supported for AuthScheme
+	// HttpHeaderAuthScheme, got UsernamePasswordCredentials".
+	"userinfoWithHeader": "Gradle fails every request to this repository: its URL has user information and its authentication { } an HttpHeaderAuthentication; remove one of them",
+	// HttpHeaderCredentials without a name, with or without an
+	// HttpHeaderAuthentication: "Name may not be null".
+	"headerWithoutName": "Gradle fails every request to this repository: its HttpHeaderCredentials have no name",
 }
 
 // readCredentials reads every credentials file in dir. A file that cannot
@@ -92,14 +110,15 @@ func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
 type userPass struct {
 	username, password, headerName, headerValue string
 	unsent                                      bool
+	fails                                       string
 }
 
 // credential is c as a credential of the model, for jvmup to send as Gradle
 // does: the header with every request to the repository's host and port,
 // as the username and password are.
 func (c userPass) credential(source string) model.Credential {
-	cred := model.Credential{Username: c.username, Password: c.password, Source: source, Unsent: c.unsent}
-	if c.headerName != "" {
+	cred := model.Credential{Username: c.username, Password: c.password, Source: source, Unsent: c.unsent, Fails: c.fails}
+	if c.headerName != "" && c.fails == "" {
 		cred.Headers = map[string]string{c.headerName: c.headerValue}
 	}
 	return cred
@@ -109,19 +128,25 @@ func (c userPass) credential(source string) model.Credential {
 // repositories of the merged model p. Gradle names repositories per
 // repository handler, and unnamed ones are all "maven", so two repositories
 // of the build tree can share a name. A credential is keyed by repository
-// ID only when every repository with that ID gets the same one; otherwise it
-// is keyed by host when every repository on that host gets the same one, and
-// else it is not used, with a warning. An HTTP header (or unsent ones) is
-// keyed by the ID and URL of each repository that gets it instead of by host.
+// ID only when every repository with that ID gets the same one; otherwise
+// by the ID and URL of each repository that gets one, never by host alone:
+// another repository on that host may be on another port, and Gradle sends
+// a repository's credentials to that repository alone. Credentials that two
+// declarations of one ID and URL disagree on are not used, with a warning.
 func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Credential, []string) {
 	byURL := map[string]userPass{}
 	conflict := map[string]bool{}
 	for _, e := range entries {
-		if e.Username == "" && e.HeaderName == "" && !e.Unsent || e.URL == "" {
+		fails, known := failReasons[e.Fails]
+		if e.Fails != "" && !known {
+			// A reason this jvmup does not know: the entry says nothing else.
+			continue
+		}
+		if e.Username == "" && e.HeaderName == "" && !e.Unsent && fails == "" || e.URL == "" {
 			continue
 		}
 		k := normURL(e.URL)
-		c := userPass{e.Username, e.Password, e.HeaderName, e.HeaderValue, e.Unsent}
+		c := userPass{e.Username, e.Password, e.HeaderName, e.HeaderValue, e.Unsent, fails}
 		if old, ok := byURL[k]; ok && old != c {
 			conflict[k] = true
 		}
@@ -132,10 +157,9 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 		c, ok := byURL[k]
 		return c, ok && !conflict[k]
 	}
-	// The model's repositories: the URLs of each ID and of each host.
+	// The model's repositories: the URLs of each ID.
 	var ids []string
 	urlsOf := map[string][]string{}
-	urlsAt := map[string][]string{}
 	add := func(r model.Repository) {
 		u := normURL(r.URL)
 		if _, ok := urlsOf[r.ID]; !ok {
@@ -143,9 +167,6 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 		}
 		if !slices.Contains(urlsOf[r.ID], u) {
 			urlsOf[r.ID] = append(urlsOf[r.ID], u)
-		}
-		if h := host(u); h != "" && !slices.Contains(urlsAt[h], u) {
-			urlsAt[h] = append(urlsAt[h], u)
 		}
 	}
 	for _, m := range p.Modules {
@@ -170,10 +191,12 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	}
 	var creds []model.Credential
 	var warnings []string
-	usedHost := map[string]bool{}
 	for _, id := range ids {
+		if id == "" {
+			continue
+		}
 		urls := urlsOf[id]
-		if c, ok := same(urls); ok && id != "" {
+		if c, ok := same(urls); ok {
 			cred := c.credential("Gradle's credentials for repository " + id)
 			cred.RepositoryID = id
 			if hosts := distinctHosts(urls); len(hosts) == 1 {
@@ -183,31 +206,17 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			continue
 		}
 		for _, u := range urls {
-			c, ok := credentialFor(u)
-			if !ok && !conflict[normURL(u)] {
+			if conflict[normURL(u)] {
+				warnings = append(warnings, fmt.Sprintf("Gradle's credentials for repository %s are not used: declarations of it at the same URL get different credentials; give the repository a name of its own", id))
 				continue
 			}
-			// An HTTP header goes to this repository alone: Gradle binds it
-			// to the repository's host and port, and the host of another
-			// repository may be the same with another port.
-			if ok && id != "" && (c.headerName != "" || c.unsent) {
+			if c, ok := credentialFor(u); ok {
+				// To this repository alone (extract.MoveUserinfo takes the
+				// user information out of RepositoryURL with the model's).
 				cred := c.credential("Gradle's credentials for repository " + id)
 				cred.RepositoryID, cred.RepositoryURL, cred.Host = id, u, host(u)
 				creds = append(creds, cred)
-				continue
 			}
-			h := host(u)
-			if usedHost[h] {
-				continue
-			}
-			if c, ok := same(urlsAt[h]); ok && h != "" {
-				usedHost[h] = true
-				cred := c.credential("Gradle's credentials for repository " + id)
-				cred.Host = h
-				creds = append(creds, cred)
-				continue
-			}
-			warnings = append(warnings, fmt.Sprintf("Gradle's credentials for repository %s are not used: other repositories named %s or on the same host get other credentials; give the repository a name of its own", id, id))
 		}
 	}
 	return creds, slices.Compact(warnings)

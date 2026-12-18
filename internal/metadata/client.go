@@ -674,7 +674,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// tunnels: a repository without credentials, or with only a user
 		// and password in its URL, was asked for the proxy's again at each
 		// request; one with a username and password, or with an HTTP
-		// header (which the export passes on), was not).
+		// header (which the export passes on), was not). Gradle keeps it
+		// within one dependency resolution only: the next configuration it
+		// resolves starts with a 407 again (observed with Gradle 8.5 and
+		// 9.9.4). jvmup has no resolutions, and keeps it for the run.
 		if b := r.c.settings.bazel; r.c.opts.Tool == "gradle" || b != nil && b.resolver == "gradle" {
 			if has, _ := req.Context().Value(repoCredentialsKey{}).(bool); !has {
 				mode = challengeEach
@@ -775,10 +778,23 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// so that a redirect does not take them along.
 	var resp *http.Response
 	var last string // the credentials sent last
-	send := func(auth string) (*http.Response, error) {
+	// Gradle sends the header of an HttpHeaderAuthentication twice in the
+	// request that answers the proxy's 407 (observed with Gradle 8.5 and
+	// 9.9.4 through a logging proxy: X-Token: t twice in that request, once
+	// in the others; its preemptive authentication adds the header to the
+	// request again when Apache HttpClient sends it once more).
+	cred, _ := req.Context().Value(sentKey{}).(server)
+	send := func(auth string, again bool) (*http.Response, error) {
 		out := req.Clone(req.Context())
 		if last = auth; auth != "" {
 			out.Header.Set("Proxy-Authorization", auth)
+		}
+		if again && cred.gradleHeader {
+			for name := range cred.headers {
+				if v := out.Header.Values(name); len(v) > 0 {
+					out.Header[http.CanonicalHeaderKey(name)] = append(slices.Clone(v), v...)
+				}
+			}
 		}
 		return r.base(out)
 	}
@@ -794,7 +810,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if !withhold {
 		first = r.c.proxyAuthorization(req.Context(), req.URL.Scheme)
 	}
-	resp, err = send(first)
+	resp, err = send(first, false)
 	sent := !withhold
 	if withhold && is407() && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) &&
 		answers(resp.Header.Values("Proxy-Authenticate")) {
@@ -803,14 +819,14 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		}
 		a := answer()
 		drain()
-		resp, err = send(a)
+		resp, err = send(a, true)
 		sent = true
 	}
 	if sent && is407() {
 		r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		if a := answer(); a != last {
 			drain()
-			if resp, err = send(a); is407() {
+			if resp, err = send(a, true); is407() {
 				// The next request starts from the charset of this 407.
 				r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 			}
@@ -1398,6 +1414,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	sc.scalafmt = repo.Client == model.ClientScalafmtDynamic
 	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
+	// The build tool fails every request to the repository before it sends
+	// anything (model.Credential's Fails): so does jvmup.
+	if cred.fails != "" {
+		return nil, "", errors.New(cred.fails)
+	}
 	// Gradle keeps a proxy's answer for a repository with credentials of
 	// its own, whether or not its URL's user and password win over them,
 	// and whether or not it sends them (model.Credential's Unsent), and not

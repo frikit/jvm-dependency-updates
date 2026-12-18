@@ -379,3 +379,35 @@ func TestMoveUserinfoNestedURLInQuery(t *testing.T) {
 		t.Errorf("a nested URL without credentials: %+v", r)
 	}
 }
+
+// A build credential bound to a repository's URL (an exporter's, written
+// with the URL as the build declares it) follows the model's URL, which
+// loses its user information and credential parameters (#134).
+func TestMoveUserinfoRepositoryURL(t *testing.T) {
+	p := &model.Project{
+		Modules: []model.Module{{Repositories: []model.Repository{
+			{ID: "maven", URL: "https://u:p@repo.example.com/m2/"},
+			{ID: "maven", URL: "https://repo.example.com/m3?access_token=s3cret&x=1"},
+		}}},
+		Build: &model.BuildConfig{Credentials: []model.Credential{
+			{RepositoryID: "maven", RepositoryURL: "https://u:p@repo.example.com/m2", Headers: map[string]string{"X-Token": "t0ken-value"}},
+			{RepositoryID: "maven", RepositoryURL: "https://repo.example.com/m3?access_token=s3cret&x=1", Username: "a", Password: "b"},
+		}},
+	}
+	MoveUserinfo(p)
+	var got []string
+	for _, c := range p.Build.Credentials {
+		if c.RepositoryURL != "" {
+			got = append(got, c.RepositoryURL)
+		}
+	}
+	want := []string{"https://repo.example.com/m2", "https://repo.example.com/m3?x=1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("RepositoryURL %q, want %q", got, want)
+	}
+	for _, r := range p.Modules[0].Repositories {
+		if !slices.Contains(want, strings.TrimRight(r.URL, "/")) {
+			t.Errorf("model URL %q matches no RepositoryURL", r.URL)
+		}
+	}
+}

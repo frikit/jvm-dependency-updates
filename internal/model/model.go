@@ -213,6 +213,12 @@ type Credential struct {
 	// their place, but Gradle keeps a proxy's answer for the repository as
 	// it does for one with credentials it sends.
 	Unsent bool
+	// Fails, when set, says why the build tool fails every request to the
+	// repository before it sends anything, such as Gradle with an
+	// HttpHeaderAuthentication and user information in the repository URL.
+	// Nothing goes, and no other source takes their place: the lookup fails
+	// with this reason. Never a secret.
+	Fails string
 }
 
 // Equal reports whether two credentials are the same, headers included.
@@ -222,7 +228,7 @@ func (c Credential) Equal(o Credential) bool {
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
 		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope && c.RepositoryURL == o.RepositoryURL &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
-		c.FromURL == o.FromURL && c.Query == o.Query && c.Unsent == o.Unsent
+		c.FromURL == o.FromURL && c.Query == o.Query && c.Unsent == o.Unsent && c.Fails == o.Fails
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

@@ -115,17 +115,35 @@ func TestBuildCredentials(t *testing.T) {
 				{Repositories: []model.Repository{repo("maven", other)}},
 			},
 			entries: []repoCredential{cred("maven", corp, "u", "p")},
-			want: []model.Credential{{Host: "corp.example.com", Username: "u", Password: "p",
-				Source: "Gradle's credentials for repository maven"}},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
+				Username: "u", Password: "p", Source: "Gradle's credentials for repository maven"}},
 		},
 		{
+			// By ID and URL: the other repository on that host gets none.
 			name: "same name, other repository on the same host without credentials",
 			modules: []model.Module{
 				{Repositories: []model.Repository{repo("maven", corp)}},
 				{Repositories: []model.Repository{repo("maven", corp2)}},
 			},
-			entries:  []repoCredential{cred("maven", corp, "u", "p")},
-			warnings: 1,
+			entries: []repoCredential{cred("maven", corp, "u", "p")},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
+				Username: "u", Password: "p", Source: "Gradle's credentials for repository maven"}},
+		},
+		{
+			// Never by host alone: the repository on the default port must
+			// not lend its credentials to the one on port 8443 (#134).
+			name: "same name, same host, other ports and credentials",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", "https://repo.example/m2/")}},
+				{Repositories: []model.Repository{repo("maven", "https://repo.example:8443/m2/")}},
+			},
+			entries: []repoCredential{cred("maven", "https://repo.example/m2/", "u", "p"), cred("maven", "https://repo.example:8443/m2", "v", "q")},
+			want: []model.Credential{
+				{RepositoryID: "maven", RepositoryURL: "https://repo.example/m2", Host: "repo.example", Username: "u", Password: "p",
+					Source: "Gradle's credentials for repository maven"},
+				{RepositoryID: "maven", RepositoryURL: "https://repo.example:8443/m2", Host: "repo.example:8443", Username: "v", Password: "q",
+					Source: "Gradle's credentials for repository maven"},
+			},
 		},
 		{
 			name: "same URL, different credentials",
@@ -176,9 +194,48 @@ func TestBuildCredentials(t *testing.T) {
 				{Repositories: []model.Repository{repo("maven", corp2)}},
 			},
 			entries: []repoCredential{header("maven", corp, "X-Token", "t"), cred("maven", corp2, "u", "p")},
-			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
-				Headers: map[string]string{"X-Token": "t"}, Source: "Gradle's credentials for repository maven"}},
+			want: []model.Credential{
+				{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
+					Headers: map[string]string{"X-Token": "t"}, Source: "Gradle's credentials for repository maven"},
+				{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/snapshots", Host: "corp.example.com",
+					Username: "u", Password: "p", Source: "Gradle's credentials for repository maven"},
+			},
+		},
+		{
+			name: "same name, same URL, different credentials",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", corp)}},
+				{Repositories: []model.Repository{repo("maven", corp2)}},
+			},
+			entries: []repoCredential{cred("maven", corp, "u", "p"), cred("maven", corp, "u", "q"), cred("maven", corp2, "v", "r")},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/snapshots", Host: "corp.example.com",
+				Username: "v", Password: "r", Source: "Gradle's credentials for repository maven"}},
 			warnings: 1,
+		},
+		{
+			// Gradle fails every request to the repository (#134).
+			name:    "fails",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp), repo("other", other)}}},
+			entries: []repoCredential{{ID: "corp", URL: corp, Fails: "userinfoWithHeader", HeaderName: "X-Token", HeaderValue: "t"},
+				{ID: "other", URL: other, Fails: "headerWithoutName"}},
+			want: []model.Credential{
+				{RepositoryID: "corp", Host: "corp.example.com", Fails: failReasons["userinfoWithHeader"], Source: "Gradle's credentials for repository corp"},
+				{RepositoryID: "other", Host: "other.example.org", Fails: failReasons["headerWithoutName"], Source: "Gradle's credentials for repository other"},
+			},
+		},
+		{
+			// A newer init script's reason: the entry says nothing else.
+			name:    "unknown failure ignored",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp)}}},
+			entries: []repoCredential{{ID: "corp", URL: corp, Fails: "other", Username: "u", Password: "p"}},
+		},
+		{
+			// Gradle sends the header with an empty value (#134).
+			name:    "header with an empty value",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp)}}},
+			entries: []repoCredential{header("corp", corp, "X-Token", "")},
+			want: []model.Credential{{RepositoryID: "corp", Host: "corp.example.com", Headers: map[string]string{"X-Token": ""},
+				Source: "Gradle's credentials for repository corp"}},
 		},
 		{
 			// Gradle holds them, without an HttpHeaderAuthentication, but
@@ -198,8 +255,8 @@ func TestBuildCredentials(t *testing.T) {
 			name:    "local repository",
 			modules: []model.Module{{Repositories: []model.Repository{repo("maven", "file:/home/u/repo"), repo("maven", corp)}}},
 			entries: []repoCredential{cred("maven", corp, "u", "p")},
-			want: []model.Credential{{Host: "corp.example.com", Username: "u", Password: "p",
-				Source: "Gradle's credentials for repository maven"}},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
+				Username: "u", Password: "p", Source: "Gradle's credentials for repository maven"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,6 +455,9 @@ func TestIntegrationBuildCredentials(t *testing.T) {
 		env      map[string]string
 		none     bool // Gradle resolves no credentials
 		unsent   bool // Gradle holds credentials it does not send
+		// fails: Gradle fails every request to the repository; empty: it
+		// sends the header with an empty value.
+		fails, empty bool
 	}{
 		{
 			name: "init.d script",
@@ -470,6 +530,48 @@ allprojects {
 			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
     credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } } }`,
 			none: true,
+		},
+		{
+			// Apache HttpClient takes the URL's user information as the
+			// host's credentials, which the HttpHeaderAuthentication refuses:
+			// Gradle fails each request before sending it (#134).
+			name: "user information with HttpHeaderAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'.replace('://', '://u:p@')); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = 'X-It-Token'; value = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			env:   map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+			fails: true,
+		},
+		{
+			// "Name may not be null", with or without an
+			// HttpHeaderAuthentication (#134).
+			name: "header credentials without a name",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { value = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			env:   map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+			fails: true,
+		},
+		{
+			name: "header credentials without a name or HttpHeaderAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { } } }`,
+			fails: true,
+		},
+		{
+			// Held, not sent, as one with a value (#134).
+			name: "header credentials without a value or HttpHeaderAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = 'X-It-Token' } } }`,
+			unsent: true,
+		},
+		{
+			// Sent with an empty value (#134).
+			name: "header credentials without a value",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = 'X-It-Token' }
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			empty: true,
 		},
 		{
 			name: "included build",
@@ -561,6 +663,19 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 			}
 			if p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Unsent != tc.unsent {
 				t.Fatalf("Gradle's credentials missing: %v", p.Build)
+			}
+			if c := p.Build.Credentials[0]; tc.fails != (c.Fails != "") || tc.empty != (len(c.Headers) == 1 && c.Headers["X-It-Token"] == "") {
+				t.Fatalf("Gradle's credentials: fails %q, headers %d", c.Fails, len(c.Headers))
+			}
+			if tc.fails || tc.empty {
+				status, errs := privateLatest(t, p, p.Build)
+				if status == "outdated 1.1" {
+					t.Errorf("found with credentials Gradle does not send")
+				}
+				if tc.fails && !strings.Contains(strings.Join(errs, "\n"), "Gradle fails every request to this repository") {
+					t.Errorf("errors %q", errs)
+				}
+				return
 			}
 			if tc.unsent {
 				if c := p.Build.Credentials[0]; !c.Empty() {
