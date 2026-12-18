@@ -1598,8 +1598,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// through the JDK's Authenticator, and sends the server's headers
 		// from the first request, but not an Authorization header among
 		// them, which the Authenticator's HttpClient leaves out (observed
-		// with 4.0.0-rc-5 on JDK 21).
-		cred.afterBasic, cred.headersFirst = true, true
+		// with 4.0.0-rc-5 on JDK 21). JVMUP_REPO_<ID>_* are jvmup's own
+		// and go with the first request, as for Wagon above (#181).
+		if !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+			cred.afterBasic, cred.headersFirst = true, true
+		}
 		cred.headers = maps.Clone(cred.headers)
 		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}

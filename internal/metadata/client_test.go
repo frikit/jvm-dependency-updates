@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -830,6 +831,54 @@ func TestMavenJDKTransportAttempts(t *testing.T) {
 			defer mu.Unlock()
 			if len(seen) != tc.sent {
 				t.Errorf("the server saw %q, want %d requests", seen, tc.sent)
+			}
+		})
+	}
+}
+
+// Maven 4's JDK transport holds a settings.xml server's credentials back
+// until a 401 that asks for Basic; JVMUP_REPO_<ID>_* are jvmup's own and
+// go with the first request, as for Wagon, so a repository that answers
+// without them with a 403 still gets them (#181).
+func TestMavenJDKTransportJvmupCredentialsFirst(t *testing.T) {
+	isolateMaven(t)
+	clearProxyEnv(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:p"))
+	var mu sync.Mutex
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") != basic {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, env := range []bool{false, true} {
+		t.Run(fmt.Sprintf("JVMUP_REPO_CORP_* %v", env), func(t *testing.T) {
+			mu.Lock()
+			auths = nil
+			mu.Unlock()
+			home := t.TempDir()
+			if env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			} else {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>u</username><password>p</password></server></servers></settings>`})
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			if (err == nil) != env {
+				t.Errorf("error %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(auths) == 0 || (auths[0] == basic) != env {
+				t.Errorf("Authorization %q", auths)
 			}
 		})
 	}

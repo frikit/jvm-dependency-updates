@@ -4393,7 +4393,9 @@ settings.xml proxy serves through the JVM's `http(s).proxyHost`, without
 `socksProxyHost`. Observed with rc-5 on JDK 21 through a logging server
 and proxy; rc-7, with the native transport, sends Basic in the first
 request, `é` as its ISO-8859-1 byte, and goes direct without
-`useSystemProperties`.
+`useSystemProperties`. `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` are
+jvmup's own, which Maven never reads: they go with the first request, as
+with Wagon.
 
 After a redirect to another host the JDK's `HttpClient` keeps the
 server's `<httpHeaders>` but `Authorization`, `Cookie`, `Origin`,
