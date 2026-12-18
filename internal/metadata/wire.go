@@ -57,8 +57,8 @@ type wire struct {
 	// proxyOnce says that a settings.xml proxy's credentials wait for
 	// its first Basic 407 (challengeOnce): Maven's native transport.
 	proxyOnce bool
-	// mavenQuery is the wire of a repository whose URL Maven 4's JDK
-	// transport refuses (mavenTransport.forURL), nil when there is none.
+	// mavenQuery is the wire of a repository whose URL Maven's transport
+	// refuses (mavenTransport.forURL), nil when there is none.
 	mavenQuery *wire
 	// proxyHeld says that the proxy's credentials wait for a Basic 407:
 	// the first request goes without them.
@@ -267,11 +267,11 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// native transport (observed with 3.8.8 and 3.10.3), and the
 		// Location read by Apache HttpClient.
 		w.locationAfterBasic, w.location = true, locationHTTPClient
-		// Wagon (Maven 3.8, and 3.9 with maven.resolver.transport=wagon)
-		// and every transport of Maven 3.10 append the path to the URL as
-		// text; Maven 3.9's own transport leaves the query out (observed
-		// with 3.8.8, 3.9.9, 3.9.11, 3.9.12, 3.9.16, 3.10.2 and 3.10.3).
-		// Maven 4 is not measured.
+		// Wagon (Maven 3.8, 3.9 with maven.resolver.transport=wagon, and
+		// Maven 3.10 and 4.0.0-rc-7 for a URL their native transport
+		// refuses: refusesQuery) appends the path to the URL as text;
+		// Maven 3.9's own transport leaves the query out (observed with
+		// 3.8.8, 3.9.9, 3.9.11, 3.9.12, 3.9.16, 3.10.2, 3.10.3 and rc-7).
 		switch {
 		case toolVersion != "" && version.Compare(toolVersion, "4.0.0-alpha-9") >= 0 && version.Compare(toolVersion, "4.0.0-rc-6") < 0 &&
 			o.mavenTransport.kind == transportNative:
@@ -279,9 +279,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// (resolver 2.0.13's UriUtils.resolve; observed with rc-5 for a
 			// URL its JDK transport refuses) (#139).
 			w.query = queryDropped
+		case o.mavenTransport.kind == transportWagon:
+			w.query = queryBeforePath
 		case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") >= 0:
-		case version.Compare(toolVersion, "3.9.0") < 0 || version.Compare(toolVersion, "3.10.0") >= 0 ||
-			o.mavenTransport.kind == transportWagon:
+		case version.Compare(toolVersion, "3.9.0") < 0 || version.Compare(toolVersion, "3.10.0") >= 0:
 			w.query = queryBeforePath
 		default:
 			w.query = queryDropped
@@ -332,7 +333,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 				w.userinfo = userinfoNone
 			}
 			if q := o.mavenTransport.query; q != nil {
-				// A repository the JDK transport refuses (forURL).
+				// A repository the transport refuses (forURL).
 				o.mavenTransport = *q
 				qw := wireFor(tool, toolVersion, o)
 				w.mavenQuery = &qw
@@ -490,6 +491,9 @@ func (w wire) forRepo(id string) wire {
 		// Wagon keeps no Location's userinfo beyond the lookup (observed
 		// with Maven 3.8.8).
 		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
+		// Of Maven 3.10, for a URL with a query, it goes after a 401
+		// (observed with 3.10.3) (#175).
+		w.userinfoAfterBasic = m.version != "" && version.Compare(m.version, "3.10.0") >= 0
 		return w
 	}
 	if m.jdk {

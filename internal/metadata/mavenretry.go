@@ -127,17 +127,18 @@ type mavenTransport struct {
 	// from, nil when not known.
 	classes *mavenClassPath
 	// query, when set, is the transport for a repository whose URL has a
-	// query or a fragment, which the JDK transport refuses (forURL).
+	// query or a fragment, which the JDK transport and the native one from
+	// resolver 2.0.18 refuse (forURL, refusesQuery).
 	query *mavenTransport
 }
 
 // forURL is the transport Maven reads the repository at url with (the
-// mirror's URL when a mirror stands in). The JDK transport refuses a URL
-// with a query or a fragment, also an empty one (JdkTransporter in
-// resolver 2.0.0-alpha-3 to 2.0.13, Maven 4.0.0-alpha-9 to rc-5), and
-// Maven reads that repository with the next transport, the others with
-// the JDK one (observed with rc-5 through mvn -X: "Using transporter
-// ApacheTransporter" for http://host/m2?x=1 and http://host/m2#f) (#139).
+// mirror's URL when a mirror stands in). A transport that refuses a URL
+// with a query or a fragment, also an empty one (refusesQuery), leaves
+// that repository to the next transport, the others to itself (observed
+// with rc-5 through mvn -X: "Using transporter ApacheTransporter" for
+// http://host/m2?x=1 and http://host/m2#f (#139); with 3.10.3 and rc-7,
+// WagonTransporter (#153)).
 //
 // query says that the URL had a query the model keeps apart: one of
 // credential parameters only (model.Repository.QueryCredentials).
@@ -188,7 +189,9 @@ func (t mavenTransport) forURL(url string, query bool) mavenTransport {
 // transport (also its retries, ISO-8859-1 credentials, no
 // <httpConfiguration> headers, no JVM proxy and, in 3.9, no query:
 // observed with 3.9.11, 3.9.16 and 3.10.3) and 4.0.0-rc-5 with the JDK
-// transport.
+// transport. A repository whose URL has a query is then read by no
+// transport in 3.10 and rc-7, as their native transport refuses it
+// (refusesQuery).
 func mavenTransportOf(mavenVersion string, props, wagon map[string]string, classes *mavenClassPath) mavenTransport {
 	v := strings.TrimSpace(mavenVersion)
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
@@ -280,12 +283,16 @@ func mavenTransportOf(mavenVersion string, props, wagon map[string]string, class
 			}
 		}
 		t.kind = r.kind
-		if r.kind == transportJDK {
-			// A URL the JDK transport refuses goes to the next one.
+		if refusesQuery(r.kind, v) {
+			// A URL the transport refuses goes to the next one.
+			name := "JDK"
+			if r.kind == transportNative {
+				name = "native"
+			}
 			q := t
-			q.refuse = fmt.Errorf("not sent: %s has no transport for the repository, as its JDK transport refuses a URL with a query or a fragment", tool)
+			q.refuse = fmt.Errorf("not sent: %s has no transport for the repository, as its %s transport refuses a URL with a query or a fragment", tool, name)
 			for _, n := range enabled[i+1:] {
-				if n.kind == transportWagon && wagonLoads() != nil {
+				if n.kind == transportWagon && wagonLoads() != nil || refusesQuery(n.kind, v) {
 					continue
 				}
 				q.kind, q.refuse = n.kind, nil
@@ -309,6 +316,31 @@ func mavenTransportOf(mavenVersion string, props, wagon map[string]string, class
 		t.refuse = fmt.Errorf("not sent: %s has no transport for the repository, as aether.priority turns off %s", tool, strings.Join(off, " and "))
 	}
 	return t
+}
+
+// refusesQuery reports whether the transport kind of the Maven of version
+// v ("" if not known, taken as the latest) refuses a repository URL with a
+// query or a fragment, also an empty one, so that Maven reads that
+// repository with the next transport (forURL): the JDK transport
+// (JdkTransporter in resolver 2.0.0-alpha-3 to 2.0.13, Maven
+// 4.0.0-alpha-9 to rc-5), and the native one from resolver 2.0.18
+// (HttpTransporterUtils.getBaseUri: "URL must not have fragment or
+// query"), which Maven 3.10 (resolver 2.0.24 and later) and Maven 4 from
+// rc-6 (2.0.21) ship. Observed through mvn -X with 3.10.3 and rc-7: "did
+// not provide Transporter ... URL must not have fragment or query", then
+// "Using transporter WagonTransporter" for http://host/m2?x=1, m2?, m2#f
+// and m2#, with maven.resolver.transport=native too; and with Wagon that
+// cannot load, no transport ("Cannot access ... using the registered
+// transporter factories") (#153).
+func refusesQuery(kind mavenTransportKind, v string) bool {
+	switch kind {
+	case transportJDK:
+		return true
+	case transportNative:
+		at := func(than string) bool { return v == "" || version.Compare(v, than) >= 0 }
+		return at("3.10.0-alpha") && (!at("4.0.0-alpha") || at("4.0.0-rc-6"))
+	}
+	return false
 }
 
 // simpleName is the simple name of a Java class.

@@ -32,7 +32,8 @@ func TestRepositoryURLQueryOnTheWire(t *testing.T) {
 		{"Maven 3.9.11 with Wagon", "maven", "3.9.11", wagon, before},
 		{"Maven 3.8.8", "maven", "3.8.8", nil, before},
 		{"Maven 3.10.3", "maven", "3.10.3", nil, before},
-		{"Maven 4, not measured", "maven", "4.0.0", nil, dropped + "?" + query},
+		// Its native transport refuses the URL, and Wagon reads it (#153).
+		{"Maven 4.0.0-rc-7", "maven", "4.0.0-rc-7", nil, before},
 		{"sbt 1.9.9", "sbt", "1.9.9", nil, before},
 		{"Mill 1.4.1", "mill", "1.4.1", nil, before},
 		{"a tool not measured", "bld", "", nil, dropped + "?" + query},

@@ -2287,8 +2287,8 @@ the tool's, observed on the wire with `?access_token=T&x=1`:
 | Tool | The query in the URLs asked for |
 |---|---|
 | Gradle (9.9.4), Maven 3.9 (3.9.9, 3.9.11, 3.9.12, 3.9.16) with its default transport, Maven 4.0.0-alpha-9 to rc-5 (rc-5), which reads that repository with its native transport | left out: `/m2/com/example/lib/maven-metadata.xml` |
-| Maven before 3.9 (3.8.8), 3.9 with `maven.resolver.transport=wagon`, Maven 3.10 (3.10.2, 3.10.3, every transport), sbt (1.9.9, coursier and Ivy), Mill (1.4.1) | before the path, which lands in the query: `/m2?access_token=T&x=1/com/example/lib/maven-metadata.xml` |
-| the other tools, and Maven 4 from rc-6 (not modelled: rc-7 read such a repository with Wagon, the query before the path) | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
+| Maven before 3.9 (3.8.8), 3.9 with `maven.resolver.transport=wagon`, Maven 3.10 (3.10.2, 3.10.3) and Maven 4 from rc-6 (rc-7), which read that repository with Wagon, sbt (1.9.9, coursier and Ivy), Mill (1.4.1) | before the path, which lands in the query: `/m2?access_token=T&x=1/com/example/lib/maven-metadata.xml` |
+| the other tools | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
 
 So with none of the measured tools does a token in the query reach a
 repository as a query of the file asked for; jvmup sends what the tool
@@ -4474,6 +4474,14 @@ decision:
   as jvmup sends it). The JVM's proxies and a Wagon's
   `<httpConfiguration>` headers still follow the transport the other
   repositories use.
+* From maven-resolver 2.0.18 the native transport refuses such a URL
+  too ("URL must not have fragment or query"): Maven 3.10 (resolver
+  2.0.24 and later) and Maven 4 from rc-6 (2.0.21) read that repository
+  with Wagon, the query before the path, and the others with the native
+  transport; with Wagon off or unable to load, with none. jvmup does the
+  same, with Wagon's retries and credentials (observed with 3.10.3 and
+  rc-7 through `mvn -X` and a logging server, for `m2?x=1`, `m2?`,
+  `m2#f` and `m2#`, also with `maven.resolver.transport=native`).
 
 jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
