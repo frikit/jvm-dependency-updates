@@ -44,6 +44,12 @@ func TestSchema28Problem(t *testing.T) {
 		broken, invalid string
 	}{
 		{"as Bazel writes it", lock(ext), "", ""},
+		// An entry Bazel 9.3.3 wrote (a pybind11_bazel extension).
+		{"an entry Bazel wrote", map[string]json.RawMessage{"moduleExtensions": json.RawMessage(`{"@@pybind11_bazel+//:internal_configure.bzl%internal_configure_extension": {"general": {` +
+			`"bzlTransitiveDigest": "BsgERqYptkJeeC8wFaLj251IoTZTSy/58WA6kVp0q8I=", "usagesDigest": "D1r3lfzMuUBFxgG8V6o0bQTLMk3GkaGOaPzw53wrwyw=", ` +
+			`"recordedInputs": ["REPO_MAPPING:pybind11_bazel+,bazel_tools bazel_tools", "FILE:@@pybind11_bazel+//MODULE.bazel e6f4c20442eaa7c90d7190d8dc539d0ab422f95c65a57cc59562170c58ae3d34"], ` +
+			`"generatedRepoSpecs": {"pybind11": {"repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive", "attributes": {"build_file": "@@pybind11_bazel+//:pybind11-BUILD.bazel", ` +
+			`"strip_prefix": "pybind11-2.12.0", "urls": ["https://github.com/pybind/pybind11/archive/v2.12.0.zip"]}}}}}}`)}, "", ""},
 		{"a digest of true", with("bzlTransitiveDigest", "true"), "the bzlTransitiveDigest of a module extension in it is a boolean, not a string", ""},
 		{"a digest that is a number", with("bzlTransitiveDigest", "123"), "", ""},
 		{"a digest that is no Base64", with("bzlTransitiveDigest", `"!!"`), noBase64, ""},

@@ -13,7 +13,8 @@ import (
 // them: broken says why Bazel stops ("Failed to read and parse"), invalid
 // why isValidLockfile takes the file for another schema (a repository
 // without repoRuleId). Checked with Bazel 8.8.0, 8.9.0, 9.2.0 and 9.3.3
-// (#145), and the shapes and duplicate keys with 8.9.0 and 9.3.3 (#157):
+// (#145), and the shapes and duplicate keys with 8.9.0 and 9.3.3, whose
+// lock file classes 8.8.0 and 9.2.0 share (#157):
 //
 //   - a map (moduleExtensions, its eval factors and generatedRepoSpecs,
 //     selectedYankedVersions, facts, factsVersions) that names a key twice,

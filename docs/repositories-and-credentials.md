@@ -2590,7 +2590,7 @@ rules_jvm_external version, and so does every lookup, with Bazel's
 message; with `--lockfile_mode=off` jvmup does not use the lock file.
 Bazel 6 reads the lock file only with `--enable_bzlmod` and
 `--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
-6.4 and 6.5 read schema 3 as 7.0 does, and name it "Lock file" in their
+6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
 messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
 read any schema, which jvmup does not model: it warns and takes the
 `bazel_dep`.
