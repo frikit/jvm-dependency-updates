@@ -93,6 +93,9 @@ const (
 	readHTTPClient
 	// readJDK: the JDK's HttpClient (jdkBasic).
 	readJDK
+	// readURLConnection: the JDK's HttpURLConnection (urlConnChallenges):
+	// Ivy over the JDK and coursier's proxy Authenticator.
+	readURLConnection
 )
 
 // queryMode is where a tool puts the query of a repository URL
@@ -238,7 +241,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.challenge, w.proxyChallenge, w.proxyHeld, w.reader = true, true, true, readJDK
 		default:
 			// coursier's proxy Authenticator, as Mill's.
-			w.proxy, w.proxyChallenge = latin1Bytes, true
+			w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
 		}
 	case "mill", "scala-cli", "pants":
 		if tool == "mill" {
@@ -250,7 +253,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill and
 		// scala-cli send userinfo as written; their exporters turn it into
 		// credentials, so only a model read with --model gets here with it.
-		w.proxy, w.proxyChallenge = latin1Bytes, true
+		w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
 		if tool == "mill" || tool == "scala-cli" {
 			w.userinfo = userinfoRaw
 		}
@@ -345,7 +348,7 @@ func (w wire) forRepository(repo model.Repository) wire {
 	w = w.forRepo(repo.ID)
 	switch repo.Client {
 	case model.ClientIvy:
-		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readStrict
+		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readURLConnection
 	case model.ClientIvyHTTPClient:
 		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readStrict
 	}
@@ -473,9 +476,10 @@ func (w wire) protocolMatters(cred server) bool {
 
 // followChallenge returns the wire to answer a 401 with: UTF-8 when the
 // tool follows the challenge's charset (w.challenge) and the Basic
-// challenge asks for it, and whether that changes the bytes of cred.
-func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
-	if !w.challenge || cred.Username == "" || !w.basicUTF8(challenges) {
+// challenge asks for it, and whether that changes the bytes of cred. h2
+// says that the 401 came over HTTP/2.
+func (w wire) followChallenge(cred server, challenges []string, h2 bool) (wire, bool) {
+	if !w.challenge || cred.Username == "" || !w.basicUTF8(challenges, h2) {
 		return w, false
 	}
 	u := w
@@ -484,12 +488,15 @@ func (w wire) followChallenge(cred server, challenges []string) (wire, bool) {
 }
 
 // asksForBasic reports whether the challenges of a 401 or 407 ask the tool
-// for Basic authentication, as it reads them (w.reader).
-func (w wire) asksForBasic(challenges []string) bool {
+// for Basic authentication, as it reads them (w.reader); h2 says that the
+// answer came over HTTP/2.
+func (w wire) asksForBasic(challenges []string, h2 bool) bool {
 	switch w.reader {
 	case readJDK:
-		ok, _ := jdkBasic(challenges)
+		ok, _ := jdkBasic(challenges, h2)
 		return ok
+	case readURLConnection:
+		return urlConnChallenges(challenges).isBasic()
 	case readHTTPClient:
 		_, ok := httpClientChallenges(challenges)["basic"]
 		return ok
@@ -499,15 +506,19 @@ func (w wire) asksForBasic(challenges []string) bool {
 }
 
 // basicUTF8 reports whether the Basic challenge asks for UTF-8 credentials
-// (charset="UTF-8", RFC 7617): the parameter name and value ignore case
-// and the value may be quoted, and only the Basic challenge's own
-// parameter counts: that of the first Basic challenge (the JDK's
-// Authenticator: Ivy, coursier's proxy Authenticator), or of the one the
-// JDK's HttpClient answers (readJDK).
-func (w wire) basicUTF8(challenges []string) bool {
-	if w.reader == readJDK {
-		_, utf8 := jdkBasic(challenges)
+// (charset="UTF-8", RFC 7617), as the tool reads it: the charset of the
+// last Basic challenge, when HttpURLConnection answers it
+// (readURLConnection: Ivy, coursier's proxy Authenticator); any charset
+// in the field the JDK's HttpClient answers (readJDK); otherwise the
+// first Basic challenge's own parameter, its name and value in any case
+// and the value quoted or not.
+func (w wire) basicUTF8(challenges []string, h2 bool) bool {
+	switch w.reader {
+	case readJDK:
+		_, utf8 := jdkBasic(challenges, h2)
 		return utf8
+	case readURLConnection:
+		return urlConnChallenges(challenges).utf8()
 	}
 	c, ok := firstBasic(challenges)
 	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")

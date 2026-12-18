@@ -306,8 +306,8 @@ func TestBazelResolverPerRepository(t *testing.T) {
 
 // The maven and gradle resolvers answer a 401 with a machine's entry only
 // when a header field starts with a Basic challenge: the maven resolver as
-// the JDK's HttpClient reads it, in UTF-8 when that challenge asks for it
-// (#56; observed with JDK 21.0.13 and 25 through a logging repository),
+// the JDK's HttpClient reads it, in UTF-8 when that field has charset=UTF-8
+// (#56, #74; observed with JDK 21.0.13 and 25 through a logging repository),
 // the gradle resolver as Apache HttpClient 4.5 reads it, the field's text
 // up to its first white space (observed with Maven 3.10.3's HttpClient
 // through a logging proxy).
@@ -321,6 +321,8 @@ func TestBazelNetrcChallenge(t *testing.T) {
 	}{
 		{`Basic realm="r"`, latin1, ascii},
 		{"Basic\trealm=\"r\", charset=UTF-8", utf8, ascii},
+		{`Basic realm="r", Digest charset=UTF-8`, utf8, ascii},
+		{`Basic realm="r" , charset = UTF-8`, latin1, ascii},
 		{`Basic="x"`, latin1, ""},
 		{`Basic,realm="r"`, latin1, ""},
 		{`Basic realm="unterminated`, latin1, ascii},

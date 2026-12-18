@@ -361,7 +361,10 @@ func wireProxy(t *testing.T, challenge, want string) (*httptest.Server, func() [
 		}
 		mu.Unlock()
 		if challenge != "" && got != want {
-			w.Header().Set("Proxy-Authenticate", challenge)
+			// A newline separates header fields.
+			for c := range strings.SplitSeq(challenge, "\n") {
+				w.Header().Add("Proxy-Authenticate", c)
+			}
 			w.WriteHeader(http.StatusProxyAuthRequired)
 			return
 		}
@@ -417,6 +420,10 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		{name: "Mill: UTF-8 when the proxy asks", tool: "mill", challenge: utf8Challenge, want: []string{latin1, utf8}, ok: true},
 		{name: "Mill CONNECT: UTF-8 when the proxy asks", tool: "mill", scheme: "https", challenge: utf8Challenge, want: []string{"CONNECT " + latin1, "CONNECT " + utf8}},
 		{name: "scala-cli: no charset, no second try", tool: "scala-cli", challenge: `Basic realm="proxy"`, want: []string{latin1}},
+		// The JDK's HttpURLConnection keeps the last Basic challenge, with
+		// its charset (#74; observed with JDK 21.0.13 and 25).
+		{name: "Mill: the last Basic challenge asks for UTF-8", tool: "mill", challenge: "Basic realm=\"a\"\n" + utf8Challenge, want: []string{latin1, utf8}, ok: true},
+		{name: "Mill: an earlier Basic challenge's charset", tool: "mill", challenge: utf8Challenge + "\n" + plain, want: []string{latin1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ""

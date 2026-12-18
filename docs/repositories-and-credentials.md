@@ -127,8 +127,13 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   a quoted Digest realm is no challenge. The maven resolver reads it as
   the JDK's HttpClient does: the value's first key, up to a space or a
   comma, is `Basic` (`Basic="x"` counts, `Basic;x` does not); it sends
-  the entry as ISO-8859-1, or UTF-8 when that Basic challenge has
-  `charset="UTF-8"`. The gradle resolver reads it as Apache HttpClient
+  the entry as ISO-8859-1, or UTF-8 when that header value has
+  `charset="UTF-8"` anywhere, also in a later Digest challenge
+  (`Basic realm="r", Digest charset=UTF-8`), but not with spaces around
+  its `=` (`charset = UTF-8` is ISO-8859-1). It asks for HTTP/2, and over
+  HTTP/2 a tab after `Basic` stays part of the key, so `Basic<tab>realm="r"`
+  gets nothing there; over HTTP/1.1 the tab is a space (observed with
+  JDK 21 and 25 through a logging repository, over both). The gradle resolver reads it as Apache HttpClient
   does: the value's text up to its first white space is `Basic`; it sends
   the entry as US-ASCII whatever the challenge asks for (observed with 7.2
   through a logging repository, over TLS for Gradle; the readings
@@ -239,7 +244,14 @@ corp.pass-on-redirect=false
   (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
   a model written without them keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
-  Basic challenge for that realm (one retry, as coursier does).
+  Basic challenge for that realm (one retry, as coursier does). coursier
+  reads the realm from the last `WWW-Authenticate` header only, when it
+  starts with `Basic` and spaces, and only a quoted one: `Basic
+  realm=Corp` names no realm, and neither does a Basic challenge in an
+  earlier header or after another challenge in its header (`BasicRealm`
+  in coursier 2.1.24 to 2.1.27; checked with scala-cli 1.20.0 against a
+  local server). jvmup reads it the same way, for every tool that
+  resolves with coursier and for sbt's credentials.
 * When: for Mill, scala-cli, bleep, Pants and Bazel's coursier, which
   resolve with coursier, an entry goes as coursier sends it: not with the
   first request, but again after a 4xx that may ask for credentials, for
@@ -993,7 +1005,18 @@ own, and jvmup sends it the same way: see
   otherwise, and with nothing when the Digest field has no parameters
   (`AuthenticationStrategyImpl`, `DigestScheme` and `HttpAuthenticator`
   in HttpClient 4.5). jvmup, which cannot send Digest, then sends nothing
-  and says so. jvmup reads challenges strictly as RFC 9110 writes them: a
+  and says so. Over the JDK, Ivy reads the challenges as
+  `HttpURLConnection` does, not as RFC 9110 writes them: of each scheme it
+  keeps the last challenge, across `WWW-Authenticate` headers and within
+  one, so after `Basic realm="R1"` and `Basic realm="R2"` it sends the
+  entry for `R2`, in the charset that challenge asks for; it answers
+  Digest, else NTLM, before Basic; a parameter given twice counts once,
+  the first (`realm="public", REALM="private"` is `public`); a quoted
+  string without its end runs to the end of the header; and a header
+  without a scheme (`realm="x"`) fails the request, so nothing is sent
+  (observed with Groovy 6.0.1 and with JDK 21 and 25 through a logging
+  repository). jvmup reads them the same way. Over HttpClient, jvmup
+  reads challenges strictly as RFC 9110 writes them: a
   challenge that is not well formed (a parameter twice, a parameter
   without its value, a quoted string without its end, bytes after a value
   other than a comma, or a comma followed by neither a parameter nor a
@@ -1259,7 +1282,8 @@ password or the character.
 **A challenge that asks for UTF-8.** The JDK's Basic authentication (Ivy
 in Ant and Groovy Grape) and sbt's Ivy wait for the repository's 401 and
 send UTF-8 when its `WWW-Authenticate: Basic` challenge has
-`charset="UTF-8"` (RFC 7617; name and value in any case). jvmup sends the
+`charset="UTF-8"` (RFC 7617; name and value in any case); of several
+Basic challenges, the last one's (see [Ivy](#credentials-in-build-files)). jvmup sends the
 credentials with the first request, as ISO-8859-1, and when such a
 challenge comes back, sends them once more as UTF-8; Ivy's own
 `<credentials>` wait for the challenge (above) and go in its charset at
@@ -2043,7 +2067,8 @@ Proxy credentials:
   `credentialEncoding` of [Maven's resolver options](#non-ascii-characters-on-the-wire);
   Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII; Mill
   (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and UTF-8
-  once the proxy's 407 challenge asks for `charset="UTF-8"`. jvmup sends
+  once the proxy's 407 challenge asks for `charset="UTF-8"` (of several
+  Basic challenges, the last one, as `HttpURLConnection` keeps it). jvmup sends
   them with the first request and, for Mill, scala-cli, Pants and Bazel,
   once more as UTF-8 after such a challenge (Bazel checked with
   rules_jvm_external 6.7 on Bazel 8.9.0 and 9.3.3, which sends them only
