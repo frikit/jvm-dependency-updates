@@ -2292,7 +2292,9 @@ files, as Maven reads them:
   installation that `--command` names, when it is `bin/mvn` of one.
   Otherwise (`mvnw` runs the build, or `jvmup check --model` without
   `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
-  `MAVEN_USER_HOME`) when the build has `mvnw`, otherwise the installation
+  `MAVEN_USER_HOME`; when the distribution's folder there cannot be
+  listed, the one Maven Wrapper 3.3 unpacks to, named by the hash of
+  `distributionUrl`) when the build has `mvnw`, otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.

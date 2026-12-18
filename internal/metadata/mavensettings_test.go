@@ -307,6 +307,34 @@ func TestJARWrapperJVMConfig(t *testing.T) {
 	}
 }
 
+// A wrapper distribution folder that cannot be listed is not taken as
+// missing: the folder Maven Wrapper 3.3 unpacks to, named by the hash of
+// distributionUrl (3477a4f1 for 3.9.9 from Maven Central, as the wrapper
+// names it), is looked for by name (#149).
+func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	if got := wrapperHashes("https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"); !slices.Equal(got, []string{"3477a4f1"}) {
+		t.Errorf("hash %v", got)
+	}
+	if got := wrapperHashes("https://repo.example/é.zip"); len(got) != 2 {
+		t.Errorf("not ASCII: %v", got)
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>"})
+	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
+	if err := os.Chmod(folder, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o755) })
+	env := mavenEnv{getenv: func(string) string { return "" }}
+	if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, "3477a4f1", "conf", "settings.xml"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // The Maven version in the model (Options.ToolVersion) decides how jvmup
 // reads .mvn/maven.config, as that Maven reads it (#17): with Maven 3.10.3
 // the line "-s ci.xml" names the file " ci.xml", which does not exist, and

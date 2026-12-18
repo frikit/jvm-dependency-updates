@@ -126,23 +126,31 @@ func ForgetSecrets() {
 
 // A version SecretAround takes between two parts is one as Mill's launcher
 // puts $MILL_VERSION in (1.0.6, 1.1.0-RC2, 0.13.0-M1-28-c9e4f1): up to
-// maxLead digits, a dot and a digit, then up to maxTail letters, digits,
-// dots, hyphens and underscores (versionPattern); every version of
-// com.lihaoyi:mill-dist and mill-main_2.13 on Maven Central is one. An
-// ordinary word, which starts with a letter, is not.
+// maxLead digits, a dot and a digit, then letters, digits, dots, hyphens
+// and underscores, up to maxVersion bytes in all (versionPattern); every
+// version of com.lihaoyi:mill-dist and mill-main_2.13 on Maven Central is
+// one. An ordinary word, which starts with a letter, is not.
 const (
 	maxLead    = 16
-	maxTail    = 46
-	maxVersion = maxLead + 2 + maxTail
+	maxVersion = 64
 )
 
-var (
-	versionPattern = fmt.Sprintf(`[0-9]{1,%d}\.[0-9][0-9A-Za-z._-]{0,%d}`, maxLead, maxTail)
-	versionRE      = regexp.MustCompile(`^` + versionPattern + `$`)
-)
+// versionPattern is the regular expression of a version: one alternative
+// for each number of leading digits, so that the whole is maxVersion bytes
+// at most.
+var versionPattern = func() string {
+	alts := make([]string, maxLead)
+	for n := 1; n <= maxLead; n++ {
+		alts[n-1] = fmt.Sprintf(`[0-9]{%d}\.[0-9][0-9A-Za-z._-]{0,%d}`, n, maxVersion-n-2)
+	}
+	return "(?:" + strings.Join(alts, "|") + ")"
+}()
 
 // IsVersion reports whether v is a version as SecretAround takes one.
-func IsVersion(v string) bool { return versionRE.MatchString(v) }
+func IsVersion(v string) bool {
+	ends, _ := versionEnds(v, 0)
+	return len(ends) > 0 && ends[len(ends)-1] == len(v)
+}
 
 // versionByte reports whether c may follow the first digit after the dot
 // of a version.
@@ -173,7 +181,7 @@ func versionEnds(s string, p int) (ends []int, cut bool) {
 	if s[i] < '0' || s[i] > '9' {
 		return nil, false
 	}
-	for tail := i + 1 + maxTail; i < len(s) && i < tail && versionByte(s[i]); i++ {
+	for ; i < len(s) && i-p < maxVersion && versionByte(s[i]); i++ {
 		ends = append(ends, i+1)
 	}
 	return ends, i == len(s)

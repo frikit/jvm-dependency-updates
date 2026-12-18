@@ -268,7 +268,21 @@ func TestSecretAroundVersionShape(t *testing.T) {
 			t.Errorf("Partial %q: %q, want %q", in, got, want)
 		}
 	}
-	for v, want := range map[string]bool{"1.0.6": true, "0.13.0-M1-28-c9e4f1": true, "1.1.0-RC2": true, "hello": false, "1": false, "1.": false, "v1.0": false, "1.0 x": false} {
+	// The limit is that of the whole version, 64 bytes, whatever its start.
+	v50, v64, v65 := "1.0"+strings.Repeat("a", 47), "1.0"+strings.Repeat("a", 61), "1.0"+strings.Repeat("a", 62)
+	lead := strings.Repeat("1", maxLead) + ".0" + strings.Repeat("a", maxVersion-maxLead-2)
+	for in, want := range map[string]string{"ab12" + v50 + "cd": "***", "ab12" + v64 + "cd": "***", "ab12" + v65 + "cd": "ab12" + v65 + "cd", "ab12" + lead + "cd": "***"} {
+		if got := Values(in); got != want {
+			t.Errorf("%d-byte version: got %q", len(in)-6, got)
+		}
+	}
+	if got := Partial("x ab12" + v64); got != "x ***" {
+		t.Errorf("Partial 64: %q", got)
+	}
+	if got := Partial("x ab12" + v65); got != "x ab12"+v65 {
+		t.Errorf("Partial 65: %q", got)
+	}
+	for v, want := range map[string]bool{v50: true, v64: true, v65: false, lead: true, "1.0.6": true, "0.13.0-M1-28-c9e4f1": true, "1.1.0-RC2": true, "hello": false, "1": false, "1.": false, "v1.0": false, "1.0 x": false} {
 		if IsVersion(v) != want {
 			t.Errorf("IsVersion(%q) = %v", v, !want)
 		}

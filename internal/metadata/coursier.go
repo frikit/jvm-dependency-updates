@@ -231,6 +231,10 @@ func readCoursier(goos, home string, lookupEnv func(string) (string, bool)) ([]c
 		// have been meant for this lookup.
 		folder := filepath.Join(dir, "credentials")
 		entries, err := os.ReadDir(folder)
+		if err != nil {
+			// Not the entries of a listing that failed part way.
+			entries = nil
+		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			const note = "coursier credentials folder cannot be read"
 			if st, statErr := os.Stat(folder); (statErr != nil || st.IsDir()) && !slices.Contains(listNotes, note) {

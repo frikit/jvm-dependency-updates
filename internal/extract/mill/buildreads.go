@@ -8,8 +8,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // maxBuildFile skips generated or vendored files that cannot be build
@@ -112,10 +114,22 @@ func maskBuildReads(dir, millVersion string) (unread []string) {
 }
 
 // unreadNote is the line jvmup adds, before UnreportedNote, when
-// maskBuildReads could not read the build files or folders unread.
+// maskBuildReads could not read the build files or folders unread. The
+// line is not redacted with the output: each path is masked with the
+// secrets known by now, and a control character in it (a newline that
+// would start a line of its own) is shown as ?.
 func unreadNote(unread []string) string {
 	const most = 5
-	list := strings.Join(unread[:min(len(unread), most)], ", ")
+	shown := make([]string, 0, most)
+	for _, p := range unread[:min(len(unread), most)] {
+		shown = append(shown, strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return '?'
+			}
+			return r
+		}, redact.Values(p)))
+	}
+	list := strings.Join(shown, ", ")
 	if n := len(unread) - most; n > 0 {
 		list += fmt.Sprintf(" and %d more", n)
 	}

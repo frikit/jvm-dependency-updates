@@ -167,10 +167,15 @@ func TestUnreportedRunNamesUnreadBuildFiles(t *testing.T) {
 	}
 }
 
-// At most five unread paths are named.
+// At most five unread paths are named, each masked with the known secrets
+// and with a control character shown as ?, as the line is not redacted
+// with the output (#149).
 func TestUnreadNote(t *testing.T) {
-	got := unreadNote([]string{"a/", "b/", "c/", "d/", "e/", "f/", "g/"})
-	if want := "jvmup: could not read these Mill build files or folders: a/, b/, c/, d/, e/ and 2 more; what they read by name is not masked"; got != want {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	redact.Secret("Path-Valu3-149")
+	got := unreadNote([]string{"a/Path-Valu3-149/", "b\njvmup: fake/", "c/", "d/", "e/", "f/", "g/"})
+	if want := "jvmup: could not read these Mill build files or folders: a/***/, b?jvmup: fake/, c/, d/, e/ and 2 more; what they read by name is not masked"; got != want {
 		t.Errorf("got %q", got)
 	}
 }
