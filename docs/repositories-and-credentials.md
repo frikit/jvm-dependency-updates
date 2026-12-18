@@ -3063,7 +3063,21 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     kotlinc's `JAVA_OPTS` (observed through a logging proxy). jvmup does
     the same. Their connections take the JVM's `-DsocksProxyHost` from
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
-    do (not checked).
+    do (not checked);
+  * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
+    resolves with maven-resolver over Apache HttpClient through the
+    `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
+    `https` repositories too, with the credentials once the proxy answered
+    407, in ISO-8859-1, and ignores `-Dhttp(s).proxyHost` from
+    `JAVA_TOOL_OPTIONS` (observed through a logging proxy);
+  * Leiningen: none. Leiningen (2.13.1) ignores `settings.xml` proxies and
+    `-Dhttp(s).proxyHost`, and takes its proxy only from `http_proxy`
+    (lower case), also for `https` repositories (observed through a
+    logging proxy). Leiningen sends the URL's user and password as
+    written, without percent-decoding, in ISO-8859-1 and only after a 407;
+    jvmup takes the proxy variables as described at the start of this
+    section, so it sends them decoded, in UTF-8, at once. Its plain sockets take `-DsocksProxyHost`, as
+    maven-resolver's do (not checked).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,

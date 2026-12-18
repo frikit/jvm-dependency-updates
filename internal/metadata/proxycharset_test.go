@@ -520,6 +520,46 @@ func TestScriptsSettingsProxies(t *testing.T) {
 	}
 }
 
+// The Clojure CLI reads its repositories through the settings.xml proxies
+// as JBang does, in ISO-8859-1 after the proxy's first 407, and ignores the
+// JVM's -Dhttp(s).proxyHost; Leiningen uses neither (observed with the
+// Clojure CLI 1.12.8.1686 and Leiningen 2.13.1 through a logging proxy)
+// (#158).
+func TestClojureProxies(t *testing.T) {
+	for _, tc := range []struct {
+		tool, settings, jto string
+		want                []string
+	}{
+		{tool: "clojure", settings: "proxy", want: []string{"", hex.EncodeToString([]byte("u\xe9:p\xe9?"))}},
+		{tool: "clojure", jto: "proxy"},
+		{tool: "leiningen", settings: "proxy"},
+		{tool: "leiningen", jto: "proxy"},
+	} {
+		t.Run(tc.tool+" "+tc.settings+tc.jto, func(t *testing.T) {
+			clearProxyEnv(t)
+			p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
+			pu, _ := url.Parse(p.URL)
+			home := t.TempDir()
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			if tc.jto != "" {
+				t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=")
+			}
+			if tc.settings != "" {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + pu.Hostname() + "</host><port>" + pu.Port() +
+					"</port><username>ué</username><password>pé€</password></proxy></proxies></settings>"})
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", "a")
+			if (err != nil) != (tc.want == nil) {
+				t.Fatalf("lookup: %v", err)
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // ANT_OPTS words as the shell splits them for Ant's eval, on Unix (#127).
 func TestShellWords(t *testing.T) {
 	for _, tc := range []struct {
