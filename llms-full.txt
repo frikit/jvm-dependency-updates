@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.36.1
+VERSION=0.37.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.36.2-0.20261218120000-abcdef123456`.
+`0.37.1-0.20261218120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4889,7 +4889,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.36.1
+          VERSION: 0.37.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4954,8 +4954,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.36.1/jvmup_0.36.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.36.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.36.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.37.0/jvmup_0.37.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.37.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.37.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6707,6 +6707,35 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.37.0 — 2026-12-18
+
+### Changed
+
+- sbt: the modules Play's sbt plugin adds itself (`play-server`,
+  `play-test`, `play-logback`, the server backend, ...) in a project with
+  Play's AutoPlugins, and the `PlayImport` components (`guice`, `ws`,
+  `caffeine`, ...) in any project, are now reported as managed by the
+  plugin at `PlayVersion.current`. Modules released apart from Play
+  (`play-json`, `play-mailer`, ...) and modules the build declares with a
+  literal stay checked (#92).
+- sbt: `twirl-api` at sbt-twirl's `twirlVersion` is now managed by the
+  plugin that brings sbt-twirl (`plugin org.playframework:sbt-plugin
+  (twirlVersion)`, or sbt-twirl itself), when that is the version
+  sbt-twirl sets itself; a project whose build sets another stays checked
+  (#92).
+- sbt: each declaration of a module is now followed to its version: a
+  `PlayVersion` constant, an import of it or a `val`/`def` that holds one
+  marks the module, any constant included (Play 2.9's `jacksonVersion`
+  too; never `scalaVersion` or `sbtVersion`); a version jvmup cannot
+  follow (a call such as `sys.env.getOrElse(...)`, a name the sources do
+  not define, a name defined twice with different values) keeps the
+  module checked even when another declaration, in any project, names the
+  constant. Modules written only in helpers keep the per-build
+  check of #77 (#92).
+- sbt: projects of another build (`ProjectRef`) are now marked too, with
+  the constants as that build's meta-build reads them and with that
+  build's own sources (#92).
 
 ## 0.36.1 — 2026-12-18
 

@@ -6,6 +6,35 @@ change behaviour.
 
 ## Unreleased
 
+## 0.37.0 — 2026-12-18
+
+### Changed
+
+- sbt: the modules Play's sbt plugin adds itself (`play-server`,
+  `play-test`, `play-logback`, the server backend, ...) in a project with
+  Play's AutoPlugins, and the `PlayImport` components (`guice`, `ws`,
+  `caffeine`, ...) in any project, are now reported as managed by the
+  plugin at `PlayVersion.current`. Modules released apart from Play
+  (`play-json`, `play-mailer`, ...) and modules the build declares with a
+  literal stay checked (#92).
+- sbt: `twirl-api` at sbt-twirl's `twirlVersion` is now managed by the
+  plugin that brings sbt-twirl (`plugin org.playframework:sbt-plugin
+  (twirlVersion)`, or sbt-twirl itself), when that is the version
+  sbt-twirl sets itself; a project whose build sets another stays checked
+  (#92).
+- sbt: each declaration of a module is now followed to its version: a
+  `PlayVersion` constant, an import of it or a `val`/`def` that holds one
+  marks the module, any constant included (Play 2.9's `jacksonVersion`
+  too; never `scalaVersion` or `sbtVersion`); a version jvmup cannot
+  follow (a call such as `sys.env.getOrElse(...)`, a name the sources do
+  not define, a name defined twice with different values) keeps the
+  module checked even when another declaration, in any project, names the
+  constant. Modules written only in helpers keep the per-build
+  check of #77 (#92).
+- sbt: projects of another build (`ProjectRef`) are now marked too, with
+  the constants as that build's meta-build reads them and with that
+  build's own sources (#92).
+
 ## 0.36.1 — 2026-12-18
 
 ### Fixed
