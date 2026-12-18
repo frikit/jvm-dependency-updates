@@ -31,8 +31,10 @@ func holdRecord(path string, flag int) (*os.File, error) {
 
 // claimRecord renames a record's entries file (or one a sweep claimed but
 // did not finish), which Windows refuses while the test process, its child
-// or another sweep has it open, and opens it: they have ended. Elsewhere
-// records are never claimed.
+// or another sweep has it open, and opens it: they have ended. The open is
+// tried for a moment, while another process looks at the file
+// (openElsewhere); one that fails leaves the file claimed but not held,
+// which a later cleanup claims again. Elsewhere records are never claimed.
 func claimRecord(path string) (*os.File, bool) {
 	if runtime.GOOS != "windows" {
 		return nil, false
@@ -41,8 +43,15 @@ func claimRecord(path string) (*os.File, bool) {
 	if os.Rename(path, claimed) != nil {
 		return nil, false
 	}
-	f, err := os.Open(claimed)
-	return f, err == nil
+	for end := time.Now().Add(200 * time.Millisecond); ; time.Sleep(5 * time.Millisecond) {
+		f, err := os.Open(claimed)
+		if err == nil {
+			return f, true
+		}
+		if time.Now().After(end) {
+			return nil, false
+		}
+	}
 }
 
 // canClaim is whether records can be claimed here: a child removes what

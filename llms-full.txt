@@ -6797,14 +6797,18 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   Neither that removal nor the child's own at the end removes a path that
   a running test process's record also lists (a fixed path two test
   processes use: register one before using it); the record that lists it
-  then stays for a later run. A registration waits for a removal of a path
-  it may overlap that is under way (up to two minutes, once each: a
-  suspended run's removal is then reported as an error), and for no other.
+  then stays for a later run, unless the other test process ends within two
+  seconds (its child then removes the path, and the first child its
+  record). A registration waits for a removal of a path it may overlap that
+  is under way (up to two minutes, once each: a suspended run's removal is
+  then reported as an error), and for no other; two patterns in one folder
+  that cannot match the same name, such as `a` and `b`, do not overlap.
   That
   folder must be the user's own (on Windows: inside the user profile, where
   `%LocalAppData%` is by default); else no record is kept, and only that
-  later removal is lost. Records that older versions of these tests left
-  in the temp folder are not removed. A
+  later removal is lost. Records that older versions of these tests kept
+  in `jvmup-at-exit-<uid>` in the temp folder are removed the same way,
+  and that folder once none is left. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
