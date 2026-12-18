@@ -125,6 +125,11 @@ type wire struct {
 	maven *mavenWire
 	// query is where the tool puts the query of a repository URL.
 	query queryMode
+	// maxRedirects, when limitsRedirects is set, is how many redirects the
+	// tool follows for one request at most; the next fails it. Unset,
+	// jvmup follows 9.
+	maxRedirects    int
+	limitsRedirects bool
 }
 
 // challengeReader is how a tool reads the challenges of a 401 or a 407
@@ -262,6 +267,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// and again after any later one from that host for the
 		// repository's lookups.
 		w.locationAfterBasic, w.location, w.locationKept = true, locationHTTPClient, keptForRepository
+		// It follows 10 redirects, and fails on the eleventh (observed
+		// with 9.9.4 through a logging server) (#153).
+		w.maxRedirects, w.limitsRedirects = 10, true
 	case "maven":
 		// A Location's userinfo: after a Basic 401, over Wagon and the
 		// native transport (observed with 3.8.8 and 3.10.3), and the
@@ -288,6 +296,22 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.query = queryDropped
 		}
 		w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
+		// Apache HttpClient follows 50 redirects for Wagon and for the
+		// native transport before maven-resolver 1.9.23 (Maven 3.9.10),
+		// which sets 5 (maxRedirects, forRepo); the next fails the
+		// request ("Maximum redirects (50) exceeded"; observed with
+		// 3.8.8, 3.9.9, 3.9.16, 3.10.3 and 4.0.0-rc-7, also with
+		// maven.resolver.transport=wagon, through a logging server). The
+		// JDK transport is the JDK's (jdkAttempts) (#153).
+		switch o.mavenTransport.kind {
+		case transportWagon:
+			w.maxRedirects, w.limitsRedirects = 50, true
+		case transportNative:
+			w.maxRedirects, w.limitsRedirects = 5, true
+			if toolVersion != "" && version.Compare(toolVersion, "3.9.10") < 0 {
+				w.maxRedirects = 50
+			}
+		}
 		if toolVersion != "" && version.Compare(toolVersion, "3.9.0") < 0 {
 			// Maven 3.8 (Wagon): UTF-8 to the repository, US-ASCII to the
 			// proxy, userinfo as written (observed with 3.8.8).
@@ -542,6 +566,32 @@ func (w wire) forRepo(id string) wire {
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
 		w.preemptiveAuth = true
 	}
+	// maxRedirects (aether.connector.http.maxRedirects from resolver
+	// 1.9.23, Maven 3.9.10; aether.transport.apache.maxRedirects in
+	// resolver 2), for the repository or for all, read as ConfigUtils
+	// does: the first that Integer.parseInt reads; HttpClient takes 0 or
+	// less as its own 50 (observed with 3.9.16 and 3.10.3 through a
+	// logging server: 2, 7, 1 for the repository over 3 for all, 0 and -1
+	// as 50, a value that is not a number as 5) (#153).
+	if !resolver19 || version.Compare(m.version, "3.9.10") >= 0 {
+		key := "aether.transport.apache.maxRedirects"
+		if resolver19 {
+			key = "aether.connector.http.maxRedirects"
+		}
+		keys := []string{key}
+		if id != "" {
+			keys = []string{key + "." + id, key}
+		}
+		for _, k := range keys {
+			if n, ok := javaInteger(m.props[k]); ok {
+				w.maxRedirects = n
+				if n <= 0 {
+					w.maxRedirects = 50
+				}
+				break
+			}
+		}
+	}
 	return w
 }
 
@@ -575,8 +625,9 @@ func (w wire) forRepository(repo model.Repository) wire {
 		w.locationAfterBasic, w.location, w.locationKept = false, locationHTTPClient, keptForLookup
 	}
 	if repo.ReadByIvy() {
-		// Ivy's credentials wait for their realm (held && cred.ivy).
-		w.configuredAfterBasic, w.keepsAnswer = false, false
+		// Ivy's credentials wait for their realm (held && cred.ivy), and
+		// its redirects are its client's (Client.maxRedirects).
+		w.configuredAfterBasic, w.keepsAnswer, w.limitsRedirects = false, false, false
 	}
 	return w
 }

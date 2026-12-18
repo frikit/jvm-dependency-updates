@@ -321,9 +321,18 @@ func (c *Client) init() {
 				}
 			}()
 		}
+		// The request's own wire: a retry may have switched it (UTF-8
+		// after a challenge that asked for it).
+		w := c.requestWire(req.Context())
+		if w.limitsRedirects && len(via) > w.maxRedirects {
+			restoreStatus(req.Response)
+			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
+		}
 		// Ivy over the JDK counts its redirects across the 401s it
-		// answers (jdkHop); other clients each request's own.
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
+		// answers (jdkHop); other clients each request's own. The JDK's
+		// HttpClient has a limit of its own (jdkClientStops), which may be
+		// above jvmup's.
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && w.location != locationJDK && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -342,9 +351,6 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
-		// The request's own wire: a retry may have switched it (UTF-8
-		// after a challenge that asked for it).
-		w := c.requestWire(req.Context())
 		if jdkClientStops(w, req, via) {
 			restoreStatus(req.Response)
 			return http.ErrUseLastResponse

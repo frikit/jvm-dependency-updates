@@ -819,3 +819,61 @@ func TestMavenJDKTransportAttempts(t *testing.T) {
 		})
 	}
 }
+
+// Each tool follows its own number of redirects, and fails the request on
+// the next: Wagon and Maven's native transport before resolver 1.9.23
+// 50, the native transport from 1.9.23 (Maven 3.9.10) and in resolver 2 5,
+// or its maxRedirects (0 or less is HttpClient's 50), and Gradle 10
+// (observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
+// 3.10.3 and 4.0.0-rc-7, and Gradle 9.9.4) (#153).
+func TestRedirectLimitPerTool(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		n, _ := strconv.Atoi(strings.SplitN(strings.TrimPrefix(r.URL.Path, "/r/"), "/", 2)[0])
+		if n > 0 {
+			http.Redirect(w, r, fmt.Sprintf("/r/%d/m2/g/a/maven-metadata.xml", n-1), http.StatusFound)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, tool, version, opts string
+		redirects, sent           int
+		fails                     bool
+	}{
+		{"Maven 3.8.8: 50", "maven", "3.8.8", "", 50, 51, false},
+		{"Maven 3.8.8: not 51", "maven", "3.8.8", "", 60, 51, true},
+		{"Maven 3.9.9: 50", "maven", "3.9.9", "", 60, 51, true},
+		{"Maven 3.9.9 reads no maxRedirects", "maven", "3.9.9", "-Daether.connector.http.maxRedirects=2", 60, 51, true},
+		{"Maven 3.9.16: 5", "maven", "3.9.16", "", 5, 6, false},
+		{"Maven 3.9.16: not 6", "maven", "3.9.16", "", 60, 6, true},
+		{"Maven 3.9.16 with maxRedirects", "maven", "3.9.16", "-Daether.connector.http.maxRedirects=7", 60, 8, true},
+		{"Maven 3.9.16 with Wagon", "maven", "3.9.16", "-Dmaven.resolver.transport=wagon", 60, 51, true},
+		{"Maven 3.10.3: 5", "maven", "3.10.3", "", 60, 6, true},
+		{"Maven 3.10.3 with maxRedirects", "maven", "3.10.3", "-Daether.transport.apache.maxRedirects=2", 60, 3, true},
+		{"Maven 3.10.3 with maxRedirects for the repository", "maven", "3.10.3",
+			"-Daether.transport.apache.maxRedirects=3 -Daether.transport.apache.maxRedirects.corp=1", 60, 2, true},
+		{"Maven 3.10.3 with maxRedirects 0", "maven", "3.10.3", "-Daether.transport.apache.maxRedirects=0", 60, 51, true},
+		{"Maven 3.10.3 with maxRedirects not a number", "maven", "3.10.3", "-Daether.transport.apache.maxRedirects=x", 60, 6, true},
+		{"Maven 4.0.0-rc-7: 5", "maven", "4.0.0-rc-7", "", 60, 6, true},
+		{"Gradle 9.9.4: 10", "gradle", "9.9.4", "", 10, 11, false},
+		{"Gradle 9.9.4: not 11", "gradle", "9.9.4", "", 60, 11, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			sent.Store(0)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: fmt.Sprintf("%s/r/%d/m2/", srv.URL, tc.redirects)}, "g", "a")
+			if tc.fails != (err != nil) || tc.fails && !strings.Contains(err.Error(), "too many redirects") {
+				t.Errorf("error %v, want a failure: %v", err, tc.fails)
+			}
+			if got := int(sent.Load()); got != tc.sent {
+				t.Errorf("%d requests, want %d", got, tc.sent)
+			}
+		})
+	}
+}

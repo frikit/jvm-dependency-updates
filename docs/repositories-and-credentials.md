@@ -2215,6 +2215,21 @@ redirect, to the same host too, unless their `Authentication` passes them
 on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
 
+How many redirects a lookup follows is the tool's; the next one fails
+it, as it fails the build:
+
+| Tool | Redirects followed |
+|---|---|
+| Maven through Wagon (before 3.9, and `maven.resolver.transport=wagon`), and Maven 3.9.0 to 3.9.9 with the native transport | 50 |
+| Maven 3.9.10 and later, Maven 3.10 and 4, with the native transport | 5, or `aether.connector.http.maxRedirects` (3.9) or `aether.transport.apache.maxRedirects` (3.10 and 4), with `.<id>` for one repository; 0 or less is 50 |
+| Maven 4.0.0-alpha-9 to rc-5 with the JDK transport | 4, and 5 attempts in all ([Maven's retries](#maven)) |
+| Gradle (9.9.4) | 10 |
+| the other tools | 9 |
+
+Observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
+3.10.3 and 4.0.0-rc-7 ("Maximum redirects (50) exceeded"), the options
+with 3.9.16 and 3.10.3, and Gradle 9.9.4.
+
 ### Userinfo in repository URLs
 
 URLs are removed from error messages, and IDs never contain userinfo, so
