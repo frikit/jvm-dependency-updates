@@ -101,6 +101,17 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root,
 			Build: &model.BuildConfig{MavenHome: launcher.Home, MavenCommand: command}})
 		unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
+		// With -v Maven's output follows on stderr: the warnings come
+		// before it, where they are read before what they warn about
+		// (#177). The model carries them too.
+		if opts.Log != nil {
+			for _, w := range unmasked {
+				fmt.Fprintln(opts.Log, "jvmup: warning:", w)
+				if opts.Warned != nil {
+					opts.Warned(w)
+				}
+			}
+		}
 	}
 	// fallback reports what the POM files on disk declare, with err, when
 	// Maven cannot give the model. started is false when Maven could not
