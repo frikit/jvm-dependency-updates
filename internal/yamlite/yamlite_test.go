@@ -289,7 +289,8 @@ func TestLibYAML(t *testing.T) {
 // With LibYAML a carriage return, NEL, LS and PS are line breaks
 // everywhere, a quoted scalar or flow collection goes on over lines at any
 // indentation, and a flow node that starts with '?' is an explicit key, as
-// in libyaml 0.2.5 (checked with Pants 2.33.2, #136).
+// in libyaml 0.2.5 (#136; checked with Pants 2.33.2 through @files, and
+// each value with libyaml 0.2.5).
 func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"NEL in a flow scalar", "[a\u0085b]\n", "[a b@1]"},
@@ -314,6 +315,7 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 		{"LS in a literal scalar", "a: |\n  x\u2028  y\u2028", `{a@1="x\u2028y\u2028"@1}`},
 		{"LS in a folded scalar", "a: >\n  x\u2028  y\n", `{a@1="x\u2028y\n"@1}`},
 		{"flow collection below its key", "a:\n  - [x,\ny]\n", "{a@1=[[x@2 y@2]@2]@2}"},
+		{"quoted scalars over lines in a flow list", "[\"x\\\n\n y\", \"p\n # q r\" # c\n, 's\n\n\n  t', \"u\\ \n v\"]\n", `["x\ny"@1 "p # q r"@1 "s\n\nt"@1 "u  v"@1]`},
 		{"explicit flow key", "{?a: x, ? b\n  : y, ?'c', ?}\n", `{a@1=x@1 b@1=y@1 c@1=@1 @1=@1}`},
 		{"explicit key in a flow list", "[?a: x, ? b, ?\"c\" : y]\n", `[{a@1=x@1}@1 {b@1=@1}@1 {c@1=y@1}@1]`},
 		{"empty explicit keys", "[{?: x}, [?, ], [?: ]]\n", "[{@1=x@1}@1 [{@1=@1}@1]@1 [{@1=@1}@1]@1]"},
@@ -338,6 +340,8 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 		{"lone explicit key", "[?]\n", "unterminated flow collection"},
 		{"quoted scalar over lines never closed", "a: \"x\n  y\n", "unterminated quoted scalar"},
 		{"text after a quoted scalar over lines", "a: \"x\n  y\" z\n", "unexpected text after quoted scalar"},
+		{"flow key over lines", "{\"a\n b\": x}\n", "different lines"},
+		{"quoted scalar in a flow list never closed", "[\"x\n  y\n", "unterminated flow collection"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseWith([]byte(tc.in), Options{LibYAML: true})

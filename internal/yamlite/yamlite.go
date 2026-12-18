@@ -164,7 +164,11 @@ func splitLines(src string, libyaml bool) (raws []string, nums []int, brks []str
 		i += n
 		start = i
 	}
-	return append(raws, src[start:]), append(nums, num), append(brks, "")
+	last := src[start:]
+	if !libyaml {
+		last = strings.TrimSuffix(last, "\r")
+	}
+	return append(raws, last), append(nums, num), append(brks, "")
 }
 
 // maxDepth limits nesting, so that hostile input such as "- - - ..." or
@@ -491,18 +495,41 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		// it all made a long multi-line collection take quadratic time.
 		var breaks []int
 		var b strings.Builder
-		b.WriteString(text)
-		var sc flowScanner
-		for sc.scan(text); !sc.closed(); {
+		sc := flowScanner{libyaml: p.libyaml}
+		for cur, idx := text, p.lines[p.pos-1].idx; ; {
+			sc.scan(cur)
+			if p.libyaml && sc.quote != 0 {
+				// A quoted scalar that goes on over lines is read from the
+				// source lines, in which a '#' is text.
+				b.WriteString(cur[:sc.start])
+				// A break inside it, for a key's simpleKey check.
+				breaks = append(breaks, b.Len()+1)
+				full := strings.TrimLeft(p.raw[idx], " ")
+				i, rest, ok := p.quoteLines(&b, sc.quote, cur[sc.start:]+full[len(strings.TrimRight(full, " \t")):], 1, idx)
+				if !ok {
+					return nil, &Error{num, "unterminated flow collection"}
+				}
+				for p.pos < len(p.lines) && p.lines[p.pos].idx <= i {
+					p.pos++
+				}
+				rest, _ = stripComment(rest)
+				cur, idx = strings.TrimRight(rest, " \t"), i
+				sc.closeQuote()
+				continue
+			}
+			b.WriteString(cur)
+			if sc.closed() {
+				break
+			}
 			l := p.peek()
 			// libyaml does not check the indentation in a flow collection.
 			if l == nil || !p.libyaml && (l.indent < indent || l.indent == indent && l.text[0] != ']' && l.text[0] != '}') {
 				return nil, &Error{num, "unterminated flow collection"}
 			}
 			breaks = append(breaks, b.Len())
-			b.WriteString(p.fold())
-			b.WriteString(l.text)
-			sc.scan(l.text)
+			b.WriteString(p.fold(idx, l.idx))
+			cur, idx = l.text, l.idx
+			sc.newLine()
 			p.pos++
 		}
 		text = b.String()
@@ -549,7 +576,7 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		if _, _, ok, _ := splitKey(l.text); ok {
 			return nil, &Error{l.num, "unexpected map key after a scalar"}
 		}
-		b.WriteString(p.fold())
+		b.WriteString(p.fold(p.lines[p.pos-1].idx, l.idx))
 		b.WriteString(l.text)
 		p.pos++
 	}
@@ -560,15 +587,14 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	return &Node{Kind: Scalar, Line: num, Value: text}, nil
 }
 
-// fold is what a scalar folded over lines puts between the line read last
-// and the next one: a space. With LibYAML it is what libyaml puts: a line
-// feed for each blank line between them (a space when there is none), and
-// an LS or PS that ends the first line before them.
-func (p *parser) fold() string {
+// fold is what a scalar folded over lines puts between source lines from
+// and to: a space. With LibYAML it is what libyaml puts: a line feed for
+// each blank line between them (a space when there is none), and an LS or
+// PS that ends line from before them.
+func (p *parser) fold(from, to int) string {
 	if !p.libyaml {
 		return " "
 	}
-	from, to := p.lines[p.pos-1].idx, p.lines[p.pos].idx
 	lead := p.brks[from]
 	var trail strings.Builder
 	for i := from + 1; i < to; i++ {
@@ -602,41 +628,57 @@ func (p *parser) quoteGoesOn(text string) bool {
 // double-quoted scalar drops it, and the blanks after it.
 func (p *parser) quotedLines(num int, text string) (*Node, error) {
 	open := p.lines[p.pos-1]
-	q := text[0]
 	// The text keeps the blanks that end its line, which the scan needs.
 	body := strings.TrimLeft(p.raw[open.idx], " ")
-	text += body[len(strings.TrimRight(body, " \t")):]
-	var b, trail strings.Builder
-	cur, start := text, 1
-	for i := open.idx; ; {
+	var b strings.Builder
+	i, rest, ok := p.quoteLines(&b, text[0], text+body[len(strings.TrimRight(body, " \t")):], 1, open.idx)
+	if !ok {
+		return nil, &Error{num, "unterminated quoted scalar"}
+	}
+	if r := strings.TrimLeft(rest, " \t"); r != "" && (r[0] != '#' || len(r) == len(rest)) {
+		return nil, &Error{p.nums[i], "unexpected text after quoted scalar"}
+	}
+	for p.pos < len(p.lines) && p.lines[p.pos].idx <= i {
+		p.pos++
+	}
+	v, err := unquote(b.String())
+	if err != nil {
+		return nil, &Error{num, err.Error()}
+	}
+	return &Node{Kind: Scalar, Line: num, Value: v, Quoted: true}, nil
+}
+
+// quoteLines writes to b a quoted scalar with quote q that goes on from
+// cur, the text of source line i (with the blanks that end it) scanned
+// from start, as libyaml reads one: up to its closing quote, the lines
+// folded as fold does, the blanks around each break dropped; a backslash
+// that ends a line of a double-quoted scalar drops the break, and the
+// blanks after it. It returns the line of the closing quote and its text
+// after the quote; ok is false when no line closes it.
+func (p *parser) quoteLines(b *strings.Builder, q byte, cur string, start, i int) (int, string, bool) {
+	var trail strings.Builder
+	for {
 		end, esc := quotedEnd(cur, q, start)
 		if end >= 0 {
 			b.WriteString(cur[:end+1])
-			rest := cur[end+1:]
-			if r := strings.TrimLeft(rest, " \t"); r != "" && (r[0] != '#' || len(r) == len(rest)) {
-				return nil, &Error{p.nums[i], "unexpected text after quoted scalar"}
-			}
-			for p.pos < len(p.lines) && p.lines[p.pos].idx <= i {
-				p.pos++
-			}
-			v, err := unquote(b.String())
-			if err != nil {
-				return nil, &Error{num, err.Error()}
-			}
-			return &Node{Kind: Scalar, Line: num, Value: v, Quoted: true}, nil
+			return i, cur[end+1:], true
 		}
-		if esc {
-			b.WriteString(cur[:len(cur)-1])
-		} else {
-			b.WriteString(strings.TrimRight(cur, " \t"))
+		t := strings.TrimRight(cur, " \t")
+		switch {
+		case esc:
+			t = cur[:len(cur)-1]
+		case q == '"' && len(t) < len(cur) && (len(t)-len(strings.TrimRight(t, "\\")))%2 == 1:
+			// "\ " escapes the blank.
+			t = cur[:len(t)+1]
 		}
+		b.WriteString(t)
 		lead := p.brks[i]
 		trail.Reset()
 		for i++; i < len(p.raw) && strings.TrimLeft(p.raw[i], " \t") == ""; i++ {
 			trail.WriteString(p.brks[i])
 		}
 		if i == len(p.raw) {
-			return nil, &Error{num, "unterminated quoted scalar"}
+			return i, "", false
 		}
 		switch {
 		case esc:
@@ -676,10 +718,36 @@ func quotedEnd(s string, q byte, start int) (end int, esc bool) {
 // scalars, which may go on over lines. A quote opens a scalar at the start
 // or after one of " \t[{,:", the start of a line included (the lines are
 // joined with a space). A backslash that ends a line in a double-quoted
-// scalar escapes that space.
+// scalar escapes that space. With libyaml a quote opens a scalar only
+// where a node starts, as libyaml reads it: after one of [{,? or a ':'
+// that a blank or a quoted key comes before; else it is text of a plain
+// scalar ("[a \"b]").
 type flowScanner struct {
-	depth int
-	quote byte // the open quoted scalar's quote, or 0
+	depth   int
+	quote   byte // the open quoted scalar's quote, or 0
+	start   int  // where the open quoted scalar starts in the line
+	libyaml bool
+	// sig is the last byte outside quoted scalars that is not a blank,
+	// blank is set when a blank or line break came after it, and colonQ
+	// when sig is a ':' right after a quoted scalar.
+	sig           byte
+	blank, colonQ bool
+}
+
+// newLine marks a line break.
+func (sc *flowScanner) newLine() { sc.blank = true }
+
+// opens reports whether a quote at s[i] opens a quoted scalar.
+func (sc *flowScanner) opens(s string, i int) bool {
+	if !sc.libyaml {
+		return i == 0 || strings.IndexByte(" \t[{,:", s[i-1]) >= 0
+	}
+	return sc.sig == 0 || strings.IndexByte("[{,?", sc.sig) >= 0 || sc.sig == ':' && (sc.blank || sc.colonQ)
+}
+
+// closeQuote marks the end of the open quoted scalar.
+func (sc *flowScanner) closeQuote() {
+	sc.sig, sc.quote, sc.blank = sc.quote, 0, false
 }
 
 // scan reads the next line of the collection.
@@ -691,24 +759,29 @@ func (sc *flowScanner) scan(s string) {
 			if c == '\\' {
 				i++
 			} else if c == '"' {
-				sc.quote = 0
+				sc.closeQuote()
 			}
 		case sc.quote == '\'':
 			if c == '\'' {
 				if i+1 < len(s) && s[i+1] == '\'' {
 					i++
 				} else {
-					sc.quote = 0
+					sc.closeQuote()
 				}
 			}
-		case c == '"' || c == '\'':
-			if i == 0 || strings.IndexByte(" \t[{,:", s[i-1]) >= 0 {
-				sc.quote = c
+		case c == ' ' || c == '\t':
+			sc.blank = true
+		case (c == '"' || c == '\'') && sc.opens(s, i):
+			sc.quote, sc.start = c, i
+		default:
+			switch c {
+			case '[', '{':
+				sc.depth++
+			case ']', '}':
+				sc.depth--
 			}
-		case c == '[' || c == '{':
-			sc.depth++
-		case c == ']' || c == '}':
-			sc.depth--
+			sc.colonQ = c == ':' && !sc.blank && (sc.sig == '"' || sc.sig == '\'')
+			sc.sig, sc.blank = c, false
 		}
 	}
 }

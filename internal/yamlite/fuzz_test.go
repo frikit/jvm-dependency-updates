@@ -7,8 +7,10 @@ import (
 )
 
 // libyamlOnly matches what LibYAML reads otherwise: its other line breaks,
-// blank lines in a folded scalar, and '?' in a flow collection.
-var libyamlOnly = regexp.MustCompile("[\r\u0085\u2028\u2029?]|\n[ \t]*\n")
+// blank lines in a folded scalar, '?' in a flow collection, and a quoted
+// flow scalar over lines, which LibYAML reads with a '#' in it as text and
+// a quote after text not as an opener.
+var libyamlOnly = regexp.MustCompile("[\r\u0085\u2028\u2029?]|\n[ \t]*\n|[\"'][^\n]*\n")
 
 // FuzzParse checks that Parse never panics, reports errors and nodes at lines
 // inside the input, and gives the same result twice.
@@ -27,6 +29,8 @@ func FuzzParse(f *testing.F) {
 		"\ufeffa: &x 1\nb: *x\nc: !!str 1\n%YAML 1.2\n",
 		"a:\n\tb: 1\n",
 		"a: [x\u0085y, \"p\r\n  q\"]\nb: \"r\n\n s\"\nc: {?k: v, ? l\n  : w}\n",
+		"[00000000 \"\n 00 #\n \"]",
+		"[0,\"\n#\n 0\"]",
 	} {
 		f.Add(s)
 	}
