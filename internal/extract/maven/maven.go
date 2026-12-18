@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -269,8 +270,10 @@ func wrapperRuntime(b *model.BuildConfig, rt *mavenRuntime, root, known, command
 // runtimeProperties are the system properties of the JVM Maven ran in, on
 // goos, that mvn -v shows exactly, nil when it did not run: mvn -v prints
 // the OS in lower case, so os.name is known only as Java names macOS and
-// Linux, and os.version only when it has no letters. The separators are
-// those of goos.
+// Linux, and os.version only when it has no letters. java.vendor is the
+// vendor mvn -v prints (unknown when it did not run), and the
+// specification and class versions follow from java.version. The
+// separators are those of goos.
 func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 	if rt == nil {
 		return nil
@@ -281,7 +284,8 @@ func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 	}
 	for k, v := range map[string]string{
 		"maven.version": rt.version, "maven.home": rt.home, "java.version": rt.javaVersion, "java.home": rt.javaHome,
-		"os.name": map[string]string{"mac os x": "Mac OS X", "linux": "Linux"}[rt.osName], "os.arch": rt.osArch,
+		"java.vendor": rt.javaVendor,
+		"os.name":     map[string]string{"mac os x": "Mac OS X", "linux": "Linux"}[rt.osName], "os.arch": rt.osArch,
 	} {
 		if v != "" {
 			props[k] = v
@@ -289,6 +293,17 @@ func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 	}
 	if rt.osVersion != "" && !strings.ContainsFunc(rt.osVersion, unicode.IsLetter) {
 		props["os.version"] = rt.osVersion
+	}
+	// Java 9 and later number the specification and class file versions
+	// after the feature release: 21.0.13 is specification 21, class 65.0
+	// (checked with JDK 21 and 25).
+	feature, _, _ := strings.Cut(rt.javaVersion, ".")
+	feature, _, _ = strings.Cut(feature, "-")
+	feature, _, _ = strings.Cut(feature, "+")
+	if n, err := strconv.Atoi(feature); err == nil && n >= 9 && feature[0] != '0' {
+		props["java.specification.version"] = feature
+		props["java.vm.specification.version"] = feature
+		props["java.class.version"] = strconv.Itoa(44+n) + ".0"
 	}
 	return props
 }

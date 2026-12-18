@@ -92,8 +92,10 @@ type BuildConfig struct {
 	MavenJavaVersion string
 	// MavenSystemProperties are system properties of the JVM the Maven
 	// build ran in, as far as mvn -v shows them exactly (java.version,
-	// java.home, maven.version, maven.home, os.name, os.version, os.arch)
-	// and the separators of the system it ran on; when the wrapper named
+	// java.vendor, java.home, maven.version, maven.home, os.name,
+	// os.version, os.arch), the specification and class versions that
+	// follow from java.version, and the separators of the system it ran
+	// on; when the wrapper named
 	// the version and mvn -v did not run, that version and what JAVA_HOME
 	// tells. Nil when not known. Placeholders in a dependency's POM are
 	// filled from them.

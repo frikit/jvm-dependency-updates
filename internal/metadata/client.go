@@ -2595,7 +2595,9 @@ type Relocation struct {
 // the POM declares none. Coordinates the relocation omits, or whose
 // ${...} placeholders cannot be resolved, keep their values. Parent POMs
 // are looked for in parentRepos, in order (repo first when they lack it).
-// The POM is read once per client and shared with MavenPrerequisite.
+// In a Maven build a POM whose parent is not a pom (mavenRejects) has no
+// relocation. The POM is read once per client and shared with
+// MavenPrerequisite.
 func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, artifact, version string, parentRepos ...model.Repository) (*Relocation, error) {
 	if repo.Ivy() {
 		return nil, nil
@@ -2603,6 +2605,9 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 	doc, err := c.pom(ctx, repo, group, artifact, version)
 	if doc == nil || err != nil || doc.relocation == nil {
 		return nil, err
+	}
+	if c.opts.Tool == "maven" && c.mavenRejects(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc) {
+		return nil, nil
 	}
 	// Placeholders are resolved as Maven does, also those mixed with text
 	// (${project.version}-new): from built-in values, the POM's properties

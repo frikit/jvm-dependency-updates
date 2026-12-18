@@ -23,6 +23,7 @@ import (
 // pomDoc holds the parts of a POM that the checks use.
 type pomDoc struct {
 	parent       struct{ group, artifact, version string }
+	packaging    string      // <packaging>, trimmed, as declared; "" when absent
 	relocation   *Relocation // as declared; empty fields are kept
 	prerequisite string      // <prerequisites><maven>, as declared
 	// scalaLibraries are the Scala standard libraries the POM depends on
@@ -172,6 +173,7 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 	var doc struct {
 		XMLName      xml.Name `xml:"project"`
 		Parent       gav      `xml:"parent"`
+		Packaging    string   `xml:"packaging"`
 		Relocation   *gav     `xml:"distributionManagement>relocation"`
 		Prerequisite string   `xml:"prerequisites>maven"`
 		Dependencies []struct {
@@ -193,6 +195,7 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 		return nil, errors.New("invalid POM XML")
 	}
 	p := &pomDoc{
+		packaging:    strings.TrimSpace(doc.Packaging),
 		prerequisite: strings.TrimSpace(doc.Prerequisite),
 		properties:   map[string]string{},
 	}
@@ -304,21 +307,111 @@ type pomAt struct {
 	group, artifact, version string
 }
 
+// mavenRejects reports whether Maven refuses doc, the POM at at, for a
+// parent POM whose packaging is not pom ("Invalid packaging for parent
+// POM"; none declared is jar, and a ${...} is not resolved): the
+// dependency then has no relocation. Maven 3 checks every parent up the
+// chain, Maven 4 only the POM's own (checked with Maven 3.8.8, 3.9.16,
+// 3.10.3 and 4.0.0-rc-7; coursier and Gradle accept such parents). A parent
+// that cannot be read or is in no repository jvmup knows, perhaps one only
+// the POM's <repositories> declares, leaves it unknown: false.
+func (c *Client) mavenRejects(ctx context.Context, at pomAt, doc *pomDoc) bool {
+	levels := maxParents
+	if major, _, _ := strings.Cut(c.opts.ToolVersion, "."); version.Compare(major, "4") >= 0 {
+		levels = 1
+	}
+	seen := map[[3]string]bool{{at.group, at.artifact, at.version}: true}
+	p := doc.parent
+	for range levels {
+		id := [3]string{p.group, p.artifact, p.version}
+		if p.artifact == "" || seen[id] {
+			return false
+		}
+		seen[id] = true
+		parent, err := c.parentPOM(ctx, at, p.group, p.artifact, p.version)
+		if parent == nil || err != nil {
+			return false
+		}
+		if parent.packaging != "pom" {
+			return true
+		}
+		p = parent.parent
+	}
+	return false
+}
+
+// pomRules is how a build tool fills the placeholders of a dependency's
+// POM.
+type pomRules int
+
+const (
+	// mavenPOMRules are Maven's, which jvmup also applies for the tools
+	// whose rules it has not checked.
+	mavenPOMRules pomRules = iota
+	// coursierPOMRules are coursier's (sbt, Mill, scala-cli, bleep, Pants,
+	// Bazel's coursier resolver), checked with coursier 2.1.24 and read in
+	// its source from 2.0.16 to 2.1.27.
+	coursierPOMRules
+	// gradlePOMRules are Gradle's, checked with Gradle 9.9.4.
+	gradlePOMRules
+)
+
+// pomRules returns the rules of the tool that reads POMs from repo: an
+// sbt repository read by Ivy (useCoursier := false) and a Bazel
+// repository of the maven or gradle resolver keep Maven's.
+func (c *Client) pomRules(repo model.Repository) pomRules {
+	switch {
+	case c.opts.Tool == "gradle":
+		return gradlePOMRules
+	case !coursierTools[c.opts.Tool] || repo.ReadByIvy():
+		return mavenPOMRules
+	case c.opts.Tool == "bazel":
+		resolver := ""
+		if c.opts.Build != nil {
+			resolver = c.opts.Build.BazelResolvers[repo.ID]
+		}
+		if resolver == "" && c.settings.bazel != nil {
+			resolver = c.settings.bazel.resolver
+		}
+		if resolver != "coursier" {
+			return mavenPOMRules
+		}
+	}
+	return coursierPOMRules
+}
+
 // resolve replaces the ${property} references in value, a value of doc,
-// the POM at at, as Maven fills a dependency's POM, in this order:
+// the POM at at, as the build tool fills a dependency's POM (pomRules).
 //
-//   - project.groupId, project.artifactId, project.version and
-//     project.parent.groupId, .artifactId and .version (also with pom.):
-//     the requested POM's. In a build with Maven 4.0.0-rc-5 or later they
-//     come after the properties, which Maven 4 then lets win;
+// Maven fills them in this order:
+//
+//   - project.groupId, project.artifactId, project.version,
+//     project.packaging and project.parent.groupId, .artifactId and
+//     .version (also with pom.): the requested POM's. In a build with
+//     Maven 4.0.0-rc-5 or later they come after the properties, which
+//     Maven 4 then lets win;
+//   - in a build with Maven 3.8.5 or 3.8.6, the -D options of
+//     .mvn/maven.config (user properties, MNG-7563);
 //   - the properties of the POM and its parents, a child's winning. In a
 //     build with Maven before 3.9.0, a -D revision, changelist or sha1
 //     wins over the POM's (Maven's CI-friendly versions);
 //   - in a Maven build, the system properties of Maven's JVM that jvmup
 //     knows, as far as Maven 3.10 and 4 use them in a dependency's POM
 //     (mavenPOMProperties);
-//   - the unprefixed groupId, artifactId, version and parent.groupId,
-//     .artifactId and .version.
+//   - the unprefixed groupId, artifactId, version, packaging and
+//     parent.groupId, .artifactId and .version.
+//
+// A -D option whose value jvmup does not take (safePOMProperty) leaves the
+// reference unresolved where Maven would take it: in Maven 3.8.5 and 3.8.6
+// before the properties, in Maven before 3.10 before the unprefixed names.
+//
+// coursier and Gradle fill the requested POM's own coordinates first, over
+// any property of the same name: groupId, artifactId and version, also
+// with project. and pom., and parent.groupId, .artifactId and .version,
+// also with project.; coursier also project.packaging. Then come the
+// properties; never a system property. coursier fills the parent's names
+// only when the POM has a parent; Gradle fills them with the POM's own
+// coordinates when it has none.
 //
 // Parents are read however many levels up, from the first repository
 // that has them (parentPOM). It returns "" when a reference
@@ -356,8 +449,17 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 			}
 		}
 	}
+	rules := c.pomRules(at.repo)
+	packaging := doc.packaging
+	if packaging == "" {
+		packaging = "jar"
+	}
 	// field is a value of the requested POM by its unprefixed name.
 	field := func(name string) string {
+		parent := doc.parent
+		if rules == gradlePOMRules && parent.artifact == "" {
+			parent.group, parent.artifact, parent.version = at.group, at.artifact, at.version
+		}
 		switch name {
 		case "groupId":
 			return at.group
@@ -366,29 +468,65 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 		case "version":
 			return at.version
 		case "parent.groupId":
-			return doc.parent.group
+			return parent.group
 		case "parent.artifactId":
-			return doc.parent.artifact
+			return parent.artifact
 		case "parent.version":
-			return doc.parent.version
+			return parent.version
+		case "packaging":
+			if rules == mavenPOMRules {
+				return packaging
+			}
 		}
 		return ""
 	}
 	prefixed := func(name string) string {
-		for _, prefix := range []string{"project.", "pom."} {
-			if rest, ok := strings.CutPrefix(name, prefix); ok {
+		if rest, ok := strings.CutPrefix(name, "project."); ok {
+			if rest == "packaging" && rules != gradlePOMRules {
+				return packaging
+			}
+			return field(rest)
+		}
+		if rest, ok := strings.CutPrefix(name, "pom."); ok {
+			switch {
+			case rules == mavenPOMRules:
+				return field(rest)
+			case rest == "groupId" || rest == "artifactId" || rest == "version":
 				return field(rest)
 			}
 		}
 		return ""
 	}
-	maven := c.opts.Tool == "maven"
-	propertiesFirst := maven && version.Compare(c.opts.ToolVersion, "4.0.0-rc-5") >= 0
-	ciFriendly := maven && c.opts.ToolVersion != "" && version.Compare(c.opts.ToolVersion, "3.9.0") < 0
+	if rules != mavenPOMRules {
+		// The tool's own values first; no system property.
+		builtin := func(name string) string {
+			if v := prefixed(name); v != "" {
+				return v
+			}
+			return field(name)
+		}
+		return c.substitute(value, func(name string) (string, bool) {
+			if v := builtin(name); v != "" {
+				return v, true
+			}
+			return property(name)
+		}, &readErr)
+	}
+	tool := c.opts.ToolVersion
+	propertiesFirst := version.Compare(tool, "4.0.0-rc-5") >= 0
+	ciFriendly := tool != "" && version.Compare(tool, "3.9.0") < 0
+	// MNG-7563: Maven 3.8.5 and 3.8.6 put the user properties first.
+	userFirst := version.Compare(tool, "3.8.5") >= 0 && version.Compare(tool, "3.8.7") < 0
+	// Maven before 3.10 takes every system property (and -D option) there.
+	shadowsFields := tool == "" || version.Compare(tool, "3.10.0") < 0
 	system := c.settings.pomProperties
-	lookup := func(name string) (string, bool) {
+	return c.substitute(value, func(name string) (string, bool) {
 		if v := prefixed(name); v != "" && !propertiesFirst {
 			return v, true
+		}
+		if userFirst && c.settings.pomUserDefines[name] {
+			v, ok := system[name]
+			return v, ok
 		}
 		if ciFriendly && (name == "revision" || name == "changelist" || name == "sha1") {
 			if v, ok := system[name]; ok {
@@ -404,11 +542,20 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 		if v, ok := system[name]; ok {
 			return v, true
 		}
+		if shadowsFields && c.settings.pomDefines[name] {
+			return "", false
+		}
 		if v := field(name); v != "" {
 			return v, true
 		}
 		return "", false
-	}
+	}, &readErr)
+}
+
+// substitute replaces the ${name} references in value with what lookup
+// gives, again in what it gave, at most ten rounds. It returns "" when one
+// stays unresolved or the value grows past maxResolved, with *readErr.
+func (c *Client) substitute(value string, lookup func(name string) (string, bool), readErr *error) (string, error) {
 	for range 10 {
 		if !strings.Contains(value, "${") {
 			break
@@ -424,16 +571,16 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 			}
 			last = m[1]
 			if b.Len() > maxResolved {
-				return "", readErr
+				return "", *readErr
 			}
 		}
 		b.WriteString(value[last:])
 		if value = b.String(); len(value) > maxResolved {
-			return "", readErr
+			return "", *readErr
 		}
 	}
 	if strings.Contains(value, "${") {
-		return "", readErr
+		return "", *readErr
 	}
 	return value, nil
 }
@@ -441,8 +588,10 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 // parentPOM reads the parent POM group:artifact:version of the POM at at
 // from the first repository that has it, in at.parentRepos' order (the
 // build's, as Maven searches them), with at.repo first when the list lacks
-// it. Ivy repositories are skipped. When none has it, the error is that of
-// the first repository that could not be read.
+// it. Ivy repositories are skipped, and so is a repository whose content
+// filter does not admit the parent's coordinates or version (Gradle's,
+// checked with 9.9.4), or cannot be evaluated. When none has it, the error
+// is that of the first repository that could not be read.
 func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, version string) (*pomDoc, error) {
 	own := repoKey(at.repo)
 	repos := at.parentRepos
@@ -454,6 +603,10 @@ func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, versi
 		if repo.Ivy() {
 			continue
 		}
+		if ok, err := repo.Content.Admits(group, artifact); err != nil || !ok || !repo.Content.ServesVersion(version) {
+			continue
+		}
+		repo.Content = nil
 		doc, err := c.pom(ctx, repo, group, artifact, version)
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -476,9 +629,22 @@ func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, versi
 // never secrets, so that no password in a -D option or an environment
 // variable reaches the report through a POM that names it.
 func safePOMProperty(name string) bool {
+	if jvmKeeps(name) {
+		return true
+	}
 	switch name {
-	case "java.version", "java.home", "os.name", "os.version", "os.arch", "maven.version", "maven.home",
+	case "java.home", "os.name", "os.version", "os.arch", "maven.version", "maven.home",
 		"file.separator", "path.separator", "line.separator", "revision", "changelist", "sha1":
+		return true
+	}
+	return false
+}
+
+// jvmKeeps reports whether the JVM keeps its own value of a system property
+// jvmup knows over a -D option it starts with (checked with JDK 21 and 25).
+func jvmKeeps(name string) bool {
+	switch name {
+	case "java.version", "java.vendor", "java.specification.version", "java.vm.specification.version", "java.class.version":
 		return true
 	}
 	return false
@@ -490,7 +656,8 @@ func safePOMProperty(name string) bool {
 // from mvn -v), then the -D options of JAVA_TOOL_OPTIONS, .mvn/jvm.config
 // and MAVEN_OPTS, then those of .mvn/maven.config and MAVEN_ARGS, which
 // Maven makes system properties too (a later one winning). The JVM keeps
-// its own java.version over a -D option it starts with. nil when the build
+// its own java.version, java.vendor and the specification and class
+// versions over a -D option it starts with (jvmKeeps). nil when the build
 // is not a Maven build.
 func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	if opts.Tool != "maven" {
@@ -501,13 +668,37 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 		maps.Copy(props, opts.Build.MavenSystemProperties)
 	}
 	for k, p := range mavenJVMProperties(opts.ProjectDir, env) {
-		if k != "java.version" {
+		if !jvmKeeps(k) {
 			props[k] = p.value
 		}
 	}
 	maps.Copy(props, defines(mavenProfileArgs(opts.ProjectDir, env)))
 	maps.DeleteFunc(props, func(k, _ string) bool { return !safePOMProperty(k) })
 	return props
+}
+
+// mavenPOMDefines returns the names of the -D options of a Maven build:
+// defined those of its JVM options (JAVA_TOOL_OPTIONS, .mvn/jvm.config,
+// MAVEN_OPTS), .mvn/maven.config and MAVEN_ARGS, user those of the last
+// two, which Maven keeps as user properties. Maven 3.8.5 and 3.8.6 let a
+// user property win over a dependency POM's property of that name
+// (MNG-7563), and Maven before 3.10 lets any -D option win over the
+// unprefixed ${version} and its like (checked with 3.8.5, 3.8.6, 3.8.7,
+// 3.9.16, 3.10.3 and 4.0.0-rc-7). Only the names are kept: resolve leaves
+// such a reference unresolved when jvmup does not take the value. nil
+// when the build is not a Maven build.
+func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool) {
+	if opts.Tool != "maven" {
+		return nil, nil
+	}
+	defined, user = map[string]bool{}, map[string]bool{}
+	for k := range mavenJVMProperties(opts.ProjectDir, env) {
+		defined[k] = true
+	}
+	for k := range defines(mavenProfileArgs(opts.ProjectDir, env)) {
+		defined[k], user[k] = true, true
+	}
+	return defined, user
 }
 
 // versionSyntax is what a Maven or Scala version looks like: 3.9.0,

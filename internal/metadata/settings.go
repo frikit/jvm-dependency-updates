@@ -281,6 +281,10 @@ type settings struct {
 	// pomProperties are the system properties a Maven build fills a
 	// dependency POM's placeholders from (mavenPOMProperties).
 	pomProperties map[string]string
+	// pomDefines names every -D option of a Maven build's JVM options,
+	// .mvn/maven.config and MAVEN_ARGS, pomUserDefines those of the last
+	// two (Maven's user properties), whatever their values (mavenPOMDefines).
+	pomDefines, pomUserDefines map[string]bool
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
@@ -674,6 +678,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
+		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)
 		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
 		s.warnings = append(s.warnings, rc.warnings...)
 		// An rc file jvmup cannot follow may set any credential scope:

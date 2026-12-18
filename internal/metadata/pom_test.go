@@ -485,7 +485,7 @@ func TestRelocationSystemProperties(t *testing.T) {
 			"project.parent.groupId", "com.example.shadow"),
 		"g/rev/1/rev-1.pom": relocated("", "g", "rev2", "${revision}", "revision", "1.1"),
 		"g/sha/1/sha-1.pom": relocated("", "g", "sha2", "${sha1}"),
-		"g/pp/7/pp-7.pom":   `<project/>`,
+		"g/pp/7/pp-7.pom":   `<project><packaging>pom</packaging></project>`,
 	})
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dchangelist=-ci\n-Drevision=7.7\n-Dsha1=abc\n--define=maven.password=s3cr3t\n"})
@@ -534,26 +534,29 @@ func TestRelocationSystemProperties(t *testing.T) {
 func TestMavenPOMProperties(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		".mvn/maven.config": "-Dos.name=c\n-Duser.name=u\n-Drevision=1.0\n--define=maven.password=p\n",
+		".mvn/maven.config": "-Dos.name=c\n-Duser.name=u\n-Drevision=1.0\n--define=maven.password=p\n-Djava.specification.version=c\n",
 		".mvn/jvm.config":   "-Dos.version=j -Dpath.separator=!",
 	})
 	env := mavenEnv{goos: "linux", getenv: func(k string) string {
 		return map[string]string{
 			"JAVA_TOOL_OPTIONS": "-Dmaven.home=/t",
-			"MAVEN_OPTS":        "-Djava.version=99 -Dos.arch=o -Dsecret=s -Dos.name=opts -Dmaven.secret=s",
+			"MAVEN_OPTS":        "-Djava.version=99 -Dos.arch=o -Dsecret=s -Dos.name=opts -Dmaven.secret=s -Djava.vendor=opts -Djava.class.version=1 -Djava.naming.security.credentials=s",
 			"MAVEN_ARGS":        "-D sha1=a -Dmaven.repo.local=/r",
 		}[k]
 	}}
 	opts := Options{Tool: "maven", ProjectDir: dir, Build: &model.BuildConfig{MavenSystemProperties: model.JVMProperties{
-		"java.version": "21.0.1", "user.home": "/h", "path.separator": ":", "os.arch": "aarch64"}}}
-	want := map[string]string{"java.version": "21.0.1", "maven.home": "/t", "os.arch": "o", "sha1": "a",
-		"os.version": "j", "os.name": "c", "path.separator": "!", "revision": "1.0"}
+		"java.version": "21.0.1", "java.vendor": "Eclipse Adoptium", "user.home": "/h", "path.separator": ":", "os.arch": "aarch64"}}}
+	// The JVM keeps its java.vendor and class version over MAVEN_OPTS;
+	// maven.config sets the system property after it started.
+	want := map[string]string{"java.version": "21.0.1", "java.vendor": "Eclipse Adoptium", "maven.home": "/t", "os.arch": "o", "sha1": "a",
+		"os.version": "j", "os.name": "c", "path.separator": "!", "revision": "1.0", "java.specification.version": "c"}
 	if got := mavenPOMProperties(opts, env); !maps.Equal(got, want) {
 		t.Errorf("got %v", got)
 	}
 	// The JVM keeps its java.version over -D also when mvn -v did not run.
 	opts.Build = nil
 	delete(want, "java.version")
+	delete(want, "java.vendor")
 	if got := mavenPOMProperties(opts, env); !maps.Equal(got, want) {
 		t.Errorf("no runtime: got %v", got)
 	}

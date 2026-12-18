@@ -1,0 +1,316 @@
+package metadata
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// pom is a POM of g:artifact:version with a parent (none when parent is
+// ""), packaging (none when ""), properties and a relocation to
+// artifact relocatedTo.
+func pom(artifact, version, parent, packaging, relocatedTo string, props ...string) string {
+	var b strings.Builder
+	b.WriteString("<project>")
+	if parent != "" {
+		gav := strings.Split(parent, ":")
+		fmt.Fprintf(&b, "<parent><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version></parent>", gav[0], gav[1], gav[2])
+	}
+	fmt.Fprintf(&b, "<groupId>g</groupId><artifactId>%s</artifactId><version>%s</version>", artifact, version)
+	if packaging != "" {
+		fmt.Fprintf(&b, "<packaging>%s</packaging>", packaging)
+	}
+	b.WriteString("<properties>")
+	for i := 0; i+1 < len(props); i += 2 {
+		fmt.Fprintf(&b, "<%s>%s</%s>", props[i], props[i+1], props[i])
+	}
+	b.WriteString("</properties>")
+	if relocatedTo != "" {
+		fmt.Fprintf(&b, "<distributionManagement><relocation><artifactId>%s</artifactId></relocation></distributionManagement>", relocatedTo)
+	}
+	b.WriteString("</project>")
+	return b.String()
+}
+
+// pomPath is the path of g:artifact:version's POM in a repository.
+func pomPath(artifact, version string) string {
+	return "g/" + artifact + "/" + version + "/" + artifact + "-" + version + ".pom"
+}
+
+// Built-in values and properties, as Maven 3.10.3, coursier 2.1.24 and
+// Gradle 9.9.4 fill them in a relocation (mvn dependency:tree, coursier
+// resolve and gradle dependencies against file repositories, #141): coursier
+// and Gradle let the POM's own coordinates win over any property, know
+// fewer names and no system property; an sbt repository read by Ivy and
+// Bazel's maven resolver keep Maven's rules.
+func TestRelocationToolRules(t *testing.T) {
+	isolateMaven(t)
+	root := t.TempDir()
+	poms := map[string]string{
+		pomPath("pp", "7"): pom("pp", "7", "g:gp:9", "pom", "", "x", "p", "parent.version", "pp", "version", "pv"),
+		pomPath("gp", "9"): pom("gp", "9", "", "pom", "", "x", "gp"),
+	}
+	cases := []struct {
+		name, parent, packaging, ref string
+		props                        []string
+		// want: Maven's, coursier's and Gradle's; "" when it stays
+		// unresolved, A for the POM's artifactId.
+		maven, coursier, gradle string
+	}{
+		{"own property named version", "", "", "${version}", []string{"version", "pv"}, "pv", "1", "1"},
+		{"own property named artifactId", "", "", "${artifactId}", []string{"artifactId", "pa"}, "pa", "A", "A"},
+		{"own property named groupId", "", "", "${groupId}", []string{"groupId", "pg"}, "pg", "g", "g"},
+		{"property named project.version", "", "", "${project.version}", []string{"project.version", "pv"}, "1", "1", "1"},
+		{"property named pom.groupId", "", "", "${pom.groupId}", []string{"pom.groupId", "pg"}, "g", "g", "g"},
+		{"pom.artifactId", "", "", "${pom.artifactId}", nil, "A", "A", "A"},
+		{"parent's property named parent.version", "g:pp:7", "", "${parent.version}", nil, "pp", "7", "7"},
+		{"parent's property named version", "g:pp:7", "", "${version}", nil, "pv", "1", "1"},
+		{"project.parent.artifactId", "g:pp:7", "", "${project.parent.artifactId}", nil, "pp", "pp", "pp"},
+		{"pom.parent.version", "g:pp:7", "", "${pom.parent.version}", nil, "7", "", ""},
+		{"parent.version without a parent", "", "", "${parent.version}", nil, "", "", "1"},
+		{"project.parent.artifactId without a parent", "", "", "${project.parent.artifactId}", nil, "", "", "A"},
+		{"nearest parent wins", "g:pp:7", "", "${x}", nil, "p", "p", "p"},
+		{"own property wins", "g:pp:7", "", "${x}", []string{"x", "c"}, "c", "c", "c"},
+		{"project.packaging", "", "bundle", "${project.packaging}", nil, "bundle", "bundle", ""},
+		{"project.packaging, none declared", "", "", "${project.packaging}", nil, "jar", "jar", ""},
+		{"packaging", "", "", "${packaging}", nil, "jar", "", ""},
+		{"pom.packaging", "", "bundle", "${pom.packaging}", nil, "bundle", "", ""},
+		{"packaging that is a property", "", "${pk}", "${project.packaging}", []string{"pk", "war"}, "war", "war", ""},
+		{"java.version", "", "", "${java.version}", nil, "21.0.1", "", ""},
+	}
+	for i, tc := range cases {
+		artifact := fmt.Sprintf("a%d", i)
+		poms[pomPath(artifact, "1")] = pom(artifact, "1", tc.parent, tc.packaging, "new-"+tc.ref, tc.props...)
+	}
+	writeFiles(t, root, poms)
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	ivyRead := a
+	ivyRead.Client = model.ClientIvy
+	build := &model.BuildConfig{MavenSystemProperties: model.JVMProperties{"java.version": "21.0.1"}}
+	client := func(opts Options) *Client {
+		opts.HomeDir, opts.ProjectDir, opts.Build = t.TempDir(), t.TempDir(), build
+		return NewClient(opts)
+	}
+	tools := []struct {
+		name  string
+		c     *Client
+		repo  model.Repository
+		rules int // 0 Maven, 1 coursier, 2 Gradle
+	}{
+		{"maven", client(Options{Tool: "maven", ToolVersion: "3.10.3"}), a, 0},
+		{"sbt", client(Options{Tool: "sbt", ToolVersion: "1.11.7"}), a, 1},
+		{"mill", client(Options{Tool: "mill", ToolVersion: "1.4.1"}), a, 1},
+		{"sbt, Ivy", client(Options{Tool: "sbt", ToolVersion: "1.11.7"}), ivyRead, 0},
+		{"bazel, coursier", client(Options{Tool: "bazel"}), a, 1},
+		{"bazel, maven resolver", client(Options{Tool: "bazel", BazelResolver: "maven"}), a, 0},
+		{"gradle", client(Options{Tool: "gradle", ToolVersion: "9.9.4"}), a, 2},
+	}
+	for _, tool := range tools {
+		for i, tc := range cases {
+			artifact := fmt.Sprintf("a%d", i)
+			want := []string{tc.maven, tc.coursier, tc.gradle}[tool.rules]
+			if tc.ref == "${java.version}" && tool.name != "maven" {
+				want = "" // only a Maven build has system properties
+			}
+			// A relocation with an unresolved placeholder keeps the
+			// original artifact, which is no relocation at all.
+			var wantRel *Relocation
+			if want != "" {
+				wantRel = &Relocation{"g", "new-" + strings.ReplaceAll(want, "A", artifact), "1"}
+			}
+			got, err := tool.c.Relocation(t.Context(), tool.repo, "g", artifact, "1")
+			if err != nil || !reflect.DeepEqual(got, wantRel) {
+				t.Errorf("%s, %s: got %+v, %v; want %+v", tool.name, tc.name, got, err, wantRel)
+			}
+		}
+	}
+}
+
+// Maven 3.8.5 and 3.8.6 let a -D option of .mvn/maven.config (a user
+// property) win over a dependency POM's property (MNG-7563); a JVM option
+// does not. Maven before 3.10 lets any -D option win over an unprefixed
+// ${version}. A name whose value jvmup does not take leaves the reference
+// unresolved there (checked with 3.8.5, 3.8.6, 3.8.7, 3.8.8, 3.9.16,
+// 3.10.3 and 4.0.0-rc-7).
+func TestRelocationMavenDefines(t *testing.T) {
+	isolateMaven(t)
+	t.Setenv("MAVEN_OPTS", "-Dos.name=opts -Dversion=sysv")
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		pomPath("arch", "1"):  pom("arch", "1", "", "", "new-${os.arch}", "os.arch", "pom"),
+		pomPath("name", "1"):  pom("name", "1", "", "", "new-${os.name}", "os.name", "pom"),
+		pomPath("token", "1"): pom("token", "1", "", "", "new-${corp.token}", "corp.token", "pom"),
+		pomPath("ver", "1"):   pom("ver", "1", "", "", "new-${version}"),
+		pomPath("pver", "1"):  pom("pver", "1", "", "", "new-${project.version}"),
+	})
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dos.arch=cfg\n-Dcorp.token=s3cr3t\n"})
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	for _, tc := range []struct {
+		version  string
+		artifact string
+		want     string // "" when unresolved
+	}{
+		{"3.8.5", "arch", "cfg"},
+		{"3.8.6", "arch", "cfg"},
+		{"3.8.7", "arch", "pom"},
+		{"3.8.8", "arch", "pom"},
+		{"3.10.3", "arch", "pom"},
+		{"3.8.5", "name", "pom"},
+		{"3.8.5", "token", ""},
+		{"3.9.16", "token", "pom"},
+		{"3.8.5", "ver", ""},
+		{"3.9.16", "ver", ""},
+		{"", "ver", ""},
+		{"3.10.3", "ver", "1"},
+		{"4.0.0-rc-7", "ver", "1"},
+		{"3.9.16", "pver", "1"},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version, ProjectDir: dir})
+		var want *Relocation
+		if tc.want != "" {
+			want = &Relocation{"g", "new-" + tc.want, "1"}
+		}
+		got, err := c.Relocation(t.Context(), a, "g", tc.artifact, "1")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("Maven %q %s: got %+v, %v; want %+v", tc.version, tc.artifact, got, err, want)
+		}
+	}
+}
+
+// Maven refuses a dependency POM whose parent's packaging is not pom (none
+// is jar; a ${...} is not resolved) and does not relocate it: Maven 3 for
+// any parent up the chain, Maven 4.0.0-rc-7 for the POM's own parent only.
+// coursier and Gradle relocate it. A parent jvmup cannot find leaves the
+// relocation as it is (checked with Maven 3.8.8, 3.9.16, 3.10.3 and
+// 4.0.0-rc-7, coursier 2.1.24 and Gradle 9.9.4).
+func TestRelocationParentPackaging(t *testing.T) {
+	isolateMaven(t)
+	root := t.TempDir()
+	poms := map[string]string{
+		pomPath("jar", "1"):    pom("jar", "1", "", "jar", ""),
+		pomPath("none", "1"):   pom("none", "1", "", "", ""),
+		pomPath("pom", "1"):    pom("pom", "1", "", "pom", ""),
+		pomPath("spaced", "1"): pom("spaced", "1", "", " pom ", ""),
+		pomPath("prop", "1"):   pom("prop", "1", "", "${pk}", "", "pk", "pom"),
+		pomPath("mid", "1"):    pom("mid", "1", "g:jar:1", "pom", ""),
+	}
+	for _, p := range []string{"jar", "none", "pom", "spaced", "prop", "mid", "missing"} {
+		poms[pomPath("c-"+p, "1")] = pom("c-"+p, "1", "g:"+p+":1", "", "moved")
+	}
+	writeFiles(t, root, poms)
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	moved := &Relocation{"g", "moved", "1"}
+	for _, tc := range []struct {
+		tool, version, parent string
+		want                  *Relocation
+	}{
+		{"maven", "3.9.16", "jar", nil},
+		{"maven", "3.9.16", "none", nil},
+		{"maven", "3.9.16", "prop", nil},
+		{"maven", "3.9.16", "pom", moved},
+		{"maven", "3.9.16", "spaced", moved},
+		{"maven", "3.9.16", "missing", moved},
+		{"maven", "3.8.8", "mid", nil},
+		{"maven", "", "mid", nil},
+		{"maven", "4.0.0-rc-7", "mid", moved},
+		{"maven", "4.0.0-rc-7", "jar", nil},
+		{"sbt", "1.11.7", "jar", moved},
+		{"gradle", "9.9.4", "mid", moved},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+		got, err := c.Relocation(t.Context(), a, "g", "c-"+tc.parent, "1")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %s, parent %s: got %+v, %v; want %+v", tc.tool, tc.version, tc.parent, got, err, tc.want)
+		}
+	}
+}
+
+// A parent POM is looked up only in the repositories whose content filter
+// admits its coordinates and version, the POM's own repository too, in the
+// build's order, also one that excludes the dependency (Gradle 9.9.4).
+func TestRelocationParentContentFilters(t *testing.T) {
+	rootA, rootB := t.TempDir(), t.TempDir()
+	writeFiles(t, rootA, map[string]string{
+		"g/dep/1/dep-1.pom":                         `<project><parent><groupId>p</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>dep</artifactId><distributionManagement><relocation><artifactId>new-${x}</artifactId></relocation></distributionManagement></project>`,
+		"p/parent/1/parent-1.pom":                   `<project><groupId>p</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><properties><x>fromA</x></properties></project>`,
+		"g/snap/1/snap-1.pom":                       `<project><parent><groupId>p</groupId><artifactId>parent</artifactId><version>2-SNAPSHOT</version></parent><artifactId>snap</artifactId><distributionManagement><relocation><artifactId>new-${x}</artifactId></relocation></distributionManagement></project>`,
+		"p/parent/2-SNAPSHOT/parent-2-SNAPSHOT.pom": `<project><groupId>p</groupId><artifactId>parent</artifactId><version>2-SNAPSHOT</version><packaging>pom</packaging><properties><x>fromA</x></properties></project>`,
+	})
+	writeFiles(t, rootB, map[string]string{
+		"p/parent/1/parent-1.pom":                   `<project><groupId>p</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><properties><x>fromB</x></properties></project>`,
+		"p/parent/2-SNAPSHOT/parent-2-SNAPSHOT.pom": `<project><groupId>p</groupId><artifactId>parent</artifactId><version>2-SNAPSHOT</version><packaging>pom</packaging><properties><x>fromB</x></properties></project>`,
+	})
+	only := func(groups ...string) *model.RepositoryContent {
+		c := &model.RepositoryContent{}
+		for _, g := range groups {
+			c.Include = append(c.Include, model.ContentRule{Group: g})
+		}
+		return c
+	}
+	a := model.Repository{ID: "a", URL: fileURL(rootA)}
+	b := model.Repository{ID: "b", URL: fileURL(rootB)}
+	with := func(r model.Repository, c *model.RepositoryContent) model.Repository {
+		r.Content = c
+		return r
+	}
+	af, aBoth, bp := with(a, only("g")), with(a, only("g", "p")), with(b, only("p"))
+	bad := with(b, &model.RepositoryContent{Include: []model.ContentRule{{Group: "(?<=x)p", Match: model.MatchRegex}}})
+	releases := with(a, &model.RepositoryContent{ReleasesOnly: true})
+	c := NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle"})
+	for _, tc := range []struct {
+		name     string
+		artifact string
+		parents  []model.Repository
+		want     string // "" when the parent is not found
+	}{
+		{"own repository, unfiltered", "dep", []model.Repository{a}, "fromA"},
+		{"own repository excludes the parent", "dep", []model.Repository{af}, ""},
+		{"own repository excludes it, another has it", "dep", []model.Repository{af, b}, "fromB"},
+		{"build's order", "dep", []model.Repository{b, af}, "fromB"},
+		{"own repository admits it, later", "dep", []model.Repository{b, aBoth}, "fromB"},
+		{"own repository admits it, first", "dep", []model.Repository{aBoth, b}, "fromA"},
+		{"a repository that excludes the dependency", "dep", []model.Repository{af, bp}, "fromB"},
+		{"a filter that cannot be evaluated is not asked", "dep", []model.Repository{bad, a}, "fromA"},
+		{"releases only, a snapshot parent", "snap", []model.Repository{releases, b}, "fromB"},
+		{"releases only, a release parent", "dep", []model.Repository{releases, b}, "fromA"},
+	} {
+		var want *Relocation
+		if tc.want != "" {
+			want = &Relocation{"g", "new-" + tc.want, "1"}
+		}
+		got, err := c.Relocation(t.Context(), a, "g", tc.artifact, "1", tc.parents...)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, %v; want %+v", tc.name, got, err, want)
+		}
+	}
+}
+
+// The names of every -D option of a Maven build and, apart, those of its
+// user properties (.mvn/maven.config, MAVEN_ARGS).
+func TestMavenPOMDefines(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dcfg=1\n", ".mvn/jvm.config": "-Djvm=1"})
+	env := mavenEnv{goos: "linux", version: "3.9.16", getenv: func(k string) string {
+		return map[string]string{"MAVEN_OPTS": "-Dopts=1", "MAVEN_ARGS": "-Dargs=1", "JAVA_TOOL_OPTIONS": "-Dtool=1"}[k]
+	}}
+	defined, user := mavenPOMDefines(Options{Tool: "maven", ProjectDir: dir}, env)
+	if want := map[string]bool{"cfg": true, "args": true, "jvm": true, "opts": true, "tool": true}; !maps.Equal(defined, want) {
+		t.Errorf("defined %v", defined)
+	}
+	if want := map[string]bool{"cfg": true, "args": true}; !maps.Equal(user, want) {
+		t.Errorf("user %v", user)
+	}
+	// Maven 3.8 reads no MAVEN_ARGS.
+	env.version = "3.8.5"
+	if _, user := mavenPOMDefines(Options{Tool: "maven", ProjectDir: dir}, env); !maps.Equal(user, map[string]bool{"cfg": true}) {
+		t.Errorf("3.8.5 user %v", user)
+	}
+	if defined, user := mavenPOMDefines(Options{Tool: "gradle", ProjectDir: dir}, env); defined != nil || user != nil {
+		t.Errorf("gradle: %v %v", defined, user)
+	}
+}
