@@ -2480,10 +2480,12 @@ does not name it (`jvmup: Gradle failed before it reported ...`). A build
 is matched to its export by its settings directory, also when its settings
 script moves its root project (`rootProject.projectDir = file("core")`).
 When the folder that jvmup's init script writes to cannot be listed, or a
-file of it read, any Gradle run counts as one, failed or not: what the
-whole build tree reads is masked, the line at the end says that jvmup
-could not read all the credentials Gradle reported, and an export whose
-nested builds' files could not be listed fails rather than leave their
+file of it read (the proxy file included), any Gradle run counts as one,
+failed or not: the credentials of the files found are still masked, and
+the main build's files are looked for by name; what every build Gradle
+had started reads is masked, those that wrote their export too; the line
+at the end says that jvmup could not read all the credentials Gradle
+reported; and the export fails rather than leave the nested builds'
 modules out. A stopped
 run's error names the stop (`context canceled`), not the signal that ended
 the tool. jvmup then also masks the values that the build definition reads
