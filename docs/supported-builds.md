@@ -542,7 +542,17 @@ name of 80 parts (79 are read), and at the top of a config file (not an
 "tables per section"; jvmup's message does not name the key, which may
 hold a password). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
-file (checked with Pants 2.33.2). A byte order mark at the start of a
+file (checked with Pants 2.33.2). Pants also checks every config file
+after it reads the options, unless `[GLOBAL] verify_config` is false (in
+any config file, `[DEFAULT]` or `PANTS_VERIFY_CONFIG`), and fails on a
+table that is not a known scope or an option its scope does not have.
+Which scopes and options exist depends on the Pants version, its backends
+and plugins (which may add options to any scope), so jvmup stops the
+lookups only at a table name no scope can have: `[pants]`, or one with a
+character other than `a-z`, `0-9`, `_` and single dashes between them
+(`[Coursier]`, `["coursier.repos"]`, `Coursier.repos = …`; checked with
+Pants 2.33.2). Other unknown tables (`[x]`, `x = {}`) and options are not
+checked. A byte order mark at the start of a
 TOML file is skipped, as in Pants, and a CRLF line break in a multi-line
 string is read as a line feed. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
