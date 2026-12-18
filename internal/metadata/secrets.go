@@ -50,13 +50,12 @@ func RegisterSecrets(opts Options) {
 		}
 		redact.JVMOptions(env.shellValue("MAVEN_DEBUG_OPTS"))
 		if env.rc != nil {
-			// A plain password-like -D value in a line of the rc files that
-			// jvmup does not read (#177).
+			// A password-like -D value jvmup can read in a line of the rc
+			// files that it does not read (#177).
 			for _, s := range env.rc.sets {
-				for _, d := range rcDefines(s.text) {
-					if plainWord(d[1]) {
-						redact.Property(d[0], d[1])
-					}
+				defs, _ := env.rcOptions(s)
+				for _, d := range defs {
+					redact.Property(d[0], d[1])
 				}
 			}
 		}
@@ -120,8 +119,9 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 			out = append(out, w)
 		}
 	}
-	// warned are the variables of the eval with a warning of their own.
-	warned := map[string]bool{}
+	// warned are the variables of the eval with a warning of their own,
+	// warnedOption the -D options it names, after their variable.
+	warned, warnedOption := map[string]bool{}, map[string]bool{}
 	evaluated := map[string]bool{}
 	if e.evalsOpts() {
 		evaluated["MAVEN_OPTS"], evaluated["MAVEN_DEBUG_OPTS"], evaluated["MAVEN_ARGS"] = true, true, e.evals()
@@ -147,7 +147,7 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 			default:
 				w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives -D%s a value jvmup cannot evaluate (a command substitution, or a variable jvmup does not know, such as one an rc file sets in a way jvmup does not read): jvmup cannot mask that value in Maven's output; export the value in a variable before running jvmup and name that variable in its place", e.version, d.from, d.name)
 			}
-			warned[d.from] = true
+			warned[d.from], warnedOption[d.from+" "+d.name] = true, true
 			add(w)
 		}
 		for _, v := range []struct {
@@ -156,6 +156,10 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		}{{m.opts, "MAVEN_OPTS"}, {m.config, fromJVMConfig}, {m.debug, "MAVEN_DEBUG_OPTS"}, {m.args, "MAVEN_ARGS"}} {
 			for i, a := range v.r.args {
 				if !v.r.kept[i] || !mayExpandToOption(a.raw) || namedDefine(unquoted(a.raw)) {
+					continue
+				}
+				if m.stop.text != "" && strings.Contains(a.raw, m.stop.text) {
+					// What the shell may stop on expands to nothing.
 					continue
 				}
 				if i > 0 && v.from == "MAVEN_ARGS" && slices.Contains([]string{"-D", "--define"}, unquoted(v.r.args[i-1].raw)) {
@@ -171,6 +175,14 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		return out
 	}
 	for _, s := range e.rc.sets {
+		// The -D options the line names: when the eval's own warnings name
+		// each of them in the variable, they say it all; a line that names
+		// none (eval, MAVEN_OPTS=$(cat f)) is said by a warning of the eval
+		// for the variable (#177).
+		options := rcOptionNames(s.text)
+		said := func(n string) bool {
+			return len(options) > 0 && !slices.ContainsFunc(options, func(o string) bool { return !warnedOption[n+" "+o] })
+		}
 		var names []string
 		for _, n := range s.names {
 			switch {
@@ -178,13 +190,13 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 				// A line jvmup reads sets it again later.
 			case n == "MAVEN_CONFIG" && !e.config, n == "MAVEN_ARGS" && e.config:
 				// The launcher does not read it.
-			case evaluated[n] && warned[n]:
-				// The eval's own warning names the variable.
+			case evaluated[n] && (said(n) || len(options) == 0 && warned[n]):
+				// The eval's own warnings name it.
 			default:
 				names = append(names, n)
 			}
 		}
-		if len(names) == 0 || !rcSetRisky(s) {
+		if len(names) == 0 || !e.rcSetRisky(s) {
 			continue
 		}
 		add(fmt.Sprintf("%s may set %s in a way jvmup does not read (%s): if that gives a -D option there a password or a token, jvmup cannot mask its value in Maven's output; to have it masked, give the value to a variable with a plain assignment jvmup reads, or export it before running jvmup, and name that variable in the option", s.where, orList(names, "or"), s.why))
@@ -199,24 +211,89 @@ const rcFromUnknown = "from a variable jvmup does not know"
 // rcSetRisky reports whether the rc line s may give a launcher variable a
 // password jvmup does not know: one that sets it from what jvmup does not
 // read (a command, read, a sourced file, a variable it does not know), or
-// that has a password-like -D option whose value is not plain.
-func rcSetRisky(s rcSet) bool {
+// one whose password-like -D options jvmup cannot read (rcOptions).
+func (e mavenEnv) rcSetRisky(s rcSet) bool {
 	if s.why != "a line jvmup does not read" {
 		return true
 	}
-	return slices.ContainsFunc(rcDefines(s.text), func(d [2]string) bool { return !plainWord(d[1]) })
+	_, risky := e.rcOptions(s)
+	return risky
 }
 
-// rcDefine finds the -Dname=value options of a line of an rc file.
-var rcDefine = regexp.MustCompile(`-D([A-Za-z0-9_.-]+)=([^\s;]*)`)
+// rcAssigned finds where a line of an rc file assigns a launcher variable
+// (also export NAME=, NAME+=).
+var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)\+?=`)
 
-// rcDefines returns the password-like -D options of a line of an rc file
-// (name and value, quotes at its end taken off).
-func rcDefines(line string) [][2]string {
-	var out [][2]string
-	for _, m := range rcDefine.FindAllStringSubmatch(line, -1) {
+// rcOptions reads the values the rc line s, which jvmup does not read as a
+// whole (a line in a condition, say), assigns to launcher variables, each as
+// one shell word with the variables jvmup reads expanded, and returns their
+// password-like -D options (-Dname=value, -D name=value, --define
+// name=value, --define=name=value), name and value. risky is set when one
+// may hold a password jvmup does not know: a word it cannot evaluate, one
+// that reads a variable a line jvmup does not read may set, or a
+// password-like value the launcher may read otherwise: one that is not
+// plain (plainWord) where the mvn script's eval reads it again, or holds a
+// file name pattern where the script splits it (#177).
+func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
+	lookup := func(name string) string {
+		if v, ok := e.rc.vars[name]; ok {
+			return v
+		}
+		if e.base != nil {
+			return e.base(name)
+		}
+		return e.getenv(name)
+	}
+	for _, m := range rcAssigned.FindAllStringSubmatchIndex(s.text, -1) {
+		name, rest := s.text[m[2]:m[3]], s.text[m[1]:]
+		value, n, ok := shellWord(rest, lookup)
+		if !ok {
+			risky = true
+			continue
+		}
+		if slices.ContainsFunc(shellExpandedNames(rest[:n]), func(v string) bool {
+			return !slices.Contains(launcherVariables, v) && (e.rc.maybe[v] || e.rc.doubtful(v))
+		}) {
+			risky = true
+		}
+		evals := name == "MAVEN_ARGS" && e.evals() || (name == "MAVEN_OPTS" || name == "MAVEN_DEBUG_OPTS") && e.evalsOpts()
+		args := strings.Fields(value)
+		for i := 0; i < len(args); i++ {
+			def, inline, ok := mavenOption(args[i], "D", "define")
+			if !ok {
+				continue
+			}
+			if !inline {
+				if i+1 >= len(args) {
+					continue
+				}
+				i++
+				def = args[i]
+			}
+			k, v, _ := strings.Cut(def, "=")
+			if !redact.SecretName(k) {
+				continue
+			}
+			defs = append(defs, [2]string{k, v})
+			if evals && !plainWord(v) || !evals && strings.ContainsAny(v, "*?[") {
+				risky = true
+			}
+		}
+	}
+	return defs, risky
+}
+
+// rcOptionName finds the names of the -D options a line of an rc file
+// names as text.
+var rcOptionName = regexp.MustCompile(`(?:-D|--define[= ])\s*([A-Za-z0-9_.-]+)=`)
+
+// rcOptionNames returns the names of the password-like -D options line
+// names as text.
+func rcOptionNames(line string) []string {
+	var out []string
+	for _, m := range rcOptionName.FindAllStringSubmatch(line, -1) {
 		if redact.SecretName(m[1]) {
-			out = append(out, [2]string{m[1], strings.TrimRight(m[2], `"')`)})
+			out = append(out, m[1])
 		}
 	}
 	return out

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -262,7 +263,17 @@ func TestMavenUnmaskedSecretsRCLines(t *testing.T) {
 		{name: "command substitution", rc: "MAVEN_OPTS=\"-Dx.password=$(printf dummy-177)\"\n", want: "~/.mavenrc line 1 may set MAVEN_OPTS in a way jvmup does not read (a command substitution)"},
 		{name: "MAVEN_ARGS from a command", rc: "MAVEN_ARGS=$(cat ~/args)\n", want: "~/.mavenrc line 1 may set MAVEN_ARGS in a way jvmup does not read (a command substitution)"},
 		{name: "read", rc: "read -r MAVEN_DEBUG_OPTS < ~/opts\n", want: "~/.mavenrc line 1 may set MAVEN_DEBUG_OPTS in a way jvmup does not read (read)"},
-		{name: "in a condition", rc: "if true; then MAVEN_OPTS=\"-Drepo.password=$PW\"; fi\n", want: "~/.mavenrc line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
+		// The variables jvmup reads are expanded there, the value masked.
+		{name: "in a condition", rc: "PW=readable-177\nif true; then MAVEN_OPTS=\"-Drepo.password=$PW\"; fi\n"},
+		// The forms of MAVEN_ARGS, and a variable that holds the option.
+		{name: "--define in a condition", rc: "if true; then MAVEN_ARGS=\"--define repo.password=def-177 -D a.password=sp-177 --define=k.token=eq-177\"; fi\n"},
+		{name: "an option in a variable", rc: "CRED=-Drepo.password=cred-177\nif true; then MAVEN_OPTS=\"$MAVEN_OPTS $CRED\"; fi\n"},
+		{name: "an option in a variable jvmup does not know", rc: "if true; then CRED=-Drepo.password=$(cat ~/pw); fi\nif true; then MAVEN_OPTS=\"$CRED\"; fi\n",
+			want: "~/.mavenrc line 2 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
+		// The whole word: the script of Maven 3 splits it at white space
+		// only; rc-7's eval would read the ; again.
+		{name: "a value with ;", rc: "if true; then MAVEN_OPTS=\"-Drepo.password=a;semi-177\"; fi\n",
+			eval: "~/.mavenrc line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
 		{name: "from a variable jvmup does not know", rc: "P=$(cat ~/pw)\nMAVEN_OPTS=\"-Drepo.password=$P\"\n", want: "~/.mavenrc line 2 may set MAVEN_OPTS in a way jvmup does not read (from a variable jvmup does not know)",
 			eval: "the mvn script of Maven 4.0.0-rc-7 runs MAVEN_OPTS through eval, which gives -Drepo.password a value jvmup cannot evaluate"},
 		{name: "a sourced file jvmup does not read", rc: "eval \"$(cat ~/x)\"\nMAVEN_ARGS=-B\n", want: "~/.mavenrc line 1 may set MAVEN_OPTS or MAVEN_DEBUG_OPTS in a way jvmup does not read (eval)"},
@@ -279,7 +290,7 @@ func TestMavenUnmaskedSecretsRCLines(t *testing.T) {
 			want: "~/.mavenrc line 1 may set MAVEN_OPTS or MAVEN_DEBUG_OPTS in a way jvmup does not read (source)"},
 		{name: "a quoted plain value in a condition", rc: "if true; then MAVEN_OPTS=\"-Drepo.password=adjacent-177\"; MAVEN_DEBUG_OPTS='-Dd.token=single-177'; fi\n"},
 		{name: "a value with a space in a condition", rc: "if true; then MAVEN_OPTS='-Drepo.password=\"a b\"'; fi\n",
-			want: "~/.mavenrc line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
+			eval: "~/.mavenrc line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
 		{name: "a missing file after a test", rc: "[ -f ~/.none ] && . ~/.none\nMAVEN_OPTS=-Xmx1g\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +308,7 @@ func TestMavenUnmaskedSecretsRCLines(t *testing.T) {
 			}
 		})
 	}
-	if got := redact.Text("x plain-177 sourced-177 after-177 adjacent-177 single-177 y"); got != "x *** *** *** *** *** y" {
+	if got := redact.Text("x plain-177 sourced-177 after-177 adjacent-177 single-177 readable-177 def-177 sp-177 eq-177 cred-177 a;semi-177 y"); got != "x *** *** *** *** *** *** *** *** *** *** *** y" {
 		t.Errorf("%q", got)
 	}
 }
@@ -344,5 +355,131 @@ func TestMavenSettingsPathAfterUnreadLine(t *testing.T) {
 	}
 	if f := mavenSettingsFiles(true, project, home, env); len(f.warnings) != 1 || !strings.HasPrefix(f.warnings[0], "MAVEN_CONFIG holds a settings path") || f.user != "/plain/s.xml" {
 		t.Errorf("wrapper: user %q warnings %q", f.user, f.warnings)
+	}
+}
+
+// Single quotes inside double quotes are text: the shell expands $P in
+// MAVEN_OPTS="-Drepo.password='$P'", also in "it's $P" (#177).
+func TestMavenUnmaskedSecretsQuoteInDoubleQuotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	for _, version := range []string{"3.9.9", "4.0.0-rc-5", "4.0.0-rc-7"} {
+		env, _, project := rcEvalEnv(t, version, "P=$(cat ~/pw)\nMAVEN_OPTS=\"-Drepo.password='$P'\"\n", nil)
+		if got := env.unmaskedSecrets(project); len(got) != 1 || !strings.Contains(got[0], "MAVEN_OPTS") || !strings.Contains(got[0], "a way jvmup does not read") && !strings.Contains(got[0], "-Drepo.password a value jvmup cannot evaluate") {
+			t.Errorf("%s: %q", version, got)
+		}
+		// After a line that may set any variable.
+		env, _, project = rcEvalEnv(t, version, "eval \"$(cat ~/x)\"\nMAVEN_OPTS=\"-Drepo.password='$P'\"\n", nil)
+		got := env.unmaskedSecrets(project)
+		if !slices.ContainsFunc(got, func(w string) bool {
+			return strings.Contains(w, "may set MAVEN_OPTS") || strings.Contains(w, "gives -Drepo.password the value of a variable that ~/.mavenrc line 1 (eval) may set")
+		}) {
+			t.Errorf("%s after eval: %q", version, got)
+		}
+	}
+	// A lone ' in double quotes.
+	env, _, project := rcEvalEnv(t, "3.9.9", "P=$(cat ~/pw)\nMAVEN_OPTS=\"-Ddesc=it's -Drepo.password=$P\"\n", nil)
+	if got := env.unmaskedSecrets(project); len(got) != 1 || !strings.Contains(got[0], "line 2 may set MAVEN_OPTS") {
+		t.Errorf("%q", got)
+	}
+	for line, want := range map[string][]string{
+		`"-Dp='$P'"`:    {"P"},
+		`"it's $P"`:     {"P"},
+		`'$A' "$B" \$C`: {"B"},
+		`"\$A $B"`:      {"B"},
+		`$'x $A' $B`:    {"B"},
+		`'open $A`:      {"A"},
+	} {
+		if got := shellExpandedNames(line); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+}
+
+// A script that stops on a word a line of the rc files that jvmup does not
+// read may replace may not stop: the warnings stay, and the stop is one
+// that may happen (#177).
+func TestMavenUnmaskedSecretsUncertainStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	args := "MAVEN_ARGS='-Drepo.password=$(printf v)'\n"
+	for name, tc := range map[string]struct {
+		rc, opts string
+		warnings int
+	}{
+		"an if block":           {rc: "MAVEN_OPTS='-Dx=${a.b}'\nif [ -n \"$CI\" ]; then MAVEN_OPTS=-Xmx1g; fi\n" + args, warnings: 1},
+		"a password in the if":  {rc: "MAVEN_OPTS='-Dx=${a.b}'\nif [ -n \"$CI\" ]; then MAVEN_OPTS=\"-Drepo.password=$(cat ~/pw)\"; fi\n" + args, warnings: 2},
+		"the environment, eval": {rc: "eval \"$(cat ~/x)\"\n" + args, opts: "-Dx=${a.b}", warnings: 2},
+	} {
+		env, home, project := rcEvalEnv(t, "4.0.0-rc-5", tc.rc, nil)
+		t.Setenv("MAVEN_OPTS", tc.opts)
+		env = defaultMavenEnv.forBuild(project, MavenLauncher{})
+		env.version = "4.0.0-rc-5"
+		got := env.unmaskedSecrets(project)
+		if len(got) != tc.warnings || !slices.ContainsFunc(got, func(w string) bool {
+			return strings.Contains(w, "MAVEN_ARGS through eval, which gives -Drepo.password")
+		}) {
+			t.Errorf("%s: %q", name, got)
+		}
+		f := mavenSettingsFiles(true, project, home, env)
+		if !slices.ContainsFunc(f.warnings, func(w string) bool { return strings.Contains(w, "may stop before Maven starts") }) || slices.ContainsFunc(f.warnings, func(w string) bool { return strings.Contains(w, " stops before Maven starts") }) {
+			t.Errorf("%s: %q", name, f.warnings)
+		}
+	}
+}
+
+// The rc line's own warning is left out only when the eval's warnings name
+// each password-like option it names: one for another option does not
+// hide it (#177).
+func TestMavenUnmaskedSecretsRCLineOtherOption(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	_, _, project := rcEvalEnv(t, "4.0.0-rc-7", "MAVEN_OPTS=\"$MAVEN_OPTS -Dnew.token=$(cat ~/t)\"\n", nil)
+	t.Setenv("MAVEN_OPTS", "-Dold.password=$(printf x)")
+	env := defaultMavenEnv.forBuild(project, MavenLauncher{})
+	env.version = "4.0.0-rc-7"
+	got := env.unmaskedSecrets(project)
+	if len(got) != 2 || !strings.Contains(got[0], "-Dold.password") || !strings.HasPrefix(got[1], "~/.mavenrc line 1 may set MAVEN_OPTS") {
+		t.Errorf("%q", got)
+	}
+}
+
+// [ -r FILE ] on a pipe is true, and the shell then reads it: jvmup neither
+// opens nor reads it, and does not wait (#177).
+func TestMavenrcReadableTestOnPipe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	_, home, project := rcEvalEnv(t, "3.9.9", "[ -r ~/.pipe ] && . ~/.pipe\nMAVEN_ARGS=-B\n", nil)
+	if err := exec.Command("mkfifo", filepath.Join(home, ".pipe")).Run(); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan []string, 1)
+	go func() {
+		env := defaultMavenEnv.forBuild(project, MavenLauncher{})
+		env.version = "3.9.9"
+		done <- env.unmaskedSecrets(project)
+	}()
+	select {
+	case got := <-done:
+		if len(got) != 1 || !strings.Contains(got[0], "line 1 may set MAVEN_OPTS or MAVEN_DEBUG_OPTS in a way jvmup does not read") {
+			t.Errorf("%q", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("jvmup waits on the pipe")
+	}
+}
+
+// A sourced file's name is given without its quotes (#177).
+func TestMavenrcSourcedNameWithoutQuotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	env, _, project := rcEvalEnv(t, "3.9.9", ". \"$HOME/.s\"\n", map[string]string{".s": "MAVEN_OPTS=\"-Dx.password=$(cat ~/pw)\"\n"})
+	if got := env.unmaskedSecrets(project); len(got) != 1 || !strings.HasPrefix(got[0], "$HOME/.s line 1 may set MAVEN_OPTS") {
+		t.Errorf("%q", got)
 	}
 }

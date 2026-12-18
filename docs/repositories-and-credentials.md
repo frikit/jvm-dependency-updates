@@ -460,16 +460,19 @@ ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
 skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS` or
 `JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
-not see. A line that only sources a file with `.` by a path jvmup can tell
-(`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test that it exists or
-can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which does nothing when
-the test fails) is read as that file's lines, in its place, up to 16
-files; a `return` there ends only that file, as in the shell. A path
-without a `/`, which the shell looks up in `PATH`, a relative one, one
-made from a variable jvmup does not know, a file it cannot read and
-`source`, which `dash` does not have (it says `source: not found` and goes
-on, where macOS's `sh` reads the file), count as below (checked with the
-scripts of Maven 3.10.3, 4.0.0-rc-4 and rc-5 under both shells).
+not see. In Maven's rc files (not in `~/.antrc`, `ant.conf` or
+`~/.groovy/startup`), a line that only sources a file with `.` by a path
+jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test
+that it exists or can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which
+does nothing when the test fails) is read as that file's lines, in its
+place, up to 16 files of at most 1 MiB each; a `return` there ends only
+that file, as in the shell. A path without a `/`, which the shell looks up
+in `PATH`, a relative one, one made from a variable jvmup does not know, a
+file it cannot read, one that is not a regular file (a named pipe passes
+`[ -r ... ]`, and jvmup neither opens nor reads it), and `source`, which
+`dash` does not have (it says `source: not found` and goes on, where
+macOS's `sh` reads the file), count as below (checked with the scripts of
+Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it defines,
 uses `eval`, a `source` or `.` it does not read, `set`, `read`, `declare` and the like,
@@ -676,7 +679,11 @@ Of a `.mvn/jvm.config` jvmup does not follow, it masks the value of such an
 option, cut at `#`, when it holds only letters, digits and `-_.,:/@%+=^`,
 and warns for any other: set that option in `MAVEN_OPTS` instead. A script
 that stops before Maven starts prints nothing of it, so then there is no
-such warning.
+such warning, unless the text it stops on is in a variable that a line of
+the rc files jvmup does not read may set (an `if` block, `eval`): the script
+then may not stop (with `CI` set, rc-5 ran `MAVEN_OPTS='-Dx=${a.b}'` replaced
+in such a block), the warnings stay, and the one about the stop says it
+may happen.
 
 The rc files have the same gap for every Maven, as they are sourced by the
 shell that starts it: a line jvmup does not read that may set
@@ -685,9 +692,18 @@ JAR-based wrapper) from a command substitution (`MAVEN_OPTS="-Dx.password=$(pass
 `read`, a variable jvmup does not know, `eval` or a sourced file it does
 not read, or that sets a password-like `-D` option to a value that is not
 plain text inside a condition, gets a warning naming the file and line
-(the scripts of Maven 3.8.8, 3.10.3 and 4.0.0-rc-7 gave `java` the value
-of `$(...)` in such a line). A plain password-like value in such a line
-(`if ...; then MAVEN_OPTS="-Drepo.password=secret"; fi`) is masked.
+(the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave
+`java` the value of `$(...)` in such a line). jvmup reads the value such a
+line gives the variable as one shell word, with the variables it reads
+expanded (`$P` also inside `'...'` in double quotes, which the shell
+expands), and finds its password-like options in every form: `-Dname=value`,
+`-D name=value`, `--define name=value` and `--define=name=value`, also
+from a variable that holds one (`CRED=-Drepo.password=...` and then
+`MAVEN_OPTS="$MAVEN_OPTS $CRED"`). It masks each value it can read, the
+whole word (`a;b` in quotes too), and warns when it cannot read it (a
+variable such a line may set) or when the `eval` of rc-4 to rc-7 would read
+it again and it is not plain text (there `-Drepo.password="a;b"` gives `a`,
+and runs `b`).
 
 With `-v`, these warnings are printed on stderr before Maven's output,
 when the Maven version is known before Maven runs (the wrapper's, or what

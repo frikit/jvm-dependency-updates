@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -94,6 +95,12 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// mask in its output: every outcome carries them, the model, the
 	// partial model of fallback, and an error without a model.
 	var unmasked []string
+	// logged are those -v printed before Maven ran: an error without a
+	// model leaves them out, as main prints it after them (#177).
+	logged := map[string]bool{}
+	unlogged := func() []string {
+		return slices.DeleteFunc(slices.Clone(unmasked), func(w string) bool { return logged[w] })
+	}
 	launcher := metadata.MavenLauncher{Home: mavenHome(rt, root, command), Command: command}
 	if known != "" {
 		// The secrets of the settings this Maven reads; those of every
@@ -107,6 +114,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if opts.Log != nil {
 			for _, w := range unmasked {
 				fmt.Fprintln(opts.Log, "jvmup: warning:", w)
+				logged[w] = true
 				if opts.Warned != nil {
 					opts.Warned(w)
 				}
@@ -127,7 +135,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
 		}
-		return withWarnings(err, unmasked)
+		return withWarnings(err, unlogged())
 	}
 	if known != "" && version.Compare(known, oldestMaven) < 0 {
 		return nil, fallback(fmt.Errorf("Maven %s in %s (%s) is older than %s, the oldest Maven jvmup can ask for the model; use Maven %s or later", known, root, command, oldestMaven, oldestMaven), true)
@@ -148,7 +156,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	out.Close(err != nil)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, withWarnings(fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines)), unmasked)
+			return nil, withWarnings(fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines)), unlogged())
 		}
 		// Maven could not load the build (an unreachable parent POM, say)
 		// or could not start.
@@ -157,7 +165,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 
 	data, err := os.ReadFile(output)
 	if err != nil {
-		return nil, withWarnings(err, unmasked)
+		return nil, withWarnings(err, unlogged())
 	}
 	// The Maven that ran: the wrapper's or what mvn -v said, else the one
 	// the effective POM names. A wrapper that --command does not run says
@@ -170,27 +178,27 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	p, err := readProject(root, ran, bytes.NewReader(data))
 	if err != nil {
-		return nil, withWarnings(fmt.Errorf("read Maven reactor %s: %w", root, err), unmasked)
+		return nil, withWarnings(fmt.Errorf("read Maven reactor %s: %w", root, err), unlogged())
 	}
 	p.ToolVersion = ran
 
 	// The help plugin supplies XML. The Go adapter writes the shared JSON contract.
 	payload, err := json.Marshal(p)
 	if err != nil {
-		return nil, withWarnings(err, unmasked)
+		return nil, withWarnings(err, unlogged())
 	}
 	modelFile := filepath.Join(tmp, "model.json")
 	if err := os.WriteFile(modelFile, payload, 0600); err != nil {
-		return nil, withWarnings(err, unmasked)
+		return nil, withWarnings(err, unlogged())
 	}
 	file, err := os.Open(modelFile)
 	if err != nil {
-		return nil, withWarnings(err, unmasked)
+		return nil, withWarnings(err, unlogged())
 	}
 	defer file.Close()
 	var project model.Project
 	if err := json.NewDecoder(file).Decode(&project); err != nil {
-		return nil, withWarnings(err, unmasked)
+		return nil, withWarnings(err, unlogged())
 	}
 	project.Warnings = append(project.Warnings, unmasked...)
 	// Build is never part of the model: set it after the round trip.

@@ -361,10 +361,23 @@ func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 	}{{m.opts, "MAVEN_OPTS"}, {m.config, fromJVMConfig}, {m.debug, "MAVEN_DEBUG_OPTS"}, {m.args, "MAVEN_ARGS"}} {
 		if v.r.stop.text != "" {
 			m.stop, m.stopIn = v.r.stop, v.name
+			// A variable that a line of the rc files jvmup does not read
+			// may set (an if block, eval) may not hold the word the shell
+			// stops on: the stop is then not certain (#177).
+			m.stop.doubtful = m.stop.doubtful || m.maybe[v.name] || m.anyDoubt[v.name]
 			break
 		}
 	}
 	return m
+}
+
+// stops says whether the mvn script stops on stop for certain: "may stop"
+// when a variable jvmup does not know decides it (evalStop.doubtful).
+func stops(stop evalStop) string {
+	if stop.doubtful {
+		return "may stop before Maven starts, unless a line of the rc files that jvmup does not read changes the text it stops on"
+	}
+	return "stops before Maven starts"
 }
 
 // unreadConfig is the words of .mvn/jvm.config in base, each line cut at
@@ -1138,9 +1151,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 				advice = `for a Maven ${...}, write it as \${...}`
 			}
 		}
-		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports \"bad substitution\" for %s in %s (%s); jvmup reads the argument as written", env.version, stop.text, stopIn, advice))
+		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s %s: the shell reports \"bad substitution\" for %s in %s (%s); jvmup reads the argument as written", env.version, stops(stop), stop.text, stopIn, advice))
 	} else if stop.text != "" {
-		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports %q for %s in %s; jvmup reads the argument as written", env.version, stop.reason, stop.text, stopIn))
+		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s %s: the shell reports %q for %s in %s; jvmup reads the argument as written", env.version, stops(stop), stop.reason, stop.text, stopIn))
 	}
 	if name := cycle(); name != "" {
 		files.warnings = append(files.warnings, fmt.Sprintf("Maven stops on the property cycle through %q in the -D options of %s, %s or the JVM (Maven 3: \"recursive expression cycle\", Maven 4: \"recursive variable reference\"); jvmup leaves ${%s} as written", name, fromConfig, files.envArgs, name))

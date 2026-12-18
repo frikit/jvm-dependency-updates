@@ -475,10 +475,11 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		heredocs = shellHeredocs(line)
-		if len(blocks) == 0 && !stopped && len(heredocs) == 0 {
+		if rc.tool == "" && len(blocks) == 0 && !stopped && len(heredocs) == 0 {
 			if file, display, ok := shellSourced(rc, line, lookup); ok {
-				// . file or source file, which runs the file's lines in this
-				// shell: jvmup reads them in their place (#177).
+				// . file, which runs the file's lines in this shell: jvmup
+				// reads them in their place, for Maven's rc files, whose
+				// scripts were checked (#177).
 				if file == "" || readSourced(rc, display, file, lookup) {
 					continue
 				}
@@ -1095,12 +1096,19 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 		return "", "", false
 	}
 	value += v
+	// Named in warnings without its quotes.
+	display = strings.NewReplacer(`"`, "", "'", "").Replace(word)
 	if !filepath.IsAbs(value) {
 		return "", "", false
 	}
 	if test != "" {
 		info, err := os.Stat(value)
-		exists := err == nil && (test != "f" || info.Mode().IsRegular())
+		if err == nil && !info.Mode().IsRegular() && test != "f" {
+			// A pipe or a device passes the test, and the shell then reads
+			// it: jvmup does not, nor opens it, which may not return (#177).
+			return "", "", false
+		}
+		exists := err == nil && info.Mode().IsRegular()
 		if exists && test == "r" {
 			f, err := os.Open(value)
 			exists = err == nil
@@ -1109,18 +1117,18 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 			}
 		}
 		if !exists {
-			return "", word, true
+			return "", display, true
 		}
 	}
-	return value, word, true
+	return value, display, true
 }
 
 // readSourced reads the rc file at file, sourced from another as display,
 // in place of the line that sources it; false when it is not a regular file
-// (a pipe would not end) or cannot be read, or after 16 such files (a file
-// that sources itself).
+// (a pipe would not end), is larger than 1 MiB or cannot be read, or after
+// 16 such files (a file that sources itself).
 func readSourced(rc *mavenrc, display, file string, lookup func(string) string) bool {
-	if info, err := os.Stat(file); rc.sourced >= 16 || err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Stat(file); rc.sourced >= 16 || err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
 		return false
 	}
 	data, err := os.ReadFile(file)
@@ -1178,13 +1186,29 @@ func (rc *mavenrc) recordSet(where, line string, set []string, anySet bool, word
 // assignments expands: $NAME and ${NAME...} outside single quotes.
 func shellExpandedNames(line string) []string {
 	var out []string
+	double := false
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
 		case '\\':
+			// Outside double quotes it quotes the next character; inside
+			// them $, `, ", \ and a newline, and leaves another as it is,
+			// which is no $ either.
 			i++
+		case '"':
+			double = !double
 		case '\'':
+			// Text up to the next ' outside double quotes, also $'...'
+			// (bash's ANSI-C quoting; dash reads $ and then '...'). Inside
+			// double quotes ' is a character like any other (#177).
+			if double {
+				continue
+			}
 			j := strings.IndexByte(line[i+1:], '\'')
 			if j < 0 {
+				// Not shell jvmup can tell: every name counts as read.
+				for _, m := range shellReadName.FindAllStringSubmatch(line[i:], -1) {
+					out = append(out, m[1])
+				}
 				return out
 			}
 			i += j + 1
