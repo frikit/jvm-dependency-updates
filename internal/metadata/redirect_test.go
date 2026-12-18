@@ -455,6 +455,24 @@ func TestMavenJDKTransportRedirects(t *testing.T) {
 		})
 	}
 
+	// It sends no userinfo of the repository's URL, to its own host or
+	// after a redirect (observed with rc-5 on JDK 21) (#139).
+	t.Run("userinfo", func(t *testing.T) {
+		mu.Lock()
+		seen = nil
+		mu.Unlock()
+		origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+		u := strings.Replace(origin.URL, "http://", "http://uu:up@", 1)
+		_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: u + "/m2/"}, "g", "a")
+		_, err2 := c.Versions(t.Context(), model.Repository{ID: "same", URL: strings.Replace(target.URL, "http://", "http://uu:up@", 1) + "/m2/"}, "g", "b")
+		mu.Lock()
+		defer mu.Unlock()
+		if want := []hit{{}, {}}; !reflect.DeepEqual(seen, want) || err == nil || err2 == nil {
+			t.Errorf("the target saw %q, want %q; errors %v, %v", seen, want, err, err2)
+		}
+	})
+
 	t.Run("a chain of redirects", func(t *testing.T) {
 		for _, tc := range []struct {
 			version string

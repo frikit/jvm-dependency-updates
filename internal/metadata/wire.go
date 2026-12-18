@@ -312,6 +312,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 				// chain of redirects ended at the fifth request with HTTP
 				// 302) (jdkClientStops) (#139).
 				w.locationAfterBasic, w.location = false, locationJDK
+				// It never sends a repository URL's userinfo, also not
+				// after a 401 (observed with rc-5 on JDK 21) (#139).
+				w.userinfo = userinfoNone
 			}
 		}
 	case "sbt":

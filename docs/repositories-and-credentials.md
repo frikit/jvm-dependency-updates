@@ -2841,9 +2841,9 @@ use:
   request of that repository with 407, and from then on with each of its
   requests, so a proxy that never asks never sees them (observed with
   Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy, and with
-  4.0.0-rc-7's Apache transport for three repositories through one proxy:
-  the first request to each went without them, and after a rejecting 407
-  the next request too). jvmup does the
+  4.0.0-rc-7's Apache transport for three repositories through one proxy,
+  two of them on one host: the first request to each went without them,
+  and after a rejecting 407 the next request too). jvmup does the
   same, as Apache HttpClient 4.5.14 (that transport) does: it answers only
   a 407 that offers Basic, sends them from then on only once the proxy
   accepted them, and again only after a 407 once it rejected them. A
@@ -4247,7 +4247,8 @@ request, `é` as its ISO-8859-1 byte, and goes direct without
 After a redirect to another host the JDK's `HttpClient` keeps the
 server's `<httpHeaders>` but `Authorization`, `Cookie`, `Origin`,
 `Referer` and `Host`, and its Authenticator answers that host's 401
-with the repository's user and password; it follows 4 redirects, none
+with the repository's `settings.xml` user and password (a URL's
+userinfo it never sends, to any host); it follows 4 redirects, none
 from https to http, and Maven fails on the 3xx it gets then. jvmup does
 the same (observed with rc-5 on JDK 21 through a logging server: a
 redirect from `127.0.0.1` to `localhost`, and a chain of redirects that
