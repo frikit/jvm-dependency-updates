@@ -2459,7 +2459,9 @@ repository rule, which Bazel builds from its own environment and the
   and a known Bazel before 8.7 skips the line (`7.x` too: 7.7.3, the
   latest 7, ignores it).
 * Their `always`, `common` and `build` lines apply, in that order across
-  the files (so a workspace `build` line wins over a home `common` one),
+  the files (so a workspace `build` line wins over a home `common` one;
+  Bazel before 6.3 skips the `always` lines, checked with 5.4.1, 6.0.0,
+  6.1.2, 6.2.0, 6.5.0 and 7.0.2),
   each in file order, with `--config=name` expanding the `common:name`
   and then the `build:name` lines where it stands, as often as it is
   named. `fetch` and `sync` lines do not apply to a build, and a line with
@@ -2593,7 +2595,8 @@ Bazel 6 reads the lock file only with `--enable_bzlmod` and
 6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
 messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
 read any schema, which jvmup does not model: it warns and takes the
-`bazel_dep`.
+`bazel_dep`. Bazel 5 and older have no lock file either (Bazel 5.4.1
+ignores even a broken one).
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
@@ -2603,22 +2606,42 @@ the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
 7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
 own schema for another when a repository its module extensions generate
 has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
-8.9.0, 9.2.0 and 9.3.3). With schema 28 they all stop at a file with a
-null module extension or repository, a null `repoRuleId`, or a module
-extension without `generatedRepoSpecs`, and at a top-level
-`lockFileVersion` that is not an `int` in any of its occurrences. They
-also stop at a map in it (`moduleExtensions`, an extension's eval
-factors, `generatedRepoSpecs`, `selectedYankedVersions`, `facts`,
-`factsVersions`) that names a key twice or holds `null`, at a module
-extension without `bzlTransitiveDigest`, `usagesDigest` or
-`recordedInputs`, at a digest that is not Base64, and at a value of the
-wrong JSON type: a map, extension or repository that is no object, a
-digest, `repoRuleId` or recorded input that is no string or number,
-`recordedInputs` that are no array, `moduleExtensionMetadata` or
-`attributes` that are no object, a `factsVersions` value that is no
-`int` (checked with 8.9.0 and 9.3.3; jvmup does not check the syntax of
-keys, labels or attribute values, nor a map written as an array of
-pairs, which Gson also reads). Bazel takes `lockFileVersion` from the file's
+8.9.0, 9.2.0 and 9.3.3). jvmup checks a file of the schema of Bazel 7.2
+to 9.3 as that release reads it (for a track, its newest release;
+checked with 7.2.1, 7.7.3, 8.0.0, 8.4.2, 8.7.0, 8.9.0, 9.1.0 and 9.3.3). They stop at a file
+with a null module extension or repository, or a module extension
+without `generatedRepoSpecs`, and at a top-level `lockFileVersion` that
+is not an `int` in any of its occurrences. They also stop at a map in it
+(`moduleExtensions`, an extension's eval factors, `generatedRepoSpecs`,
+`selectedYankedVersions`, and where the release reads them `facts`
+from 8.5, `factsVersions` in 8.8, 8.9 and from 9.2, and
+`recordedFileInputs`, `recordedDirentsInputs` and `envVariables` in 7.2
+to 8.7) that names a key twice (as Bazel compares keys: `@@//:a.bzl` is
+`//:a.bzl`, and from 7.3 a version's build metadata does not count)
+unless its first value was `null`, or holds `null` (other than in
+`envVariables`), at a module extension without `bzlTransitiveDigest`,
+`usagesDigest`, `recordedInputs` (from 8.8 and 9.0) or the three maps
+above (7.2 to 8.7), at a digest that is not Base64, at a 7.x repository
+without `ruleClassName` or `attributes`, at a null `repoRuleId` (8.0 and
+later) or one whose `.bzl` file is no label, and at a value of the wrong
+JSON type: a map, extension or repository that is no object, a string
+that is an object or array (or `null` or a boolean, from 8.8 and 9.0), a
+`recordedInputs` that is no array, a `recordedRepoMappingEntries` that is
+no array of a row, column and value (or names a row and column twice),
+`moduleExtensionMetadata`, `attributes` or a `facts` value that are no
+object, a `factsVersions` value that is no `int`. Bazel crashes (an
+internal error, which it does not catch) at a key it cannot read: an
+extension ID in `moduleExtensions`, `facts` or `factsVersions` without
+`%`, whose `.bzl` file is no canonical label (with a `~` in its
+repository name from 8.0, a `+` in 7.2) or whose isolation key is no
+module and usage, and a module in `selectedYankedVersions` without `@` or
+with a version Bazel cannot parse; jvmup stops with that. Bazel before
+7.6, and 8.0 and 8.1, stop instead at a version number beyond Java's
+`int`, which later releases read up to an unsigned `long`. jvmup does not
+check the syntax of recorded inputs or attribute values, a non-ASCII
+character in a label (which Bazel before 9 refuses in part), nor a map
+written as an array of pairs, which Gson also reads; nor does it check
+schemas 3 and 6 (Bazel 7.0 and 7.1) or Bazel 6. Bazel takes `lockFileVersion` from the file's
 text, as jvmup does: the first `"lockFileVersion":`
 followed by digits anywhere in the file, also in a nested object, with
 no space before the colon; without one it is -1. It parses the JSON only
@@ -2626,7 +2649,9 @@ when that is its own schema, and stops at a file it cannot parse then,
 such as a merge conflict or a cut-off file, or at a `lockFileVersion`
 beyond Java's `int` range (the first match, or the top-level field),
 in every `--lockfile_mode` in which it reads
-the file: jvmup stops with it, and so does every lookup. With
+the file: jvmup stops with it, and so does every lookup. Bazel 6.4 to
+7.1 crash at a first match beyond the `int` range instead (checked with
+6.5.0, 7.0.2 and 7.1.2). With
 `--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
 file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
 7.7.3, 8.9.0, 9.2.0 and 9.3.3). They check registry files against its

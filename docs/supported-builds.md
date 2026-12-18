@@ -386,17 +386,29 @@ as `fileOverride` are skipped.
   always, 7.1 to 7.7 unless `--noenable_workspace`, 8 only with
   `--enable_workspace` in the `.bazelrc` files, and 9 and later never (9
   takes the option and ignores it). Bazel 7.0 and older stop at
-  `--enable_workspace`, an option they do not know. When it skips a file
+  `--enable_workspace`, an option they do not know (see below). When it skips a file
   with `maven_install` rules, jvmup warns; with nothing else to check it
   fails with the reason. Without a version in `.bazelversion` or
   `USE_BAZEL_VERSION`, Bazelisk runs the latest Bazel, which reads no
   `WORKSPACE`: set an older version there for one that does. For a Bazel
   version jvmup cannot tell, it reads the file and warns (checked with
   Bazel 6.5.0, 7.0.2, 7.1.2, 7.7.3, 8.0.0, 8.9.0, 9.0.0 and 9.3.3).
-* Bazel 6 and older read `MODULE.bazel` only with `--enable_bzlmod` (or
+* Bazel 6 reads `MODULE.bazel` only with `--enable_bzlmod` (or
   `--experimental_enable_bzlmod`) in the `.bazelrc` files, off by
-  default; without it jvmup reads only `WORKSPACE`, with a warning
-  (checked with Bazel 6.5.0).
+  default, Bazel 5 only with `--experimental_enable_bzlmod`, and Bazel 4
+  and older never; without it jvmup reads only `WORKSPACE`, with a
+  warning (checked with Bazel 4.2.4, 5.4.1 and 6.5.0).
+* Bazel stops at an option of the `.bazelrc` files it does not know, and
+  so does jvmup, with Bazel's message, for the options it reads:
+  `--experimental_enable_bzlmod`, `--registry`,
+  `--check_direct_dependencies` and `--ignore_dev_dependency` are known
+  from Bazel 5.0, `--enable_bzlmod`, `--override_module`,
+  `--allow_yanked_versions` and `--check_bazel_compatibility` from 6.0,
+  `--lockfile_mode` from 6.2, `--enable_workspace` from 7.1 and
+  `--incompatible_use_plus_in_repo_names` from 7.3 (checked with Bazel
+  4.2.4, 5.4.1, 6.0.0, 6.1.2, 6.2.0, 7.0.2, 7.2.1 and 7.3.0). A Bazelisk
+  track such as `6.x` counts as its newest release; for a version jvmup
+  cannot tell, it does not stop.
 * With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 8 and older do
   not read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
   With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
