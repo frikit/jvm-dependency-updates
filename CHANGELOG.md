@@ -6,6 +6,35 @@ change behaviour.
 
 ## Unreleased
 
+## 0.38.0 — 2026-12-18
+
+### Fixed
+
+- Pants: a `key: value` item of a YAML flow list (`[key: value]`) in an
+  `@file` is read as a map of one entry, with the same key rule as other
+  nested maps, instead of skipping the file as YAML jvmup does not read
+  (#95).
+- Pants: a key that repeats in a YAML or JSON `@file` takes its last
+  value, as in Pants, instead of stopping the lookups as invalid YAML. A
+  `null` or a value Pants refuses under a key that a later entry replaces
+  still stops the lookups, as it stops Pants (#95).
+- Pants: TOML strings in `pants.toml`, rc files, `PANTS_CONFIG_FILES`
+  files and `@file`s are read as TOML 1.0, as Pants 2.33 reads them. An
+  escape TOML 1.0 does not have (TOML 1.1's `\e` and `\xHH`, `\q`, a
+  surrogate `\uD800`) makes the file invalid instead of being kept as
+  text. A `PANTS_CONFIG_FILES` file that is not valid TOML now stops the
+  lookups instead of being skipped with a warning (#95).
+- Pants: one or two quotes just before the closing `"""` or `'''` of a
+  multi-line TOML string are part of the string, as in TOML 1.0, instead
+  of making the file invalid (#95).
+- Pants: an anchor, alias or tag inside a YAML flow collection
+  (`[key: &v x]`) is reported as YAML jvmup does not read, with a warning,
+  instead of stopping the lookups as invalid YAML. A flow scalar that
+  starts with `@`, `` ` ``, `%` or `- ` is invalid YAML (Pants rejects
+  `@` and `- ` there) (#95).
+- Pants: TOML error messages no longer quote a key, which may hold a
+  password (#95).
+
 ## 0.37.0 — 2026-12-18
 
 ### Changed

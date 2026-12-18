@@ -52,6 +52,13 @@ func TestParse(t *testing.T) {
 		{"plain with quote inside", "a: it's\n", "{a@1=it's@1}"},
 		{"flow list", "a: [x, \"y z\", g:a:1]\nb: []\n", "{a@1=[x@1 \"y z\"@1 g:a:1@1]@1 b@2=[]@2}"},
 		{"flow map", "a: {name: js, version: 1.2}\nb: {}\n", "{a@1={name@1=js@1 version@1=1.2@1}@1 b@2={}@2}"},
+		// A "key: value" item of a flow list is a map of one entry.
+		{"map in flow list", "a: [x: 1, y, \"q\":z, 'r': [1], s: {t: u}, n: , m:, o:p]\n",
+			"{a@1=[{x@1=1@1}@1 y@1 {q@1=z@1}@1 {r@1=[1@1]@1}@1 {s@1={t@1=u@1}@1}@1 {n@1=@1}@1 {m@1=@1}@1 o:p@1]@1}"},
+		{"map in multi-line flow list", "a: [x: 1,\n  y : 2]\n", "{a@1=[{x@1=1@1}@1 {y@1=2@1}@1]@1}"},
+		{"map at the end of a flow list", "- [x: ]\n", "[[{x@1=@1}@1]@1]"},
+		{"quoted value right after a quoted key", "a: [\"k\":\"x # y\", 'l':'z # w'] # c\n", "{a@1=[{k@1=\"x # y\"@1}@1 {l@1=\"z # w\"@1}@1]@1}"},
+		{"dashes in flow scalars", "a: [-1, -x, a-b]\n", "{a@1=[-1@1 -x@1 a-b@1]@1}"},
 		{"multi-line flow", "a: [\n  x,\n  y\n]\nb: 1\n", "{a@1=[x@1 y@1]@1 b@5=1@5}"},
 		{"folded plain", "a: one\n  two\nb: 3\n", "{a@1=one two@1 b@3=3@3}"},
 		{"nested lists", "- - a\n  - b\n- c\n", "[[a@1 b@2]@1 c@3]"},
@@ -132,6 +139,11 @@ func TestUnsupported(t *testing.T) {
 		"a: 1\n---\nb: 2\n": true,
 		"a: \"open\n":       false,
 		"a:\n\t- b\n":       false,
+		"a: [[x]: 1]\n":     true,
+		"a: [? x : 1]\n":    true,
+		"a: [: x]\n":        false,
+		"a: [k: &v x]\n":    true,
+		"a: [k: @x]\n":      false,
 	} {
 		_, err := Parse([]byte(text))
 		var e *Error
@@ -142,7 +154,7 @@ func TestUnsupported(t *testing.T) {
 }
 
 func TestKeyQuoted(t *testing.T) {
-	n, err := Parse([]byte("plain: 1\n'single': 2\n\"double\": 3\nflow: {7: a, \"8\": b, '9': c}\nlist:\n  - k: x\n  - 'q': y\n"))
+	n, err := Parse([]byte("plain: 1\n'single': 2\n\"double\": 3\nflow: {7: a, \"8\": b, '9': c}\nlist:\n  - k: x\n  - 'q': y\npairs: [5: a, \"6\": b]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +170,31 @@ func TestKeyQuoted(t *testing.T) {
 		}
 	}
 	walk(n)
-	if want := "plain=false single=true double=true flow=false 7=false 8=true 9=true list=false k=false q=true"; strings.Join(got, " ") != want {
+	if want := "plain=false single=true double=true flow=false 7=false 8=true 9=true list=false k=false q=true pairs=false 5=false 6=true"; strings.Join(got, " ") != want {
 		t.Errorf("got %s, want %s", strings.Join(got, " "), want)
+	}
+}
+
+// With DuplicateKeys every entry of a repeated key is kept, in file order;
+// Parse still fails on one.
+func TestDuplicateKeys(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"block map", "a: 1\nb:\n  c: 2\n  c: 3\na: 4\n", "{a@1=1@1 b@2={c@3=2@3 c@4=3@4}@3 a@5=4@5}"},
+		{"quoted and plain", "a: 1\n\"a\": 2\n", "{a@1=1@1 a@2=2@2}"},
+		{"flow map", "a: {x: 1, x: [2]}\n", "{a@1={x@1=1@1 x@1=[2@1]@1}@1}"},
+		{"flow map in a list", "- {x: 1, x: 2}\n", "[{x@1=1@1 x@1=2@1}@1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := ParseWith([]byte(tc.in), Options{DuplicateKeys: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := dump(n); got != tc.want+"@1" {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+			if _, err := Parse([]byte(tc.in)); err == nil || !strings.Contains(err.Error(), "duplicate key") {
+				t.Errorf("Parse: %v", err)
+			}
+		})
 	}
 }

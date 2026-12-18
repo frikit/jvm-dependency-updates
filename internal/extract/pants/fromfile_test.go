@@ -866,3 +866,76 @@ func TestParseDictEditDepth(t *testing.T) {
 		}
 	}
 }
+
+// Compact maps in flow lists ([key: value]) and keys that repeat (#95).
+// Each case was run through Pants 2.33.2 (help-advanced coursier with
+// repos set to the value): a repeated key takes the last value, but a
+// null or a value Pants refuses under a replaced key still stops it.
+func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
+	const repos = "repos:\n  - https://repo.example/m2\n"
+	const ok = "=https://repo.example/m2"
+	stop := func(file, why string) string {
+		return "error: Pants stops: @" + file + " " + why + ", which Pants does not read"
+	}
+	for _, tc := range []struct {
+		name, file, content, value, want string
+	}{
+		{"a compact map", "c.yaml", repos + "extra: [a: x]\n", "@c.yaml:repos", ok},
+		{"compact maps of every kind", "c.yaml", repos + "extra: [a: x, b, c: [1, 2], d: {e: f}, \"g\":h, i:j, 'k': l]\n", "@c.yaml:repos", ok},
+		{"a compact map over two lines", "c.yaml", repos + "extra: [a: x,\n  b: y]\n", "@c.yaml:repos", ok},
+		{"a quoted number key", "c.yaml", repos + "extra: [\"7\": x]\n", "@c.yaml:repos", ok},
+		{"a number key", "c.yaml", repos + "extra: [7: x]\n", "@c.yaml:repos", stop("c.yaml", "has a map key that is not a string at line 3")},
+		{"a boolean key", "c.yaml", repos + "extra: [true: x]\n", "@c.yaml:repos", stop("c.yaml", "has a map key that is not a string at line 3")},
+		{"no value", "c.yaml", repos + "extra: [a: ]\n", "@c.yaml:repos", stop("c.yaml", "holds a null")},
+		{"an integer past 64 bits", "c.yaml", repos + "extra: [a: 18446744073709551616]\n", "@c.yaml:repos", stop("c.yaml", "has an integer past 64 bits at line 3")},
+		{"no key", "c.yaml", repos + "extra: [: x]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"two colons", "c.yaml", repos + "extra: [a: x: y]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"an at sign value", "c.yaml", repos + "extra: [key: @bad]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"a list item value", "c.yaml", repos + "extra: [key: - value]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"a quoted value right after a quoted key", "c.yaml", repos + "extra: [\"key\":\"x # y\"]\n", "@c.yaml:repos", ok},
+		{"a map in the list", "c.yaml", "repos: [https://repo.example/m2, \"a\":x]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml does not hold a list of strings"},
+		{"a colon inside a scalar", "c.yaml", "repos: [https://repo.example/m2, a:x]\n", "@c.yaml:repos", ok + ",a:x"},
+		{"a map in a list without a trail", "c.yaml", "[a: x]\n", "@c.yaml", "error: Pants stops: @c.yaml does not hold a list of strings"},
+		// Pants reads these; jvmup does not.
+		{"a list key", "c.yaml", repos + "extra: [[a]: x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
+		{"an explicit key", "c.yaml", repos + "extra: [? a : x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
+		{"an anchor", "c.yaml", repos + "extra: [key: &v text]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: anchors are not supported)"},
+
+		{"a repeated nested key", "d.yaml", repos + "extra:\n  a: 1\n  a: 2\n", "@d.yaml:repos", ok},
+		{"a repeated quoted key", "d.yaml", repos + "extra:\n  a: 1\n  \"a\": 2\n", "@d.yaml:repos", ok},
+		{"a repeated flow key", "d.yaml", repos + "extra: {a: 1, a: 2}\n", "@d.yaml:repos", ok},
+		{"the last top-level value", "d.yaml", "repos: [https://one.example/m2]\nrepos: [https://two.example/m2]\n", "@d.yaml:repos", "=https://two.example/m2"},
+		{"the last nested value", "d.yaml", "cfg:\n  repos: [https://one.example/m2]\n  repos: [https://two.example/m2]\n", "@d.yaml:cfg.repos", "=https://two.example/m2"},
+		{"the last flow value", "d.yaml", "cfg: {repos: [https://one.example/m2], repos: [https://two.example/m2]}\n", "@d.yaml:cfg.repos", "=https://two.example/m2"},
+		{"a repeated number key", "d.yaml", repos + "extra:\n  7: 1\n  7: 2\n", "@d.yaml:repos", stop("d.yaml", "has a map key that is not a string at line 4")},
+		{"a replaced integer past 64 bits", "d.yaml", repos + "extra:\n  a: 18446744073709551616\n  a: x\n", "@d.yaml:repos", stop("d.yaml", "has an integer past 64 bits at line 4")},
+		{"a replaced null", "d.yaml", repos + "extra:\n  a: ~\n  a: x\n", "@d.yaml:repos", stop("d.yaml", "holds a null")},
+		{"a replaced top-level null", "d.yaml", "repos: ~\nrepos: [https://repo.example/m2]\n", "@d.yaml:repos", stop("d.yaml", "holds a null")},
+		{"a null in a list that is replaced", "d.yaml", repos + "extra:\n  a: [~]\n  a: x\n", "@d.yaml:repos", stop("d.yaml", "holds a null")},
+		{"a null in a replacing list", "d.yaml", repos + "extra:\n  a: x\n  a: [~]\n", "@d.yaml:repos", stop("d.yaml", "holds a null")},
+		{"the last JSON value", "d.json", `{"cfg": {"repos": ["https://one.example/m2"], "repos": ["https://two.example/m2"]}}`, "@d.json:cfg.repos", "=https://two.example/m2"},
+		{"a replaced JSON null", "d.json", `{"repos": ["https://repo.example/m2"], "extra": {"a": null, "a": "x"}}`, "@d.json:repos", "error: Pants stops: @d.json holds a null, which Pants does not read"},
+		{"a replaced top-level JSON null", "d.json", `{"repos": null, "repos": ["https://repo.example/m2"]}`, "@d.json:repos", "error: Pants stops: @d.json holds a null, which Pants does not read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, map[string]string{tc.file: tc.content})
+			edits, err := expandList(root, tc.value)
+			got := ""
+			if err != nil {
+				got = "error: " + err.Error()
+			} else if len(edits) == 1 {
+				got = string(edits[0].action) + strings.Join(edits[0].items, ",")
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// A dict option takes the last value of a repeated key too.
+	root := t.TempDir()
+	write(t, root, map[string]string{"dict.yaml": "jvm-default: '2.13.14'\njvm-default: '3.3.4'\n"})
+	if edits, err := expandDict(root, "@dict.yaml"); err != nil || len(edits) != 1 || edits[0].items["jvm-default"].str != "3.3.4" {
+		t.Errorf("dict: %v, %v", edits, err)
+	}
+}

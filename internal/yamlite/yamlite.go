@@ -1,7 +1,8 @@
 // Package yamlite reads the subset of YAML that build files use: block maps
 // and lists, plain and quoted scalars, single-line or multi-line flow
-// collections, block scalars, comments and one optional document start.
-// Anchors, aliases, tags and multi-document streams are rejected.
+// collections (with single-pair maps such as [key: value] in flow lists),
+// block scalars, comments and one optional document start. Anchors,
+// aliases, tags, complex keys and multi-document streams are rejected.
 package yamlite
 
 import (
@@ -92,6 +93,14 @@ type parser struct {
 	lines []line
 	pos   int
 	depth int
+	dupes bool
+}
+
+// Options change how ParseWith reads a document.
+type Options struct {
+	// DuplicateKeys keeps every entry of a map whose key repeats, in file
+	// order, instead of failing (Get returns the first).
+	DuplicateKeys bool
 }
 
 // maxDepth limits nesting, so that hostile input such as "- - - ..." or
@@ -99,7 +108,11 @@ type parser struct {
 const maxDepth = 128
 
 // Parse reads one YAML document. An empty document yields a null scalar.
-func Parse(data []byte) (*Node, error) {
+// A map key that repeats fails.
+func Parse(data []byte) (*Node, error) { return ParseWith(data, Options{}) }
+
+// ParseWith reads one YAML document as Parse does, with options.
+func ParseWith(data []byte, o Options) (*Node, error) {
 	if !utf8.Valid(data) {
 		return nil, &Error{1, "not valid UTF-8"}
 	}
@@ -144,7 +157,7 @@ func Parse(data []byte) (*Node, error) {
 	if len(lines) == 0 {
 		return &Node{Kind: Scalar, Line: 1}, nil
 	}
-	p := &parser{raw: raws, lines: lines}
+	p := &parser{raw: raws, lines: lines, dupes: o.DuplicateKeys}
 	n, err := p.block(lines[0].indent)
 	if err != nil {
 		return nil, err
@@ -180,11 +193,17 @@ func stripComment(s string) (string, error) {
 			}
 		case c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
 			return s[:i], nil
-		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t[{,", s[i-1]) >= 0):
+		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t[{,", s[i-1]) >= 0 || afterQuotedKey(s, i)):
 			quote = c
 		}
 	}
 	return s, nil
+}
+
+// afterQuotedKey reports whether s[i] follows the ':' of a quoted key, as
+// in ["key":"value"], where a quoted value may start without a space.
+func afterQuotedKey(s string, i int) bool {
+	return i >= 2 && s[i-1] == ':' && (s[i-2] == '"' || s[i-2] == '\'')
 }
 
 func (p *parser) peek() *line {
@@ -300,7 +319,7 @@ func (p *parser) mapping(indent int) (*Node, error) {
 			return nil, &Error{l.num, "expected a map key"}
 		}
 		quoted := l.text[0] == '"' || l.text[0] == '\''
-		if seen[key] {
+		if seen[key] && !p.dupes {
 			return nil, &Error{l.num, fmt.Sprintf("duplicate key %q", key)}
 		}
 		seen[key] = true
@@ -383,7 +402,7 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 			text += " " + l.text
 			p.pos++
 		}
-		f := &flow{s: text, line: num}
+		f := &flow{s: text, line: num, dupes: p.dupes}
 		n, err := f.parse()
 		if err != nil {
 			return nil, err
@@ -524,6 +543,7 @@ type flow struct {
 	i     int
 	line  int
 	depth int
+	dupes bool
 }
 
 func (f *flow) space() {
@@ -559,7 +579,19 @@ func (f *flow) parse() (*Node, error) {
 			}
 			f.space()
 			if f.i < len(f.s) && f.s[f.i] == ':' {
-				return nil, f.err("maps inside flow lists are not supported")
+				// "[key: value]": a map of one entry.
+				if item.Kind != Scalar {
+					return nil, f.err("complex keys are not supported")
+				}
+				if item.Value == "" && !item.Quoted {
+					return nil, f.err("expected a key before ':' in flow list")
+				}
+				f.i++
+				v, err := f.pairValue()
+				if err != nil {
+					return nil, err
+				}
+				item = &Node{Kind: Map, Line: f.line, Entries: []Entry{{Key: item.Value, Line: f.line, Value: v, KeyQuoted: item.Quoted}}}
 			}
 			n.Items = append(n.Items, item)
 			if err := f.separator(']'); err != nil {
@@ -582,18 +614,15 @@ func (f *flow) parse() (*Node, error) {
 			if k.Kind != Scalar {
 				return nil, f.err("flow map keys must be scalars")
 			}
-			if n.Get(k.Value) != nil {
+			if n.Get(k.Value) != nil && !f.dupes {
 				return nil, f.err(fmt.Sprintf("duplicate key %q", k.Value))
 			}
 			f.space()
 			v := &Node{Kind: Scalar, Line: f.line}
 			if f.i < len(f.s) && f.s[f.i] == ':' {
 				f.i++
-				f.space()
-				if f.i < len(f.s) && f.s[f.i] != ',' && f.s[f.i] != '}' {
-					if v, err = f.parse(); err != nil {
-						return nil, err
-					}
+				if v, err = f.pairValue(); err != nil {
+					return nil, err
 				}
 			}
 			n.Entries = append(n.Entries, Entry{Key: k.Value, Line: f.line, Value: v, KeyQuoted: k.Quoted})
@@ -612,8 +641,22 @@ func (f *flow) parse() (*Node, error) {
 		}
 		f.i += end
 		return &Node{Kind: Scalar, Line: f.line, Value: v, Quoted: true}, nil
-	case '&', '*', '!', '|', '>', ',', ']', '}':
+	case '&':
+		return nil, f.err("anchors are not supported")
+	case '*':
+		return nil, f.err("aliases are not supported")
+	case '!':
+		return nil, f.err("tags are not supported")
+	case '|', '>', ',', ']', '}', '@', '`', '%':
+		// '@', '`' and '%' are indicators no plain scalar starts with.
 		return nil, f.err(fmt.Sprintf("unexpected %q in flow collection", f.s[f.i]))
+	case '-':
+		if f.i+1 == len(f.s) || f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t' {
+			return nil, f.err("unexpected list item in flow collection")
+		}
+	}
+	if f.s[f.i] == '?' && f.i+1 < len(f.s) && (f.s[f.i+1] == ' ' || f.s[f.i+1] == '\t') {
+		return nil, f.err("complex keys are not supported")
 	}
 	// Plain scalar: ends at , ] } or at ':' followed by space or a delimiter.
 	start := f.i
@@ -628,6 +671,16 @@ func (f *flow) parse() (*Node, error) {
 		f.i++
 	}
 	return &Node{Kind: Scalar, Line: f.line, Value: strings.TrimRight(f.s[start:f.i], " \t")}, nil
+}
+
+// pairValue parses the value after the ':' of a flow map entry: a null
+// when the entry ends there.
+func (f *flow) pairValue() (*Node, error) {
+	f.space()
+	if f.i < len(f.s) && f.s[f.i] != ',' && f.s[f.i] != '}' && f.s[f.i] != ']' {
+		return f.parse()
+	}
+	return &Node{Kind: Scalar, Line: f.line}, nil
 }
 
 func (f *flow) separator(closer byte) error {

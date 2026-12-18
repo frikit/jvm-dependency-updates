@@ -341,9 +341,16 @@ func (r *fromfileRequest) read(root string) (string, bool, error) {
 // float when it reads as one (serde_yaml 0.9 visit_untagged_scalar), and a
 // null anywhere fails the file, as Val has no null. Without (a list of
 // strings) every YAML scalar is a string (serde_yaml deserialize_str).
+// A key that repeats in a map takes the last value, as serde fills a
+// HashMap, but every value is read: a null or a value Pants refuses under
+// a key that a later entry replaces still fails the file (checked with
+// Pants 2.33.2).
 func deserialize(path, content string, typed bool) (fileValue, error) {
 	bad := func() (fileValue, error) {
 		return fileValue{}, fmt.Errorf(stopPrefix+"@%s is not valid %s", path, strings.ToUpper(fileType(path)))
+	}
+	null := func() (fileValue, error) {
+		return fileValue{}, fmt.Errorf(stopPrefix+"@%s holds a null, which Pants does not read", path)
 	}
 	switch fileType(path) {
 	case "json":
@@ -351,9 +358,12 @@ func deserialize(path, content string, typed bool) (fileValue, error) {
 		if json.Unmarshal([]byte(content), &v) != nil {
 			return bad()
 		}
+		if typed && jsonNull(content) {
+			return null()
+		}
 		return jsonValue(v), nil
 	case "yaml":
-		n, err := yamlite.Parse([]byte(content))
+		n, err := yamlite.ParseWith([]byte(content), yamlite.Options{DuplicateKeys: true})
 		var ye *yamlite.Error
 		if errors.As(err, &ye) && ye.Unsupported() && !strings.HasPrefix(ye.Msg, "multiple documents") {
 			// serde_yaml reads these (anchors, aliases, tags, ...); jvmup
@@ -376,6 +386,21 @@ func deserialize(path, content string, typed bool) (fileValue, error) {
 			return bad()
 		}
 		return tomlTree(m), nil
+	}
+}
+
+// jsonNull reports whether a valid JSON document holds a null anywhere,
+// also under a key that a later entry replaces.
+func jsonNull(content string) bool {
+	d := json.NewDecoder(strings.NewReader(content))
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return false
+		}
+		if t == nil {
+			return true
+		}
 	}
 }
 
@@ -442,12 +467,14 @@ func yamlNull(v string) bool {
 
 // yamlRefused says where serde_yaml 0.9 fails to read a typed YAML file
 // as Pants' Val (fromfile.rs read_value_from_file: a map of the untagged
-// Val), "" when it does not; checked with Pants 2.33.2. A key of a map
-// below the top-level one must be a string: Val's dict has string keys,
-// and an unquoted null, boolean or number is none (the top-level map's
-// keys are read as strings). An unquoted integer past 64 bits that fits in
-// 128 fails too: serde_yaml hands it on as an i128 or u128, which serde's
-// untagged enums do not take (beyond 128 bits it is a float).
+// Val), "" when it does not; checked with Pants 2.33.2. A null fails, as
+// Val has none. A key of a map below the top-level one must be a string:
+// Val's dict has string keys, and an unquoted null, boolean or number is
+// none (the top-level map's keys are read as strings). An unquoted integer
+// past 64 bits that fits in 128 fails too: serde_yaml hands it on as an
+// i128 or u128, which serde's untagged enums do not take (beyond 128 bits
+// it is a float). Every entry of a repeated key is checked, as serde reads
+// each value before the last replaces it.
 func yamlRefused(n *yamlite.Node, top bool) string {
 	switch {
 	case n == nil:
@@ -466,6 +493,8 @@ func yamlRefused(n *yamlite.Node, top bool) string {
 				return why
 			}
 		}
+	case !n.Quoted && yamlNull(n.Value):
+		return "holds a null"
 	case !n.Quoted:
 		if i, ok := yamlIntValue(n.Value); ok && (i.Cmp(maxUint64) > 0 || i.Cmp(minInt64) < 0) {
 			return fmt.Sprintf("has an integer past 64 bits at line %d", n.Line)
@@ -593,23 +622,6 @@ func (v fileValue) isFalsy() bool {
 	return v.falsy
 }
 
-// hasNull reports whether v holds a null anywhere.
-func hasNull(v fileValue) bool {
-	switch v.kind {
-	case 'n':
-		return true
-	case 'l':
-		return slices.ContainsFunc(v.list, hasNull)
-	case 'd':
-		for _, it := range v.dict {
-			if hasNull(it) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // tomlTree rebuilds the tables of a TOML document.
 func tomlTree(m map[string]tomlValue) fileValue {
 	root := fileValue{kind: 'd', dict: map[string]fileValue{}}
@@ -681,10 +693,6 @@ func (r *fromfileRequest) value(root string) (fileValue, bool, error) {
 	}
 	if r.hasTrail && fileType(r.path) != "" {
 		v, err := deserialize(r.path, content, true)
-		if err == nil && hasNull(v) {
-			// serde fails the whole file: no Val variant takes a null.
-			err = fmt.Errorf(stopPrefix+"@%s holds a null, which Pants does not read", r.path)
-		}
 		if err == nil {
 			v, err = r.follow(v)
 		}
