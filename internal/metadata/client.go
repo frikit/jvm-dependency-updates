@@ -325,6 +325,13 @@ func (c *Client) init() {
 		// The request's own wire: a retry may have switched it (UTF-8
 		// after a challenge that asked for it).
 		w := c.requestWire(req.Context())
+		// Maven's native transport decides on the Location before it
+		// counts the redirect (#167).
+		if rc, ok := req.Context().Value(repoCtxKey{}).(model.Repository); ok {
+			if err := w.resolverRedirect(req, via, rc.URL); err != nil {
+				return err
+			}
+		}
 		if w.limitsRedirects && len(via)+priorRedirects(req.Context()) > w.maxRedirects {
 			restoreStatus(req.Response)
 			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
@@ -1482,6 +1489,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		ctx = withJDKHops(ctx)
 	}
 	w := c.wire.forRepository(repo)
+	if w.refuse != nil {
+		return nil, "", w.refuse
+	}
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none
 	// (extract.MoveUserinfo keeps it in the build's credentials), but a

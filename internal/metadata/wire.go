@@ -137,7 +137,24 @@ type wire struct {
 	// server's <httpConfiguration> asks for usePreemptive
 	// (server.wagonPreemptive) (#167).
 	wagonAuth bool
+	// redirects is the redirect mode of maven-resolver's native transport
+	// for the repository, noDowngrade that it does not follow a redirect
+	// from https to another scheme, and refuse why it reads no repository
+	// at all (resolverRedirects) (#167).
+	redirects   redirectMode
+	noDowngrade bool
+	refuse      error
 }
+
+// redirectMode is which redirects maven-resolver follows
+// (ConfigurationProperties.RedirectMode).
+type redirectMode int
+
+const (
+	redirectAny redirectMode = iota
+	redirectNone
+	redirectSameAuthority
+)
 
 // challengeReader is how a tool reads the challenges of a 401 or a 407
 // for Basic authentication.
@@ -607,7 +624,147 @@ func (w wire) forRepo(id string) wire {
 			}
 		}
 	}
+	var downgrade bool
+	w.redirects, downgrade, w.refuse = resolverRedirects(m.version, m.props, id)
+	w.noDowngrade = !downgrade
 	return w
+}
+
+// resolverRedirects returns which redirects the native transport of Maven
+// v ("" if not known, taken as the latest) follows for repository id, as
+// its maven-resolver reads its options (from the sources of resolver
+// 1.9.22 to 1.9.27 and 2.0.13 to 2.0.27; observed with Maven 3.9.9,
+// 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7 through a logging server,
+// over TLS for https):
+//
+//   - followRedirects, true unless set (aether.connector.http.followRedirects
+//     from resolver 1.9.23, Maven 3.9.10; aether.transport.apache.followRedirects
+//     in resolver 2), for the repository or for all, the first set read as
+//     Boolean.parseBoolean ("TRUE" is true, "yes" false): false follows
+//     none, and the 3xx fails the request;
+//   - followInsecureRedirects (aether.transport.apache.followInsecureRedirects,
+//     from resolver 2.0.23: Maven 4.0.0-rc-7, 3.10.0), false unless set: a
+//     redirect from https to another scheme fails the request;
+//   - from resolver 2.0.25 (Maven 3.10.1) aether.transport.http.redirectMode
+//     (NONE, SAME_AUTHORITY or ANY, in any case) wins over followRedirects,
+//     and aether.transport.http.followInsecureRedirect over the 2.0.23 name;
+//     SAME_AUTHORITY follows a redirect only to the repository URL's host,
+//     port and userinfo; another value reads no repository at all
+//     ("Cannot access ... using the available connector factories").
+//
+// Resolver 1.9 and Maven before 3.9.10 follow every redirect.
+func resolverRedirects(v string, props map[string]string, id string) (redirectMode, bool, error) {
+	at := func(min string) bool { return v == "" || version.Compare(v, min) >= 0 }
+	// get returns the first of keys that is set, each for the repository
+	// first.
+	get := func(keys ...string) (string, bool) {
+		for _, k := range keys {
+			for _, key := range []string{k + "." + id, k} {
+				if key == k+"." && id == "" {
+					continue
+				}
+				if value, ok := props[key]; ok {
+					return value, true
+				}
+			}
+		}
+		return "", false
+	}
+	maven4 := at("4.0.0-alpha-1")
+	follow := "aether.transport.apache.followRedirects"
+	switch {
+	case !maven4 && !at("3.9.10"):
+		return redirectAny, true, nil
+	case !maven4 && !at("3.10.0"):
+		follow = "aether.connector.http.followRedirects"
+	}
+	mode := redirectAny
+	if f, ok := get(follow); ok && !strings.EqualFold(f, "true") {
+		mode = redirectNone
+	}
+	// followInsecureRedirects is new in resolver 2.0.23 (Maven 4.0.0-rc-7)
+	// and 2.0.24 (Maven 3.10.0).
+	if !maven4 && !at("3.10.0") || maven4 && v != "" && version.Compare(v, "4.0.0-rc-7") < 0 {
+		return mode, true, nil
+	}
+	newNames := !maven4 && at("3.10.1") || maven4 && (v == "" || version.Compare(v, "4.0.0-rc-7") > 0)
+	if !newNames {
+		f, ok := get("aether.transport.apache.followInsecureRedirects")
+		return mode, ok && strings.EqualFold(f, "true"), nil
+	}
+	f, ok := get("aether.transport.http.followInsecureRedirect", "aether.transport.apache.followInsecureRedirects")
+	insecure := ok && strings.EqualFold(f, "true")
+	if m, ok := get("aether.transport.http.redirectMode"); ok {
+		switch strings.ToUpper(m) {
+		case "NONE":
+			mode = redirectNone
+		case "SAME_AUTHORITY":
+			mode = redirectSameAuthority
+		case "ANY":
+			mode = redirectAny
+		default:
+			return mode, insecure, fmt.Errorf("not sent: Maven reads no repository with aether.transport.http.redirectMode %q, which is not NONE, SAME_AUTHORITY or ANY", m)
+		}
+	}
+	return mode, insecure, nil
+}
+
+// resolverRedirect returns why Maven's native transport does not follow
+// the redirect to req, the next request after via, for the repository
+// whose URL is repoURL (redirects, noDowngrade); nil when it follows it.
+// It checks the Location as written, before its count of redirects
+// (ResolverRedirectStrategy.isRedirected, then RedirectExec in HttpClient
+// 4.5.14) (#167).
+func (w wire) resolverRedirect(req *http.Request, via []*http.Request, repoURL string) error {
+	if w.redirects == redirectAny && !w.noDowngrade {
+		return nil
+	}
+	loc := req.URL
+	if req.Response != nil {
+		if l, err := url.Parse(req.Response.Header.Get("Location")); err == nil {
+			loc = l
+		}
+	}
+	switch w.redirects {
+	case redirectNone:
+		return errors.New("redirect not followed: Maven follows none for this repository (its resolver's followRedirects is false or redirectMode NONE), and fails on the redirect")
+	case redirectSameAuthority:
+		// The Location resolved against the repository's URL, not the
+		// URL that answered (ResolverRedirectStrategy in resolver 2.0.25
+		// to 2.0.27).
+		if base, err := url.Parse(repoURL); err == nil && !sameAuthority(base, base.ResolveReference(loc)) {
+			return errors.New("redirect not followed: Maven follows a redirect only to the repository's own host and port (redirectMode SAME_AUTHORITY)")
+		}
+	}
+	if w.noDowngrade && loc.Scheme != "" && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(loc.Scheme, "https") {
+		return errors.New("redirect not followed: Maven does not follow a redirect from https to " + strings.ToLower(loc.Scheme) + " unless its resolver's followInsecureRedirect is true")
+	}
+	return nil
+}
+
+// sameAuthority reports whether a and b have the same host, in any case,
+// port (80 or 443 when it is not written) and userinfo, as
+// TransporterUtils.isSameAuthority of maven-resolver 2.0.25 compares them.
+func sameAuthority(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			return "443"
+		case "http":
+			return "80"
+		}
+		return ""
+	}
+	info := func(u *url.URL) string {
+		if u.User == nil {
+			return ""
+		}
+		return u.User.String()
+	}
+	return a.Hostname() != "" && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b) && strings.EqualFold(info(a), info(b))
 }
 
 // forRepository returns the encoding for repo: forRepo, and Ivy's when the

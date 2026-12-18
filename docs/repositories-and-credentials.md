@@ -2256,6 +2256,25 @@ Observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
 3.10.3 and 4.0.0-rc-7 ("Maximum redirects (50) exceeded"), the options
 with 3.9.16 and 3.10.3, and Gradle 9.9.4.
 
+Maven's native transport also reads which redirects it follows at all,
+each option for all repositories or, with `.<id>` added, for one, which
+wins; the lookup fails where Maven fails:
+
+| Option | Maven | Effect |
+|---|---|---|
+| `aether.connector.http.followRedirects` | 3.9.10 and later 3.9 | `false` (anything but `true`, in any case) follows none: Maven fails on the 3xx |
+| `aether.transport.apache.followRedirects` | 3.10 and 4 | the same |
+| `aether.transport.apache.followInsecureRedirects` | 3.10.0, 4.0.0-rc-7, and later as the fallback of the next name | unless `true`, a redirect from `https` to `http` fails the request, also with no option set |
+| `aether.transport.http.followInsecureRedirect` | 3.10.1 and later, Maven 4 after rc-7 | the same, and wins over the name above |
+| `aether.transport.http.redirectMode` | 3.10.1 and later, Maven 4 after rc-7 | `NONE` (follows none), `SAME_AUTHORITY` (only to the host, port and userinfo of the repository's URL, against which a relative `Location` is read) or `ANY`, in any case; it wins over `followRedirects`. Another value makes Maven read no repository at all ("Cannot access ... using the available connector factories"), and jvmup sends nothing |
+
+Maven 3.9.0 to 3.9.9 and Wagon follow every redirect, also from `https`
+to `http`. Observed through a logging server, over TLS for `https`, with
+Maven 3.9.9, 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7; the keys and
+their defaults are from the sources of maven-resolver 1.9.22 to 1.9.27
+and 2.0.13 to 2.0.27 (2.0.24 in 3.10.0, 2.0.25 in 3.10.1, 2.0.27 in
+3.10.3, 2.0.23 in rc-7).
+
 ### Userinfo in repository URLs
 
 URLs are removed from error messages, and IDs never contain userinfo, so
