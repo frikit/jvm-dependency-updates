@@ -3448,8 +3448,9 @@ and Gradle 9.9.4 against a local server):
   accepted at a scheme, host and port (an answer other than 401), a later
   redirect whose `Location` has userinfo for it sends that userinfo with
   the first request, without waiting for the 401; Maven 3.9 does this for
-  the whole build, Maven 3.10 per repository. A 401 to it forgets the
-  host. The userinfo itself is not kept: a `Location` without one gets
+  the whole build, Maven 3.10 per repository (its ID and URL). A 401 to
+  it forgets the host, and whatever the answer, it is reported as the
+  answer to that userinfo. The userinfo itself is not kept: a `Location` without one gets
   nothing there.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
@@ -3481,11 +3482,17 @@ server):
   parse (a space in the path) fails the lookup (`failed to parse the
   Location header of a redirect`), and so does a redirect back to a URL an
   earlier redirect of the request went to, userinfo and fragment
-  compared too, an empty `Location` included (`circular redirect`).
+  compared too, an empty `Location` included (`circular redirect`). A
+  `Location` whose authority has more than one `@`
+  (`http://user:pw@a.example@host/`) names no host it can reach (the
+  userinfo ends at the first `@`), and fails the lookup too (`names no
+  host`; observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and Ivy
+  2.6.0).
 * Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
   reads the last field and resolves it as `java.net.URL` does: `?t=x` goes
   to `/g/a/?t=x`, an empty `Location` to the same URL again until too many
-  redirects, and a path that starts with `/` keeps its dot segments. It
+  redirects, and a path that starts with `/` keeps its dot segments; one
+  whose authority has more than one `@` names no host there. It
   follows a `Location` with a space and sends it unescaped, and sends bytes
   beyond US-ASCII unescaped as UTF-8 (each read as an ISO-8859-1
   character); jvmup sends both percent-encoded (`%20`, `%C3%83%C2%A9`),

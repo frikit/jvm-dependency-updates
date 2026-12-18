@@ -143,7 +143,9 @@ func httpClientTarget(u *url.URL, loc string) (to *url.URL, key string, err erro
 	var resolved string
 	switch {
 	case loc == "":
-		return &base, base.String(), nil
+		// u itself, written as any other target, so that its key compares
+		// as java.net.URI does (the host's case aside).
+		resolved = base.String()
 	case strings.HasPrefix(loc, "?"):
 		base.RawQuery, base.ForceQuery = "", false
 		resolved = base.String() + loc
@@ -153,6 +155,14 @@ func httpClientTarget(u *url.URL, loc string) (to *url.URL, key string, err erro
 	r := splitJavaURI(resolved)
 	if !r.hasAuthority || r.opaque {
 		return nil, "", errLocationUnparsable
+	}
+	// java.net.URI takes the userinfo up to the first @, so with another
+	// @ the host HttpClient connects to is the rest, a.example@host, which
+	// does not resolve (observed with Maven 3.10.3 and Ivy 2.6.0 over
+	// HttpClient: UnknownHostException; Maven 3.8.8 and Gradle 9.9.4 fail
+	// the transfer too, with no request to host) (#161).
+	if strings.Count(r.authority, "@") > 1 {
+		return nil, "", errLocationNoHost
 	}
 	var b strings.Builder
 	b.WriteString(strings.ToLower(r.scheme))
@@ -178,10 +188,10 @@ func httpClientTarget(u *url.URL, loc string) (to *url.URL, key string, err erro
 	return to, key, nil
 }
 
-// cutUserinfo splits authority at its last @, as java.net.URI takes the
+// cutUserinfo splits authority at its first @, as java.net.URI takes the
 // userinfo of a server-based authority.
 func cutUserinfo(authority string) (userinfo, host string, ok bool) {
-	i := strings.LastIndexByte(authority, '@')
+	i := strings.IndexByte(authority, '@')
 	if i < 0 {
 		return "", authority, false
 	}
@@ -268,6 +278,17 @@ func urlConnectionTarget(u *url.URL, loc string) (*url.URL, error) {
 		resolved = javaURLResolve(&base, loc)
 	} else if i := strings.IndexByte(resolved, '#'); i >= 0 {
 		resolved = resolved[:i]
+	}
+	// java.net.URL takes an authority with more than one @ for one without
+	// a host, where net/url takes the host after the last (observed with
+	// Ivy 2.6.0 over the JDK 21: no request reaches that host) (#161).
+	if _, rest, ok := strings.Cut(resolved, "://"); ok {
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			rest = rest[:i]
+		}
+		if strings.Count(rest, "@") > 1 {
+			return nil, errLocationNoHost
+		}
 	}
 	to, err := url.Parse(javaASCII(resolved))
 	if err != nil {

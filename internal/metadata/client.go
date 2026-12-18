@@ -139,11 +139,12 @@ type Client struct {
 	// (mixedRoutes).
 	mixedOnce sync.Once
 	mixed     []mixedResolver
-	// locKept holds the userinfo of redirects' Locations by repository ID,
-	// and locAccepted the scopes and hosts where one was accepted, for the
-	// tools that keep them through the build (locationKeep).
+	// locKept holds the userinfo of redirects' Locations by repository
+	// (repoKey), and locAccepted the scopes and hosts where one was
+	// accepted, for the tools that keep them through the build
+	// (locationKeep).
 	locMu       sync.Mutex
-	locKept     map[string]*locationCreds
+	locKept     map[repoID]*locationCreds
 	locAccepted map[string]bool
 }
 
@@ -1423,15 +1424,18 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			u, cred, note = at, fromLocation, ""
 			fromLocation, at, ok = locationChallenge(w, resp, u, locations)
 		}
+		// The answer of a later host, which the Location's userinfo
+		// accepted where it went never reached: not theirs (#161).
+		if last := effectiveURL(resp, u); !sameOrigin(last, u) && resp.Request != nil && resp.Request.Header.Get("Authorization") == "" {
+			u, cred, note = last, server{}, ""
+		}
 		return c.answered(ctx, w, repo, u, resp, cred, note)
 	}
 	// A Location's userinfo that went at once (preemptLocation): a 401
-	// rejects it (#161).
+	// rejects it, and the answer is theirs whatever it is (#161).
 	if fromLocation, at, ok := locations.preemptedFor(resp, u); ok {
 		c.noteLocationAuth(w, repo, at, resp.StatusCode)
-		if resp.StatusCode == http.StatusUnauthorized {
-			return c.answered(ctx, w, repo, at, resp, fromLocation, "")
-		}
+		return c.answered(ctx, w, repo, at, resp, fromLocation, "")
 	}
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:

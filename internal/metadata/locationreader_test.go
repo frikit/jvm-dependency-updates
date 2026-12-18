@@ -268,6 +268,44 @@ func TestHTTPClientTarget(t *testing.T) {
 			t.Errorf("%q: %v %v, want an error", loc, to, err)
 		}
 	}
+	// java.net.URI ends the userinfo at the first @: HttpClient connects
+	// to a.example@host, which does not resolve.
+	if to, _, err := httpClientTarget(u, "http://user:pw@a.example@127.0.0.1:2/m.xml"); !errors.Is(err, errLocationNoHost) {
+		t.Errorf("two @: %v %v, want no host", to, err)
+	}
+}
+
+// The key of each target compares as java.net.URI.equals does, an empty
+// Location's too (#161).
+func TestHTTPClientTargetKey(t *testing.T) {
+	u, _ := url.Parse("http://LOCALHOST:1/x/g/a/maven-metadata.xml")
+	key := func(loc string) string {
+		t.Helper()
+		_, k, err := httpClientTarget(u, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	same := [][2]string{
+		{"", "/x/g/a/maven-metadata.xml"},
+		{"", "http://localhost:1/x/g/a/maven-metadata.xml"},
+		{"/x/g/a/maven-metadata.xml", "/x/g/a/./maven-metadata.xml"},
+	}
+	for _, p := range same {
+		if a, b := key(p[0]), key(p[1]); a != b {
+			t.Errorf("%q: %q, %q: %q; want the same", p[0], a, p[1], b)
+		}
+	}
+	differ := [][2]string{
+		{"/x/g/a/maven-metadata.xml", "/x/g/a/maven-metadata.xml#f"},
+		{"/x/g/a/maven-metadata.xml", "http://u:p@localhost:1/x/g/a/maven-metadata.xml"},
+	}
+	for _, p := range differ {
+		if a, b := key(p[0]), key(p[1]); a == b {
+			t.Errorf("%q and %q: both %q", p[0], p[1], a)
+		}
+	}
 }
 
 // The JDK's HttpURLConnection takes a Location with a scheme as written and
@@ -290,6 +328,12 @@ func TestURLConnectionTarget(t *testing.T) {
 		to, err := urlConnectionTarget(u, tc.loc)
 		if err != nil || to.String() != tc.want {
 			t.Errorf("%q: %v %v, want %q", tc.loc, to, err, tc.want)
+		}
+	}
+	// java.net.URL finds no host in an authority with two @.
+	for _, loc := range []string{"http://user:pw@a.example@127.0.0.1:2/m.xml", "//u@a@127.0.0.1:2/m.xml"} {
+		if to, err := urlConnectionTarget(u, loc); !errors.Is(err, errLocationNoHost) {
+			t.Errorf("%q: %v %v, want no host", loc, to, err)
 		}
 	}
 }
@@ -360,9 +404,11 @@ func TestRedirectLocationAsTheTool(t *testing.T) {
 		"sp": {"/sp ace/{rest}"},
 		"rp": {"/\xc3\xa9/{rest}"},
 		"rl": {"/\xe9/{rest}"},
+		"ua": {"http://user:pw@a.example@{b}/auth/{rest}"},
 	})
 	const circular = "metadata request failed: circular redirect: the Location of a redirect names a URL an earlier redirect went to"
 	const unparsable = "metadata request failed: failed to parse the Location header of a redirect"
+	const noHost = "metadata request failed: the Location header of a redirect names no host (more than one @ in its authority)"
 	type want struct {
 		seen []string
 		err  string
@@ -379,9 +425,11 @@ func TestRedirectLocationAsTheTool(t *testing.T) {
 			"sp": {err: unparsable},
 			"rp": {seen: []string{"a /%C3%A9/g/a/maven-metadata.xml"}},
 			"rl": {seen: []string{"a /%EF%BF%BD/g/a/maven-metadata.xml"}},
+			"ua": {err: noHost},
 		}},
 		{tool: "gradle", version: "9.9.4", want: map[string]want{
 			"ml": {seen: []string{"a /first/g/a/maven-metadata.xml"}},
+			"ua": {err: noHost},
 			"em": {err: circular},
 			"sp": {err: unparsable},
 		}},
@@ -393,6 +441,7 @@ func TestRedirectLocationAsTheTool(t *testing.T) {
 			"sp": {seen: []string{"a /sp%20ace/g/a/maven-metadata.xml"}},
 			"rp": {seen: []string{"a /%C3%83%C2%A9/g/a/maven-metadata.xml"}},
 			"rl": {seen: []string{"a /%C3%A9/g/a/maven-metadata.xml"}},
+			"ua": {err: noHost},
 		}},
 		{tool: "ant", client: model.ClientIvyHTTPClient, want: map[string]want{
 			"rq": {seen: []string{"a /rq/g/a/maven-metadata.xml?t=x"}},
@@ -485,6 +534,99 @@ func TestLocationUserinfoRawBytes(t *testing.T) {
 	}
 }
 
+// locationHosts is three hosts, a, b and c, that log every request as
+// host request-target authorization. A lookup of group p, bare, sh, u2 or
+// toc in a repository /<repo>/ on any of them is redirected to /auth/ on b
+// (on the same host for sh), the Location with userinfo tok:pw (tok2 and a
+// password with bytes beyond US-ASCII for u2; none for bare). /auth/ asks
+// for Basic authentication of a request without it; with it, b answers
+// as answer says ("" for the metadata, a 404 for artifact missing), and
+// redirects group toc on to c, which asks for it again.
+type locationHosts struct {
+	a, b, c *httptest.Server
+	mu      sync.Mutex
+	got     []string
+	answer  int
+}
+
+func newLocationHosts(t *testing.T) *locationHosts {
+	t.Helper()
+	h := &locationHosts{}
+	handler := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Get("Authorization")
+			h.mu.Lock()
+			h.got = append(h.got, strings.TrimSpace(name+" "+r.RequestURI+" "+auth))
+			answer := h.answer
+			h.mu.Unlock()
+			bHost := strings.TrimPrefix(h.b.URL, "http://")
+			segs := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+			if len(segs) == 4 && segs[0] != "auth" {
+				rest := "/auth/" + strings.Join(segs[1:], "/")
+				loc := map[string]string{
+					"p":    "http://tok:pw@" + bHost + rest,
+					"toc":  "http://tok:pw@" + bHost + rest,
+					"bare": "http://" + bHost + rest,
+					"sh":   "http://tok:pw@" + r.Host + rest,
+					"u2":   "http://tok2:s\xc3\xa9cr\xc3\xa8tpw%C3%A9@" + bHost + rest,
+				}[segs[1]]
+				if loc != "" {
+					w.Header()["Location"] = []string{loc}
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+			}
+			if slices.Contains(segs, "auth") {
+				switch {
+				case auth == "" || name == "c":
+					w.Header().Set("WWW-Authenticate", `Basic realm="r161"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case answer != 0:
+					w.WriteHeader(answer)
+					return
+				case slices.Contains(segs, "missing"):
+					w.WriteHeader(http.StatusNotFound)
+					return
+				case name == "b" && segs[1] == "toc":
+					w.Header().Set("Location", h.c.URL+r.URL.Path)
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+			}
+			fmt.Fprint(w, fixture)
+		}
+	}
+	h.a = httptest.NewServer(handler("a"))
+	h.b = httptest.NewServer(handler("b"))
+	h.c = httptest.NewServer(handler("c"))
+	t.Cleanup(h.a.Close)
+	t.Cleanup(h.b.Close)
+	t.Cleanup(h.c.Close)
+	return h
+}
+
+// seen returns the requests logged since the last call, those of host
+// only unless host is "".
+func (h *locationHosts) seen(host string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, r := range h.got {
+		if host == "" || strings.HasPrefix(r, host+" ") {
+			out = append(out, r)
+		}
+	}
+	h.got = nil
+	return out
+}
+
+func (h *locationHosts) setAnswer(status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.answer = status
+}
+
 // Within one build, Maven's native transport sends a Location's userinfo
 // at once to a host where one was accepted, for the whole build in 3.9
 // and per repository in 3.10, Maven 3.8 never; Gradle answers each later
@@ -492,53 +634,62 @@ func TestLocationUserinfoRawBytes(t *testing.T) {
 // Location gave it there, a redirect without one or a request to the
 // repository itself included, and never sends it at once (observed with
 // Maven 3.8.8, 3.9.11 and 3.10.3 and Gradle 9.9.4 against a logging
-// server) (#161).
+// server). A repository is its ID and URL: two without an ID are two
+// (#161).
 func TestLocationUserinfoWithinBuild(t *testing.T) {
 	clearProxyEnv(t)
-	a, b, seen := locationCaseServer(t, map[string][]string{
-		"p":    {"http://tok:pw@{b}/auth/{rest}"},
-		"bare": {"http://{b}/auth/{rest}"},
-	})
+	h := newLocationHosts(t)
 	tok := basicBytes("tok:pw")
-	type lookup struct{ repo, url string }
-	r1 := func(path string) lookup { return lookup{"r1", a.URL + path} }
-	r2 := func(path string) lookup { return lookup{"r2", a.URL + path} }
+	type lookup struct{ id, url, group, artifact string }
+	r1 := func(group, artifact string) lookup { return lookup{"r1", h.a.URL + "/r1/", group, artifact} }
+	r2 := func(group, artifact string) lookup { return lookup{"r2", h.a.URL + "/r2/", group, artifact} }
+	r3 := func(group, artifact string) lookup { return lookup{"", h.a.URL + "/r3/", group, artifact} }
+	r4 := func(group, artifact string) lookup { return lookup{"", h.a.URL + "/r4/", group, artifact} }
+	rb := func(group, artifact string) lookup { return lookup{"rb", h.b.URL + "/rb/", group, artifact} }
 	for _, tc := range []struct {
 		name, tool, version string
 		lookups             []lookup
 		want                []string
 	}{
-		{"maven3.10.3", "maven", "3.10.3", []lookup{r1("/p/"), r1("/p/x/"), r2("/p/"), r1("/bare/")}, []string{
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/x/g/a/maven-metadata.xml " + tok,
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/g/a/maven-metadata.xml",
+		{"maven3.10.3", "maven", "3.10.3", []lookup{r1("p", "a"), r1("p", "b"), r2("p", "a"), r1("bare", "a"), r3("p", "a"), r4("p", "a")}, []string{
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/p/b/maven-metadata.xml " + tok,
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/bare/a/maven-metadata.xml",
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
 		}},
-		{"maven3.9.11", "maven", "3.9.11", []lookup{r1("/p/"), r2("/p/"), r1("/bare/")}, []string{
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/g/a/maven-metadata.xml",
+		{"maven3.9.11", "maven", "3.9.11", []lookup{r1("p", "a"), r2("p", "a"), r1("bare", "a")}, []string{
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/bare/a/maven-metadata.xml",
 		}},
-		{"maven3.8.8", "maven", "3.8.8", []lookup{r1("/p/"), r1("/p/x/")}, []string{
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/x/g/a/maven-metadata.xml", "b /auth/x/g/a/maven-metadata.xml " + tok,
+		{"maven3.8.8", "maven", "3.8.8", []lookup{r1("p", "a"), r1("p", "b")}, []string{
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/p/b/maven-metadata.xml", "b /auth/p/b/maven-metadata.xml " + tok,
 		}},
-		{"maven-wagon", "maven", "3.10.3-wagon", []lookup{r1("/p/"), r1("/p/x/")}, []string{
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/x/g/a/maven-metadata.xml", "b /auth/x/g/a/maven-metadata.xml " + tok,
+		{"maven-wagon", "maven", "3.10.3-wagon", []lookup{r1("p", "a"), r1("p", "b")}, []string{
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/p/b/maven-metadata.xml", "b /auth/p/b/maven-metadata.xml " + tok,
 		}},
-		{"gradle", "gradle", "9.9.4", []lookup{r1("/p/"), r1("/p/x/"), r1("/bare/"), r2("/bare/"), {"r1", b.URL + "/auth/y/"}}, []string{
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/x/g/a/maven-metadata.xml", "b /auth/x/g/a/maven-metadata.xml " + tok,
-			"b /auth/g/a/maven-metadata.xml", "b /auth/g/a/maven-metadata.xml " + tok,
-			"b /auth/g/a/maven-metadata.xml",
-			"b /auth/y/g/a/maven-metadata.xml", "b /auth/y/g/a/maven-metadata.xml " + tok,
+		{"gradle", "gradle", "9.9.4", []lookup{r1("p", "a"), r1("p", "b"), r1("bare", "a"), r2("bare", "a"), r3("p", "a"), r4("bare", "a")}, []string{
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/p/b/maven-metadata.xml", "b /auth/p/b/maven-metadata.xml " + tok,
+			"b /auth/bare/a/maven-metadata.xml", "b /auth/bare/a/maven-metadata.xml " + tok,
+			"b /auth/bare/a/maven-metadata.xml",
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /auth/bare/a/maven-metadata.xml",
+		}},
+		{"gradle-direct", "gradle", "9.9.4", []lookup{rb("p", "a"), rb("auth", "x")}, []string{
+			"b /rb/p/a/maven-metadata.xml",
+			"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+			"b /rb/auth/x/maven-metadata.xml", "b /rb/auth/x/maven-metadata.xml " + tok,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
-			seen()
+			h.seen("")
 			version, wagon := strings.CutSuffix(tc.version, "-wagon")
 			project := t.TempDir()
 			if wagon {
@@ -546,71 +697,157 @@ func TestLocationUserinfoWithinBuild(t *testing.T) {
 			}
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: project, Tool: tc.tool, ToolVersion: version})
 			for _, l := range tc.lookups {
-				if _, err := c.Versions(t.Context(), model.Repository{ID: l.repo, URL: l.url}, "g", "a"); err != nil && !strings.Contains(err.Error(), "HTTP 401") {
+				if _, err := c.Versions(t.Context(), model.Repository{ID: l.id, URL: l.url}, l.group, l.artifact); err != nil && !strings.Contains(err.Error(), "HTTP 401") {
 					t.Errorf("%v: %v", l, err)
 				}
 			}
-			if got := seen(); !slices.Equal(got, tc.want) {
+			if got := h.seen("b"); !slices.Equal(got, tc.want) {
 				t.Errorf("requests\n%q\nwant\n%q", got, tc.want)
 			}
 		})
 	}
 }
 
-// A 401 to the userinfo a Location sent at once forgets the host: the
-// next lookup waits for the 401 again (HttpClient's authFailed) (#161).
-func TestLocationUserinfoPreemptiveRejected(t *testing.T) {
+// The userinfo a Location sent at once is the lookup's credentials,
+// whatever the answer (#161): a 401 forgets the host, so the next lookup
+// waits for the 401 again (HttpClient's authFailed); a 403 or a 404 is
+// theirs too, a 404 one of credentials that were sent.
+func TestLocationUserinfoPreemptiveAnswered(t *testing.T) {
 	clearProxyEnv(t)
-	var mu sync.Mutex
-	var got []string
-	reject := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/p/") {
-			w.Header().Set("Location", "http://tok:pw@"+r.Host+"/auth"+strings.TrimPrefix(r.URL.Path, "/p"))
-			w.WriteHeader(http.StatusFound)
-			return
-		}
-		mu.Lock()
-		got = append(got, strings.TrimSpace(r.URL.Path+" "+r.Header.Get("Authorization")))
-		rejected := reject
-		mu.Unlock()
-		if r.Header.Get("Authorization") == "" || rejected {
-			w.Header().Set("WWW-Authenticate", `Basic realm="r161"`)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		fmt.Fprint(w, fixture)
-	}))
-	t.Cleanup(srv.Close)
+	h := newLocationHosts(t)
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
+	t.Setenv("JVMUP_REPO_R1_USERNAME", "own")
+	t.Setenv("JVMUP_REPO_R1_PASSWORD", "ownsecret")
 	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
-	repo := model.Repository{ID: "r1", URL: srv.URL + "/p/"}
-	if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil {
+	// A saved model without the credential parameters of the URL: a 404
+	// to credentials that were sent is not there.
+	repo := model.Repository{ID: "r1", URL: h.a.URL + "/r1/", QueryCredentials: "token"}
+	if _, err := c.Versions(t.Context(), repo, "p", "a"); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	reject = true
-	mu.Unlock()
-	_, err := c.Versions(t.Context(), model.Repository{ID: "r1", URL: srv.URL + "/p/x/"}, "g", "a")
+	h.setAnswer(http.StatusForbidden)
+	_, err := c.Versions(t.Context(), repo, "p", "b")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || !strings.Contains(err.Error(), "the userinfo of a redirect's Location") {
+		t.Errorf("error %v; want the 403 naming the Location's userinfo", err)
+	}
+	h.setAnswer(http.StatusUnauthorized)
+	_, err = c.Versions(t.Context(), repo, "p", "c")
 	if err == nil || !strings.Contains(err.Error(), "HTTP 401") || !strings.Contains(err.Error(), "the userinfo of a redirect's Location") {
 		t.Errorf("error %v; want the 401 naming the Location's userinfo", err)
 	}
-	mu.Lock()
-	reject = false
-	mu.Unlock()
-	if _, err := c.Versions(t.Context(), model.Repository{ID: "r1", URL: srv.URL + "/p/y/"}, "g", "a"); err != nil {
+	h.setAnswer(0)
+	if _, err := c.Versions(t.Context(), repo, "p", "d"); err != nil {
 		t.Fatal(err)
+	}
+	if vs, err := c.Versions(t.Context(), repo, "p", "missing"); err != nil || vs != nil {
+		t.Errorf("versions %v, error %v; want not there", vs, err)
 	}
 	tok := basicBytes("tok:pw")
 	want := []string{
-		"/auth/g/a/maven-metadata.xml", "/auth/g/a/maven-metadata.xml " + tok,
-		"/auth/x/g/a/maven-metadata.xml " + tok,
-		"/auth/y/g/a/maven-metadata.xml", "/auth/y/g/a/maven-metadata.xml " + tok,
+		"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
+		"b /auth/p/b/maven-metadata.xml " + tok,
+		"b /auth/p/c/maven-metadata.xml " + tok,
+		"b /auth/p/d/maven-metadata.xml", "b /auth/p/d/maven-metadata.xml " + tok,
+		"b /auth/p/missing/maven-metadata.xml " + tok,
+		"b /auth/p/missing/ " + tok, // the directory, for an index
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(got, want) {
+	if got := h.seen("b"); !slices.Equal(got, want) {
+		t.Errorf("requests\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A Location's userinfo with bytes beyond US-ASCII that goes at once is
+// masked in all output, decoded and as Basic, as any credentials jvmup
+// sends (#161).
+func TestLocationUserinfoPreemptiveMasked(t *testing.T) {
+	clearProxyEnv(t)
+	h := newLocationHosts(t)
+	for _, props := range []string{"", "-Daether.transport.http.credentialEncoding=UTF-8\n"} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		project := t.TempDir()
+		if props != "" {
+			writeFile(t, project+"/.mvn/maven.config", props)
+		}
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: project, Tool: "maven", ToolVersion: "3.10.3"})
+		repo := model.Repository{ID: "r1", URL: h.a.URL + "/r1/"}
+		if _, err := c.Versions(t.Context(), repo, "p", "a"); err != nil {
+			t.Fatal(err)
+		}
+		h.seen("")
+		// Masked as written in the Location, not as sent.
+		redact.ForgetSecrets()
+		if _, err := c.Versions(t.Context(), repo, "u2", "a"); err != nil {
+			t.Fatal(err)
+		}
+		got := h.seen("b")
+		if len(got) != 1 {
+			t.Fatalf("%q: requests %q, want one sent at once", props, got)
+		}
+		basic := strings.TrimPrefix(got[0], "b /auth/u2/a/maven-metadata.xml ")
+		// Each byte a character, a percent escape UTF-8 (java.net.URI).
+		decoded := "sÃ©crÃ¨tpwé"
+		for _, v := range []string{basic, strings.TrimPrefix(basic, "Basic "), decoded} {
+			if strings.Contains(redact.Values("x "+v+" x"), v) {
+				t.Errorf("%q: %q is not masked", props, v)
+			}
+		}
+	}
+}
+
+// A Location's userinfo goes at once only to a request that carries no
+// Authorization yet: the repository's own credentials, kept on a redirect
+// to the same host, stay (#161; not measured).
+func TestLocationUserinfoPreemptiveKeepsOwn(t *testing.T) {
+	clearProxyEnv(t)
+	h := newLocationHosts(t)
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	t.Setenv("JVMUP_REPO_R1_USERNAME", "own")
+	t.Setenv("JVMUP_REPO_R1_PASSWORD", "ownsecret")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.9.11"})
+	// r2, without credentials of its own, has the userinfo accepted on a,
+	// for the whole build.
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "r2", URL: h.a.URL + "/r2/"}, "sh", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "r1", URL: h.a.URL + "/r1/"}, "sh", "b"); err != nil {
+		t.Fatal(err)
+	}
+	own, tok := basicBytes("own:ownsecret"), basicBytes("tok:pw")
+	want := []string{
+		"a /r2/sh/a/maven-metadata.xml",
+		"a /auth/sh/a/maven-metadata.xml", "a /auth/sh/a/maven-metadata.xml " + tok,
+		"a /r1/sh/b/maven-metadata.xml " + own,
+		"a /auth/sh/b/maven-metadata.xml " + own,
+	}
+	if got := h.seen("a"); !slices.Equal(got, want) {
+		t.Errorf("requests\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A host that accepted a Location's userinfo and redirects on is
+// remembered as accepting it, and a later host's 401, which never got it,
+// is not blamed on it (#161).
+func TestLocationUserinfoAcceptedThenRedirected(t *testing.T) {
+	clearProxyEnv(t)
+	h := newLocationHosts(t)
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	repo := model.Repository{ID: "r1", URL: h.a.URL + "/r1/"}
+	_, err := c.Versions(t.Context(), repo, "toc", "a")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "Location") {
+		t.Errorf("error %v; want a 401 not blamed on the Location's userinfo", err)
+	}
+	c.Versions(t.Context(), repo, "toc", "b")
+	tok := basicBytes("tok:pw")
+	want := []string{
+		"b /auth/toc/a/maven-metadata.xml", "b /auth/toc/a/maven-metadata.xml " + tok,
+		"b /auth/toc/b/maven-metadata.xml " + tok,
+	}
+	if got := h.seen("b"); !slices.Equal(got, want) {
 		t.Errorf("requests\n%q\nwant\n%q", got, want)
 	}
 }
@@ -640,7 +877,11 @@ func TestWireLocation(t *testing.T) {
 		{tool: "jeka", reader: locationGo, kept: keptForLookup},
 		{tool: "scala-cli", reader: locationGo, kept: keptForLookup},
 	} {
-		w := wireFor(tc.tool, tc.version, wireOptions{maven: tc.props, bazelResolver: tc.resolver}).forRepository(model.Repository{ID: "r", Client: tc.client})
+		o := wireOptions{maven: tc.props, bazelResolver: tc.resolver}
+		if tc.tool == "maven" {
+			o.mavenTransport = mavenTransportOf(tc.version, tc.props, nil)
+		}
+		w := wireFor(tc.tool, tc.version, o).forRepository(model.Repository{ID: "r", Client: tc.client})
 		if w.location != tc.reader || w.locationKept != tc.kept {
 			t.Errorf("%+v: reader %v, kept %v", tc, w.location, w.locationKept)
 		}
@@ -700,29 +941,30 @@ func TestCircularRedirectWholeURI(t *testing.T) {
 // meets it first (#161).
 func TestLocationUserinfoKeptConcurrently(t *testing.T) {
 	clearProxyEnv(t)
-	a, _, seen := redirectServer(t, map[string][]string{
-		"p":    {"http://tok:pw@{b}/auth/{rest}"},
-		"bare": {"http://{b}/auth/{rest}"},
-	})
+	h := newLocationHosts(t)
 	tok := basicBytes("tok:pw")
 	for _, tool := range []struct{ name, version string }{{"maven", "3.9.11"}, {"maven", "3.10.3"}, {"gradle", "9.9.4"}} {
 		t.Run(tool.name+tool.version, func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
-			seen()
+			h.seen("")
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool.name, ToolVersion: tool.version})
 			var wg sync.WaitGroup
 			for i := range 24 {
 				wg.Go(func() {
-					path := []string{"/p/", "/bare/", "/plain/"}[i%3]
-					repo := model.Repository{ID: fmt.Sprint("r", i%2), URL: fmt.Sprintf("%s%s%d/", a.URL, path, i)}
-					if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil && !strings.Contains(err.Error(), "HTTP 401") {
+					group := []string{"p", "bare", "plain"}[i%3]
+					repo := model.Repository{ID: fmt.Sprint("r", i%2), URL: fmt.Sprintf("%s/r%d/", h.a.URL, i%2)}
+					if _, err := c.Versions(t.Context(), repo, group, fmt.Sprint("x", i)); err != nil && !strings.Contains(err.Error(), "HTTP 401") {
 						t.Errorf("%v: %v", repo.URL, err)
 					}
 				})
 			}
 			wg.Wait()
-			for _, r := range seen() {
+			got := h.seen("")
+			if len(got) < 24 {
+				t.Errorf("requests %q, want one at least for each lookup", got)
+			}
+			for _, r := range got {
 				host, rest, _ := strings.Cut(r, " ")
 				_, auth, hasAuth := strings.Cut(rest, " ")
 				if hasAuth && (host != "b" || auth != tok) {

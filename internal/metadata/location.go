@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -90,12 +91,14 @@ func (c *Client) locationsFor(w wire, repo model.Repository) *locationCreds {
 	c.locMu.Lock()
 	defer c.locMu.Unlock()
 	if c.locKept == nil {
-		c.locKept = map[string]*locationCreds{}
+		c.locKept = map[repoID]*locationCreds{}
 	}
-	l, ok := c.locKept[repo.ID]
+	// A repository's ID is optional: its URL tells two apart (repoKey).
+	k := repoKey(repo)
+	l, ok := c.locKept[k]
 	if !ok {
 		l = &locationCreds{}
-		c.locKept[repo.ID] = l
+		c.locKept[k] = l
 	}
 	return l
 }
@@ -108,7 +111,7 @@ func cacheKey(w wire, repo model.Repository, u *url.URL) string {
 	case cachedForBuild:
 		return "\x00" + originKey(u)
 	case cachedForRepository:
-		return repo.ID + "\x00" + originKey(u)
+		return fmt.Sprintf("%v\x00%s", repoKey(repo), originKey(u))
 	}
 	return ""
 }
@@ -149,6 +152,8 @@ func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 		return nil
 	}
 	cred = asLocationCredentials(w, cred)
+	// Masked in all output, as sendOnce masks what it sends.
+	redact.Credentials(cred.Username, cred.Password)
 	if err := w.authorize(req, cred, c.http2(req.URL)); err != nil {
 		return err
 	}
