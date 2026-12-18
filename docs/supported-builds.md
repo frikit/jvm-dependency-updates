@@ -380,7 +380,8 @@ as `fileOverride` are skipped.
   the tags add up instead. A list with only `m2Local` (the local cache,
   which jvmup does not check) adds no Maven Central.
 * **WORKSPACE**: `maven_install`, in `WORKSPACE.bazel`, else `WORKSPACE`;
-  with Bzlmod on, `WORKSPACE.bzlmod` replaces both when it exists. jvmup
+  with Bzlmod on, `WORKSPACE.bzlmod` replaces both when it exists (a
+  directory of either name counts as missing, as in Bazel). jvmup
   reads them only when the Bazel version reads them: Bazel 7.0 and older
   always, 7.1 to 7.7 unless `--noenable_workspace`, 8 only with
   `--enable_workspace` in the `.bazelrc` files, and 9 and later never (9
@@ -396,8 +397,8 @@ as `fileOverride` are skipped.
   `--experimental_enable_bzlmod`) in the `.bazelrc` files, off by
   default; without it jvmup reads only `WORKSPACE`, with a warning
   (checked with Bazel 6.5.0).
-* With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8 do not
-  read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
+* With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 8 and older do
+  not read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
   With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
   8), Bazel stops, and so does every lookup. Bazel 9 takes the option and
   reads `MODULE.bazel` all the same; for a Bazel version jvmup cannot

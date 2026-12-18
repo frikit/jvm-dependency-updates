@@ -1116,6 +1116,7 @@ maven.install(artifacts = ["m:module:1"])
 	for _, tc := range []struct {
 		name, bazel, rc string
 		files           map[string]string
+		dirs            []string
 		deps, stop      string
 		warning, err    string
 	}{
@@ -1137,6 +1138,22 @@ maven.install(artifacts = ["m:module:1"])
 			warning: "Bazel 5.4.1 does not read MODULE.bazel without --enable_bzlmod, so its maven.install and maven.artifact tags are not checked"},
 		{name: "Bazel 5 and --enable_workspace", bazel: "5.4.1", rc: "common --noenable_workspace\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
 			stop: "Bazel stops: --noenable_workspace :: Unrecognized option: --noenable_workspace"},
+		// Review of #157.
+		{name: "a series jvmup does not know, Bzlmod off", bazel: "6.7.0", rc: "common --noenable_bzlmod\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
+			warning: "--noenable_bzlmod: Bazel 6.7.0 does not read MODULE.bazel, so its maven.install and maven.artifact tags are not checked"},
+		{name: "Bazel 5, Bzlmod off", bazel: "5.4.1", rc: "common --experimental_enable_bzlmod=false\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
+			warning: "--noenable_bzlmod: Bazel 5.4.1 does not read MODULE.bazel"},
+		{name: "a version not known, Bzlmod off", bazel: "fork/7.7.3", rc: "common --noenable_bzlmod\n",
+			files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "m:module:1,w:plain:1",
+			warning: "WORKSPACE: the exact Bazel version is not known (fork/7.7.3)"},
+		{name: "a version with user information", bazel: "u:s3cret@fork/8.9.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1",
+			warning: "WORKSPACE: the exact Bazel version is not known (fork/8.9.0)"},
+		{name: "a WORKSPACE directory Bazel 9 does not read", bazel: "9.3.3", dirs: []string{"WORKSPACE"}, deps: "m:module:1"},
+		{name: "a WORKSPACE directory Bazel 8 does not read", bazel: "8.9.0", dirs: []string{"WORKSPACE.bzlmod", "WORKSPACE"}, deps: "m:module:1"},
+		{name: "a WORKSPACE directory, no version", dirs: []string{"WORKSPACE"}, deps: "m:module:1"},
+		{name: "a WORKSPACE.bzlmod directory counts as missing", bazel: "7.7.3", dirs: []string{"WORKSPACE.bzlmod"}, files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
+		{name: "a WORKSPACE.bazel directory counts as missing", bazel: "8.9.0", rc: "common --enable_workspace\n", dirs: []string{"WORKSPACE.bazel"}, files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
+		{name: "a WORKSPACE directory Bazel reads", bazel: "7.7.3", dirs: []string{"WORKSPACE"}, err: "is a directory"},
 		{name: "a major jvmup does not know yet", bazel: "12.0.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
 			warning: "WORKSPACE: Bazel 12.0.0 does not read WORKSPACE files, so its maven_install rules are not checked"},
 		{name: "an empty WORKSPACE is no news", bazel: "9.3.3", files: map[string]string{"WORKSPACE": "# empty\n"}, deps: "m:module:1"},
@@ -1162,6 +1179,11 @@ maven.install(artifacts = ["m:module:1"])
 			maps.Copy(files, tc.files)
 			dir := t.TempDir()
 			write(t, dir, files)
+			for _, d := range tc.dirs {
+				if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {

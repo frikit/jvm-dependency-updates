@@ -35,7 +35,8 @@ import (
 // bad eval factors pass), of repoRuleId, the attribute and facts values,
 // and a map given as an array of pairs, which Gson takes too.
 func schema28Problem(fields map[string]json.RawMessage) (broken, invalid string) {
-	if raw, ok := fields["moduleExtensions"]; ok {
+	// A null moduleExtensions is none (checked with 8.9.0, 9.2.0 and 9.3.3).
+	if raw, ok := fields["moduleExtensions"]; ok && !isNull(raw) {
 		if broken, invalid = extensionsProblem(raw); broken != "" {
 			return broken, ""
 		}

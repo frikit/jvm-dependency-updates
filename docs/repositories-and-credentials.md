@@ -2660,7 +2660,7 @@ which they read it (checked with 7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0):
 jvmup stops with that. Other values of the wrong type in the fields jvmup
 reads make jvmup warn that it cannot read the file and take the
 `bazel_dep`.
-jvmup knows the schema of each release from 7.0
+jvmup knows the schema of each release from 6.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup

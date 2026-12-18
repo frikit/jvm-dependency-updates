@@ -198,8 +198,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// Bazel reads WORKSPACE.bazel and ignores WORKSPACE when both exist;
 	// with Bzlmod on, WORKSPACE.bzlmod replaces both (checked with Bazel
 	// 6.5.0, 7.0.2, 7.7.3 and 8.9.0; #157).
+	// A WORKSPACE.bzlmod or WORKSPACE.bazel that is no file, a directory,
+	// counts as missing, while Bazel stops at a WORKSPACE directory (checked
+	// with 7.7.3 and 8.9.0).
 	names := []string{"WORKSPACE.bazel", "WORKSPACE"}
-	if !skipModule {
+	if flags, _, _ := currentLockFlags(root); !skipModule && !flags.noBzlmod() {
 		names = append([]string{"WORKSPACE.bzlmod"}, names...)
 	}
 	readWorkspace, workspaceWhy := r.workspaceRead(bazel, bazeliskStop)
@@ -211,9 +214,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	ignored := "" // the WORKSPACE file Bazel does not read, whose rules jvmup skips
 	for _, name := range names {
 		file := filepath.Join(root, name)
+		if fi, err := os.Stat(file); err == nil && fi.IsDir() && name != "WORKSPACE" {
+			continue
+		}
 		data, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err != nil && !readWorkspace {
+			// Bazel does not read it.
+			break
 		}
 		if err != nil {
 			return nil, err
@@ -1573,6 +1583,11 @@ func (r *reader) bzlmodOff(bazel, bazeliskStop string) (skip bool, stop, why str
 		return true, "", why
 	}
 	reads, ok := bzlmodOffReads(selector)
+	if major >= 0 && major <= 6 {
+		// Bzlmod is off by default there, so a version of a series jvmup
+		// does not know (6.7.0, 5.4.1) does not read it either.
+		reads, ok = false, true
+	}
 	switch {
 	case !ok || bazeliskStop != "":
 		if hasModule {
@@ -1587,8 +1602,8 @@ func (r *reader) bzlmodOff(bazel, bazeliskStop string) (skip bool, stop, why str
 	if hasModule {
 		r.warnings = append(r.warnings, fmt.Sprintf("--noenable_bzlmod: Bazel %s does not read MODULE.bazel, so its maven.install and maven.artifact tags are not checked", redact.URL(bazel)))
 	}
-	// Bazel 6 and 7.0 have no --enable_workspace.
-	workspace := major == 6 || major == 7
+	// Bazel 7.0 and older have no --enable_workspace.
+	workspace := major <= 7
 	if flags.Workspace != nil && major >= 7 && (major != 7 || minor != 0) {
 		workspace = *flags.Workspace
 	}
@@ -1691,7 +1706,14 @@ func shownVersion(bazel, bazeliskStop string) string {
 	if bazeliskStop != "" {
 		return "Bazelisk stops"
 	}
-	return cmp.Or(redact.URL(bazel), "none set")
+	// A selector with user information and no scheme
+	// (user:password@fork/8.9.0) keeps none of it.
+	v := redact.URL(bazel)
+	head, _, _ := strings.Cut(v, "/")
+	if at := strings.LastIndex(head, "@"); at >= 0 {
+		v = v[at+1:]
+	}
+	return cmp.Or(v, "none set")
 }
 
 // bzlmodOffReads says whether the Bazel version v reads MODULE.bazel.lock

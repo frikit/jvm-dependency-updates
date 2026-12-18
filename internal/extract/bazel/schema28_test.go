@@ -106,6 +106,7 @@ func TestSchema28Problem(t *testing.T) {
 		{"selectedYankedVersions that are a string", top("selectedYankedVersions", `"x"`), "its selectedYankedVersions value is a string, not an object", ""},
 		{"a null yanked version (9.3.3)", top("selectedYankedVersions", `{"a@1.0": null}`), "its selectedYankedVersions holds null", ""},
 		{"null facts (9.3.3)", top("facts", `null`), "", ""},
+		{"null moduleExtensions (8.9.0, 9.2.0, 9.3.3)", map[string]json.RawMessage{"moduleExtensions": json.RawMessage(`null`)}, "", ""},
 		// From #145: Gson fails at these before isValidLockfile.
 		{"a null extension", map[string]json.RawMessage{"moduleExtensions": json.RawMessage(`{"//:ext.bzl%ext": null}`)}, "its moduleExtensions hold null for an extension", ""},
 		{"a null repository", spec(`null`), "a repository its module extensions generate is null", ""},
