@@ -941,6 +941,7 @@ func (c *Client) Warnings() []string {
 // to (coursier, Ivy over the JDK).
 func (c *Client) SendsCredentials(repo model.Repository) bool {
 	c.once.Do(c.init)
+	repo = c.knownClient(repo)
 	if c.initErr != nil {
 		return false
 	}
@@ -1013,6 +1014,7 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 // readable metadata, including an index that declares no versions.
 func (c *Client) Versions(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
 	c.once.Do(c.init)
+	repo = c.knownClient(repo)
 	if sub := c.forRepository(repo); sub != c {
 		return sub.Versions(ctx, repo, group, artifact)
 	}
@@ -1639,6 +1641,25 @@ func keptOnRedirect(cred server, u, to *url.URL) bool {
 // hopsKey marks the requests of coursierHops, whose redirects net/http
 // leaves to it.
 type hopsKey struct{}
+
+// knownClient returns repo with the client jvmup reads it with: one it
+// does not know (a model a later jvmup wrote), or scalafmt-dynamic for a
+// tool other than sbt, whose exporter alone writes it, is the tool's usual
+// one, as wire.forRepository and repoKey read it. So such a repository
+// gets the requests, redirects and credentials of one without a client,
+// coursier's hops included, and shares its lookups (#151).
+func (c *Client) knownClient(repo model.Repository) model.Repository {
+	switch repo.Client {
+	case model.ClientIvy, model.ClientIvyHTTPClient:
+	case model.ClientScalafmtDynamic:
+		if c.opts.Tool != "sbt" {
+			repo.Client = ""
+		}
+	default:
+		repo.Client = ""
+	}
+	return repo
+}
 
 // coursierLoop reports whether the tool reads repository repo with
 // coursier's own requests (CacheUrl): a tool that resolves with coursier,
