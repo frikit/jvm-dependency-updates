@@ -659,7 +659,8 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 			}
 		})
 	}
-	// A refused connection is sent once more too.
+	// A refused connection is tried 4 times: connected again once on each
+	// of two connections (observed with JDK 21 and 25) (#139).
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -668,7 +669,7 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 	l.Close()
 	fakeRetryClock(t)
 	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
-	if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 2 attempts") {
+	if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 4 attempts") {
 		t.Errorf("refused: %v", err)
 	}
 	// jdk.httpclient.disableRetryConnect, empty or true, turns that off,
@@ -683,10 +684,10 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 		{"JAVA_TOOL_OPTIONS", nil, map[string]string{"JAVA_TOOL_OPTIONS": "-Djdk.httpclient.disableRetryConnect"}, ""},
 		{"maven.config", map[string]string{".mvn/maven.config": "-Djdk.httpclient.disableRetryConnect=TRUE\n"}, nil, ""},
 		{"MAVEN_ARGS", nil, map[string]string{"MAVEN_ARGS": "-Djdk.httpclient.disableRetryConnect=true"}, ""},
-		{"false", map[string]string{".mvn/jvm.config": "-Djdk.httpclient.disableRetryConnect=false\n"}, nil, "(after 2 attempts"},
+		{"false", map[string]string{".mvn/jvm.config": "-Djdk.httpclient.disableRetryConnect=false\n"}, nil, "(after 4 attempts"},
 		{"a settings profile is no system property", map[string]string{"home/.m2/settings.xml": `<settings><profiles><profile><id>p</id><properties>
 <jdk.httpclient.disableRetryConnect>true</jdk.httpclient.disableRetryConnect></properties></profile></profiles>
-<activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>`}, nil, "(after 2 attempts"},
+<activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>`}, nil, "(after 4 attempts"},
 	} {
 		t.Run("refused, "+tc.name, func(t *testing.T) {
 			for k, v := range tc.env {
@@ -708,7 +709,7 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 		name, opts, want string
 	}{
 		{"net.properties", "", ""},
-		{"a system property wins over net.properties", "-Djdk.httpclient.disableRetryConnect=false", "(after 2 attempts"},
+		{"a system property wins over net.properties", "-Djdk.httpclient.disableRetryConnect=false", "(after 4 attempts"},
 	} {
 		t.Run("refused, "+tc.name, func(t *testing.T) {
 			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)

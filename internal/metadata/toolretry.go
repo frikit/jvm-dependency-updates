@@ -171,13 +171,10 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 // attempts made, and it reads no Retry-After. A refused connection or an
 // unknown host (ConnectException) is not tried again; it calls that "not
 // found", while jvmup keeps it an error. Each attempt starts at the
-// repository's URL, and below it the JDK's HttpClient sends a hop once
-// more at once after a connection closed or refused before the answer
-// (as Maven's JDK transport, mavenTransportPolicy), a refused one not
-// when the pin JVM's system property jdk.httpclient.disableRetryConnect
-// is empty or true (MultiExchange.disableRetryConnect in JDK 21).
+// repository's URL, and below it the JDK's HttpClient sends a hop again
+// at once after a connection closed, reset or refused (jdkResends, with
+// the system properties of the pin JVM).
 func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
-	noConnectRetry := jdkNoConnectRetry(props)
 	p := &retryPolicy{attempts: math.MaxInt32, errAttempts: 4, linear: 500 * time.Millisecond, endless: true, tool: tool}
 	p.kind = func(status int) retryKind {
 		switch status {
@@ -187,10 +184,6 @@ func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
 		return final
 	}
 	p.errKind = func(f netFailure) bool { return f == resetFail || f == timeoutFail || f == tlsFail }
-	p.immediate = 1
-	p.immediateOn = func(err error) bool {
-		f := classifyFailure(err)
-		return f == resetFail || f == connectFail && !noConnectRetry
-	}
+	jdkResends(p, props)
 	return p
 }

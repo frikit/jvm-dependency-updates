@@ -119,6 +119,10 @@ type retryPolicy struct {
 	// redirect chain (sendHop).
 	immediate   int
 	immediateOn func(err error) bool
+	// connectAgain: a refused connection is connected again once at
+	// once, on each connection the tool opens, before immediate counts
+	// it (the JDK's HttpClient: jdkResends).
+	connectAgain bool
 	// immediateNote, when set, says why a request that got no answer was
 	// not sent again (a retry handler jvmup does not know).
 	immediateNote string
@@ -701,7 +705,7 @@ func (r *retrier) sendOnce(ctx context.Context, p *retryPolicy, b *budget, send 
 // net/http sent the request, its own re-sends included, which count as the
 // tool's.
 func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send func() (*http.Response, int, error)) (*http.Response, error) {
-	resent, immediate, sends := false, p.immediate, 0
+	resent, immediate, sends, reconnected := false, p.immediate, 0, false
 	sent := func() (*http.Response, error) {
 		resp, n, err := send()
 		sends += n
@@ -718,8 +722,9 @@ func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send f
 	resp, err := sent()
 	for err != nil && ctx.Err() == nil {
 		f := classifyFailure(err)
-		again := f == resetFail && p.resend && !resent || immediate > 0 && p.retriesAtOnce(err)
-		if !again {
+		resend := f == resetFail && p.resend && !resent
+		reconnect := f == connectFail && p.connectAgain && !reconnected
+		if !resend && !reconnect && (immediate == 0 || !p.retriesAtOnce(err)) {
 			break
 		}
 		if b.late() {
@@ -728,10 +733,15 @@ func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send f
 			}
 			break
 		}
-		if f == resetFail && p.resend && !resent {
+		switch {
+		case resend:
 			resent = true
-		} else {
+		case reconnect:
+			reconnected = true
+		default:
+			// The next send opens a new connection.
 			immediate--
+			reconnected = false
 		}
 		resp, err = sent()
 	}

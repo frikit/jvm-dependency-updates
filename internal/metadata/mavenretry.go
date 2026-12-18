@@ -372,6 +372,27 @@ func mavenWagonKey(k string) bool {
 // HttpClient from sending a request again after a refused connection.
 const jdkDisableRetryConnect = "jdk.httpclient.disableRetryConnect"
 
+// jdkResends sets p to the re-sends at once of the JDK's HttpClient, for
+// a JVM with the system properties props (PlainHttpConnection and
+// MultiExchange in JDK 21 and 25): a request is sent once more after a
+// connection closed or reset before the answer or a refused one
+// (ConnectionExpiredException, ConnectException), per hop, and each
+// connection it opens is connected once more after it was refused, so a
+// refused connection is tried 4 times (observed with JDK 21.0.13 and 25
+// through the HttpClient's debug log: "Retrying connect after 1
+// attempts", then "retrying ... due to: java.net.ConnectException", then
+// the connect again). jdk.httpclient.disableRetryConnect (jdkNoConnectRetry)
+// turns off both for a refused connection: it is tried once.
+func jdkResends(p *retryPolicy, props map[string]string) {
+	noConnectRetry := jdkNoConnectRetry(props)
+	p.immediate = 1
+	p.connectAgain = !noConnectRetry
+	p.immediateOn = func(err error) bool {
+		f := classifyFailure(err)
+		return f == resetFail || f == connectFail && !noConnectRetry
+	}
+}
+
 // jdkNoConnectRetry reports whether the JVM system properties props turn
 // off the JDK HttpClient's re-send after a refused connection:
 // jdk.httpclient.disableRetryConnect empty or true, in any case
@@ -646,24 +667,18 @@ func mavenTransportPolicy(t mavenTransport, props, wagon map[string]string, id s
 		return p
 	}
 	if t.kind == transportJDK {
-		// The JDK's HttpClient sends a request again once, at once, after
-		// a connection closed or reset before the answer or a refused one
-		// (MultiExchange in JDK 21: ConnectionExpiredException and
-		// ConnectException), per hop; it asks no status again, and the
-		// transport reads none of the retry options (observed with Maven
-		// 4.0.0-rc-5 on JDK 21 and 25: 2 requests for a connection that
-		// is always closed, 1 for a 503). The system property
-		// jdk.httpclient.disableRetryConnect turns off the re-send after a
-		// refused connection, also as a -D option of .mvn/maven.config or
-		// MAVEN_ARGS, which Maven makes system properties (observed with
-		// rc-5 on JDK 21 through the HttpClient's debug log).
+		// The JDK's HttpClient sends a request again at once after a
+		// connection closed, reset or refused (jdkResends), per hop; it
+		// asks no status again, and the transport reads none of the retry
+		// options (observed with Maven 4.0.0-rc-5 on JDK 21 and 25: 2
+		// requests for a connection that is always closed, 1 for a 503).
+		// The system property jdk.httpclient.disableRetryConnect turns off
+		// the re-sends after a refused connection, also as a -D option of
+		// .mvn/maven.config or MAVEN_ARGS, which Maven makes system
+		// properties (observed with rc-5 on JDK 21 through the
+		// HttpClient's debug log).
 		p.tool += " (JDK transport)"
-		p.immediate = 1
-		noConnectRetry := jdkNoConnectRetry(wagon)
-		p.immediateOn = func(err error) bool {
-			f := classifyFailure(err)
-			return f == resetFail || f == connectFail && !noConnectRetry
-		}
+		jdkResends(p, wagon)
 		return p
 	}
 	// The native transport: resolver 1.9 names its options

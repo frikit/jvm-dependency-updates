@@ -4147,9 +4147,11 @@ of the build (an unknown one is taken as the latest):
   each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s and
   so on) and reads no `Retry-After`. Each attempt starts over at the
   repository's URL, and below it the JDK sends a request once more at once
-  when its connection was reset or refused (a refused one not when the
-  pin JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`). A refused connection or an
-  unknown host is not tried again. jvmup does the same, and stops within
+  when its connection was reset, and connects 3 more times when it was
+  refused (twice on each of two connections; once in all when the pin
+  JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`, as for
+  [Maven's JDK transport](#maven)). A refused connection or an
+  unknown host is not tried again by rules_jvm_external itself. jvmup does the same, and stops within
   its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
@@ -4190,16 +4192,19 @@ Maven version that runs the build:
 | 3.9.5 to 3.10.1, 4.0 | native | no answer: 3 more times | HTTP 429, 503: 3 more times |
 | 3.10.2 and later | native | no answer: 3 more times | HTTP 429, 502, 503, 504: 3 more times |
 | 3.9 and later with `-Dmaven.resolver.transport=wagon` | Wagon | no answer: 3 more times | none |
-| 4.0.0-alpha-9 to 4.0.0-rc-5 | JDK | no answer, or a refused connection: once more | none |
+| 4.0.0-alpha-9 to 4.0.0-rc-5 | JDK | no answer: once more; a refused connection: 3 more times | none |
 
 Maven 4.0.0-alpha-9 to 4.0.0-rc-5 ship maven-resolver's JDK transport,
 which reads repositories with the JDK's `HttpClient` and is picked by its
 priority unless `-Dmaven.resolver.transport` names `apache`, `native` or
 `wagon`; it reads none of the options below (observed with 4.0.0-alpha-13,
 rc-4 and rc-5 on JDK 21 and 25: 2 requests for a connection that is
-always closed, 1 for a 503). The system property
-`jdk.httpclient.disableRetryConnect`, empty or `true`, turns off the
-second try of a refused connection; jvmup reads it from the JVM's options
+always closed, 1 for a 503). A refused connection is tried 4 times: the
+JDK's `HttpClient` connects once more on each connection it opens, and
+sends the request once more on a new one (observed with JDK 21 and 25
+through the `HttpClient`'s debug log). The system property
+`jdk.httpclient.disableRetryConnect`, empty or `true`, turns off both
+for a refused connection, which is then tried once; jvmup reads it from the JVM's options
 and from the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, which
 Maven makes system properties, else from the JDK's `conf/net.properties` (observed with rc-5 on JDK 21 through the
 `HttpClient`'s debug log), not from a settings profile. 4.0.0-rc-6 and
