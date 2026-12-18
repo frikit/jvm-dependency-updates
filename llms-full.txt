@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.34.0
+VERSION=0.34.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.34.1-0.20261218120000-abcdef123456`.
+`0.34.2-0.20261218120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4791,7 +4791,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.34.0
+          VERSION: 0.34.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4856,8 +4856,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.34.0/jvmup_0.34.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.34.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.34.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.34.1/jvmup_0.34.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.34.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.34.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6608,6 +6608,40 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.34.1 — 2026-12-18
+
+### Fixed
+
+- Integration tests: on Windows, the child process that cleans up after a
+  test process now runs from a copy of the test binary in the temp folder.
+  Before this, after a `go test -timeout` panic, it ran the test binary in
+  `go test`'s work folder, which `go test` then could not remove (#72).
+- Integration tests: when a test process and its cleanup child are both
+  killed (for example `kill -9` on the process group), what they
+  registered (the private coursier cache, the fixture copies, the Mill
+  daemons' `processId` files) is now removed by the cleanup child of a
+  later test process. Before this it stayed in the temp folder. The
+  records live in a folder of the user's own; on Windows it must be inside
+  the user profile, where `TEMP` is by default. Without that folder, the
+  cleanup after a timeout still works; only this later removal is lost
+  (#72).
+- Integration tests: the real-wrapper Gradle daemon test now drops the
+  developer's `-Dgradle.user.home` and `-Dorg.gradle.daemon.registry.base`
+  options whole and keeps the other options as written. On Unix,
+  `GRADLE_OPTS` and `JAVA_OPTS` are split as Gradle's start script splits
+  them (quotes and backslashes, as `xargs` reads them); on Windows, and
+  for the other variables, they are split as the JVM splits them. A quoted value with several spaces in a row is no
+  longer rejoined with one space. A quoted or backslash-escaped Gradle
+  user home with a space no longer leaves part of itself behind. An
+  escaped quote no longer hides the option that follows it (#72).
+
+### Added
+
+- Integration tests: tests for a registered file that is held past the
+  cleanup's retry window and for one released within it. On Windows the
+  file is held open, as by a process that is still ending; elsewhere its
+  folder is made read-only (#72).
 
 ## 0.34.0 — 2026-12-18
 
