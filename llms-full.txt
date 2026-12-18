@@ -4316,8 +4316,12 @@ they are). It reads them before the build tool runs:
   its launcher goes on without `.mvn/jvm.config`; sbt's launcher goes on
   without `.jvmopts` and `.sbtopts` (checked with Maven 3.10.3 and sbt
   2.1.3); Mill's launcher stops on the `mill-jvm-opts` or `mill-opts`
-  file, or root build file, it reads, while one after the first that
-  exists is never read and gives no warning;
+  file, or root build file, it reads (checked with Mill 1.4.1; Mill 1.0
+  takes such an option file as empty, from its class files), while one
+  after the first that exists is never read and gives no warning. The
+  warning shows in a report: a tool that stops on the file fails jvmup's
+  export, so it shows when a model is checked (`jvmup check --model`);
+  a Mill run that fails names the file in its own line instead;
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
@@ -4780,7 +4784,8 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `build.mill`; before Mill 1.1, `build.mill`, `build.mill.scala` and
     `build.sc`), a string or a list. An empty file hides the others; one
     that exists but cannot be read stops Mill's launcher (checked with Mill
-    1.4.1), so jvmup takes no `mill-jvm-opts` then and warns, while a
+    1.4.1; Mill 1.0 takes it as empty), so jvmup takes no `mill-jvm-opts`
+    then and warns, while a
     `.config` folder that cannot be searched hides its file, as for Mill. Each
     line, or list item, is one option, not split at spaces, with `$VAR`
     and `${VAR}` filled in as Mill does. The native launcher, which the
