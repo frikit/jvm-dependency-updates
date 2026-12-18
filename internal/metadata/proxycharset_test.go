@@ -595,3 +595,37 @@ func TestProxyTunnelReuseKeepsNothing(t *testing.T) {
 	}
 	t.Skip("net/http kept no tunnel for the next lookup")
 }
+
+// coursier's Authenticator answers with -Dhttps.proxyUser only when
+// -Dhttps.proxyProtocol is http, the protocol the JDK asks it for: with
+// only https.proxyHost, https.proxyPort, https.proxyUser and
+// https.proxyPassword, Mill answers a CONNECT's 407 with nothing, and
+// jvmup too, saying why (checked with Mill 1.4.1 through a logging proxy,
+// Basic allowed through a tunnel) (#142).
+func TestCoursierHTTPSProxyUser(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	for _, protocol := range []string{"", "https", "http"} {
+		t.Run("protocol "+protocol, func(t *testing.T) {
+			p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
+			pu, _ := url.Parse(p.URL)
+			props := model.JVMProperties{"https.proxyHost": pu.Hostname(), "https.proxyPort": pu.Port(), "https.proxyUser": "u", "https.proxyPassword": "p", "jdk.http.auth.tunneling.disabledSchemes": ""}
+			if protocol != "" {
+				props["https.proxyProtocol"] = protocol
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", Build: &model.BuildConfig{ProxyProperties: props}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "https://repo.example.invalid/m2/"}, "g", "a")
+			got := seen()
+			if protocol == "http" {
+				if len(got) != 2 || got[1] != "CONNECT "+hex.EncodeToString([]byte("u:p")) {
+					t.Errorf("proxy saw %q, want the credentials after the 407", got)
+				}
+				return
+			}
+			want := "only when -Dhttps.proxyProtocol is http"
+			if err == nil || !strings.Contains(err.Error(), want) || len(got) != 1 || got[0] != "CONNECT " {
+				t.Errorf("error %v, proxy saw %q; want one CONNECT without credentials and an error that says %q", err, got, want)
+			}
+		})
+	}
+}

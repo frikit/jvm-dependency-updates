@@ -3282,8 +3282,15 @@ same for these builds:
   `https`) no credentials are sent, and Mill fails with HTTP 407 as jvmup
   does. The same rule applies to `-Dhttp.proxyUser` and
   `-Dhttp.proxyPassword`: they are sent to the proxy at `http.proxyHost`
-  and `http.proxyPort` (80 by default), whichever property chose it;
-  `-Dhttps.proxyUser` alone is never sent.
+  and `http.proxyPort` (80 by default), whichever property chose it.
+  `-Dhttps.proxyUser` and `-Dhttps.proxyPassword` go, the same way, to the
+  proxy at `https.proxyHost` and `https.proxyPort` (443 by default) only
+  with `-Dhttps.proxyProtocol=http`: with only the four `https.` proxy
+  properties, Mill answers the 407 of a CONNECT with nothing, also when
+  `jdk.http.auth.tunneling.disabledSchemes` allows Basic, and with the
+  credentials once `https.proxyProtocol` is `http` (checked with Mill 1.4.1
+  through a logging proxy). jvmup does the same, and its 407 error says
+  why nothing was sent.
 * A `settings.xml` it cannot read, or that is not XML, stops Mill,
   scala-cli and coursier when they start. jvmup fails every lookup the same
   way, naming the file, as it does for a Maven settings file it cannot

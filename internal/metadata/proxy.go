@@ -1161,11 +1161,17 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User, d.challenge = coursierProxyAuth(props, props[from].value, d.proxy.Port()), challengeJVM
+				if d.proxy.User == nil {
+					d.noAuth = coursierProxyNoAuth(props, props[from].value, d.proxy.Port())
+				}
 			}
 		case set("proxyHost"):
 			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User, d.challenge = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port()), challengeJVM
+				if d.proxy.User == nil {
+					d.noAuth = coursierProxyNoAuth(props, props["proxyHost"].value, d.proxy.Port())
+				}
 			}
 		case set("socksProxyHost") && tool != "gradle":
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)

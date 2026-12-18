@@ -335,6 +335,41 @@ func coursierProxyAuth(props map[string]jvmProperty, host, port string) *url.Use
 	return nil
 }
 
+// coursierProxyNoAuth says why coursier's Authenticator answers the HTTP
+// proxy host:port with nothing although a -D<scheme>.proxyUser names it:
+// its <scheme>.proxyProtocol is not http, the protocol the JDK asks for
+// (https.proxyProtocol defaults to https). "" when there is no such user.
+// Checked with Mill 1.4.1 through a logging proxy: with only
+// https.proxyHost, https.proxyPort, https.proxyUser and https.proxyPassword
+// it answers a CONNECT's 407 with nothing, with https.proxyProtocol=http
+// with the credentials (#142).
+func coursierProxyNoAuth(props map[string]jvmProperty, host, port string) string {
+	if !coursierAuthenticator(props) {
+		return ""
+	}
+	for _, scheme := range []string{"http", "https"} {
+		user, ok := props[scheme+".proxyUser"]
+		h, hok := props[scheme+".proxyHost"]
+		proxyPort := map[string]string{"http": "80", "https": "443"}[scheme]
+		if p, ok := props[scheme+".proxyPort"]; ok {
+			proxyPort = p.value
+		}
+		if !ok || !hok || h.value != host || proxyPort != port {
+			continue
+		}
+		protocol, set := props[scheme+".proxyProtocol"]
+		if set && protocol.value == "http" {
+			continue
+		}
+		is := "is " + strconv.Quote(protocol.value)
+		if !set {
+			is = "defaults to " + scheme
+		}
+		return "coursier's proxy Authenticator answers with -D" + scheme + ".proxyUser (" + user.source + ") only when -D" + scheme + ".proxyProtocol is http, the protocol the JDK asks it for, and it " + is
+	}
+	return ""
+}
+
 // readScalaCliProxy reads httpProxy.address, .user and .password from
 // scala-cli's configuration, as coursier's proxySetup takes them: the
 // protocol, host and port of the address (port 443 for https, else 80 by
