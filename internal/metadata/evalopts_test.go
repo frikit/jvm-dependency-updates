@@ -313,9 +313,17 @@ func TestEvalRCVariablesInSettingsPath(t *testing.T) {
 	if f := mavenSettingsFiles(true, project, home, env); len(f.args) != 0 || f.rest != "'-s' $C/ci.xml '-B'" {
 		t.Errorf("args %q rest %s", f.args, f.rest)
 	}
-	env, home, project = rcEvalEnv(t, "4.0.0-rc-5", ". ~/.other\nC=conf\nMAVEN_ARGS='-s $C/ci.xml -B'\n", map[string]string{".other": "X=1\n"})
-	if f := mavenSettingsFiles(true, project, home, env); f.user != filepath.Join(project, "conf", "ci.xml") || len(f.args) != 2 {
-		t.Errorf("user %q args %q", f.user, f.args)
+	for _, rc := range []string{". ~/.other\nC=conf\nMAVEN_ARGS='-s $C/ci.xml -B'\n", ". ~/.other\nD=conf\nC=$D\nMAVEN_ARGS='-s $C/ci.xml -B'\n"} {
+		env, home, project = rcEvalEnv(t, "4.0.0-rc-5", rc, map[string]string{".other": "X=1\n"})
+		if f := mavenSettingsFiles(true, project, home, env); f.user != filepath.Join(project, "conf", "ci.xml") || len(f.args) != 2 {
+			t.Errorf("%s: user %q args %q", rc, f.user, f.args)
+		}
+	}
+	// A variable made from one a sourced file may set is still read, but
+	// the value of a -D option made from it is not known.
+	env, _, project = rcEvalEnv(t, "4.0.0-rc-5", ". ~/.other\nC=$P\nMAVEN_ARGS='-Drepo.password=$C'\n", map[string]string{".other": "P=dummy-164\n"})
+	if got := env.unmaskedSecrets(project); len(got) != 1 {
+		t.Errorf("%q", got)
 	}
 }
 

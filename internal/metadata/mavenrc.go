@@ -516,12 +516,15 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		// A value made from a variable jvmup may not know is not known
-		// either.
-		from := slices.ContainsFunc(shellReadName.FindAllStringSubmatch(line, -1), func(m []string) bool { return rc.doubtful(m[1]) })
+		// either; one made from a variable a line that may set any (a
+		// sourced file) may have set stays as doubtful.
+		reads := shellReadName.FindAllStringSubmatch(line, -1)
+		fromMaybe := slices.ContainsFunc(reads, func(m []string) bool { return rc.maybe[m[1]] })
+		fromAny := slices.ContainsFunc(reads, func(m []string) bool { return rc.doubtful(m[1]) })
 		for _, a := range assigns {
 			rc.vars[a[0]] = a[1]
-			rc.maybe[a[0]] = from
-			rc.certain[a[0]] = !from
+			rc.maybe[a[0]] = fromMaybe
+			rc.certain[a[0]] = !fromAny
 		}
 	}
 	if unknown != "" {
