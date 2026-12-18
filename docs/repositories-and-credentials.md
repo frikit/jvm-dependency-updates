@@ -4242,8 +4242,15 @@ the JDK's `HttpClient` sends a request again at once as for
 3 more times after a refused one. jvmup does the same within its own
 limit of 15 s of waiting, so a 429 that stays is asked 5 times, not 8.
 This comes from the sources of JeKa 0.11.73 to 0.11.79 (`RepoClient`).
-From 0.11.76, a host that answered 429 until JeKa gave up gets one
-attempt on a 429 for the rest of the run; jvmup does not keep that state.
+From 0.11.76, a host whose 429s used up a request's attempts gets one
+attempt on a 429 for the rest of the run, until it answers 200, 404 or
+410 (another status leaves it so), while a 5xx and a request that got no
+answer still get 5; the host is its scheme and authority as written.
+jvmup keeps the same state for the run, and counts a request that it
+stops at its 15 s on a 429 as one JeKa gave up (observed with 0.11.79
+through a logging server: after a pom that got 429s to the end, its jar
+got one request, "HTTP 429 (1 attempt); the server has been
+rate-limiting requests in this run, not retried").
 
 The JeKa version is the build's `jeka.version` (of its `jeka.properties`,
 a parent's or `global.properties`, as the `jeka` launcher reads it); an
