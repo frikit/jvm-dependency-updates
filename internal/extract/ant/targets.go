@@ -205,24 +205,30 @@ func registers(n *node, p *props) []taskName {
 }
 
 // ivyTaskNames are the tasks the Ivy definitions in the files register,
-// with every property jvmup read.
-func (b *build) ivyTaskNames() map[taskName]bool {
+// with every property jvmup read; and whether a definition's name or uri
+// names a property, whose value may differ as the targets run.
+func (b *build) ivyTaskNames() (map[taskName]bool, bool) {
 	if b.ivyNames == nil {
 		b.ivyNames = map[taskName]bool{}
 		for _, d := range b.taskdefs {
 			for _, t := range registers(d.n, b.props) {
 				b.ivyNames[t] = true
 			}
+			if ivy, _ := ivyDefinition(d.n); ivy && strings.Contains(d.n.attr("name")+d.n.attr("uri"), "${") {
+				b.dynamicNames = true
+			}
 		}
 	}
-	return b.ivyNames
+	return b.ivyNames, b.dynamicNames
 }
 
 // mayUseIvy reports whether n may use an Ivy task: one in Ivy's
 // namespace, an inline resolve, or a task an Ivy definition anywhere in the
-// files registers under another name or namespace (#115).
+// files registers under another name or namespace (#115); with a name or
+// uri that names a property, any task (#132).
 func (b *build) mayUseIvy(n *node) bool {
-	return ivyNamespace(n) || n.attr("inline") == "true" || b.ivyTaskNames()[taskName{n.space, n.name}]
+	names, dynamic := b.ivyTaskNames()
+	return ivyNamespace(n) || n.attr("inline") == "true" || names[taskName{n.space, n.name}] || dynamic
 }
 
 // definedNames are the tasks each Ivy definition of steps registers, with

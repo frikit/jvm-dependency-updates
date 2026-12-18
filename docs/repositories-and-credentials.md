@@ -1300,7 +1300,8 @@ own, and jvmup sends it the same way: see
   first (`ant other …`), it makes the loader. jvmup runs that target as
   Ant would, its `depends` first, then the default ones, with the loader
   keys and `ant.reuse.loader` that the properties set in that run give
-  (also a `loaderref="${name}"` its `depends` set), and warns only
+  (also a `loaderref="${name}"` its `depends` set), also for a target
+  whose `depends` run the definition that makes the loader, and warns only
   when the client changes: not when the loader is made outside targets or
   by the target's `depends` with the same client, nor when the target's
   `if` or `unless` does not hold. When the

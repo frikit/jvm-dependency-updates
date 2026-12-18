@@ -580,9 +580,10 @@ func TestPropertyFileInTarget(t *testing.T) {
 		"build.xml": planProject(`default="r"`, `<target name="r" depends="load"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}"/>`+ivyUse+`</target>`+load),
 		"ivy.xml":   `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="${v}"/></dependencies></ivy-module>`,
 		// The run reads conf's; other's, which the first target written
-		// that sets d names, gives the JDK's client.
+		// that sets d names, gives the JDK's client and another version:
+		// Ivy too reads the properties of the targets that run.
 		"conf/x.properties":  "cp=lib/ivy.jar:lib/httpclient.jar\nv=1.0\n",
-		"other/x.properties": "cp=lib/ivy.jar\nv=1.0\n",
+		"other/x.properties": "cp=lib/ivy.jar\nv=9.9\n",
 	})
 	writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
 	writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
@@ -689,5 +690,85 @@ func TestIvyLoaderRunByNameKeys(t *testing.T) {
 				t.Errorf("warnings %q", warnings)
 			}
 		})
+	}
+}
+
+// A value in a target that names a property of a file that jvmup reads
+// late (TestPropertyFileInTarget) is read again then: an inline Ivy
+// dependency, a Resolver dependency and the Ivy settings file (#132).
+func TestLateTargetValues(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml": `<project default="r" xmlns:ivy="antlib:org.apache.ivy.ant" xmlns:resolver="antlib:org.apache.maven.resolver.ant">` +
+			`<target name="r" depends="load"><ivy:settings file="${d}/ivysettings.xml"/><ivy:resolve inline="true" organisation="com.example" module="lib" revision="${v}"/>` +
+			`<resolver:resolve><dependencies><dependency groupId="com.example" artifactId="lib2" version="${v}"/></dependencies></resolver:resolve></target>` +
+			`<target name="load" depends="init"><property file="${d}/x.properties"/></target><target name="init"><property name="d" value="conf"/></target></project>`,
+		"conf/x.properties":    "v=3.0\n",
+		"conf/ivysettings.xml": `<ivysettings><resolvers><ibiblio name="r" m2compatible="true" root="https://repo.example.com/m2/"/></resolvers><settings defaultResolver="r"/></ivysettings>`,
+	})
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := module(t, got, "ivy")
+	if d := m.Dependencies[0]; d.Version != "3.0" || d.UncheckedReason != "" {
+		t.Errorf("inline dependency %+v", d)
+	}
+	if u := urls(m.Repositories); len(u) != 1 || u[0] != "https://repo.example.com/m2/" {
+		t.Errorf("repositories %q", u)
+	}
+	if d := module(t, got, "build.xml").Dependencies[0]; d.Version != "3.0" || d.UncheckedReason != "" {
+		t.Errorf("Resolver dependency %+v", d)
+	}
+}
+
+// What Ivy's settings set is Ivy's, not a property of the build: it does
+// not set ant.reuse.loader for Ant's definitions (#132).
+func TestIvySettingsPropertiesStayIvys(t *testing.T) {
+	t.Cleanup(noClasspath)
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml": planProject(`default="r"`, `<path id="cp"><pathelement location="lib/ivy.jar"/></path><typedef name="x" classname="com.example.X" classpathref="cp"/>`+
+			`<target name="r"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="cp"><classpath><pathelement location="lib/httpclient.jar"/></classpath></taskdef>`+ivyUse+`</target>`),
+		"ivysettings.xml": `<ivysettings><property name="ant.reuse.loader" value="true"/><resolvers><ibiblio name="r" m2compatible="true"/></resolvers><settings defaultResolver="r"/></ivysettings>`,
+		"ivy.xml":         planIvyXML,
+	})
+	writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+	writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := module(t, got, "ivy").Repositories[0].Client; c != model.ClientIvyHTTPClient {
+		t.Errorf("client %q", c)
+	}
+}
+
+// A definition whose name names a property registers the name the run
+// gives it, also when the first target written that sets the property
+// gives another (#132).
+func TestIvyNameFromProperty(t *testing.T) {
+	build := planProject(`default="r"`, `<target name="u"><property name="nm" value="other"/></target><target name="pre"><property name="nm" value="hcresolve"/></target>`+
+		`<target name="r" depends="pre"><taskdef name="${nm}" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar:lib/httpclient.jar"/><hcresolve/>`+jdkDef+`</target>`)
+	if got, _ := planClient(t, build, nil); got != model.ClientIvyHTTPClient {
+		t.Errorf("client %q", got)
+	}
+}
+
+// The run-by-name warning also comes for a target whose depends run the
+// definition that makes the loader, with what its other depends set
+// (#132).
+func TestIvyLoaderRunByNameDepends(t *testing.T) {
+	build := planProject(`default="r"`, `<target name="pre"><property name="k" value="L"/></target>`+
+		`<target name="make"><typedef name="x" classname="com.example.X" loaderref="${k}" classpath="lib/ivy.jar"/></target>`+
+		`<target name="other" depends="pre,make"/>`+
+		`<target name="r"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="L" classpath="lib/ivy.jar:lib/httpclient.jar"/>`+ivyUse+`</target>`)
+	_, warnings := planClient(t, build, nil)
+	warned := false
+	for _, w := range warnings {
+		warned = warned || strings.Contains(w, `target "make"`) && strings.Contains(w, "(ant other ...)")
+	}
+	if !warned {
+		t.Errorf("warnings %q", warnings)
 	}
 }

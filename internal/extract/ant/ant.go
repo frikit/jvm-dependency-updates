@@ -67,14 +67,18 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, err
 		}
 		b.props.loadLate()
+		for _, f := range b.late {
+			f()
+		}
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
 
 	ivyFile := filepath.Join(root, "ivy.xml")
 	_, ivyErr := os.Stat(ivyFile)
 	if ivyErr == nil || len(b.ivyDeps) > 0 {
-		b.props.ivy = true
-		settings := &ivySettings{props: b.props, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
+		ivyProps := b.ivyProps()
+		ivyProps.ivy = true
+		settings := &ivySettings{props: ivyProps, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
 		settingsFile := b.ivySettings
 		if settingsFile == "" {
 			settingsFile = filepath.Join(root, "ivysettings.xml")
@@ -90,11 +94,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		// Settings come first: their properties can be used in ivy.xml.
 		var deps []model.Dependency
 		if ivyErr == nil {
-			if deps, err = readIvy(ivyFile, b.props); err != nil {
+			if deps, err = readIvy(ivyFile, ivyProps); err != nil {
 				return nil, err
 			}
 		}
-		b.props.ivy = false
 		deps = append(deps, b.ivyDeps...)
 		p.Warnings = append(p.Warnings, settings.warnings...)
 		// Ivy reads its repositories with the JDK's HTTP client or with
@@ -118,6 +121,26 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, fmt.Errorf("no ivy.xml and no dependencies declared in build.xml in %s", root)
 	}
 	return p, nil
+}
+
+// ivyProps are the properties Ivy reads its settings and ivy.xml with:
+// when Ant runs an Ivy task by default (plan), those set once the targets
+// of that run have run, in that order, so that a target that does not run
+// sets nothing; else every property jvmup read. A copy, so that what Ivy's
+// settings set stays out of the build's own properties, which decide Ivy's
+// class loader (#132).
+func (b *build) ivyProps() *props {
+	pl, ok := b.plan()
+	if !ok || !pl.reached {
+		return &props{sources: slices.Clone(b.props.sources), read: b.props.read}
+	}
+	var ran []*node
+	for _, t := range pl.order {
+		if holds(t.n, b.props.ran(ran, nil, 0)) {
+			ran = append(ran, t.n)
+		}
+	}
+	return b.props.ran(ran, nil, 0)
 }
 
 // antArgDefines are the -D options of Ant's arguments args, in order, the
@@ -191,10 +214,29 @@ type build struct {
 	// the order Ant runs the tasks outside targets: an imported file's at
 	// its <import> (#115).
 	seq map[*node]int
-	// ivyNames caches ivyTaskNames.
-	ivyNames map[taskName]bool
+	// ivyNames and dynamicNames cache ivyTaskNames.
+	ivyNames     map[taskName]bool
+	dynamicNames bool
 	// getenv caches env.
 	getenv func(string) string
+	// late are what reads again, once every property is read, a value in
+	// a target that named a property jvmup had not read then (#132).
+	late []func()
+}
+
+// unresolved reports whether d names a property that was not set.
+func unresolved(d model.Dependency) bool {
+	return strings.HasPrefix(d.UncheckedReason, "unresolved property ")
+}
+
+// inlineIvy adds an Ivy dependency of n that ivyDependency reads from
+// group, name, rev and conf; in a target, one that names a property not
+// read yet is read again once every property is (#132).
+func (b *build) inlineIvy(file string, n *node, group, name, rev, conf string) {
+	b.ivyDeps = append(b.ivyDeps, ivyDependency(file, n.line, group, name, rev, conf, b.props))
+	if i := len(b.ivyDeps) - 1; n.within("target") && unresolved(b.ivyDeps[i]) {
+		b.late = append(b.late, func() { b.ivyDeps[i] = ivyDependency(file, n.line, group, name, rev, conf, b.props) })
+	}
 }
 
 type located struct {
@@ -285,8 +327,14 @@ func (b *build) walk(file string, n *node) error {
 			}
 		case "settings", "configure":
 			if f := c.attr("file"); f != "" && b.ivySettings == "" && (ivyNamespace(c) || strings.Contains(strings.ToLower(f), "ivy")) {
-				f, _ = b.props.expand(f)
-				b.ivySettings = resolvePath(file, f)
+				v, unresolved := b.props.expand(f)
+				b.ivySettings = resolvePath(file, v)
+				if unresolved != "" && c.within("target") {
+					b.late = append(b.late, func() {
+						v, _ := b.props.expand(f)
+						b.ivySettings = resolvePath(file, v)
+					})
+				}
 				continue
 			}
 		case "dependency":
@@ -310,7 +358,7 @@ func (b *build) walk(file string, n *node) error {
 		case "resolve", "retrieve", "cachepath", "cachefileset":
 			if c.attr("inline") == "true" || ivyNamespace(c) {
 				if c.attr("inline") == "true" {
-					b.ivyDeps = append(b.ivyDeps, ivyDependency(file, c.line, c.attr("organisation"), c.attr("module"), c.attr("revision"), c.attr("conf"), b.props))
+					b.inlineIvy(file, c, c.attr("organisation"), c.attr("module"), c.attr("revision"), c.attr("conf"))
 				}
 			} else if c.name == "resolve" {
 				b.tasks = append(b.tasks, located{file, c})
@@ -435,7 +483,7 @@ func (b *build) dependency(file string, n *node) error {
 	}
 	if n.attr("org") != "" || n.attr("rev") != "" {
 		// Ivy 2.3+ inline dependencies nested in an Ivy task.
-		b.ivyDeps = append(b.ivyDeps, ivyDependency(file, n.line, n.attr("org"), n.attr("name"), n.attr("rev"), n.attr("conf"), b.props))
+		b.inlineIvy(file, n, n.attr("org"), n.attr("name"), n.attr("rev"), n.attr("conf"))
 		return nil
 	}
 	if n.parent.name != "dependencies" && n.attr("id") == "" {
@@ -453,7 +501,16 @@ func (b *build) dependency(file string, n *node) error {
 			return fmt.Errorf("%s:%d: dependency without groupId and artifactId", file, n.line)
 		}
 	}
-	b.add(c, &model.Source{File: file, Line: n.line}, n.within("dependencyManagement"), n.attr("systemPath") != "")
+	src, managed, system := &model.Source{File: file, Line: n.line}, n.within("dependencyManagement"), n.attr("systemPath") != ""
+	b.add(c, src, managed, system)
+	if i := len(b.deps) - 1; n.within("target") && unresolved(b.deps[i]) {
+		// Read again once every property is (#132).
+		b.late = append(b.late, func() {
+			b.add(c, src, managed, system)
+			b.deps[i] = b.deps[len(b.deps)-1]
+			b.deps = b.deps[:len(b.deps)-1]
+		})
+	}
 	return nil
 }
 

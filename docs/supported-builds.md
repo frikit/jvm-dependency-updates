@@ -846,7 +846,10 @@ coordinates are checked.
   when the target runs, so a reference to a property set later stays as
   written (`${name}`, unresolved). The path of a `<property file>` in a
   target is expanded, and the file read, when the target runs, also with
-  a property that a target written later but run first sets; Ivy expands such a value again in
+  a property that a target written later but run first sets. When Ant runs
+  an Ivy task by default, `ivysettings.xml` and `ivy.xml` see the
+  properties of the targets of that run, in the order they run, not those
+  of a target that does not run; what the settings set stays Ivy's. Ivy expands such a value again in
   `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
   `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
   properties too, the first winning over every other.

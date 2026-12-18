@@ -138,22 +138,29 @@ func (b *build) warnByName(pl plan, core, task []string) {
 	ivy := pl.steps[pl.ivy]
 	ivyTargets := b.ivyTargets()
 	warned := map[*node]bool{}
+	// The targets outside the default run that hold a definition.
+	defines := map[*target]bool{}
+	for _, d := range b.taskdefs {
+		if in := b.enclosingTarget(d.n); in != nil && !slices.Contains(pl.order, in) {
+			defines[in] = true
+		}
+	}
 	for _, t := range b.targetList {
-		if slices.Contains(pl.order, t) || !slices.ContainsFunc(b.taskdefs, func(d located) bool { return b.enclosingTarget(d.n) == t }) {
+		order := b.runOrder(t)
+		if slices.Contains(pl.order, t) || !slices.ContainsFunc(order, func(d *target) bool { return defines[d] }) {
 			continue
 		}
-		alt, ok := b.planFor(append(b.runOrder(t), pl.order...), ivyTargets)
+		alt, ok := b.planFor(append(order, pl.order...), ivyTargets)
 		if !ok || alt.steps[alt.ivy].n != ivy.n {
 			continue
 		}
+		// The loader key, and the definition that makes it, are those of
+		// that run, with the properties set as it runs, not with every
+		// property jvmup read; the definition may be in a target that t's
+		// depends run (observed with Ant 1.10.15: ant other r, a loaderref
+		// naming a property that other's depends set) (#132).
 		altKey := b.loaderKeyAt(alt.steps[alt.ivy])
-		// A definition in t makes that loader key with the properties set
-		// when it runs in that run, not with every property jvmup read
-		// (observed with Ant 1.10.15: ant other r, other's loaderref naming
-		// a property its depends set) (#132).
-		if altKey == "" || !slices.ContainsFunc(alt.steps[:alt.ivy], func(st step) bool {
-			return b.enclosingTarget(st.n) == t && b.loaderKeyAt(st) == altKey
-		}) {
+		if altKey == "" {
 			continue
 		}
 		maker := alt.steps[alt.maker(b, altKey)]
