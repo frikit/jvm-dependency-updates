@@ -409,7 +409,8 @@ files, as Maven reads them:
   path stays relative to the folder jvmup runs in, also after `-f`. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
-  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
+  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`
+  (which Maven 4's `mvn` ignores), else
   the nearest folder at or above the build with a `.mvn` folder, else the
   build itself; a JAR-based wrapper's Unix `mvnw` searches from its own
   folder, so in a module below it the wrapper's `.mvn` counts (checked
@@ -834,7 +835,9 @@ file system root, so a module run alone reads its parent's when it has
 none of its own (as `bin/mvn` and `mvnw.cmd` find it); for the `mvnw` of a
 JAR-based wrapper, from the script's own folder up (so `../mvnw` run from a
 module with a `.mvn` of its own reads the parent's); `MAVEN_BASEDIR` wins
-in all of them. `mvn` and `mvn.cmd` of Maven 3.10 and later put that
+in all of them, except that Maven 4's own `mvn` ignores it (checked with
+Maven 3.8.8, 3.9.16, 3.10.3 and 4.0.0-rc-7). On Windows a `.mvn` of any
+kind counts, also a file. `mvn` and `mvn.cmd` of Maven 3.10 and later put that
 folder in for `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` in
 `jvm.config`, and jvmup does the same; earlier Mavens and the JAR-based
 wrapper's scripts leave them as written (Maven 3.9.11 looked for the

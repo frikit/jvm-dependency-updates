@@ -250,6 +250,27 @@ func TestRegisterSecretsOfBaseFolder(t *testing.T) {
 	}
 }
 
+// In a module of a reactor the password-like -D options of the root's
+// .mvn/jvm.config and .mvn/maven.config, which Maven reads, are masked too
+// (#155).
+func TestRegisterReactorRootSecrets(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	isolateMaven(t)
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("MAVEN_BASEDIR", "")
+	home, root := t.TempDir(), t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".mvn/jvm.config":   "-Dhttp.proxyPassword=rootJvmPw1",
+		".mvn/maven.config": "-Dhttps.proxyPassword=rootCfgPw1\n",
+		"module/pom.xml":    "<project/>",
+	})
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(root, "module"), Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("rootJvmPw1 rootCfgPw1"); got != "*** ***" {
+		t.Errorf("%q", got)
+	}
+}
+
 // Under the eval of Maven 4.0.0-rc-4 and rc-5, a -D option of MAVEN_ARGS
 // takes the value of a variable the rc files set without exporting it:
 // that value is masked too (#132).

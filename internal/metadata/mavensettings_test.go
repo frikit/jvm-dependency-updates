@@ -748,6 +748,75 @@ func TestReadMavenInvocation(t *testing.T) {
 	}
 }
 
+// In a module of a reactor, Maven reads the .mvn of the nearest folder
+// above that has one, MAVEN_BASEDIR's in Maven 3 (checked with Maven 3.8.8,
+// 3.9.16, 3.10.3 and 4.0.0-rc-7 run in a module, #155).
+func TestMavenBaseDir(t *testing.T) {
+	root := t.TempDir()
+	other := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".mvn/maven.config": "-Drevision=root\n-s\n${maven.multiModuleProjectDirectory}/ci.xml\n",
+		".mvn/jvm.config":   "-Dbase=${MAVEN_PROJECTBASEDIR}/x -Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml",
+		"a/b/pom.xml":       "<project/>",
+		"own/.mvn/x":        "",
+		"file/.mvn":         "",
+	})
+	writeFiles(t, other, map[string]string{".mvn/maven.config": "-Drevision=other\n"})
+	vars := map[string]string{}
+	env := mavenEnv{goos: "linux", version: "3.10.3", getenv: func(k string) string { return vars[k] },
+		lookPath: func(string) (string, error) { return "", errors.New("not found") }}
+	module := filepath.Join(root, "a", "b")
+	// A folder without a .mvn above it: outside the one of
+	// testcache.MavenBase (TestMain).
+	none := filepath.Join(filepath.Dir(filepath.Dir(os.TempDir())), "jvmup-none")
+	for _, tc := range []struct {
+		name, dir, goos, version, basedir, want string
+	}{
+		{"module", module, "linux", "3.10.3", "", root},
+		{"root", root, "linux", "3.10.3", "", root},
+		{"own .mvn", filepath.Join(root, "own"), "linux", "3.10.3", "", filepath.Join(root, "own")},
+		{".mvn file", filepath.Join(root, "file"), "linux", "3.10.3", "", root},
+		{".mvn file on Windows", filepath.Join(root, "file"), "windows", "3.10.3", "", filepath.Join(root, "file")},
+		{"MAVEN_BASEDIR", module, "linux", "3.10.3", other, other},
+		{"MAVEN_BASEDIR, version unknown", module, "linux", "", other, other},
+		{"MAVEN_BASEDIR relative", root, "linux", "3.9.16", "own", filepath.Join(root, "own")},
+		{"Maven 4 ignores MAVEN_BASEDIR", module, "linux", "4.0.0-rc-7", other, root},
+		{"none", none, "linux", "3.10.3", "", none},
+	} {
+		vars["MAVEN_BASEDIR"] = tc.basedir
+		env.goos, env.version = tc.goos, tc.version
+		if got := env.baseDir(tc.dir); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if env.baseDir("") != "" || env.mvnFile("", "maven.config") != "" {
+		t.Error("no folder")
+	}
+	vars["MAVEN_BASEDIR"] = ""
+	env.goos, env.version = "linux", "3.10.3"
+	inv := readMavenInvocation(module, env)
+	if !slices.Equal(inv.Config, []string{"-Drevision=root", "-s", "${maven.multiModuleProjectDirectory}/ci.xml"}) ||
+		inv.JVMProperties["base"] != root+"/x" {
+		t.Errorf("module: %+v", inv)
+	}
+	if f := mavenSettingsFiles(true, module, t.TempDir(), env); f.user != filepath.Join(root, "ci.xml") || f.userFrom != fromConfig {
+		t.Errorf("settings %+v", f)
+	}
+	if got := mavenSecurityFile(true, module, t.TempDir(), env); got != root+"/sec.xml" {
+		t.Errorf("settings-security.xml %q", got)
+	}
+	if got := mavenResolverProperties(module, mavenEnv{goos: "linux", version: "3.10.3", getenv: func(string) string { return "" }}); len(got) != 0 {
+		t.Errorf("resolver properties %v", got)
+	}
+	opts := Options{Tool: "maven", ProjectDir: module}
+	if got := mavenPOMProperties(opts, env); got["revision"] != "root" {
+		t.Errorf("POM properties %v", got)
+	}
+	if defined, user := mavenPOMDefines(opts, env); !defined["revision"] || !user["revision"] || !defined["base"] {
+		t.Errorf("defines %v, user %v", defined, user)
+	}
+}
+
 // When Maven's effective settings are not available, the global settings
 // are those of the Maven that ran the build (Build.MavenHome, which the
 // export takes from mvn -v and which --command decides), not those of the

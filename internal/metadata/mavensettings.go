@@ -1001,17 +1001,20 @@ func javaReadsJDKOptions(javaVersion string) bool {
 // mavenBaseOf is the folder whose .mvn the Maven that runs the build opts
 // describe reads (MavenBaseDir).
 func mavenBaseOf(opts Options) string {
-	return MavenBaseDir(opts.ProjectDir, launcherOf(opts))
+	return MavenBaseDir(opts.ProjectDir, opts.ToolVersion, launcherOf(opts))
 }
 
 // MavenBaseDir is the folder whose .mvn (maven.config, jvm.config,
-// extensions.xml) the Maven that runs the build in dir reads, run as l
-// says (mavenEnv.baseDir), "" without dir.
-func MavenBaseDir(dir string, l MavenLauncher) string {
+// extensions.xml) the Maven of version mavenVersion ("" if not known) that
+// runs the build in dir reads, run as l says (mavenEnv.baseDir), "" without
+// dir.
+func MavenBaseDir(dir, mavenVersion string, l MavenLauncher) string {
 	if dir == "" {
 		return ""
 	}
-	return defaultMavenEnv.forBuild(dir, l).baseDir(dir)
+	env := defaultMavenEnv.forBuild(dir, l)
+	env.version = mavenVersion
+	return env.baseDir(dir)
 }
 
 // MavenSettings says which settings files Maven uses for a build and how
@@ -1479,9 +1482,12 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 // below the wrapper gets the wrapper's (find_maven_basedir in the mvn
 // scripts of Maven 3.9.9 and 3.10.3 and in maven-wrapper 3.3.2's mvnw and
 // mvnw.cmd; observed with Maven 3.9.9, also under that wrapper from a
-// module) (#97).
+// module) (#97). Maven 4's own mvn ignores MAVEN_BASEDIR, and mvn.cmd and
+// mvnw.cmd take any .mvn entry, also a file (checked with Maven 3.8.8,
+// 3.9.16, 3.10.3 and 4.0.0-rc-7 run in a module; the Windows scripts read
+// only) (#155).
 func (e mavenEnv) baseDir(dir string) string {
-	if e.getenv != nil {
+	if major, _ := mavenMajorMinor(e.version); e.getenv != nil && (e.config || e.version == "" || major < 4) {
 		if v := e.getenv("MAVEN_BASEDIR"); v != "" {
 			if !filepath.IsAbs(v) && dir != "" {
 				v = filepath.Join(dir, v)
@@ -1496,7 +1502,7 @@ func (e mavenEnv) baseDir(dir string) string {
 			start = filepath.Join(dir, start)
 		}
 	}
-	if d := mvnFolder(start); d != "" {
+	if d := mvnEntry(start, e.goos == "windows"); d != "" {
 		return d
 	}
 	return start
@@ -1504,12 +1510,15 @@ func (e mavenEnv) baseDir(dir string) string {
 
 // mvnFolder is the nearest folder at or above dir that has a .mvn folder,
 // "" if none.
-func mvnFolder(dir string) string {
+func mvnFolder(dir string) string { return mvnEntry(dir, false) }
+
+// mvnEntry is mvnFolder; with files, a .mvn of any kind counts.
+func mvnEntry(dir string, files bool) string {
 	if dir == "" {
 		return ""
 	}
 	for d := filepath.Clean(dir); ; {
-		if fi, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && fi.IsDir() {
+		if fi, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && (files || fi.IsDir()) {
 			return d
 		}
 		parent := filepath.Dir(d)
