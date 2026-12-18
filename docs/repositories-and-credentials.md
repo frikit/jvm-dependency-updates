@@ -2024,7 +2024,13 @@ jvmup does too:
   same (observed with Maven 3.8.8, 3.9.16 with
   `maven.resolver.transport=wagon`, and 3.10.3 and 4.0.0-rc-7 for a
   repository whose URL has a query, which they read with Wagon; source:
-  wagon-http-shared 3.5.3).
+  wagon-http-shared 3.5.3). A repository that answers the request
+  without them with a 403 or a 404, asking for none, never gets them, and
+  the error says so: "credentials from settings.xml server corp were held
+  back ... HTTP 403, asking for none", and for a 404 "not found, perhaps
+  for want of credentials", as the build fails or misses the file the same
+  way. `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's: they go with the
+  first request, as for every tool.
 * `credentialEncoding` (`aether.connector.http.credentialEncoding` in
   Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10; with
   `.<repository ID>` added for one repository, which wins) sets the

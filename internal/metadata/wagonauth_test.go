@@ -210,3 +210,74 @@ func TestWagonHeadersForAQueryRepository(t *testing.T) {
 		})
 	}
 }
+
+// Wagon's credentials wait for a 401 that asks for Basic: a repository
+// that answers the request without them with a 403 or a 404, or a 401
+// from another origin after a redirect, never gets them, and jvmup says
+// so rather than "no credentials found". JVMUP_REPO_<ID>_* are jvmup's
+// own and go with the first request (#167).
+func TestWagonHeldCredentialsNotAsked(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:p"))
+	settings := `<settings><servers><server><id>corp</id><username>u</username><password>p</password></server></servers></settings>`
+	var mu sync.Mutex
+	var auths []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/away/"):
+			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+		case r.Header.Get("Authorization") == basic:
+			fmt.Fprint(w, fixture)
+		case strings.HasPrefix(r.URL.Path, "/forbidden/"):
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name, path string
+		env        bool
+		err        string
+		auths      []string
+	}{
+		{name: "403", path: "forbidden", err: "HTTP 403 (credentials from settings.xml server corp were held back: Maven sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none)", auths: []string{""}},
+		{name: "404", path: "missing", err: "not found, perhaps for want of credentials: credentials from settings.xml server corp were held back", auths: []string{"", ""}},
+		{name: "a 401 from another origin", path: "away", err: "the 401 came from " + strings.TrimPrefix(other.URL, "http://") + " after a redirect", auths: []string{""}},
+		{name: "JVMUP_REPO_CORP_*", path: "forbidden", env: true, auths: []string{basic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			auths = nil
+			mu.Unlock()
+			if tc.env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			}
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": settings})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.8.8"})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/" + tc.path + "/"}, "g", "a")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			if err != nil && strings.Contains(err.Error(), "no credentials found") {
+				t.Errorf("error %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if fmt.Sprint(auths) != fmt.Sprint(tc.auths) {
+				t.Errorf("Authorization %q, want %q", auths, tc.auths)
+			}
+		})
+	}
+}

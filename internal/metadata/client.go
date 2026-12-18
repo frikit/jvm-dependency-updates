@@ -1288,9 +1288,15 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		c.mu.Unlock()
 		select {
 		case c.slots <- struct{}{}:
-			call.versions, call.err = c.fetch(ctx, repo, repo == configured, group, artifact)
+			// A repository that answered "not found" to a lookup whose
+			// credentials waited for a challenge never saw them (#167).
+			held := new(atomic.Value)
+			call.versions, call.err = c.fetch(context.WithValue(ctx, heldTracker{}, held), repo, repo == configured, group, artifact)
 			<-c.slots
 			if why := c.settings.withheldFor(configured.ID); why != "" && call.err == nil && len(call.versions) == 0 {
+				call.err = &Error{message: "not found, perhaps for want of credentials: " + why}
+			}
+			if why, _ := held.Load().(string); why != "" && call.err == nil && len(call.versions) == 0 {
 				call.err = &Error{message: "not found, perhaps for want of credentials: " + why}
 			}
 			if sentAny != nil && call.err == nil && len(call.versions) == 0 && !sentAny.Load() {
@@ -1850,6 +1856,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				if hops == 0 {
 					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
 						note = notAskedNote(cred, challenges, c.wire.tool)
+					} else if held && resp.StatusCode != http.StatusOK && cred.sends() {
+						note = fmt.Sprintf("credentials from %s were held back: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP %d, asking for none", cred.source, c.wire.tool, resp.StatusCode)
+					}
+					if w0.wagonAuth && note != "" {
+						setHeldNote(ctx, note)
 					}
 					cred = server{}
 				}
@@ -1877,6 +1888,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// (its Authenticator answers any host; observed with rc-5 on
 				// JDK 21) (#139), but jvmup sends a repository's credentials
 				// only to the repository (SECURITY.md).
+				note = fmt.Sprintf("credentials from %s not sent: the 401 came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, at.Host)
 				cred = server{}
 				break
 			}
@@ -2336,6 +2348,18 @@ type sentTracker struct{}
 // markSent records in ctx's sentTracker, if any, that credentials went.
 func markSent(ctx context.Context) {
 	setSent(ctx, true)
+}
+
+// heldTracker holds, as a *atomic.Value of a string, why credentials a
+// lookup held back for a challenge were not sent: the repository answered
+// without asking for them (#167).
+type heldTracker struct{}
+
+// setHeldNote records note in ctx's heldTracker, if any.
+func setHeldNote(ctx context.Context, note string) {
+	if t, ok := ctx.Value(heldTracker{}).(*atomic.Value); ok {
+		t.Store(note)
+	}
 }
 
 // setSent records in ctx's sentTracker, if any, whether the last request
