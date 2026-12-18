@@ -226,8 +226,8 @@ func TestLibYAML(t *testing.T) {
 		{"carriage return in a flow key", "{x: [r], a\r  : s}\n", "different lines"},
 		{"NEL in a flow key", "{x: [r], a\u0085b: s}\n", "different lines"},
 		{"LS in a flow key", "{x: [r], a\u2028  : s}\n", "different lines"},
-		{"NEL in a block key", "x: [r]\na\u0085b: s\n", "different lines"},
-		{"PS in a quoted block key", "'a\u2029b': s\n", "different lines"},
+		{"NEL in a block key", "x: [r]\na\u0085b: s\n", "expected a map key"},
+		{"PS in a quoted block key", "'a\u2029b': s\n", "unexpected text after quoted scalar"},
 		{"long block key", long(1025, "a") + ": x\n", "within 1024 bytes"},
 		{"long block key in bytes", long(513, "é") + ": x\n", "within 1024 bytes"},
 		{"blanks before the colon count", long(1020, "a") + "     : x\n", "within 1024 bytes"},
@@ -250,16 +250,12 @@ func TestLibYAML(t *testing.T) {
 			}
 		})
 	}
-	// A flow node that starts with '?' is an explicit key to libyaml,
-	// which Pants reads ("{?a\n  : x}" too) and jvmup does not.
-	for _, in := range []string{"{x: [r], ?a: s}\n", "{x: [r], ?a\n  : s}\n", "[?a]\n"} {
+	// An explicit key that is not a scalar is not supported.
+	for _, in := range []string{"[?[a]]\n", "[? {a: b}: x]\n"} {
 		_, err := ParseWith([]byte(in), Options{LibYAML: true})
 		var e *Error
 		if !errors.As(err, &e) || !e.Unsupported() {
 			t.Errorf("%q: got %v", in, err)
-		}
-		if _, err := Parse([]byte(in)); err != nil && !strings.Contains(in, "\n  :") {
-			t.Errorf("%q without LibYAML: %v", in, err)
 		}
 	}
 	// What libyaml reads (Pants 2.33.2 gives these values).
@@ -287,5 +283,72 @@ func TestLibYAML(t *testing.T) {
 				t.Errorf("got  %s\nwant %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// With LibYAML a carriage return, NEL, LS and PS are line breaks
+// everywhere, a quoted scalar or flow collection goes on over lines at any
+// indentation, and a flow node that starts with '?' is an explicit key, as
+// in libyaml 0.2.5 (checked with Pants 2.33.2, #136).
+func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"NEL in a flow scalar", "[a\u0085b]\n", "[a b@1]"},
+		{"carriage return in a flow scalar", "[a\rb]\n", "[a b@1]"},
+		{"CRLF in a flow scalar", "[a\r\nb]\n", "[a b@1]"},
+		{"LS in a flow scalar is kept", "[a \u2028 b]\n", "[a\u2028b@1]"},
+		{"PS between flow items", "[a,\u2029b\u2029,c]\n", "[a@1 b@1 c@1]"},
+		{"blank line in a flow scalar", "[a\n\nb, c\n \n\nd]\n", "[a\nb@1 c\n\nd@1]"},
+		{"blank LS line in a flow scalar", "[a\u2028\u2028b]\n", "[a\u2028\u2028b@1]"},
+		{"NEL between block keys", "a: x\u0085b: y\n", "{a@1=x@1 b@1=y@1}"},
+		{"carriage return between block keys", "a: x\rb:\r  - y\r", "{a@1=x@1 b@1=[y@1]@1}"},
+		{"NEL in a plain scalar", "a: x\u0085  y\n", "{a@1=x y@1}"},
+		{"LS in a plain scalar", "a: x\u2028  y\n", "{a@1=x\u2028y@1}"},
+		{"blank line in a plain scalar", "a: x\n\n  y\n", "{a@1=x\ny@1}"},
+		{"NEL ends a comment", "a: x # c\u0085b: y\n", "{a@1=x@1 b@1=y@1}"},
+		{"NEL in a double-quoted scalar", "a: \"x\u0085y\"\n", `{a@1="x y"@1}`},
+		{"PS in a single-quoted scalar", "- 'x\u2029  y'\n", `["x\u2029y"@1]`},
+		{"quoted scalar over lines", "a: \"x\n  # y\n\n  z \" # c\nb: 'it''s\n  q'\n", `{a@1="x # y\nz "@1 b@5="it's q"@5}`},
+		{"quoted scalar over lines at any indentation", "\"x\ny\"\n", `"x y"@1`},
+		{"escaped line break", "a: \"x \\\n   y\\\n\n  z\"\n", `{a@1="x y\nz"@1}`},
+		{"NEL in a literal scalar", "a: |\n  x\u0085  y\n", `{a@1="x\ny\n"@1}`},
+		{"LS in a literal scalar", "a: |\n  x\u2028  y\u2028", `{a@1="x\u2028y\u2028"@1}`},
+		{"LS in a folded scalar", "a: >\n  x\u2028  y\n", `{a@1="x\u2028y\n"@1}`},
+		{"flow collection below its key", "a:\n  - [x,\ny]\n", "{a@1=[[x@2 y@2]@2]@2}"},
+		{"explicit flow key", "{?a: x, ? b\n  : y, ?'c', ?}\n", `{a@1=x@1 b@1=y@1 c@1=@1 @1=@1}`},
+		{"explicit key in a flow list", "[?a: x, ? b, ?\"c\" : y]\n", `[{a@1=x@1}@1 {b@1=@1}@1 {c@1=y@1}@1]`},
+		{"empty explicit keys", "[{?: x}, [?, ], [?: ]]\n", "[{@1=x@1}@1 [{@1=@1}@1]@1 [{@1=@1}@1]@1]"},
+		{"long explicit key", "{? " + strings.Repeat("a", 1100) + " : x}\n", "{" + strings.Repeat("a", 1100) + "@1=x@1}"},
+		{"question mark inside a key", "{? a ? b, ?-a: x}\n", "{a ? b@1=@1 -a@1=x@1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := ParseWith([]byte(tc.in), Options{LibYAML: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := dump(n); got != tc.want && got != tc.want+"@1" {
+				t.Errorf("got  %s\nwant %s", got, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, in, want string }{
+		{"question mark as a value", "{a: ?b}\n", "unexpected '?'"},
+		{"question mark after an explicit key", "{? ?a: x}\n", "unexpected '?'"},
+		{"empty explicit key before an item", "[?, a]\n", "expected ',' or ']'"},
+		{"empty explicit key before a value", "[?: x]\n", "expected ',' or ']'"},
+		{"lone explicit key", "[?]\n", "unterminated flow collection"},
+		{"quoted scalar over lines never closed", "a: \"x\n  y\n", "unterminated quoted scalar"},
+		{"text after a quoted scalar over lines", "a: \"x\n  y\" z\n", "unexpected text after quoted scalar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseWith([]byte(tc.in), Options{LibYAML: true})
+			var e *Error
+			if !errors.As(err, &e) || !strings.Contains(e.Msg, tc.want) || e.Unsupported() {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	// Without LibYAML only a line feed is a line break.
+	if n, err := Parse([]byte("[a\u0085b]\n")); err != nil || dump(n) != "[a\u0085b@1]@1" {
+		t.Errorf("without LibYAML: %v, %v", n, err)
 	}
 }

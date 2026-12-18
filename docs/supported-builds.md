@@ -515,12 +515,20 @@ and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
 Pants; a quoted empty key (`{'': x}`) is read. Pants reads YAML with
 libyaml, which also refuses, in a flow collection, a `:` inside a plain
 scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
-and `{a::b: x}` are read), a key whose `:` is on a later line (also after
-a carriage return, NEL, LS or PS, which libyaml takes as line breaks), and
+and `{a::b: x}` are read), a key whose `:` is on a later line, and
 a key whose `:` comes more than 1024 bytes after its start: jvmup does the
-same (checked with Pants 2.33.2). YAML that Pants
+same (checked with Pants 2.33.2). libyaml takes a carriage return, NEL,
+LS and PS as line breaks everywhere, as it does the line feed: a scalar
+folded over lines takes a space for one (`[a<NEL>b]` is `a b`) but keeps
+an LS or PS, and a line feed for each blank line between (`[a`, a blank
+line, `b]` is `a` and `b` on two lines). A quoted scalar or a flow
+collection may go on over lines at any indentation, and a flow node that
+starts with `?` is an explicit key (`{?a: x}`, `[? a]`), whose `:` may be
+on a later line or past 1024 bytes; a `?` elsewhere in a flow collection
+(`{a: ?b}`) is not valid YAML. jvmup reads these as Pants does (checked
+with Pants 2.33.2). YAML that Pants
 reads and jvmup does not (anchors, aliases, tags, complex keys such as
-`? key`, `{?key: x}` or `[[a]: x]`) is skipped with a
+`? key` in a block map or `[[a]: x]`) is skipped with a
 warning instead. TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's

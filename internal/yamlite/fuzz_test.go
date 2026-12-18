@@ -1,9 +1,14 @@
 package yamlite
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// libyamlOnly matches what LibYAML reads otherwise: its other line breaks,
+// blank lines in a folded scalar, and '?' in a flow collection.
+var libyamlOnly = regexp.MustCompile("[\r\u0085\u2028\u2029?]|\n[ \t]*\n")
 
 // FuzzParse checks that Parse never panics, reports errors and nodes at lines
 // inside the input, and gives the same result twice.
@@ -21,6 +26,7 @@ func FuzzParse(f *testing.F) {
 		"a: 1\r\nb:\r\n  - x\r\n",
 		"\ufeffa: &x 1\nb: *x\nc: !!str 1\n%YAML 1.2\n",
 		"a:\n\tb: 1\n",
+		"a: [x\u0085y, \"p\r\n  q\"]\nb: \"r\n\n s\"\nc: {?k: v, ? l\n  : w}\n",
 	} {
 		f.Add(s)
 	}
@@ -31,11 +37,19 @@ func FuzzParse(f *testing.F) {
 		if (err == nil) != (err2 == nil) {
 			t.Fatalf("not deterministic: %v, %v", err, err2)
 		}
-		// LibYAML only refuses more: what it reads reads the same without.
-		if l, lerr := ParseWith([]byte(src), Options{LibYAML: true}); lerr == nil && (err != nil || dump(l) != dump(n)) {
-			t.Fatalf("LibYAML read what Parse does not: %v", err)
-		} else if e, ok := lerr.(*Error); lerr != nil && (!ok || e.Line < 1 || e.Line > lines) {
+		// What both read, they read the same, but where LibYAML reads
+		// otherwise.
+		l, lerr := ParseWith([]byte(src), Options{LibYAML: true})
+		if l2, lerr2 := ParseWith([]byte(src), Options{LibYAML: true}); (lerr == nil) != (lerr2 == nil) || lerr == nil && dump(l) != dump(l2) {
+			t.Fatalf("LibYAML not deterministic: %v, %v", lerr, lerr2)
+		}
+		if lerr == nil && err == nil && dump(l) != dump(n) && !libyamlOnly.MatchString(src) {
+			t.Fatalf("LibYAML read %s, Parse %s", dump(l), dump(n))
+		}
+		if e, ok := lerr.(*Error); lerr != nil && (!ok || e.Line < 1 || e.Line > lines) {
 			t.Fatalf("LibYAML error %#v outside the input", lerr)
+		} else if lerr == nil {
+			checkNode(t, l, lines)
 		}
 		if err != nil {
 			e, ok := err.(*Error)
