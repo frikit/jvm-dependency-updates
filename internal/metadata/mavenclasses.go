@@ -38,17 +38,23 @@ func newMavenClassPath(home, userHome string, props map[string]string) *mavenCla
 	}
 	defer f.Close()
 	vars := map[string]string{"maven.home": home, "user.home": userHome}
+	// expand replaces each ${name} once, not again inside the value put
+	// in (plexus-classworlds' ConfigurationParser.filter), so a value
+	// that names itself cannot loop.
 	expand := func(s string) string {
+		var b strings.Builder
 		for {
 			i := strings.Index(s, "${")
 			if i < 0 {
-				return s
+				return b.String() + s
 			}
 			j := strings.Index(s[i:], "}")
 			if j < 0 {
-				return s
+				return b.String() + s
 			}
-			s = s[:i] + vars[s[i+2:i+j]] + s[i+j+1:]
+			b.WriteString(s[:i])
+			b.WriteString(vars[s[i+2:i+j]])
+			s = s[i+j+1:]
 		}
 	}
 	cp := &mavenClassPath{}

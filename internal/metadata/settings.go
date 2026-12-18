@@ -691,6 +691,19 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
 		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
+		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect
+		// from the JDK's conf/net.properties when no system property sets
+		// it (NetProperties).
+		if _, set := s.mavenWagon[jdkDisableRetryConnect]; !set && opts.Build != nil {
+			net := map[string]jvmProperty{}
+			addNetProperties(net, opts.Build.ProxyProperties["java.home"])
+			if v, ok := net[jdkDisableRetryConnect]; ok {
+				if s.mavenWagon == nil {
+					s.mavenWagon = map[string]string{}
+				}
+				s.mavenWagon[jdkDisableRetryConnect] = v.value
+			}
+		}
 		// Wagon loads the classes its options name from Maven's own
 		// class path, whose ~/.m2/ext is that of its JVM's user.home.
 		jvm := map[string]string{}
@@ -1892,8 +1905,10 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 		// The native transport answers a 407 with settings.xml proxy
 		// credentials and keeps sending them; Wagon sends them at once
-		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3).
-		if s.mavenTransport.kind != transportWagon {
+		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3). The JDK
+		// transport's wait for the 407 is the wire's (proxyHeld), which
+		// also follows the charset the 407 asks for.
+		if s.mavenTransport.kind == transportNative {
 			for i := range s.proxies {
 				s.proxies[i].challenge = challengeOnce
 			}

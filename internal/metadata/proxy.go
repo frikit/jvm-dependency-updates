@@ -946,6 +946,18 @@ type mavenJVM struct {
 // in answer to a 407, when they are for its host and port (observed with
 // Maven 3.10.3 through a logging proxy).
 func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
+	if m.jdk && !d.socks() && d.proxy.User != nil {
+		// The JDK transport's HttpClient answers a 407 through the JDK's
+		// Authenticator, which leaves out Basic where the JDK disables it:
+		// for an https repository's tunnel by default.
+		if name, off := basicDisabled(m.props, strings.ToLower(u.Scheme)); off {
+			c, p := *d, *d.proxy
+			p.User, c.proxy = nil, &p
+			c.noAuth = "Maven 4's JDK transport does not send Basic credentials to it, as " + name + " disables Basic"
+			return &c
+		}
+		return d
+	}
 	if d.socks() || d.proxy.User != nil || !mavenSendsJVMProxyAuth(m.version, m.wagon, m.props, id) {
 		return d
 	}
@@ -1622,6 +1634,7 @@ var netPropertyKeys = []string{
 	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
 	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
 	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes",
+	jdkDisableRetryConnect,
 }
 
 // netPropertiesSuffix ends the source of a value from net.properties.

@@ -4200,7 +4200,7 @@ always closed, 1 for a 503). The system property
 `jdk.httpclient.disableRetryConnect`, empty or `true`, turns off the
 second try of a refused connection; jvmup reads it from the JVM's options
 and from the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, which
-Maven makes system properties (observed with rc-5 on JDK 21 through the
+Maven makes system properties, else from the JDK's `conf/net.properties` (observed with rc-5 on JDK 21 through the
 `HttpClient`'s debug log), not from a settings profile. 4.0.0-rc-6 and
 later ship none.
 
@@ -4208,8 +4208,11 @@ The JDK transport also sends as the JDK's `HttpClient` does, and jvmup
 does too: the server's user and password only after a 401 that asks for
 Basic, in ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`,
 whatever `credentialEncoding` says; the server's `<httpHeaders>` from the
-first request, a character above U+007F as `?` over HTTP/1.1; a
-settings.xml proxy's credentials after its 407. It routes a repository no
+first request, a character above U+007F as `?` over HTTP/1.1, but not an
+`Authorization` header beside a user and password; a settings.xml
+proxy's credentials after its 407, in the charset the 407 asks for, and
+none to an https repository's tunnel, where the JDK disables Basic
+(`jdk.http.auth.tunneling.disabledSchemes`). It routes a repository no
 settings.xml proxy serves through the JVM's `http(s).proxyHost`, without
 `useSystemProperties` and without `http(s).proxyUser`, and never through
 `socksProxyHost`. Observed with rc-5 on JDK 21 through a logging server

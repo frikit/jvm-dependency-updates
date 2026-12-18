@@ -1504,8 +1504,12 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if w.maven != nil && w.maven.jdk && cred.Username != "" {
 		// Maven 4's JDK transport answers a 401 that asks for Basic
 		// through the JDK's Authenticator, and sends the server's headers
-		// from the first request (observed with 4.0.0-rc-5 on JDK 21).
+		// from the first request, but not an Authorization header among
+		// them, which the Authenticator's HttpClient leaves out (observed
+		// with 4.0.0-rc-5 on JDK 21).
 		cred.afterBasic, cred.headersFirst = true, true
+		cred.headers = maps.Clone(cred.headers)
+		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)

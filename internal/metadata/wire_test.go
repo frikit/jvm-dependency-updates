@@ -1331,3 +1331,93 @@ func TestMavenJDKTransportWire(t *testing.T) {
 		})
 	}
 }
+
+// A settings.xml proxy under Maven 4's JDK transport gets its credentials
+// after a Basic 407, in the charset the 407 asks for, and none on an https
+// repository's tunnel, where the JDK disables Basic (#125).
+func TestMavenJDKTransportSettingsProxy(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	for _, tc := range []struct {
+		name, challenge, opts string
+		https                 bool
+		want                  []string
+	}{
+		{name: "ISO-8859-1 after the 407", want: []string{"", wireHex(latin1Bytes, wireUser, wirePass)}},
+		{name: "UTF-8 when the 407 asks for it", challenge: `Basic realm="p", charset="UTF-8"`, want: []string{"", wireHex(utf8Bytes, wireUser, wirePass)}},
+		{name: "no Basic on a tunnel", https: true, want: []string{"CONNECT "}},
+		{name: "Basic on a tunnel when enabled", https: true, opts: "-Djdk.http.auth.tunneling.disabledSchemes=",
+			want: []string{"CONNECT ", "CONNECT " + wireHex(latin1Bytes, wireUser, wirePass)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			last := strings.TrimPrefix(tc.want[len(tc.want)-1], "CONNECT ")
+			if len(tc.want) == 1 {
+				last = "never"
+			}
+			p, seen := wireProxy(t, cmp.Or(tc.challenge, `Basic realm="p"`), last)
+			pu, _ := url.Parse(p.URL)
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>p</id><protocol>http</protocol><host>` +
+				pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>` + wireUser + `</username><password>` + wirePass +
+				`</password></proxy></proxies></settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			repo := "http://repo.example.invalid/m2/"
+			if tc.https {
+				repo = "https://repo.example.invalid/m2/"
+			}
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: repo}, "g", "a")
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// With a password, the JDK transport leaves out an Authorization header the
+// server configures; without one, it sends it (observed with 4.0.0-rc-5 on
+// JDK 21) (#125).
+func TestMavenJDKTransportAuthorizationHeader(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	for _, tc := range []struct {
+		name, user string
+		want       []string
+	}{
+		{"with a password", "u", []string{"", "Basic " + base64.StdEncoding.EncodeToString([]byte("u:p"))}},
+		{"without one", "", []string{"Bearer tok"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got := strings.Join(r.Header.Values("Authorization"), "+")
+				mu.Lock()
+				seen = append(seen, got)
+				mu.Unlock()
+				if got == "" {
+					w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			defer srv.Close()
+			cred := model.Credential{RepositoryID: "corp", Host: strings.TrimPrefix(srv.URL, "http://"), Source: "src",
+				Headers: map[string]string{"Authorization": "Bearer tok"}}
+			if tc.user != "" {
+				cred.Username, cred.Password = tc.user, "p"
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
+				Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/"}, "g", "a"); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(seen, tc.want) {
+				t.Errorf("Authorization %q, want %q", seen, tc.want)
+			}
+		})
+	}
+}

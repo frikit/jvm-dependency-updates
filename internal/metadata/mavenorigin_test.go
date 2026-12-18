@@ -541,3 +541,16 @@ func TestMavenCredentialScopeUnknownRC(t *testing.T) {
 		})
 	}
 }
+
+// Without a project folder (a saved model without its root), the
+// environment's options still count for the session (#125).
+func TestMavenPropertiesWithoutProject(t *testing.T) {
+	env := mavenEnv{version: "3.10.3", java: "21", goos: runtime.GOOS, getenv: func(k string) string {
+		return map[string]string{"JAVA_TOOL_OPTIONS": "-Dmaven.repository.credentialScope=strict",
+			"MAVEN_ARGS": "-Dmaven.resolver.transport=wagon"}[k]
+	}}
+	got := (&settings{}).mavenProperties("", env)
+	if got["maven.repository.credentialScope"] != "strict" || got["maven.resolver.transport"] != "wagon" {
+		t.Errorf("properties %v", got)
+	}
+}

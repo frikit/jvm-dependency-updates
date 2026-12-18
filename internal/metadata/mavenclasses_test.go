@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -75,6 +76,17 @@ func TestMavenClassPath(t *testing.T) {
 	// -Dmaven.conf moves the configuration folder.
 	if found, _ := newMavenClassPath(home, userHome, map[string]string{"maven.conf": filepath.Join(home, "elsewhere")}).has("com.example.Logged"); found {
 		t.Error("maven.conf not followed")
+	}
+	// A value that names itself, or two that name each other, is put in
+	// once and not expanded again (#125).
+	for _, props := range []map[string]string{{"maven.conf": "${maven.conf}"}, {"maven.conf": "${user.home}", "user.home": "${maven.conf}"}} {
+		done := make(chan bool)
+		go func() { newMavenClassPath(home, userHome, props); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%v: expansion does not end", props)
+		}
 	}
 	if cp := newMavenClassPath("", userHome, nil); cp != nil {
 		t.Error("no home")

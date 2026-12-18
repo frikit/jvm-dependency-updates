@@ -703,6 +703,26 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 			}
 		})
 	}
+	// The JDK's conf/net.properties sets it when no system property does.
+	for _, tc := range []struct {
+		name, opts, want string
+	}{
+		{"net.properties", "", ""},
+		{"a system property wins over net.properties", "-Djdk.httpclient.disableRetryConnect=false", "(after 2 attempts"},
+	} {
+		t.Run("refused, "+tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			fakeRetryClock(t)
+			javaHome := t.TempDir()
+			writeFiles(t, javaHome, map[string]string{"conf/net.properties": "jdk.httpclient.disableRetryConnect=true\n"})
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
+				Build: &model.BuildConfig{ProxyProperties: map[string]string{"java.home": javaHome}}})
+			_, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib")
+			if err == nil || tc.want == "" && strings.Contains(err.Error(), "(after") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
 	t.Run("closed, disableRetryConnect", func(t *testing.T) {
 		fakeRetryClock(t)
 		srv, count := actionServer(t, close5)
