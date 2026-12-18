@@ -573,6 +573,9 @@ func TestHelpPluginForTheWrapper(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(root, "mvnw"), string(data), 0o700)
 	t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+	jdk := t.TempDir()
+	writeFile(t, filepath.Join(jdk, "release"), "JAVA_VERSION=\"17.0.9\"\n", 0o600)
+	t.Setenv("JAVA_HOME", jdk)
 	p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -583,6 +586,11 @@ func TestHelpPluginForTheWrapper(t *testing.T) {
 	}
 	if p.ToolVersion != "3.8.8" {
 		t.Errorf("toolVersion %q", p.ToolVersion)
+	}
+	// mvn -v did not run: a dependency POM's ${maven.version} and
+	// ${java.version} come from the wrapper and JAVA_HOME.
+	if props := p.Build.MavenSystemProperties; props["maven.version"] != "3.8.8" || props["java.version"] != "17.0.9" {
+		t.Errorf("system properties %v", props)
 	}
 }
 

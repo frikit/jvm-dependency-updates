@@ -93,8 +93,10 @@ type BuildConfig struct {
 	// MavenSystemProperties are system properties of the JVM the Maven
 	// build ran in, as far as mvn -v shows them exactly (java.version,
 	// java.home, maven.version, maven.home, os.name, os.version, os.arch)
-	// and the separators of the system it ran on. Nil when Maven did not
-	// run. Placeholders in a dependency's POM are filled from them.
+	// and the separators of the system it ran on; when the wrapper named
+	// the version and mvn -v did not run, that version and what JAVA_HOME
+	// tells. Nil when not known. Placeholders in a dependency's POM are
+	// filled from them.
 	MavenSystemProperties JVMProperties
 	// RulesJVMExternal is the rules_jvm_external version a Bazel build
 	// names in MODULE.bazel or WORKSPACE, "" when it is not known. It

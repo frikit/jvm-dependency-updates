@@ -401,6 +401,9 @@ func TestRelocationParents(t *testing.T) {
 	writeFiles(t, rootB, map[string]string{
 		"g/bparent/1/bparent-1.pom": `<project><properties><bprop>2.2.2</bprop></properties></project>`,
 		"g/fails/1/fails-1.pom":     `<project><properties><fprop>3.3</fprop></properties></project>`,
+		// A parent of the same coordinates as a's, with another property.
+		"g/pp/7/pp-7.pom":       `<project><properties><x>z</x></properties></project>`,
+		"g/order/1/order-1.pom": relocated("g:pp:7", "g", "order2", "1.${x}"),
 	})
 	a := model.Repository{ID: "a", URL: urlA}
 	b := model.Repository{ID: "b", URL: fileURL(rootB)}
@@ -427,6 +430,22 @@ func TestRelocationParents(t *testing.T) {
 			t.Errorf("%s %v: got %+v, %v; want %+v", tc.artifact, tc.parents, got, err, tc.want)
 		}
 	}
+	// The parent comes from the first repository of the build that has it,
+	// as Maven searches them, also when the child is in a later one; the
+	// child's own repository first when the list lacks it.
+	for _, tc := range []struct {
+		parents []model.Repository
+		want    *Relocation
+	}{
+		{[]model.Repository{a, b}, &Relocation{"g", "order2", "1.y"}},
+		{[]model.Repository{b, a}, &Relocation{"g", "order2", "1.z"}},
+		{[]model.Repository{a}, &Relocation{"g", "order2", "1.z"}},
+	} {
+		got, err := c.Relocation(t.Context(), b, "g", "order", "1", tc.parents...)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("order %v: got %+v, %v; want %+v", tc.parents, got, err, tc.want)
+		}
+	}
 	if got, err := c.MavenPrerequisite(t.Context(), a, "g", "failpre", "1"); got != "" || err == nil {
 		t.Errorf("parent read fails: %q, %v", got, err)
 	}
@@ -450,15 +469,17 @@ func TestRelocationParents(t *testing.T) {
 func TestRelocationSystemProperties(t *testing.T) {
 	isolateMaven(t)
 	t.Setenv("JVMUP_TEST_SECRET", "s3cr3t")
-	t.Setenv("MAVEN_OPTS", "-Dos.opts=4.4 -Dsecret.opts=s3cr3t")
+	t.Setenv("MAVEN_OPTS", "-Dos.arch=x99 -Dsecret.opts=s3cr3t")
 	url, _ := pomServer(t, map[string]string{
 		"g/sys/1/sys-1.pom":         relocated("", "g", "sys2", "${java.version}"),
 		"g/pom/1/pom-1.pom":         relocated("", "g", "pom2", "${java.version}", "java.version", "17"),
 		"g/home/1/home-1.pom":       relocated("", "g", "home2", "${user.home}"),
 		"g/env/1/env-1.pom":         relocated("", "g", "env2", "${env.JVMUP_TEST_SECRET}"),
 		"g/bareenv/1/bareenv-1.pom": relocated("", "g", "bareenv2", "${JVMUP_TEST_SECRET}"),
-		"g/opts/1/opts-1.pom":       relocated("", "g", "opts2", "${os.opts}-${secret.opts}"),
-		"g/cfg/1/cfg-1.pom":         relocated("", "g", "cfg2", "${maven.cfg}"),
+		"g/opts/1/opts-1.pom":       relocated("", "g", "opts2", "${os.arch}-${secret.opts}"),
+		"g/arch/1/arch-1.pom":       relocated("", "g", "arch2", "${os.arch}"),
+		"g/cfg/1/cfg-1.pom":         relocated("", "g", "cfg2", "1${changelist}"),
+		"g/pass/1/pass-1.pom":       relocated("", "g", "pass2", "${maven.password}"),
 		"g/projver/2/projver-2.pom": relocated("", "g", "projver2", "${project.version}", "project.version", "5.5"),
 		"g/builtin/1/builtin-1.pom": relocated("g:pp:7", "${project.parent.groupId}", "builtin2", "1",
 			"project.parent.groupId", "com.example.shadow"),
@@ -467,7 +488,7 @@ func TestRelocationSystemProperties(t *testing.T) {
 		"g/pp/7/pp-7.pom":   `<project/>`,
 	})
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dmaven.cfg=4.5\n-Drevision=7.7\n-Dsha1=abc\n"})
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dchangelist=-ci\n-Drevision=7.7\n-Dsha1=abc\n--define=maven.password=s3cr3t\n"})
 	build := &model.BuildConfig{MavenSystemProperties: model.JVMProperties{"java.version": "21.0.1", "user.home": "/home/u"}}
 	client := func(tool, version string) *Client {
 		return NewClient(Options{HomeDir: t.TempDir(), Tool: tool, ToolVersion: version, ProjectDir: dir, Build: build})
@@ -487,7 +508,9 @@ func TestRelocationSystemProperties(t *testing.T) {
 		{"env", maven, "env", "1", "1"},
 		{"bare env", maven, "bareenv", "1", "1"},
 		{"MAVEN_OPTS, unsafe name", maven, "opts", "1", "1"},
-		{"maven.config", maven, "cfg", "1", "4.5"},
+		{"MAVEN_OPTS", maven, "arch", "1", "x99"},
+		{"maven.config", maven, "cfg", "1", "1-ci"},
+		{"maven.config, not a known name", maven, "pass", "1", "1"},
 		{"maven.config, not a Maven build", sbt, "cfg", "1", "1"},
 		{"project.version over a property", maven, "projver", "2", "2"},
 		{"property over project.version, Maven 4", maven4, "projver", "2", "5.5"},
@@ -511,27 +534,26 @@ func TestRelocationSystemProperties(t *testing.T) {
 func TestMavenPOMProperties(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		".mvn/maven.config": "-Dos.cfg=c\n-Duser.name=u\n-Drevision=1.0\n",
-		".mvn/jvm.config":   "-Djava.vendor.x=j -Dpath.separator=!",
+		".mvn/maven.config": "-Dos.name=c\n-Duser.name=u\n-Drevision=1.0\n--define=maven.password=p\n",
+		".mvn/jvm.config":   "-Dos.version=j -Dpath.separator=!",
 	})
 	env := mavenEnv{goos: "linux", getenv: func(k string) string {
 		return map[string]string{
-			"JAVA_TOOL_OPTIONS": "-Dos.tool=t",
-			"MAVEN_OPTS":        "-Djava.version=99 -Dos.opts=o -Dsecret=s -Dos.cfg=opts",
-			"MAVEN_ARGS":        "-Dmaven.args=a",
+			"JAVA_TOOL_OPTIONS": "-Dmaven.home=/t",
+			"MAVEN_OPTS":        "-Djava.version=99 -Dos.arch=o -Dsecret=s -Dos.name=opts -Dmaven.secret=s",
+			"MAVEN_ARGS":        "-D sha1=a -Dmaven.repo.local=/r",
 		}[k]
 	}}
 	opts := Options{Tool: "maven", ProjectDir: dir, Build: &model.BuildConfig{MavenSystemProperties: model.JVMProperties{
-		"java.version": "21.0.1", "user.home": "/h", "path.separator": ":"}}}
-	want := map[string]string{"java.version": "21.0.1", "os.tool": "t", "os.opts": "o", "maven.args": "a",
-		"java.vendor.x": "j", "os.cfg": "c", "path.separator": "!", "revision": "1.0"}
+		"java.version": "21.0.1", "user.home": "/h", "path.separator": ":", "os.arch": "aarch64"}}}
+	want := map[string]string{"java.version": "21.0.1", "maven.home": "/t", "os.arch": "o", "sha1": "a",
+		"os.version": "j", "os.name": "c", "path.separator": "!", "revision": "1.0"}
 	if got := mavenPOMProperties(opts, env); !maps.Equal(got, want) {
 		t.Errorf("got %v", got)
 	}
 	// The JVM keeps its java.version over -D also when mvn -v did not run.
 	opts.Build = nil
 	delete(want, "java.version")
-	want["path.separator"] = "!"
 	if got := mavenPOMProperties(opts, env); !maps.Equal(got, want) {
 		t.Errorf("no runtime: got %v", got)
 	}

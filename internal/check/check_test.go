@@ -727,3 +727,36 @@ func TestModuleStop(t *testing.T) {
 		t.Errorf("the project changed")
 	}
 }
+
+// A parent is looked for in the repositories a result was looked up in, in
+// order, but not in an Ivy repository or one with a content filter, which
+// may exclude the parent's group. Repositories that differ only in how
+// their credentials are declared are different lists.
+func TestParentsOf(t *testing.T) {
+	plain := model.Repository{ID: "plain", URL: "https://plain.invalid/"}
+	filtered := model.Repository{ID: "filtered", URL: "https://filtered.invalid/"}
+	ivy := model.Repository{ID: "ivy", URL: "https://ivy.invalid/", Layout: model.LayoutIvy}
+	other := model.Repository{ID: "other", URL: "https://other.invalid/"}
+	job := func(r model.Repository) *lookup { return &lookup{coordinate: coordinate{r, "g", "a"}} }
+	filter := &model.RepositoryContent{}
+	p := parentsOf([][]*lookup{{job(filtered), job(plain), job(ivy)}, {job(plain), job(other)}},
+		[][]*model.RepositoryContent{{filter, nil, nil}})
+	var ids []string
+	for _, r := range p.repos {
+		ids = append(ids, r.ID)
+	}
+	if !slices.Equal(ids, []string{"plain", "other"}) {
+		t.Errorf("got %v", ids)
+	}
+	withUserinfo := plain
+	withUserinfo.URLUserinfo = true
+	withQuery := plain
+	withQuery.QueryCredentials = "token"
+	keys := map[string]bool{}
+	for _, r := range []model.Repository{plain, withUserinfo, withQuery} {
+		keys[parentsOf([][]*lookup{{job(r)}}, nil).key] = true
+	}
+	if len(keys) != 3 {
+		t.Errorf("keys %v", keys)
+	}
+}

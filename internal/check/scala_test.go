@@ -309,7 +309,7 @@ func TestScalaRequirementsOfferingRepository(t *testing.T) {
 		results := []Result{{Status: "outdated", Minor: "4.1.6", Latest: "4.1.6",
 			Dependency: model.Dependency{Group: "g", Artifact: "core_3", Version: "4.0.15", Kind: model.KindLibrary}}}
 		client := &scalaStub{libs: metadata.ScalaLibraries{Scala3Library: "3.9.0"}}
-		scalaRequirements(t.Context(), client, scalaRule{"sbt", "1.13.2"}, results, [][][]*lookup{{lookups}}, [][]string{{"3.3.7"}}, 0)
+		scalaRequirements(t.Context(), client, scalaRule{"sbt", "1.13.2"}, results, [][][]*lookup{{lookups}}, [][]string{{"3.3.7"}}, []pomParents{parentsOf([][]*lookup{lookups}, nil)}, 0)
 		var parents []string // parents are looked for in the Maven-layout repositories
 		for _, r := range tc.repos {
 			if !r.Ivy() && client.reads > 0 {

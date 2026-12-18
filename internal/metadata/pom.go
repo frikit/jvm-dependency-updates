@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -224,10 +225,11 @@ var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
 // MavenPrerequisite returns the lowest Maven version that the POM of
 // group:artifact:version requires in <prerequisites><maven>, which
 // versions-maven-plugin also reads. Properties are resolved from the POM and
-// its parent POMs (resolve), which are looked for in repo, then in
-// parentRepos. It returns "" when the POM is absent, declares no
-// prerequisite (prerequisites are not inherited) or the value cannot be
-// resolved or is not a version; an error only when a POM could not be read.
+// its parent POMs (resolve), which are looked for in parentRepos, the
+// build's repositories in order (repo first when they lack it). It returns
+// "" when the POM is absent, declares no prerequisite (prerequisites are
+// not inherited) or the value cannot be resolved or is not a version; an
+// error only when a POM could not be read.
 func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string, parentRepos ...model.Repository) (string, error) {
 	if repo.Ivy() {
 		return "", nil
@@ -318,8 +320,8 @@ type pomAt struct {
 //   - the unprefixed groupId, artifactId, version and parent.groupId,
 //     .artifactId and .version.
 //
-// Parents are read from at.repo, else from the first of at.parentRepos
-// that has them, however many levels up. It returns "" when a reference
+// Parents are read however many levels up, from the first repository
+// that has them (parentPOM). It returns "" when a reference
 // cannot be resolved or the value grows past maxResolved, with the error
 // of a parent POM that could not be read and was found nowhere else.
 func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value string) (string, error) {
@@ -436,16 +438,20 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 	return value, nil
 }
 
-// parentPOM reads the parent POM group:artifact:version of the POM at at:
-// from at.repo, else from the first of at.parentRepos that has it, as Maven
-// reads a parent from any repository of the build. Ivy repositories are
-// skipped. When none has it, the error is that of the first repository
-// that could not be read.
+// parentPOM reads the parent POM group:artifact:version of the POM at at
+// from the first repository that has it, in at.parentRepos' order (the
+// build's, as Maven searches them), with at.repo first when the list lacks
+// it. Ivy repositories are skipped. When none has it, the error is that of
+// the first repository that could not be read.
 func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, version string) (*pomDoc, error) {
-	var firstErr error
 	own := repoKey(at.repo)
-	for i, repo := range append([]model.Repository{at.repo}, at.parentRepos...) {
-		if repo.Ivy() || (i > 0 && repoKey(repo) == own) {
+	repos := at.parentRepos
+	if !slices.ContainsFunc(repos, func(r model.Repository) bool { return repoKey(r) == own }) {
+		repos = append([]model.Repository{at.repo}, repos...)
+	}
+	var firstErr error
+	for _, repo := range repos {
+		if repo.Ivy() {
 			continue
 		}
 		doc, err := c.pom(ctx, repo, group, artifact, version)
@@ -462,18 +468,20 @@ func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, versi
 	return nil, firstErr
 }
 
-// safePOMProperty reports whether Maven 3.10 and 4 fill a dependency POM's
-// ${name} from a system property of that name: java.*, os.*, maven.*, the
-// separators, and the CI-friendly revision, changelist and sha1. Older
-// Mavens use every system property and the environment there; jvmup
-// resolves no others, so that no secret in a property or an environment
+// safePOMProperty reports whether jvmup fills a dependency POM's ${name}
+// from a system property of that name in a Maven build. Maven 3.10 and 4
+// allow java.*, os.*, maven.*, the separators, and the CI-friendly
+// revision, changelist and sha1 there; older Mavens every system property
+// and the environment. jvmup takes only the names below, whose values are
+// never secrets, so that no password in a -D option or an environment
 // variable reaches the report through a POM that names it.
 func safePOMProperty(name string) bool {
 	switch name {
-	case "file.separator", "path.separator", "line.separator", "revision", "changelist", "sha1":
+	case "java.version", "java.home", "os.name", "os.version", "os.arch", "maven.version", "maven.home",
+		"file.separator", "path.separator", "line.separator", "revision", "changelist", "sha1":
 		return true
 	}
-	return strings.HasPrefix(name, "java.") || strings.HasPrefix(name, "os.") || strings.HasPrefix(name, "maven.")
+	return false
 }
 
 // mavenPOMProperties are the system properties a Maven build's JVM has,

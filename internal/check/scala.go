@@ -94,7 +94,7 @@ func scalaSeries(v string) string {
 // scalaOf the Scala version of the build that uses each. Only the offered
 // versions' POMs of artifacts with that Scala's binary suffix are read, at
 // most three per artifact; a failed read leaves the update unlabelled.
-func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scalaRule, results []Result, artifacts [][][]*lookup, scalaOf [][]string, n int) {
+func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scalaRule, results []Result, artifacts [][][]*lookup, scalaOf [][]string, parents []pomParents, n int) {
 	type key struct {
 		repo                     model.Repository
 		group, artifact, version string
@@ -133,7 +133,7 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 			}
 			s := scalaOf[i][j]
 			if rule.applies(s) && strings.HasSuffix(names[j], "_"+scalaLine(s)) {
-				out = append(out, target{lookups, s, parentsOf(artifacts[i]...)})
+				out = append(out, target{lookups, s, parents[i]})
 			}
 		}
 		return out

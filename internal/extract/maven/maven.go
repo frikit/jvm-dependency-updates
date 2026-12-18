@@ -132,6 +132,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if p, serr := staticProject(root, newSession(root, known, defaultSessionEnv(root, known, rt, command))); serr == nil {
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
+				wrapperRuntime(p.Build, rt, root, known, command)
 			}
 			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
@@ -208,6 +209,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	} else {
 		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
 		project.Build = buildConfig(data, rt, root, command)
+		wrapperRuntime(project.Build, rt, root, known, command)
 	}
 	return &project, nil
 }
@@ -249,6 +251,19 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
 	}
 	return b
+}
+
+// wrapperRuntime fills b's MavenSystemProperties when mvn -v did not run
+// because the wrapper names the Maven version (known): that version, the
+// Java version of JAVA_HOME's release file, which the wrapper runs, and
+// the OS name and architecture, as fallbackRuntime knows them.
+func wrapperRuntime(b *model.BuildConfig, rt *mavenRuntime, root, known, command string) {
+	if b == nil || rt != nil || known == "" {
+		return
+	}
+	fb := fallbackRuntime(defaultSessionEnv(root, known, nil, command))
+	fb.version = known
+	b.MavenSystemProperties = runtimeProperties(fb, runtime.GOOS)
 }
 
 // runtimeProperties are the system properties of the JVM Maven ran in, on
