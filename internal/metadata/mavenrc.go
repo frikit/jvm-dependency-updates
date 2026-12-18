@@ -195,7 +195,8 @@ type mavenrc struct {
 	history map[string][]string
 	// undecided are the texts of the shell rc files whose effect jvmup
 	// cannot tell; anyName is set when one of them runs a command that may
-	// set or export a variable it does not name. mayTouch reads them.
+	// set or export a variable it does not name (also a call of a function,
+	// which another file may define). mayTouch reads them.
 	undecided []string
 	anyName   bool
 }
@@ -657,7 +658,10 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning. After a
 // return, exit or exec on a line of its own outside any block the rest is
 // not read either. Function bodies are skipped: a function runs only when
-// called, and a call, like any command that may set variables in a way
+// called, and a call (also of a function an earlier rc file defines, as
+// the mvn script sources them all in one shell: checked with Maven 3.9.16,
+// a function of a system mavenrc that ~/.mavenrc calls exported an empty
+// version, #178), like any command that may set variables in a way
 // jvmup does not follow (eval, source, read, set, an assignment in a
 // condition or loop, a return or exit that may not run, ...), leaves what
 // the file sets unknown (rc.unknown), with one warning for the file. A
@@ -726,7 +730,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 						// in the file may not end this one (#188).
 						rc.ended = ended
 						rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
-						rc.any, rc.certain = true, map[string]bool{}
+						rc.any, rc.certain, rc.anyName = true, map[string]bool{}, true
 					}
 					// An exit there ends this file too (#188).
 					stopped = rc.ended
@@ -809,6 +813,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				doubts = append(doubts, "an assignment in a condition, loop or subshell")
 			case functions[w]:
 				doubts = append(doubts, "a call of the function "+w)
+				// Its body may set or export any variable.
+				anyName = true
 			}
 		}
 		again = again || inLoop(blocks, bodies)
@@ -1568,7 +1574,10 @@ func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) fu
 	}
 	return func(name string) (string, tri) {
 		rc := readMavenrcOf(getenv, goos, script)
-		if rc.doubtful(name) || goos != "windows" && rc.mayTouch(name) {
+		// On Unix the lines of a function no file calls do not count, and
+		// doubtful holds only for a variable a line jvmup reads assigns.
+		_, assigned := rc.vars[name]
+		if (assigned || goos == "windows") && rc.doubtful(name) || goos != "windows" && rc.mayTouch(name) {
 			return "", maybe
 		}
 		if goos == "windows" {

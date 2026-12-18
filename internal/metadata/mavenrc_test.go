@@ -160,16 +160,15 @@ func TestReadMavenrc(t *testing.T) {
 // variable, the answer is maybe.
 func TestMavenrcLookup(t *testing.T) {
 	old := mavenrcSystemFiles
-	mavenrcSystemFiles = func(string) []string { return nil }
 	t.Cleanup(func() { mavenrcSystemFiles = old })
 	type result struct {
 		value string
 		state tri
 	}
 	for _, tc := range []struct {
-		name, goos, user, bat string
-		env                   map[string]string
-		want                  result // of version
+		name, goos, system, user, bat string
+		env                           map[string]string
+		want                          result // of version
 	}{
 		{name: "not set", want: result{"", no}},
 		{name: "set empty", env: map[string]string{"version": ""}, want: result{"", yes}},
@@ -186,13 +185,19 @@ func TestMavenrcLookup(t *testing.T) {
 		{name: "set -a", user: "set -a\nversion=\n", want: result{"", maybe}},
 		{name: "eval", user: "eval \"$X\"\n", env: map[string]string{"version": "1"}, want: result{"", maybe}},
 		{name: "an unknown file that does not name it", user: "if [ -n \"$X\" ]; then MAVEN_OPTS=-Da=1; fi\n", env: map[string]string{"version": "1"}, want: result{"1", yes}},
+		// The files run in one shell: a function an earlier one defines
+		// runs when a later one calls it (checked with Maven 3.9.16, #178).
+		{name: "a function of the system file called in ~/.mavenrc", system: "setver() {\n  export version=\n}\n", user: "setver\n", want: result{"", maybe}},
+		{name: "a called function that may set any variable", system: "f() {\n  eval \"$X\"\n}\n", user: "f\n", env: map[string]string{"version": "1"}, want: result{"", maybe}},
+		{name: "through a function of another file", system: "setver() {\n  export version=\n}\nf() {\n  setver\n}\n", user: "f\n", want: result{"", maybe}},
+		{name: "a function not called", system: "setver() {\n  export version=\n}\n", user: "OTHER=1\n", want: result{"", no}},
 		{name: "batch set", goos: "windows", bat: "set version=3\r\n", want: result{"3", yes}},
 		{name: "batch set empty removes it", goos: "windows", bat: "set version=\r\n", env: map[string]string{"version": "1"}, want: result{"", no}},
 		{name: "batch set in a condition", goos: "windows", bat: "if defined X set VERSION=1\r\n", want: result{"", maybe}},
 		{name: "batch call", goos: "windows", bat: "call other.bat\r\n", want: result{"", maybe}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home, sys := t.TempDir(), t.TempDir()
 			files := map[string]string{}
 			if tc.user != "" {
 				files[".mavenrc"] = tc.user
@@ -201,6 +206,8 @@ func TestMavenrcLookup(t *testing.T) {
 				files["mavenrc_pre.bat"] = tc.bat
 			}
 			writeFiles(t, home, files)
+			writeFiles(t, sys, map[string]string{"mavenrc": tc.system})
+			mavenrcSystemFiles = func(string) []string { return []string{filepath.Join(sys, "mavenrc")} }
 			vars := map[string]string{"HOME": home, "USERPROFILE": home}
 			for k, v := range tc.env {
 				vars[k] = v
