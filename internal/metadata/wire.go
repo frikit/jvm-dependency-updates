@@ -306,6 +306,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 				// logging server and proxy).
 				w.header = jdkBytes
 				w.challenge, w.proxyChallenge, w.proxyHeld, w.reader = true, true, true, readJDK
+				// It reads a Location itself too, and follows 4 redirects,
+				// none from https to http (Redirect.NORMAL; Maven fails on
+				// the 3xx it then gets: observed with rc-5 on JDK 21, a
+				// chain of redirects ended at the fifth request with HTTP
+				// 302) (jdkClientStops) (#139).
+				w.locationAfterBasic, w.location = false, locationJDK
 			}
 		}
 	case "sbt":

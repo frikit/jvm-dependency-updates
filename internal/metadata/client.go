@@ -342,7 +342,11 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
-		if jdkClientStops(c.requestWire(req.Context()), req, via) {
+		// The request's own wire: a retry may have switched it (UTF-8
+		// after a challenge that asked for it).
+		w := c.requestWire(req.Context())
+		jdk := w.maven != nil && w.maven.jdk
+		if jdkClientStops(w, req, via) {
 			restoreStatus(req.Response)
 			return http.ErrUseLastResponse
 		}
@@ -377,19 +381,18 @@ func (c *Client) init() {
 		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme || sent.coursierRedirects {
 			req.Header.Del("Authorization")
 			// net/http forwards other headers: a repository's own (tokens)
-			// stay with its host.
+			// stay with its host. The JDK's HttpClient forwards them to
+			// another host but Authorization, Cookie, Origin, Referer and
+			// Host (Utils.DISALLOWED_REDIRECT_HEADERS_SET in JDK 21 and
+			// 25; observed with rc-5 on JDK 21) (#139).
 			for name := range sent.headers {
-				req.Header.Del(name)
+				if !jdk || jdkDropsOnRedirect(name) {
+					req.Header.Del(name)
+				}
 			}
 			// Coursier forwards credentials, headers included, only for
 			// pass-on-redirect=true, and otherwise uses its own entry for
 			// the new location, if any.
-			// The request's own wire: a retry may have switched it (UTF-8
-			// after a challenge that asked for it).
-			w := c.wire
-			if rw, ok := req.Context().Value(wireKey{}).(wire); ok {
-				w = rw
-			}
 			scheme := strings.ToLower(req.URL.Scheme)
 			// A tool that resolves with coursier holds that entry back
 			// until the new location asks (optional = true; getOnce).
@@ -1507,7 +1510,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// from the first request, but not an Authorization header among
 		// them, which the Authenticator's HttpClient leaves out (observed
 		// with 4.0.0-rc-5 on JDK 21).
-		cred.afterBasic, cred.headersFirst = true, true
+		// The Authenticator answers whichever host asks, after a redirect
+		// to another host too (observed with rc-5 on JDK 21) (#139).
+		cred.afterBasic, cred.headersFirst, cred.anyHost = true, true, true
 		cred.headers = maps.Clone(cred.headers)
 		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
@@ -1790,8 +1795,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				cred = server{}
 				break
 			} else if !cred.netrcHost && !sameOrigin(at, u) {
-				cred = server{}
-				break
+				if !cred.anyHost {
+					cred = server{}
+					break
+				}
+				// The answer is the redirected request again, without the
+				// headers the JDK leaves out there.
+				cred.headers = maps.Clone(cred.headers)
+				maps.DeleteFunc(cred.headers, func(k, _ string) bool { return jdkDropsOnRedirect(k) })
 			}
 			// Each challenge says its own charset.
 			w = w0
@@ -1900,6 +1911,16 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		}
 	}
 	return resp, hint, nil
+}
+
+// jdkDropsOnRedirect reports whether the JDK's HttpClient leaves the
+// header name out of a request redirected to another origin.
+func jdkDropsOnRedirect(name string) bool {
+	switch strings.ToLower(name) {
+	case "authorization", "cookie", "origin", "referer", "host":
+		return true
+	}
+	return false
 }
 
 // keptOnRedirect reports whether a redirect from u to to keeps cred, as

@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -391,4 +393,116 @@ func TestIvyMultipleChoices(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Maven 4's JDK transport follows a redirect to another host with the
+// server's headers but Authorization, Cookie, Origin, Referer and Host,
+// and its Authenticator answers the new host's 401 with the repository's
+// credentials; it follows 4 redirects, none from https to http, and fails
+// on the 3xx it then gets (observed with 4.0.0-rc-5 on JDK 21 through a
+// logging server: a redirect from 127.0.0.1 to localhost, and a chain of
+// redirects; RedirectFilter in JDK 21 and 25) (#139).
+func TestMavenJDKTransportRedirects(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	unsetRepoEnv(t, "corp")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("cu:cp"))
+	type hit struct{ auth, token, cookie string }
+	var mu sync.Mutex
+	var seen []hit
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := hit{r.Header.Get("Authorization"), r.Header.Get("X-Token"), r.Header.Get("Cookie")}
+		mu.Lock()
+		seen = append(seen, h)
+		mu.Unlock()
+		if h.auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(target.Close)
+	client := func(version string) *Client {
+		cred := model.Credential{RepositoryID: "corp", Host: "127.0.0.1", Source: "src", Username: "cu", Password: "cp",
+			Headers: map[string]string{"X-Token": "t1", "Cookie": "c=1"}}
+		return NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: version,
+			Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+	}
+	for _, tc := range []struct {
+		version string
+		want    []hit
+	}{
+		{"4.0.0-rc-5", []hit{{"", "t1", ""}, {basic, "t1", ""}}},
+		// The Apache transport sends nothing of the repository's to
+		// another host.
+		{"4.0.0-rc-7", []hit{{"", "", ""}}},
+	} {
+		t.Run("another host "+tc.version, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
+			_, err := client(tc.version).Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(seen, tc.want) {
+				t.Errorf("the target saw %q, want %q", seen, tc.want)
+			}
+			if wantOK := len(tc.want) == 2; (err == nil) != wantOK {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
+
+	t.Run("a chain of redirects", func(t *testing.T) {
+		for _, tc := range []struct {
+			version string
+			hops    int
+			asked   int
+			err     string
+		}{
+			{"4.0.0-rc-5", 4, 5, ""},
+			{"4.0.0-rc-5", 5, 5, "HTTP 302"},
+			{"4.0.0-rc-7", 5, 6, ""},
+		} {
+			var asked atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := asked.Add(1)
+				if int(n) <= tc.hops {
+					w.Header().Set("Location", fmt.Sprintf("/h%d%s", n, r.URL.Path))
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			_, err := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version}).
+				Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			srv.Close()
+			if int(asked.Load()) != tc.asked || tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("%s, %d redirects: %d requests, error %v; want %d, %q", tc.version, tc.hops, asked.Load(), err, tc.asked, tc.err)
+			}
+		}
+	})
+
+	t.Run("https to http", func(t *testing.T) {
+		for _, tc := range []struct {
+			version string
+			asked   bool
+		}{{"4.0.0-rc-5", false}, {"4.0.0-rc-7", true}} {
+			var asked atomic.Bool
+			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Store(true); fmt.Fprint(w, fixture) }))
+			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
+			}))
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version})
+			trust(c, origin)
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
+			origin.Close()
+			plain.Close()
+			if asked.Load() != tc.asked || (err == nil) != tc.asked {
+				t.Errorf("%s: http asked %v, error %v", tc.version, asked.Load(), err)
+			}
+		}
+	})
 }

@@ -4244,6 +4244,17 @@ and proxy; rc-7, with the native transport, sends Basic in the first
 request, `é` as its ISO-8859-1 byte, and goes direct without
 `useSystemProperties`.
 
+After a redirect to another host the JDK's `HttpClient` keeps the
+server's `<httpHeaders>` but `Authorization`, `Cookie`, `Origin`,
+`Referer` and `Host`, and its Authenticator answers that host's 401
+with the repository's user and password; it follows 4 redirects, none
+from https to http, and Maven fails on the 3xx it gets then. jvmup does
+the same (observed with rc-5 on JDK 21 through a logging server: a
+redirect from `127.0.0.1` to `localhost`, and a chain of redirects that
+ended at the fifth request with HTTP 302; `RedirectFilter` in JDK 21 and
+25). The native transport sends nothing of the repository's to another
+host and follows more redirects.
+
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK
 reports as a reset), not a refused connection, an unknown host, a TLS
