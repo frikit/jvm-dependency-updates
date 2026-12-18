@@ -1092,10 +1092,11 @@ var bazelBuildCommands = []string{"always", "common", "build"}
 // 6.3.0; checked with Bazel 5.4.1, 6.0.0, 6.1.2 and 6.2.0, which run with
 // an option they do not know in an always line, and 6.5.0 and 7.0.2,
 // which stop at it; #171). A track is its newest release; a version
-// jvmup cannot tell reads them.
+// jvmup cannot tell, and the latest, read them, Bazel 0.x does not.
 func bazelReadsAlways(v string) bool {
 	major := bazelMajor(v)
-	if major <= 0 || major > 6 {
+	// bazelMajor is 0 for the latest release too, and for a real 0.x.
+	if major < 0 || major > 6 || major == 0 && !bazelSelector.MatchString(v[strings.LastIndex(v, "/")+1:]) {
 		return true
 	}
 	if major < 6 {

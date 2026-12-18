@@ -1363,10 +1363,18 @@ maven.install(artifacts = ["a:b:1"])
 		t.Error("--registry is not known to Bazel 4")
 	}
 	t.Setenv("USE_BAZEL_VERSION", "4.2.4")
-	p, _ := run(t, map[string]string{"MODULE.bazel": module, ".bazelrc": "common --registry=https://u:Secr3tPw171@registry.example/\n",
-		"WORKSPACE": `maven_install(artifacts = ["w:x:1"])` + "\n"})
-	if strings.Contains(p.Build.Stop, "Secr3tPw171") || !strings.Contains(p.Build.Stop, "Unrecognized option: --registry=https://") {
-		t.Errorf("stop %q", p.Build.Stop)
+	for _, rc := range []string{
+		"common --registry=https://u:Secr3tPw171@registry.example/\n",
+		`common "--registry=https://u:Secr3t Pw171@registry.example/"` + "\n",
+		`common '--registry=https://u:Secr3t"Pw171@registry.example/'` + "\n",
+		"common --registry=https://u:Secr3t<Pw171>@registry.example/\n",
+		"common --registry=https://u:Secr3t`Pw171@registry.example/\n",
+		"common --registry=//u:Secr3tPw171@registry.example/\n",
+	} {
+		p, _ := run(t, map[string]string{"MODULE.bazel": module, ".bazelrc": rc, "WORKSPACE": `maven_install(artifacts = ["w:x:1"])` + "\n"})
+		if strings.Contains(p.Build.Stop, "Pw171") || strings.Contains(p.Stop, "Pw171") || !strings.Contains(p.Build.Stop, "Unrecognized option: --registry=") {
+			t.Errorf("%q: stop %q", rc, p.Build.Stop)
+		}
 	}
 }
 

@@ -1694,7 +1694,13 @@ func (r *reader) optionStop(bazel, bazeliskStop string) string {
 	args, _, _ := metadata.BazelOptions(r.root, home)
 	for _, a := range args {
 		if unknownOption(a, bazel) {
-			a = redact.URL(a)
+			// The value on its own, as a URL with user information
+			// (--registry) is redacted only on its own.
+			if name, value, ok := strings.Cut(a, "="); ok {
+				a = name + "=" + redact.URL(value)
+			} else {
+				a = redact.URL(a)
+			}
 			return "Bazel stops: " + a + " :: Unrecognized option: " + a
 		}
 	}

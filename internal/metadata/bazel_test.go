@@ -1465,6 +1465,7 @@ func TestBazelOptionsAlwaysLines(t *testing.T) {
 	for v, always := range map[string]bool{
 		"5.4.1": false, "5.x": false, "6.0.0": false, "6.2.1": false, "6.2.0rc1": false, "fork/6.1.0": false,
 		"6.3.0": true, "6.x": true, "7.0.2": true, "9.3.3": true, "latest": true, "a/b/c": true,
+		"0.29.1": false, "0.x": false, "": true,
 	} {
 		t.Setenv("USE_BAZEL_VERSION", v)
 		options, _, _ := BazelOptions(dir, home)
