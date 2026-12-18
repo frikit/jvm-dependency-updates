@@ -655,7 +655,8 @@ println "printed `+password+` `+basic+`"
 	if err != nil {
 		t.Fatalf("error %v\n%s", err, log.String())
 	}
-	if !strings.Contains(log.String(), "printed *** ***\n") {
+	// Gradle ends its lines with CRLF on Windows.
+	if !strings.Contains(strings.ReplaceAll(log.String(), "\r\n", "\n"), "printed *** ***\n") {
 		t.Errorf("log %q", log.String())
 	}
 	if p.Build != nil {
