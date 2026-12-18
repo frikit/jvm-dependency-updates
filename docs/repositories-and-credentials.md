@@ -468,11 +468,20 @@ files, as Maven reads them:
   follows its last dot, and for the script-only wrapper without `-bin`
   too: a `.tar.gz` URL is `apache-maven-3.9.9-bin.tar` (which the script
   uses only when it is already there: it downloads only a `.zip`). The
-  JAR's is in the `distributionPath` (`wrapper/dists`) of the
-  `distributionBase`, `MAVEN_USER_HOME` or `PROJECT` (the project
-  folder), and is the one folder the archive unpacked to, whatever its
-  name; the script-only wrapper reads neither property (checked by
-  running Maven Wrapper 3.3.4).
+  JAR's is in the `distributionPath` (`wrapper/dists`; an absolute one
+  as it is) of the `distributionBase`, `MAVEN_USER_HOME` or `PROJECT`
+  (the folder Maven runs in, which for a module checked on its own is
+  the module's, not the folder of `mvnw`), and is the one folder the
+  archive unpacked to, whatever its name; the script-only wrapper reads
+  neither property (checked by running Maven Wrapper 3.3.4). For the
+  JAR, the Maven user home is the system property `maven.user.home`
+  (from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config` and
+  `MAVEN_OPTS`, then the `-D` options of `MAVEN_CONFIG`, then
+  `systemProp.maven.user.home` in `maven.properties` of that home and
+  then of the project), else `MAVEN_USER_HOME`, else `.m2` in the JVM's
+  `user.home`; a relative or empty one is taken from the folder Maven
+  runs in. The script-only `mvnw` takes an empty `MAVEN_USER_HOME` as
+  unset (checked by running Maven Wrapper 3.3.4 from a module folder).
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 

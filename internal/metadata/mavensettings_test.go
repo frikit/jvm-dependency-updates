@@ -354,7 +354,7 @@ func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
 			if h == tc.hash {
 				want = conf
 			}
-			if got := wrapperGlobalSettings(dir, home, env); got != want {
+			if got := wrapperGlobalSettings(dir, "", home, env); got != want {
 				t.Errorf("JAR-based %v, folder %s: got %q, want %q", tc.config, h, got, want)
 			}
 		}
@@ -377,7 +377,7 @@ func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
 	script := filepath.Join(dists, "apache-maven-3.9.9", "e2b92a57", "conf", "settings.xml")
 	for config, want := range map[bool]string{true: jar, false: script} {
 		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
-		if got := wrapperGlobalSettings(dir, home, env); got != want {
+		if got := wrapperGlobalSettings(dir, "", home, env); got != want {
 			t.Errorf("JAR-based %v: got %q, want %q", config, got, want)
 		}
 	}
@@ -386,7 +386,7 @@ func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
 	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"})
 	for config, want := range map[bool]string{true: jar, false: ""} {
 		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
-		if got := wrapperGlobalSettings(dir, home, env); got != want {
+		if got := wrapperGlobalSettings(dir, "", home, env); got != want {
 			t.Errorf("no line feed, JAR-based %v: got %q, want %q", config, got, want)
 		}
 		// The warning says why none is read.

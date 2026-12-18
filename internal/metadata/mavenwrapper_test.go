@@ -127,7 +127,7 @@ func TestWrapperInstallationByHash(t *testing.T) {
 				}
 				return tc.env[k]
 			}}
-			if got, want := wrapperInstallation(dir, t.TempDir(), env), filepath.Join(cache, "wrapper", "dists", filepath.FromSlash(tc.want)); got != want {
+			if got, want := wrapperInstallation(dir, "", t.TempDir(), env), filepath.Join(cache, "wrapper", "dists", filepath.FromSlash(tc.want)); got != want {
 				t.Errorf("installation %q, want %q", got, want)
 			}
 		})
@@ -154,7 +154,7 @@ func TestWrapperInstallationURLWithQuery(t *testing.T) {
 		}
 		return ""
 	}}
-	if got, want := wrapperInstallation(dir, t.TempDir(), env), filepath.Join(cache, filepath.FromSlash(folder)); got != want {
+	if got, want := wrapperInstallation(dir, "", t.TempDir(), env), filepath.Join(cache, filepath.FromSlash(folder)); got != want {
 		t.Errorf("installation %q, want %q", got, want)
 	}
 }
@@ -227,7 +227,68 @@ func TestWrapperInstallationFolders(t *testing.T) {
 			if tc.want != "" {
 				want = where(tc.want)
 			}
-			if got := wrapperInstallation(dir, t.TempDir(), env); got != want {
+			if got := wrapperInstallation(dir, "", t.TempDir(), env); got != want {
+				t.Errorf("installation %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// maven-wrapper.jar takes the Maven user home from maven.user.home, then
+// MAVEN_USER_HOME, set even to nothing, then user.home's .m2, a relative
+// one from the folder Maven runs in, as distributionBase=PROJECT is; an
+// absolute distributionPath is taken as it is (observed with Maven Wrapper
+// 3.3.4 run with ../mvnw from a module folder against a local server)
+// (#181).
+func TestWrapperJarUserHome(t *testing.T) {
+	const jarLauncher = "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain \"$@\"\n"
+	const url = "http://127.0.0.1:1/apache-maven-3.9.9-bin.zip"
+	h := uriHash(url)
+	for _, tc := range []struct {
+		name, props string
+		// env holds the variables, set or not; files holds files under
+		// the scratch root, "wrapper/" the wrapper's folder.
+		env   map[string]string
+		files map[string]string
+		// want is the folder that holds wrapper/dists (or the
+		// distributionPath), under the scratch root.
+		want string
+	}{
+		{name: "HOME", want: "home/.m2"},
+		{name: "MAVEN_USER_HOME", env: map[string]string{"MAVEN_USER_HOME": "{root}/muh"}, want: "muh"},
+		{name: "an empty MAVEN_USER_HOME", env: map[string]string{"MAVEN_USER_HOME": ""}, want: "wrapper/mod"},
+		{name: "a relative MAVEN_USER_HOME", env: map[string]string{"MAVEN_USER_HOME": "rel"}, want: "wrapper/mod/rel"},
+		{name: "user.home in JAVA_TOOL_OPTIONS", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Duser.home={root}/jto"}, want: "jto/.m2"},
+		{name: "maven.user.home in MAVEN_OPTS over MAVEN_USER_HOME", env: map[string]string{"MAVEN_USER_HOME": "{root}/muh", "MAVEN_OPTS": "-Dmaven.user.home={root}/opts"}, want: "opts"},
+		{name: "maven.user.home in .mvn/jvm.config", files: map[string]string{"wrapper/.mvn/jvm.config": "-Dmaven.user.home={root}/jvmconfig\n"}, want: "jvmconfig"},
+		{name: "maven.user.home in MAVEN_CONFIG over MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Dmaven.user.home={root}/opts", "MAVEN_CONFIG": "-Dmaven.user.home={root}/config"}, want: "config"},
+		{name: "maven.properties of the user home", env: map[string]string{"MAVEN_USER_HOME": "{root}/muh"},
+			files: map[string]string{"muh/maven.properties": "systemProp.maven.user.home={root}/userprops\n"}, want: "userprops"},
+		{name: "maven.properties of the project last", env: map[string]string{"MAVEN_USER_HOME": "{root}/muh"},
+			files: map[string]string{"muh/maven.properties": "systemProp.maven.user.home={root}/userprops\n", "wrapper/maven.properties": "systemProp.maven.user.home={root}/projectprops\n"}, want: "projectprops"},
+		{name: "PROJECT is the folder Maven runs in", props: "distributionBase=PROJECT\n", env: map[string]string{"MAVEN_USER_HOME": "{root}/muh"}, want: "wrapper/mod"},
+		{name: "an absolute distributionPath", props: "distributionPath={root}/abs/dists\n", want: "abs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.ToSlash(t.TempDir())
+			expand := func(s string) string { return strings.ReplaceAll(s, "{root}", root) }
+			dir := filepath.Join(root, "wrapper")
+			files := map[string]string{"wrapper/.mvn/wrapper/maven-wrapper.properties": "distributionUrl=" + url + "\n" + expand(tc.props), "wrapper/mvnw": jarLauncher}
+			for k, v := range tc.files {
+				files[k] = expand(v)
+			}
+			writeFiles(t, root, files)
+			sub := "wrapper/dists"
+			if strings.Contains(tc.props, "distributionPath") {
+				sub = "dists"
+			}
+			want := filepath.Join(root, filepath.FromSlash(tc.want), filepath.FromSlash(sub), "apache-maven-3.9.9-bin", h, "apache-maven-3.9.9")
+			writeFiles(t, want, map[string]string{"conf/settings.xml": "<settings/>"})
+			env := mavenEnv{goos: "linux", getenv: func(k string) string { return expand(tc.env[k]) }, lookup: func(k string) (string, tri) {
+				v, ok := tc.env[k]
+				return expand(v), triOf(ok)
+			}}
+			if got := wrapperInstallation(dir, filepath.Join(dir, "mod"), filepath.Join(root, "home"), env); got != want {
 				t.Errorf("installation %q, want %q", got, want)
 			}
 		})
