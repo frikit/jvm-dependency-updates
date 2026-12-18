@@ -26,7 +26,10 @@ func TestCoursierRedirectSchemeCase(t *testing.T) {
 		asked = append(asked, r.URL.Path)
 		mu.Unlock()
 		base := strings.TrimPrefix(srv.URL, "http://")
-		for prefix, loc := range map[string]string{"/lower/": "http://" + base + "/real/", "/upper/": "HTTP://" + base + "/real/", "/rel/": "/real/"} {
+		// HTTPS:// and https:// to this plain server: a lookup that follows
+		// fails in the TLS handshake, never with the 302.
+		for prefix, loc := range map[string]string{"/lower/": "http://" + base + "/real/", "/upper/": "HTTP://" + base + "/real/", "/rel/": "/real/",
+			"/tls/": "https://" + base + "/real/", "/upper-tls/": "HTTPS://" + base + "/real/"} {
 			if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
 				http.Redirect(w, r, loc+rest, http.StatusFound)
 				return
@@ -47,6 +50,8 @@ func TestCoursierRedirectSchemeCase(t *testing.T) {
 		{"scala-cli", "1.20.0", srv.URL + "/lower/", true},
 		{"scala-cli", "1.20.0", srv.URL + "/upper/", false},
 		{"scala-cli", "1.20.0", srv.URL + "/rel/", true},
+		{"scala-cli", "1.20.0", srv.URL + "/upper-tls/", false},
+		{"mill", "1.1.10", srv.URL + "/upper-tls/", false},
 		{"scala-cli", "1.20.0", upper + "/rel/", false},
 		{"mill", "1.1.10", srv.URL + "/upper/", false},
 		{"mill", "1.4.1", srv.URL + "/upper/", false},
@@ -70,11 +75,19 @@ func TestCoursierRedirectSchemeCase(t *testing.T) {
 			if tc.follows && (err != nil || len(vs) == 0) {
 				t.Errorf("versions %v, error %v", vs, err)
 			}
-			if !tc.follows && err == nil {
-				t.Errorf("versions %v from a redirect coursier does not follow", vs)
+			// Not followed: the 302 is the answer, from the first request.
+			if !tc.follows && (err == nil || !strings.Contains(err.Error(), "HTTP 302") || len(asked) != 1) {
+				t.Errorf("versions %v, error %v, asked %q; want the 302", vs, err, asked)
 			}
-			if err != nil {
-				t.Logf("%v", err)
+		})
+	}
+	// The same lookup to https:// follows: it fails at the TLS handshake.
+	for _, tool := range []struct{ name, version string }{{"scala-cli", "1.20.0"}, {"mill", "1.1.10"}} {
+		t.Run(tool.name+" "+tool.version+" server/tls/", func(t *testing.T) {
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool.name, ToolVersion: tool.version})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/tls/"}, "g", "a")
+			if err == nil || strings.Contains(err.Error(), "HTTP 302") {
+				t.Errorf("error %v, want one of the https:// request", err)
 			}
 		})
 	}

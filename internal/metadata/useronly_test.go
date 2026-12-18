@@ -50,6 +50,10 @@ func TestUserWithoutPasswordIsSecret(t *testing.T) {
 	t.Setenv("COURSIER_CONFIG_DIR", cfg)
 	t.Setenv("COURSIER_CREDENTIALS", "repo.example inlineTok135:")
 	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(home, "cli.json"))
+	// Read by jvmup alone, and by Go for the proxy, before any lookup.
+	t.Setenv("JVMUP_REPO_CORP_USERNAME", "envTok135")
+	unsetEnv(t, "JVMUP_REPO_CORP_PASSWORD", "http_proxy", "https_proxy", "HTTP_PROXY")
+	t.Setenv("HTTPS_PROXY", "proxyEnvTok135@proxy.example:3128")
 	build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "b", Username: "buildTok135"}}}
 	for _, o := range []Options{
 		{Tool: "maven", ToolVersion: "3.10.3"},
@@ -64,12 +68,14 @@ func TestUserWithoutPasswordIsSecret(t *testing.T) {
 	// COURSIER_CREDENTIALS.
 	unsetEnv(t, "COURSIER_CREDENTIALS")
 	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "mill", ToolVersion: "1.4.1"})
-	wantMasked(t, "serverTok135", "proxyTok135", "netrcTok135", "cliTok135", "propsTok135", "inlineTok135", "buildTok135")
+	wantMasked(t, "serverTok135", "proxyTok135", "netrcTok135", "cliTok135", "propsTok135", "inlineTok135", "buildTok135", "envTok135", "proxyEnvTok135")
 	// A user with a password is not a secret.
 	redact.ForgetSecrets()
+	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "envPw135")
+	unsetEnv(t, "HTTPS_PROXY")
 	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>plainUser135</username><password>serverPw135</password></server></servers></settings>`})
 	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.10.3"})
-	if got := redact.Text("plainUser135 serverPw135"); got != "plainUser135 ***" {
+	if got := redact.Text("plainUser135 serverPw135 envTok135"); got != "plainUser135 *** envTok135" {
 		t.Errorf("%q", got)
 	}
 }

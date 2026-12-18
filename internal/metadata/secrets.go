@@ -105,6 +105,18 @@ func (s *settings) registerSecrets() {
 			// Basic authentication of the pair.
 			user := os.Getenv(strings.TrimSuffix(name, "PASSWORD") + "USERNAME")
 			redact.Credentials(user, v)
+		case strings.HasPrefix(name, "JVMUP_REPO_") && strings.HasSuffix(name, "_USERNAME"):
+			// Alone, a token given as the user (#135).
+			if _, ok := os.LookupEnv(strings.TrimSuffix(name, "USERNAME") + "PASSWORD"); !ok {
+				redact.Credentials(v, "")
+			}
+		case slices.Contains(proxyEnvVars, name):
+			// Go sends the userinfo of the environment's proxy itself
+			// (Proxy-Authorization); a user alone too (#135).
+			if user, pass, ok := proxyEnvUserinfo(v); ok {
+				redact.Credentials(user, pass)
+			}
+			redact.Property(name, v)
 		case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS" || name == "MAVEN_CONFIG":
 			redact.JVMOptions(v)
 		default:
@@ -123,6 +135,23 @@ func proxyUser(p proxyDef) *url.Userinfo {
 		return nil
 	}
 	return p.proxy.User
+}
+
+// proxyEnvUserinfo is the user and password of the proxy URL v of
+// HTTPS_PROXY or HTTP_PROXY, read as Go's http.ProxyFromEnvironment reads
+// it: a value without a scheme is an http:// one.
+func proxyEnvUserinfo(v string) (user, pass string, ok bool) {
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		if u, err = url.Parse("http://" + v); err != nil {
+			return "", "", false
+		}
+	}
+	if u.User == nil {
+		return "", "", false
+	}
+	pass, _ = u.User.Password()
+	return u.User.Username(), pass, true
 }
 
 // projectSecrets takes the values of password-like -D options in the JVM

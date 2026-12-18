@@ -106,17 +106,20 @@ func TestReportColorAskedOfStdout(t *testing.T) {
 }
 
 // A token given as the user, without a password (a settings.xml server
-// with an empty password), never shows in jvmup's output, as written or as
+// with an empty password, JVMUP_REPO_<ID>_USERNAME alone), never shows in jvmup's output, as written or as
 // the Basic authentication it goes as: not in the build tool's output, nor
 // in the end of it that an error quotes (#135).
 func TestUserWithoutPasswordLeavesNoOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake mvn is a shell script")
 	}
-	const tok = "UserTok3n/135"
+	const tok, envTok = "UserTok3n/135", "EnvUserTok3n-135"
 	basic := base64.StdEncoding.EncodeToString([]byte(tok + ":"))
+	envBasic := base64.StdEncoding.EncodeToString([]byte(envTok + ":"))
 	repo := newFakeRepo(t, nil)
 	e2eHome(t, map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", tok, ""), mirrorXML("all", "*", repo.URL+"/"))})
+	// Read by jvmup alone, which may send it as the user.
+	t.Setenv("JVMUP_REPO_CORP_USERNAME", envTok)
 	dir := t.TempDir()
 	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version></project>`
 	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pom), 0o600); err != nil {
@@ -124,7 +127,7 @@ func TestUserWithoutPasswordLeavesNoOutput(t *testing.T) {
 	}
 	mvn := filepath.Join(t.TempDir(), "mvn")
 	script := "#!/bin/sh\necho \"[ERROR] the server said no to " + tok + " (Basic " + basic + ")\"\n" +
-		"echo \"[ERROR] as " + url.QueryEscape(tok) + "\" >&2\nexit 1\n"
+		"echo \"[ERROR] as " + url.QueryEscape(tok) + " or " + envTok + " (Basic " + envBasic + ")\" >&2\nexit 1\n"
 	if err := os.WriteFile(mvn, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +137,7 @@ func TestUserWithoutPasswordLeavesNoOutput(t *testing.T) {
 		if !strings.Contains(all, "the server said no to ***") {
 			t.Errorf("%q: exit %d, the output was not read\n%s", args, r.code, all)
 		}
-		for _, s := range []string{tok, url.QueryEscape(tok), basic} {
+		for _, s := range []string{tok, url.QueryEscape(tok), basic, envTok, envBasic} {
 			if strings.Contains(all, s) {
 				t.Errorf("%q: %q in the output\n%s", args, s, all)
 			}

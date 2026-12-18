@@ -200,6 +200,9 @@ func useHome(t *testing.T, home string) {
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	// scala-cli's configuration, which the coursier tools read (#135).
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 }
 
 // privateLib returns the result of com.example.private:lib.
@@ -646,9 +649,13 @@ object app extends JavaModule {
 }
 `,
 	})
-	// The Mill daemon keeps files open in the build until it exits.
+	// The export's home is made first, so that it is removed only after
+	// RealMill's cleanup has stopped the daemon, which keeps files open in
+	// the build until it exits.
+	env, unset := exportEnv(t, "mill")
 	extracttest.RealMill(t, dir, "mill")
-	model := exportIsolated(t, "mill", dir)
+	var model string
+	withEnv(t, env, unset, func() { model = exportModel(t, "mill", dir) })
 	entry := "corp.host={url}\ncorp.username=" + privUser + "\ncorp.password=" + privPass + "\n"
 	runCredCases(t, repo, model, nil, nil, []credCase{
 		{"coursier credentials.properties", map[string]string{"{coursier}/credentials.properties": entry}, nil, wantOutdated, false},

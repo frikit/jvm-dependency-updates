@@ -125,11 +125,11 @@ func TestIntegrationMavenEffectiveSettingsCredentials(t *testing.T) {
   <dependencies><dependency><groupId>com.example.private</groupId><artifactId>lib</artifactId><version>1.0</version></dependency></dependencies>
 </project>`})
 	settings := filepath.Join(t.TempDir(), "corp-settings.xml")
-	// The mvn script reads $HOME/.mavenrc; Maven's local repository stays
-	// where the JVM's user.home says.
-	home := t.TempDir()
-	writeHomeFiles(t, home, map[string]string{".mavenrc": `MAVEN_ARGS="-s ` + settings + `"` + "\n"})
-	useHome(t, home)
+	// The mvn script reads $HOME/.mavenrc; Maven and jvmup run without the
+	// developer's home (exportEnv).
+	env, unset := exportEnv(t, "maven")
+	setEnv(t, env, unset)
+	writeHomeFiles(t, env["HOME"], map[string]string{".mavenrc": `MAVEN_ARGS="-s ` + settings + `"` + "\n"})
 	check := func(t *testing.T) privResult {
 		t.Helper()
 		r := cli(t, "--format", "json", "--include", "com.example.private:*", "--show-current", "--no-color", "--timeout", "10s", dir)
