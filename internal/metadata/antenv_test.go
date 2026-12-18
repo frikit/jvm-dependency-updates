@@ -136,10 +136,10 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := s.routeVia(u, "", true); err != nil || r.http == nil || r.http.proxy.Host != "grape-proxy.example:3128" {
+	if r, err := s.routeVia(u, model.Repository{Client: model.ClientIvy}); err != nil || r.http == nil || r.http.proxy.Host != "grape-proxy.example:3128" {
 		t.Errorf("Grape's route %+v, %v", r, err)
 	}
-	if r, err := s.routeVia(u, "", false); err != nil || r.http != nil {
+	if r, err := s.routeVia(u, model.Repository{}); err != nil || r.http != nil {
 		t.Errorf("another script's route %+v, %v: JAVA_OPTS is Groovy's", r, err)
 	}
 	if s.jdkRedirects == nil || *s.jdkRedirects != 3 {
@@ -155,11 +155,11 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := s.routeVia(u, "", true); r.http != nil {
+	if r, _ := s.routeVia(u, model.Repository{Client: model.ClientIvy}); r.http != nil {
 		t.Errorf("Grape's route %+v: JAVA_OPTS cleared the proxy", r.http.proxy)
 	}
 	// JBang and Kotlin scripts take no proxy from the JVM's options (#142).
-	if r, _ := s.routeVia(u, "", false); r.http != nil {
+	if r, _ := s.routeVia(u, model.Repository{}); r.http != nil {
 		t.Errorf("another script's route %+v", r.http.proxy)
 	}
 	t.Setenv("JAVA_OPTS", "")
@@ -167,7 +167,7 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := s.routeVia(u, "", true); r.http == nil || r.http.proxy.Host != "tool-proxy.example:3128" {
+	if r, _ := s.routeVia(u, model.Repository{Client: model.ClientIvy}); r.http == nil || r.http.proxy.Host != "tool-proxy.example:3128" {
 		t.Errorf("Grape's route %+v without JAVA_OPTS", r)
 	}
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
@@ -184,7 +184,7 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := s.routeVia(u, "", true); r.http != nil {
+	if r, _ := s.routeVia(u, model.Repository{Client: model.ClientIvy}); r.http != nil {
 		t.Errorf("route %+v: ~/.groovy/startup replaced JAVA_OPTS", r)
 	}
 	if *s.jdkRedirects != 2 {

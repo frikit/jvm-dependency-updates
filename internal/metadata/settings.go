@@ -361,6 +361,8 @@ type settings struct {
 	withheld, withheldResolver string
 	// proxyEnv is true when HTTPS_PROXY or HTTP_PROXY is set: Go's
 	// environment proxy is used instead of proxies, the build tool's.
+	// Bazel and Leiningen builds read the variables their own way and
+	// clear it (bazelProxies, leiningenProxy).
 	proxyEnv bool
 	proxies  []proxyDef
 	// ivyProxies, when not nil, take the place of proxies for the
@@ -368,6 +370,11 @@ type settings struct {
 	// starts with JAVA_OPTS, while the scripts tool's others run elsewhere
 	// (route) (#115).
 	ivyProxies []proxyDef
+	// runnerProxies are, in a scripts build, the proxies of the JVMs of
+	// JBang and of Kotlin's script runner, by their client
+	// (model.ClientJBang, model.ClientKotlinScript), for their
+	// repositories (routeFor) (#173).
+	runnerProxies map[string][]proxyDef
 	// jvmProxies are Maven's JVM proxies, for repositories that no
 	// settings.xml proxy serves (mavenUsesJVMProxies); mavenJVM decides
 	// for which, and whether they get credentials.
@@ -1961,26 +1968,47 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Kotlin 2.5.0 and the Clojure CLI 1.12.8.1686 through a logging
 		// SOCKS proxy) (#158). Grape's repositories keep the JVM's proxies
 		// (ivyProxies).
+		// Each runner's JVM takes it from its own options too, so the
+		// repositories of JBang and of Kotlin scripts get theirs
+		// (runnerProxies); props serve a model that does not say which
+		// runner reads a repository (#173).
 		s.proxies, s.httpForHTTPS, s.socksForProxy = nil, true, true
 		if !s.proxyEnv {
-			s.proxies = s.mavenProxies()
-			for i := range s.proxies {
-				s.proxies[i].challenge = challengeOnce
+			settings := s.mavenProxies()
+			for i := range settings {
+				settings[i].challenge = challengeOnce
 			}
-			if d, ok := jvmSocketProxy(props); ok {
-				s.proxies = append(s.proxies, d)
+			withSocket := func(props map[string]jvmProperty) []proxyDef {
+				defs := slices.Clone(settings)
+				if d, ok := jvmSocketProxy(props); ok {
+					defs = append(defs, d)
+				}
+				return defs
+			}
+			s.proxies = withSocket(props)
+			if opts.Tool == "scripts" {
+				s.runnerProxies = map[string][]proxyDef{}
+				for client, runner := range map[string]string{model.ClientJBang: "jbang", model.ClientKotlinScript: "kotlin"} {
+					s.runnerProxies[client] = withSocket(jvmProxyProperties(runner, opts.ProjectDir, home, os.Getenv))
+				}
 			}
 		}
 	case "leiningen":
 		// Leiningen (2.13.1) takes its HTTP proxy only from http_proxy,
-		// which jvmup's environment proxy covers: neither settings.xml
-		// proxies nor the JVM's -Dhttp(s).proxyHost (observed through a
-		// logging proxy). Its plain sockets take the JVM's
-		// -DsocksProxyHost, as maven-resolver's do (observed with a logging
-		// SOCKS proxy) (#158).
-		s.proxies, s.socksForProxy = nil, true
-		if d, ok := jvmSocketProxy(props); ok && !s.proxyEnv {
-			s.proxies = []proxyDef{d}
+		// read its own way (leiningenProxy), for http and https
+		// repositories: neither settings.xml proxies, the JVM's
+		// -Dhttp(s).proxyHost nor the other variables of jvmup's
+		// environment proxy (observed through a logging proxy) (#158,
+		// #173). Its plain sockets take the JVM's -DsocksProxyHost, as
+		// maven-resolver's do, also to that proxy (observed with a logging
+		// SOCKS proxy) (#158, #173).
+		s.proxyEnv = false
+		s.proxies, s.socksForProxy, s.httpForHTTPS = nil, true, true
+		if d, ok := leiningenProxy(os.Getenv); ok {
+			s.proxies = append(s.proxies, d)
+		}
+		if d, ok := jvmSocketProxy(props); ok {
+			s.proxies = append(s.proxies, d)
 		}
 	}
 	return nil

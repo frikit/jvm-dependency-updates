@@ -36,6 +36,9 @@ type proxyDef struct {
 	// jdk is true for the JVM's properties, whose patterns the JDK matches
 	// in its own way (jdkNonProxyHost); false for Maven's.
 	jdk bool
+	// nonProxyMatch, when set, decides in place of nonProxy which hosts
+	// go direct (leiningenNonProxy).
+	nonProxyMatch func(host string) bool
 	// err, when set, is why the JVM cannot use the proxy (a port out of
 	// range): its proxy selector throws, so every request it would carry
 	// fails, and jvmup's fail too.
@@ -98,6 +101,9 @@ func (d *proxyDef) socks() bool { return strings.HasPrefix(d.proxy.Scheme, "sock
 
 // bypasses reports whether host goes direct rather than through d.
 func (d *proxyDef) bypasses(host string) bool {
+	if d.nonProxyMatch != nil {
+		return d.nonProxyMatch(host)
+	}
 	if d.jdk {
 		return jdkNonProxyHost(d.nonProxy, host)
 	}
@@ -628,14 +634,29 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		addJVMProperties(props, strings.Fields(getenv(own)), own)
 		env("_JAVA_OPTIONS")
 	case "scripts":
-		// The JVMs of JBang and Kotlin scripts, for their SOCKS proxy: the
-		// variables every java launcher reads. JBANG_JAVA_OPTIONS and
-		// kotlinc's JAVA_OPTS are each read by one of them only, and the
-		// repositories of a scripts build are not told apart by runner, so
-		// neither is read (#142): a SOCKS proxy only there is missed
-		// (observed with JBang 0.145.0, whose jbang.ps1 also passes
-		// JBANG_JAVA_OPTIONS as one argument) (#158).
+		// The JVMs of a scripts build's runners, for the repositories no
+		// runner is known for (a model without model.ClientJBang or
+		// model.ClientKotlinScript): the variables every java launcher
+		// reads.
 		env("JDK_JAVA_OPTIONS")
+		env("_JAVA_OPTIONS")
+	case "jbang", "kotlin":
+		// The JVM of JBang or of Kotlin's script runner, for its SOCKS
+		// proxy: the jbang script puts JBANG_JAVA_OPTIONS on java's command
+		// line unquoted, kotlinc (which the kotlin and kotlinr scripts run)
+		// JAVA_OPTS, both split at white space with their quotes kept,
+		// after JDK_JAVA_OPTIONS; the JVM reads _JAVA_OPTIONS last. On
+		// Windows jbang.cmd and kotlinc.bat put them on java's command line
+		// unquoted (windowsArgs), while jbang.ps1 passes JBANG_JAVA_OPTIONS
+		// as one argument. Observed with JBang 0.145.0 and Kotlin 2.5.0
+		// through a logging SOCKS proxy; the Windows scripts read only
+		// (#173).
+		env("JDK_JAVA_OPTIONS")
+		own := "JBANG_JAVA_OPTIONS"
+		if tool == "kotlin" {
+			own = "JAVA_OPTS"
+		}
+		addJVMProperties(props, groovyOptsWords(getenv(own), runtime.GOOS), own)
 		env("_JAVA_OPTIONS")
 	case "gradle":
 		// Gradle's daemon takes -Duser.name from org.gradle.jvmargs as a
@@ -1611,30 +1632,31 @@ type repoIDKey struct{}
 // an HTTP proxy without SOCKS (checked with sbt 1.13 and a plain JVM).
 //
 // repoID is the ID of the repository asked (a mirror's when one stands in),
-// whose resolver settings Maven reads; ivy is whether the tool reads it
-// through Ivy (Repository.ReadByIvy), whose JVM may have proxies of its own
-// (ivyProxies).
+// whose resolver settings Maven reads.
 func (s *settings) route(u *url.URL, repoID string) (route, error) {
-	return s.routeVia(u, repoID, false)
+	return s.routeVia(u, model.Repository{ID: repoID})
 }
 
-// routeVia is route for a repository that the tool reads through Ivy (ivy)
-// or not; routeFor adds how Ivy answers the proxy.
-// With proxies of its own (ivyProxies), Ivy's JDK client reads it, not the
-// tool's other one: an http proxy does not serve https repositories, and
-// the connection to the proxy goes without SOCKS (#142).
-func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) {
+// routeVia is route for repository repo, whose reader's JVM may have
+// proxies of its own; routeFor adds how Ivy answers the proxy. With Ivy's
+// (ivyProxies), the JDK's client reads the repository, not the tool's other
+// one: an http proxy does not serve https repositories, and the connection
+// to the proxy goes without SOCKS (#142). In a scripts build JBang's and
+// Kotlin's runners have theirs too (runnerProxies) (#173).
+func (s *settings) routeVia(u *url.URL, repo model.Repository) (route, error) {
 	var r route
-	proxies, own := s.proxies, ivy && s.ivyProxies != nil
+	proxies, own := s.proxies, repo.ReadByIvy() && s.ivyProxies != nil
 	if own {
 		proxies = s.ivyProxies
+	} else if p, ok := s.runnerProxies[scriptRunner(repo)]; ok && s.tool == "scripts" {
+		proxies = p
 	}
 	d := proxyFor(proxies, u, s.httpForHTTPS && !own)
 	switch {
 	case d != nil && s.mavenJVM != nil:
-		d = s.mavenJVM.settingsProxy(d, u, repoID)
+		d = s.mavenJVM.settingsProxy(d, u, repo.ID)
 	case d == nil && s.mavenJVM != nil:
-		d = s.mavenJVM.jvmProxy(s.jvmProxies, u, repoID)
+		d = s.mavenJVM.jvmProxy(s.jvmProxies, u, repo.ID)
 	case d == nil:
 		d = proxyFor(s.jvmProxies, u, false)
 	}
@@ -1678,8 +1700,11 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 	r, ok := req.Context().Value(routeKey{}).(route)
 	if !ok {
 		var err error
-		id, _ := req.Context().Value(repoIDKey{}).(string)
-		if r, err = s.routeVia(req.URL, id, ivyRequest(req.Context())); err != nil {
+		repo, ok := req.Context().Value(repoCtxKey{}).(model.Repository)
+		if !ok {
+			repo.ID, _ = req.Context().Value(repoIDKey{}).(string)
+		}
+		if r, err = s.routeFor(req.URL, repo); err != nil {
 			return nil, err
 		}
 	}
@@ -1691,13 +1716,6 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 		return &p, nil
 	}
 	return nil, nil
-}
-
-// ivyRequest reports whether the request of ctx is for a repository read
-// through Ivy (model.ClientIvy).
-func ivyRequest(ctx context.Context) bool {
-	repo, _ := ctx.Value(repoCtxKey{}).(model.Repository)
-	return repo.ReadByIvy()
 }
 
 // dial is the http.Transport DialContext function: through the SOCKS proxy
@@ -1803,7 +1821,7 @@ func (s *settings) withholdsProxyAuthFor(u *url.URL, repo model.Repository, held
 // request again: Ivy gives each request a context of its own (observed
 // with Ivy 2.6.0 and HttpClient 4.5.14 through a logging proxy) (#111).
 func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
-	r, err := s.routeVia(u, repo.ID, repo.ReadByIvy())
+	r, err := s.routeVia(u, repo)
 	if err != nil || r.http == nil || !ivyProxyTools[s.tool] || !repo.ReadByIvy() {
 		return r, err
 	}
@@ -1819,6 +1837,19 @@ func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
 	}
 	r.http = &d
 	return r, nil
+}
+
+// scriptRunner names the script runner whose JVM reads repo in a scripts
+// build: model.ClientJBang, model.ClientKotlinScript, model.ClientIvy for
+// Groovy Grape; "" when the model does not say.
+func scriptRunner(repo model.Repository) string {
+	switch {
+	case repo.ReadByIvy():
+		return model.ClientIvy
+	case repo.Client == model.ClientJBang, repo.Client == model.ClientKotlinScript:
+		return repo.Client
+	}
+	return ""
 }
 
 // ivyProxyAnswer is how Ivy over Apache HttpClient answers the HTTP proxy
