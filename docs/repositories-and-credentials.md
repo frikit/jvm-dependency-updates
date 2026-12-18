@@ -2888,7 +2888,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   [Java 8](#maven-on-java-8)), `.mvn/jvm.config`, `MAVEN_OPTS`,
   `MAVEN_DEBUG_OPTS` (which every launcher puts after them on `java`'s
   command line: the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-alpha-13
-  and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `.mvn/maven.config`
+  and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `_JAVA_OPTIONS`
+  (which the JVM reads after its command line; checked with Maven 3.10.3),
+  `.mvn/maven.config`
   and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
   last two as system properties before it resolves anything (checked with
   Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
@@ -2901,9 +2903,8 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   `settings.xml` profiles, below all of these (see [Maven's resolver
   options](#non-ascii-characters-on-the-wire)); the proxy properties do not,
   as Maven makes no system properties of them.
-  Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in
-  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
-  or `MAVEN_ARGS` carries their connections, also those to a `settings.xml`
+  Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in any of
+  these carries their connections, also those to a `settings.xml`
   proxy, unless `socksNonProxyHosts` names the host (checked with the same
   versions). jvmup does the same, as described for Gradle below. Maven
   4.0.0-rc-7 uses Apache HttpClient too: it ships no transport on the
@@ -2935,7 +2936,14 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   the build resolves with what jvmup reads.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
-  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
+  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in the
+  sources below. For sbt, Gradle, Mill, Ant, Groovy Grape and the JVMs of
+  JBang and Kotlin scripts, which start with the `java` launcher,
+  `JDK_JAVA_OPTIONS` comes before the tool's own sources and
+  `_JAVA_OPTIONS` after them, so it wins: the JVM reads it after its
+  command line (checked with JDK 21 and 25; with Gradle 9.9.4, with and
+  without a forked daemon, `org.gradle.jvmargs` and `systemProp.*` still
+  win, as Gradle sets them once it runs):
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
     Ivy 2.5.3 on JDK 21 through a logging proxy); on Unix its launcher
@@ -2957,8 +2965,8 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `~/.groovy/startup` (which the Unix launcher sources first) leaves it
     (observed with Groovy 6.0.1: `http.proxyHost` and `http.maxRedirects`
     in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
-    The scripts build's other repositories (JBang and the like) do not
-    take them;
+    The scripts build's other repositories do not take them (JBang and
+    Kotlin scripts below);
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
@@ -2999,7 +3007,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
-    `gradle.properties` (the user home wins);
+    `gradle.properties` (the user home wins). The JDK's SOCKS user is the
+    `-Duser.name` the daemon's JVM started with, from `JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` only;
   * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
     passes to coursier, then the proxy variables, as the repository rule
     sees them; the maven and gradle resolvers differ (see [Bazel](#bazel));
@@ -3009,7 +3019,19 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     environment, so not even `JAVA_TOOL_OPTIONS` reaches it;
   * bleep: none. Its native image does not read `JAVA_TOOL_OPTIONS`, and it
     takes `-D` options only on its command line, which jvmup cannot see
-    (bleep 1.0.0-RC2: its sources and its networking documentation).
+    (bleep 1.0.0-RC2: its sources and its networking documentation);
+  * JBang and Kotlin scripts: no HTTP proxy from these properties. JBang
+    (0.145.0) and Kotlin's `*.main.kts` (2.5.0) resolve with
+    maven-resolver over Apache HttpClient through the `settings.xml`
+    proxies of `~/.m2/settings.xml`, as Maven's native transport does
+    (described above: the credentials once the proxy answered 407, an
+    `http` proxy for `https` repositories too), and ignore
+    `-Dhttp(s).proxyHost`, whether it comes from `JAVA_TOOL_OPTIONS` or
+    from their launchers' own variables, `JBANG_JAVA_OPTIONS` and
+    kotlinc's `JAVA_OPTS` (observed through a logging proxy). jvmup does
+    the same. Their connections take the JVM's `-DsocksProxyHost` from
+    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
+    do (not checked).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,

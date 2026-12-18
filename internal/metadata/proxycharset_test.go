@@ -3,6 +3,7 @@ package metadata
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -338,7 +339,7 @@ func TestProxySchemeNamed(t *testing.T) {
 // JDK_JAVA_OPTIONS and then JAVA_OPTS, split at white space, for Grape's.
 // A later one wins. Checked with Ant 1.10.15 and Groovy 6.0.1 on JDK
 // 21.0.13 through logging proxies; Ant ignores JAVA_OPTS and Groovy
-// ANT_OPTS. JBang and Kotlin scripts keep JAVA_TOOL_OPTIONS (#127).
+// ANT_OPTS (#127). JBang and Kotlin scripts use none of them (#142).
 func TestAntAndGroovyProxyOptions(t *testing.T) {
 	ok := proxyStep{status: http.StatusOK}
 	for _, tc := range []struct {
@@ -361,7 +362,9 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 		// startGroovy keeps the quotes: java sees no -D option.
 		{"Grape: JAVA_OPTS quoted", "scripts", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JAVA_OPTS": `'-Dhttp.proxyPort=OPTS'`}, "TOOL"},
 		{"Grape: not ANT_OPTS", "scripts", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "ANT_OPTS": "-Dhttp.proxyPort=OPTS"}, "TOOL"},
-		{"JBang: not JAVA_OPTS", "scripts", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS"}, "TOOL"},
+		// JBang and Kotlin scripts use no JVM HTTP proxy, whatever sets it
+		// (#142).
+		{"JBang and Kotlin: no JVM proxy", "scripts", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS", "JBANG_JAVA_OPTIONS": "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=OPTS"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if runtime.GOOS == "windows" && strings.Contains(tc.env["ANT_OPTS"], `\`) {
@@ -394,6 +397,45 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// JBang and Kotlin scripts read their repositories through the settings.xml
+// proxies, as Maven's native transport does: the credentials after the
+// proxy's first 407 and then at once, an http proxy for https
+// repositories too. Grape's repositories do not use them. Observed with
+// JBang 0.145.0 and Kotlin 2.5.0 through a logging proxy (#142).
+func TestScriptsSettingsProxies(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
+	pu, _ := url.Parse(p.URL)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + pu.Hostname() + "</host><port>" + pu.Port() +
+		"</port><username>u</username><password>p</password></proxy></proxies></settings>"})
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"})
+	cred := hex.EncodeToString([]byte("u:p"))
+	for i, want := range [][]string{{"", cred}, {cred}} {
+		if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", fmt.Sprint("a", i)); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen(); !slices.Equal(got[len(got)-len(want):], want) {
+			t.Errorf("lookup %d: proxy saw %q, want %q last", i, got, want)
+		}
+	}
+	// An https repository goes through the http proxy, with a CONNECT.
+	before := len(seen())
+	c.Versions(t.Context(), model.Repository{ID: "tls", URL: "https://repo.example.invalid/m2/"}, "g", "a")
+	if got := seen()[before:]; len(got) == 0 || !strings.HasPrefix(got[0], "CONNECT ") {
+		t.Errorf("https repository: proxy saw %q, want a CONNECT", got)
+	}
+	// Grape's own repositories do not take it.
+	before = len(seen())
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "grape", URL: "http://repo.example.invalid/m2/", Client: model.ClientIvy}, "g", "a"); err == nil {
+		t.Error("Grape's repository: lookup went through the settings.xml proxy")
+	}
+	if got := seen()[before:]; len(got) != 0 {
+		t.Errorf("Grape's repository: proxy saw %q, want nothing", got)
 	}
 }
 

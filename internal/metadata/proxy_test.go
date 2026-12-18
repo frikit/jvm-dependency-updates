@@ -220,6 +220,84 @@ func TestAntJVMProperties(t *testing.T) {
 	}
 }
 
+// The java launcher puts JDK_JAVA_OPTIONS between JAVA_TOOL_OPTIONS and its
+// command line, and the JVM reads _JAVA_OPTIONS after the command line, so
+// it wins (checked with JDK 21 and 25); Gradle sets org.gradle.jvmargs and
+// systemProp.* once it runs, over all of them, and Maven .mvn/maven.config
+// and MAVEN_ARGS (checked with Gradle 9.9.4 and Maven 3.10.3 through a
+// logging proxy) (#142).
+func TestJavaLauncherVariables(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	get := func(tool, key string) jvmProperty { return jvmProxyProperties(tool, dir, home, getenv)[key] }
+	tools := []string{"sbt", "gradle", "mill", "ant", "grape"}
+	env["JAVA_TOOL_OPTIONS"] = "-Dhttps.proxyHost=tool.example"
+	env["JDK_JAVA_OPTIONS"] = "-Dhttps.proxyHost=jdk.example -Dhttps.proxyPort=1"
+	for _, tool := range append(tools, "maven", "scripts") {
+		got := get(tool, "https.proxyHost")
+		if tool == "maven" {
+			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
+		}
+		if got.value != "jdk.example" || got.source != "JDK_JAVA_OPTIONS" {
+			t.Errorf("%s: JDK_JAVA_OPTIONS over JAVA_TOOL_OPTIONS: %v", tool, got)
+		}
+	}
+	// The tools' own options win over JDK_JAVA_OPTIONS ...
+	own := map[string]string{"sbt": "SBT_OPTS", "gradle": "GRADLE_OPTS", "mill": "JAVA_OPTS", "ant": "ANT_OPTS", "grape": "JAVA_OPTS", "maven": "MAVEN_OPTS"}
+	for _, v := range own {
+		env[v] = "-Dhttps.proxyHost=own.example"
+	}
+	for _, tool := range append(tools, "maven") {
+		got := get(tool, "https.proxyHost")
+		if tool == "maven" {
+			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
+		}
+		if got.value != "own.example" {
+			t.Errorf("%s: %s over JDK_JAVA_OPTIONS: %v", tool, own[tool], got)
+		}
+	}
+	// ... and _JAVA_OPTIONS over them.
+	env["_JAVA_OPTIONS"] = "-Dhttps.proxyHost=late.example"
+	for _, tool := range append(tools, "maven", "scripts") {
+		got := get(tool, "https.proxyHost")
+		if tool == "maven" {
+			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
+		}
+		if got.value != "late.example" || got.source != "_JAVA_OPTIONS" {
+			t.Errorf("%s: _JAVA_OPTIONS last: %v", tool, got)
+		}
+	}
+	// Native images read none of them.
+	for _, tool := range []string{"scala-cli", "pants", "bleep"} {
+		if p := get(tool, "https.proxyHost"); p.source == "_JAVA_OPTIONS" {
+			t.Errorf("%s: %v", tool, p)
+		}
+	}
+	// Gradle's org.gradle.jvmargs and systemProp.* win over _JAVA_OPTIONS.
+	writeFiles(t, dir, map[string]string{"gradle.properties": "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=2\nsystemProp.https.proxyPort=3\n"})
+	if p := get("gradle", "https.proxyHost"); p.value != "jvmargs.example" {
+		t.Errorf("gradle org.gradle.jvmargs: %v", p)
+	}
+	if p := get("gradle", "https.proxyPort"); p.value != "3" {
+		t.Errorf("gradle systemProp: %v", p)
+	}
+	// Maven's .mvn/maven.config wins over _JAVA_OPTIONS.
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dhttps.proxyHost=config.example\n"})
+	if p := mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]; p.value != "config.example" {
+		t.Errorf("maven .mvn/maven.config: %v", p)
+	}
+	// Gradle's daemon starts with the user.name of the variables every
+	// java launcher reads, not with GRADLE_OPTS'.
+	env["GRADLE_OPTS"] = "-Duser.name=opts"
+	for _, v := range []string{"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+		env[v] += " -Duser.name=" + v
+		if p := get("gradle", "user.name"); p.value != v || p.source != v {
+			t.Errorf("gradle user.name from %s: %v", v, p)
+		}
+	}
+}
+
 // Mill's launcher gives the JVM that resolves JDK_JAVA_OPTIONS and
 // JAVA_OPTS through JDK_JAVA_OPTIONS, and .mill-jvm-opts on its command
 // line; the JVM launcher adds its own system properties after them (checked
@@ -654,8 +732,8 @@ func TestBuildProxyProperties(t *testing.T) {
 	}
 }
 
-// Gradle's daemon starts with the user.name of JAVA_TOOL_OPTIONS only and
-// sets the one of GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name
+// Gradle's daemon starts with the user.name of JAVA_TOOL_OPTIONS,
+// JDK_JAVA_OPTIONS and _JAVA_OPTIONS only and sets the one of GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name
 // later, so the exporter's value is not the JDK's SOCKS user (checked with
 // Gradle 9.9.4 and a SOCKS proxy).
 func TestGradleExportedUserName(t *testing.T) {
@@ -689,6 +767,16 @@ func TestGradleExportedUserName(t *testing.T) {
 	build.ProxyProperties["user.name"] = "tool"
 	if got := user(); got != "tool" {
 		t.Errorf("same value: %s", got)
+	}
+	// JDK_JAVA_OPTIONS and _JAVA_OPTIONS reach the daemon's JVM too, the
+	// latter last (#142).
+	t.Setenv("JDK_JAVA_OPTIONS", "-Duser.name=jdk")
+	if got := user(); got != "jdk" {
+		t.Errorf("JDK_JAVA_OPTIONS: %s", got)
+	}
+	t.Setenv("_JAVA_OPTIONS", "-Duser.name=late")
+	if got := user(); got != "late" {
+		t.Errorf("_JAVA_OPTIONS: %s", got)
 	}
 }
 
@@ -819,8 +907,9 @@ func clearProxyEnv(t *testing.T) {
 	for _, k := range proxyEnvVars {
 		t.Setenv(k, "")
 	}
-	// The launchers' variables that Ant and Groovy read (#127).
-	for _, k := range []string{"ANT_OPTS", "JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
+	// The launchers' variables that Ant and Groovy read (#127), and the one
+	// every JVM reads last (#142).
+	for _, k := range []string{"ANT_OPTS", "JAVA_OPTS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
 		t.Setenv(k, "")
 	}
 }
