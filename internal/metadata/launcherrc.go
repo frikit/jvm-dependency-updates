@@ -18,7 +18,7 @@ var launcherOpts = map[string]string{"ant": "ANT_OPTS", "grape": "JAVA_OPTS"}
 // readLauncherRC reads the rc files the launcher of tool ("ant" or
 // "grape") runs before java, for the variables that jvmup reads and they may
 // set: the one it puts on java's command line (launcherOpts), and for Ant
-// the others of antEnvNames (#115). On Unix, Ant's bin/ant sources
+// the others of antEnvNames (#115), and the JVM's own (javaLauncherVars). On Unix, Ant's bin/ant sources
 // /etc/ant.conf (only when ANT_HOME is not set or is /usr/share/ant), then
 // ~/.ant/ant.conf and ~/.antrc, unless it is given --noconfig, which jvmup
 // cannot see (checked with Ant 1.10.15: ~/.antrc wins over
@@ -31,9 +31,9 @@ var launcherOpts = map[string]string{"ant": "ANT_OPTS", "grape": "JAVA_OPTS"}
 // are (readShellRC, readBatchRC): plain assignments only, with a warning
 // for what jvmup cannot follow (#142).
 func readLauncherRC(tool string, getenv func(string) string, goos string) mavenrc {
-	rc := mavenrc{vars: map[string]string{}, read: antEnvNames, tool: "Ant"}
+	rc := mavenrc{vars: map[string]string{}, read: slices.Concat(antEnvNames, javaLauncherVars), tool: "Ant"}
 	if tool == "grape" {
-		rc.read, rc.tool = []string{launcherOpts[tool]}, "Groovy"
+		rc.read, rc.tool = append([]string{launcherOpts[tool]}, javaLauncherVars...), "Groovy"
 	}
 	lookup := func(n string) string {
 		if v, ok := rc.vars[n]; ok {
@@ -97,14 +97,36 @@ func readLauncherRC(tool string, getenv func(string) string, goos string) mavenr
 	return rc
 }
 
+// javaLauncherVars are the variables the JVM reads its options from.
+var javaLauncherVars = []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"}
+
+// launcherEnv is getenv as java, started by the launcher of tool, sees
+// it after the launcher's rc files ran (readLauncherRC): the variable the
+// launcher puts on java's command line (launcherOpts) as they leave it,
+// and the JVM's own variables (javaLauncherVars) as they set them, on Unix
+// only when they export them or they were already in the environment
+// (#142).
+func launcherEnv(tool string, getenv func(string) string, goos string) func(string) string {
+	rc := readLauncherRC(tool, getenv, goos)
+	return func(name string) string {
+		v, ok := rc.vars[name]
+		if !ok {
+			return getenv(name)
+		}
+		if name == launcherOpts[tool] || goos == "windows" || rc.exported[name] || getenv(name) != "" {
+			return v
+		}
+		if slices.Contains(javaLauncherVars, name) {
+			return ""
+		}
+		return getenv(name)
+	}
+}
+
 // launcherOptsValue is the value of the variable the launcher of tool puts
 // on java's command line, as its rc files leave it (readLauncherRC).
 func launcherOptsValue(tool string, getenv func(string) string, goos string) string {
-	name := launcherOpts[tool]
-	if v, ok := readLauncherRC(tool, getenv, goos).vars[name]; ok {
-		return v
-	}
-	return getenv(name)
+	return launcherEnv(tool, getenv, goos)(launcherOpts[tool])
 }
 
 // windowsArgs splits s as the java launcher on Windows splits its command

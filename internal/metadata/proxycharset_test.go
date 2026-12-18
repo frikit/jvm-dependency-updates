@@ -412,9 +412,11 @@ func TestScriptsSettingsProxies(t *testing.T) {
 	pu, _ := url.Parse(p.URL)
 	home := t.TempDir()
 	writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + pu.Hostname() + "</host><port>" + pu.Port() +
-		"</port><username>u</username><password>p</password></proxy></proxies></settings>"})
+		"</port><username>ué</username><password>pé€</password></proxy></proxies></settings>"})
 	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"})
-	cred := hex.EncodeToString([]byte("u:p"))
+	// ISO-8859-1, as maven-resolver's Apache transport sends them (€ goes
+	// as ?; observed with JBang 0.145.0).
+	cred := hex.EncodeToString([]byte("u\xe9:p\xe9?"))
 	for i, want := range [][]string{{"", cred}, {cred}} {
 		if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", fmt.Sprint("a", i)); err != nil {
 			t.Fatal(err)

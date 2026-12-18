@@ -196,6 +196,13 @@ func TestMavenCredentialScope(t *testing.T) {
 			err:      "settings.xml server corp: Maven does not send its username and password to http://127.0.0.1:"},
 		{name: "strict in MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Dmaven.repository.credentialScope=strict"},
 			settings: settingsXML(server("corp", ""), ""), err: "with maven.repository.credentialScope=strict"},
+		// The JVM's own variables (#142).
+		{name: "strict in JDK_JAVA_OPTIONS", env: map[string]string{"JDK_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"},
+			settings: settingsXML(server("corp", ""), ""), err: "with maven.repository.credentialScope=strict"},
+		{name: "_JAVA_OPTIONS over MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Dmaven.repository.credentialScope=id", "_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"},
+			settings: settingsXML(server("corp", ""), ""), err: "with maven.repository.credentialScope=strict"},
+		{name: "maven.config over _JAVA_OPTIONS", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=id\n"},
+			env: map[string]string{"_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"}, settings: settingsXML(server("corp", ""), ""), auth: basic},
 		{name: "strict in an active profile", settings: settingsXML(server("corp", ""),
 			`<profiles><profile><id>p</id><properties><maven.repository.credentialScope>strict</maven.repository.credentialScope></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`),
 			err: "with maven.repository.credentialScope=strict"},

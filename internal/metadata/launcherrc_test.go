@@ -73,6 +73,56 @@ func TestLauncherRCUnix(t *testing.T) {
 	}
 }
 
+// The launchers' rc files may set the JVM's own variables too: java sees
+// them when the shell file exports them, or they were in the environment
+// already; a batch file's set always reaches it (checked with Ant 1.10.15
+// through a logging proxy: an exported _JAVA_OPTIONS in ~/.antrc is used)
+// (#142).
+func TestLauncherRCJavaVariables(t *testing.T) {
+	useLauncherRC(t)
+	home := t.TempDir()
+	vars := map[string]string{"HOME": home, "USERPROFILE": home}
+	getenv := env(vars)
+	writeFiles(t, home, map[string]string{
+		".antrc":          "export _JAVA_OPTIONS=-Dhttp.proxyHost=java.example\nJDK_JAVA_OPTIONS=-Dhttp.proxyPort=1\nJAVA_TOOL_OPTIONS=-Dhttp.proxyPort=2\nexport JAVA_TOOL_OPTIONS\n",
+		".groovy/startup": "JDK_JAVA_OPTIONS=-Dhttp.proxyHost=groovy.example; export JDK_JAVA_OPTIONS\n",
+		"antrc_pre.bat":   "set JDK_JAVA_OPTIONS=-Dhttp.proxyHost=bat.example\r\n",
+	})
+	e := launcherEnv("ant", getenv, "linux")
+	if got := e("_JAVA_OPTIONS"); got != "-Dhttp.proxyHost=java.example" {
+		t.Errorf("exported _JAVA_OPTIONS: %q", got)
+	}
+	if got := e("JDK_JAVA_OPTIONS"); got != "" {
+		t.Errorf("JDK_JAVA_OPTIONS not exported: %q", got)
+	}
+	if got := e("JAVA_TOOL_OPTIONS"); got != "-Dhttp.proxyPort=2" {
+		t.Errorf("JAVA_TOOL_OPTIONS exported later: %q", got)
+	}
+	// Already in the environment, the assignment reaches java.
+	vars["JDK_JAVA_OPTIONS"] = "-Dx=1"
+	if got := launcherEnv("ant", getenv, "linux")("JDK_JAVA_OPTIONS"); got != "-Dhttp.proxyPort=1" {
+		t.Errorf("JDK_JAVA_OPTIONS of the environment: %q", got)
+	}
+	delete(vars, "JDK_JAVA_OPTIONS")
+	if got := launcherEnv("grape", getenv, "linux")("JDK_JAVA_OPTIONS"); got != "-Dhttp.proxyHost=groovy.example" {
+		t.Errorf("Groovy's JDK_JAVA_OPTIONS: %q", got)
+	}
+	if got := launcherEnv("ant", getenv, "windows")("JDK_JAVA_OPTIONS"); got != "-Dhttp.proxyHost=bat.example" {
+		t.Errorf("antrc_pre.bat's JDK_JAVA_OPTIONS: %q", got)
+	}
+	if runtime.GOOS != "windows" {
+		p := jvmProxyProperties("ant", "", home, getenv)
+		if p["http.proxyHost"].value != "java.example" || p["http.proxyHost"].source != "_JAVA_OPTIONS" || p["http.proxyPort"].value != "2" {
+			t.Errorf("Ant's proxy properties: %v", p)
+		}
+	}
+	// A line jvmup cannot read that names one of them gets a warning.
+	writeFiles(t, home, map[string]string{".antrc": "[ -n \"$CORP\" ] && export _JAVA_OPTIONS=-Dhttp.proxyHost=corp.example\n"})
+	if rc := readLauncherRC("ant", getenv, "linux"); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "~/.antrc line 1") {
+		t.Errorf("warnings %q", rc.warnings)
+	}
+}
+
 // ant.bat calls antrc_pre.bat in %HOME%, %HOMEDRIVE%%HOMEPATH% and
 // %USERPROFILE%, each folder once; startGroovy.bat calls preinit.bat,
 // init.bat and postinit.bat in %USERPROFILE%\.groovy (from the scripts of

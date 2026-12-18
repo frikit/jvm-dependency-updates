@@ -453,6 +453,11 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			path(filepath.Join(projectDir, name), name)
 		}
 	}
+	// Ant's and Groovy's launchers run rc files first, which may set the
+	// JVM's variables too (launcherEnv; #142).
+	if tool == "ant" || tool == "grape" {
+		getenv = launcherEnv(tool, getenv, runtime.GOOS)
+	}
 	// Native images (bleep, scala-cli's launcher) do not read
 	// JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
 	// property in it is ignored, in JAVA_OPTS read).
@@ -470,7 +475,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// (#127). ANT_OPTS as the files the script sources first leave it
 		// (readLauncherRC) (#115).
 		env("JDK_JAVA_OPTIONS")
-		if v := launcherOptsValue("ant", getenv, runtime.GOOS); v != "" {
+		if v := getenv("ANT_OPTS"); v != "" {
 			addJVMProperties(props, antOptsWords(v, runtime.GOOS), "ANT_OPTS")
 		}
 		env("_JAVA_OPTIONS")
@@ -483,7 +488,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// http.maxRedirects and http.proxyHost in JAVA_OPTS, JAVA_OPTS in
 		// ~/.groovy/startup winning) (#115).
 		env("JDK_JAVA_OPTIONS")
-		addJVMProperties(props, groovyOptsWords(launcherOptsValue("grape", getenv, runtime.GOOS), runtime.GOOS), "JAVA_OPTS")
+		addJVMProperties(props, groovyOptsWords(getenv("JAVA_OPTS"), runtime.GOOS), "JAVA_OPTS")
 		env("_JAVA_OPTIONS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
@@ -662,13 +667,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // 3.10.3 and 4.0.0-rc-7 through a logging proxy); its user.name stays the
 // one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
-	props := map[string]jvmProperty{}
-	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	if javaReadsJDKOptions(env.java) {
-		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
-	}
-	env.addMavenJVMOptions(props, dir, true)
-	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
+	props := mavenStartProperties(dir, env)
 	config := mavenConfigFile(dir, env)
 	args := env.envArgValues(dir)
 	_, from := env.envArgs(dir)
@@ -683,11 +682,24 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	return props
 }
 
+// mavenStartProperties are the -D options Maven's JVM starts with, a later
+// one winning: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, .mvn/jvm.config,
+// MAVEN_OPTS, then _JAVA_OPTIONS (mavenJVMProperties) (#142).
+func mavenStartProperties(dir string, env mavenEnv) map[string]jvmProperty {
+	props := map[string]jvmProperty{}
+	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
+	if javaReadsJDKOptions(env.java) {
+		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
+	}
+	env.addMavenJVMOptions(props, dir)
+	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
+	return props
+}
+
 // mavenResolverProperties returns the configuration properties of
 // maven-resolver that change how Maven sends credentials (aether.* and
 // maven.resolver.transport), as Maven puts them in its session: the system
-// properties of its JVM (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
-// .mvn/jvm.config, MAVEN_OPTS),
+// properties of its JVM (mavenStartProperties),
 // then the -D options of .mvn/maven.config and MAVEN_ARGS, which win.
 // Properties of the requested settings.xml profiles, which come below
 // these, are added by the caller (resolverProfileProperties). -D options

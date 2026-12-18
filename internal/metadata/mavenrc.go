@@ -160,6 +160,9 @@ type mavenrc struct {
 	// (readLauncherRC).
 	read []string
 	tool string
+	// exported are the variables a shell rc file exports (export NAME or
+	// export NAME=value), which reach the programs the script then runs.
+	exported map[string]bool
 	// maybe are the variables a line jvmup does not read may set (an
 	// assignment it cannot evaluate, one in a condition, read P, export
 	// P=`cat f`), or that a line it reads sets from one of them; any is set
@@ -778,9 +781,10 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		}
 		again = again || inLoop(blocks, bodies)
 		var assigns [][2]string
+		var exports []string
 		ok := false
 		if !block {
-			assigns, ok = shellAssignments(line, lookup)
+			assigns, exports, ok = shellAssignments(line, lookup)
 		}
 		if !ok && len(doubts) == 0 && !block && !stopped && slices.ContainsFunc(words, func(w string) bool {
 			return w == "export" || shellAssignmentWord.MatchString(w)
@@ -811,7 +815,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			}
 			// After an exit or a return the line does not run: jvmup masks
 			// the values it may give all the same (#188).
-			if a, ok := shellAssignments(line, lookup); ok {
+			if a, _, ok := shellAssignments(line, lookup); ok {
 				for _, v := range a {
 					rc.history[v[0]] = append(rc.history[v[0]], v[1])
 				}
@@ -849,6 +853,12 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				}
 			}
 			rc.sets = append(rc.sets, rcSet{where: where, text: line, why: rcFromUnknown, names: fromUnknown, at: at, again: again})
+		}
+		for _, n := range exports {
+			if rc.exported == nil {
+				rc.exported = map[string]bool{}
+			}
+			rc.exported[n] = true
 		}
 	}
 	if unknown != "" {
@@ -1094,8 +1104,9 @@ func orList(names []string, word string) string {
 
 // shellAssignments parses a line of only assignments ([export] NAME=value
 // ...), expanding $NAME and ${NAME} with lookup and the line's earlier
-// assignments. ok is false for any other line.
-func shellAssignments(line string, lookup func(string) string) (out [][2]string, ok bool) {
+// assignments; exports are the names it exports. ok is false for any other
+// line.
+func shellAssignments(line string, lookup func(string) string) (out [][2]string, exports []string, ok bool) {
 	rest := line
 	local := map[string]string{}
 	get := func(n string) string {
@@ -1115,17 +1126,21 @@ func shellAssignments(line string, lookup func(string) string) (out [][2]string,
 			word, after, _ := strings.Cut(rest, ";")
 			names := strings.Fields(word)
 			if !exported || len(names) == 0 || slices.ContainsFunc(names, func(n string) bool { return !shellName(n) }) {
-				return nil, false
+				return nil, nil, false
 			}
+			exports = append(exports, names...)
 			rest, exported = strings.TrimLeft(after, " \t"), false
 			continue
 		}
 		name := rest[:eq]
 		value, n, ok := shellWord(rest[eq+1:], get)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
 		out = append(out, [2]string{name, value})
+		if exported {
+			exports = append(exports, name)
+		}
 		local[name] = value
 		rest = strings.TrimLeft(rest[eq+1+n:], " \t")
 		if strings.HasPrefix(rest, ";") {
@@ -1135,7 +1150,7 @@ func shellAssignments(line string, lookup func(string) string) (out [][2]string,
 			break
 		}
 	}
-	return out, true
+	return out, exports, true
 }
 
 func shellName(s string) bool {
