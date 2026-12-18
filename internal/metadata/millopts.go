@@ -23,9 +23,24 @@ import (
 // $VAR and ${VAR} are replaced from the environment and Mill's own
 // variables. An option that names a variable that is not set is left out
 // (Mill stops on it). source names where they came from.
-func millJVMOptions(dir string, getenv func(string) string) (opts []string, source string) {
+//
+// A file that exists but cannot be read stops Mill's launcher (checked
+// with Mill 1.4.1 for each of these files; the launcher of 1.0.6 looks
+// them up and reads them the same way): there are no options then, and
+// unread names that file (#169). One whose existence cannot be told (its
+// folder cannot be searched) is passed over, as Java's Files.exists, which
+// the launcher asks first, finds no file there.
+func millJVMOptions(dir string, getenv func(string) string) (opts []string, source, unread string) {
+	return millConfig(dir, "mill-jvm-opts", getenv)
+}
+
+// millConfig reads the options of name (mill-jvm-opts or mill-opts) as
+// Mill's launcher looks for them (loadMillConfig of Mill 1.4.1, the same
+// for both): .name, .config/name, then the entry name of the build header
+// (millJVMOptions).
+func millConfig(dir, name string, getenv func(string) string) (opts []string, source, unread string) {
 	if dir == "" {
-		return nil, ""
+		return nil, "", ""
 	}
 	v := strings.TrimSpace(getenv("MILL_VERSION"))
 	if v == "" {
@@ -51,14 +66,17 @@ func millJVMOptions(dir string, getenv func(string) string) (opts []string, sour
 		}
 		return out
 	}
-	files := []string{".mill-jvm-opts"}
+	files := []string{"." + name}
 	if !before("1.1.7") {
-		files = append(files, filepath.Join(".config", "mill-jvm-opts"))
+		files = append(files, filepath.Join(".config", name))
 	}
 	for _, f := range files {
-		data, err := os.ReadFile(filepath.Join(dir, f))
-		if err != nil {
+		data, found, err := readExisting(filepath.Join(dir, f))
+		if !found {
 			continue
+		}
+		if err != nil {
+			return nil, "", filepath.ToSlash(f)
 		}
 		var lines []string
 		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
@@ -66,16 +84,19 @@ func millJVMOptions(dir string, getenv func(string) string) (opts []string, sour
 				lines = append(lines, line)
 			}
 		}
-		return expand(lines), filepath.ToSlash(f)
+		return expand(lines), filepath.ToSlash(f), ""
 	}
 	roots := []string{"build.mill.yaml", "build.mill"}
 	if before("1.1.0") {
 		roots = []string{"build.mill", "build.mill.scala", "build.sc"}
 	}
 	for _, f := range roots {
-		data, err := os.ReadFile(filepath.Join(dir, f))
-		if err != nil {
+		data, found, err := readExisting(filepath.Join(dir, f))
+		if !found {
 			continue
+		}
+		if err != nil {
+			return nil, "", f
 		}
 		header := string(data)
 		if !strings.HasSuffix(f, ".yaml") {
@@ -83,9 +104,9 @@ func millJVMOptions(dir string, getenv func(string) string) (opts []string, sour
 		}
 		root, err := yamlite.Parse([]byte(header))
 		if err != nil || root == nil || root.Kind != yamlite.Map {
-			return nil, ""
+			return nil, "", ""
 		}
-		n := root.Get("mill-jvm-opts")
+		n := root.Get(name)
 		var items []string
 		switch {
 		case n == nil || n.Null():
@@ -100,13 +121,26 @@ func millJVMOptions(dir string, getenv func(string) string) (opts []string, sour
 				items = append(items, s)
 			}
 		}
-		source := "mill-jvm-opts in " + f
+		source := name + " in " + f
 		if !strings.HasSuffix(f, ".yaml") {
-			source = "mill-jvm-opts in the header of " + f
+			source = name + " in the header of " + f
 		}
-		return expand(items), source
+		return expand(items), source, ""
 	}
-	return nil, ""
+	return nil, "", ""
+}
+
+// readExisting reads the file at path as a launcher that first asks
+// whether it exists does (Mill's os.exists, a shell's [ -f ]): found is
+// false when the file is not there, or when its existence cannot be told
+// (os.Stat fails, as Java's Files.exists is false then); err is the read
+// error of a file that is there.
+func readExisting(path string) (data []byte, found bool, err error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, false, nil
+	}
+	data, err = os.ReadFile(path)
+	return data, true, err
 }
 
 // millHeader is the YAML of a build file's "//|" header: the lines that

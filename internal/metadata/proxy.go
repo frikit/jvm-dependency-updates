@@ -431,7 +431,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// that JVM are used instead (buildProxyProperties).
 		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
-		opts, source := millJVMOptions(projectDir, getenv)
+		opts, source, _ := millJVMOptions(projectDir, getenv)
 		addJVMProperties(props, opts, source)
 		if !millNativeLauncher(projectDir, runtime.GOOS, getenv) {
 			// The JVM launcher (a mill on PATH, a -jvm version) also passes

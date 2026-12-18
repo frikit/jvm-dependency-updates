@@ -568,19 +568,70 @@ func proxyEnvUserinfo(v string) (user, pass string, ok bool) {
 	return u.User.Username(), pass, true
 }
 
+// projectOptionFiles are the JVM and tool option files of a project, by
+// the build tool whose launcher reads them.
+var projectOptionFiles = []struct{ tool, file string }{
+	{"maven", ".mvn/jvm.config"}, {"maven", ".mvn/maven.config"},
+	{"sbt", ".jvmopts"}, {"sbt", ".sbtopts"},
+	{"mill", ".mill-jvm-opts"}, {"mill", ".config/mill-jvm-opts"}, {"mill", ".mill-opts"}, {"mill", ".config/mill-opts"},
+}
+
 // projectSecrets takes the values of password-like -D options in the JVM
-// and tool option files of the project in dir (.mvn/jvm.config,
-// .mvn/maven.config, .jvmopts, .sbtopts, .mill-jvm-opts), as redact.Secret
-// values.
+// and tool option files of the project in dir (projectOptionFiles), as
+// redact.Secret values. A file that cannot be read is named by
+// optionFileWarnings.
 func projectSecrets(dir string) {
 	if dir == "" {
 		return
 	}
-	for _, f := range []string{".mvn/jvm.config", ".mvn/maven.config", ".jvmopts", ".sbtopts", ".mill-jvm-opts", ".mill-opts"} {
-		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f))); err == nil {
+	for _, f := range projectOptionFiles {
+		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.file))); err == nil {
 			redact.JVMOptions(string(data))
 		}
 	}
+}
+
+// optionFileWarnings are the warnings for the option files of the build of
+// tool in dir that exist but cannot be read (#169): jvmup uses none of their
+// options and masks none of their values. Maven stops on .mvn/maven.config
+// and its launcher goes on without .mvn/jvm.config; sbt's launcher goes on
+// without .jvmopts and .sbtopts (checked with Maven 3.10.3 and sbt 2.1.3).
+// Mill's launcher stops on the mill-jvm-opts or mill-opts file it reads
+// (millConfig), which may be its root build file; one it does not reach
+// gives no warning. A file whose existence cannot be told (its folder
+// cannot be searched) is not there for these launchers either.
+func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
+	if dir == "" {
+		return nil
+	}
+	const unused = "jvmup uses none of its options, and the password-like values it may set are not masked in jvmup's output"
+	var out []string
+	if tool == "mill" {
+		for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
+			if _, _, f := millConfig(dir, name, getenv); f != "" {
+				w := filepath.Join(dir, filepath.FromSlash(f)) + " cannot be read: Mill's launcher stops on it; " + unused
+				if !slices.Contains(out, w) {
+					out = append(out, w)
+				}
+			}
+		}
+		return out
+	}
+	for _, f := range projectOptionFiles {
+		if f.tool != tool {
+			continue
+		}
+		path := filepath.Join(dir, filepath.FromSlash(f.file))
+		if _, found, err := readExisting(path); !found || err == nil {
+			continue
+		}
+		stops := "its launcher goes on without it"
+		if f.file == ".mvn/maven.config" {
+			stops = "Maven stops on it"
+		}
+		out = append(out, path+" cannot be read: "+stops+"; "+unused)
+	}
+	return out
 }
 
 // registerHeldSecrets takes coursier's credentials and those a Bazel build
