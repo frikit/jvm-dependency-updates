@@ -224,8 +224,19 @@ func readCoursier(goos, home string, lookupEnv func(string) (string, bool)) ([]c
 	for _, dir := range dirs {
 		files = append(files, filepath.Join(dir, "credentials.properties"))
 	}
+	var listNotes []string
 	for _, dir := range dirs {
-		entries, _ := os.ReadDir(filepath.Join(dir, "credentials"))
+		// coursier (2.1.27) takes a folder it cannot list as one without
+		// files, and so does jvmup, with a note: the files it holds may
+		// have been meant for this lookup.
+		folder := filepath.Join(dir, "credentials")
+		entries, err := os.ReadDir(folder)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			const note = "coursier credentials folder cannot be read"
+			if st, statErr := os.Stat(folder); (statErr != nil || st.IsDir()) && !slices.Contains(listNotes, note) {
+				listNotes = append(listNotes, note)
+			}
+		}
 		for _, e := range entries {
 			if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), ".properties") {
 				files = append(files, filepath.Join(dir, "credentials", e.Name()))
@@ -242,7 +253,7 @@ func readCoursier(goos, home string, lookupEnv func(string) (string, bool)) ([]c
 		creds = append(creds, c...)
 		notes = append(notes, n...)
 	}
-	return creds, notes
+	return creds, append(notes, listNotes...)
 }
 
 // coursierFile tells a file reference from inline credentials: coursier

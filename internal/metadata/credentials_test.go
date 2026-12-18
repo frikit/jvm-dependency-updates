@@ -295,6 +295,38 @@ func TestReadCoursier(t *testing.T) {
 	}
 }
 
+// coursier takes a credentials folder it cannot list as one without files,
+// and so does jvmup, but with a note, which the hint of a rejected lookup
+// shows (#149); a file named credentials is no folder and gets none.
+// Before, the folder was skipped without a word.
+func TestReadCoursierUnreadableFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "credentials.properties"), "a.host=main.example\na.username=main\na.password=p\n")
+	writeFile(t, filepath.Join(dir, "credentials", "extra.properties"), "a.host=extra.example\na.username=extra\na.password=p\n")
+	folder := filepath.Join(dir, "credentials")
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o700) })
+	creds, notes := readCoursier(runtime.GOOS, t.TempDir(), lookupEnv(map[string]string{"COURSIER_CONFIG_DIR": dir}))
+	if len(creds) != 1 || creds[0].username != "main" || !reflect.DeepEqual(notes, []string{"coursier credentials folder cannot be read"}) {
+		t.Errorf("got %v %q", creds, notes)
+	}
+	s := &settings{notes: notes}
+	if hint := s.authHint(http.StatusUnauthorized, "", nil, server{}, ""); !strings.Contains(hint, "coursier credentials folder cannot be read") {
+		t.Errorf("hint %q", hint)
+	}
+
+	other := t.TempDir()
+	writeFile(t, filepath.Join(other, "credentials"), "not a folder\n")
+	if _, notes := readCoursier(runtime.GOOS, t.TempDir(), lookupEnv(map[string]string{"COURSIER_CONFIG_DIR": other})); len(notes) != 0 {
+		t.Errorf("a file named credentials: notes %q", notes)
+	}
+}
+
 func TestReadGradleProperties(t *testing.T) {
 	project, userHome, home := t.TempDir(), t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(project, "gradle.properties"), "aUsername=project\nbUsername=project\ncUsername=project\n")

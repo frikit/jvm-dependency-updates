@@ -224,7 +224,10 @@ read:
   | macOS | `~/Library/Application Support/Coursier` and `~/Library/Preferences/Coursier` |
   | Windows | `%APPDATA%\Coursier\config` |
 
-  `COURSIER_CONFIG_DIR` replaces the folder, as in coursier.
+  `COURSIER_CONFIG_DIR` replaces the folder, as in coursier. A
+  `credentials` folder that cannot be listed is taken as empty, as
+  coursier 2.1.27 takes it, and a lookup the repository rejects then says
+  `coursier credentials folder cannot be read`.
 
 Each entry has a prefix of your choice:
 
