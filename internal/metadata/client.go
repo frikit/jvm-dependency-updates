@@ -1384,6 +1384,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	locations := c.locationsFor(w, repo)
 	ctx = context.WithValue(ctx, locationKey{}, locations)
+	c.noteOwnSent(w, repo, u, cred, locations)
 	held := cred.held()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
@@ -1393,6 +1394,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
+	c.noteOwnAnswered(w, repo, u, cred, resp)
 	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
 	// later, its HttpDownloader on the JDK's HttpClient) answers the 401 of
 	// any host with that host's ~/.netrc entry: also when the repository's

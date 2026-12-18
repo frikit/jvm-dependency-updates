@@ -811,10 +811,12 @@ func TestLocationUserinfoPreemptiveMasked(t *testing.T) {
 	}
 }
 
-// A Location's userinfo goes at once only to a request that carries no
-// Authorization yet: the repository's own credentials, kept on a redirect
-// to the same host, stay (#161; not measured).
-func TestLocationUserinfoPreemptiveKeepsOwn(t *testing.T) {
+// The repository's own credentials, which Maven's AuthCache sends at once
+// to a host where credentials were accepted, give way to a Location's
+// userinfo on a redirect to the same host: HttpClient puts it in their
+// place for that host (observed with Maven 3.9.11 and 3.10.3 against a
+// logging server) (#176).
+func TestLocationUserinfoReplacesOwnFromCache(t *testing.T) {
 	clearProxyEnv(t)
 	h := newLocationHosts(t)
 	redact.ForgetSecrets()
@@ -835,7 +837,7 @@ func TestLocationUserinfoPreemptiveKeepsOwn(t *testing.T) {
 		"a /r2/sh/a/maven-metadata.xml",
 		"a /auth/sh/a/maven-metadata.xml", "a /auth/sh/a/maven-metadata.xml " + tok,
 		"a /r1/sh/b/maven-metadata.xml " + own,
-		"a /auth/sh/b/maven-metadata.xml " + own,
+		"a /auth/sh/b/maven-metadata.xml " + tok,
 	}
 	if got := h.seen("a"); !slices.Equal(got, want) {
 		t.Errorf("requests\n%q\nwant\n%q", got, want)
