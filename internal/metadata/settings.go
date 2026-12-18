@@ -691,17 +691,22 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
 		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
-		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect
-		// from the JDK's conf/net.properties when no system property sets
-		// it (NetProperties).
-		if _, set := s.mavenWagon[jdkDisableRetryConnect]; !set && opts.Build != nil {
+		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect and
+		// jdk.httpclient.redirects.retrylimit from the JDK's
+		// conf/net.properties when no system property sets them
+		// (NetProperties).
+		if opts.Build != nil {
 			net := map[string]jvmProperty{}
 			addNetProperties(net, opts.Build.ProxyProperties["java.home"])
-			if v, ok := net[jdkDisableRetryConnect]; ok {
+			for _, k := range []string{jdkDisableRetryConnect, jdkRetryLimit} {
+				v, ok := net[k]
+				if _, set := s.mavenWagon[k]; set || !ok {
+					continue
+				}
 				if s.mavenWagon == nil {
 					s.mavenWagon = map[string]string{}
 				}
-				s.mavenWagon[jdkDisableRetryConnect] = v.value
+				s.mavenWagon[k] = v.value
 			}
 		}
 		// Wagon loads the classes its options name from Maven's own

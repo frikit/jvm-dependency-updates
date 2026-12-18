@@ -437,12 +437,36 @@ func javaFloatCompare(a, b float32) int {
 // jdk.httpclient.disableRetryConnect for the JDK transport
 // (jdkNoConnectRetry).
 func mavenWagonKey(k string) bool {
-	return strings.HasPrefix(k, "maven.wagon.") || k == jdkDisableRetryConnect
+	return strings.HasPrefix(k, "maven.wagon.") || k == jdkDisableRetryConnect || k == jdkRetryLimit
 }
 
 // jdkDisableRetryConnect is the system property that keeps the JDK's
 // HttpClient from sending a request again after a refused connection.
 const jdkDisableRetryConnect = "jdk.httpclient.disableRetryConnect"
+
+// jdkRetryLimit is the system property that sets how many attempts the
+// JDK's HttpClient makes for one request (jdkAttempts).
+const jdkRetryLimit = "jdk.httpclient.redirects.retrylimit"
+
+// jdkAttempts is how many attempts the JDK's HttpClient, in a JVM with the
+// system properties props, makes for one request (one send): its
+// redirects, its answers to a 401 or a 407 and its re-sends (jdkResends)
+// count together, and the attempt after the last fails with "Too many
+// retries" without a request; it follows a redirect only while the
+// redirects so far are fewer than this, one less. Both limits are
+// jdk.httpclient.redirects.retrylimit, read as Integer.decode reads it
+// (from the system properties, else conf/net.properties), 5 by default
+// (MultiExchange.max_attempts and RedirectFilter.max_redirects in JDK 21
+// and 25). Observed with Maven 4.0.0-rc-5 on JDK 21 through a logging
+// server: 3 redirects then a 401 get their 5th request, with Basic; 4
+// redirects then a 401 fail with "Too many retries" before a 6th; with
+// the limit at 3, 1 redirect then a 401 get their 3rd, 2 fail (#153).
+func jdkAttempts(props map[string]string) int {
+	if n, ok := javaDecode(props[jdkRetryLimit]); ok {
+		return n
+	}
+	return 5
+}
 
 // jdkResends sets p to the re-sends at once of the JDK's HttpClient, for
 // a JVM with the system properties props (PlainHttpConnection and

@@ -527,7 +527,26 @@ func (r routing) base(req *http.Request) (*http.Response, error) {
 	if calls, ok := req.Context().Value(transportCallsKey{}).(*atomic.Int32); ok {
 		calls.Add(1)
 	}
+	if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok {
+		if n := ex.sent.Add(1); int(n) > ex.limit {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, fmt.Errorf("too many retries: the JDK's HttpClient makes %d attempts for a request at most, its redirects, its answers to a 401 or a 407 and its re-sends together (jdk.httpclient.redirects.retrylimit)", ex.limit)
+		}
+	}
 	return r.t.RoundTrip(req)
+}
+
+// jdkExchangeKey holds a *jdkExchange in a request's context: the
+// attempts of one request of Maven 4's JDK transport (jdkAttempts).
+type jdkExchangeKey struct{}
+
+// jdkExchange counts the requests sent for one request of the JDK's
+// HttpClient, which makes limit attempts at most (jdkAttempts).
+type jdkExchange struct {
+	limit int
+	sent  atomic.Int32
 }
 
 // roundTripHop sends one request.
@@ -1503,6 +1522,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// wire.userinfoAfterBasic says.
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
+	}
+	if w.maven != nil && w.maven.jdk {
+		// One request of the JDK's HttpClient: its attempts count together
+		// (jdkAttempts).
+		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(c.settings.mavenWagon)})
 	}
 	if w.maven != nil && w.maven.jdk && cred.Username != "" {
 		// Maven 4's JDK transport answers a 401 that asks for Basic

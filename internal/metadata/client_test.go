@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -745,6 +746,75 @@ func TestErrorNamesMirror(t *testing.T) {
 			var typed *Error
 			if !errors.As(err, &typed) || typed.StatusCode != 503 || typed.Mirror != tc.mirror {
 				t.Fatalf("%#v", err)
+			}
+		})
+	}
+}
+
+// Maven 4's JDK transport: the JDK's HttpClient makes 5 attempts for a
+// request at most, its redirects and its answer to a 401 together, and
+// follows a redirect while fewer than 5 came before it, one less;
+// jdk.httpclient.redirects.retrylimit sets both (observed with
+// 4.0.0-rc-5 on JDK 21 through a logging server: 3 redirects then a 401
+// get their 5th request; 4 redirects then a 401 fail with "Too many
+// retries" before a 6th; with the limit at 3, 1 redirect then a 401 get
+// their 3rd, 2 fail, and a third redirect is not followed) (#153).
+func TestMavenJDKTransportAttempts(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path)
+		mu.Unlock()
+		parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 3)
+		if parts[0] == "redir" {
+			n, _ := strconv.Atoi(parts[1])
+			next := "/" + parts[2]
+			if n > 1 {
+				next = fmt.Sprintf("/redir/%d/%s", n-1, parts[2])
+			}
+			http.Redirect(w, r, next, http.StatusFound)
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, opts string
+		redirects  int
+		sent       int
+		err        string
+	}{
+		{"3 redirects and a 401", "", 3, 5, ""},
+		{"4 redirects and a 401", "", 4, 5, "too many retries: the JDK's HttpClient makes 5 attempts"},
+		{"limit 3: 1 redirect and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 1, 3, ""},
+		{"limit 3: 2 redirects and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 2, 3, "makes 3 attempts"},
+		{"limit 0x3, as Integer.decode reads it", "-Djdk.httpclient.redirects.retrylimit=0x3", 2, 3, "makes 3 attempts"},
+		{"limit 3: the third redirect is not followed", "-Djdk.httpclient.redirects.retrylimit=3", 3, 3, "HTTP 302"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			cred := model.Credential{RepositoryID: "corp", Host: strings.TrimPrefix(srv.URL, "http://"), Source: "src", Username: "u", Password: "p"}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
+				Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: fmt.Sprintf("%s/redir/%d/m2/", srv.URL, tc.redirects)}, "g", "a")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) != tc.sent {
+				t.Errorf("the server saw %q, want %d requests", seen, tc.sent)
 			}
 		})
 	}

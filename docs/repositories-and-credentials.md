@@ -4256,8 +4256,16 @@ http, and Maven fails on the 3xx it gets then, and so does jvmup
 (observed with rc-5 on JDK 21 through a logging server: a redirect from
 `127.0.0.1` to `localhost`, and a chain of redirects that ended at the
 fifth request with HTTP 302; `RedirectFilter` in JDK 21 and 25). The
-native transport sends nothing of the repository's to another host
-and follows more redirects.
+`HttpClient` also makes 5 attempts for a request at most: its
+redirects, its answer to a 401 or a 407 and its own re-sends count
+together, and Maven fails with "Too many retries" where a sixth would
+go, as jvmup does (3 redirects then a 401 get their fifth request, 4
+redirects then a 401 fail). `jdk.httpclient.redirects.retrylimit`, as a
+system property or in the JDK's `conf/net.properties`, sets both
+numbers: the redirects followed are one less (observed with rc-5 on JDK
+21 through a logging server, also with the limit at 3; `MultiExchange`
+in JDK 21 and 25). The native transport sends nothing of the
+repository's to another host and follows more redirects.
 
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK
