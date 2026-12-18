@@ -737,6 +737,8 @@ and Akka refuse to start with mixed module versions, so the update is the
 plugin's.
 
 ```scala
+import play.core.PlayVersion
+
 libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion
 ```
 
@@ -766,52 +768,58 @@ not), and follows each declaration of the module
   (`sys.env.getOrElse(...)`), an operation, or a name that jvmup cannot
   find the definition of.
 
-Names are looked up as Scala and sbt bind them:
+Names are looked up as Scala and sbt bind them (observed with sbt 1.11.7
+and 2.1.1):
 
-* `PlayVersion` is Play's `play.core.PlayVersion` only: in full, imported
-  from `play.core`, or by its name where no object of the sources outside
-  `play.core` has that name (a local one in a block or a `def` body
-  too). An import's path is bound by the imports before it, so
-  `import pins.{Versions => PlayVersion}` then `import PlayVersion._` is
-  not Play's;
-* a path names a member of that object of the sources: `Versions.pekko`
-  is the `pekko` of `object Versions` (also nested, in a package, or
-  imported or renamed: `import build.{Versions => V}`; after
-  `import A._`, `A.Versions` before any other `Versions`), not another
-  object's `pekko`. Its first name is bound as Scala binds it: an
-  enclosing object, the file's package, a top-level object, an import
-  (whose own path is bound the same way) or, in a `.sbt` file, an
-  `AutoPlugin` object or an object of its `autoImport`, which sbt imports
-  (observed with sbt 1.11.7 and 2.1.1). An object of a package that is not
-  imported is not in scope, even when its name matches: a library jvmup
-  cannot see brings that name. A member of a class or trait, or of an
-  object that is not in the sources, is not followed;
-* a wildcard import of a library (`import com.example.lib._`, a path
-  that names nothing of the sources, other than Play's `PlayVersion` and
+* a name stands for what the first scope around it that binds it gives,
+  from the innermost: a block or the body of an object, class or trait,
+  then the file. In a scope a definition binds first (a `val`, `def` or
+  object of the block, or a member of the object whose body it is), then
+  an import by name, then a wildcard import (not a name its selector
+  renames or hides, as in `import Deps.{pekko => _, _}`). A `.sbt` file
+  also has sbt's own imports: each `AutoPlugin` object of a package by
+  name, and the members of each `AutoPlugin`'s `autoImport` object. So in
+  `object Deps { object Versions { ... }; ... Versions.pekko }` the name is
+  `Deps.Versions`, whatever an import around it or another file names
+  `Versions`;
+* a member of the file's package that another file defines (an object,
+  or a Scala 3 top-level definition), of the empty package (seen only
+  from a file of the empty package: a `.sbt` file, or a `.scala` file
+  without `package`) or a top-level package binds after all of them. sbt
+  1 (Scala 2.12) binds it before the imports of the file itself, though
+  after those of a block. sbt imports an `AutoPlugin` of the empty package
+  not by name: it is such a member;
+* `PlayVersion` is Play's `play.core.PlayVersion` only: in full, or bound
+  to it by an import (`import play.core.PlayVersion`, renamed
+  `import play.core.{PlayVersion => PV}` or Scala 3 `as`, or
+  `import play.core._`). Play's sbt plugin does not import it, so a bare
+  `PlayVersion` that no such import brings is not Play's: a library or
+  another plugin brings it. An import's path is bound by the imports
+  before it, so `import pins.{Versions => PlayVersion}` then
+  `import PlayVersion._` is not Play's;
+* a path names a member of the object of the sources that its first name
+  binds: `Versions.pekko` is the `pekko` of that `object Versions` (also
+  nested, in a package, or imported or renamed:
+  `import build.{Versions => V}`), not another object's `pekko`. An object
+  of a package that is not imported is not in scope, even when its name
+  matches: a library jvmup cannot see brings that name. A member of a
+  class or trait, or of an object that is not in the sources, is not
+  followed;
+* a wildcard import of a library may bring the same name: one whose path
+  names no object of the sources (or names a package of the sources, to
+  which a library may add members), other than Play's `PlayVersion` and
   the imports sbt adds to every `.sbt` file: `sbt._`, `Keys._`,
-  `sbt.nio.Keys._`, sbt 2's `sbt.BareBuildSyntax._`) may bring the same name, and Scala binds it to the
-  library's where that has precedence. jvmup follows no version through
-  such a name (nor through a bare `PlayVersion` that `import play.core._`
-  brings, where such a wildcard of an inner scope may hide it): with sbt 2
-  (Scala 3), the wildcard hides a top-level object
-  or definition of another file (of the empty package or the file's own:
-  `object Versions` in `project/Versions.scala`, `Versions.pekko` after
-  `import com.example.lib._` in `build.sbt`); with sbt 1 (Scala 2.12)
-  such an object stays the sources'. With both, a library's wildcard in a
-  block hides what a wildcard import or an `autoImport` of the scope
-  around it brings. A name it hides with its selector
-  (`import com.example.lib.{Versions => _, _}`), and one that another
-  wildcard of the same scope brings, stay the sources' (the build would not
-  compile if both had it; observed with sbt 1.11.7 and 2.1.1);
-* a plain name is, in this order, a `val` or `def` of the block around it
-  (hiding the imports), a name imported by name, a member that a wildcard
-  import brings (`import play.core.PlayVersion._`, `import Deps._` for an
-  object of the sources; not a name its selector renames or hides, as in
-  `import Deps.{pekko => _, _}`), or, in a `.sbt` file, a member of the
-  `autoImport` object of an `AutoPlugin` (which sbt imports) or a
-  top-level definition of a Scala 3 `.scala` file of the empty package
-  (one of a package only after an import of it). A `val` of another
-  object or block does not hide an import;
+  `sbt.nio.Keys._`, sbt 2's `sbt.BareBuildSyntax._`. jvmup follows no
+  version through a name that such a wildcard may bind first: one of a
+  scope inside hides what a wildcard import or an `autoImport` of a scope
+  around brings, and a package member of another file (with sbt 1, a
+  wildcard of a block only). So with sbt 2 `Versions.pekko` after
+  `import com.example.lib._` in `build.sbt` is not followed to
+  `object Versions` in `project/Versions.scala`; with sbt 1 it is. A
+  definition or an import by name of a scope around, a name its selector
+  hides (`import com.example.lib.{Versions => _, _}`) and a name that
+  another wildcard of the same scope brings stay the sources' (the build
+  would not compile if both had it);
 * the body of a `def` or `val` is a block: in braces, or, with sbt 2
   (Scala 3), the lines indented deeper after its `=`. Its `val`s are not
   the object's. sbt 1 (Scala 2.12) has no indented bodies: a
@@ -823,9 +831,9 @@ Names are looked up as Scala and sbt bind them:
 * imports hold in the block they are in, after them; sbt applies a `.sbt`
   file's top-level imports to all of it. The `val`s of a `.sbt` file are
   that file's only (observed with sbt 1.11.7 and 2.1.1);
-* when several definitions match (two wildcard imports that both bring
-  the name, objects of one name in two packages), all of them must hold
-  the same constant.
+* when several definitions match in the scope that binds the name (two
+  wildcard imports that both bring it), all of them must hold the same
+  constant.
 
 A declaration counts for the projects whose settings it may be, as sbt
 gives them (observed with sbt 1.11.7 and 2.1.1):
@@ -862,7 +870,7 @@ project's `play-server` stays the plugin's when another project writes
 `"play-server" % "3.0.12"`.
 
 A module the sources write by name but never declare that way, as in a
-helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`),
+helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % play.core.PlayVersion.pekkoVersion)`),
 is marked when its version equals a constant that the sources name where
 it counts for the module's project (as a declaration does, above) and the
 constant is the version of its module:
