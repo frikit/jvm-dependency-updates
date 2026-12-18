@@ -1294,10 +1294,10 @@ func TestRemoveOwnChecksKeptAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
+	go func(held *os.File) {
 		time.Sleep(300 * time.Millisecond)
 		held.Close()
-	}()
+	}(held)
 	start := time.Now()
 	removeOwn([]string{base}, own, []atExitEntry{e}, true, time.Millisecond)
 	if exists(shared) || exists(own) {
