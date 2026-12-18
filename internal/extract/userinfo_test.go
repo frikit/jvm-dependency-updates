@@ -399,6 +399,9 @@ func TestMoveUserinfoRepositoryURL(t *testing.T) {
 	for _, c := range p.Build.Credentials {
 		if c.RepositoryURL != "" {
 			got = append(got, c.RepositoryURL)
+			if !c.RepositoryURLCredentials {
+				t.Errorf("%s: RepositoryURLCredentials not set", c.RepositoryURL)
+			}
 		}
 	}
 	want := []string{"https://repo.example.com/m2", "https://repo.example.com/m3?x=1"}

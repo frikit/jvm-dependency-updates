@@ -600,9 +600,11 @@ def repositoryCredentials(handlers, providers, problems, masked) {
                     // Apache HttpClient takes the user information of the URL
                     // as the credentials of its host, which the
                     // HttpHeaderAuthentication refuses: Gradle fails every
-                    // request to the repository before it sends anything
-                    // (observed with Gradle 8.5 and 9.9.4).
-                    if (credentials?.headerName != null && repo.url?.userInfo != null) credentials = [fails: 'userinfoWithHeader']
+                    // request to the repository before it sends anything,
+                    // whatever its credentials (observed with Gradle 8.5 and
+                    // 9.9.4: header credentials, a username and password, or
+                    // none).
+                    if (headerAuthentication(repo) && repo.url?.userInfo != null) credentials = [fails: 'userinfoWithHeader']
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
                 } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
                     // Another kind of repository (Ivy): its credentials set

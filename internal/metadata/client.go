@@ -782,7 +782,9 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// request that answers the proxy's 407 (observed with Gradle 8.5 and
 	// 9.9.4 through a logging proxy: X-Token: t twice in that request, once
 	// in the others; its preemptive authentication adds the header to the
-	// request again when Apache HttpClient sends it once more).
+	// request again when Apache HttpClient sends it once more). An
+	// Authorization header goes once: Apache HttpClient removes it before
+	// it sends the request again (observed with the same versions).
 	cred, _ := req.Context().Value(sentKey{}).(server)
 	send := func(auth string, again bool) (*http.Response, error) {
 		out := req.Clone(req.Context())
@@ -791,7 +793,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if again && cred.gradleHeader {
 			for name := range cred.headers {
-				if v := out.Header.Values(name); len(v) > 0 {
+				if v := out.Header.Values(name); len(v) > 0 && !strings.EqualFold(name, "Authorization") {
 					out.Header[http.CanonicalHeaderKey(name)] = append(slices.Clone(v), v...)
 				}
 			}

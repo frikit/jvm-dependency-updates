@@ -127,8 +127,12 @@ func MoveUserinfo(p *model.Project) {
 			if c.RepositoryURL == "" {
 				continue
 			}
-			if bare, _, _, _, err := splitRepositoryURL(c.RepositoryURL); err == nil {
-				c.RepositoryURL, _, _ = splitQueryCredentials(bare)
+			if bare, _, _, ok, err := splitRepositoryURL(c.RepositoryURL); err == nil {
+				var query string
+				c.RepositoryURL, query, _ = splitQueryCredentials(bare)
+				// Another declaration of the repository without them is
+				// another lookup.
+				c.RepositoryURLCredentials = ok || query != ""
 			}
 		}
 	}

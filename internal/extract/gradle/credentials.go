@@ -134,29 +134,6 @@ func (c userPass) credential(source string) model.Credential {
 // a repository's credentials to that repository alone. Credentials that two
 // declarations of one ID and URL disagree on are not used, with a warning.
 func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Credential, []string) {
-	byURL := map[string]userPass{}
-	conflict := map[string]bool{}
-	for _, e := range entries {
-		fails, known := failReasons[e.Fails]
-		if e.Fails != "" && !known {
-			// A reason this jvmup does not know: the entry says nothing else.
-			continue
-		}
-		if e.Username == "" && e.HeaderName == "" && !e.Unsent && fails == "" || e.URL == "" {
-			continue
-		}
-		k := normURL(e.URL)
-		c := userPass{e.Username, e.Password, e.HeaderName, e.HeaderValue, e.Unsent, fails}
-		if old, ok := byURL[k]; ok && old != c {
-			conflict[k] = true
-		}
-		byURL[k] = c
-	}
-	credentialFor := func(u string) (userPass, bool) {
-		k := normURL(u)
-		c, ok := byURL[k]
-		return c, ok && !conflict[k]
-	}
 	// The model's repositories: the URLs of each ID.
 	var ids []string
 	urlsOf := map[string][]string{}
@@ -177,11 +154,52 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			add(r)
 		}
 	}
-	// same returns the credential every URL gets, if they all get one.
-	same := func(urls []string) (userPass, bool) {
+	// An entry is keyed by its repository's name and URL when the model has
+	// that repository; otherwise by its URL alone, for the model's
+	// repositories of that URL that have no entry of their own: a
+	// buildscript repository reaches the model as the plugin repository
+	// with its URL, under that repository's name.
+	type key struct{ id, url string }
+	byKey := map[key]userPass{}
+	conflict := map[key]bool{}
+	for _, e := range entries {
+		fails, known := failReasons[e.Fails]
+		if e.Fails != "" && !known {
+			// A reason this jvmup does not know: the entry says nothing else.
+			continue
+		}
+		if e.Username == "" && e.HeaderName == "" && !e.Unsent && fails == "" || e.URL == "" {
+			continue
+		}
+		k := key{e.ID, normURL(e.URL)}
+		if !slices.Contains(urlsOf[e.ID], k.url) {
+			k.id = ""
+		}
+		c := userPass{e.Username, e.Password, e.HeaderName, e.HeaderValue, e.Unsent, fails}
+		if old, ok := byKey[k]; ok && old != c {
+			conflict[k] = true
+		}
+		byKey[k] = c
+	}
+	// keyFor is the key of the entry for repository id at u, if it has one.
+	keyFor := func(id, u string) (key, bool) {
+		k := key{id, normURL(u)}
+		if _, ok := byKey[k]; ok {
+			return k, true
+		}
+		k.id = ""
+		_, ok := byKey[k]
+		return k, ok
+	}
+	credentialFor := func(id, u string) (userPass, bool) {
+		k, ok := keyFor(id, u)
+		return byKey[k], ok && !conflict[k]
+	}
+	// same returns the credential every URL of id gets, if they all get one.
+	same := func(id string, urls []string) (userPass, bool) {
 		var first userPass
 		for i, u := range urls {
-			c, ok := credentialFor(u)
+			c, ok := credentialFor(id, u)
 			if !ok || i > 0 && c != first {
 				return userPass{}, false
 			}
@@ -196,7 +214,7 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			continue
 		}
 		urls := urlsOf[id]
-		if c, ok := same(urls); ok {
+		if c, ok := same(id, urls); ok {
 			cred := c.credential("Gradle's credentials for repository " + id)
 			cred.RepositoryID = id
 			if hosts := distinctHosts(urls); len(hosts) == 1 {
@@ -206,11 +224,11 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			continue
 		}
 		for _, u := range urls {
-			if conflict[normURL(u)] {
+			if k, ok := keyFor(id, u); ok && conflict[k] {
 				warnings = append(warnings, fmt.Sprintf("Gradle's credentials for repository %s are not used: declarations of it at the same URL get different credentials; give the repository a name of its own", id))
 				continue
 			}
-			if c, ok := credentialFor(u); ok {
+			if c, ok := credentialFor(id, u); ok {
 				// To this repository alone (extract.MoveUserinfo takes the
 				// user information out of RepositoryURL with the model's).
 				cred := c.credential("Gradle's credentials for repository " + id)

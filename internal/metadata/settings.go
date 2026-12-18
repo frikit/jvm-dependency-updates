@@ -1247,6 +1247,14 @@ func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, 
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
 			sameURL := bc.RepositoryURL == "" || strings.TrimRight(bc.RepositoryURL, "/") == strings.TrimRight(strings.TrimSpace(repo.URL), "/")
+			// One declaration of the repository with credentials in its URL
+			// and one without are two (model.Credential's
+			// RepositoryURLCredentials): Gradle's credentials go to the one
+			// they were resolved for.
+			urlCreds := repo.URLUserinfo || repo.QueryCredentials != ""
+			if bc.RepositoryURL != "" && (bc.RepositoryURLCredentials && !urlCreds || s.tool == "gradle" && bc.RepositoryURLCredentials != urlCreds) {
+				sameURL = false
+			}
 			if declared && id != "" && bc.RepositoryID == id && bc.RepositoryScope == scope && sameURL && (bc.Host == "" || sameHost) {
 				c := fromBuild(bc)
 				c.gradleHeader = s.tool == "gradle" && len(c.headers) > 0

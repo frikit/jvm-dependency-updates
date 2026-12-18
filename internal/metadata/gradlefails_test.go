@@ -57,21 +57,26 @@ func TestGradleFailsRepository(t *testing.T) {
 // Gradle sends the header of an HttpHeaderAuthentication twice in the
 // request that answers an http:// proxy's 407, and once in the others; a
 // header without a value goes as an empty one (observed with Gradle 8.5 and
-// 9.9.4 through a logging proxy) (#134).
+// 9.9.4 through a logging proxy), but an Authorization header once: Apache
+// HttpClient removes it before it sends the request again (#134).
 func TestGradleHeaderTwiceAfterProxy407(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
-	for _, value := range []string{"t", ""} {
-		t.Run(fmt.Sprintf("value %q", value), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		twice       bool
+	}{{"X-Token", "t", true}, {"X-Token", "", true}, {"Authorization", "Bearer t", false}} {
+		name, value := tc.name, tc.value
+		t.Run(fmt.Sprintf("%s %q", name, value), func(t *testing.T) {
 			var mu sync.Mutex
 			var seen []string
 			p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				vals, ok := r.Header["X-Token"]
+				vals, ok := r.Header[name]
 				mu.Lock()
 				seen = append(seen, fmt.Sprintf("%d %q %v", len(vals), strings.Join(vals, ","), r.Header.Get("Proxy-Authorization") != ""))
 				mu.Unlock()
 				if !ok {
-					t.Errorf("no X-Token header")
+					t.Errorf("no %s header", name)
 				}
 				if r.Header.Get("Proxy-Authorization") == "" {
 					w.Header().Set("Proxy-Authenticate", `Basic realm="p"`)
@@ -84,7 +89,7 @@ func TestGradleHeaderTwiceAfterProxy407(t *testing.T) {
 			pu, _ := url.Parse(p.URL)
 			build := &model.BuildConfig{ProxyProperties: model.JVMProperties{"http.proxyHost": pu.Hostname(), "http.proxyPort": pu.Port(),
 				"http.proxyUser": "pu", "http.proxyPassword": "pp", "http.nonProxyHosts": ""},
-				Credentials: []model.Credential{{RepositoryID: "corp", Host: "corp.example.invalid", Headers: map[string]string{"X-Token": value},
+				Credentials: []model.Credential{{RepositoryID: "corp", Host: "corp.example.invalid", Headers: map[string]string{name: value},
 					Source: "Gradle's credentials for repository corp"}}}
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Concurrency: 1, Build: build})
 			repo := model.Repository{ID: "corp", URL: "http://corp.example.invalid/m2/"}
@@ -95,6 +100,9 @@ func TestGradleHeaderTwiceAfterProxy407(t *testing.T) {
 			}
 			one := fmt.Sprintf("1 %q", value)
 			two := fmt.Sprintf("2 %q", value+","+value)
+			if !tc.twice {
+				two = one
+			}
 			want := []string{one + " false", two + " true", one + " true"}
 			mu.Lock()
 			defer mu.Unlock()
@@ -174,6 +182,41 @@ func TestGradleCredentialsByRepositoryURL(t *testing.T) {
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s: Authorization %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+// One declaration of a repository with user information in its URL and one
+// without, of the same name and URL once it is taken out, are two: each gets
+// the credentials Gradle resolved for it, whatever their order (#134).
+func TestGradleCredentialsByURLCredentials(t *testing.T) {
+	unsetEnv(t, "JVMUP_REPO_MAVEN_USERNAME", "JVMUP_REPO_MAVEN_PASSWORD", "COURSIER_CREDENTIALS")
+	var hits atomic.Int32
+	var auth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		auth.Store(basicHex(r.Header.Get("Authorization")))
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	fails := model.Credential{RepositoryID: "maven", RepositoryURL: srv.URL + "/m2", RepositoryURLCredentials: true, Host: host,
+		Fails: "Gradle fails every request to this repository", Source: "Gradle's credentials for repository maven"}
+	plain := model.Credential{RepositoryID: "maven", RepositoryURL: srv.URL + "/m2", Host: host, Username: "u", Password: "p",
+		Source: "Gradle's credentials for repository maven"}
+	fromURL := model.Credential{RepositoryID: "maven", FromURL: srv.URL + "/m2", Username: "x", Password: "y", Source: "the repository URL"}
+	for _, order := range [][]model.Credential{{fails, plain, fromURL}, {plain, fails, fromURL}} {
+		client := NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Build: &model.BuildConfig{Credentials: order}})
+		hits.Store(0)
+		_, err := client.Versions(t.Context(), model.Repository{ID: "maven", URL: srv.URL + "/m2/", URLUserinfo: true}, "g", "a")
+		if err == nil || !strings.Contains(err.Error(), "Gradle fails") || hits.Load() != 0 {
+			t.Errorf("with user information: error %v, %d requests", err, hits.Load())
+		}
+		if _, err := client.Versions(t.Context(), model.Repository{ID: "maven", URL: srv.URL + "/m2/"}, "g", "b"); err != nil {
+			t.Fatalf("without: %v", err)
+		}
+		if got, _ := auth.Load().(string); got != wireHex(asciiBytes, "u", "p") {
+			t.Errorf("without user information: Authorization %q", got)
 		}
 	}
 }

@@ -154,6 +154,17 @@ func TestBuildCredentials(t *testing.T) {
 			warnings: 1,
 		},
 		{
+			// Matched by name and URL: another repository at that URL
+			// gets none, and the names tell their credentials apart (#134).
+			name:    "other names at the same URL",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp), repo("other", corp), repo("third", corp)}}},
+			entries: []repoCredential{cred("corp", corp, "u", "p"), cred("third", corp, "v", "q")},
+			want: []model.Credential{
+				{RepositoryID: "corp", Host: "corp.example.com", Username: "u", Password: "p", Source: "Gradle's credentials for repository corp"},
+				{RepositoryID: "third", Host: "corp.example.com", Username: "v", Password: "q", Source: "Gradle's credentials for repository third"},
+			},
+		},
+		{
 			// A buildscript repository reaches the model as the plugin
 			// repository with its URL, under that repository's name.
 			name:    "buildscript repository matched by URL",
@@ -540,6 +551,14 @@ allprojects {
     credentials(HttpHeaderCredentials) { name = 'X-It-Token'; value = System.getenv('JVMUP_IT_CORP_PASS') }
     authentication { header(HttpHeaderAuthentication) } } }`,
 			env:   map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+			fails: true,
+		},
+		{
+			// Whatever the credentials: here the Gradle properties are
+			// missing (#134).
+			name: "user information with HttpHeaderAuthentication, no properties",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'.replace('://', '://u:p@')); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } } }`,
 			fails: true,
 		},
 		{
