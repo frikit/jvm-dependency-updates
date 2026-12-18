@@ -2295,8 +2295,13 @@ files, as Maven reads them:
   `MAVEN_USER_HOME`; when the distribution's folder there cannot be
   listed, the one Maven Wrapper 3.3 unpacks to, named by the hash of
   `distributionUrl`; when that is not there either, or
-  `maven-wrapper.properties` cannot be read, the report warns that jvmup
-  reads no global settings for the build) when the build has `mvnw`, otherwise the installation
+  `maven-wrapper.properties`, or its `.mvn/wrapper` folder, cannot be
+  read, the report warns that jvmup reads no global settings for the
+  build: the wrapper stops then, so the `mvn` on `PATH` never runs it)
+  when the build has `mvnw`, in the project or a parent up to the
+  repository root, as the export runs it (both wrapper types of
+  maven-wrapper 3.3.2 read the `maven-wrapper.properties` next to the
+  script, also as `../mvnw` from a module), otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
@@ -4300,10 +4305,19 @@ they are). It reads them before the build tool runs:
   and `*_OPTIONS` variables (`JAVA_TOOL_OPTIONS`, `MAVEN_OPTS`,
   `GRADLE_OPTS`, `SBT_OPTS` and the like), `MAVEN_ARGS`,
   `org.gradle.jvmargs`, and the project's `.mvn/jvm.config`,
-  `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts` and
-  `.mill-opts` (under the `eval` of Maven 4.0.0-rc-4 to rc-7, the values it
-  gives them; one it makes with a command substitution jvmup cannot know,
-  and warns about: see [MAVEN_ARGS](#4-maven-settingsxml-servers));
+  `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts`,
+  `.config/mill-jvm-opts`, `.mill-opts` and `.config/mill-opts` (under
+  the `eval` of Maven 4.0.0-rc-4 to rc-7, the values it gives them; one it
+  makes with a command substitution jvmup cannot know, and warns about:
+  see [MAVEN_ARGS](#4-maven-settingsxml-servers)). When an
+  option file of the build's tool exists but cannot be read, the report
+  warns that jvmup uses none of its options and masks none of its values,
+  and says what the tool does: Maven stops on `.mvn/maven.config`, and
+  its launcher goes on without `.mvn/jvm.config`; sbt's launcher goes on
+  without `.jvmopts` and `.sbtopts` (checked with Maven 3.10.3 and sbt
+  2.1.3); Mill's launcher stops on the `mill-jvm-opts` or `mill-opts`
+  file, or root build file, it reads, while one after the first that
+  exists is never read and gives no warning;
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
@@ -4764,7 +4778,10 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     (Mill 1.1.7 and later) and the `mill-jvm-opts` entry of the root build
     file's header (`build.mill.yaml`, then `//| mill-jvm-opts:` in
     `build.mill`; before Mill 1.1, `build.mill`, `build.mill.scala` and
-    `build.sc`), a string or a list. An empty file hides the others. Each
+    `build.sc`), a string or a list. An empty file hides the others; one
+    that exists but cannot be read stops Mill's launcher (checked with Mill
+    1.4.1), so jvmup takes no `mill-jvm-opts` then and warns, while a
+    `.config` folder that cannot be searched hides its file, as for Mill. Each
     line, or list item, is one option, not split at spaces, with `$VAR`
     and `${VAR}` filled in as Mill does. The native launcher, which the
     `./mill` script downloads on macOS and Linux, stops there. The JVM
