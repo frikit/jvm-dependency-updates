@@ -1472,7 +1472,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// a username and password, or a URL's user and password next to them,
 	// went with each request after the first 401; a URL's user and
 	// password alone waited for a 401 at each request).
-	answerKey := repo.ID + "\x00" + strings.TrimRight(repo.URL, "/")
+	answerKey := repoKey(repo)
 	keepsAnswer := c.opts.Tool == "gradle" && has && cred.afterBasic
 	if _, answered := c.basicAnswered.Load(answerKey); keepsAnswer && answered {
 		cred.afterBasic = false
@@ -1682,7 +1682,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
-			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) {
+			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
 				if hops == 0 {
 					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
 						note = notAskedNote(cred, challenges, c.wire.tool)
@@ -2261,6 +2261,16 @@ func heldNote(cred server, realm string) string {
 		asked = fmt.Sprintf("asked for realm %q", realm)
 	}
 	return fmt.Sprintf("credentials from %s not sent: they are for realm %q and the repository %s", cred.source, cred.realm, asked)
+}
+
+// answersDigest reports whether Apache HttpClient 4.5 answers the
+// challenges with Digest rather than Basic: it takes Digest first, and
+// falls back to Basic only when it cannot answer that Digest challenge; one
+// it cannot read at all ends the authentication (AuthenticationStrategyImpl
+// .select, DigestScheme).
+func answersDigest(challenges []string) bool {
+	digest, ok := httpClientChallenges(challenges)["digest"]
+	return ok && (digest.empty || httpClientDigest(digest))
 }
 
 // notAskedNote explains credentials held back for a 401 that asks for

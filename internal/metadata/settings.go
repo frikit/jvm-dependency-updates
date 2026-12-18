@@ -73,8 +73,11 @@ type server struct {
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
 	optional bool
-	// unsent and digestOnly are model.Credential's Unsent and DigestOnly.
-	unsent, digestOnly bool
+	// unsent and digestOnly are model.Credential's Unsent and DigestOnly;
+	// digestUser and digestPassword the username and password of
+	// digestOnly credentials, which go only with JVMUP_REPO_<ID>_*.
+	unsent, digestOnly         bool
+	digestUser, digestPassword string
 	// build marks the credentials the build tool resolved for the
 	// repository (model.Project's Build), Gradle's username and password
 	// among them.
@@ -1191,7 +1194,10 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		pass, hasPass := s.gradle[id+"Password"]
 		// Empty placeholders never replace credentials from another source.
 		if hasUser && hasPass && user.value != "" {
-			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password"}
+			// Without the repository's authentication { }, as Gradle
+			// sends them with none: after a 401 that asks for Basic
+			// authentication (#147).
+			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password", afterBasic: true}
 		}
 	}
 	prefix := envPrefix(id)
@@ -1204,6 +1210,9 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
+		if c.digestOnly {
+			c.Username, c.Password, c.unsent, c.digestOnly = c.digestUser, c.digestPassword, false, false
+		}
 		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
 		c.build = false
 		c.headers = maps.Clone(c.headers)
@@ -1350,10 +1359,16 @@ func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
 }
 
 func fromBuild(bc model.Credential) server {
-	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
+	c := server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
 		source: bc.Source, realm: bc.Realm, optional: bc.Optional, ivy: bc.Ivy,
 		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent,
 		digestOnly: bc.Unsent && bc.DigestOnly, afterBasic: bc.AfterBasic, fails: bc.Fails, build: true}
+	if c.digestOnly {
+		// Not sent, but kept for JVMUP_REPO_<ID>_USERNAME or …PASSWORD
+		// alone to complete.
+		c.digestUser, c.digestPassword, c.Username, c.Password = c.Username, c.Password, "", ""
+	}
+	return c
 }
 
 // ivyFor returns the Ivy entry for host (on any port) whose realm is

@@ -719,6 +719,10 @@ def repositoryCredentials(handlers, providers, problems, masked) {
                     // masked all the same.
                     def problem = authenticationProblem(repo)
                     if (problem && credentials?.username) masked << [username: credentials.username, password: credentials.password]
+                    if (problem && repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                        def fixed = repo.configuredCredentials.getOrNull()
+                        if (fixed instanceof org.gradle.api.credentials.PasswordCredentials && fixed.password) masked << [secret: fixed.password]
+                    }
                     if (problem) credentials = [fails: problem, schemes: authenticationSchemes(repo)]
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
                 } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {

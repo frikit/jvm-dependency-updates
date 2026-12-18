@@ -92,6 +92,10 @@ type wire struct {
 	// credentials with the first request and puts the host in its
 	// AuthCache (forRepo) (#176).
 	preemptiveAuth bool
+	// prefersDigest says that credentials held for a Basic 401 go as
+	// Digest authentication, which jvmup cannot send, when the 401 also
+	// has a Digest challenge Apache HttpClient 4.5 answers (Client.getOnce).
+	prefersDigest bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -223,6 +227,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// BasicAuthentication (Client.getOnce; observed with Gradle 8.5 and
 		// 9.9.4).
 		w.userinfoAfterBasic = true
+		// A 401 with a Basic and a Digest challenge, in either order, is
+		// answered with Digest, unless HttpClient cannot answer that one
+		// (no nonce: Basic then; observed with Gradle 9.9.4).
+		w.prefersDigest = true
 		// Gradle leaves the query out (observed with 9.9.4).
 		w.query = queryDropped
 		// A Location's userinfo: after a Basic 401 (observed with 9.9.4),

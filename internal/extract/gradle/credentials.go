@@ -89,7 +89,11 @@ func failReason(e repoCredential) (reason string, resolution, known bool) {
 	if slices.Contains(e.Schemes, "header") && urlHasUserinfo(e.URL) {
 		code += "/userinfo"
 	}
-	if r, ok := resolutionFails[code]; ok {
+	r, ok := resolutionFails[code]
+	if !ok {
+		r, ok = resolutionFails[e.Fails]
+	}
+	if ok {
 		return "Gradle fails every resolution that uses this repository: " + r, true, true
 	}
 	return "", false, false
@@ -185,7 +189,9 @@ func (c *userPass) passwordTiming(schemes []string) {
 	case len(schemes) == 0:
 		c.afterBasic = true
 	case slices.Contains(schemes, "digest"):
-		c.username, c.password, c.unsent, c.digestOnly = "", "", true, true
+		// Kept for JVMUP_REPO_<ID>_USERNAME or …PASSWORD alone to
+		// complete; the lookups do not send them (metadata's fromBuild).
+		c.unsent, c.digestOnly = true, true
 	}
 }
 

@@ -276,7 +276,7 @@ func TestBuildCredentials(t *testing.T) {
 				{ID: "both", URL: other, Username: "u", Password: "p", Schemes: []string{"digest", "basic"}}},
 			want: []model.Credential{
 				{RepositoryID: "plain", Host: "corp.example.com", Username: "u", Password: "p", AfterBasic: true, Source: "Gradle's credentials for repository plain"},
-				{RepositoryID: "digest", Host: "corp.example.com", Unsent: true, DigestOnly: true, Source: "Gradle's credentials for repository digest"},
+				{RepositoryID: "digest", Host: "corp.example.com", Username: "u", Password: "p", Unsent: true, DigestOnly: true, Source: "Gradle's credentials for repository digest"},
 				{RepositoryID: "both", Host: "other.example.org", Username: "u", Password: "p", Source: "Gradle's credentials for repository both"},
 			},
 		},
@@ -286,18 +286,21 @@ func TestBuildCredentials(t *testing.T) {
 			// says to remove it too.
 			name: "refused authentication and an empty header name",
 			modules: []model.Module{{Repositories: []model.Repository{repo("none", corp), repo("kind", corp2), repo("twice", other),
-				repo("info", "https://u:p@info.example/m2"), repo("empty", "https://empty.example/m2")}}},
+				repo("info", "https://u:p@info.example/m2"), repo("empty", "https://empty.example/m2"), repo("twiceinfo", "https://u:p@twice.example/m2")}}},
 			entries: []repoCredential{{ID: "none", URL: corp, Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}},
 				{ID: "kind", URL: corp2, Fails: "credentialsNotSupported", Schemes: []string{"header"}, Username: "u", Password: "p"},
 				{ID: "twice", URL: other, Fails: "authenticationTwice", Schemes: []string{"basic", "basic"}},
 				{ID: "info", URL: "https://u:p@info.example/m2", Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}},
-				{ID: "empty", URL: "https://empty.example/m2", Fails: "headerWithEmptyName"}},
+				{ID: "empty", URL: "https://empty.example/m2", Fails: "headerWithEmptyName"},
+				// No text of its own with user information.
+				{ID: "twiceinfo", URL: "https://u:p@twice.example/m2", Fails: "authenticationTwice", Schemes: []string{"header", "header"}}},
 			want: []model.Credential{
 				{RepositoryID: "none", Host: "corp.example.com", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationWithoutCredentials"], Source: "Gradle's credentials for repository none"},
 				{RepositoryID: "kind", Host: "corp.example.com", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["credentialsNotSupported"], Source: "Gradle's credentials for repository kind"},
 				{RepositoryID: "twice", Host: "other.example.org", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationTwice"], Source: "Gradle's credentials for repository twice"},
 				{RepositoryID: "info", Host: "info.example", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationWithoutCredentials/userinfo"], Source: "Gradle's credentials for repository info"},
 				{RepositoryID: "empty", Host: "empty.example", Fails: failReasons["headerWithEmptyName"], Source: "Gradle's credentials for repository empty"},
+				{RepositoryID: "twiceinfo", Host: "twice.example", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationTwice"], Source: "Gradle's credentials for repository twiceinfo"},
 			},
 		},
 		{
@@ -860,7 +863,7 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 			if c := p.Build.Credentials[0]; tc.fails != (c.Fails != "") || tc.empty != (len(c.Headers) == 1 && c.Headers["X-It-Token"] == "") {
 				t.Fatalf("Gradle's credentials: fails %q, headers %d", c.Fails, len(c.Headers))
 			}
-			if c := p.Build.Credentials[0]; c.Username != "" && c.AfterBasic == tc.basic || c.DigestOnly != tc.digest {
+			if c := p.Build.Credentials[0]; c.Username != "" && !c.DigestOnly && c.AfterBasic == tc.basic || c.DigestOnly != tc.digest {
 				t.Fatalf("Gradle's credentials: after a 401 %v, only as Digest %v", c.AfterBasic, c.DigestOnly)
 			}
 			if tc.refused != "" {
@@ -885,7 +888,9 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 				return
 			}
 			if tc.unsent {
-				if c := p.Build.Credentials[0]; !c.Empty() {
+				// Those for Digest alone keep theirs for JVMUP_REPO_<ID>_*
+				// alone to complete, and are not sent either.
+				if c := p.Build.Credentials[0]; !c.Empty() && !c.DigestOnly {
 					t.Errorf("unsent credentials carry values: %v", c)
 				}
 				if status, _ := privateLatest(t, p, p.Build); status == "outdated 1.1" {
@@ -1010,7 +1015,7 @@ func TestIntegrationOtherCredentialsMasked(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119", "pw-twice-147", "pw-digest-147"}
+	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119", "pw-twice-147", "pw-digest-147", "pw-nouser-147"}
 	build := `repositories {
   maven { name = 'fixHdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials) { name = 'Authorization'; value = 'Bearer fixed-header-61a' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'fixAws'; url = 's3://bucket.example/m'; credentials(AwsCredentials) { accessKey = 'AKIAEXAMPLE'; secretKey = 'fixed-aws-61b'; sessionToken = 'fixed-session-61c' } }
@@ -1020,6 +1025,7 @@ func TestIntegrationOtherCredentialsMasked(t *testing.T) {
   maven { name = 'propAws'; url = 's3://bucket.example/p'; credentials(AwsCredentials) }
   maven { name = 'twice'; url = 'https://repo.example/t'; credentials { username = 'twuser'; password = 'pw-twice-147' }; authentication { basic(BasicAuthentication); basic2(BasicAuthentication) } }
   maven { name = 'digest'; url = 'https://repo.example/d'; credentials { username = 'dguser'; password = 'pw-digest-147' }; authentication { digest(DigestAuthentication) } }
+  maven { name = 'nouser'; url = 'https://repo.example/n'; credentials { password = 'pw-nouser-147' }; authentication { basic(BasicAuthentication); basic2(BasicAuthentication) } }
 }
 println "printed ` + strings.Join(secrets, " ") + `"
 if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + strings.Join(secrets, " ") + `")
@@ -1059,7 +1065,7 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 					t.Errorf("%s is in the output:\n%s", s, text)
 				}
 			}
-			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** *** *** ***") {
+			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** *** *** *** ***") {
 				t.Errorf("log %q", log.String())
 			}
 		})

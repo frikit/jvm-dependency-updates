@@ -3030,11 +3030,18 @@ nothing:
     dependency resolution; jvmup, which has none, for the run). A 401
     without a challenge goes unanswered, and one that asks for Digest
     authentication, which Gradle answers, is not answered by jvmup either:
-    the lookup fails, and says so.
+    the lookup fails, and says so. Gradle answers a 401 with both a Basic
+    and a Digest challenge, in either order, with Digest, and falls back to
+    Basic only when it cannot answer the Digest one (one without a
+    `nonce`), so jvmup sends nothing to the first and Basic to the second.
+    `<name>Username` and `<name>Password` that jvmup reads from the Gradle
+    properties itself (when the export did not report the repository's
+    credentials, as for `jvmup check --model`) wait for such a 401 too.
   * With a `DigestAuthentication` and no `BasicAuthentication`, only as
     Digest authentication, which jvmup cannot send: nothing goes, and a
     401 says to add `basic(BasicAuthentication)` or to set
-    `JVMUP_REPO_<ID>_*`.
+    `JVMUP_REPO_<ID>_*`; either variable alone keeps the build's other
+    value.
 
   The user and password in a repository URL follow the same rule: with
   the first request next to a `BasicAuthentication`, else after a 401 that

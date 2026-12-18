@@ -32,6 +32,15 @@ func gradleAuthRepo(t *testing.T, user, pass string) (*httptest.Server, func() [
 			return
 		}
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/both/"):
+			w.Header().Add("WWW-Authenticate", `Basic realm="r"`)
+			w.Header().Add("WWW-Authenticate", `Digest realm="r", nonce="n", qop="auth"`)
+		case strings.HasPrefix(r.URL.Path, "/bothd/"):
+			w.Header().Add("WWW-Authenticate", `Digest realm="r", nonce="n", qop="auth"`)
+			w.Header().Add("WWW-Authenticate", `Basic realm="r"`)
+		case strings.HasPrefix(r.URL.Path, "/nononce/"):
+			w.Header().Add("WWW-Authenticate", `Basic realm="r"`)
+			w.Header().Add("WWW-Authenticate", `Digest realm="r"`)
 		case strings.HasPrefix(r.URL.Path, "/digest/"):
 			w.Header().Set("WWW-Authenticate", `Digest realm="r", nonce="n", qop="auth"`)
 		case strings.HasPrefix(r.URL.Path, "/nochal/"):
@@ -115,6 +124,41 @@ func TestGradleCredentialsAfterBasic401(t *testing.T) {
 		t.Errorf("userinfo: %q, want %q", got, want)
 	}
 
+	// A 401 with a Basic and a Digest challenge, in either order: Gradle
+	// answers with Digest, unless it cannot answer that one (no nonce)
+	// (observed with Gradle 9.9.4).
+	for path, want := range map[string][]string{
+		"both":    {"both "},
+		"bothd":   {"bothd "},
+		"nononce": {"nononce ", "nononce " + up},
+	} {
+		c = NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Build: own(true)})
+		err := lookup(c, model.Repository{ID: "corp", URL: srv.URL + "/" + path + "/"}, "a")
+		if got := seen(); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+		if len(want) == 1 && (err == nil || !strings.Contains(err.Error(), "asks for Digest authentication, which jvmup cannot send")) {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+
+	// The answer is kept per declaration: the repository declared with
+	// user information in its URL, at the same ID and URL, waits for its
+	// own 401.
+	both := &model.BuildConfig{Credentials: []model.Credential{
+		{RepositoryID: "corp", Username: "u", Password: "p", AfterBasic: true, Source: "Gradle's credentials for repository corp"},
+		{RepositoryID: "corp", FromURL: srv.URL + "/basic/", Username: "u", Password: "p", Source: "the repository URL"}}}
+	c = NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Build: both})
+	if err := lookup(c, repo, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lookup(c, userinfo, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := seen(), []string{"basic ", "basic " + up, "basic ", "basic " + up}; !slices.Equal(got, want) {
+		t.Errorf("two declarations: %q, want %q", got, want)
+	}
+
 	// A 401 that asks for Digest, or for nothing: Gradle answers the first
 	// with Digest authentication, which jvmup cannot send, and not the
 	// second.
@@ -167,6 +211,30 @@ func TestGradleDigestOnlyCredentials(t *testing.T) {
 	const want = "Gradle's credentials for repository corp go only as Digest authentication, which jvmup cannot send: the repository's authentication { } has a DigestAuthentication and no BasicAuthentication; add basic(BasicAuthentication), or set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %v, want %q", err, want)
+	}
+	if got := seen(); !slices.Equal(got, []string{"basic "}) {
+		t.Errorf("requests %q", got)
+	}
+
+	// JVMUP_REPO_<ID>_USERNAME or …PASSWORD alone completes the build's
+	// username and password, sent at once.
+	build.Credentials[0].Username, build.Credentials[0].Password = "u", "p"
+	for _, v := range []struct{ name, value string }{{"JVMUP_REPO_CORP_USERNAME", "u"}, {"JVMUP_REPO_CORP_PASSWORD", "p"}} {
+		t.Run(v.name, func(t *testing.T) {
+			t.Setenv(v.name, v.value)
+			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Build: build})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/basic/"}, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := seen(), []string{"basic " + wireHex(asciiBytes, "u", "p")}; !slices.Equal(got, want) {
+				t.Errorf("requests %q, want %q", got, want)
+			}
+		})
+	}
+	// Without them, the username and password are not sent.
+	c = NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle", ToolVersion: "9.9.4", Build: build})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/basic/"}, "g", "a"); err == nil {
+		t.Error("lookup succeeded")
 	}
 	if got := seen(); !slices.Equal(got, []string{"basic "}) {
 		t.Errorf("requests %q", got)
