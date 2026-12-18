@@ -2949,8 +2949,7 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     Ivy 2.5.3 on JDK 21 through a logging proxy); on Unix its launcher
     runs `java` through `eval`, so jvmup splits `ANT_OPTS` as the shell
     does: quotes and backslashes hold a word together, and `\|` is a plain
-    `|` (expansions such as `$HOME` stay as written); on Windows, as `java`
-    splits `JDK_JAVA_OPTIONS` (`ant.bat` not checked); `JAVA_OPTS` does not
+    `|` (expansions such as `$HOME` stay as written); `JAVA_OPTS` does not
     count; `ANT_OPTS` as the files
     Ant's launcher runs first leave it: `/etc/ant.conf` (only without
     `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
@@ -2967,6 +2966,17 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
     The scripts build's other repositories do not take them (JBang and
     Kotlin scripts below);
+  * on Windows, `startGroovy.bat` calls `preinit.bat`, `init.bat` and
+    `postinit.bat` in `%USERPROFILE%\.groovy`; jvmup reads their `set`
+    commands as it reads `mavenrc_pre.bat`. `ant.bat` and `startGroovy.bat`
+    put `ANT_OPTS` and `JAVA_OPTS` on
+    `java`'s command line unquoted, so jvmup splits them as the `java`
+    launcher splits its command line on Windows: at spaces and tabs
+    outside double quotes, single quotes kept, backslashes literal except
+    before a double quote (`cmdtoargs.c`); cmd.exe's `^`, `&`, `|`, `<`,
+    `>` and, in `startGroovy.bat`, `!` are not followed (from the scripts
+    of Ant 1.10.15 and Groovy 6.0.1 and the JDK 21 source; not run on
+    Windows);
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;

@@ -156,7 +156,8 @@ type mavenrc struct {
 	// (file, line and why), "" when every file was read through.
 	unknown string
 	// read are the variables taken from the files, and tool the launcher
-	// they are for: nil and "" for Maven's (names); Ant's (readAntrc).
+	// they are for: nil and "" for Maven's (names); Ant's and Groovy's
+	// (readLauncherRC).
 	read []string
 	tool string
 	// maybe are the variables a line jvmup does not read may set (an

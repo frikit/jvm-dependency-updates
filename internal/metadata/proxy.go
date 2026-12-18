@@ -301,14 +301,25 @@ func jvmArgs(s string) []string {
 }
 
 // antOptsWords splits ANT_OPTS into the words java gets: as the shell
-// splits them for bin/ant's eval, but on Windows, where ant.bat runs java
-// without eval (not checked) and a backslash is a path's separator, as
-// java splits JDK_JAVA_OPTIONS (#127).
+// splits them for bin/ant's eval (#127), but on Windows, where ant.bat puts
+// it on java's command line unquoted and without eval, as the java launcher
+// splits its command line (windowsArgs; #142).
 func antOptsWords(s, goos string) []string {
 	if goos == "windows" {
-		return jvmArgs(s)
+		return windowsArgs(s)
 	}
 	return shellWords(s)
+}
+
+// groovyOptsWords splits Groovy's JAVA_OPTS into the words java gets:
+// startGroovy expands it unquoted, so the shell splits it at white space
+// and keeps its quotes; on Windows startGroovy.bat puts it on java's
+// command line unquoted (windowsArgs) (#142).
+func groovyOptsWords(s, goos string) []string {
+	if goos == "windows" {
+		return windowsArgs(s)
+	}
+	return strings.Fields(s)
 }
 
 // shellWords splits s as a POSIX shell splits the words of a command
@@ -457,10 +468,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// http.proxyHost) (#97). The script runs java through eval, so the
 		// shell's quotes and backslashes hold a word together (antOptsWords)
 		// (#127). ANT_OPTS as the files the script sources first leave it
-		// (readAntrc) (#115).
+		// (readLauncherRC) (#115).
 		env("JDK_JAVA_OPTIONS")
-		antenv, _ := AntGetenv(getenv, runtime.GOOS)
-		if v := antenv("ANT_OPTS"); v != "" {
+		if v := launcherOptsValue("ant", getenv, runtime.GOOS); v != "" {
 			addJVMProperties(props, antOptsWords(v, runtime.GOOS), "ANT_OPTS")
 		}
 		env("_JAVA_OPTIONS")
@@ -473,8 +483,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// http.maxRedirects and http.proxyHost in JAVA_OPTS, JAVA_OPTS in
 		// ~/.groovy/startup winning) (#115).
 		env("JDK_JAVA_OPTIONS")
-		groovy, _ := GroovyGetenv(getenv, runtime.GOOS)
-		addJVMProperties(props, strings.Fields(groovy("JAVA_OPTS")), "JAVA_OPTS")
+		addJVMProperties(props, groovyOptsWords(launcherOptsValue("grape", getenv, runtime.GOOS), runtime.GOOS), "JAVA_OPTS")
 		env("_JAVA_OPTIONS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,

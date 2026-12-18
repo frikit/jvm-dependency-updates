@@ -367,8 +367,8 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 		{"JBang and Kotlin: no JVM proxy", "scripts", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS", "JBANG_JAVA_OPTIONS": "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=OPTS"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if runtime.GOOS == "windows" && strings.Contains(tc.env["ANT_OPTS"], `\`) {
-				t.Skip("ant.bat runs java without eval: a backslash stays")
+			if runtime.GOOS == "windows" && strings.ContainsAny(tc.env["ANT_OPTS"], `\'`) {
+				t.Skip("ant.bat runs java without eval: a backslash and a single quote stay")
 			}
 			clearProxyEnv(t)
 			ports := map[string]string{}

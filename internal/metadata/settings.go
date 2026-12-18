@@ -1895,6 +1895,13 @@ func (s *settings) readProxies(opts Options, home string) error {
 			}
 		}
 	}
+	// What the launchers' rc files set that jvmup cannot read (#142).
+	switch opts.Tool {
+	case "ant":
+		s.warnings = append(s.warnings, readLauncherRC("ant", os.Getenv, runtime.GOOS).warnings...)
+	case "scripts":
+		s.warnings = append(s.warnings, readLauncherRC("grape", os.Getenv, runtime.GOOS).warnings...)
+	}
 	limit := jdkRedirectLimit(props)
 	if jdkAuthPrefTools[opts.Tool] {
 		s.authPref = jdkAuthPreference(props)
