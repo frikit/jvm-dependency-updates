@@ -879,11 +879,13 @@ func TestRedirectLimitPerTool(t *testing.T) {
 }
 
 // Maven takes resolver options from the settings profiles that are
-// requested (activeProfiles, -P) or active by default, not from one that
-// a property activates, although that profile's repositories are used
-// (observed with Maven 3.9.16, 3.10.3 and 4.0.0-rc-7 through a logging
-// server: aether.*.maxRedirects=1 in a profile activated by -Dx or -Dx=1
-// left 5 redirects; active by default, 1) (#153).
+// requested (activeProfiles, -P) or, from 3.10, active by default, not
+// from one that a property activates, although that profile's
+// repositories are used (observed through a logging server with
+// aether.*.maxRedirects=1: a profile activated by -Dx or -Dx=1 left 5
+// redirects on Maven 3.9.16, 3.10.3 and 4.0.0-rc-7; one active by default
+// left 5 on 3.9.16 and 1 on 3.10.3 and 4.0.0-rc-7; activeProfiles, 1 on
+// 3.9.16) (#153).
 func TestMavenResolverOptionsFromRequestedProfilesOnly(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
@@ -894,23 +896,29 @@ func TestMavenResolverOptionsFromRequestedProfilesOnly(t *testing.T) {
 		http.Redirect(w, r, fmt.Sprintf("/r/%d/m2/g/a/maven-metadata.xml", n+1), http.StatusFound)
 	}))
 	t.Cleanup(srv.Close)
+	const apacheKey, connectorKey = "aether.transport.apache.maxRedirects", "aether.connector.http.maxRedirects"
 	for _, tc := range []struct {
-		name, activation, active string
-		sent                     int32
+		name, version, key, activation, active string
+		sent                                   int32
 	}{
-		{"activated by a property", `<property><name>x</name><value>1</value></property>`, "", 6},
-		{"activated by a property without a value", `<property><name>x</name></property>`, "", 6},
-		{"active by default", `<activeByDefault>true</activeByDefault>`, "", 2},
-		{"in activeProfiles", ``, `<activeProfiles><activeProfile>pp</activeProfile></activeProfiles>`, 2},
+		{"activated by a property", "3.10.3", apacheKey, `<property><name>x</name><value>1</value></property>`, "", 6},
+		{"activated by a property without a value", "3.10.3", apacheKey, `<property><name>x</name></property>`, "", 6},
+		{"Maven 4, activated by a property", "4.0.0-rc-7", apacheKey, `<property><name>x</name></property>`, "", 6},
+		{"Maven 3.9, activated by a property", "3.9.16", connectorKey, `<property><name>x</name></property>`, "", 6},
+		{"active by default", "3.10.3", apacheKey, `<activeByDefault>true</activeByDefault>`, "", 2},
+		{"Maven 4, active by default", "4.0.0-rc-7", apacheKey, `<activeByDefault>true</activeByDefault>`, "", 2},
+		{"Maven 3.9, active by default", "3.9.16", connectorKey, `<activeByDefault>true</activeByDefault>`, "", 6},
+		{"in activeProfiles", "3.10.3", apacheKey, ``, `<activeProfiles><activeProfile>pp</activeProfile></activeProfiles>`, 2},
+		{"Maven 3.9, in activeProfiles", "3.9.16", connectorKey, ``, `<activeProfiles><activeProfile>pp</activeProfile></activeProfiles>`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("JAVA_TOOL_OPTIONS", "-Dx=1")
 			sent.Store(0)
 			home := t.TempDir()
 			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><profiles><profile><id>pp</id><activation>` + tc.activation +
-				`</activation><properties><aether.transport.apache.maxRedirects>1</aether.transport.apache.maxRedirects></properties></profile></profiles>` +
+				`</activation><properties><` + tc.key + `>1</` + tc.key + `></properties></profile></profiles>` +
 				tc.active + `</settings>`})
-			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version})
 			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/r/0/m2/"}, "g", "a")
 			if got := sent.Load(); got != tc.sent {
 				t.Errorf("%d requests, want %d", got, tc.sent)

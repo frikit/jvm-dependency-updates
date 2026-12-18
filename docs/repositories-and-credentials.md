@@ -4524,12 +4524,12 @@ decision:
 jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
 and `MAVEN_ARGS`, a later one winning, as Maven's session does. The
-settings profiles are those `<activeProfiles>` or `-P` name and those
-active by default; a profile that a property activates gives no
-resolver option, although Maven uses its repositories (observed with
-Maven 3.9.16, 3.10.3 and 4.0.0-rc-7 through a logging server: a
-`maxRedirects` in a profile activated by `-Dx` or `-Dx=1` was not
-followed). The
+settings profiles are those `<activeProfiles>` or `-P` name and, from
+Maven 3.10, those active by default; a profile that a property
+activates gives no resolver option, although Maven uses its
+repositories (observed with Maven 3.9.16, 3.10.3 and 4.0.0-rc-7 through
+a logging server: a `maxRedirects` in a profile activated by `-Dx` or
+`-Dx=1` was not followed, nor in one active by default on 3.9.16). The
 value of `maven.resolver.transport` was checked with Maven 3.9.16 and
 3.10.3 against a server that logs each request: `WAGON`, ` wagon` and an
 empty value, `auto`, `default`, a settings profile, and a Wagon class
