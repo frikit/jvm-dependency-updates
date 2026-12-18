@@ -1642,7 +1642,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		if resp, err = c.send(ctx, w, u, sent); err != nil {
 			return nil, server{}, "", err
 		}
-		if to, ok := redirectTarget(resp, u); ok {
+		if to, ok := redirectTarget(resp, u); ok && coursierFollows(scheme, resp.Header.Get("Location")) {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if hops >= maxCoursierHops {
@@ -1711,6 +1711,23 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		resp.Body.Close()
 		auth, realm, realmKnown = next, asked, named
 	}
+}
+
+// coursierFollows reports whether coursier follows a redirect to Location
+// loc from a URL whose scheme is written scheme: it compares the URL and
+// the Location resolved against it (java.net.URI keeps a scheme as
+// written), in the same case, with "http://" and "https://"
+// (CacheUrl.redirect, the same from 2.1.0 to 2.1.27). So a Location
+// written HTTP:// or HTTPS://, or any redirect from a repository written
+// so, is not followed, and the 3xx is the answer (observed with scala-cli
+// 1.20.0 and Mill 1.1.10 against a local server) (#135).
+func coursierFollows(scheme, loc string) bool {
+	to := scheme
+	if s, ok := uriScheme(loc); ok {
+		to = s
+	}
+	lower := func(s string) bool { return s == "http" || s == "https" }
+	return lower(scheme) && lower(to)
 }
 
 // redirectTarget returns where resp, the answer to u, redirects, as

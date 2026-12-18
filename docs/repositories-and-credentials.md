@@ -1555,7 +1555,12 @@ gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
 the scalafmt lookups of sbt-scalafmt before 2.6, with coursier's own
 entries ([scalafmt](supported-builds.md#scalafmt)). Like
 coursier, jvmup does not follow a redirect from `https://` to `http://`
-for these tools: the lookup fails. sbt sends none
+for these tools: the lookup fails. Nor does it follow one whose
+`Location` writes its scheme in upper case (`HTTPS://`), or any redirect
+from a repository written so (`HTTP://repo.example/`): coursier compares
+both, as written, with `http://` and `https://` (every version from 2.1.0
+to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
+server), and takes the 3xx as the answer. sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
 with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
