@@ -2996,8 +2996,14 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
     `SBT_OPTS`, then `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
     sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
-    `java`'s command line after `SBT_OPTS`, so they win over it (1.9.9 to
-    1.11.7 put only `JAVA_TOOL_OPTIONS` there; from the scripts);
+    `java`'s command line after `SBT_OPTS`, so they win over it. Runners
+    1.9.7 to 1.11.7 put only `JAVA_TOOL_OPTIONS` there, and earlier ones
+    neither, so `SBT_OPTS` wins over both (from the scripts of 1.9.6,
+    1.9.7, 1.11.7 and 1.12.0, run with a `java` that prints its
+    arguments). The runner's version is not the build's `sbt.version`:
+    jvmup reads it from the `init_sbt_version` line of the `sbt` on `PATH`
+    (`sbt.bat` on Windows), following a wrapper that runs another script
+    as Homebrew's does, and takes the latest when it cannot tell;
   * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
     Mill's launcher puts on the command line of the JVM that resolves:
     the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`
