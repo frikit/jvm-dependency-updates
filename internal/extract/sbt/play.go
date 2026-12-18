@@ -331,12 +331,26 @@ type playSource struct {
 	scala bool
 }
 
+// metaFolders are the folders under project/src/main whose .scala files,
+// in subfolders too, the meta-build compiles with sbt 1 (Scala 2.12) and
+// with sbt 2 (Scala 3): Compile / unmanagedSourceDirectories of sbt 1.11.7
+// and 2.1.1 (src/main/java has no Scala).
+var metaFolders = map[bool][]string{
+	false: {"scala", "scala-2.12", "scala-2", "scala-sbt-1.0"},
+	true:  {"scala", "scala-3", "scala-sbt-2"},
+}
+
 // playSources returns the build definition sbt compiles for the build in
-// dir: its .sbt files, project/ (.sbt and .scala, as readBuild walks it)
-// and the .sbt files in the base folders of its projects (bases). sbt
-// writes the folders as it has them (canonical, or with 8.3 names expanded
-// on Windows), so a file is read once whatever path names it.
-func playSources(dir string, bases []string) []playSource {
+// dir: its .sbt files, the .scala files of the meta-build (project/*.scala
+// and those of the folders of metaFolders under project/src/main, as
+// scala3 says) and the .sbt files in the base folders of its projects
+// (bases). sbt compiles no other file of project/ into the build: not
+// project/foo/X.scala, project/src/test or project/project (another
+// build's), and the vals of project/*.sbt are the meta-build's own
+// (observed with sbt 1.11.7 and 2.1.1). sbt writes the folders as it has
+// them (canonical, or with 8.3 names expanded on Windows), so a file is
+// read once whatever path names it.
+func playSources(dir string, bases []string, scala3 bool) []playSource {
 	var files []playSource
 	type read struct {
 		info   os.FileInfo
@@ -368,21 +382,29 @@ func playSources(dir string, bases []string) []playSource {
 	}
 	sbtFiles(dir)
 	project := filepath.Join(dir, "project")
-	filepath.WalkDir(project, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	// sbt leaves out hidden files (excludeFilter).
+	scala := func(d fs.DirEntry) bool {
+		return !d.IsDir() && filepath.Ext(d.Name()) == ".scala" && !strings.HasPrefix(d.Name(), ".")
+	}
+	entries, _ := os.ReadDir(project)
+	for _, e := range entries {
+		if scala(e) {
+			add(filepath.Join(project, e.Name()), playSource{scala: true})
 		}
-		if d.IsDir() {
-			if path != project && (d.Name() == "target" || strings.HasPrefix(d.Name(), ".")) {
+	}
+	for _, folder := range metaFolders[scala3] {
+		root := filepath.Join(project, "src", "main", folder)
+		filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+			case d.IsDir() && path != root && strings.HasPrefix(d.Name(), "."):
 				return filepath.SkipDir
+			case scala(d):
+				add(path, playSource{scala: true})
 			}
 			return nil
-		}
-		if ext := filepath.Ext(path); ext == ".sbt" || ext == ".scala" {
-			add(path, playSource{scala: ext == ".scala"})
-		}
-		return nil
-	})
+		})
+	}
 	for _, b := range bases {
 		if b != "" {
 			sbtFiles(b)
@@ -460,7 +482,7 @@ func markPlay(p *model.Project, dir string, raw *rawExport) {
 			}
 		}
 		if len(modules) > 0 && (len(b.meta.PlayVersion) > 0 || twirl) {
-			markPlayManaged(p, raw, b, modules, playSources(b.base, bases))
+			markPlayManaged(p, raw, b, modules, playSources(b.base, bases, isScala3(b.meta, raw.SbtVersion)))
 		}
 	}
 }
@@ -492,13 +514,21 @@ type playFile struct {
 }
 
 // playBlock is a body: of an object (kind 'o'), a class or trait ('t') or
-// another block ('b'). parent is the block it is in, -1 for none.
+// another block ('b'). parent is the block it is in, -1 for none. An
+// object, class or trait without a body (object Deps extends Base) is a
+// block that holds nothing: its start is its end.
 type playBlock struct {
 	start, end, parent int
 	name               string
 	kind               byte
-	// head is a template's head: object P extends AutoPlugin.
+	// head is a template's head: object P extends AutoPlugin; at is where
+	// it starts (its keyword, or the new of an anonymous class).
 	head string
+	at   int
+	// parents are the paths of the classes and traits it extends (Base,
+	// sbt.AutoPlugin); unread is set when one is not a path jvmup reads.
+	parents [][]string
+	unread  bool
 }
 
 // playImportClause is one import: from the path qual, the names it gives
@@ -707,6 +737,88 @@ func indentedEnd(s string, start, indent int) int {
 	return end
 }
 
+// anonymousHead matches the head of an anonymous class before its '{':
+// new Base with Other.
+var anonymousHead = regexp.MustCompile(`\bnew\s+[A-Za-z_][^=;{}]*$`)
+
+// extendsWord and derivesWord match the keywords that start and end the
+// parents of a template.
+var (
+	extendsWord = regexp.MustCompile(`\bextends\b`)
+	derivesWord = regexp.MustCompile(`\bderives\b`)
+	withWord    = regexp.MustCompile(`\bwith\b`)
+)
+
+// dotSpaces matches the dot of a path and the spaces around it; selection
+// a member selected after arguments: new File(...).listFiles.
+var (
+	dotSpaces = regexp.MustCompile(`\s*\.\s*`)
+	selection = regexp.MustCompile(`[)\]]\s*\.`)
+)
+
+// parentsOf returns the paths of the parents that a template's head names
+// after extends (or new, from): extends K(1) with B[Int], Scala 3's
+// extends A, B. ok is false when one is no path jvmup reads.
+func parentsOf(head string, from int) (parents [][]string, ok bool) {
+	rest := head[from:]
+	if m := derivesWord.FindStringIndex(rest); m != nil {
+		rest = rest[:m[0]]
+	}
+	rest = strings.TrimSuffix(strings.TrimSpace(rest), ":")
+	// The text at depth 0: no arguments, no type arguments.
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(rest); i++ {
+		switch c := rest[i]; c {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth--; depth < 0 {
+				return nil, false
+			}
+		default:
+			if depth == 0 {
+				b.WriteByte(c)
+			}
+		}
+	}
+	if depth != 0 {
+		return nil, false
+	}
+	ok = true
+	for _, part := range strings.Split(withWord.ReplaceAllString(b.String(), ","), ",") {
+		// A path, its dots perhaps spaced: not new A(1).map or new A map.
+		part = dotSpaces.ReplaceAllString(strings.TrimSpace(part), ".")
+		path := splitPath(part)
+		if !strings.ContainsAny(part, " \t\r\n") && !slices.ContainsFunc(path, func(n string) bool { return !validIdent(n) }) {
+			parents = append(parents, path)
+		} else {
+			ok = false
+		}
+	}
+	return parents, ok
+}
+
+// setParents sets the parents of template b from its head.
+func (b *playBlock) setParents() {
+	if m := extendsWord.FindStringIndex(b.head); m != nil {
+		var ok bool
+		b.parents, ok = parentsOf(b.head, m[1])
+		b.unread = !ok
+	}
+}
+
+// anonymous returns the block of an anonymous class whose head head (new A
+// with B) starts at offset at and whose body starts at start; ok is false
+// for a head that is no such class (Seq(new A(1), x.map {).
+func anonymous(head string, at, start int) (playBlock, bool) {
+	parents, ok := parentsOf(head, len("new"))
+	if !ok || strings.Contains(head, ",") || selection.MatchString(head) {
+		return playBlock{}, false
+	}
+	return playBlock{start: start, end: start, kind: 'b', head: head, at: at, parents: parents}, true
+}
+
 // playBlocks returns the bodies of s, a source without the text of its
 // literals, with their parents; with scala3 also Scala 3's indented
 // bodies.
@@ -718,10 +830,16 @@ func playBlocks(s string, scala3 bool) []playBlock {
 		switch s[i] {
 		case '{':
 			b := playBlock{start: i, end: len(s), kind: 'b'}
-			if m := templateHead.FindStringSubmatch(s[from:i]); m != nil {
-				b.name, b.kind, b.head = m[2], 't', m[0]
-				if m[1] == "object" {
+			if m := templateHead.FindStringSubmatchIndex(s[from:i]); m != nil {
+				b.name, b.kind, b.head, b.at = s[from+m[4]:from+m[5]], 't', s[from+m[0]:i], from+m[0]
+				if s[from+m[2]:from+m[3]] == "object" {
 					b.kind = 'o'
+				}
+				b.head = strings.TrimRight(b.head, " \t\r\n")
+				b.setParents()
+			} else if m := anonymousHead.FindStringIndex(s[from:i]); m != nil {
+				if a, ok := anonymous(strings.TrimSpace(s[from+m[0]:i]), from+m[0], i); ok {
+					b.head, b.at, b.parents = a.head, a.at, a.parents
 				}
 			}
 			open = append(open, len(blocks))
@@ -746,13 +864,14 @@ func playBlocks(s string, scala3 bool) []playBlock {
 	if !scala3 {
 		// Scala 2 has no indented bodies: a deeper-indented line after a
 		// definition's '=' is a statement of its own.
-		return parented(blocks)
+		return parented(append(blocks, bodiless(s, blocks)...))
 	}
 	for _, m := range indentedTemplate.FindAllStringSubmatchIndex(s, -1) {
-		b := playBlock{start: m[1], end: indentedEnd(s, m[1], m[3]-m[2]), name: s[m[6]:m[7]], kind: 't', head: s[m[0]:m[1]]}
+		b := playBlock{start: m[1], end: indentedEnd(s, m[1], m[3]-m[2]), name: s[m[6]:m[7]], kind: 't', head: strings.TrimSpace(s[m[4]:m[1]]), at: m[4]}
 		if s[m[4]:m[5]] == "object" {
 			b.kind = 'o'
 		}
+		b.setParents()
 		blocks = append(blocks, b)
 	}
 	// The indented body of a def or val (Scala 3) is a block: its vals are
@@ -762,7 +881,70 @@ func playBlocks(s string, scala3 bool) []playBlock {
 			blocks = append(blocks, playBlock{start: m[1], end: end, kind: 'b'})
 		}
 	}
-	return parented(blocks)
+	return parented(append(blocks, bodiless(s, blocks)...))
+}
+
+// templateWord matches the keyword and the name of an object, class or
+// trait.
+var templateWord = regexp.MustCompile(`\b(object|class|trait)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+
+// headGoesOn matches a line that goes on with a template's head, and
+// headOpen a line whose head goes on in the next.
+var (
+	headGoesOn = regexp.MustCompile(`^(?:extends|with|derives)\b`)
+	headOpen   = regexp.MustCompile(`(?:\b(?:extends|with)|,)\s*$`)
+)
+
+// headEnd returns the end of the head of a template whose name ends at
+// s[i]: the end of its line, or of the lines that go on with extends or
+// with; a '{', ';' or a bracket it does not open ends it too.
+func headEnd(s string, i int) int {
+	depth := 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case '{', '}', ';':
+			if depth == 0 {
+				return i
+			}
+		case '\n':
+			if depth == 0 && !headOpen.MatchString(s[strings.LastIndexByte(s[:i], '\n')+1:i]) && !headGoesOn.MatchString(s[skipBlank(s, i, true):]) {
+				return i
+			}
+		}
+	}
+	return len(s)
+}
+
+// bodiless returns the objects, classes and traits of s that have no body
+// (object Deps extends Base, case class C(a: Int)), which none of blocks
+// is: each a block that holds nothing, at its keyword.
+func bodiless(s string, blocks []playBlock) []playBlock {
+	var out []playBlock
+	for _, m := range templateWord.FindAllStringSubmatchIndex(s, -1) {
+		if slices.ContainsFunc(blocks, func(b playBlock) bool { return b.head != "" && b.at == m[0] }) {
+			continue
+		}
+		end := headEnd(s, m[1])
+		head := strings.TrimSpace(s[m[0]:end])
+		if j := skipBlank(s, end, true); j < len(s) && s[j] == '{' || strings.HasSuffix(head, ":") {
+			// A body whose head jvmup does not read.
+			continue
+		}
+		b := playBlock{start: m[0], end: m[0], name: s[m[4]:m[5]], kind: 't', head: head, at: m[0]}
+		if s[m[2]:m[3]] == "object" {
+			b.kind = 'o'
+		}
+		b.setParents()
+		out = append(out, b)
+	}
+	return out
 }
 
 // parented returns blocks in the order of their starts, each with its
@@ -1199,9 +1381,41 @@ type playSrc struct {
 	objects  map[string][]int
 	clauses  map[[2]int][][]string
 	quals    map[[2]int][]string
+	// types are the classes and traits of each path, objectBlocks the
+	// bodies of each path of an object; declared the names each block
+	// declares (val, var, def; abstract or with parameters too); bases
+	// what each template inherits (ancestors).
+	types        map[string][]playTpl
+	objectBlocks map[string][]playTpl
+	declared     map[playTpl]map[string]bool
+	bases        map[playTpl]*playBases
 	// refs are where the sources name a constant (references).
 	refs []playRef
 }
+
+// playTpl is a block of the sources: block b of file f.
+type playTpl struct{ f, b int }
+
+// playBases is what a template inherits: the classes and traits of the
+// sources it extends, also through others (tpls); autoPlugin is set when
+// it extends sbt's AutoPlugin, open when a parent jvmup cannot read may
+// add members (a library's).
+type playBases struct {
+	tpls             []playTpl
+	autoPlugin, open bool
+}
+
+// autoPluginMembers are the members of sbt's AutoPlugin and its parents
+// (sbt 1.11.7 and 2.1.1, javap): a template that extends it inherits them.
+var autoPluginMembers = []string{
+	"allRequirements", "buildSettings", "derivedProjects", "empty", "extraProjects", "globalSettings",
+	"isAlwaysEnabled", "isRoot", "label", "noTrigger", "projectConfigurations", "projectSettings",
+	"requires", "toString", "trigger",
+}
+
+// declaration matches a val, var or def and its name, with or without a
+// value or parameters.
+var declaration = regexp.MustCompile(`\b(?:val|var|def)\s+([A-Za-z_][A-Za-z0-9_]*)`)
 
 // playDef is a val or def of the sources: its file, block and the offset
 // and version expression it is set to. path names it when member is set:
@@ -1221,6 +1435,7 @@ func (s *playSrc) index() {
 	s.defs, s.byName, s.memo = nil, map[string][]int{}, map[int]string{}
 	s.packages, s.objects, s.refs = map[string]bool{}, map[string][]int{}, nil
 	s.clauses, s.quals = map[[2]int][][]string{}, map[[2]int][]string{}
+	s.types, s.objectBlocks, s.declared, s.bases = map[string][]playTpl{}, map[string][]playTpl{}, map[playTpl]map[string]bool{}, map[playTpl]*playBases{}
 	for i := range s.files {
 		f := &s.files[i]
 		for b, k := range f.blocks {
@@ -1229,7 +1444,26 @@ func (s *playSrc) index() {
 				if !slices.Contains(s.objects[p], i) {
 					s.objects[p] = append(s.objects[p], i)
 				}
+				s.objectBlocks[p] = append(s.objectBlocks[p], playTpl{i, b})
 			}
+			if k.kind != 't' {
+				continue
+			}
+			if path, ok := f.owner(k.parent); ok {
+				p := strings.Join(append(path, k.name), ".")
+				s.types[p] = append(s.types[p], playTpl{i, b})
+			}
+		}
+		for _, m := range declaration.FindAllStringSubmatchIndex(f.mask, -1) {
+			// Not a parameter: class K(val x: Int).
+			if j := strings.TrimRight(f.mask[:m[0]], " \t\r\n"); strings.HasSuffix(j, "(") || strings.HasSuffix(j, ",") {
+				continue
+			}
+			t := playTpl{i, f.blockAt(m[0])}
+			if s.declared[t] == nil {
+				s.declared[t] = map[string]bool{}
+			}
+			s.declared[t][f.mask[m[2]:m[3]]] = true
 		}
 		for n := range f.pkg {
 			s.packages[strings.Join(f.pkg[:n+1], ".")] = true
@@ -1393,6 +1627,245 @@ func (s *playSrc) known(f int, path []string) bool {
 	return s.packages[p] || slices.ContainsFunc(s.objects[p], func(g int) bool { return g == f || s.files[g].scala })
 }
 
+// isAutoPlugin reports whether path names sbt's AutoPlugin, as sbt's
+// imports (import sbt._, of each .sbt file) or a path in full bring it.
+func isAutoPlugin(path []string) bool {
+	return slices.Equal(rooted(path), []string{"sbt", "AutoPlugin"})
+}
+
+// parentAt returns the classes and traits of the sources that path, a
+// parent named at offset at of file f, names, as Scala binds a name (the
+// first scope around that binds it, as lookup), and whether it names sbt's
+// AutoPlugin. It is not ok when jvmup cannot tell: a class or trait of a
+// library, or a library's wildcard that may bind it first.
+func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, autoPlugin, ok bool) {
+	of := func(owners [][]string, name string) ([]playTpl, bool) {
+		var out []playTpl
+		for _, p := range owners {
+			t := s.types[strings.Join(append(slices.Clone(p), name), ".")]
+			if len(t) == 0 {
+				return nil, false
+			}
+			out = append(out, t...)
+		}
+		return out, len(out) > 0
+	}
+	file := &s.files[f]
+	n := len(file.imports)
+	name := path[len(path)-1]
+	if path[0] == "_root_" || len(path) > 1 {
+		if path[0] == "_root_" {
+			tpls, ok = of([][]string{path[1 : len(path)-1]}, name)
+			return tpls, !ok && isAutoPlugin(path), ok || isAutoPlugin(path)
+		}
+		if tpls, ok = of(s.objectPaths(f, at, path[:len(path)-1], n), name); ok {
+			return tpls, false, true
+		}
+		// sbt.AutoPlugin, when the sources do not bind sbt (as playAt
+		// reads play).
+		b, bound := s.lookup(f, at, path[0], n)
+		auto := isAutoPlugin(path) && (!bound || !b.found())
+		return nil, auto, auto
+	}
+	visible := file.visible(at, n)
+	lib := false
+	for blk := file.blockAt(at); ; blk = file.blocks[blk].parent {
+		var found []playTpl
+		for k, kb := range file.blocks {
+			if kb.kind == 't' && kb.name == name && kb.parent == blk {
+				found = append(found, playTpl{f, k})
+			}
+		}
+		if len(found) > 0 {
+			return found, false, true
+		}
+		if blk < 0 && !s.scala3 {
+			if t, ok := s.packageType(f, name); ok {
+				return t, false, !lib
+			}
+		}
+		named, auto := false, false
+		for _, k := range visible {
+			c := &file.imports[k]
+			if from, ok := c.names[name]; ok && c.block == blk {
+				named = true
+				if isAutoPlugin(append(s.clauseQual(f, k), from)) {
+					auto = true
+				} else if t, ok := of(s.clausePaths(f, k), from); ok {
+					found = append(found, t...)
+				} else {
+					return nil, false, false
+				}
+			}
+		}
+		if named {
+			return found, auto, !lib
+		}
+		here := false
+		for _, k := range visible {
+			if c := &file.imports[k]; c.block == blk && c.wildcard && !c.selected[name] {
+				if isAutoPlugin(append(s.clauseQual(f, k), name)) {
+					auto = true
+				} else if t, ok := of(s.clausePaths(f, k), name); ok {
+					found = append(found, t...)
+				}
+				here = here || s.library(f, k)
+			}
+		}
+		if blk < 0 && !file.scala && name == "AutoPlugin" {
+			// sbt imports sbt._ into every .sbt file.
+			auto = true
+		}
+		if len(found) > 0 || auto {
+			return found, auto, !lib
+		}
+		lib = lib || here
+		if blk < 0 {
+			break
+		}
+	}
+	if s.scala3 {
+		if t, ok := s.packageType(f, name); ok {
+			return t, false, !lib
+		}
+	}
+	return nil, false, false
+}
+
+// packageType returns the classes and traits named name that another file
+// defines in a package around file f, as packageMember finds objects.
+func (s *playSrc) packageType(f int, name string) ([]playTpl, bool) {
+	file := &s.files[f]
+	scopes := slices.Clone(file.pkgs)
+	slices.Reverse(scopes)
+	if len(file.pkgs) == 0 {
+		scopes = append(scopes, nil)
+	}
+	for _, p := range scopes {
+		var out []playTpl
+		for _, t := range s.types[strings.Join(append(slices.Clone(p), name), ".")] {
+			if t.f != f && s.files[t.f].scala {
+				out = append(out, t)
+			}
+		}
+		if len(out) > 0 {
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+// ancestors returns what template block b of file f inherits: its parents,
+// as parentAt binds their names where its head is, and theirs.
+func (s *playSrc) ancestors(f, b int) playBases {
+	key := playTpl{f, b}
+	if a, ok := s.bases[key]; ok {
+		if a == nil {
+			// A cycle, which Scala refuses.
+			return playBases{open: true}
+		}
+		return *a
+	}
+	s.bases[key] = nil
+	k := s.files[f].blocks[b]
+	out := playBases{open: k.unread}
+	for _, p := range k.parents {
+		tpls, auto, ok := s.parentAt(f, k.at, p)
+		if !ok {
+			out.open = true
+			continue
+		}
+		out.autoPlugin = out.autoPlugin || auto
+		for _, t := range tpls {
+			a := s.ancestors(t.f, t.b)
+			for _, u := range append([]playTpl{t}, a.tpls...) {
+				if !slices.Contains(out.tpls, u) {
+					out.tpls = append(out.tpls, u)
+				}
+			}
+			out.autoPlugin = out.autoPlugin || a.autoPlugin
+			out.open = out.open || a.open
+		}
+	}
+	s.bases[key] = &out
+	return out
+}
+
+// declares reports whether block t binds name itself: a val, var or def
+// (abstract too), or an object, class or trait in it.
+func (s *playSrc) declares(t playTpl, name string) bool {
+	if s.declared[t][name] {
+		return true
+	}
+	return slices.ContainsFunc(s.files[t.f].blocks, func(k playBlock) bool {
+		return k.parent == t.b && k.name == name && k.kind != 'b'
+	})
+}
+
+// inherited returns what the members that template block b of file f
+// inherits bind name to: the vals and defs of the classes and traits of
+// the sources it extends (cands); bound is set when another member binds
+// it (abstract, an object, a member of sbt's AutoPlugin), open when a
+// parent jvmup cannot read may. A def whose value reads a member that the
+// template, or another class it extends, may override is bound, not
+// followed: Scala calls the override.
+func (s *playSrc) inherited(f, b int, name string) (cands []playCand, bound, open bool) {
+	a := s.ancestors(f, b)
+	for _, t := range a.tpls {
+		if !s.declares(t, name) {
+			continue
+		}
+		bound = true
+		for _, i := range s.byName[name] {
+			if d := s.defs[i]; d.file == t.f && d.block == t.b {
+				if s.overridden(f, b, t, d.expr) {
+					return nil, true, a.open
+				}
+				cands = append(cands, playCand{def: i})
+			}
+		}
+	}
+	if a.autoPlugin && slices.Contains(autoPluginMembers, name) {
+		bound = true
+	}
+	return cands, bound, a.open
+}
+
+// overridden reports whether the value expr of a def of template t, which
+// template block b of file f inherits, reads a member of t (also through
+// other defs of t) that b or another template it extends declares too.
+func (s *playSrc) overridden(f, b int, t playTpl, expr string) bool {
+	lineage := append([]playTpl{t}, s.ancestors(t.f, t.b).tpls...)
+	others := []playTpl{{f, b}}
+	for _, u := range s.ancestors(f, b).tpls {
+		if !slices.Contains(lineage, u) {
+			others = append(others, u)
+		}
+	}
+	seen := map[string]bool{}
+	var walk func(expr string) bool
+	walk = func(expr string) bool {
+		if expr == "" || expr[0] == '"' {
+			return false
+		}
+		n := splitPath(expr)[0]
+		if seen[n] || !slices.ContainsFunc(lineage, func(u playTpl) bool { return s.declares(u, n) }) {
+			return false
+		}
+		seen[n] = true
+		if slices.ContainsFunc(others, func(u playTpl) bool { return s.declares(u, n) }) {
+			return true
+		}
+		for _, i := range s.byName[n] {
+			if d := s.defs[i]; slices.Contains(lineage, playTpl{d.file, d.block}) && walk(d.expr) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(expr)
+}
+
 // lookup returns what name stands for at offset at of file f, as Scala
 // binds it (observed with sbt 1.11.7 and 2.1.1): the first scope around
 // it, from the innermost, that binds the name gives it. In a scope a
@@ -1406,13 +1879,21 @@ func (s *playSrc) known(f int, path []string) bool {
 // itself, but after those of a block. Only the first n import clauses of
 // f count.
 //
+// A class or trait binds the members it inherits as its own definitions:
+// before an import of its body and anything around it, a member of the
+// package in another file too (observed with sbt 1.11.7 and 2.1.1; Scala
+// refuses a definition of a scope around it in the file as ambiguous,
+// but for a top-level one of a .scala file in Scala 3).
+//
 // It is not ok when nothing binds the name, or when a wildcard import of a
 // library (library), which may bring names jvmup does not see, may bind
 // it first: one of a scope inside the binding's hides a wildcard import
 // and a package member of another file. A definition or an import by name
 // of a scope around it is not hidden: Scala refuses that build as
 // ambiguous, as it does two wildcard imports of one scope that bring the
-// name.
+// name. A class or trait that extends one jvmup cannot read (a library's)
+// may inherit the name: it hides what an import or a package member
+// around it binds.
 func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 	file := &s.files[f]
 	visible := file.visible(at, n)
@@ -1422,8 +1903,9 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 		}
 		return b, true
 	}
-	// lib is set once a scope inside has a library's wildcard import.
-	lib := false
+	// lib is set once a scope inside has a library's wildcard import, inh
+	// once a template inside extends a class or trait jvmup cannot read.
+	lib, inh := false, false
 	for blk := file.blockAt(at); ; blk = file.blocks[blk].parent {
 		var b playBinding
 		defined := false
@@ -1441,15 +1923,27 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 				}
 			}
 		}
+		if !defined && s.declared[playTpl{f, blk}][name] {
+			// Abstract, or with parameters.
+			b.bound, defined = true, true
+		}
 		if defined {
-			return b, true
+			return result(b, inh && blk < 0 && file.scala && s.scala3)
+		}
+		if blk >= 0 && (len(file.blocks[blk].parents) > 0 || file.blocks[blk].unread) {
+			cands, bound, open := s.inherited(f, blk, name)
+			if bound {
+				b.cands, b.bound = cands, len(cands) == 0
+				return result(b, inh)
+			}
+			inh = inh || open
 		}
 		if blk < 0 && !s.scala3 {
 			// sbt 1.11.7 warns: "This wildcard import imports X, which is
 			// shadowed by Y. This is not according to the language
 			// specification".
 			if pb, ok := s.packageMember(f, name); ok {
-				return result(pb, lib)
+				return result(pb, lib || inh)
 			}
 		}
 		named := false
@@ -1463,7 +1957,7 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 			named = true
 		}
 		if named {
-			return b, true
+			return result(b, inh)
 		}
 		here := false
 		for _, k := range visible {
@@ -1472,11 +1966,11 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 				here = here || s.library(f, k)
 			}
 		}
-		if blk < 0 && !file.scala {
-			s.autoImported(&b, f, name)
+		if blk < 0 && !file.scala && s.autoImported(&b, f, name) {
+			here = true
 		}
 		if b.found() {
-			return result(b, lib)
+			return result(b, lib || inh)
 		}
 		lib = lib || here
 		if blk < 0 {
@@ -1485,7 +1979,7 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 	}
 	if s.scala3 {
 		if pb, ok := s.packageMember(f, name); ok {
-			return result(pb, lib)
+			return result(pb, lib || inh)
 		}
 	}
 	return playBinding{}, false
@@ -1516,8 +2010,9 @@ func (s *playSrc) pluginByName(b *playBinding, name string) bool {
 
 // autoImported adds to b the members named name of the autoImport objects
 // of AutoPlugins, which sbt imports into the .sbt file f with wildcards
-// (import a.Plugin.autoImport._).
-func (s *playSrc) autoImported(b *playBinding, f int, name string) {
+// (import a.Plugin.autoImport._), and reports whether one extends a class
+// or trait jvmup cannot read, which may bring names it does not see.
+func (s *playSrc) autoImported(b *playBinding, f int, name string) (open bool) {
 	for g := range s.files {
 		other := &s.files[g]
 		if !other.scala {
@@ -1528,16 +2023,16 @@ func (s *playSrc) autoImported(b *playBinding, f int, name string) {
 			if !ok || !other.autoImport(k) {
 				continue
 			}
+			c, bound := s.members(f, [][]string{path}, name)
+			b.cands = append(b.cands, c...)
+			b.bound = b.bound || bound
 			if p := slices.Concat(path, []string{name}); s.known(f, p) {
 				b.objects = append(b.objects, p)
 			}
-			for _, i := range s.byName[name] {
-				if d := s.defs[i]; d.file == g && d.block == k {
-					b.cands = append(b.cands, playCand{def: i})
-				}
-			}
+			open = open || s.ancestors(g, k).open
 		}
 	}
+	return open
 }
 
 // packageMember returns what name stands for as a member of a package
@@ -1591,7 +2086,8 @@ func (s *playSrc) imported(b *playBinding, f, k int, from string) {
 			b.objects = append(b.objects, path)
 		}
 	}
-	b.cands = append(b.cands, s.members(f, paths, from)...)
+	c, _ := s.members(f, paths, from)
+	b.cands = append(b.cands, c...)
 }
 
 // brought adds to b what wildcard import clause k of file f brings named
@@ -1615,7 +2111,9 @@ func (s *playSrc) brought(b *playBinding, f, k int, name string) {
 				b.objects = append(b.objects, path)
 			}
 		}
-		b.cands = append(b.cands, s.members(f, paths, name)...)
+		c, bound := s.members(f, paths, name)
+		b.cands = append(b.cands, c...)
+		b.bound = b.bound || bound
 	}
 }
 
@@ -1623,14 +2121,18 @@ func (s *playSrc) brought(b *playBinding, f, k int, name string) {
 // names jvmup does not see: its path names no object of the sources (a
 // library may add members to a package of theirs; observed with sbt 1.11.7
 // and 2.1.1), nor Play's PlayVersion, nor what sbt imports itself
-// (sbtImports).
+// (sbtImports); or it names an object that extends a class or trait jvmup
+// cannot read.
 func (s *playSrc) library(f, k int) bool {
 	q := s.clauseQual(f, k)
 	if slices.Equal(q, playVersionPath) || slices.ContainsFunc(sbtImports, func(p []string) bool { return slices.Equal(p, q) }) {
 		return false
 	}
 	paths := s.clausePaths(f, k)
-	return len(paths) == 0 || slices.ContainsFunc(paths, func(p []string) bool { return s.packages[strings.Join(p, ".")] })
+	return len(paths) == 0 || slices.ContainsFunc(paths, func(p []string) bool {
+		key := strings.Join(p, ".")
+		return s.packages[key] || slices.ContainsFunc(s.objectBlocks[key], func(t playTpl) bool { return s.ancestors(t.f, t.b).open })
+	})
 }
 
 // objectPaths returns the paths of the objects and packages of the sources
@@ -1703,16 +2205,37 @@ func (f *playFile) autoImport(b int) bool {
 }
 
 // members returns the defs named name in the objects or packages that
-// paths name, as seen from file f: a .sbt file's own are only its own.
-func (s *playSrc) members(f int, paths [][]string, name string) []playCand {
-	var out []playCand
-	for _, i := range s.byName[name] {
-		d := s.defs[i]
-		if d.member && len(d.path) > 0 && (d.file == f || s.files[d.file].scala) && slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(d.path, p) }) {
-			out = append(out, playCand{def: i})
+// paths name, as seen from file f (a .sbt file's own are only its own): an
+// object's own, else those it inherits (inherited). bound is set when a
+// member jvmup does not follow binds the name: abstract, with parameters,
+// an object, or one of sbt's AutoPlugin.
+func (s *playSrc) members(f int, paths [][]string, name string) (out []playCand, bound bool) {
+	seen := func(g int) bool { return g == f || s.files[g].scala }
+	for _, p := range paths {
+		own := false
+		for _, i := range s.byName[name] {
+			if d := s.defs[i]; d.member && len(d.path) > 0 && seen(d.file) && slices.Equal(d.path, p) {
+				out = append(out, playCand{def: i})
+				own = true
+			}
+		}
+		if own {
+			continue
+		}
+		for _, t := range s.objectBlocks[strings.Join(p, ".")] {
+			if !seen(t.f) {
+				continue
+			}
+			if s.declares(t, name) {
+				bound = true
+				continue
+			}
+			c, b, _ := s.inherited(t.f, t.b, name)
+			out = append(out, c...)
+			bound = bound || b && len(c) == 0
 		}
 	}
-	return out
+	return out, bound
 }
 
 // resolve returns the PlayVersion constant that the expression expr at
@@ -1739,7 +2262,8 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 			_, ok := s.constants[name]
 			return name, ok
 		}
-		return s.agree(s.members(f, s.objectPaths(f, at, qual, all), name))
+		c, _ := s.members(f, s.objectPaths(f, at, qual, all), name)
+		return s.agree(c)
 	}
 	b, ok := s.lookup(f, at, name, all)
 	if !ok {

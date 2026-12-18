@@ -89,9 +89,16 @@ org.apache.pekko:pekko-stream [compile]  1.0.3  plugin org.playframework:sbt-plu
 ```
 
 sbt only shows the value, so jvmup reads the constants from the
-meta-build and the build's sources (its `.sbt` files, `project/` (`.sbt`
-and `.scala`, without `target`) and the `.sbt` files of each project's
-folder), without comments and the text of string literals (an
+meta-build and the build's sources, as sbt compiles them into the build
+(observed with sbt 1.11.7 and 2.1.1): its `.sbt` files, the `.sbt` files
+of each project's folder, and the `.scala` files of the meta-build:
+`project/*.scala` and those under `project/src/main/scala` and the
+folders of the meta-build's Scala version (`scala-2.12`, `scala-2` and
+`scala-sbt-1.0` with sbt 1; `scala-3` and `scala-sbt-2` with sbt 2), in
+subfolders too. Not a subfolder of `project/` (`project/foo/X.scala`),
+`project/src/test`, `project/project` (another build's) or `project/*.sbt`
+(the meta-build's own settings and `val`s). It reads them without
+comments and the text of string literals (an
 interpolated string's `$name` and `${...}` are code, `s"pekkoVersion"` is
 not), and follows each declaration of the module
 (`"pekko-stream" % <version>`):
@@ -116,7 +123,8 @@ and 2.1.1):
 * a name stands for what the first scope around it that binds it gives,
   from the innermost: a block or the body of an object, class or trait,
   then the file. In a scope a definition binds first (a `val`, `def` or
-  object of the block, or a member of the object whose body it is), then
+  object of the block, or a member of the object whose body it is; one
+  jvmup does not follow, abstract or with parameters, too), then
   an import by name, then a wildcard import (not a name its selector
   renames or hides, as in `import Deps.{pekko => _, _}`). A `.sbt` file
   also has sbt's own imports: each `AutoPlugin` object of a package by
@@ -145,9 +153,27 @@ and 2.1.1):
   nested, in a package, or imported or renamed:
   `import build.{Versions => V}`), not another object's `pekko`. An object
   of a package that is not imported is not in scope, even when its name
-  matches: a library jvmup cannot see brings that name. A member of a
-  class or trait, or of an object that is not in the sources, is not
-  followed;
+  matches: a library jvmup cannot see brings that name. A member of an
+  object that is not in the sources is not followed;
+* an object, class or trait binds the members it inherits as its own
+  definitions (observed with sbt 1.11.7 and 2.1.1): with
+  `object Deps extends Base`, `Deps.pekko`, `import Deps._`, a name in
+  its body and an `autoImport` object that extends `Base` have `Base`'s
+  `pekko`, also through the classes and traits `Base` extends. A parent is
+  named as Scala binds a name (with arguments, type arguments, on the
+  next line, or Scala 3's commas: `extends K(1) with B`,
+  `extends A, B`). An inherited member binds before an import of the body
+  or around it and a member of the package in another file; Scala
+  refuses a definition of a scope around it in the same file as
+  ambiguous, but for a top-level one of a `.scala` file in Scala 3, where
+  the inherited member binds first. The object's own member overrides an
+  inherited one. jvmup does not follow an abstract member, an inherited
+  object, nor a `def` whose value reads a member that the object or
+  another parent overrides (Scala calls the override). A parent jvmup
+  cannot read (a library's) may bring the name: it hides an import and a
+  package member around, and a wildcard import of such an object counts
+  as a library's. sbt's `AutoPlugin` brings only its own members
+  (`projectSettings`, `requires`, ...);
 * a wildcard import of a library may bring the same name: one whose path
   names no object of the sources (or names a package of the sources, to
   which a library may add members), other than Play's `PlayVersion` and

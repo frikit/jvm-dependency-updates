@@ -2,6 +2,7 @@ package sbt
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -326,22 +327,47 @@ func TestPlaySources(t *testing.T) {
 	}
 	write("build.sbt", "root.sbt")
 	write("notes.scala", "root.scala")
-	write("project/plugins.sbt", "plugins.sbt")
-	write("project/Deps.scala", "Deps.scala")
-	write("project/sub/Nested.scala", "Nested.scala")
-	write("project/target/Generated.scala", "Generated.scala")
-	write("project/.bsp/Hidden.scala", "Hidden.scala")
 	write("core/build.sbt", "core.sbt")
 	write("core/src/main/scala/App.scala", "App.scala")
 	write("unlisted/build.sbt", "unlisted.sbt")
-	var got []string
-	for _, f := range playSources(dir, []string{dir, filepath.Join(dir, "core"), ""}) {
-		got = append(got, f.text)
-	}
-	slices.Sort(got)
-	want := []string{"Deps.scala", "Nested.scala", "core.sbt", "plugins.sbt", "root.sbt"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	// What the meta-build compiles (Compile / unmanagedSources of sbt
+	// 1.11.7 and 2.1.1): project/*.scala and the source folders under
+	// project/src/main of its Scala version, with their subfolders.
+	write("project/Deps.scala", "Deps.scala")
+	write("project/.Hidden.scala", "hidden")
+	write("project/src/main/scala/Src.scala", "Src.scala")
+	write("project/src/main/scala/pkg/target/Deep.scala", "Deep.scala")
+	write("project/src/main/scala/.bsp/X.scala", "hidden")
+	write("project/src/main/scala-2.12/V212.scala", "V212.scala")
+	write("project/src/main/scala-2/V2.scala", "V2.scala")
+	write("project/src/main/scala-sbt-1.0/Sbt1.scala", "Sbt1.scala")
+	write("project/src/main/scala-3/V3.scala", "V3.scala")
+	write("project/src/main/scala-sbt-2/Sbt2.scala", "Sbt2.scala")
+	// Not the build's: a subfolder of project/, tests, the meta-build's
+	// own settings and another build's sources.
+	write("project/sub/Nested.scala", "nested")
+	write("project/target/Generated.scala", "generated")
+	write("project/src/test/scala/T.scala", "test")
+	write("project/plugins.sbt", "plugins.sbt")
+	write("project/project/Meta.scala", "meta")
+	for _, c := range []struct {
+		scala3 bool
+		want   []string
+	}{
+		{false, []string{"Deep.scala", "Deps.scala", "Sbt1.scala", "Src.scala", "V2.scala", "V212.scala", "core.sbt", "root.sbt"}},
+		{true, []string{"Deep.scala", "Deps.scala", "Sbt2.scala", "Src.scala", "V3.scala", "core.sbt", "root.sbt"}},
+	} {
+		var got []string
+		for _, f := range playSources(dir, []string{dir, filepath.Join(dir, "core"), ""}, c.scala3) {
+			got = append(got, f.text)
+			if f.scala != strings.HasSuffix(f.text, ".scala") {
+				t.Errorf("%s: scala %v", f.text, f.scala)
+			}
+		}
+		slices.Sort(got)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("scala3 %v: got %v, want %v", c.scala3, got, c.want)
+		}
 	}
 }
 
@@ -1029,7 +1055,7 @@ func TestMarkPlayFolderPaths(t *testing.T) {
 		"web/build.sbt": "\n",
 	})
 	// build.sbt and api/build.sbt, each once.
-	if got := playSources(link, []string{real, filepath.Join(real, "api"), filepath.Join(link, "api")}); len(got) != 2 {
+	if got := playSources(link, []string{real, filepath.Join(real, "api"), filepath.Join(link, "api")}, false); len(got) != 2 {
 		t.Errorf("read %d files, want 2", len(got))
 	}
 	// A file linked into two project folders is each one's.
@@ -1041,7 +1067,7 @@ func TestMarkPlayFolderPaths(t *testing.T) {
 	if err := os.Symlink(filepath.Join(shared, "a", "build.sbt"), filepath.Join(shared, "b", "build.sbt")); err != nil {
 		t.Fatal(err)
 	}
-	if got := playSources(filepath.Join(shared, "none"), []string{filepath.Join(shared, "a"), filepath.Join(shared, "b")}); len(got) != 2 || got[0].folder == got[1].folder {
+	if got := playSources(filepath.Join(shared, "none"), []string{filepath.Join(shared, "a"), filepath.Join(shared, "b")}, false); len(got) != 2 || got[0].folder == got[1].folder {
 		t.Errorf("linked file: %+v", got)
 	}
 	if !sameFolder(link, real) || sameFolder(real, filepath.Join(real, "api")) || sameFolder("", real) || sameFolder(filepath.Join(real, "missing"), real) || sameFolder(real, filepath.Join(real, "missing")) {
@@ -1362,4 +1388,184 @@ func TestMarkPlayFirstBinding(t *testing.T) {
 			"import com.example.lib._\nx += " + decl("JvmupTestPlugin.pekko"),
 		}, owner, ""},
 	})
+}
+
+// A class or trait binds the members it inherits as its own definitions
+// (observed with sbt 1.11.7 and 2.1.1): before an import of its body or
+// around it, and a member of the package in another file. A parent jvmup
+// cannot read (a library's) may bring the name; sbt's AutoPlugin brings
+// only its own members.
+func TestMarkPlayInherited(t *testing.T) {
+	decl := func(v string) string { return `"org.apache.pekko" %% "pekko-stream" % ` + v }
+	play := "play.core.PlayVersion.pekkoVersion"
+	owner := playOwner("pekkoVersion")
+	base := func(v string) string { return "trait Base { val pekko = " + v + " }" }
+	other := "object Other { val pekko = " + play + " }"
+	checkBinding(t, []bindingCase{
+		{"a path to an inherited val", []string{"object Deps extends Base\n" + base(play), "x += " + decl("Deps.pekko")}, owner, owner},
+		{"a wildcard import brings inherited vals", []string{"object Deps extends Base\n" + base(play), "import Deps._\nx += " + decl("pekko")}, owner, owner},
+		{"an import by name of an inherited val", []string{"object Deps extends Base\n" + base(play), "import Deps.pekko\nx += " + decl("pekko")}, owner, owner},
+		{"through a trait, a class with arguments and type arguments", []string{
+			"object Deps extends K[Int](1) with C\ntrait A { val pekko = " + play + " }\ntrait B extends A\nabstract class K[T](x: Int) extends B\ntrait C",
+			"x += " + decl("Deps.pekko"),
+		}, owner, owner},
+		{"a parent named on the next line", []string{"object Deps\n  extends Base {\n}\n" + base(play), "x += " + decl("Deps.pekko")}, owner, owner},
+		{"a parent of another package", []string{
+			"package pins\ntrait Base { val pekko = " + play + " }",
+			"package build\nimport pins.Base\nobject Deps extends Base",
+			"x += " + decl("build.Deps.pekko"),
+		}, owner, owner},
+		{"a parent of the package in another file", []string{
+			"package build\ntrait Base { val pekko = " + play + " }",
+			"package build\nobject Deps extends Base",
+			"x += " + decl("build.Deps.pekko"),
+		}, owner, owner},
+		{"a parent named in full", []string{
+			"package pins\ntrait Base { val pekko = " + play + " }",
+			"object Deps extends _root_.pins.Base",
+			"x += " + decl("Deps.pekko"),
+		}, owner, owner},
+		{"its own member before the inherited one", []string{"object Deps extends Base { override val pekko = " + play + " }\n" + base(`"1.0.2"`), "x += " + decl("Deps.pekko")}, owner, owner},
+		{"two parents that agree", []string{"object Deps extends Base with Base2\n" + base(play) + "\ntrait Base2 { val pekko: String = " + play + " }", "x += " + decl("Deps.pekko")}, owner, owner},
+		// The inherited member binds first.
+		{"before an import by name around", []string{"object Other { val pekko = " + play + " }\n" + base(`"1.0.2"`),
+			"object Deps2 {}\nimport Other.pekko\nobject Deps extends Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"before a wildcard import of its body", []string{other + "\n" + base(`"1.0.2"`),
+			"object Deps extends Base { import Other._; val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"an inherited object before an object of the package in another file", []string{
+			"package build\nobject Versions { val pekko = " + play + " }",
+			"package build\ntrait Base { object Versions { val pekko = \"1.0.2\" } }\nobject Deps extends Base { val all = Seq(" + decl("Versions.pekko") + ") }",
+		}, "", ""},
+		{"an abstract member binds", []string{"object Outer {\n  val v = " + play + "\n  trait Base { def v: String; val pekko = v }\n  object Deps extends Base { def v = \"1.0.2\" }\n}", "x += " + decl("Outer.Deps.pekko")}, "", ""},
+		{"an inherited def that reads a member the object overrides", []string{
+			"object Deps extends Base { override def v = \"1.0.2\" }\ntrait Base { def v = " + play + "; def pekko = v }",
+			"x += " + decl("Deps.pekko"),
+		}, "", ""},
+		{"an inherited def that reads a member nothing overrides", []string{
+			"object Deps extends Base { def other = \"1.0.2\" }\ntrait Base { def v = " + play + "; def pekko = v }",
+			"x += " + decl("Deps.pekko"),
+		}, owner, owner},
+		{"an anonymous class", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nval x = new Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"autoImport extends a trait", []string{"object JvmupTestPlugin extends AutoPlugin { object autoImport extends Versions }\ntrait Versions { val pekko = " + play + " }", "x += " + decl("pekko")}, owner, owner},
+		// A parent jvmup cannot read may have the name.
+		{"a library parent before a wildcard import around", []string{other, "import Other._\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"a library parent before an import by name around", []string{other, "import Other.pekko\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"a library parent, a definition around", []string{"object Outer {\n  val pekko = " + play + "\n  object Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }\n}"}, owner, owner},
+		// Scala 3 takes the inherited member before a top-level object of
+		// the file; Scala 2.12 refuses the build as ambiguous.
+		{"a library parent, a top-level object of the file", []string{"object Versions { val pekko = " + play + " }\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("Versions.pekko") + ") }"}, owner, ""},
+		{"sbt's AutoPlugin", []string{other, "import Other._\nobject JvmupTestPlugin extends AutoPlugin { val all = Seq(" + decl("pekko") + ") }"}, owner, owner},
+		{"sbt.AutoPlugin, in full", []string{other, "import Other._\nobject JvmupTestPlugin extends sbt.AutoPlugin { val all = Seq(" + decl("pekko") + ") }"}, owner, owner},
+		{"a wildcard of an object with a library parent inside", []string{
+			other + "\nobject Deps extends com.example.lib.Base { val other = 1 }",
+			"import Other._\nlazy val a = project.settings({ import Deps._; libraryDependencies += " + decl("pekko") + " })",
+		}, "", ""},
+		// sbt's autoImport binds before an object of the package in Scala 3.
+		{"autoImport with a library parent before an object of the package", []string{
+			"object JvmupTestPlugin extends AutoPlugin { object autoImport extends com.example.lib.Keys }",
+			"object Versions { val pekko = " + play + " }",
+			"x += " + decl("Versions.pekko"),
+		}, owner, ""},
+		// Scala 3 syntax.
+		{"Scala 3 parents with commas", []string{"object Deps extends A, Base\ntrait A\n" + base(play), "x += " + decl("Deps.pekko")}, "-", owner},
+		{"Scala 3 indented body", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nobject Deps extends Base:\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
+	})
+}
+
+// The heads of templates: their parents, without a body too, and which
+// '{' opens an anonymous class.
+func TestPlayTemplates(t *testing.T) {
+	src := `object Deps extends K[Int](1) with pins . Base
+case class C(a: Int = 1)
+trait T
+  extends A
+  with B
+object P extends sbt.AutoPlugin { object autoImport extends Keys }
+val a = new Base with Other { val x = 1 }
+val b = new java.io.File("x").listFiles.map { f => f }
+val c = Seq(new A(1), x).map { y => y }
+val d = new A map { y => y }
+object Q extends (Int => Int) { def apply(i: Int) = i }
+`
+	type tpl struct {
+		name    string
+		kind    byte
+		parents string
+		unread  bool
+	}
+	var got []tpl
+	for _, b := range playBlocks(scalaSource(src, blankLiterals), false) {
+		var ps []string
+		for _, p := range b.parents {
+			ps = append(ps, strings.Join(p, "."))
+		}
+		if b.head != "" {
+			got = append(got, tpl{b.name, b.kind, strings.Join(ps, " "), b.unread})
+		}
+	}
+	want := []tpl{
+		{"Deps", 'o', "K pins.Base", false},
+		{"C", 't', "", false},
+		{"T", 't', "A B", false},
+		{"P", 'o', "sbt.AutoPlugin", false},
+		{"autoImport", 'o', "Keys", false},
+		{"", 'b', "Base Other", false},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %v\nwant %v", got, want)
+	}
+	// A head jvmup does not read leaves the template open.
+	if _, ok := anonymous("new A(1) . b", 0, 0); ok {
+		t.Error("anonymous: a selection after arguments")
+	}
+	if _, ok := parentsOf("object X extends A)", len("object X extends")); ok {
+		t.Error("parentsOf: unbalanced")
+	}
+	if ps, ok := parentsOf("object X extends A, B derives C:", len("object X extends")); !ok || len(ps) != 2 {
+		t.Errorf("parentsOf: Scala 3 %v", ps)
+	}
+}
+
+// The build's sources are what sbt compiles into it (sbt 1.11.7 and
+// 2.1.1): not a subfolder of project/, another build's (project/project)
+// or the meta-build's own settings (project/*.sbt); the folders under
+// project/src/main of the meta-build's Scala version.
+func TestMarkPlayMetaSources(t *testing.T) {
+	decl := `libraryDependencies += "org.apache.pekko" %% "pekko-stream" % `
+	versions := "object Versions { val pekko = play.core.PlayVersion.pekkoVersion }\n"
+	owner := playOwner("pekkoVersion")
+	for _, c := range []struct {
+		name, sbt string
+		files     map[string]string
+		want      string
+	}{
+		{"project/*.scala", "1.11.7", map[string]string{"project/Versions.scala": versions}, owner},
+		{"a subfolder of project/", "1.11.7", map[string]string{"project/foo/Versions.scala": versions}, ""},
+		{"project/project", "2.1.1", map[string]string{"project/project/Versions.scala": versions}, ""},
+		{"project/src/test", "1.11.7", map[string]string{"project/src/test/scala/Versions.scala": versions}, ""},
+		{"project/src/main/scala, a package folder", "2.1.1", map[string]string{"project/src/main/scala/build/Versions.scala": versions}, owner},
+		{"scala-2.12 with sbt 1", "1.11.7", map[string]string{"project/src/main/scala-2.12/Versions.scala": versions}, owner},
+		{"scala-2.12 with sbt 2", "2.1.1", map[string]string{"project/src/main/scala-2.12/Versions.scala": versions}, ""},
+		{"scala-3 with sbt 2", "2.1.1", map[string]string{"project/src/main/scala-3/Versions.scala": versions}, owner},
+		// The meta-build's own dependency is not the build's.
+		{"a declaration of project/*.sbt", "1.11.7", map[string]string{
+			"project/Versions.scala": versions,
+			"project/plugins.sbt":    decl + "\"1.0.3\"\n",
+		}, owner},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"build.sbt": decl + "Versions.pekko\n"}
+			maps.Copy(files, c.files)
+			writeFiles(t, dir, files)
+			raw := depsRaw(play3, "org.apache.pekko:pekko-stream:1.0.3")
+			raw.SbtVersion = c.sbt
+			raw.Modules[0].Build, raw.Modules[0].Base = fileURI(dir), dir
+			p := toModel(dir, raw)
+			markPlay(p, dir, raw)
+			if got := p.Modules[0].Dependencies[0].ManagedBy; got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
 }
