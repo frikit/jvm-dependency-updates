@@ -459,7 +459,12 @@ several, with the assignments inside them, subshells and `{ }` groups,
 functions, command substitution, other commands, the lines
 of here-documents (`<<WORD`, `<<-WORD`), and
 everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
-file). In a batch file, what `set` changes after `setlocal` (until
+file). `exec` with only redirections (`exec 2>/dev/null`) changes the
+shell's files and goes on, so jvmup reads on; `exit`, and `exec` of a
+command, end the `mvn` script, also in a file another sources or in a
+system file, so Maven never starts and jvmup reads nothing after it, the
+files after it included; `return` ends only its own file (observed with
+the scripts of Maven 3.9.9 and 4.0.0-rc-7 under `sh` and `dash`). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
 ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
@@ -764,6 +769,14 @@ reads the same under both rules.
   `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` from 3.10.0); jvmup
   reads it the same way (checked with maven-wrapper 3.3.2 and Maven 3.2.5
   and 3.9.9, and Maven 3.3.9, 3.9.9, 3.10.0 and 3.10.3's `mvn`).
+* **Maven 3's Unix `mvn` and the JAR-based wrapper's `mvnw`** join the
+  lines of `.mvn/jvm.config` with `tr` and let the shell split them at
+  white space, quotes kept: the line `-Dx="a"` gives `x` the value `"a"`,
+  and `-Dx="a b"` gives `-Dx="a` and `b"`, on which `java` stops. jvmup
+  reads the file the same way there; on Windows `mvn.cmd` puts the lines on
+  `java`'s command line, which takes the quotes off (observed with
+  Maven 3.9.9's `mvn` under `sh` and `dash`, read from the scripts of
+  3.8.8, 3.10.3 and maven-wrapper 3.3.2).
 
 Either way, Maven then joins an argument that starts with `"` with the ones
 after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and

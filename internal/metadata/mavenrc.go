@@ -181,6 +181,9 @@ type mavenrc struct {
 	functions map[string]bool
 	// sourced counts the files read through . (readSourced).
 	sourced int
+	// ended is set once a line ends the mvn script (exit, exec of a
+	// command): nothing after it runs, Maven included (#188).
+	ended bool
 }
 
 // rcSet is a line of an rc file that may set the launcher variables names
@@ -369,6 +372,10 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 			name = "~/.mavenrc"
 		}
 		readShellRC(&rc, name, string(data), lookup)
+		if rc.ended {
+			// The mvn script ends there: it sources no later file (#188).
+			break
+		}
 	}
 	return rc
 }
@@ -577,6 +584,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
 				if file == "" || readSourced(rc, display, file, lookup) {
+					// An exit there ends this file too (#188).
+					stopped = rc.ended
 					continue
 				}
 			}
@@ -626,11 +635,19 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			switch {
 			case w == "\x00":
 				doubts = append(doubts, "an unbalanced quote")
+			case w == "exec" && len(words) == 1 && shellRedirectsOnly(line):
+				// exec with redirections only, or none, changes the shell's
+				// files and goes on (the scripts of 3.9.9 and rc-7 under sh
+				// and dash, after exec 3>/dev/null) (#188).
 			case shellStop[w]:
 				if len(blocks) > 0 || len(words) > 1 {
 					doubts = append(doubts, "a "+w+" that may not run")
 				} else {
 					stopped = true
+					// exit, and exec of a command, end the mvn script: also
+					// a file that sources this one, and the rc files after
+					// it; return ends only this file (#188).
+					rc.ended = rc.ended || w != "return"
 				}
 			case w == "export" && len(blocks) == 0:
 				// export NAME[=value]: shellAssignments reads it.
@@ -712,6 +729,38 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	for _, n := range unread {
 		rc.warn(name, n)
 	}
+}
+
+// shellRedirection is a word of redirections: [n]>, >>, >|, <, <>, >&,
+// <& and the like, with or without its target.
+var shellRedirection = regexp.MustCompile(`^[0-9]*(?:>>|>\||>&|<&|<>|>|<)(.*)$`)
+
+// shellRedirectsOnly reports whether line is exec with nothing but
+// redirections after it (or nothing at all), which does not replace the
+// shell; a # word ends the line.
+func shellRedirectsOnly(line string) bool {
+	fields := strings.Fields(line)
+	if len(fields) == 0 || fields[0] != "exec" {
+		return false
+	}
+	for i := 1; i < len(fields); i++ {
+		f := fields[i]
+		if strings.HasPrefix(f, "#") {
+			break
+		}
+		m := shellRedirection.FindStringSubmatch(f)
+		if m == nil {
+			return false
+		}
+		if m[1] == "" {
+			// The target is the next word.
+			i++
+			if i >= len(fields) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // heredoc is a here-document a line opens: its delimiter, and whether

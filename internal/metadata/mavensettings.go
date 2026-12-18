@@ -473,12 +473,24 @@ func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, n
 		addJVMProperties(props, m.debug.jvmWords(), source("MAVEN_DEBUG_OPTS"))
 		return
 	}
+	maven4 := !e.config && e.version != "" && version.Compare(e.version, "4.0.0-alpha-1") >= 0
 	config := func() {
-		if text, ok := jvmConfig(dir, e); ok {
+		text, ok := jvmConfig(dir, e)
+		switch {
+		case !ok:
+		case e.goos != "windows" && !maven4:
+			// The Unix mvn script of Maven 3 and the JAR-based wrapper's
+			// mvnw join the lines with tr and put them on java's command
+			// line unquoted: the shell splits them at white space and keeps
+			// their quotes (-Dx="a" gives the value "a": read from the
+			// scripts of Maven 3.8.8, 3.9.9 and 3.10.3 and maven-wrapper
+			// 3.3.2's mvnw, and observed with 3.9.9's under sh and dash
+			// running a java that printed its arguments) (#188).
+			addJVMProperties(props, strings.Fields(text), source(fromJVMConfig))
+		default:
 			addJVMProperties(props, jvmArgs(text), source(fromJVMConfig))
 		}
 	}
-	maven4 := !e.config && e.version != "" && version.Compare(e.version, "4.0.0-alpha-1") >= 0
 	if !maven4 {
 		config()
 	}

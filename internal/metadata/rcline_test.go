@@ -3,6 +3,7 @@ package metadata
 import (
 	"errors"
 	"maps"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -233,6 +234,74 @@ func TestBatchLineParts(t *testing.T) {
 	for s, want := range map[string]bool{"a%%-b": true, "a%%b": false, "%~1": false, "%A:~0,2%": false, "50%": false, "%1": false} {
 		if _, ok := batchExpandKnown(s, func(string) (string, bool) { return "", true }); ok != want {
 			t.Errorf("%s: %v", s, ok)
+		}
+	}
+}
+
+// The Unix mvn script of Maven 3 and the JAR-based wrapper's mvnw join the
+// lines of .mvn/jvm.config with tr and split them at white space, keeping
+// their quotes: 3.9.9 under sh and dash gave java -Dz="e" for a line
+// -Dz="e". mvn.cmd puts them on java's command line, which takes them off
+// (#188).
+func TestJVMConfigQuotesMaven3(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dhttps.proxyHost=\"config.example.com\" -Dhttps.proxyPort='8443'\n"})
+	wrapper := evalEnv("3.9.9", nil)
+	wrapper.config = true
+	windows := evalEnv("3.9.9", nil)
+	windows.goos = "windows"
+	for _, tc := range []struct {
+		env        mavenEnv
+		host, port string
+	}{
+		{evalEnv("3.9.9", nil), `"config.example.com"`, "'8443'"},
+		{evalEnv("3.10.3", nil), `"config.example.com"`, "'8443'"},
+		{wrapper, `"config.example.com"`, "'8443'"},
+		{windows, "config.example.com", "8443"},
+	} {
+		got := mavenJVMProperties(dir, tc.env)
+		if got["https.proxyHost"].value != tc.host || got["https.proxyPort"].value != tc.port {
+			t.Errorf("%s (wrapper %v, %s): %q", tc.env.version, tc.env.config, tc.env.goos, got)
+		}
+	}
+}
+
+// exit in a file that ~/.mavenrc sources ends the mvn script, Maven never
+// starts, and nothing after it runs (3.9.9 under sh and dash printed
+// nothing); so does exit in a system rc file, before ~/.mavenrc. exec with
+// redirections only goes on (the scripts of 3.9.9 and rc-7 under sh and
+// dash gave java the value of a later $(...)) (#188).
+func TestMavenrcExitAndExec(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	for _, tc := range []struct {
+		name, rc string
+		files    map[string]string
+		warn     string
+	}{
+		{name: "exit in a sourced file", rc: ". ~/.s\nMAVEN_OPTS=\"-Dx.password=$(printf after)\"\n", files: map[string]string{".s": "A=1\nexit 0\n"}},
+		{name: "exec of a command in a sourced file", rc: ". ~/.s\nMAVEN_OPTS=\"-Dx.password=$(printf after)\"\n", files: map[string]string{".s": "exec java -version\n"}},
+		{name: "exec with redirections", rc: "exec 3>/dev/null 2> /dev/null # quiet\nMAVEN_OPTS=\"-Dx.password=$(printf v)\"\n", warn: "~/.mavenrc line 2 may set MAVEN_OPTS"},
+	} {
+		env, _, project := rcEvalEnv(t, "3.9.9", tc.rc, tc.files)
+		got := env.unmaskedSecrets(project)
+		if tc.warn == "" && len(got) != 0 || tc.warn != "" && (len(got) != 1 || !strings.HasPrefix(got[0], tc.warn)) {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+	// exit in a system file: ~/.mavenrc is not read.
+	_, home, _ := rcEvalEnv(t, "3.9.9", "MAVEN_ARGS=-B\n", nil)
+	sys := filepath.Join(t.TempDir(), "mavenrc")
+	writeFiles(t, filepath.Dir(sys), map[string]string{"mavenrc": "exit 0\n"})
+	mavenrcSystemFiles = func(string) []string { return []string{sys} }
+	rc := readMavenrc(env(map[string]string{"HOME": home}), "linux")
+	if _, ok := rc.vars["MAVEN_ARGS"]; ok || !rc.ended {
+		t.Errorf("%q", rc.vars)
+	}
+	for line, want := range map[string]bool{"exec": true, "exec 3>/dev/null": true, "exec 2> log >&1": true, "exec <&-": true, "exec java": false, "exec 2>": false, "exit": false} {
+		if got := shellRedirectsOnly(line); got != want {
+			t.Errorf("%s: %v", line, got)
 		}
 	}
 }
