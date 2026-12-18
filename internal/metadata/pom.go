@@ -138,7 +138,7 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		resp, _, err := c.get(ctx, repo, repo == configured, u)
+		resp, hint, err := c.get(ctx, repo, repo == configured, u)
 		<-c.slots
 		if err != nil {
 			return nil, errors.New("POM request failed: " + redactURLs(err.Error()))
@@ -151,7 +151,7 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 			return nil, nil
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("POM request returned HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("POM request returned HTTP %d%s", resp.StatusCode, hint)
 		}
 		body = resp.Body
 	default:

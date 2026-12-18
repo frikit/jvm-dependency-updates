@@ -3398,7 +3398,15 @@ for these tools: the lookup fails. Nor does it follow one whose
 from a repository written so (`HTTP://repo.example/`): coursier compares
 both, as written, with `http://` and `https://` (every version from 2.1.0
 to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
-server), and takes the 3xx as the answer. sbt sends none
+server), and takes the 3xx as the answer. jvmup reports that 3xx with the
+reason (`metadata request returned HTTP 302 (redirect not followed:
+coursier follows none from https to http)`). coursier never sends the
+userinfo of a `Location` (`https://token@repo.example/...`), not even
+after a 401 (observed with scala-cli 1.20.0), and neither does jvmup for
+these tools; for the other tools jvmup sends it as Basic authentication
+with the request the redirect leads to (Maven 3.10.3 and Gradle 9.9.4 send
+it only after a 401). Either way it is masked in all output
+([secrets jvmup knows](#secrets-jvmup-knows)). sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
 with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
@@ -3667,7 +3675,8 @@ they are). It reads them before the build tool runs:
 and, once the build is read, the build's own credentials (also a user
 without a password) and the userinfo and query credentials of its
 repository URLs; and, at each lookup, the user and password it sends,
-whatever their sources (`JVMUP_REPO_<ID>_USERNAME` alone, for one). Gradle's, sbt's and
+whatever their sources (`JVMUP_REPO_<ID>_USERNAME` alone, for one),
+and the userinfo of any redirect's `Location` ([redirects](#redirects)). Gradle's, sbt's and
 Mill's output with `-v` is held until jvmup has read the credentials the
 tool resolved for the build's repositories and the proxy passwords of its
 JVM (for `jvmup export` too, whose model keeps none of them), then passed
