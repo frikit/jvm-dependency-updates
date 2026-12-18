@@ -37,7 +37,10 @@ type exportModule struct {
 	// RefusedRepository fails the resolution of every dependency of the
 	// project (markUnresolvable).
 	RefusedRepository *refusedRepository `json:"refusedRepository"`
-	Dependencies      []struct {
+	// FailingRepositories are the repositories of the project's own list
+	// that Gradle fails every request to (scopeFailingRepositories).
+	FailingRepositories []failingRepository `json:"failingRepositories"`
+	Dependencies        []struct {
 		// SourceSetScope marks a dependency in a configuration of a Java or
 		// Kotlin source set (implementation, testImplementation, ...).
 		SourceSetScope bool `json:"sourceSetScope"`

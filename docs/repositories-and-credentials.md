@@ -1127,7 +1127,15 @@ nothing:
   nothing to such a repository either, and its lookups fail with the
   reason, unless `JVMUP_REPO_<ID>_*` is set. Without an
   `HttpHeaderAuthentication`, an empty name is held and not sent, as any
-  other header.
+  other header. For the repositories projects resolve their dependencies
+  through, only the projects whose own repository list holds the failing
+  one count: another project that declares a repository of the same name
+  and URL without the failure is looked up there with its own credentials,
+  as Gradle resolves it alone or before the failing one. After the failing
+  one, Gradle 9.9.4 fails it too, with no request ("Repository corp is
+  disabled due to earlier error"), while Gradle 8.5 still resolves it
+  (observed through a logging server). A plugin or buildscript repository's
+  failure counts for every repository of its name and URL.
 * Gradle refuses a repository's `authentication { }` when it first
   resolves through it, and then fails the whole resolution, before any
   request, also to the repositories listed before it: a scheme without

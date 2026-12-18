@@ -21,6 +21,8 @@ import (
 // in a form jvmup cannot send (failReasons, resolutionFails). Schemes are
 // those of the repository's authentication { } (basic, digest, header), for
 // a username and password and for a failure of its authentication { }.
+// Library marks a failure of a repository the projects resolve their
+// dependencies through, which counts per project (scopeFailingRepositories).
 type repoCredential struct {
 	ID          string   `json:"id"`
 	URL         string   `json:"url"`
@@ -31,6 +33,7 @@ type repoCredential struct {
 	Unsent      bool     `json:"unsent"`
 	Fails       string   `json:"fails"`
 	Schemes     []string `json:"schemes"`
+	Library     bool     `json:"library"`
 }
 
 // failReasons are the reasons the init script gives for a repository
@@ -252,13 +255,16 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	conflict := map[key]bool{}
 	for _, e := range entries {
 		fails, resolution, known := failReason(e)
-		if !known || resolution {
+		if !known || resolution || fails != "" && e.Library {
 			// A reason this jvmup does not know: the entry says nothing
 			// else. A refused authentication { } leaves the dependencies of
 			// the projects that resolve through the repository unchecked
 			// (markUnresolvable) and nothing else: another project may
 			// declare a repository of the same name and URL without it, and
-			// resolve through that one with its own credentials.
+			// resolve through that one with its own credentials. So does a
+			// library repository Gradle fails every request to: it fails
+			// the lookups of the projects whose own list holds it
+			// (scopeFailingRepositories, scopedFailures).
 			continue
 		}
 		if e.Username == "" && e.HeaderName == "" && !e.Unsent && fails == "" || e.URL == "" {
@@ -336,7 +342,65 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 			}
 		}
 	}
-	return creds, slices.Compact(warnings)
+	return append(creds, scopedFailures(p)...), slices.Compact(warnings)
+}
+
+// failScope is the prefix of the model.Repository Scope of a library
+// repository Gradle fails every request to, for the projects whose own list
+// holds it, followed by the reason's code (failReasons).
+const failScope = "gradle-fails:"
+
+// scopeFailingRepositories gives the repositories of the modules of one
+// build's export p that Gradle fails every request to, as the init script
+// reports them with each project (extras, by module), a scope of their own:
+// their lookups fail for those projects (scopedFailures), while another
+// project's repository of the same name and URL, declared without the
+// failure, is looked up with its own credentials. Gradle 8.5 resolves that
+// one whatever the order; Gradle 9.9.4 when it resolves it alone or before
+// the failing one, and fails it with no request after, as it disables the
+// repository for the rest of the build (observed through a logging server).
+// Nested builds are scoped per export, before they are merged.
+func scopeFailingRepositories(p *model.Project, extras *exportExtras) {
+	for mi := range p.Modules {
+		if mi >= len(extras.Modules) {
+			break
+		}
+		for _, f := range extras.Modules[mi].FailingRepositories {
+			if _, known := failReasons[f.Fails]; !known {
+				continue
+			}
+			for ri := range p.Modules[mi].Repositories {
+				r := &p.Modules[mi].Repositories[ri]
+				if r.ID == f.Repository && normURL(r.URL) == normURL(f.URL) && r.Scope == "" {
+					r.Scope = failScope + f.Fails
+				}
+			}
+		}
+	}
+}
+
+// scopedFailures are the credentials that make the lookups of the
+// repositories scopeFailingRepositories scoped fail with the reason, one
+// per repository name, scope and URL.
+func scopedFailures(p *model.Project) []model.Credential {
+	var creds []model.Credential
+	for _, m := range p.Modules {
+		for _, r := range m.Repositories {
+			code, ok := strings.CutPrefix(r.Scope, failScope)
+			if !ok {
+				continue
+			}
+			u := normURL(r.URL)
+			if slices.ContainsFunc(creds, func(c model.Credential) bool {
+				return c.RepositoryID == r.ID && c.RepositoryScope == r.Scope && c.RepositoryURL == u
+			}) {
+				continue
+			}
+			creds = append(creds, model.Credential{RepositoryID: r.ID, RepositoryScope: r.Scope, RepositoryURL: u, Host: host(u),
+				Fails: failReasons[code], Source: "Gradle's credentials for repository " + r.ID})
+		}
+	}
+	return creds
 }
 
 func normURL(u string) string { return strings.TrimRight(u, "/") }
@@ -467,4 +531,14 @@ func markUnresolvable(p *model.Project, extras *exportExtras) {
 			d.UncheckedReason = reason
 		}
 	}
+}
+
+// failingRepository is a repository of a project's own list that Gradle
+// fails every request to, as the init script reports it with the project
+// (failingRepositories in the script): its name, URL and the reason's code
+// (failReasons).
+type failingRepository struct {
+	Repository string `json:"repository"`
+	URL        string `json:"url"`
+	Fails      string `json:"fails"`
 }
