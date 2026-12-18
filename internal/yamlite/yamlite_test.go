@@ -403,6 +403,14 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 		{name: "comment after a flow item", in: "[x # c\n , y]\n", want: "[x@1 y@1]"},
 		{name: "':' after a scalar over lines", in: "-}\n\n|: \nb\n", want: "error: a ':' after a scalar over lines"},
 		{name: "':' in a scalar over lines", in: "x\n\n|:b\n", want: "x\n|:b@1"},
+		// Review of #152.
+		{name: "comment less indented than a block scalar", in: "a: |\n    x\n  # c\nb: [y]\n", want: "{a@1=\"x\\n\"@1 b@4=[y@4]@4}"},
+		{name: "text less indented than a block scalar", in: "a: |\n    x\n  y\n", want: "error: block scalar line is less indented"},
+		{name: "a list item after a tab on a key's line", in: "a: -\tx\n", want: "error: a list item cannot start"},
+		{name: "an explicit key after a tab on a key's line", in: "a: ?\tx\n", want: "error: an explicit key where a value was expected"},
+		{name: "tab before a flow line", in: "[-Dname=one\n  \ttwo]\n", lib: "[-Dname=one two@1]"},
+		{name: "comment after a quoted scalar on the document start", in: "--- \"a # b\"#c\n", want: "\"a # b\"@1"},
+		{name: "comment after a block scalar header on the document start", in: "--- |#c\n x\n", lib: "\"x\\n\"@1", plain: "error: bad block scalar header"},
 		// The simple-key limits, in characters without LibYAML.
 		{name: "key and ':' on different lines", in: "k: [a, b\nk: a b\n]\n", want: "error: a key and its ':' on different lines"},
 		{name: "long key in characters", in: strings.Repeat("é", 1024) + ": x\n", lib: "error: within 1024 bytes", plain: "{" + strings.Repeat("é", 1024) + "@1=x@1}"},

@@ -203,6 +203,17 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		num := nums[i]
 		body := strings.TrimLeft(raw, " ")
 		indent := len(raw) - len(body)
+		docStart := indent == 0 && (body == "---" || strings.HasPrefix(body, "--- ") || strings.HasPrefix(body, "---\t"))
+		if docStart {
+			if started || len(lines) > 0 {
+				return nil, &Error{num, "multiple documents are not supported"}
+			}
+			started = true
+			// The node on the line starts after the marker: its comments
+			// and quotes are read from there.
+			body = strings.TrimLeft(body[3:], " \t")
+			raws[i] = body
+		}
 		text, cmt := stripComment(body, o.LibYAML)
 		text = strings.TrimRight(text, " \t")
 		if text == "" {
@@ -211,15 +222,6 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		dir := indent == 0 && strings.HasPrefix(text, "%")
 		if dir && (ended || !started && len(lines) == 0) {
 			return nil, &Error{num, "directives are not supported"}
-		}
-		if indent == 0 && (text == "---" || strings.HasPrefix(text, "--- ")) {
-			if started || len(lines) > 0 {
-				return nil, &Error{num, "multiple documents are not supported"}
-			}
-			started = true
-			if text = strings.TrimSpace(text[3:]); text == "" {
-				continue
-			}
 		}
 		if indent == 0 && text == "..." {
 			ended = true
@@ -498,8 +500,11 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		if tooLong(l.text[:keyColon(l.text)], p.libyaml) {
 			return nil, &Error{l.num, keyTooLongMsg(p.libyaml)}
 		}
-		if isItem(rest) {
+		if isItem(rest) || strings.HasPrefix(rest, "-\t") {
 			return nil, &Error{l.num, "a list item cannot start on the line of its key"}
+		}
+		if strings.HasPrefix(rest, "?\t") {
+			return nil, &Error{l.num, "an explicit key where a value was expected"}
 		}
 		quoted := l.text[0] == '"' || l.text[0] == '\''
 		if seen[key] && !p.dupes {
@@ -723,7 +728,12 @@ func (p *parser) flowLines(num int, text string) (*Node, error) {
 		}
 		breaks = append(breaks, b.Len())
 		b.WriteString(p.fold(idx, l.idx))
-		cur, idx = strings.TrimLeft(p.raw[l.idx], " "), l.idx
+		blanks := " "
+		if p.libyaml {
+			// libyaml skips the tabs a line starts with too.
+			blanks = " \t"
+		}
+		cur, idx = strings.TrimLeft(p.raw[l.idx], blanks), l.idx
 		sc.newLine()
 		p.pos++
 	}
@@ -1418,7 +1428,8 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 			if err := tab(i, sp); err != nil {
 				return nil, err
 			}
-			if sp > indent {
+			if sp > indent && raw[sp] != '#' {
+				// A comment ends the scalar there.
 				return nil, &Error{p.nums[i], "block scalar line is less indented than its first line"}
 			}
 			break
