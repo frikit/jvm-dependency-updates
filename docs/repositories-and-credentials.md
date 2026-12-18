@@ -1810,14 +1810,21 @@ they are). It reads them before the build tool runs:
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
+* of every one of these credentials that has a user and no password (a
+  `settings.xml` server or proxy with an empty `<password>`, an inline
+  coursier `host user:`, an empty `.password` in `credentials.properties`,
+  scala-cli's `"password": "value:"`, a `~/.netrc` `login` without a
+  `password`), the user, which is then a token;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
   which sbt adds to every project, and of the files that
   `Credentials(Path.userHome / ...)`, `Credentials(file("..."))` or
   `Credentials(new File("..."))` in the build definition name;
 
-and, once the build is read, the build's own credentials and the
-userinfo and query credentials of its repository URLs. Gradle's, sbt's and
+and, once the build is read, the build's own credentials (also a user
+without a password) and the userinfo and query credentials of its
+repository URLs; and, at each lookup, the user and password it sends,
+whatever their sources (`JVMUP_REPO_<ID>_USERNAME` alone, for one). Gradle's, sbt's and
 Mill's output with `-v` is held until jvmup has read the credentials the
 tool resolved for the build's repositories and the proxy passwords of its
 JVM (for `jvmup export` too, whose model keeps none of them), then passed

@@ -61,9 +61,8 @@ func (s *settings) registerSecrets() {
 			// Ignored, and named in messages as written.
 			continue
 		}
-		if v.Password != "" {
-			redact.Credentials(v.Username, v.Password)
-		}
+		// A user without a password, too: a token given as the user (#135).
+		redact.Credentials(v.Username, v.Password)
 		for _, h := range [][]headerProperty{v.HTTPHeaders, v.WagonAll, v.WagonGet} {
 			for _, p := range h {
 				redact.Secret(p.Value)
@@ -74,15 +73,11 @@ func (s *settings) registerSecrets() {
 		}
 	}
 	for _, p := range s.Proxies {
-		if p.Password != "" {
-			redact.Credentials(p.Username, p.Password)
-		}
+		redact.Credentials(p.Username, p.Password)
 	}
 	s.registerHeldSecrets()
 	for _, h := range slices.Concat(slices.Collect(maps.Values(s.hosts)), slices.Collect(maps.Values(s.hostsExact))) {
-		if h.Password != "" {
-			redact.Credentials(h.Username, h.Password)
-		}
+		redact.Credentials(h.Username, h.Password)
 	}
 	for name, p := range s.gradle {
 		redact.Property(name, p.value)
@@ -151,17 +146,15 @@ func projectSecrets(dir string) {
 func (s *settings) registerHeldSecrets() {
 	// Also the entries the tool does not send: sbt's coursier entries, and
 	// an inline value its coursier ignores (#104).
+	// A user without a password too (host user: inline, an empty
+	// .password, scala-cli's "value:"): a token given as the user (#135).
 	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.sbtCoursier, s.ignoredCoursier) {
-		if c.password != "" {
-			redact.Credentials(c.username, c.password)
-		}
+		redact.Credentials(c.username, c.password)
 	}
 	for _, e := range s.netrcResolver {
-		if e.Password != "" {
-			redact.Credentials(e.Login, e.Password)
-			if e.Account != "" {
-				redact.Credentials(e.Account, e.Password)
-			}
+		redact.Credentials(e.Login, e.Password)
+		if e.Account != "" && e.Password != "" {
+			redact.Credentials(e.Account, e.Password)
 		}
 	}
 }
@@ -175,17 +168,13 @@ func registerNetrcSecrets(path string) {
 	}
 	entries, _ := netrc.ParseStarlark(text)
 	for _, e := range entries {
-		if e.Password != "" {
-			redact.Credentials(e.Login, e.Password)
-		}
+		redact.Credentials(e.Login, e.Password)
 	}
 	machines, _, _ := netrc.ParseJava(text)
 	for _, e := range machines {
-		if e.Password != "" {
-			redact.Credentials(e.Login, e.Password)
-			if e.Account != "" {
-				redact.Credentials(e.Account, e.Password)
-			}
+		redact.Credentials(e.Login, e.Password)
+		if e.Account != "" && e.Password != "" {
+			redact.Credentials(e.Account, e.Password)
 		}
 	}
 	words := strings.Fields(text)

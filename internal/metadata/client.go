@@ -330,6 +330,7 @@ func (c *Client) init() {
 				markSent(req.Context())
 				return w.authorize(req, sent, c.http2(req.URL))
 			} else if cc, ok := c.settings.coursierFor(req.URL, ""); ok && !c.settings.noMavenSettings(repo) && !c.settings.coursierHeld && !scopeOf(req.Context()).mixed {
+				redact.Credentials(cc.Username, cc.Password)
 				req.Header.Set("Authorization", w.basicAuth(cc.Username, cc.Password))
 				markSent(req.Context())
 			} else {
@@ -806,6 +807,7 @@ func (c *Client) proxyAuthorization(ctx context.Context, scheme string) string {
 	}
 	d := rt.http
 	pass, _ := d.proxy.User.Password()
+	redact.Credentials(d.proxy.User.Username(), pass)
 	_, utf8 := c.proxyUTF8.Load(c.proxyCharsetKey(scheme, d.proxy.Host))
 	return c.requestWire(ctx).proxyAuth(d.proxy.User.Username(), pass, utf8)
 }
@@ -1280,10 +1282,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	ctx = context.WithValue(ctx, repoCredentialsKey{}, has)
 	// The pair sent, whatever its sources (JVMUP_REPO_<ID>_PASSWORD with
-	// a user from settings.xml), is masked in all output, as Basic too.
-	if cred.Password != "" {
-		redact.Credentials(cred.Username, cred.Password)
-	}
+	// a user from settings.xml), is masked in all output, as Basic too;
+	// a user without a password is masked itself (a token) (#135).
+	redact.Credentials(cred.Username, cred.Password)
 	if c.coursierLoop(repo) {
 		resp, cred, note, err = c.coursierHops(ctx, w, u, writtenScheme(repo.URL, u), cred, note, sc)
 		if err != nil {
@@ -1468,9 +1469,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				if cred, ok = c.settings.resolverNetrc(at); !ok {
 					break
 				}
-				if cred.Password != "" {
-					redact.Credentials(cred.Username, cred.Password)
-				}
+				redact.Credentials(cred.Username, cred.Password)
 			} else if cred.netrcHost && !c.netrcBound(repoURL, at) {
 				note = c.netrcUnboundNote(repoURL, at)
 				cred = server{}
@@ -1639,9 +1638,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		if auth.sends() && !auth.optional && (auth.realm == "" || realmKnown && auth.realm == realm) {
 			sent = auth
 		}
-		if sent.Password != "" {
-			redact.Credentials(sent.Username, sent.Password)
-		}
+		redact.Credentials(sent.Username, sent.Password)
 		if resp, err = c.send(ctx, w, u, sent); err != nil {
 			return nil, server{}, "", err
 		}
@@ -1789,6 +1786,9 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 		return nil, errors.New("invalid request")
 	}
 	req.Header.Set("User-Agent", "jvmup")
+	// Whatever path chose them, the credentials a request sends are masked
+	// in all output: the password, or the user sent without one (#135).
+	redact.Credentials(cred.Username, cred.Password)
 	if err := w.authorize(req, cred, h2); err != nil {
 		return nil, err
 	}
