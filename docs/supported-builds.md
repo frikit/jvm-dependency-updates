@@ -133,7 +133,9 @@ Names are looked up as Scala and sbt bind them:
   the imports sbt adds to every `.sbt` file: `sbt._`, `Keys._`,
   `sbt.nio.Keys._`, sbt 2's `sbt.BareBuildSyntax._`) may bring the same name, and Scala binds it to the
   library's where that has precedence. jvmup follows no version through
-  such a name: with sbt 2 (Scala 3), the wildcard hides a top-level object
+  such a name (nor through a bare `PlayVersion` that `import play.core._`
+  brings, where such a wildcard of an inner scope may hide it): with sbt 2
+  (Scala 3), the wildcard hides a top-level object
   or definition of another file (of the empty package or the file's own:
   `object Versions` in `project/Versions.scala`, `Versions.pekko` after
   `import com.example.lib._` in `build.sbt`); with sbt 1 (Scala 2.12)
@@ -156,9 +158,10 @@ Names are looked up as Scala and sbt bind them:
   (Scala 3), the lines indented deeper after its `=`. Its `val`s are not
   the object's. sbt 1 (Scala 2.12) has no indented bodies: a
   deeper-indented line after the value is a statement of its own, a
-  member of the object or a setting of the `.sbt` file (observed with sbt
-  1.11.7 and 2.1.1). The meta-build's Scala version tells them apart, else
-  sbt's;
+  member of the object or a setting of the `.sbt` file, unless the value
+  goes on (`if (...)` then its branches, `else`, `try`, `catch`; observed
+  with sbt 1.11.7 and 2.1.1). Each build's meta-build Scala version tells them
+  apart, else sbt's;
 * imports hold in the block they are in, after them; sbt applies a `.sbt`
   file's top-level imports to all of it. The `val`s of a `.sbt` file are
   that file's only (observed with sbt 1.11.7 and 2.1.1);
@@ -182,8 +185,8 @@ gives them (observed with sbt 1.11.7 and 2.1.1):
   `lazy val` named as a project that has no other definition, made by a
   helper: of type `Project`, with `project` or `Project` in its value, or
   a call with the project's id first, as in
-  `lazy val web = module("web")`; not `lazy val web = Seq(...)`, which sbt
-  does not take for a project). It counts
+  `lazy val web = module("web")`; not `lazy val web = Seq(...)` or
+  `Seq("web")`, which sbt does not take for a project). It counts
   for every project when one of those statements does, or one names the
   build or another project's scope (a `val` too), or when jvmup
   finds no definition of a project of the build in the `.sbt` files (one

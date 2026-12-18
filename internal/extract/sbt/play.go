@@ -177,13 +177,8 @@ scan:
 		case interpolated && c == '$' && j+1 < len(src) && src[j+1] == '$':
 			j += 2
 		case interpolated && c == '$' && j+1 < len(src) && src[j+1] == '{':
-			k := codeEnd(src, j+2)
-			inner := src[j+2 : k]
-			// The code of a block keeps its offsets: one with a comment
-			// (which scalaSource shortens) is left blank.
-			if code := scalaSource(inner, blankPlain); len(code) == len(inner) {
-				parts = append(parts, part{j + 2, code})
-			}
+			k, code := interpolationCode(src, j+2)
+			parts = append(parts, part{j + 2, code})
 			j = k + 1
 		case interpolated && c == '$':
 			name, k := ident(src, j+1)
@@ -207,28 +202,67 @@ scan:
 	return end, string(out)
 }
 
-// codeEnd returns the offset of the '}' that closes the block of an
-// interpolation, whose code starts at src[i]; len(src) when none does.
-func codeEnd(src string, i int) int {
+// interpolationCode reads the code of an interpolation's ${...}, which
+// starts at src[i]. It returns the offset of the '}' that closes it
+// (len(src) when none does) and the code as blankPlain has it, at the same
+// offsets: its literals blanked (an interpolated string's code kept) and
+// its comments blanked whole. Each string inside is read once.
+func interpolationCode(src string, i int) (int, string) {
+	var b strings.Builder
+	spaces := func(n int) { b.WriteString(strings.Repeat(" ", n)) }
 	depth := 1
 	for i < len(src) {
 		switch {
 		case src[i] == '"':
-			i, _ = stringLiteral(src, i)
+			end, code := stringLiteral(src, i)
+			if interpolatedAt(src, i) {
+				b.WriteString(code)
+			} else {
+				b.WriteString(blank(src[i:end]))
+			}
+			i = end
 			continue
 		case charLiteralAt(src, i):
-			i = charLiteralEnd(src, i)
+			end := charLiteralEnd(src, i)
+			b.WriteString(blank(src[i:end]))
+			i = end
+			continue
+		case strings.HasPrefix(src[i:], "//"):
+			end := strings.IndexByte(src[i:], '\n')
+			if end < 0 {
+				end = len(src) - i
+			}
+			spaces(end)
+			i += end
+			continue
+		case strings.HasPrefix(src[i:], "/*"):
+			d, j := 1, i+2
+			for j < len(src) && d > 0 {
+				switch {
+				case strings.HasPrefix(src[j:], "/*"):
+					d++
+					j += 2
+				case strings.HasPrefix(src[j:], "*/"):
+					d--
+					j += 2
+				default:
+					j++
+				}
+			}
+			spaces(j - i)
+			i = j
 			continue
 		case src[i] == '{':
 			depth++
 		case src[i] == '}':
 			if depth--; depth == 0 {
-				return i
+				return i, b.String()
 			}
 		}
+		b.WriteByte(src[i])
 		i++
 	}
-	return len(src)
+	return len(src), b.String()
 }
 
 // scalaSource returns src without its comments, its literals as mode
@@ -849,7 +883,7 @@ func sbtStatements(s string, scala3 bool) [][2]int {
 			wildcard := last == '*' && prev == '.'
 			body = body || scala3 && (last == ':' || last == '=' && strings.IndexByte("=!<>:+-*/%&|^~", prev) < 0)
 			if j == len(s) || strings.IndexByte(".%+-*/|&=<>:,", s[j]) >= 0 || !wildcard && last != 0 && strings.IndexByte("=,(.%+-*/|&<>:[{", last) >= 0 ||
-				body && lineIndent(s, j) > lineIndent(s, start) {
+				body && lineIndent(s, j) > lineIndent(s, start) || controlGoesOn(s[strings.LastIndexByte(s[:i], '\n')+1:i], s[j:]) {
 				continue
 			}
 			if strings.TrimSpace(s[start:i]) != "" {
@@ -866,6 +900,45 @@ func sbtStatements(s string, scala3 bool) [][2]int {
 		out = append(out, [2]int{start, len(s)})
 	}
 	return out
+}
+
+// continuation matches a line that goes on with the expression before it:
+// else, catch, ...
+var continuation = regexp.MustCompile(`^(?:else|catch|finally|match|yield|with|extends|do|then)\b`)
+
+// openControl matches a line that ends in a keyword after which the
+// expression goes on: else, try, ...
+var openControl = regexp.MustCompile(`\b(?:else|try|do|yield|finally|then)\s*$`)
+
+// controlHead matches the start of a condition or loop: if (, while (,
+// for ( or for {, also after else or a '}'.
+var controlHead = regexp.MustCompile(`^\s*(?:\}\s*)?(?:else\s+)?(?:if|while|for)\s*[({]`)
+
+// controlGoesOn reports whether the expression of line goes on in the
+// lines after it, rest, as Scala reads them (2 and 3): rest starts with
+// else, catch, ...; or line ends in else, try, ... or is a condition or
+// loop head whose body is on the next line (if (enabled)).
+func controlGoesOn(line, rest string) bool {
+	if continuation.MatchString(rest) || openControl.MatchString(line) {
+		return true
+	}
+	m := controlHead.FindStringIndex(line)
+	if m == nil {
+		return false
+	}
+	// The head ends where its bracket closes: nothing may follow it.
+	depth := 0
+	for k := m[1] - 1; k < len(line); k++ {
+		switch line[k] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth--; depth == 0 {
+				return strings.TrimSpace(line[k+1:]) == ""
+			}
+		}
+	}
+	return false
 }
 
 // projectDef matches a statement that defines a project: lazy val core =
@@ -909,8 +982,17 @@ func mayDefine(f *playFile, at int, text, id string) bool {
 	if projectWord.MatchString(text[m[1]:]) {
 		return true
 	}
-	call := regexp.MustCompile(`^\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*\s*\(\s*"` + regexp.QuoteMeta(id) + `"`)
-	return call.MatchString(f.lits[at+m[1]:])
+	call := regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\(\s*"` + regexp.QuoteMeta(id) + `"`)
+	c := call.FindStringSubmatch(f.lits[at+m[1]:])
+	return c != nil && !slices.Contains(notProjects, spaces.ReplaceAllString(c[1], ""))
+}
+
+// notProjects are calls that make no project, though their first argument
+// is a project's id: collections, files, keys.
+var notProjects = []string{
+	"Seq", "List", "Vector", "Set", "Map", "Array", "Option", "Some", "Iterator",
+	"file", "url", "uri", "settingKey", "taskKey", "inputKey", "SettingKey", "TaskKey", "InputKey",
+	"scala.collection.immutable.Seq", "scala.Seq", "LocalProject", "ProjectRef", "RootProject",
 }
 
 // projectDefID returns the id of the project that text, a statement of
@@ -1262,6 +1344,35 @@ func (s *playSrc) isPlay(qual []string) bool {
 	return true
 }
 
+// playAt reports whether the path qual, at offset at of file f, names
+// Play's PlayVersion (isPlay, through the first n import clauses), unless
+// it is the bare name PlayVersion that a wildcard import (import
+// play.core._) brings and a library's wildcard of an inner scope may hide
+// (objectPaths).
+func (s *playSrc) playAt(f, at int, qual []string, n int) bool {
+	file := &s.files[f]
+	if u := file.unalias(at, qual, n); !s.isPlay(u) {
+		return false
+	} else if !slices.Equal(u, []string{"PlayVersion"}) {
+		return true
+	}
+	libs := s.libraries(f, at, "PlayVersion", n)
+	for _, k := range file.visible(at, n) {
+		c := file.imports[k]
+		if !c.wildcard || c.selected["PlayVersion"] || !file.inner(libs, c.block) {
+			continue
+		}
+		q := file.unalias(c.at, c.qual, k)
+		if len(q) > 0 && q[0] == "_root_" {
+			q = q[1:]
+		}
+		if slices.Equal(q, []string{"play", "core"}) {
+			return false
+		}
+	}
+	return true
+}
+
 // unalias returns qual with its first name replaced by the path that a
 // visible import of that name (among the first n clauses of the file)
 // gives it, itself unaliased: PV.x after import play.core.{PlayVersion =>
@@ -1468,7 +1579,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	if len(segs) > 1 {
 		qual := segs[:len(segs)-1]
 		// Play's object, also imported or renamed.
-		if s.isPlay(file.unalias(at, qual, all)) {
+		if s.playAt(f, at, qual, all) {
 			_, ok := s.constants[name]
 			return name, ok
 		}
@@ -1494,7 +1605,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		c := file.imports[k]
 		if from, ok := c.names[name]; ok {
 			named = true
-			if s.isPlay(file.unalias(c.at, c.qual, k)) {
+			if s.playAt(f, c.at, c.qual, k) {
 				cands = append(cands, playCand{constant: from, def: -1})
 			} else {
 				cands = append(cands, s.members(f, s.clausePaths(f, k), from)...)
@@ -1514,7 +1625,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 			continue
 		}
 		n := len(cands)
-		if s.isPlay(file.unalias(c.at, c.qual, k)) {
+		if s.playAt(f, c.at, c.qual, k) {
 			if _, ok := s.constants[name]; ok {
 				cands = append(cands, playCand{constant: name, def: -1})
 			}
@@ -1549,20 +1660,21 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	return s.agree(cands)
 }
 
-// isScala3 reports whether the build definition is Scala 3: the meta-build's
+// isScala3 reports whether a build definition is Scala 3: its meta-build's
 // Scala version, else sbt's (sbt 2 builds on Scala 3). Without either it is
 // read as Scala 3.
-func isScala3(raw *rawExport) bool {
-	if v := raw.Meta.ScalaVersion; v != "" {
+func isScala3(meta *rawMeta, sbtVersion string) bool {
+	if v := meta.ScalaVersion; v != "" {
 		return !strings.HasPrefix(v, "2.")
 	}
-	return !strings.HasPrefix(raw.SbtVersion, "0.") && !strings.HasPrefix(raw.SbtVersion, "1.")
+	return !strings.HasPrefix(sbtVersion, "0.") && !strings.HasPrefix(sbtVersion, "1.")
 }
 
 // newPlaySrc reads sources, the definition of the build based in base whose
-// projects are modules (indexes of raw's), for Play's constants.
-func newPlaySrc(constants map[string]string, sources []playSource, raw *rawExport, modules []int, base string) *playSrc {
-	src := &playSrc{constants: constants, scala3: isScala3(raw)}
+// projects are modules (indexes of raw's) and whose meta-build is meta, for
+// Play's constants.
+func newPlaySrc(constants map[string]string, sources []playSource, raw *rawExport, meta *rawMeta, modules []int, base string) *playSrc {
+	src := &playSrc{constants: constants, scala3: isScala3(meta, raw.SbtVersion)}
 	for _, s := range sources {
 		src.files = append(src.files, newPlayFile(s, src.scala3))
 	}
@@ -1669,7 +1781,7 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 		}
 	}
 	slices.Sort(names)
-	src := newPlaySrc(constants, sources, raw, modules, b.base)
+	src := newPlaySrc(constants, sources, raw, b.meta, modules, b.base)
 	plugin := playPlugin(b.meta)
 	owner := func(n string) string {
 		if plugin != "" {
