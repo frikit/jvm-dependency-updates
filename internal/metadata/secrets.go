@@ -141,7 +141,7 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 			case !redact.SecretName(d.name):
 				continue
 			case d.from == fromJVMConfig && m.configUnread:
-				w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which may give -D%s a value jvmup does not read there (jvmup does not follow that file when the script would pass it through echo with a backslash, give echo a word such as -n, or stop on an unterminated quote; a value of letters, digits and -_.,:/@%%+=^ only, it reads): jvmup cannot mask that value in Maven's output; to have it masked, set the option in MAVEN_OPTS with the value in an exported variable", e.version, d.from, d.name)
+				w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which may give -D%s a value jvmup does not read there (jvmup does not follow that file when the script would pass it through echo with a backslash escape echo reads, such as \\t, give echo a word such as -n, or stop on an unterminated quote; a value of letters, digits and -_.,:/@%%+=^ only, it reads): jvmup cannot mask that value in Maven's output; to have it masked, set the option in MAVEN_OPTS with the value in an exported variable", e.version, d.from, d.name)
 			case d.doubt && e.rc != nil && e.rc.anyWhere != "":
 				w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives -D%s the value of a variable that %s may set in a way jvmup does not read: jvmup masks the value it reads, but if that line gives the variable another value, jvmup cannot mask that one in Maven's output", e.version, d.from, d.name, e.rc.anyWhere)
 			default:

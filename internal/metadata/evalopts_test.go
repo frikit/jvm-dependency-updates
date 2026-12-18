@@ -168,7 +168,7 @@ func TestMavenUnmaskedSecrets(t *testing.T) {
 		{name: "MAVEN_OPTS", vars: map[string]string{"MAVEN_OPTS": `-Dx.password=$(printf dummy-164)`}, want: [][2]string{{"x.password", "MAVEN_OPTS"}}},
 		{name: "MAVEN_DEBUG_OPTS", vars: map[string]string{"MAVEN_DEBUG_OPTS": `-Dx.passwd=$(printf dummy-164)`}, want: [][2]string{{"x.passwd", "MAVEN_DEBUG_OPTS"}}},
 		{name: ".mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk=1\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}}},
-		{name: ".mvn/jvm.config jvmup does not follow", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk='1\\2'\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}, {"l.token", ".mvn/jvm.config"}}},
+		{name: ".mvn/jvm.config jvmup does not follow", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk='1\\t2'\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}, {"l.token", ".mvn/jvm.config"}}},
 		{name: "a name jvmup cannot evaluate", vars: map[string]string{"MAVEN_ARGS": `-D$(printf a.password)=dummy-164`}, want: [][2]string{{"?", "MAVEN_ARGS"}}},
 		{name: "the same option twice", vars: map[string]string{"MAVEN_ARGS": `-Drepo.password=$(printf dummy-164) -Drepo.password=$(printf dummy-164)`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
 		// jvmup knows these values, or they are no secrets.
@@ -363,8 +363,9 @@ func TestEvalRCVariablesInSettingsPath(t *testing.T) {
 // reads the rest as shell words (rc-5 under macOS's sh and dash gave java
 // -Drepo.password=ab&cdef164 for -Drepo.password=ab\&cdef164, -Dk.secret=abcdef
 // for -Dk.secret=abcdef#ghi164, nothing for # -Dold.password=$(printf c), and
-// a value of plain characters as written): jvmup masks what is left of a
-// plain value, and warns for any other (#164).
+// a value of plain characters as written): jvmup masks the values the eval
+// gives (#164, #177). Of a file it does not follow (an escape echo reads,
+// \t), it masks what is left of a plain value, and warns for any other.
 func TestJVMConfigUnderEval(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("mvn.cmd does not eval")
@@ -374,6 +375,15 @@ func TestJVMConfigUnderEval(t *testing.T) {
 	config := "-Drepo.password=ab\\&cdef164\n-Dk.secret=abcdef#ghi164\n# -Dold.password=$(printf commented)\r\n-Dplain.token=Plain-1.2_x:y/z@w%v+u=t^s\n"
 	env, home, project := rcEvalEnv(t, "4.0.0-rc-5", "", nil)
 	writeFiles(t, project, map[string]string{".mvn/jvm.config": config})
+	if got := env.unmaskedSecrets(project); got != nil {
+		t.Errorf("%q", got)
+	}
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+	if got := redact.Text("x ab&cdef164 abcdef Plain-1.2_x:y/z@w%v+u=t^s y"); got != "x *** *** *** y" {
+		t.Errorf("%q", got)
+	}
+	redact.ForgetSecrets()
+	writeFiles(t, project, map[string]string{".mvn/jvm.config": strings.Replace(config, "\\&", "\\t", 1)})
 	got := env.unmaskedSecrets(project)
 	if len(got) != 1 || !strings.Contains(got[0], "-Drepo.password a value jvmup does not read there") {
 		t.Errorf("%q", got)

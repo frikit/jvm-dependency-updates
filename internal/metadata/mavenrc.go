@@ -128,7 +128,7 @@ type mavenrc struct {
 	// functions are the functions the files define: a call runs a body
 	// jvmup skipped, also in a file other than the one that defines it.
 	functions map[string]bool
-	// sourced counts the files read through . or source (readSourced).
+	// sourced counts the files read through . (readSourced).
 	sourced int
 }
 
@@ -434,11 +434,11 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // jvmup does not follow (eval, source, read, set, an assignment in a
 // condition or loop, a return or exit that may not run, ...), leaves what
 // the file sets unknown (rc.unknown), with one warning for the file. A
-// line that only sources a file by a path jvmup can tell (. ~/.secrets,
-// [ -f "$HOME/x" ] && . "$HOME/x"; shellSourced) is read as that file's
-// lines, in its place (#177); another source is such a command. The lines
-// it does not read that may set a launcher's variable are kept in rc.sets
-// (#177).
+// line that only sources a file with . by a path jvmup can tell
+// (. ~/.secrets, [ -f "$HOME/x" ] && . "$HOME/x"; shellSourced) is read as
+// that file's lines, in its place (#177); another source is such a
+// command. The lines it does not read that may set a launcher's variable
+// are kept in rc.sets (#177).
 func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	if rc.maybe == nil {
 		rc.maybe, rc.certain = map[string]bool{}, map[string]bool{}
@@ -1052,10 +1052,12 @@ func MavenGetenv(dir string, l MavenLauncher, name string) string {
 	return defaultMavenEnv.forBuild(dir, l).getenv(name)
 }
 
-// shellSourceLine is a line that only sources a file: . FILE or source
-// FILE, alone or after a test that the file exists or can be read ([ -f
-// FILE ] && . FILE, test -r FILE && . FILE).
-var shellSourceLine = regexp.MustCompile(`^(?:(?:\[\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*)?(?:\.|source)\s+([^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
+// shellSourceLine is a line that only sources a file: . FILE, alone or
+// after a test that the file exists or can be read ([ -f FILE ] && . FILE,
+// test -r FILE && . FILE). Not source FILE: dash, the sh of Debian and
+// Ubuntu, has no source (it says "source: not found" and goes on), so only
+// the shell knows whether the file is read.
+var shellSourceLine = regexp.MustCompile(`^(?:(?:\[\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*)?\.\s+([^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
 
 // shellSourced reads a line of an rc file that sources a file (a line
 // shellSourceLine matches): file is the file the shell reads, "" when a
@@ -1114,10 +1116,11 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 }
 
 // readSourced reads the rc file at file, sourced from another as display,
-// in place of the line that sources it; false when it cannot be read, or
-// after 16 such files (a file that sources itself).
+// in place of the line that sources it; false when it is not a regular file
+// (a pipe would not end) or cannot be read, or after 16 such files (a file
+// that sources itself).
 func readSourced(rc *mavenrc, display, file string, lookup func(string) string) bool {
-	if rc.sourced >= 16 {
+	if info, err := os.Stat(file); rc.sourced >= 16 || err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	data, err := os.ReadFile(file)

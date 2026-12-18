@@ -460,13 +460,16 @@ ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
 skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS` or
 `JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
-not see. A line that only sources a file whose path jvmup can tell (`.
-~/.secrets`, `source "$HOME/.secrets"`, also after a test that it exists
-or can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which does nothing
-when the test fails) is read as that file's lines, in its place, up to 16
-files; a path without a `/`, which the shell looks up in `PATH`, a relative
-one, one made from a variable jvmup does not know, and a file it cannot
-read count as below.
+not see. A line that only sources a file with `.` by a path jvmup can tell
+(`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test that it exists or
+can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which does nothing when
+the test fails) is read as that file's lines, in its place, up to 16
+files; a `return` there ends only that file, as in the shell. A path
+without a `/`, which the shell looks up in `PATH`, a relative one, one
+made from a variable jvmup does not know, a file it cannot read and
+`source`, which `dash` does not have (it says `source: not found` and goes
+on, where macOS's `sh` reads the file), count as below (checked with the
+scripts of Maven 3.10.3, 4.0.0-rc-4 and rc-5 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it defines,
 uses `eval`, a `source` or `.` it does not read, `set`, `read`, `declare` and the like,
@@ -618,9 +621,10 @@ and rc-7 split each line at spaces outside quotes with
 double quotes (`'"-Dl=a b"'` gives `-Dl=a` and `b` there, `-Dl=a b` under
 rc-4 and `"-Dl=a b"` under rc-5). Each script also passes the text through
 `echo`, which reads backslash escapes differently in each shell: jvmup does
-not follow a file whose text would reach `echo` with a backslash or as a
-word such as `-n`, nor one where rc-4's `xargs` stops on an unterminated
-quote. Of such a file it reads each word as written: one of letters,
+not follow a file whose text would reach `echo` with a backslash escape it
+reads (`\b`, `\t`, `\\` and the like, or a backslash at the end; another,
+such as `\$`, reaches the `eval`) or as a word such as `-n`, nor one
+where rc-4's `xargs` stops on an unterminated quote. Of such a file it reads each word as written: one of letters,
 digits and `-_.,:/@%+=^` only as its value, any other not known, so that a
 variable it assigns is not known after it either. A `${...}` in the file
 stops the script before Maven starts on every script, written as it is;

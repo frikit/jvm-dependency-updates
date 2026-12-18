@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -23,7 +24,10 @@ func TestEvalJVMConfig(t *testing.T) {
 	}{
 		{name: "variables and quotes", config: "-Da=$HOME\n\"-Db=x y\"\n-Dc='p q'\n",
 			rc4: []string{"-Da=/home/u", "-Db=x y", "-Dc=p q"}, rc5: []string{"-Da=/home/u", "-Db=x y", "-Dc=p q"}, rc67: []string{"-Da=/home/u", "-Db=x y", "-Dc=p q"}},
-		{name: "a backslash", config: "-Dd=a\\ b\n", rc4: []string{"-Dd=a b"}},
+		// echo reads \b, \t and the like, not \q or \$, which reach the eval.
+		{name: "a backslash echo reads", config: "'-Dj=x\\bq'\n"},
+		{name: "other backslashes", config: "'-Dw=a\\qb' -Dv=\\q '-Dy=a\\$b'\n",
+			rc4: []string{"-Dw=aqb", "-Dv=q", "-Dy=a$b"}, rc5: []string{"-Dw=a\\qb", "-Dv=q", "-Dy=a\\$b"}, rc67: []string{"-Dw=a\\qb", "-Dv=\\q", "-Dy=a$b"}},
 		{name: "white space", config: "  -Df=lead  -Dff=2  \n",
 			rc4: []string{"-Df=lead", "-Dff=2"}, rc5: []string{"-Df=lead", "-Dff=2"}, rc67: []string{"-Df=lead", "-Dff=2"}},
 		{name: "assignments", config: "-Dg=${U:=gg} -Dh=$U\n-Di=$U\n",
@@ -62,7 +66,10 @@ func TestEvalJVMConfig(t *testing.T) {
 		})
 	}
 	// MAVEN_PROJECTBASEDIR: sed (rc-4, rc-5) and the parser replace it, in
-	// single quotes too.
+	// single quotes too. A Windows folder has backslashes, which echo reads.
+	if runtime.GOOS == "windows" {
+		return
+	}
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Di=${MAVEN_PROJECTBASEDIR}/x -Dj=$MAVEN_PROJECTBASEDIR '-Dk=$MAVEN_PROJECTBASEDIR'\n"})
 	for _, version := range []string{"4.0.0-rc-4", "4.0.0-rc-5", "4.0.0-rc-7"} {
@@ -142,8 +149,12 @@ func TestMavenDebugOptsProperties(t *testing.T) {
 		if p["http.proxyHost"].value != "debug.example.com" || p["http.proxyHost"].source != "MAVEN_DEBUG_OPTS" {
 			t.Errorf("%s (wrapper %v): %v", env.version, env.config, p["http.proxyHost"])
 		}
-		if got := mavenSecurityFile(true, dir, t.TempDir(), env); got != filepath.Clean("/s/sec.xml") {
+		if got := mavenSecurityFile(true, dir, t.TempDir(), env); got != "/s/sec.xml" && runtime.GOOS != "windows" {
 			t.Errorf("%s (wrapper %v): settings.security %q", env.version, env.config, got)
+		}
+		// The static fallback's too.
+		if inv := readMavenInvocation(dir, env); inv.JVMProperties["http.proxyHost"] != "debug.example.com" {
+			t.Errorf("%s (wrapper %v): invocation %q", env.version, env.config, inv.JVMProperties)
 		}
 		cut := evalsJVMOptions(env.version)
 		if got := p["https.proxyHost"].value; (got == "config.example.com") != cut {
@@ -185,6 +196,24 @@ func TestMavenUnmaskedSecretsExpandedWords(t *testing.T) {
 	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "$(cat jvm-args)\n"})
 	got := evalEnv("4.0.0-rc-7", map[string]string{"MAVEN_OPTS": "$(cat opts)"}).unmaskedSecrets(dir)
 	if len(got) != 2 || !strings.Contains(got[0], "runs MAVEN_OPTS through eval, which expands") || !strings.Contains(got[1], "runs .mvn/jvm.config through eval, which expands") {
+		t.Errorf("%q", got)
+	}
+}
+
+// A file sourced by . that is not a regular one, such as a named pipe, is
+// not read, which would not end: it counts as a line jvmup does not read
+// (#177).
+func TestMavenrcSourcedPipe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	_, home, project := rcEvalEnv(t, "3.9.9", ". ~/.pipe\nMAVEN_ARGS=-B\n", nil)
+	if err := exec.Command("mkfifo", filepath.Join(home, ".pipe")).Run(); err != nil {
+		t.Skip(err)
+	}
+	env := defaultMavenEnv.forBuild(project, MavenLauncher{})
+	env.version = "3.9.9"
+	if got := env.unmaskedSecrets(project); len(got) != 1 || !strings.Contains(got[0], "line 1 may set MAVEN_OPTS or MAVEN_DEBUG_OPTS in a way jvmup does not read (.)") {
 		t.Errorf("%q", got)
 	}
 }
@@ -241,6 +270,15 @@ func TestMavenUnmaskedSecretsRCLines(t *testing.T) {
 		// Text for Maven 3; rc-7's eval expands it, unquoted.
 		{name: "single quotes", rc: "P=$(cat ~/pw)\nMAVEN_OPTS='-Dx=$P'\n", eval: "the mvn script of Maven 4.0.0-rc-7 runs MAVEN_OPTS through eval, which expands a word there"},
 		{name: "a sourced file", rc: ". ~/.secrets\nMAVEN_DEBUG_OPTS=\"-Dd.token=$DT\"\n", files: map[string]string{".secrets": "DT=sourced-177\n"}},
+		// A return there ends only that file (the scripts of 3.10.3, rc-4
+		// and rc-5 gave -Dr=1 and the parent's later values).
+		{name: "a return in a sourced file", rc: ". ~/.ret\nif true; then MAVEN_OPTS=\"-Drepo.password=after-177\"; fi\n", files: map[string]string{".ret": "R=1\nreturn\nR=2\n"}},
+		// dash has no source: it says "source: not found" and goes on.
+		{name: "source", rc: "source ~/.secrets\nMAVEN_ARGS=-B\n", files: map[string]string{".secrets": "DT=1\n"},
+			want: "~/.mavenrc line 1 may set MAVEN_OPTS or MAVEN_DEBUG_OPTS in a way jvmup does not read (source)"},
+		{name: "a quoted plain value in a condition", rc: "if true; then MAVEN_OPTS=\"-Drepo.password=adjacent-177\"; MAVEN_DEBUG_OPTS='-Dd.token=single-177'; fi\n"},
+		{name: "a value with a space in a condition", rc: "if true; then MAVEN_OPTS='-Drepo.password=\"a b\"'; fi\n",
+			want: "~/.mavenrc line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
 		{name: "a missing file after a test", rc: "[ -f ~/.none ] && . ~/.none\nMAVEN_OPTS=-Xmx1g\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,7 +296,7 @@ func TestMavenUnmaskedSecretsRCLines(t *testing.T) {
 			}
 		})
 	}
-	if got := redact.Text("x plain-177 sourced-177 y"); got != "x *** *** y" {
+	if got := redact.Text("x plain-177 sourced-177 after-177 adjacent-177 single-177 y"); got != "x *** *** *** *** *** y" {
 		t.Errorf("%q", got)
 	}
 }

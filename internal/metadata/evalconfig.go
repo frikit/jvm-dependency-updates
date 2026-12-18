@@ -67,9 +67,10 @@ func (e mavenEnv) evalConfig(dir string) (text string, known, found bool) {
 //     (whose quotes it removes, keeping tabs), each argument in double
 //     quotes, all joined with spaces.
 //
-// Each passes the text through echo, which reads backslash escapes, and
-// /bin/echo, which takes an argument -n, -e or -E as an option, so jvmup
-// does not know a text with a backslash or such an item, or one after an
+// Each passes the text through echo, which reads backslash escapes
+// (echoSafe), and /bin/echo, which takes an argument -n, -e or -E as an
+// option, so jvmup does not know a text with such an escape or such an
+// item, or one after an
 // unterminated quote (rc-4) or malformed UTF-8 (rc-6 and rc-7, whose parser
 // stops then). Observed with the scripts of rc-4, rc-5 and rc-7 under
 // macOS's sh and dash running a java that printed its arguments (#177).
@@ -89,7 +90,7 @@ func configText(version, data, base string) (string, bool) {
 			}
 		}
 		text := strings.Join(args, " ")
-		return text, !strings.ContainsAny(text, "\\")
+		return text, echoSafe(text)
 	}
 	// sed's replacement reads @ (its delimiter), & and \ itself.
 	sedSafe := !strings.ContainsAny(base, "@&\\\n")
@@ -112,7 +113,7 @@ func configText(version, data, base string) (string, bool) {
 			return "", false
 		}
 		item = strings.Trim(item, " \t")
-		if echoOption(item) || strings.Contains(item, "\\") || !sedSafe && strings.Contains(item, "$MAVEN_PROJECTBASEDIR") || !sedSafe && strings.Contains(item, "${MAVEN_PROJECTBASEDIR}") {
+		if echoOption(item) || !echoSafe(item) || !sedSafe && strings.Contains(item, "$MAVEN_PROJECTBASEDIR") || !sedSafe && strings.Contains(item, "${MAVEN_PROJECTBASEDIR}") {
 			return "", false
 		}
 		item = replace(item)
@@ -123,6 +124,24 @@ func configText(version, data, base string) (string, bool) {
 		b.WriteString(" ")
 	}
 	return b.String(), true
+}
+
+// echoSafe reports whether echo leaves s as it is: no backslash that the
+// echo of macOS's sh (\a \b \c \e \E \f \n \r \t \v \\ \0nnn \xHH \uHHHH
+// \UHHHHHHHH) or dash (the same but \e, \E, \x, \u and \U) reads, nor one at
+// the end; another backslash reaches the eval, which reads it (the scripts
+// of rc-5 and rc-7 gave -Dx=${a.b} for -Dx=\${a.b} under both shells).
+func echoSafe(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			continue
+		}
+		if i+1 >= len(s) || strings.IndexByte(`abceEfnrtv\0xuU`, s[i+1]) >= 0 {
+			return false
+		}
+		i++
+	}
+	return true
 }
 
 // echoOption reports whether echo takes s as an option: -n for every
