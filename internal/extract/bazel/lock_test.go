@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 )
 
@@ -215,6 +216,15 @@ maven.install(artifacts = ["a:b:1"])
 			if p.Build.Stop != tc.stop {
 				t.Errorf("stop %q, want %q", p.Build.Stop, tc.stop)
 			}
+			// The model keeps the lock file's stop, not Bazelisk's, which
+			// jvmup check --model reads again (#90).
+			want := tc.stop
+			if strings.HasPrefix(want, "Bazelisk stops") {
+				want = ""
+			}
+			if p.Stop != want {
+				t.Errorf("model stop %q, want %q", p.Stop, want)
+			}
 		})
 	}
 }
@@ -264,9 +274,18 @@ maven.install(artifacts = ["a:b:1"])
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
-			p, _ := run(t, map[string]string{"MODULE.bazel": tc.module, "MODULE.bazel.lock": tc.lock, ".bazelrc": tc.rc})
+			p, dir := run(t, map[string]string{"MODULE.bazel": tc.module, "MODULE.bazel.lock": tc.lock, ".bazelrc": tc.rc})
 			if p.Build.Stop != tc.stop {
 				t.Errorf("stop %q, want %q", p.Build.Stop, tc.stop)
+			}
+			// The model carries the stop, also from jvmup export, which
+			// writes no build configuration (#90).
+			exported, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Stop != tc.stop || exported.Build != nil || exported.Stop != tc.stop {
+				t.Errorf("model stop %q, exported %q, want %q", p.Stop, exported.Stop, tc.stop)
 			}
 			if tc.stop == "" && p.Build.RulesJVMExternal != tc.version {
 				t.Errorf("version %q, want %q", p.Build.RulesJVMExternal, tc.version)

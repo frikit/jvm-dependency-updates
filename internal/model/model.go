@@ -44,8 +44,15 @@ type Project struct {
 	// without its "v", else the default of its Pants version), "" when not
 	// known: it decides how the lookups retry and send coursier's
 	// credentials. Neither holds a secret.
-	CoursierVersion string   `json:"coursierVersion,omitempty"`
-	Warnings        []string `json:"warnings,omitempty"`
+	CoursierVersion string `json:"coursierVersion,omitempty"`
+	// Stop says why the build tool stops before it resolves anything, for
+	// a reason the exporter found in the build's files and jvmup check
+	// --model cannot see again from the model (a Bazel lock file that
+	// Bazel refuses with --lockfile_mode=error); "" when there is none.
+	// Every lookup then fails with it, and every dependency is unchecked,
+	// as in the check that exported the model. Not a secret.
+	Stop     string   `json:"stop,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 	// Errors say the model is partial: the exporter could not read the
 	// whole build (Maven failed, and the POM files were read instead). A
 	// check reports them with its own errors and exits 2, so a model saved

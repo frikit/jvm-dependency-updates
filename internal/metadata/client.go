@@ -50,6 +50,10 @@ type Options struct {
 	// (model.Project.BazelResolver, CoursierVersion and RulesJVMExternal),
 	// "" when not known. Build's RulesJVMExternal wins when it has one.
 	BazelResolver, CoursierVersion, RulesJVMExternal string
+	// Stop is the model's (model.Project.Stop): why the build tool stops
+	// before it resolves anything, "" when it does not. Build's Stop wins
+	// when it has one. Every lookup then fails with it.
+	Stop string
 }
 
 // Error describes a failed repository lookup. StatusCode is zero for local,
@@ -103,9 +107,10 @@ type Client struct {
 	poms     map[pomKey]*pomCall
 	// wire is how the build tool encodes credentials.
 	wire wire
-	// proxyUTF8 holds the hosts of proxies whose challenge asked for UTF-8
-	// credentials; h1 the scheme://host of repositories that answered over
-	// HTTP/1.1, where the JDK's HttpClient sends header values as US-ASCII.
+	// proxyUTF8 holds the proxies whose challenge asked for UTF-8
+	// credentials, by proxyCharsetKey; h1 the scheme://host of
+	// repositories that answered over HTTP/1.1, where the JDK's HttpClient
+	// sends header values as US-ASCII.
 	proxyUTF8, h1 sync.Map
 	// proxyAsked holds the repository ID and proxy host pairs whose proxy
 	// asked for credentials (challengeOnce).
@@ -219,7 +224,8 @@ func (c *Client) init() {
 		if m, _ := ctx.Value(connectKey{}).(connectMode); m == connectWithheld {
 			return nil, nil
 		}
-		if v := c.proxyAuthorization(ctx); v != "" {
+		// net/http tunnels only to https:// repositories.
+		if v := c.proxyAuthorization(ctx, "https"); v != "" {
 			return http.Header{"Proxy-Authorization": {v}}, nil
 		}
 		return nil, nil
@@ -230,7 +236,7 @@ func (c *Client) init() {
 	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, _ *http.Request, resp *http.Response) error {
 		m, tracked := ctx.Value(connectKey{}).(connectMode)
 		if m != connectWithheld {
-			c.noteProxyChallenge(ctx, proxyURL.Host, resp)
+			c.noteProxyChallenge(ctx, c.proxyCharsetKey("https", proxyURL.Host), resp)
 		}
 		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
 			_, text, _ := strings.Cut(resp.Status, " ")
@@ -431,7 +437,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if d == nil || d.proxy.User == nil {
 		return r.t.RoundTrip(req)
 	}
-	_, utf8 := r.c.proxyUTF8.Load(d.proxy.Host)
+	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
+	_, utf8 := r.c.proxyUTF8.Load(charsetKey)
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
@@ -449,6 +456,18 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	held := mode == preemptive && r.c.requestWire(req.Context()).proxyHeld
 	if held {
 		mode = challengeOnce
+		// Gradle keeps the proxy's answer for the next request of a
+		// repository only when the repository has credentials of its own:
+		// it shares an HttpContext between a repository's requests then,
+		// and gives each request a new one otherwise
+		// (ApacheCommonsHttpClient in Gradle 9.5; observed with Gradle
+		// 9.9.4 through a logging proxy: a repository without credentials
+		// was asked for the proxy's again at each request).
+		if b := r.c.settings.bazel; b != nil && b.resolver == "gradle" {
+			if has, _ := req.Context().Value(repoCredentialsKey{}).(bool); !has {
+				mode = challengeEach
+			}
+		}
 	}
 	withhold := mode == challengeEach
 	if mode == challengeOnce {
@@ -476,7 +495,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// OnProxyConnectResponse notes the challenge of a 407.
 		if mode == preemptive {
 			resp, err := r.t.RoundTrip(req)
-			if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+			if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
 				return r.t.RoundTrip(req)
 			}
 			return resp, err
@@ -494,12 +513,12 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 				return nil, pc
 			}
 			if held {
-				r.c.noteProxyChallenge(req.Context(), d.proxy.Host, &http.Response{StatusCode: http.StatusProxyAuthRequired,
+				r.c.noteProxyChallenge(req.Context(), charsetKey, &http.Response{StatusCode: http.StatusProxyAuthRequired,
 					Header: http.Header{"Proxy-Authenticate": pc.challenges}})
 			}
 		}
 		resp, err := r.t.RoundTrip(with(connectSent))
-		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); err != nil && !utf8 && now {
+		if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
 			resp, err = r.t.RoundTrip(with(connectSent))
 		}
 		settle(err == nil || errors.As(err, &pc), err != nil)
@@ -510,7 +529,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	send := func(auth bool) (*http.Response, error) {
 		out := req.Clone(req.Context())
 		if auth {
-			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context()))
+			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context(), req.URL.Scheme))
 		}
 		return r.t.RoundTrip(out)
 	}
@@ -518,7 +537,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	sent := !withhold
 	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		if held {
-			r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
+			r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -529,8 +548,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		settle(sent, resp.StatusCode == http.StatusProxyAuthRequired)
 	}
 	if err == nil && resp.StatusCode == http.StatusProxyAuthRequired && !utf8 {
-		r.c.noteProxyChallenge(req.Context(), d.proxy.Host, resp)
-		if _, now := r.c.proxyUTF8.Load(d.proxy.Host); now {
+		r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
+		if _, now := r.c.proxyUTF8.Load(charsetKey); now {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			return send(true)
@@ -538,6 +557,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return resp, err
 }
+
+// repoCredentialsKey holds, in a request's context, whether the lookup has
+// credentials for its repository (Client.getOnce), sent or held back.
+type repoCredentialsKey struct{}
 
 // connectKey holds the connectMode of a CONNECT whose proxy credentials
 // wait for the proxy to ask.
@@ -597,21 +620,23 @@ func (c *Client) requestWire(ctx context.Context) wire {
 }
 
 // proxyAuthorization is the Proxy-Authorization value for the HTTP proxy
-// of the request in ctx, "" when it has none or no credentials.
-func (c *Client) proxyAuthorization(ctx context.Context) string {
+// of the request in ctx to a URL of scheme, "" when it has none or no
+// credentials.
+func (c *Client) proxyAuthorization(ctx context.Context, scheme string) string {
 	rt, ok := ctx.Value(routeKey{}).(route)
 	if !ok || rt.http == nil || rt.http.proxy.User == nil {
 		return ""
 	}
 	d := rt.http
 	pass, _ := d.proxy.User.Password()
-	_, utf8 := c.proxyUTF8.Load(d.proxy.Host)
+	_, utf8 := c.proxyUTF8.Load(c.proxyCharsetKey(scheme, d.proxy.Host))
 	return c.requestWire(ctx).proxyAuth(d.proxy.User.Username(), pass, utf8)
 }
 
-// noteProxyChallenge remembers that the proxy at host asked for UTF-8
-// credentials, when the tool follows that and its credentials then change.
-func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http.Response) {
+// noteProxyChallenge remembers that the proxy of key (proxyCharsetKey)
+// asked for UTF-8 credentials, when the tool follows that and its
+// credentials then change.
+func (c *Client) noteProxyChallenge(ctx context.Context, key string, resp *http.Response) {
 	if resp.StatusCode != http.StatusProxyAuthRequired {
 		return
 	}
@@ -626,8 +651,23 @@ func (c *Client) noteProxyChallenge(ctx context.Context, host string, resp *http
 	user := rt.http.proxy.User.Username()
 	pass, _ := rt.http.proxy.User.Password()
 	if w.proxyAuth(user, pass, true) != w.proxyAuth(user, pass, false) {
-		c.proxyUTF8.Store(host, true)
+		c.proxyUTF8.Store(key, true)
 	}
+}
+
+// proxyCharsetKey is the key of proxyUTF8 for the proxy at host (host:port)
+// and a request to a URL of scheme: the proxy alone, or for
+// rules_jvm_external's maven resolver the proxy and the scheme, as the
+// JDK's HttpClient keeps a proxy's answer, the charset it was sent in
+// included, per proxy and scheme (AuthenticationFilter's
+// proxy.http://host:port/ and proxy.https://host:port/ in JDK 21 and 25;
+// observed with both: after a 407 for UTF-8 to an http:// request, a
+// CONNECT whose own 407 names no charset was answered in ISO-8859-1).
+func (c *Client) proxyCharsetKey(scheme, host string) string {
+	if b := c.settings.bazel; b != nil && b.resolver == "maven" {
+		return strings.ToLower(scheme) + "\x00" + host
+	}
+	return host
 }
 
 // Warnings are problems with the configuration jvmup read for its lookups,
@@ -889,16 +929,53 @@ func (c *Client) ivyJDK(repo model.Repository) bool {
 // the default port of the scheme included: RFC 9110's protection space of
 // credentials that belong to a URL.
 func sameOrigin(a, b *url.URL) bool {
-	port := func(u *url.URL) string {
-		if p := u.Port(); p != "" {
-			return p
-		}
-		if strings.EqualFold(u.Scheme, "https") {
-			return "443"
-		}
-		return "80"
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && urlPort(a) == urlPort(b)
+}
+
+// urlPort is the port of u, the default port of its scheme when it names
+// none.
+func urlPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
 	}
-	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+// netrcUnboundNote explains why the ~/.netrc entry of the repository at
+// u was not sent to at (netrcBound).
+func (c *Client) netrcUnboundNote(u, at *url.URL) string {
+	where := "its host"
+	if b := c.settings.bazel; b != nil && b.resolver == "gradle" && u.Port() != "" {
+		where = "its host and the port its URL names"
+	}
+	return fmt.Sprintf("the ~/.netrc entry for %s is not sent to %s:%s, which asked after a redirect: rules_jvm_external's resolver gives it to the repository's %s only",
+		u.Hostname(), at.Hostname(), urlPort(at), strings.TrimPrefix(where, "its "))
+}
+
+// netrcBound reports whether rules_jvm_external's gradle resolver, or its
+// maven resolver before 7.1, sends the ~/.netrc entry of the repository
+// at u to at, which answered a request for u with a 401 after a redirect.
+// They give the repository the entry of its host, and their Apache
+// HttpClient 4 binds it to that host, in any scheme: Gradle on the port
+// the repository's URL names, any port when it names none
+// (HttpClientConfigurer.useCredentials with the URL's host and port in
+// Gradle 8.13 and 9.5; observed with Gradle 9.9.4 through a logging
+// server), maven-resolver 1.9 on any port (HttpTransporter's AuthScope
+// with ANY_PORT in 1.9.27, which rules_jvm_external 7.0 uses). Another
+// host gets nothing, also when it has an entry of its own.
+func (c *Client) netrcBound(u, at *url.URL) bool {
+	if !strings.EqualFold(u.Hostname(), at.Hostname()) {
+		return false
+	}
+	if b := c.settings.bazel; b == nil || b.resolver != "gradle" || u.Port() == "" {
+		return true
+	}
+	want, err := strconv.Atoi(u.Port())
+	got, _ := strconv.Atoi(urlPort(at))
+	return err == nil && want == got
 }
 
 // get requests u from repository repo, as getOnce, again for as long as
@@ -978,6 +1055,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
 	}
+	ctx = context.WithValue(ctx, repoCredentialsKey{}, cred.sends())
 	// The pair sent, whatever its sources (JVMUP_REPO_<ID>_PASSWORD with
 	// a user from settings.xml), is masked in all output, as Basic too.
 	if cred.Password != "" {
@@ -1117,9 +1195,12 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// HttpClient answer the request that got it. The userinfo goes
 		// only to the scheme, host and port the repository names (RFC
 		// 9110's protection space): after a redirect elsewhere, jvmup
-		// sends nothing. The resolvers answer with the ~/.netrc entry of
-		// the host that asks, if it has one (resolverNetrc).
-		w0 := w
+		// sends nothing. From 7.1 the maven resolver answers with the
+		// ~/.netrc entry of the host that asks, if it has one
+		// (resolverNetrc); the gradle resolver and the maven resolver
+		// before 7.1 with the entry of the repository's host, only where
+		// their HTTP client binds it (netrcBound).
+		w0, repoURL := w, u
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
@@ -1129,12 +1210,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				}
 				break
 			}
-			// The JDK answers another origin's 401 after a redirect, never
-			// the same origin twice.
-			if hops > 0 && (!jdkNetrc || sameOrigin(at, u) || hops > maxCoursierHops) {
+			// The JDK, and the Apache HttpClient of the gradle resolver and
+			// of the maven resolver before 7.1 where they bind the entry,
+			// answer another origin's 401 after a redirect, never the same
+			// origin twice.
+			if hops > 0 && (sameOrigin(at, u) || hops > maxCoursierHops || !jdkNetrc && !cred.netrcHost) {
 				break
 			}
-			if cred.netrcHost || netrcAsked || hops > 0 {
+			if jdkNetrc && (cred.netrcHost || netrcAsked || hops > 0) {
 				var ok bool
 				if cred, ok = c.settings.resolverNetrc(at); !ok {
 					break
@@ -1142,7 +1225,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				if cred.Password != "" {
 					redact.Credentials(cred.Username, cred.Password)
 				}
-			} else if !sameOrigin(at, u) {
+			} else if cred.netrcHost && !c.netrcBound(repoURL, at) {
+				note = c.netrcUnboundNote(repoURL, at)
+				cred = server{}
+				break
+			} else if !cred.netrcHost && !sameOrigin(at, u) {
 				cred = server{}
 				break
 			}

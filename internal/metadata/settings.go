@@ -82,7 +82,9 @@ type server struct {
 	// Bazel's maven and gradle resolvers (the JDK's HttpClient, Gradle).
 	afterBasic bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
-	// redirect, the entry of the host that asks answers.
+	// redirect, the entry of the host that asks answers for the maven
+	// resolver from 7.1, this one only where it is bound for the others
+	// (Client.netrcBound).
 	netrcHost bool
 }
 
@@ -338,6 +340,16 @@ type settings struct {
 func readSettings(opts Options) (s settings, err error) {
 	// Whatever was read, its secrets are masked in all output.
 	defer func() { s.registerSecrets() }()
+	// A saved model (jvmup check --model) has no Build, only its own stop.
+	// The stop needs nothing else, not even a home directory.
+	stop := opts.Stop
+	if opts.Build != nil && opts.Build.Stop != "" {
+		stop = opts.Build.Stop
+	}
+	if stop != "" {
+		s.stop = stop
+		return s, errors.New(stop)
+	}
 	home := opts.HomeDir
 	if home == "" {
 		var err error
@@ -349,10 +361,6 @@ func readSettings(opts Options) (s settings, err error) {
 	// Unusable coursier or Gradle credentials never fail a lookup by
 	// themselves: they are skipped, and a 401 or 403 says why.
 	if opts.Build != nil {
-		if opts.Build.Stop != "" {
-			s.stop = opts.Build.Stop
-			return s, errors.New(opts.Build.Stop)
-		}
 		s.build = opts.Build.Credentials
 	}
 	lookupEnv := toolEnv(opts)

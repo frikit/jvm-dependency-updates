@@ -6,6 +6,41 @@ change behaviour.
 
 ## Unreleased
 
+## 0.36.0 — 2026-12-18
+
+### Added
+
+- Bazel: a model records the stop of a `MODULE.bazel.lock` that Bazel
+  refuses with `--lockfile_mode=error` (`stop`), so `jvmup check --model`
+  reports it once and leaves every dependency unchecked, BOM-managed ones
+  too, without looking anything up, as `jvmup check` does. Before, a saved
+  model looked the dependencies up and reported BOM rows as managed for a
+  build Bazel refuses (#90).
+
+### Changed
+
+- Bazel's gradle resolver: a repository without credentials of its own
+  waits for a new 407 from its proxy at each request, as Gradle shares a
+  proxy's answer only between the requests of a repository with
+  credentials (observed with Gradle 9.9.4). A repository with a
+  `~/.netrc` entry keeps it as before (#90).
+
+### Fixed
+
+- Bazel's maven resolver: the charset a proxy asked for is kept per proxy
+  and scheme, as the JDK's HttpClient keeps it. A CONNECT to an
+  `https://` repository through a proxy that asked for UTF-8 on an
+  `http://` request is answered in the charset of its own 407 (with
+  `Basic` tunnelling enabled), not in UTF-8 (#90).
+- Bazel's gradle resolver and the maven resolver before
+  rules_jvm_external 7.1: after a redirect, a 401 from another host is
+  no longer answered with that host's `~/.netrc` entry. They send only
+  the repository host's entry, to that host: Gradle on the port the
+  repository's URL names (any port when it names none), maven-resolver
+  1.9 on any port (Gradle observed with 9.9.4). A 401 from another port
+  where the entry is bound, after the repository's own, is answered
+  again, and a refused one says why (#90).
+
 ## 0.35.0 — 2026-12-18
 
 ### Changed

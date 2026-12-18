@@ -138,15 +138,20 @@ it, as they read it (added in 0.17.0; checked with rules_jvm_external 6.7 and 7.
   the entry as US-ASCII whatever the challenge asks for (observed with 7.2
   through a logging repository, over TLS for Gradle; the readings
   observed with JDK 21 and 25, and with Maven 3.10.3's HttpClient). They
-  answer the URL that asked, with the entry of its host: after a
-  redirect, jvmup sends the entry of the host that answered with the 401,
-  if it has one, and nothing to the URL that redirected. From 7.1 the
-  maven resolver does that also when the repository's own host has no
-  entry, and answers each other host that asks along a redirect chain
-  with that host's entry (its Authenticator answers any host; checked with
-  JDK 21's HttpClient and that Authenticator). Before 7.1 its transport,
-  and the gradle resolver, take only the entry of the repository's host,
-  so they send nothing to a host whose repository has none. From 7.1 the maven resolver
+  answer the URL that asked, never the URL that redirected. From 7.1 the
+  maven resolver answers with the entry of the host that asked, also
+  when the repository's own host has none, and answers each other host
+  that asks along a redirect chain with that host's entry (its
+  Authenticator answers any host; checked with JDK 21's HttpClient and
+  that Authenticator). Before 7.1 its transport, and the gradle resolver,
+  take only the entry of the repository's host and send it only to that
+  host, in any scheme: maven-resolver 1.9 on any port, Gradle on the
+  port the repository's URL names, or any port when it names none
+  (observed with Gradle 9.9.4 through a logging server). After a
+  redirect to another host they send nothing, also when that host has an
+  entry of its own, and so does jvmup, whose 401 then says why; a 401
+  from another port where the entry is bound, after the repository's own,
+  is answered again. From 7.1 the maven resolver
   sends a machine's `account`, when it has one, as the user, and answers
   its proxy from the entry of the proxy's host.
 
@@ -2355,6 +2360,10 @@ not use another, and with `--lockfile_mode=error` it stops at one, as
 every lookup does then. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
+`jvmup export` records each of these lock file stops in the model as
+`stop`, so `check --model` stops the same way: one report error, and every
+dependency unchecked with it, BOM-managed ones too (a model from an older
+jvmup has none and looks the dependencies up).
 A Bazel 7.2 or later lock file records no module hashes: it shows the
 selection of the last Bazel run (Bazel drops the `source.json` of a
 version it no longer selects when it next resolves; observed with
@@ -2416,10 +2425,18 @@ proxy and repository):
   gradle resolver as
   US-ASCII (`é` goes as `?`) whatever it asks for (observed with 7.2).
   Once a proxy accepted them, the maven resolver's JDK client sends them
-  with every later request through that proxy, for every repository (its
-  authentication cache is per proxy; observed with JDK 21's HttpClient),
-  and jvmup does the same; for the gradle resolver jvmup keeps them per
-  repository.
+  with every later request through that proxy to a URL of the same scheme,
+  for every repository (its authentication cache is per proxy and scheme;
+  observed with JDK 21's HttpClient), and jvmup does the same. The charset
+  goes with them: after a 407 that asked for UTF-8 on an `http://`
+  request, a CONNECT to an `https://` repository through the same proxy
+  is answered in the charset of its own 407 (observed with JDK 21 and 25,
+  `Basic` tunnelling enabled). Gradle keeps them for the later requests
+  of a repository it has credentials for (a `~/.netrc` entry for its
+  host), and sends them again only after a new 407 for each request to a
+  repository without (it shares the proxy's answer only between the
+  requests of a repository with credentials; observed with Gradle 9.9.4
+  through a logging proxy); jvmup does the same.
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
 

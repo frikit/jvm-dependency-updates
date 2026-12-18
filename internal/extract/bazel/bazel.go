@@ -159,10 +159,15 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// Bazelisk stops before Bazel reads anything when it can pick no Bazel
 	// version (USE_BAZEL_FALLBACK_VERSION=error:...).
 	home, _ := os.UserHomeDir()
+	// lockStop is the stop of a lock file Bazel refuses, which the model
+	// keeps: jvmup check --model reads Bazelisk's own again, but not the
+	// lock file.
+	var lockStop string
 	if _, stop := metadata.BazelVersion(root, home); stop != "" {
 		r.stop = stop
 	} else {
 		r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"))
+		lockStop = r.stop
 	}
 	// rules_jvm_external before 6.1 adds up the repositories of the tags
 	// of one name (maven.bzl in 6.0 and 5.3); a version jvmup cannot tell
@@ -198,7 +203,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		in.resolver = cmp.Or(in.resolver, "coursier")
 	}
 	resolver := r.resolver()
-	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "bazel", Root: root, BazelResolver: resolver, Stop: lockStop}
 	// The model keeps what reads as a version, nothing else.
 	if rjeVersion.MatchString(r.rje) {
 		p.RulesJVMExternal = r.rje

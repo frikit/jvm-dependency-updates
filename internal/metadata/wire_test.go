@@ -901,8 +901,10 @@ func ivyClient(ivy bool) string {
 // proxy: after one 407, the first request for another repository carries
 // the credentials at once (JDK 21's AuthenticationFilter cache; observed
 // with JDK 21.0.13's HttpClient and rules_jvm_external 7.2's
-// Authenticator through a logging proxy). The gradle resolver keeps
-// jvmup's rule of each repository on its own (#50).
+// Authenticator through a logging proxy) (#50). Gradle keeps it per
+// repository for a repository with credentials, and not at all for one
+// without: each of its requests waits for a 407 of its own (observed
+// with Gradle 9.9.4 through a logging proxy) (#90).
 func TestBazelResolverProxyAnswerKept(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
@@ -911,8 +913,11 @@ func TestBazelResolverProxyAnswerKept(t *testing.T) {
 		resolver, jdkOptions, netrc string
 		want                        []string
 	}{
-		{"maven", "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", "machine HOST login pu password pp\n", []string{"", latin1, latin1, latin1}},
-		{"gradle", "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=pu -Dhttp.proxyPassword=pp", "", []string{"", ascii, ascii, "", ascii}},
+		{"maven", "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT", "machine HOST login pu password pp\n", []string{"", latin1, latin1, latin1, latin1}},
+		// Repository a has a ~/.netrc entry, so Gradle has credentials for
+		// it; b has none.
+		{"gradle", "-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttp.proxyUser=pu -Dhttp.proxyPassword=pp", "machine a.example.invalid login ru password rp\n",
+			[]string{"", ascii, ascii, "", ascii, "", ascii}},
 	} {
 		t.Run(tc.resolver, func(t *testing.T) {
 			want := latin1
@@ -926,9 +931,10 @@ func TestBazelResolverProxyAnswerKept(t *testing.T) {
 			writeFiles(t, home, map[string]string{".netrc": fix(tc.netrc)})
 			t.Setenv("JDK_JAVA_OPTIONS", fix(tc.jdkOptions))
 			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1,
-				BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+				BazelResolver: tc.resolver, Build: &model.BuildConfig{RulesJVMExternal: "7.2", BazelNetrc: map[string]string{"a": "resolver", "b": "resolver"}}})
 			for _, r := range []struct{ id, url, artifact string }{
-				{"a", "http://a.example.invalid/m2/", "x"}, {"a", "http://a.example.invalid/m2/", "y"}, {"b", "http://b.example.invalid/m2/", "z"},
+				{"a", "http://a.example.invalid/m2/", "x"}, {"a", "http://a.example.invalid/m2/", "y"},
+				{"b", "http://b.example.invalid/m2/", "z"}, {"b", "http://b.example.invalid/m2/", "w"},
 			} {
 				if _, err := c.Versions(t.Context(), model.Repository{ID: r.id, URL: r.url}, "g", r.artifact); err != nil {
 					t.Errorf("%s: %v", r.id, err)
@@ -938,6 +944,61 @@ func TestBazelResolverProxyAnswerKept(t *testing.T) {
 				t.Errorf("proxy saw %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// The maven resolver's JDK HttpClient keeps the charset a proxy asked for
+// per proxy and scheme, as it keeps the proxy's answer: after a 407 for
+// UTF-8 to an http:// request, a CONNECT whose own 407 names no charset
+// is answered in ISO-8859-1 (AuthenticationFilter in JDK 21 and 25;
+// observed with both, Basic tunnelling enabled). Other clients keep it per
+// proxy (#90).
+func TestBazelMavenResolverProxyCharsetPerScheme(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
+	latin1, utf8 := wireHex(latin1Bytes, "pu", "pé"), wireHex(utf8Bytes, "pu", "pé")
+	var mu sync.Mutex
+	var seen []string
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := basicHex(r.Header.Get("Proxy-Authorization"))
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodConnect {
+			seen = append(seen, "CONNECT "+got)
+			if got != latin1 {
+				w.Header().Set("Proxy-Authenticate", `Basic realm="p"`)
+				w.WriteHeader(http.StatusProxyAuthRequired)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		seen = append(seen, got)
+		if got != utf8 {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="p", charset="UTF-8"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	defer p.Close()
+	pu, _ := url.Parse(p.URL)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".netrc": "machine " + pu.Hostname() + " login pu password pé\n"})
+	t.Setenv("JDK_JAVA_OPTIONS", strings.NewReplacer("HOST", pu.Hostname(), "PORT", pu.Port()).Replace(
+		"-Dhttp.proxyHost=HOST -Dhttp.proxyPort=PORT -Dhttps.proxyHost=HOST -Dhttps.proxyPort=PORT -Djdk.http.auth.tunneling.disabledSchemes="))
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "bazel", Concurrency: 1,
+		BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "a", URL: "http://a.example.invalid/m2/"}, "g", "x"); err != nil {
+		t.Errorf("http: %v", err)
+	}
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "b", URL: "https://b.example.invalid/m2/"}, "g", "y"); err == nil {
+		t.Error("https: no error")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"", utf8, "CONNECT ", "CONNECT " + latin1}; !slices.Equal(seen, want) {
+		t.Errorf("proxy saw %q, want %q", seen, want)
 	}
 }
 
