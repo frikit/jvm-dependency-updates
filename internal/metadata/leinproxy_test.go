@@ -19,8 +19,8 @@ import (
 // 2.13.1 through a logging proxy) (#173).
 func TestLeiningenProxyValue(t *testing.T) {
 	for _, tc := range []struct {
-		value, host, user, pass string
-		noUser, err             bool
+		value, host, user, pass, noProxy string
+		noUser, err                      bool
 	}{
 		// Not percent-decoded; the password ends at the second ":".
 		{value: "http://u%40x:p%C3%A9:q@127.0.0.1:3128", host: "127.0.0.1:3128", user: "u%40x", pass: "p%C3%A9"},
@@ -50,12 +50,11 @@ func TestLeiningenProxyValue(t *testing.T) {
 		{value: "http://proxy.example:99999", err: true},
 		{value: "http://proxy.example:0", err: true},
 		{value: "file:/tmp/x", err: true},
+		// An entry that is no regular expression stops Leiningen.
+		{value: "http://proxy.example:3128", noProxy: "(|repo.example.test", err: true},
 	} {
 		d, ok := leiningenProxy(func(name string) string {
-			if name == "http_proxy" {
-				return tc.value
-			}
-			return ""
+			return map[string]string{"http_proxy": tc.value, "http_no_proxy": tc.noProxy}[name]
 		})
 		if !ok {
 			t.Errorf("%q: no proxy", tc.value)
@@ -65,6 +64,9 @@ func TestLeiningenProxyValue(t *testing.T) {
 			t.Errorf("%q: error %q, want one %v", tc.value, d.err, tc.err)
 		}
 		if tc.err {
+			if tc.noProxy != "" && !strings.Contains(d.err, `"(" in http_no_proxy`) {
+				t.Errorf("%q: error %q", tc.noProxy, d.err)
+			}
 			continue
 		}
 		if d.proxy.Host != tc.host || d.scheme != "http" || d.proxy.Scheme != "http" || d.challenge != challengeEach {
@@ -115,11 +117,9 @@ func TestLeiningenNonProxy(t *testing.T) {
 		// "." is literal, the match is the whole host.
 		{httpNo: "repo.example", host: "repoXexample"},
 		{httpNo: "repo.example", host: "repo.example.test"},
-		// A regular expression Go cannot read is skipped.
-		{httpNo: "(|repo.example.test", host: "repo.example.test", direct: true},
 		{host: "repo.example.test"},
 	} {
-		match := leiningenNonProxy(func(name string) string {
+		match, _ := leiningenNonProxy(func(name string) string {
 			return map[string]string{"http_no_proxy": tc.httpNo, "no_proxy": tc.no}[name]
 		})
 		if got := match(tc.host); got != tc.direct {
@@ -231,6 +231,11 @@ func TestLeiningenDirect(t *testing.T) {
 			}
 			if len(*seen) != 0 {
 				t.Errorf("proxy saw %q", *seen)
+			}
+			// A variable Leiningen does not read is named in errors.
+			hint := c.settings.proxyHint(&url.URL{Scheme: "http", Host: "repo.example.invalid"}, "r")
+			if want := "HTTP_PROXY is set, but Leiningen takes its proxy only from http_proxy"; (tc.name == "HTTP_PROXY") != strings.Contains(hint, want) {
+				t.Errorf("hint %q", hint)
 			}
 		})
 	}

@@ -142,7 +142,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   credentials, credentials of sbt before 1.3, passwords in Maven 4's
   encryption format, scala-cli `config.json` credentials, and (with
   `--model`) anything but the files and variables jvmup reads; use
-  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
+  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` (`http_proxy` for Leiningen) for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
@@ -4984,15 +4984,16 @@ use:
     without percent-decoding, split at every `:`: the user before the
     first, the password up to the second (`u:p:q` sends `u:p`), and a user
     without a password sends `null` as the password. They go in
-    ISO-8859-1 (`€` as `?`) only in answer to a 407, for each request
-    again. The hosts that go direct come from `http_no_proxy`, else from
+    ISO-8859-1 (`€` as `?`) only in answer to a 407, again on each new
+    connection (Leiningen opened one for every request). The hosts that go direct come from `http_no_proxy`, else from
     `no_proxy`, split at `,` with `*` put before each entry (so
     `example.com` also covers `repo.example.com`, and an empty entry
     covers every host); the list is split at `|`, `*` matches any text and
     the whole host must match, case ignored. Nothing is trimmed: in
     `a, b` the second entry is ` b`, which no host matches. A value
-    Leiningen cannot use (two `@`, a port out of range) fails every
-    lookup, as it stops Leiningen. All observed with Leiningen 2.13.1
+    Leiningen cannot use (two `@`, a `file:` URL, a port out of range or
+    0, an entry such as `(` that is no regular expression) fails every
+    lookup, as Leiningen stops or cannot connect. All observed with Leiningen 2.13.1
     through a logging proxy, and read in `leiningen.core.classpath` and
     maven-resolver 1.9.25's `DefaultProxySelector`. Leiningen and the
     Clojure CLI take `-DsocksProxyHost` as JBang does, also to
@@ -5428,8 +5429,10 @@ and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
 `_JAVA_OPTIONS` of the repository rule's environment wins over all of
 them, as the JVM reads it after its command line; Bazel's client passes
 it on, as it does `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, and only
-its own server ignores the three (`blaze.cc` in 8.4.2; not run through
-Bazel).
+its own server ignores the three (`blaze.cc` in 8.4.2; observed with
+Bazel 8.4.2 and rules_jvm_external 6.7 through a logging proxy: an
+`-Dhttp.proxyHost` in `_JAVA_OPTIONS` wins over the one in
+`COURSIER_OPTS`).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
@@ -6353,7 +6356,8 @@ error names the proxy used and where it was set,
 `(through proxy proxy.example.com:3128 from settings.xml proxy corp)` or
 `(through proxy 127.0.0.1:3128 from -Dhttps.proxyHost (Gradle's JVM))`,
 or why a proxy was skipped. If your proxy is set somewhere jvmup does not
-read, set `HTTPS_PROXY` for the run:
+read, set `HTTPS_PROXY` for the run (for a Bazel build the variables as
+rules_jvm_external reads them, for a Leiningen build `http_proxy`):
 
 ```sh
 HTTPS_PROXY=http://proxy.example.com:3128 jvmup

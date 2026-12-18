@@ -503,7 +503,8 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// after the java launcher's JDK_JAVA_OPTIONS; the JVM reads
 		// _JAVA_OPTIONS after its command line. Bazel's client keeps all
 		// three in the environment it passes on, while its own server
-		// ignores them (blaze.cc in 8.4.2) (#158).
+		// ignores them (blaze.cc in 8.4.2; observed with Bazel 8.4.2 and
+		// rules_jvm_external 6.7 through a logging proxy) (#158, #173).
 		env("JDK_JAVA_OPTIONS")
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
 		env("_JAVA_OPTIONS")

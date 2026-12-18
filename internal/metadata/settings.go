@@ -2006,6 +2006,14 @@ func (s *settings) readProxies(opts Options, home string) error {
 		s.proxies, s.socksForProxy, s.httpForHTTPS = nil, true, true
 		if d, ok := leiningenProxy(os.Getenv); ok {
 			s.proxies = append(s.proxies, d)
+		} else {
+			// On Windows these name http_proxy's variable, or its https twin.
+			for _, name := range []string{"https_proxy", "HTTPS_PROXY", "HTTP_PROXY"} {
+				if os.Getenv(name) != "" {
+					s.proxyNotes = append(s.proxyNotes, name+" is set, but Leiningen takes its proxy only from http_proxy")
+					break
+				}
+			}
 		}
 		if d, ok := jvmSocketProxy(props); ok {
 			s.proxies = append(s.proxies, d)

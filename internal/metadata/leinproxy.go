@@ -26,9 +26,10 @@ import (
 //     (leiningenNonProxy).
 //
 // It serves http and https repositories alike, and its credentials go in
-// ISO-8859-1 in answer to a 407, for each request again (observed with
-// Leiningen 2.13.1 through a logging proxy; leiningen.core.classpath and
-// maven-resolver 1.9.25's DefaultProxySelector and HttpTransporter) (#173).
+// ISO-8859-1 in answer to a 407, on each new connection again (observed
+// with Leiningen 2.13.1 through a logging proxy, every request on a
+// connection of its own; leiningen.core.classpath and maven-resolver
+// 1.9.25's DefaultProxySelector and HttpTransporter) (#173).
 // ok is false when http_proxy is blank; err is set on the def when
 // Leiningen cannot use the value, as every request then fails.
 func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
@@ -36,7 +37,8 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 	if strings.TrimFunc(v, javaWhitespace) == "" {
 		return proxyDef{}, false
 	}
-	d = proxyDef{scheme: "http", source: "http_proxy", challenge: challengeEach, nonProxyMatch: leiningenNonProxy(getenv)}
+	match, bad := leiningenNonProxy(getenv)
+	d = proxyDef{scheme: "http", source: "http_proxy", challenge: challengeEach, nonProxyMatch: match}
 	u, good := javaURL(v)
 	if !good {
 		u, good = javaURL("http://" + v)
@@ -47,6 +49,8 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 		port = 80
 	}
 	switch {
+	case bad != "":
+		d.err = "Leiningen cannot read " + strconv.Quote(bad) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
 	case !good:
 		d.err = "Leiningen cannot read http_proxy as a URL, so it stops"
 	case host == "":
@@ -74,9 +78,10 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 // entries, and matches each, case ignored, against the whole host as a
 // regular expression in which "." is literal and "*" any text
 // (DefaultProxySelector.NonProxyHosts in 1.9.25). Nothing is trimmed: "a,
-// b" makes " b" an entry no host matches. An entry Go cannot compile is
-// skipped.
-func leiningenNonProxy(getenv func(string) string) func(string) bool {
+// b" makes " b" an entry no host matches. bad is an entry that is no
+// regular expression, which stops Leiningen (observed with an unclosed
+// "("); Go's syntax stands in for Java's.
+func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string) {
 	list := getenv("http_no_proxy")
 	if no := getenv("no_proxy"); list == "" && no != "" {
 		entries := leinSplit(no, ",")
@@ -86,14 +91,19 @@ func leiningenNonProxy(getenv func(string) string) func(string) bool {
 		list = strings.Join(entries, "|")
 	}
 	var patterns []*regexp.Regexp
-	for _, p := range strings.Split(list, "|") {
-		if p == "" {
+	for _, entry := range strings.Split(list, "|") {
+		if entry == "" {
 			continue
 		}
-		p = strings.NewReplacer(".", `\.`, "*", ".*").Replace(p)
-		if re, err := regexp.Compile(`(?i)^(?:` + p + `)$`); err == nil {
-			patterns = append(patterns, re)
+		p := strings.NewReplacer(".", `\.`, "*", ".*").Replace(entry)
+		re, err := regexp.Compile(`(?i)^(?:` + p + `)$`)
+		if err != nil {
+			if bad == "" {
+				bad = entry
+			}
+			continue
 		}
+		patterns = append(patterns, re)
 	}
 	return func(host string) bool {
 		for _, re := range patterns {
@@ -102,7 +112,15 @@ func leiningenNonProxy(getenv func(string) string) func(string) bool {
 			}
 		}
 		return false
+	}, bad
+}
+
+// leiningenNonProxySource names the variable leiningenNonProxy read.
+func leiningenNonProxySource(getenv func(string) string) string {
+	if getenv("http_no_proxy") == "" && getenv("no_proxy") != "" {
+		return "no_proxy"
 	}
+	return "http_no_proxy"
 }
 
 // leinSplit is Java's String.split with a literal separator: the parts,
