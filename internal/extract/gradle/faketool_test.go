@@ -107,7 +107,8 @@ func fakeWrite() int {
 // JVMUP_FAKE_PREFIX and fails. With JVMUP_FAKE_UNREPORTED set it writes no
 // file, as a build that failed before the init script wrote them; it
 // writes JVMUP_FAKE_MODEL as the main build's export when set; with
-// JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it.
+// JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it;
+// with JVMUP_FAKE_OK set it does not fail.
 func fakeCredentials() int {
 	out := ""
 	for _, arg := range os.Args[1:] {
@@ -141,6 +142,9 @@ func fakeCredentials() int {
 	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))
 	if os.Getenv("JVMUP_FAKE_SLEEP") != "" {
 		time.Sleep(5 * time.Minute)
+	}
+	if os.Getenv("JVMUP_FAKE_OK") != "" {
+		return 0
 	}
 	return 1
 }

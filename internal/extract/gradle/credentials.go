@@ -122,10 +122,10 @@ func readCredentials(dir string) (entries []repoCredential, ok bool) {
 // readSecrets reads the files the init script writes, in the same form,
 // for a build that failed before it was exported (secrets.json,
 // secrets-<hash>.json): their credentials are only masked in Gradle's
-// output, never matched to the model's repositories.
-func readSecrets(dir string) []repoCredential {
-	entries, _ := readEntries(dir, "secrets*.json")
-	return entries
+// output, never matched to the model's repositories. ok is as for
+// readFiles.
+func readSecrets(dir string) (entries []repoCredential, ok bool) {
+	return readEntries(dir, "secrets*.json")
 }
 
 // maskedValue is one entry of the files the init script writes for the
@@ -141,10 +141,10 @@ type maskedValue struct {
 }
 
 // readMasked reads the masked files in dir; a file that cannot be read or
-// decoded is skipped.
-func readMasked(dir string) []maskedValue {
-	entries, _ := readFiles[maskedValue](dir, "masked*.json")
-	return entries
+// decoded is skipped, and ok is then false, as it is when dir could not be
+// listed.
+func readMasked(dir string) (entries []maskedValue, ok bool) {
+	return readFiles[maskedValue](dir, "masked*.json")
 }
 
 // readEntries reads the files in dir that match pattern.
@@ -153,10 +153,12 @@ func readEntries(dir, pattern string) (entries []repoCredential, ok bool) {
 }
 
 // readFiles reads the files in dir that match pattern, each a JSON list of
-// T. ok is false when one could not be read or decoded.
+// T. ok is false when one could not be read or decoded, or dir could not
+// be listed (entries are then those of the files found).
 func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
-	ok = true
-	for _, file := range matchingFiles(dir, pattern) {
+	files, err := matchingFiles(dir, pattern)
+	ok = err == nil
+	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			ok = false
@@ -437,12 +439,15 @@ type credentialProblem struct {
 // problemWarnings reads the problems files in dir and turns them into
 // warnings for the Gradle version that wrote them.
 func problemWarnings(dir, gradleVersion string) []string {
-	files := matchingFiles(dir, "problems*.json")
+	files, err := matchingFiles(dir, "problems*.json")
 	what := "Gradle"
 	if gradleVersion != "" {
 		what += " " + gradleVersion
 	}
 	var warnings []string
+	if err != nil {
+		warnings = append(warnings, "the problems "+what+" had reading repository credentials could not be read")
+	}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		var list []credentialProblem

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -303,15 +304,18 @@ func TestUnreportedBuilds(t *testing.T) {
 	write("model.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": base, "modules": []map[string]string{{"name": ":"}},
 		"includedBuilds": []map[string]string{{"name": "lib", "dir": renamed}}})
 	write("nested-0.json", map[string]any{"schemaVersion": 1, "tool": "gradle", "root": done, "modules": []map[string]string{{"name": ":"}}})
-	names, dirs := unreportedBuilds(out)
+	names, dirs, err := unreportedBuilds(out)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if want := []string{"included build lib", "included build other", "buildSrc"}; !slices.Equal(names, want) {
 		t.Errorf("names %q, want %q", names, want)
 	}
 	if want := []string{renamed, other, buildSrc, quiet}; !slices.Equal(dirs, want) {
 		t.Errorf("dirs %q, want %q", dirs, want)
 	}
-	if names, dirs := unreportedBuilds(t.TempDir()); names != nil || dirs != nil {
-		t.Errorf("no started builds: %q %q", names, dirs)
+	if names, dirs, err := unreportedBuilds(t.TempDir()); names != nil || dirs != nil || err != nil {
+		t.Errorf("no started builds: %q %q %v", names, dirs, err)
 	}
 }
 
@@ -340,6 +344,59 @@ func TestStoppedInDynamicIncludedBuild(t *testing.T) {
 	}
 	if l := log.String(); strings.Contains(l, secret) || !strings.Contains(l, "jvmup: Gradle was stopped before it reported") {
 		t.Errorf("log %q", l)
+	}
+}
+
+// failListing makes every listing of a folder fail after it read the
+// entries not named in hide, as os.ReadDir does when it fails part way.
+func failListing(t *testing.T, hide ...string) {
+	t.Helper()
+	readDir = func(dir string) ([]os.DirEntry, error) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return slices.Contains(hide, e.Name()) })
+		return entries, errors.New("listing broke off")
+	}
+	t.Cleanup(func() { readDir = os.ReadDir })
+}
+
+// The folder Gradle's export was written to could not be listed whole,
+// after a run that worked or failed: the files found are still read, so
+// the credentials Gradle reported there are masked; what the build files
+// read by name is masked too, since a file not found may have held a
+// secret the build printed, and the log says so. The export fails rather
+// than leave out the nested builds' modules (#130).
+func TestUnlistedExportFolder(t *testing.T) {
+	const env, pass = "List-Valu3-130", "Cred-Passw0rd-130"
+	for _, ok := range []bool{true, false} {
+		redact.ForgetSecrets()
+		t.Cleanup(redact.ForgetSecrets)
+		failListing(t)
+		dir, userHome := t.TempDir(), t.TempDir()
+		writeFile(t, filepath.Join(dir, "build.gradle"), "println System.getenv('JVMUP_T_LIST_PW')\n")
+		t.Setenv("GRADLE_USER_HOME", userHome)
+		t.Setenv("JVMUP_T_LIST_PW", env)
+		model, _ := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "root": dir, "modules": []map[string]string{{"name": ":"}}})
+		t.Setenv("JVMUP_FAKE_MODEL", string(model))
+		if ok {
+			t.Setenv("JVMUP_FAKE_OK", "1")
+		}
+		command := fakeTool(t, "credentials", "read "+env+" and "+pass+"\n",
+			`[{"id":"corp","url":"https://repo.example/m2","username":"deployer","password":"`+pass+`"}]`)
+		var log bytes.Buffer
+		_, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command, Log: &log})
+		if err == nil || strings.Contains(err.Error(), env) || strings.Contains(err.Error(), pass) {
+			t.Errorf("ok %v: error %v", ok, err)
+		}
+		if ok && !strings.Contains(err.Error(), "list jvmup's Gradle export folder: listing broke off") {
+			t.Errorf("error %v", err)
+		}
+		note := strings.TrimSuffix(extract.UnreadNote("Gradle"), "\n")
+		if l := log.String(); !strings.Contains(l, "read *** and ***\n"+note) {
+			t.Errorf("ok %v: log %q", ok, l)
+		}
 	}
 }
 

@@ -82,7 +82,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	defer held.Close()
 	cmd.Stdout, cmd.Stderr = held, held
 	runErr := run(cmd)
-	registerSecrets(tmp)
+	read := registerSecrets(tmp)
 	// Gradle failed, or was stopped, before the init script wrote what it
 	// resolved (the proxy file, which it writes with the credentials, also
 	// for a build that failed while Gradle configured it): the build may
@@ -98,24 +98,32 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// only jvmup's :help configures failed): what those read is masked,
 	// but not what the main build reads. The note names only those that
 	// did not finish without a failure of their own (unreportedBuilds).
+	// When the folder the init script wrote to could not be listed, or a
+	// file of it read, what Gradle reported is not known, whether it failed
+	// or not: what the whole build tree reads is masked.
 	var unreported string
-	if runErr != nil {
-		if ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile)) {
-			roots := []string{root}
-			if main, err := readExport(output); err == nil {
-				for _, b := range main.extras.IncludedBuilds {
-					roots = append(roots, b.Dir)
-				}
+	names, started, listErr := unreportedBuilds(tmp)
+	maskAll := func() {
+		roots := []string{root}
+		if main, err := readExport(output); err == nil {
+			for _, b := range main.extras.IncludedBuilds {
+				roots = append(roots, b.Dir)
 			}
-			// Also those Gradle started, which a settings script may include
-			// by a path jvmup cannot read (includeBuild(dir)).
-			_, started := unreportedBuilds(tmp)
-			maskBuildReads(root, append(roots, started...)...)
-			unreported = extract.UnreportedNote("Gradle", ctx.Err() != nil)
-		} else if names, dirs := unreportedBuilds(tmp); len(dirs) > 0 {
-			maskBuildReads(root, dirs...)
-			unreported = extract.UnreportedBuildsNote("Gradle", false, strings.Join(names, ", "))
 		}
+		// Also those Gradle started, which a settings script may include
+		// by a path jvmup cannot read (includeBuild(dir)).
+		maskBuildReads(root, append(roots, started...)...)
+	}
+	switch {
+	case runErr != nil && (ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile))):
+		maskAll()
+		unreported = extract.UnreportedNote("Gradle", ctx.Err() != nil)
+	case !read || listErr != nil:
+		maskAll()
+		unreported = extract.UnreadNote("Gradle")
+	case runErr != nil && len(started) > 0:
+		maskBuildReads(root, started...)
+		unreported = extract.UnreportedBuildsNote("Gradle", false, strings.Join(names, ", "))
 	}
 	var tail extract.Tail
 	var sinks io.Writer = &tail
@@ -211,10 +219,13 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // repositories, the values of their other credentials (readMasked) and the
 // proxy passwords of its JVM, which the init script wrote to dir, as values
 // to mask in all output (redact.Secret): also those of a build that failed
-// while Gradle configured it (readSecrets).
-func registerSecrets(dir string) {
-	entries, _ := readCredentials(dir)
-	for _, e := range append(entries, readSecrets(dir)...) {
+// while Gradle configured it (readSecrets). ok is false when dir could not
+// be listed, or one of those files read: some may then not be masked.
+func registerSecrets(dir string) (ok bool) {
+	entries, credsOK := readCredentials(dir)
+	secrets, secretsOK := readSecrets(dir)
+	masked, maskedOK := readMasked(dir)
+	for _, e := range append(entries, secrets...) {
 		if e.HeaderName != "" {
 			// With the credentials of a scheme (Bearer t0ken) on their own.
 			redact.Credential(model.Credential{Headers: map[string]string{e.HeaderName: e.HeaderValue}})
@@ -226,7 +237,7 @@ func registerSecrets(dir string) {
 			redact.Secret(e.Username)
 		}
 	}
-	for _, m := range readMasked(dir) {
+	for _, m := range masked {
 		switch {
 		case m.Header != "":
 			// With the credentials of a scheme (Bearer t0ken) on their own.
@@ -243,6 +254,7 @@ func registerSecrets(dir string) {
 			redact.Property(k, v)
 		}
 	}
+	return credsOK && secretsOK && maskedOK
 }
 
 // gradleCommand returns the command that runs Gradle in root and the

@@ -1,6 +1,7 @@
 package gradle
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,28 +47,40 @@ func (e *buildExport) dir() string {
 	return e.project.Root
 }
 
+// readDir lists a folder: os.ReadDir, which tests replace.
+var readDir = os.ReadDir
+
 // matchingFiles returns the files in dir whose names match pattern, in
 // name order. It lists dir by name: dir may hold characters that
-// filepath.Glob reads as a pattern (a TMPDIR with [ or ]).
-func matchingFiles(dir, pattern string) []string {
-	entries, _ := os.ReadDir(dir)
+// filepath.Glob reads as a pattern (a TMPDIR with [ or ]). When dir cannot
+// be listed, or only in part, the error says so, and files are those of
+// the part that was: a caller must not take them for all there are.
+func matchingFiles(dir, pattern string) ([]string, error) {
+	entries, err := readDir(dir)
 	var files []string
 	for _, e := range entries {
 		if ok, _ := filepath.Match(pattern, e.Name()); ok {
 			files = append(files, filepath.Join(dir, e.Name()))
 		}
 	}
-	return files
+	if err != nil {
+		err = fmt.Errorf("list jvmup's Gradle export folder: %w", err)
+	}
+	return files, err
 }
 
 // readExports reads the main build's export and those of the nested builds
-// beside it.
+// beside it. A folder that cannot be listed fails it: the nested builds'
+// modules would be left out.
 func readExports(output string) (*buildExport, []*buildExport, error) {
 	main, err := readExport(output)
 	if err != nil {
 		return nil, nil, err
 	}
-	files := matchingFiles(filepath.Dir(output), "nested-*.json")
+	files, err := matchingFiles(filepath.Dir(output), "nested-*.json")
+	if err != nil {
+		return nil, nil, err
+	}
 	var nested []*buildExport
 	for _, file := range files {
 		e, err := readExport(file)
@@ -87,22 +100,27 @@ func readExports(output string) (*buildExport, []*buildExport, error) {
 // failure of their own (finished-<hash>.json): a build whose settings had
 // run when another build of the tree failed is masked too, but the note
 // does not name it. An included build is named as the main build's export
-// names it, else after its directory.
-func unreportedBuilds(dir string) (names, dirs []string) {
+// names it, else after its directory. When dir cannot be listed, or only
+// in part, err says so, and dirs are those of the builds found: which
+// builds reported is then not known.
+func unreportedBuilds(dir string) (names, dirs []string, err error) {
 	var exported, finished []string
-	for _, file := range matchingFiles(dir, "nested-*.json") {
+	nestedFiles, err1 := matchingFiles(dir, "nested-*.json")
+	for _, file := range nestedFiles {
 		if e, err := readExport(file); err == nil {
 			exported = append(exported, e.dir())
 		}
 	}
-	for _, file := range matchingFiles(dir, "finished-*.json") {
+	finishedFiles, err2 := matchingFiles(dir, "finished-*.json")
+	for _, file := range finishedFiles {
 		if d := markerDir(file); d != "" {
 			finished = append(finished, d)
 		}
 	}
-	files := matchingFiles(dir, "started-*.json")
+	files, err3 := matchingFiles(dir, "started-*.json")
+	err = cmp.Or(err1, err2, err3)
 	if len(files) == 0 {
-		return nil, nil
+		return nil, nil, err
 	}
 	var included []includedBuild
 	if main, err := readExport(filepath.Join(dir, "model.json")); err == nil {
@@ -125,7 +143,7 @@ func unreportedBuilds(dir string) (names, dirs []string) {
 		}
 		names = append(names, name)
 	}
-	return names, dirs
+	return names, dirs, err
 }
 
 // markerDir reads the directory that a started- or finished-<hash>.json
