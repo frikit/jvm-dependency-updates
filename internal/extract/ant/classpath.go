@@ -100,9 +100,7 @@ func (b *build) ivyClient() string {
 			b.warn(ivy.file, ivy.n.line, "Ivy's <%s> shares the class loader %q, which the <%s> at %s:%d makes first without Ivy on its class path: Ant cannot define the Ivy tasks and the build fails",
 				ivy.n.name, key, maker.n.name, maker.file, maker.n.line)
 		}
-		if key != "" {
-			b.warnByName(pl, key, core, task)
-		}
+		b.warnByName(pl, core, task)
 	}
 	return clientOf(core, task)
 }
@@ -132,16 +130,16 @@ func clientOf(core, task []string) string {
 // command line one after the other, and compares the client: a target
 // whose if or unless does not hold, or a loader that the top level or the
 // target's depends make first with a class path that gives the same
-// client, warn nothing (#115).
-func (b *build) warnByName(pl plan, key string, core, task []string) {
+// client, warn nothing (#115). The loader keys are those of that run,
+// with the properties set as it runs, also where Ivy's definition keeps its
+// loader to itself in the default run (#132).
+func (b *build) warnByName(pl plan, core, task []string) {
 	want := clientOf(core, task)
 	ivy := pl.steps[pl.ivy]
 	ivyTargets := b.ivyTargets()
 	warned := map[*node]bool{}
 	for _, t := range b.targetList {
-		if slices.Contains(pl.order, t) || !slices.ContainsFunc(b.taskdefs, func(d located) bool {
-			return b.enclosingTarget(d.n) == t && b.loaderKey(d.n) == key
-		}) {
+		if slices.Contains(pl.order, t) || !slices.ContainsFunc(b.taskdefs, func(d located) bool { return b.enclosingTarget(d.n) == t }) {
 			continue
 		}
 		alt, ok := b.planFor(append(b.runOrder(t), pl.order...), ivyTargets)
@@ -149,7 +147,13 @@ func (b *build) warnByName(pl plan, key string, core, task []string) {
 			continue
 		}
 		altKey := b.loaderKeyAt(alt.steps[alt.ivy])
-		if altKey == "" {
+		// A definition in t makes that loader key with the properties set
+		// when it runs in that run, not with every property jvmup read
+		// (observed with Ant 1.10.15: ant other r, other's loaderref naming
+		// a property its depends set) (#132).
+		if altKey == "" || !slices.ContainsFunc(alt.steps[:alt.ivy], func(st step) bool {
+			return b.enclosingTarget(st.n) == t && b.loaderKeyAt(st) == altKey
+		}) {
 			continue
 		}
 		maker := alt.steps[alt.maker(b, altKey)]

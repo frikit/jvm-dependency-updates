@@ -1260,7 +1260,11 @@ own, and jvmup sends it the same way: see
   `outer.inner.name`). An Ivy task outside targets runs as Ant reads the
   files, before any target, at its place among the other tasks outside
   targets (an imported file's run at its `<import>`): a definition after
-  it comes too late. Of the definitions that run before the first Ivy
+  it comes too late. A definition outside targets sees only the
+  properties set before it outside targets, for its attributes and for
+  `ant.reuse.loader`. A task name is Ivy's only once a definition that
+  registers it has run: a `<resources>` before Ivy's antlib in the default
+  namespace is Ant's own. Of the definitions that run before the first Ivy
   task, the last that registers that task (by its name and namespace: an
   antlib's tasks in its `uri`, a `classname`'s under its `name`) counts,
   since it replaces the tasks an earlier one defined; one in a target that
@@ -1283,7 +1287,9 @@ own, and jvmup sends it the same way: see
   the same `loaderref` in a target Ant does not run by default, whose
   class path would give Ivy the other client, gets a warning: run by name
   first (`ant other …`), it makes the loader. jvmup runs that target as
-  Ant would, its `depends` first, then the default ones, and warns only
+  Ant would, its `depends` first, then the default ones, with the loader
+  keys and `ant.reuse.loader` that the properties set in that run give
+  (also a `loaderref="${name}"` its `depends` set), and warns only
   when the client changes: not when the loader is made outside targets or
   by the target's `depends` with the same client, nor when the target's
   `if` or `unless` does not hold. When the

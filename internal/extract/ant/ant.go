@@ -66,6 +66,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if err := b.read(buildFile); err != nil {
 			return nil, err
 		}
+		b.props.loadLate()
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
 
@@ -246,9 +247,9 @@ func (b *build) walk(file string, n *node) error {
 			if c.parent.name == "target" {
 				b.props.in, b.props.at = c.parent, c.offset
 			}
+			b.props.seq = b.seq[c] + 1
 			if f := c.attr("file"); f != "" {
-				f, _ = b.props.expandNow(f)
-				b.props.addAntFile(resolvePath(file, f))
+				b.props.addAntFile(f, file)
 			} else if name := c.attr("name"); name != "" {
 				v := c.attr("value")
 				if v == "" {
@@ -257,7 +258,7 @@ func (b *build) walk(file string, n *node) error {
 				// Kept exact: the value may end up in a password.
 				b.props.defineElement(name, v)
 			}
-			b.props.in, b.props.at = nil, 0
+			b.props.in, b.props.at, b.props.seq = nil, 0, 0
 			continue
 		case "import", "include":
 			if f := c.attr("file"); f != "" && c.parent.name == "project" {
