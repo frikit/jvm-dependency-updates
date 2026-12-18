@@ -154,8 +154,9 @@ type lockField struct {
 //
 // Not checked: the syntax of recorded inputs, the attribute and facts
 // values, a non-ASCII character in a label's target name (Bazel before 9
-// refuses some), a map given as an array of pairs, which Gson takes too,
-// and a top-level field named twice (Gson reads both, jvmup the last).
+// refuses some), and a map given as an array of pairs, which Gson takes
+// too. A top-level field named twice is checked each time, as Gson reads
+// each.
 func lockFileProblem(fields []lockField, have int, sh lockShape, shaped bool) (p lockProblem) {
 	for _, f := range fields {
 		var q lockProblem
