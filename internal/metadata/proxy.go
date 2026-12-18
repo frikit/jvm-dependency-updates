@@ -505,17 +505,34 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
 		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).
 		env("JDK_JAVA_OPTIONS")
-		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
+		// The runner puts JAVA_OPTS with .jvmopts appended first, then the
+		// -D options of .sbtopts and of the global sbtopts file, which it
+		// reads in that order, then SBT_OPTS (from the scripts of 1.9.6,
+		// 1.11.7 and 1.12.0, run with a java that prints its arguments).
+		// sbt.bat (1.12.0) puts JAVA_OPTS and .jvmopts, then the first of
+		// .sbtopts, SBT_OPTS and conf/sbtconfig.txt (from the script; not
+		// run on Windows) (#158).
+		env("JAVA_OPTS")
+		file(".jvmopts")
 		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
-		if runtime.GOOS != "windows" || getenv("SBT_OPTS") == "" && (projectDir == "" || err != nil) {
+		hasSbtopts := projectDir != "" && err == nil
+		global := func() {
 			for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
 				path(f, f)
 			}
 		}
-		file(".jvmopts")
-		file(".sbtopts")
-		env("JAVA_OPTS")
-		env("SBT_OPTS")
+		switch {
+		case runtime.GOOS != "windows":
+			file(".sbtopts")
+			global()
+			env("SBT_OPTS")
+		case hasSbtopts:
+			file(".sbtopts")
+		case getenv("SBT_OPTS") != "":
+			env("SBT_OPTS")
+		default:
+			global()
+		}
 		// The runner then puts the words of JAVA_TOOL_OPTIONS (sbt and
 		// sbt.bat from 1.9.7) and JDK_JAVA_OPTIONS (from 1.12.0) on java's
 		// command line again, after SBT_OPTS, so they win over it (from
@@ -1079,6 +1096,18 @@ var etcSbtopts = []string{"/etc/sbt/sbtopts", "/opt/homebrew/etc/sbtopts", "/usr
 
 // lookPath finds a command on PATH; tests replace it.
 var lookPath = exec.LookPath
+
+// SbtSystemProperties returns the -D system properties the JVM that sbt's
+// runner starts in projectDir has, as far as jvmup can see them, in the
+// runner's order (jvmProxyProperties), for the values a build reads
+// before jvmup's plugin runs.
+func SbtSystemProperties(projectDir, home string) map[string]string {
+	props := map[string]string{}
+	for k, p := range jvmProxyProperties("sbt", projectDir, home, os.Getenv) {
+		props[k] = p.value
+	}
+	return props
+}
 
 // sbtRunnerVersion is the version of sbt's runner script on PATH (sbt.bat
 // on Windows), "" when jvmup cannot tell; tests replace it.

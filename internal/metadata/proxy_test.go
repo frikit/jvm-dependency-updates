@@ -445,8 +445,9 @@ func TestGlobalSbtopts(t *testing.T) {
 	env["SBT_HOME"] = sbtHome
 	check("linux", dist)
 
-	// The file is read first, a # comment after white space dropped; the
-	// project's files win over it.
+	// The file is read, a # comment after white space dropped. The runner
+	// reads .sbtopts before it, so the global file wins over .sbtopts, but
+	// sbt.bat reads conf/sbtconfig.txt only without .sbtopts (#158).
 	dir := t.TempDir()
 	props := jvmProxyProperties("sbt", dir, home, getenv)
 	wantHost, wantFile := "dist.example", dist
@@ -457,8 +458,11 @@ func TestGlobalSbtopts(t *testing.T) {
 		t.Errorf("global sbtopts: %v", p)
 	}
 	writeFiles(t, dir, map[string]string{".sbtopts": "-Dhttps.proxyHost=project.example\t# here\n"})
-	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != "project.example" {
-		t.Errorf(".sbtopts wins: %v", p)
+	if runtime.GOOS == "windows" {
+		wantHost = "project.example"
+	}
+	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != wantHost {
+		t.Errorf("with .sbtopts: %v, want %s", p, wantHost)
 	}
 }
 
@@ -1545,5 +1549,31 @@ func TestClojureJVMProperties(t *testing.T) {
 		if p := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)["socksProxyHost"]; p.value != "late.example" || p.source != "_JAVA_OPTIONS" {
 			t.Errorf("%s: _JAVA_OPTIONS wins: %v", tool, p)
 		}
+	}
+}
+
+// sbt's runner puts JAVA_OPTS first, with .jvmopts appended, then
+// .sbtopts and SBT_OPTS (from the scripts of 1.9.6, 1.11.7 and 1.12.0);
+// sbt.bat reads SBT_OPTS only without .sbtopts (#158).
+func TestSbtOptionsOrder(t *testing.T) {
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	sbtRunnerVersion = func(string) string { return "" }
+	env := map[string]string{"JAVA_OPTS": "-Da=javaopts -Db=javaopts -Dc=javaopts"}
+	getenv := func(k string) string { return env[k] }
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".jvmopts": "-Db=jvmopts -Dc=jvmopts\n"})
+	props := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)
+	if got := props["a"].value + " " + props["b"].value; got != "javaopts jvmopts" {
+		t.Errorf(".jvmopts over JAVA_OPTS: %q", got)
+	}
+	writeFiles(t, dir, map[string]string{".sbtopts": "-J-Dc=sbtopts\n"})
+	env["SBT_OPTS"] = "-Dc=sbtoptsenv"
+	want := "sbtoptsenv"
+	if runtime.GOOS == "windows" {
+		want = "sbtopts"
+	}
+	if got := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)["c"].value; got != want {
+		t.Errorf("SBT_OPTS and .sbtopts: %q, want %q", got, want)
 	}
 }

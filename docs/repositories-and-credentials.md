@@ -2991,12 +2991,16 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `>` and, in `startGroovy.bat`, `!` are not followed (from the scripts
     of Ant 1.10.15 and Groovy 6.0.1 and the JDK 21 source; not run on
     Windows);
-  * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
-    `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
-    `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
-    `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
-    set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
-    `SBT_OPTS`, then `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
+  * sbt: `JAVA_OPTS`, `.jvmopts` (which the runner appends to it),
+    `.sbtopts`, the global `sbtopts` (the first that exists of
+    `$SBT_ETC_FILE`, `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or
+    Homebrew's `etc/sbtopts`, else `conf/sbtopts` in the sbt
+    installation), which the runner reads after `.sbtopts`, so it wins,
+    and `SBT_OPTS` (from the scripts of 1.9.6, 1.11.7 and 1.12.0, run with
+    a `java` that prints its arguments). `sbt.bat` takes, after
+    `JAVA_OPTS` and `.jvmopts`, only the first of `.sbtopts`, `SBT_OPTS`
+    and `conf/sbtconfig.txt` (from the 1.12.0 script; not run on Windows).
+    Then come `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
     sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
     `java`'s command line after `SBT_OPTS`, so they win over it. Runners
     1.9.7 to 1.11.7 put only `JAVA_TOOL_OPTIONS` there, and earlier ones
@@ -3005,7 +3009,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     arguments). The runner's version is not the build's `sbt.version`:
     jvmup reads it from the `init_sbt_version` line of the `sbt` on `PATH`
     (`sbt.bat` on Windows), following a wrapper that runs another script
-    as Homebrew's does, and takes the latest when it cannot tell;
+    as Homebrew's does, and takes the latest when it cannot tell. The
+    system properties an sbt build reads before jvmup's plugin runs are
+    masked in the same order;
   * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
     Mill's launcher puts on the command line of the JVM that resolves:
     the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`

@@ -560,6 +560,31 @@ func TestClojureProxies(t *testing.T) {
 	}
 }
 
+// Leiningen's and the Clojure CLI's lookups go through the SOCKS proxy their
+// scripts' options name (LEIN_JVM_OPTS, CLJ_JVM_OPTS), as their JVMs do
+// (observed through a logging SOCKS proxy) (#158).
+func TestClojureSocksProxy(t *testing.T) {
+	for tool, name := range map[string]string{"leiningen": "LEIN_JVM_OPTS", "clojure": "CLJ_JVM_OPTS"} {
+		t.Run(tool, func(t *testing.T) {
+			clearProxyEnv(t)
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, fixture) }))
+			t.Cleanup(origin.Close)
+			o, _ := url.Parse(origin.URL)
+			socks, seen := socksServer(t, o.Host, "")
+			sh, sp, _ := net.SplitHostPort(socks)
+			t.Setenv(name, "-Xmx1g -DsocksProxyHost="+sh+" -DsocksProxyPort="+sp+" -DsocksNonProxyHosts=")
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: origin.URL + "/m2/"}, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(seen()); got != 1 {
+				t.Errorf("the SOCKS proxy saw %d connections, want 1", got)
+			}
+		})
+	}
+}
+
 // ANT_OPTS words as the shell splits them for Ant's eval, on Unix (#127).
 func TestShellWords(t *testing.T) {
 	for _, tc := range []struct {

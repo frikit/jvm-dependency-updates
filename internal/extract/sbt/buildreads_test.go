@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -162,5 +163,35 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 		if l := log.String(); l != masked+extract.UnreportedNote("sbt", stopped) {
 			t.Errorf("stopped %v: log %q", stopped, l)
 		}
+	}
+}
+
+// The system properties a build reads are masked as the JVM holds them:
+// sbt's runner puts JAVA_TOOL_OPTIONS after SBT_OPTS from 1.9.7, and
+// before it earlier; without a runner on PATH jvmup takes the latest
+// (#158).
+func TestSbtSystemPropertiesRunnerOrder(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dcorp.pw=Tool-Valu3")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("_JAVA_OPTIONS", "")
+	t.Setenv("JAVA_OPTS", "")
+	t.Setenv("SBT_OPTS", "-Dcorp.pw=Opts-Valu3")
+	dir := t.TempDir()
+	if got := sbtSystemProperties(dir)["corp.pw"]; got != "Tool-Valu3" {
+		t.Errorf("no runner: %q, want Tool-Valu3", got)
+	}
+	writeTree(t, bin, map[string]string{
+		"sbt":     "#!/bin/sh\ndeclare init_sbt_version=1.9.6\n",
+		"sbt.bat": "set init_sbt_version=1.9.6\r\n",
+	})
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(bin, "sbt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sbtSystemProperties(dir)["corp.pw"]; got != "Opts-Valu3" {
+		t.Errorf("runner 1.9.6: %q, want Opts-Valu3", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -33,9 +34,6 @@ type buildReads struct {
 var credentialsFileRead = regexp.MustCompile(`\bCredentials\s*\(\s*((?:Path\s*\.\s*userHome|file\s*\(\s*"[^"\n]*"\s*\)|new\s+(?:java\s*\.\s*io\s*\.\s*)?File\s*\(\s*"[^"\n]*"\s*\))(?:\s*/\s*"[^"\n]*")*)\s*\)`)
 
 var quoted = regexp.MustCompile(`"([^"\n]*)"`)
-
-// optComment is a comment in a line of .jvmopts or .sbtopts.
-var optComment = regexp.MustCompile(`\s+#.*`)
 
 // readBuild reads the definition of the sbt build in dir: the .sbt files
 // of its projects (subprojects), project/ (the meta-build, its own project/ included) and the global
@@ -145,39 +143,14 @@ func credentialsPath(e, dir string) string {
 }
 
 // sbtSystemProperties returns the system properties of the JVM sbt runs
-// in that jvmup can see: JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, then
-// JAVA_OPTS, .jvmopts, SBT_OPTS and .sbtopts, as the sbt launcher script
-// passes them on (-J-D is a -D there), then _JAVA_OPTIONS, which the JVM
-// reads after its command line (#158).
+// in that jvmup can see, in the order sbt's runner and the JVM apply them:
+// the same as for sbt's proxies (metadata.SbtSystemProperties), so that a
+// value the build reads is masked as the JVM holds it: JAVA_TOOL_OPTIONS
+// and JDK_JAVA_OPTIONS win over SBT_OPTS with the runners that put them
+// last (#158).
 func sbtSystemProperties(dir string) map[string]string {
-	props, _ := extract.LauncherProperties(os.LookupEnv)
-	// The launcher drops lines that start with # and a # after white
-	// space up to the end of the line (sbt 1.12's loadConfigFile and
-	// appendSbtoptsFromFile).
-	file := func(name string) string {
-		data, _ := os.ReadFile(filepath.Join(dir, name))
-		var lines []string
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSuffix(line, "\r")
-			if strings.HasPrefix(line, "#") {
-				continue
-			}
-			if loc := optComment.FindStringIndex(line); loc != nil {
-				line = line[:loc[0]]
-			}
-			lines = append(lines, line)
-		}
-		return strings.Join(lines, "\n")
-	}
-	for _, s := range []string{os.Getenv("JAVA_OPTS"), file(".jvmopts"), os.Getenv("SBT_OPTS"), file(".sbtopts")} {
-		opts := extract.JVMOptions(s)
-		for i, o := range opts {
-			opts[i] = strings.TrimPrefix(o, "-J")
-		}
-		extract.SystemProperties(props, opts)
-	}
-	extract.AddJavaOptions(props, os.LookupEnv)
-	return props
+	home, _ := os.UserHomeDir()
+	return metadata.SbtSystemProperties(dir, home)
 }
 
 // registerCredentialsFiles takes the passwords of the credentials files
