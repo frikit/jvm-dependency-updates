@@ -135,7 +135,7 @@ break a quoted launcher path with spaces and split arguments at `=`.
   artifact.
 * POMs are read only for offered versions: the newest version's, for
   [relocations](version-rules.md#relocations); in a Maven build, each
-  offered plugin version's and up to four parents', for
+  offered plugin version's and its parents', for
   [the Maven version a plugin needs](version-rules.md#maven-version-of-plugin-updates);
   and, for a Scala library in a module with a Scala version, each offered
   version's (parents only for a `${property}`), for
