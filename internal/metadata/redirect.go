@@ -132,7 +132,8 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 // root dropped) and encoded again as UTF-8. So `?t=x` goes to
 // file?t=x, `/x/../a` to /a, and é written as UTF-8 to %C3%A9, a lone
 // 0xE9 to %EF%BF%BD (observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and
-// Ivy 2.6.0 over HttpClient 4.5.14). The userinfo and query stay as
+// Ivy 2.6.0 over HttpClient 4.5.14); the request then goes without its
+// empty path segments (withoutEmptySegments). The userinfo and query stay as
 // written, each byte beyond US-ASCII percent-encoded as UTF-8 (javaASCII).
 // key is that URI with its fragment, as HttpClient compares the URIs a
 // request was redirected to: userinfo and fragment count, the case of the
@@ -173,19 +174,39 @@ func httpClientTarget(u *url.URL, loc string) (to *url.URL, key string, err erro
 		b.WriteByte('@')
 	}
 	b.WriteString(strings.ToLower(host))
-	b.WriteString(httpClientPath(r.path))
+	origin, path := b.String(), httpClientPath(r.path)
+	query := ""
 	if r.hasQuery {
-		b.WriteByte('?')
-		b.WriteString(javaASCII(r.query))
+		query = "?" + javaASCII(r.query)
 	}
-	if to, err = url.Parse(b.String()); err != nil {
+	// The URI keeps its empty path segments, and so does the key; the
+	// request goes without them (#176).
+	if to, err = url.Parse(origin + withoutEmptySegments(path) + query); err != nil {
 		return nil, "", errLocationUnparsable
 	}
-	key = b.String()
+	key = origin + path + query
 	if r.hasFragment {
 		key += "#" + javaASCII(r.fragment)
 	}
 	return to, key, nil
+}
+
+// withoutEmptySegments is path, written by httpClientPath, as Apache
+// HttpClient 4.5.14 requests it: rewriteURI (NORMALIZE, on every request)
+// drops each empty segment but a last one, so /a//b goes as /a/b and /a//
+// as /a/ (observed with Maven 3.8.8, 3.9.11 and 3.10.3, Gradle 9.9.4 and
+// Ivy 2.6.0 over HttpClient against a logging server) (#176). The path of
+// a repository URL has none left: every tool, and JoinPath, collapse
+// them.
+func withoutEmptySegments(path string) string {
+	segs := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	out := segs[:0]
+	for i, s := range segs {
+		if s != "" || i == len(segs)-1 {
+			out = append(out, s)
+		}
+	}
+	return "/" + strings.Join(out, "/")
 }
 
 // cutUserinfo splits authority at its first @, as java.net.URI takes the
