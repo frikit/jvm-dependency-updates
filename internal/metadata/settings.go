@@ -278,6 +278,9 @@ type settings struct {
 	mavenWagon     map[string]string
 	mavenTransport mavenTransport
 	origins        map[string][]string
+	// pomProperties are the system properties a Maven build fills a
+	// dependency POM's placeholders from (mavenPOMProperties).
+	pomProperties map[string]string
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
@@ -670,6 +673,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
 		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
 		s.mavenSession(opts.ProjectDir, mavenEnv)
+		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
 		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
 		s.warnings = append(s.warnings, rc.warnings...)
 		// An rc file jvmup cannot follow may set any credential scope:

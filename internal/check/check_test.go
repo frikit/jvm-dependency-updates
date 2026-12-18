@@ -536,9 +536,13 @@ type relocatingSource struct {
 	requested []string
 }
 
-func (s *relocatingSource) Relocation(_ context.Context, r model.Repository, g, a, v string) (*metadata.Relocation, error) {
+func (s *relocatingSource) Relocation(_ context.Context, r model.Repository, g, a, v string, parents ...model.Repository) (*metadata.Relocation, error) {
 	s.mu.Lock()
-	s.requested = append(s.requested, r.ID+" "+g+":"+a+":"+v)
+	line := r.ID + " " + g + ":" + a + ":" + v + " parents"
+	for _, p := range parents {
+		line += " " + p.ID
+	}
+	s.requested = append(s.requested, line)
 	s.mu.Unlock()
 	switch {
 	case a == "broken":
@@ -579,7 +583,7 @@ func TestRelocationOfLatest(t *testing.T) {
 		}
 	}
 	slices.Sort(client.requested)
-	if !reflect.DeepEqual(client.requested, []string{"two g:broken:7.4.17.Final", "two org.hibernate:hibernate-core:7.4.17.Final"}) {
+	if !reflect.DeepEqual(client.requested, []string{"two g:broken:7.4.17.Final parents one two", "two org.hibernate:hibernate-core:7.4.17.Final parents one two"}) {
 		t.Fatal(client.requested)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -213,19 +214,21 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 	return p, nil
 }
 
-// maxParents bounds the parent POMs read to resolve one property.
-const maxParents = 4
+// maxParents bounds the parent POMs read to resolve one property. Maven
+// has no limit; this only ends a chain of distinct parents that never
+// stops. A parent that comes round again ends the chain too.
+const maxParents = 32
 
 var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
 
 // MavenPrerequisite returns the lowest Maven version that the POM of
 // group:artifact:version requires in <prerequisites><maven>, which
 // versions-maven-plugin also reads. Properties are resolved from the POM and
-// up to four parent POMs in the same repository. It returns "" when the POM
-// is absent, declares no prerequisite (prerequisites are not inherited) or
-// the value cannot be resolved or is not a version; an error only when a POM
-// could not be read.
-func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string) (string, error) {
+// its parent POMs (resolve), which are looked for in repo, then in
+// parentRepos. It returns "" when the POM is absent, declares no
+// prerequisite (prerequisites are not inherited) or the value cannot be
+// resolved or is not a version; an error only when a POM could not be read.
+func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string, parentRepos ...model.Repository) (string, error) {
 	if repo.Ivy() {
 		return "", nil
 	}
@@ -233,7 +236,7 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	if doc == nil || err != nil || doc.prerequisite == "" {
 		return "", err
 	}
-	value, err := c.resolve(ctx, repo, group, artifact, version, doc, doc.prerequisite)
+	value, err := c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc, doc.prerequisite)
 	if value == "" {
 		return "", err
 	}
@@ -257,7 +260,7 @@ type ScalaLibraries struct {
 // range counts as its lower bound. A field is "" when the POM is absent,
 // names no such dependency or its version cannot be resolved or is not a
 // version; an error only when a POM could not be read.
-func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string) (ScalaLibraries, error) {
+func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string, parentRepos ...model.Repository) (ScalaLibraries, error) {
 	var found ScalaLibraries
 	if repo.Ivy() {
 		return found, nil
@@ -267,7 +270,7 @@ func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group,
 		return found, err
 	}
 	for _, lib := range doc.scalaLibraries {
-		value, err := c.resolve(ctx, repo, group, artifact, ver, doc, lib.version)
+		value, err := c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, ver}, doc, lib.version)
 		if err != nil {
 			return ScalaLibraries{}, err
 		}
@@ -291,27 +294,57 @@ func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group,
 // without end. No version or coordinate comes near it.
 const maxResolved = 4096
 
+// pomAt is where a POM was read: its repository, the other repositories
+// its parents may be in, and its coordinates.
+type pomAt struct {
+	repo                     model.Repository
+	parentRepos              []model.Repository
+	group, artifact, version string
+}
+
 // resolve replaces the ${property} references in value, a value of doc,
-// the POM of group:artifact:version, from the POM and up to four parent
-// POMs in the same repository, in Maven's order: project.version and the
-// other project.* and pom.* values first, then the properties, then the
-// unprefixed version, groupId and artifactId. It returns "" when a
-// reference cannot be resolved or the value grows past maxResolved, with
-// the error of a parent POM that could not be read.
-func (c *Client) resolve(ctx context.Context, repo model.Repository, group, artifact, version string, doc *pomDoc, value string) (string, error) {
-	// chain holds the POM and the parents read so far.
+// the POM at at, as Maven fills a dependency's POM, in this order:
+//
+//   - project.groupId, project.artifactId, project.version and
+//     project.parent.groupId, .artifactId and .version (also with pom.):
+//     the requested POM's. In a build with Maven 4.0.0-rc-5 or later they
+//     come after the properties, which Maven 4 then lets win;
+//   - the properties of the POM and its parents, a child's winning. In a
+//     build with Maven before 3.9.0, a -D revision, changelist or sha1
+//     wins over the POM's (Maven's CI-friendly versions);
+//   - in a Maven build, the system properties of Maven's JVM that jvmup
+//     knows, as far as Maven 3.10 and 4 use them in a dependency's POM
+//     (mavenPOMProperties);
+//   - the unprefixed groupId, artifactId, version and parent.groupId,
+//     .artifactId and .version.
+//
+// Parents are read from at.repo, else from the first of at.parentRepos
+// that has them, however many levels up. It returns "" when a reference
+// cannot be resolved or the value grows past maxResolved, with the error
+// of a parent POM that could not be read and was found nowhere else.
+func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value string) (string, error) {
+	// chain holds the POM and the parents read so far; ended is set once
+	// there are no more.
 	chain := []*pomDoc{doc}
+	seen := map[[3]string]bool{{at.group, at.artifact, at.version}: true}
 	var readErr error
+	ended := false
 	property := func(name string) (string, bool) {
 		for i := 0; ; i++ {
 			if i == len(chain) {
-				last := chain[i-1]
-				if i > maxParents || last.parent.artifact == "" || readErr != nil {
+				if ended {
 					return "", false
 				}
-				parent, err := c.pom(ctx, repo, last.parent.group, last.parent.artifact, last.parent.version)
+				p := chain[i-1].parent
+				id := [3]string{p.group, p.artifact, p.version}
+				if i > maxParents || p.artifact == "" || seen[id] {
+					ended = true
+					return "", false
+				}
+				seen[id] = true
+				parent, err := c.parentPOM(ctx, at, p.group, p.artifact, p.version)
 				if parent == nil || err != nil {
-					readErr = err
+					readErr, ended = err, true
 					return "", false
 				}
 				chain = append(chain, parent)
@@ -321,30 +354,56 @@ func (c *Client) resolve(ctx context.Context, repo model.Repository, group, arti
 			}
 		}
 	}
-	lookup := func(name string) (string, bool) {
-		// Built-in values are the requested POM's, also in a parent's properties.
+	// field is a value of the requested POM by its unprefixed name.
+	field := func(name string) string {
 		switch name {
-		case "project.version", "pom.version":
-			return version, true
-		case "project.groupId", "pom.groupId":
-			return group, true
-		case "project.artifactId", "pom.artifactId":
-			return artifact, true
-		case "project.parent.version", "pom.parent.version":
-			return doc.parent.version, doc.parent.version != ""
+		case "groupId":
+			return at.group
+		case "artifactId":
+			return at.artifact
+		case "version":
+			return at.version
+		case "parent.groupId":
+			return doc.parent.group
+		case "parent.artifactId":
+			return doc.parent.artifact
+		case "parent.version":
+			return doc.parent.version
+		}
+		return ""
+	}
+	prefixed := func(name string) string {
+		for _, prefix := range []string{"project.", "pom."} {
+			if rest, ok := strings.CutPrefix(name, prefix); ok {
+				return field(rest)
+			}
+		}
+		return ""
+	}
+	maven := c.opts.Tool == "maven"
+	propertiesFirst := maven && version.Compare(c.opts.ToolVersion, "4.0.0-rc-5") >= 0
+	ciFriendly := maven && c.opts.ToolVersion != "" && version.Compare(c.opts.ToolVersion, "3.9.0") < 0
+	system := c.settings.pomProperties
+	lookup := func(name string) (string, bool) {
+		if v := prefixed(name); v != "" && !propertiesFirst {
+			return v, true
+		}
+		if ciFriendly && (name == "revision" || name == "changelist" || name == "sha1") {
+			if v, ok := system[name]; ok {
+				return v, true
+			}
 		}
 		if v, ok := property(name); ok || readErr != nil {
 			return v, ok
 		}
-		switch name {
-		case "version":
-			return version, true
-		case "groupId":
-			return group, true
-		case "artifactId":
-			return artifact, true
-		case "parent.version":
-			return doc.parent.version, doc.parent.version != ""
+		if v := prefixed(name); v != "" {
+			return v, true
+		}
+		if v, ok := system[name]; ok {
+			return v, true
+		}
+		if v := field(name); v != "" {
+			return v, true
 		}
 		return "", false
 	}
@@ -375,6 +434,72 @@ func (c *Client) resolve(ctx context.Context, repo model.Repository, group, arti
 		return "", readErr
 	}
 	return value, nil
+}
+
+// parentPOM reads the parent POM group:artifact:version of the POM at at:
+// from at.repo, else from the first of at.parentRepos that has it, as Maven
+// reads a parent from any repository of the build. Ivy repositories are
+// skipped. When none has it, the error is that of the first repository
+// that could not be read.
+func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, version string) (*pomDoc, error) {
+	var firstErr error
+	own := repoKey(at.repo)
+	for i, repo := range append([]model.Repository{at.repo}, at.parentRepos...) {
+		if repo.Ivy() || (i > 0 && repoKey(repo) == own) {
+			continue
+		}
+		doc, err := c.pom(ctx, repo, group, artifact, version)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if doc != nil && err == nil {
+			return doc, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, firstErr
+}
+
+// safePOMProperty reports whether Maven 3.10 and 4 fill a dependency POM's
+// ${name} from a system property of that name: java.*, os.*, maven.*, the
+// separators, and the CI-friendly revision, changelist and sha1. Older
+// Mavens use every system property and the environment there; jvmup
+// resolves no others, so that no secret in a property or an environment
+// variable reaches the report through a POM that names it.
+func safePOMProperty(name string) bool {
+	switch name {
+	case "file.separator", "path.separator", "line.separator", "revision", "changelist", "sha1":
+		return true
+	}
+	return strings.HasPrefix(name, "java.") || strings.HasPrefix(name, "os.") || strings.HasPrefix(name, "maven.")
+}
+
+// mavenPOMProperties are the system properties a Maven build's JVM has,
+// as far as jvmup knows them, that Maven fills a dependency POM's
+// placeholders from (safePOMProperty): those of the JVM that ran (opts.Build,
+// from mvn -v), then the -D options of JAVA_TOOL_OPTIONS, .mvn/jvm.config
+// and MAVEN_OPTS, then those of .mvn/maven.config and MAVEN_ARGS, which
+// Maven makes system properties too (a later one winning). The JVM keeps
+// its own java.version over a -D option it starts with. nil when the build
+// is not a Maven build.
+func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
+	if opts.Tool != "maven" {
+		return nil
+	}
+	props := map[string]string{}
+	if opts.Build != nil {
+		maps.Copy(props, opts.Build.MavenSystemProperties)
+	}
+	for k, p := range mavenJVMProperties(opts.ProjectDir, env) {
+		if k != "java.version" {
+			props[k] = p.value
+		}
+	}
+	maps.Copy(props, defines(mavenProfileArgs(opts.ProjectDir, env)))
+	maps.DeleteFunc(props, func(k, _ string) bool { return !safePOMProperty(k) })
+	return props
 }
 
 // versionSyntax is what a Maven or Scala version looks like: 3.9.0,

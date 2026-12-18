@@ -98,17 +98,21 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 	type key struct {
 		repo                     model.Repository
 		group, artifact, version string
+		parents                  string
 	}
 	type target struct {
 		lookups []*lookup
 		scala   string
+		parents pomParents
 	}
-	// slot finds the repository that offered v from lookups, the first
-	// that lists it; an Ivy repository has no POM to read.
-	slot := func(lookups []*lookup, v string) (key, bool) {
-		for _, job := range lookups {
+	parentRepos := map[string][]model.Repository{}
+	// slot finds the repository that offered v from the target's lookups,
+	// the first that lists it; an Ivy repository has no POM to read.
+	slot := func(t target, v string) (key, bool) {
+		for _, job := range t.lookups {
 			if job.err == nil && slices.Contains(job.versions, v) {
-				return key{job.repo, job.group, job.artifact, v}, !job.repo.Ivy()
+				parentRepos[t.parents.key] = t.parents.repos
+				return key{job.repo, job.group, job.artifact, v, t.parents.key}, !job.repo.Ivy()
 			}
 		}
 		return key{}, false
@@ -129,7 +133,7 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 			}
 			s := scalaOf[i][j]
 			if rule.applies(s) && strings.HasSuffix(names[j], "_"+scalaLine(s)) {
-				out = append(out, target{lookups, s})
+				out = append(out, target{lookups, s, parentsOf(artifacts[i]...)})
 			}
 		}
 		return out
@@ -142,7 +146,7 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 	for i := range results {
 		for _, t := range targets(i) {
 			for _, v := range offered(&results[i]) {
-				if k, ok := slot(t.lookups, v); ok {
+				if k, ok := slot(t, v); ok {
 					if _, seen := found[k]; !seen {
 						found[k] = metadata.ScalaLibraries{}
 						keys = append(keys, k)
@@ -163,7 +167,7 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 				if ctx.Err() != nil {
 					continue
 				}
-				if libs, err := client.ScalaLibrary(ctx, k.repo, k.group, k.artifact, k.version); err == nil {
+				if libs, err := client.ScalaLibrary(ctx, k.repo, k.group, k.artifact, k.version, parentRepos[k.parents]...); err == nil {
 					mu.Lock()
 					found[k] = libs
 					mu.Unlock()
@@ -180,7 +184,7 @@ func scalaRequirements(ctx context.Context, client ScalaLibraryClient, rule scal
 		for _, v := range offered(&results[i]) {
 			var needs []string
 			for _, t := range targets(i) {
-				k, ok := slot(t.lookups, v)
+				k, ok := slot(t, v)
 				if req := rule.need(found[k], t.scala); ok && req != "" && !slices.Contains(needs, req) {
 					needs = append(needs, req)
 				}

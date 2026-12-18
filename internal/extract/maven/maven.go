@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
@@ -238,7 +239,8 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 	if settings == nil && javaHome == "" && home == "" && command == "" {
 		return nil
 	}
-	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command}
+	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command,
+		MavenSystemProperties: runtimeProperties(rt, runtime.GOOS)}
 	if rt != nil {
 		// What mvn -v said, or $JAVA_HOME/release when it did not run.
 		b.MavenJavaVersion = rt.javaVersion
@@ -247,6 +249,33 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
 	}
 	return b
+}
+
+// runtimeProperties are the system properties of the JVM Maven ran in, on
+// goos, that mvn -v shows exactly, nil when it did not run: mvn -v prints
+// the OS in lower case, so os.name is known only as Java names macOS and
+// Linux, and os.version only when it has no letters. The separators are
+// those of goos.
+func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
+	if rt == nil {
+		return nil
+	}
+	props := model.JVMProperties{"file.separator": "/", "path.separator": ":", "line.separator": "\n"}
+	if goos == "windows" {
+		props = model.JVMProperties{"file.separator": `\`, "path.separator": ";", "line.separator": "\r\n"}
+	}
+	for k, v := range map[string]string{
+		"maven.version": rt.version, "maven.home": rt.home, "java.version": rt.javaVersion, "java.home": rt.javaHome,
+		"os.name": map[string]string{"mac os x": "Mac OS X", "linux": "Linux"}[rt.osName], "os.arch": rt.osArch,
+	} {
+		if v != "" {
+			props[k] = v
+		}
+	}
+	if rt.osVersion != "" && !strings.ContainsFunc(rt.osVersion, unicode.IsLetter) {
+		props["os.version"] = rt.osVersion
+	}
+	return props
 }
 
 // StaticBuildConfig is what the lookups of a Maven model take without

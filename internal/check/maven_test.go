@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -147,12 +148,17 @@ func TestMavenRequirements(t *testing.T) {
 // prerequisiteStub answers every POM with the same Maven prerequisite and
 // counts the reads.
 type prerequisiteStub struct {
-	maven string
-	reads int
+	maven   string
+	reads   int
+	parents []string // the IDs of the parent repositories of the last read
 }
 
-func (s *prerequisiteStub) MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error) {
+func (s *prerequisiteStub) MavenPrerequisite(_ context.Context, _ model.Repository, _, _, _ string, parents ...model.Repository) (string, error) {
 	s.reads++
+	s.parents = nil
+	for _, r := range parents {
+		s.parents = append(s.parents, r.ID)
+	}
 	return s.maven, nil
 }
 
@@ -169,15 +175,18 @@ func TestMavenRequirementsOfferingRepository(t *testing.T) {
 		}
 		return l
 	}
+	// Parents are looked for in every Maven-layout repository of the
+	// lookups, also one whose lookup failed.
 	for _, tc := range []struct {
-		name  string
-		repos []model.Repository
-		want  map[string]string
-		reads int
+		name    string
+		repos   []model.Repository
+		want    map[string]string
+		reads   int
+		parents []string
 	}{
-		{"Ivy first", []model.Repository{ivy, maven}, nil, 0},
-		{"Maven first", []model.Repository{maven, ivy}, map[string]string{"1.2.0": "3.9.0"}, 1},
-		{"failed lookup first", []model.Repository{failed, maven}, map[string]string{"1.2.0": "3.9.0"}, 1},
+		{"Ivy first", []model.Repository{ivy, maven}, nil, 0, nil},
+		{"Maven first", []model.Repository{maven, ivy}, map[string]string{"1.2.0": "3.9.0"}, 1, []string{"maven"}},
+		{"failed lookup first", []model.Repository{failed, maven}, map[string]string{"1.2.0": "3.9.0"}, 1, []string{"failed", "maven"}},
 	} {
 		var lookups []*lookup
 		for _, r := range tc.repos {
@@ -187,8 +196,8 @@ func TestMavenRequirementsOfferingRepository(t *testing.T) {
 			Dependency: model.Dependency{Group: "p", Artifact: "compiler", Version: "1.0.0", Kind: model.KindPlugin}}}
 		client := &prerequisiteStub{maven: "3.9.0"}
 		mavenRequirements(t.Context(), client, "3.8.8", results, [][]*lookup{lookups}, 0)
-		if !maps.Equal(results[0].RequiresMaven, tc.want) || client.reads != tc.reads {
-			t.Errorf("%s: %v after %d reads, want %v", tc.name, results[0].RequiresMaven, client.reads, tc.want)
+		if !maps.Equal(results[0].RequiresMaven, tc.want) || client.reads != tc.reads || !slices.Equal(client.parents, tc.parents) {
+			t.Errorf("%s: %v after %d reads (parents %v), want %v", tc.name, results[0].RequiresMaven, client.reads, client.parents, tc.want)
 		}
 	}
 }

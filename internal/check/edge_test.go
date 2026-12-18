@@ -75,17 +75,17 @@ func (c *pomClient) Versions(_ context.Context, _ model.Repository, _, a string)
 	return c.versions[a], nil
 }
 
-func (c *pomClient) Relocation(context.Context, model.Repository, string, string, string) (*metadata.Relocation, error) {
+func (c *pomClient) Relocation(context.Context, model.Repository, string, string, string, ...model.Repository) (*metadata.Relocation, error) {
 	c.pomCalls++
 	return nil, nil
 }
 
-func (c *pomClient) MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error) {
+func (c *pomClient) MavenPrerequisite(context.Context, model.Repository, string, string, string, ...model.Repository) (string, error) {
 	c.pomCalls++
 	return "", nil
 }
 
-func (c *pomClient) ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error) {
+func (c *pomClient) ScalaLibrary(context.Context, model.Repository, string, string, string, ...model.Repository) (metadata.ScalaLibraries, error) {
 	c.pomCalls++
 	return metadata.ScalaLibraries{}, nil
 }

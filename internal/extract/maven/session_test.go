@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // -D and -P as Maven's command line takes them: -Dk=v, -D k=v, --define,
@@ -275,5 +277,35 @@ func TestSessionReadsNoSettingsWhenMavenConfigIsUnreadable(t *testing.T) {
 	}
 	if d := describeSettings(findSettings(module, home, "3.10.3", nil, "mvn")); !strings.Contains(d, "Maven stops on "+config) {
 		t.Errorf("described as %q", d)
+	}
+}
+
+// The system properties a dependency's POM may name: what mvn -v shows
+// exactly (it prints the OS in lower case, as Java does not name it), and
+// the separators of the system Maven ran on.
+func TestRuntimeProperties(t *testing.T) {
+	want := model.JVMProperties{"maven.version": "3.10.3", "maven.home": "/opt/maven", "java.version": "21.0.13.1", "java.home": "/jdk/21",
+		"os.name": "Mac OS X", "os.version": "27.2.1", "os.arch": "aarch64", "file.separator": "/", "path.separator": ":", "line.separator": "\n"}
+	if got := runtimeProperties(parseRuntime([]byte(mvnV)), "darwin"); !maps.Equal(got, want) {
+		t.Errorf("macOS: %v", got)
+	}
+	linux := strings.Replace(mvnV, `OS name: "mac os x", version: "27.2.1"`, `OS name: "linux", version: "6.5.0-1025-azure"`, 1)
+	got := runtimeProperties(parseRuntime([]byte(linux)), "linux")
+	if got["os.name"] != "Linux" || got["os.version"] != "" {
+		t.Errorf("Linux: %v", got)
+	}
+	windows := strings.Replace(mvnV, `OS name: "mac os x"`, `OS name: "windows 11"`, 1)
+	got = runtimeProperties(parseRuntime([]byte(windows)), "windows")
+	if got["os.name"] != "" || got["file.separator"] != `\` || got["path.separator"] != ";" || got["line.separator"] != "\r\n" {
+		t.Errorf("Windows: %v", got)
+	}
+	if got := runtimeProperties(parseRuntime([]byte("Apache Maven 3.9.9\n")), "linux"); got["maven.version"] != "3.9.9" || got["java.version"] != "" {
+		t.Errorf("quiet: %v", got)
+	}
+	if got := runtimeProperties(nil, "linux"); got != nil {
+		t.Errorf("Maven did not run: %v", got)
+	}
+	if b := buildConfig(nil, parseRuntime([]byte(mvnV)), t.TempDir(), ""); b == nil || b.MavenSystemProperties["java.version"] != "21.0.13.1" {
+		t.Errorf("build config: %+v", b)
 	}
 }

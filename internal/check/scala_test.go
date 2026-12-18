@@ -269,12 +269,17 @@ func TestRowsScala(t *testing.T) {
 // scalaStub answers every POM with the same Scala libraries and counts the
 // reads.
 type scalaStub struct {
-	libs  metadata.ScalaLibraries
-	reads int
+	libs    metadata.ScalaLibraries
+	reads   int
+	parents []string // the IDs of the parent repositories of the last read
 }
 
-func (s *scalaStub) ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error) {
+func (s *scalaStub) ScalaLibrary(_ context.Context, _ model.Repository, _, _, _ string, parents ...model.Repository) (metadata.ScalaLibraries, error) {
 	s.reads++
+	s.parents = nil
+	for _, r := range parents {
+		s.parents = append(s.parents, r.ID)
+	}
 	return s.libs, nil
 }
 
@@ -283,6 +288,7 @@ func (s *scalaStub) ScalaLibrary(context.Context, model.Repository, string, stri
 func TestScalaRequirementsOfferingRepository(t *testing.T) {
 	ivy := model.Repository{ID: "ivy", URL: "https://ivy.invalid/", Layout: model.LayoutIvy}
 	maven := model.Repository{ID: "maven", URL: "https://maven.invalid/"}
+	other := model.Repository{ID: "other", URL: "https://other.invalid/"}
 	lookupIn := func(r model.Repository) *lookup {
 		return &lookup{coordinate: coordinate{r, "g", "core_3"}, versions: []string{"4.0.15", "4.1.6"}}
 	}
@@ -294,6 +300,7 @@ func TestScalaRequirementsOfferingRepository(t *testing.T) {
 	}{
 		{"Ivy first", []model.Repository{ivy, maven}, nil, 0},
 		{"Maven first", []model.Repository{maven, ivy}, map[string][]string{"4.1.6": {"3.9.0"}}, 1},
+		{"other Maven repository", []model.Repository{maven, other}, map[string][]string{"4.1.6": {"3.9.0"}}, 1},
 	} {
 		var lookups []*lookup
 		for _, r := range tc.repos {
@@ -303,8 +310,14 @@ func TestScalaRequirementsOfferingRepository(t *testing.T) {
 			Dependency: model.Dependency{Group: "g", Artifact: "core_3", Version: "4.0.15", Kind: model.KindLibrary}}}
 		client := &scalaStub{libs: metadata.ScalaLibraries{Scala3Library: "3.9.0"}}
 		scalaRequirements(t.Context(), client, scalaRule{"sbt", "1.13.2"}, results, [][][]*lookup{{lookups}}, [][]string{{"3.3.7"}}, 0)
-		if !maps.EqualFunc(results[0].RequiresScala, tc.want, slices.Equal) || client.reads != tc.reads {
-			t.Errorf("%s: %v after %d reads, want %v", tc.name, results[0].RequiresScala, client.reads, tc.want)
+		var parents []string // parents are looked for in the Maven-layout repositories
+		for _, r := range tc.repos {
+			if !r.Ivy() && client.reads > 0 {
+				parents = append(parents, r.ID)
+			}
+		}
+		if !maps.EqualFunc(results[0].RequiresScala, tc.want, slices.Equal) || client.reads != tc.reads || !slices.Equal(client.parents, parents) {
+			t.Errorf("%s: %v after %d reads (parents %v), want %v", tc.name, results[0].RequiresScala, client.reads, client.parents, tc.want)
 		}
 	}
 }
