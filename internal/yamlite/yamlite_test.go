@@ -410,6 +410,8 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 		{name: "an explicit key after a tab on a key's line", in: "a: ?\tx\n", want: "error: an explicit key where a value was expected"},
 		{name: "tab before a flow line", in: "[-Dname=one\n  \ttwo]\n", lib: "[-Dname=one two@1]"},
 		{name: "comment after a quoted scalar on the document start", in: "--- \"a # b\"#c\n", want: "\"a # b\"@1"},
+		{name: "'%' on the document start", in: "--- %x\n", want: "error: a plain scalar cannot start with '%'"},
+		{name: "tab after the document start", in: "---\t[a]\n", want: "[a@1]"},
 		{name: "comment after a block scalar header on the document start", in: "--- |#c\n x\n", lib: "\"x\\n\"@1", plain: "error: bad block scalar header"},
 		// The simple-key limits, in characters without LibYAML.
 		{name: "key and ':' on different lines", in: "k: [a, b\nk: a b\n]\n", want: "error: a key and its ':' on different lines"},

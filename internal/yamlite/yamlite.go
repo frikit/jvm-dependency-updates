@@ -219,7 +219,7 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		if text == "" {
 			continue
 		}
-		dir := indent == 0 && strings.HasPrefix(text, "%")
+		dir := indent == 0 && !docStart && strings.HasPrefix(text, "%")
 		if dir && (ended || !started && len(lines) == 0) {
 			return nil, &Error{num, "directives are not supported"}
 		}
