@@ -3438,9 +3438,9 @@ scripts, the Maven Resolver Ant Tasks and the gradle resolver of
 rules_jvm_external, over the same client (not measured). Ivy, over the JDK
 or Apache HttpClient, and the JDK's clients never send it, not even after
 a 401 (observed with Ivy 2.6.0 and the HttpClient and HttpURLConnection
-of the JDK 21), and neither does jvmup for these and for the tools not
-measured (JeKa, bld, Amper, Please, Buck2 and the maven resolver of
-rules_jvm_external). Within one build, what that userinfo gave stays, and
+of the JDK 21), and neither does jvmup for these, for JeKa and the maven
+resolver of rules_jvm_external (the JDK's HttpClient), and for the tools
+not measured (bld, Amper, Please and Buck2). Within one build, what that userinfo gave stays, and
 jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
 and Gradle 9.9.4 against a local server):
 
@@ -3451,7 +3451,17 @@ and Gradle 9.9.4 against a local server):
   the whole build, Maven 3.10 per repository (its ID and URL). A 401 to
   it forgets the host, and whatever the answer, it is reported as the
   answer to that userinfo. The userinfo itself is not kept: a `Location` without one gets
-  nothing there.
+  nothing there. The repository's own credentials fill this cache too,
+  once accepted at a host: a later `Location`'s userinfo for that host
+  then goes with the first request, and on a redirect to the same host
+  takes the place of the repository's own credentials, which Maven sent
+  at once because the cache held the host. In the lookup where they were
+  accepted after the repository's 401, they stay on such a redirect
+  (observed with Maven 3.9.11 and 3.10.3). Maven sends them after a 401,
+  or at once with `preemptiveAuth`, and fills the cache only then; jvmup
+  sends them with the first request and takes their first answer (other
+  than 401, a redirect included) for that, so a repository that never
+  asks for them fills jvmup's cache but not Maven's.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
   of the same repository that sent none, is answered with it, also after
@@ -3475,7 +3485,10 @@ server):
   and the gradle resolver of rules_jvm_external, not measured) reads the
   first `Location` field and resolves it as RFC 3986 says (`?t=x` goes to
   `maven-metadata.xml?t=x`), removing `.` and `..` segments (a `..` at the
-  root dropped). It reads bytes beyond US-ASCII in the path as UTF-8 (`é`
+  root dropped), and then requests it without its empty path segments, a
+  last one kept (`/a//b` goes as `/a/b`, `/a//` as `/a/`, `/a//../b` as
+  `/a/b`; observed with Maven 3.8.8, 3.9.11 and 3.10.3, Gradle 9.9.4 and
+  Ivy 2.6.0 over HttpClient). It reads bytes beyond US-ASCII in the path as UTF-8 (`é`
   written as UTF-8 goes as `%C3%A9`, a byte that is not UTF-8 as
   `%EF%BF%BD`), and in the userinfo each as an ISO-8859-1 character, sent
   in the tool's charset (above). A `Location` that `java.net.URI` does not
@@ -3487,19 +3500,43 @@ server):
   (`http://user:pw@a.example@host/`) names no host it can reach (the
   userinfo ends at the first `@`), and fails the lookup too (`names no
   host`; observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and Ivy
-  2.6.0).
+  2.6.0). The circular check compares the URLs with their empty
+  segments, so `/y//z` and then `/y/z` is no loop. Ivy over HttpClient
+  follows 50 redirects of a request and fails on the 51st, and so does
+  jvmup (`too many redirects`).
 * Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
   reads the last field and resolves it as `java.net.URL` does: `?t=x` goes
   to `/g/a/?t=x`, an empty `Location` to the same URL again until too many
-  redirects, and a path that starts with `/` keeps its dot segments; one
+  redirects, and a path that starts with `/` keeps its dot segments and
+  its empty segments; one
   whose authority has more than one `@` names no host there. It
-  follows a `Location` with a space and sends it unescaped, and sends bytes
-  beyond US-ASCII unescaped as UTF-8 (each read as an ISO-8859-1
-  character); jvmup sends both percent-encoded (`%20`, `%C3%83%C2%A9`),
-  which a server decodes to the same bytes.
-* The other tools (JeKa, bld, Amper, Please, Buck2 and the maven resolver
-  of rules_jvm_external) are not measured: jvmup reads the `Location` as
-  Go's net/http does (the first field, RFC 3986).
+  requests the path and query as written: a space and
+  `|"{}^`<>[]` unescaped, a percent escape as it is, and each byte beyond
+  US-ASCII, read as an ISO-8859-1 character, as the UTF-8 of that
+  character, unescaped (`é` written as UTF-8 goes as the four bytes
+  `C3 83 C2 A9`; observed with Ivy 2.6.0 over the JDK 21 and 25), and so
+  does jvmup, through a proxy too; a relative `Location` after it, and
+  the request that answers a 401 there, take that path as written. A path
+  that starts with `//` goes as the whole URL (`GET http://host//x`),
+  where the JDK sends the path alone. It follows 19 redirects of a
+  request and fails on the 20th (`http.maxRedirects`, which jvmup does not
+  read), and so does jvmup (`too many redirects`).
+* The JDK's HttpClient (JeKa's native engine, the maven resolver of
+  rules_jvm_external) reads the first `Location` field and resolves it as
+  `java.net.URI` does: `?t=x` and an empty `Location` go to `/g/a/`, and
+  dot and empty segments of a path that starts with `/` stay. One that
+  `java.net.URI` does not parse (a space, `|`, `{` or `}` in the path)
+  fails the lookup (`failed to parse the Location header of a
+  redirect`), and so do one without a host and one whose authority has
+  more than one `@`; one to another scheme than `http` or `https` is not
+  followed, and the 3xx is the answer. Bytes beyond US-ASCII, each read as
+  an ISO-8859-1 character, are asked for percent-encoded as UTF-8, in the
+  query too (observed with the HttpClient of the JDK 21 against a local
+  server), and so does jvmup.
+* The other tools (bld, Amper, Buck2, and Please, which is written in Go)
+  are not measured: jvmup reads the `Location` as Go's net/http does (the
+  first field, RFC 3986). Maven 4's transports are not measured either:
+  jvmup reads its `Location` as Maven 3.10's Apache HttpClient does.
 
 sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain

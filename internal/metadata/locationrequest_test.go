@@ -31,7 +31,8 @@ func TestHTTPClientTargetEmptySegments(t *testing.T) {
 		{"http://127.0.0.1:2//x", "http://127.0.0.1:2/x"},
 		{"/repo//x/m.xml?a//b", "http://127.0.0.1:1/repo/x/m.xml?a//b"},
 		// normalizeSyntax removes dot segments with the empty ones still
-		// there: a .. takes the empty segment before it.
+		// there: a .. takes the empty segment before it (observed with
+		// Maven 3.10.3).
 		{"/repo/a//../m.xml", "http://127.0.0.1:1/repo/a/m.xml"},
 	} {
 		to, _, err := httpClientTarget(u, tc.loc)
