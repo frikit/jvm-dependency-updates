@@ -113,6 +113,8 @@ func TestRelocationToolRules(t *testing.T) {
 		{"ant, Ivy", client(Options{Tool: "ant"}), ivyRead, 0},
 		{"bazel, coursier", client(Options{Tool: "bazel"}), a, 1},
 		{"bazel, maven resolver", client(Options{Tool: "bazel", BazelResolver: "maven"}), a, 0},
+		// rules_jvm_external runs Gradle for its gradle resolver.
+		{"bazel, gradle resolver", client(Options{Tool: "bazel", BazelResolver: "gradle"}), a, 2},
 		// Bazel's version is not Maven's: no Maven 4 order of properties.
 		{"bazel 8, maven resolver", client(Options{Tool: "bazel", ToolVersion: "8.4.2", BazelResolver: "maven"}), a, 0},
 		{"gradle", client(Options{Tool: "gradle", ToolVersion: "9.9.4"}), a, 2},

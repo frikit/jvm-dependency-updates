@@ -376,9 +376,13 @@ const (
 )
 
 // pomRules returns the rules of the tool that reads POMs from repo: an
-// sbt repository read by Ivy (useCoursier := false) has Ivy's; another
-// repository read by Ivy (Ant's) and a Bazel repository of the maven or
-// gradle resolver keep Maven's.
+// sbt repository read by Ivy (useCoursier := false) has Ivy's; a Bazel
+// repository of the gradle resolver Gradle's, as rules_jvm_external runs
+// Gradle (8.13 in 6.9) for it; one of the maven resolver keeps Maven's, as
+// that resolver reads POMs with Maven's model builder (3.9.10 in
+// rules_jvm_external 6.9, read in its source; the system properties are
+// those of the resolver's JVM, which jvmup does not know), and so does
+// another repository read by Ivy (Ant's).
 func (c *Client) pomRules(repo model.Repository) pomRules {
 	switch {
 	case c.opts.Tool == "gradle":
@@ -395,7 +399,11 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 		if resolver == "" && c.settings.bazel != nil {
 			resolver = c.settings.bazel.resolver
 		}
-		if resolver != "coursier" {
+		switch resolver {
+		case "gradle":
+			return gradlePOMRules
+		case "coursier":
+		default:
 			return mavenPOMRules
 		}
 	}
