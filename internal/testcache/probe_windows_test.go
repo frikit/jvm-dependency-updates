@@ -3,13 +3,14 @@ package testcache
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 )
 
-// openWith opens the file at path as CreateFile does with access and share,
-// closed at the end of the test.
-func openWith(t *testing.T, path string, access, share uint32) syscall.Handle {
+// openWith opens the file at path as CreateFile does with access and share;
+// close closes it, once, and is called at the end of the test.
+func openWith(t *testing.T, path string, access, share uint32) (close func()) {
 	t.Helper()
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
@@ -19,8 +20,10 @@ func openWith(t *testing.T, path string, access, share uint32) syscall.Handle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { syscall.CloseHandle(h) })
-	return h
+	var once sync.Once
+	close = func() { once.Do(func() { syscall.CloseHandle(h) }) }
+	t.Cleanup(close)
+	return close
 }
 
 // A look at a record tells a holder from a reader, and neither a reader nor
@@ -39,14 +42,14 @@ func TestProbeSharing(t *testing.T) {
 		t.Errorf("a held record cannot be read: %v", err)
 	}
 	held.Close()
-	look := openWith(t, path, deleteAccess, shareAll)
+	closeLook := openWith(t, path, deleteAccess, shareAll)
 	if _, err := readShared(path); err != nil {
 		t.Errorf("a record being looked at cannot be read: %v", err)
 	}
 	if openElsewhere(path) {
 		t.Error("a look counts as a holder")
 	}
-	syscall.CloseHandle(look)
+	closeLook()
 	openWith(t, path, syscall.GENERIC_READ, shareAll)
 	if recordHeld(path) {
 		t.Error("a reader counts as a holder")

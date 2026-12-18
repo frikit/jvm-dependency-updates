@@ -1317,9 +1317,28 @@ func TestRemoveOwnChecksKeptAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	removeOwn([]string{base}, own, []atExitEntry{e}, true, time.Millisecond)
+	// What the first pass removed, made again meanwhile, is not this
+	// child's to remove: only what was kept is checked again.
+	mine := t.TempDir()
+	m := atExitEntry{Dir: mine, Pattern: "."}
+	own = writeRecord(t, own, e, m)
+	made := make(chan struct{})
+	go func() {
+		defer close(made)
+		for end := time.Now().Add(keptWait / 2); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if !exists(mine) {
+				os.MkdirAll(mine, 0o755)
+				return
+			}
+		}
+	}()
+	removeOwn([]string{base}, own, []atExitEntry{e, m}, true, time.Millisecond)
+	<-made
 	if !exists(shared) || !exists(own) {
 		t.Errorf("removed the path (%v) or the record (%v) that a running process lists", !exists(shared), !exists(own))
+	}
+	if !exists(mine) {
+		t.Error("removed again what was made after the last pass")
 	}
 }
 
@@ -1384,22 +1403,22 @@ func TestSweepClaimSameFolder(t *testing.T) {
 	}
 }
 
-// The child also sweeps the records that test binaries before #116 kept in
-// the temp folder (#133), as it sweeps its own folder: what a record still
-// held lists stays, in either folder, and the old folder goes once no
-// record is left in it.
+// The child also takes over the records that test binaries before #116 kept
+// in the temp folder (#133): those of ended test processes move into its
+// own folder, shared by all test processes whatever their temp folder,
+// where its sweep removes what they list, unless a record still held, in
+// either folder, lists it too. The old folder stays.
 func TestRunChildLegacy(t *testing.T) {
 	if !canClaim {
 		t.Skip("records are not claimed here")
 	}
 	base, legacy := ownBase(t), ownBase(t)
-	if err := os.WriteFile(filepath.Join(legacy, lockFile), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(legacy, ".lock"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-2 * sweepGrace)
 	target, shared, sharedOld := t.TempDir(), t.TempDir(), t.TempDir()
 	dead := writeRecord(t, filepath.Join(legacy, "dead"), atExitEntry{Dir: target, Pattern: "."}, atExitEntry{Dir: shared, Pattern: "."})
-	os.Chtimes(dead, old, old)
 	// A running test process of either layout keeps what it lists.
 	live := writeRecord(t, filepath.Join(base, "live"), atExitEntry{Dir: shared, Pattern: "."})
 	held, err := holdRecord(filepath.Join(live, entriesFile), os.O_RDONLY)
@@ -1413,36 +1432,41 @@ func TestRunChildLegacy(t *testing.T) {
 	}
 	defer heldOld.Close()
 	deadNew := writeRecord(t, filepath.Join(base, "dead"), atExitEntry{Dir: sharedOld, Pattern: "."})
-	os.Chtimes(deadNew, old, old)
+	young := writeRecord(t, filepath.Join(legacy, "young"), atExitEntry{Dir: t.TempDir(), Pattern: "."})
+	for _, d := range []string{dead, live, liveOld, deadNew} {
+		os.Chtimes(d, old, old)
+	}
 	rec := writeRecord(t, filepath.Join(base, "rec"))
 	runChild(rec, legacy, strings.NewReader(""), time.Millisecond)
-	if exists(target) || exists(dead) && !exists(shared) {
-		t.Errorf("kept what an old record lists (%v), or its record (%v) without a path kept", exists(target), exists(dead))
+	if exists(target) || exists(dead) {
+		t.Errorf("kept what an old record lists (%v), or that record in the old folder (%v)", exists(target), exists(dead))
 	}
-	if !exists(shared) || !exists(sharedOld) || !exists(liveOld) {
-		t.Errorf("removed what a running test process lists: %v %v, or its old record %v", !exists(shared), !exists(sharedOld), !exists(liveOld))
+	if !exists(shared) || !exists(sharedOld) || !exists(liveOld) || !exists(young) {
+		t.Errorf("removed what a running test process lists: %v %v, its old record %v, or one made a moment ago %v", !exists(shared), !exists(sharedOld), !exists(liveOld), !exists(young))
 	}
-	if !exists(legacy) {
-		t.Fatal("removed the old folder while a record is left in it")
+	// The old record that keeps shared is now in base.
+	if recs := records(t, base); len(recs) != 3 {
+		t.Errorf("records %v, want the running one, the one it keeps and the old one moved", recs)
 	}
-	// Once those processes have ended, a later child finishes, and the old
-	// folder goes, its lock file too.
+	// Once those processes have ended, a later child finishes. The old
+	// folder stays.
 	held.Close()
 	heldOld.Close()
-	os.Chtimes(liveOld, old, old)
-	os.Chtimes(live, old, old)
+	for _, d := range append(records(t, base), records(t, legacy)...) {
+		os.Chtimes(d, old, old)
+	}
 	rec = writeRecord(t, filepath.Join(base, "rec"))
 	runChild(rec, legacy, strings.NewReader(""), time.Millisecond)
-	if exists(shared) || exists(sharedOld) || exists(legacy) {
-		t.Errorf("kept %v %v, or the old folder %v", exists(shared), exists(sharedOld), exists(legacy))
+	if exists(shared) || exists(sharedOld) || !exists(legacy) {
+		t.Errorf("kept %v %v, or removed the old folder %v", exists(shared), exists(sharedOld), !exists(legacy))
 	}
-	if recs := records(t, base); len(recs) != 0 {
+	if recs := append(records(t, base), records(t, legacy)...); len(recs) != 0 {
 		t.Errorf("records %v left", recs)
 	}
 }
 
 // Only a folder named for this user's records, of this user's only, not a
-// link, is swept as the old folder, and it is not made.
+// link, is taken over as the old folder, and it is not made.
 func TestLegacyFolder(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, atExitName)
@@ -1476,33 +1500,15 @@ func TestLegacyFolder(t *testing.T) {
 	}
 }
 
-// A registration waits for a claim in the old folder too: a sweep there may
-// remove its path (#133). An old folder that is not there holds none.
-func TestOverlappingClaimsLegacy(t *testing.T) {
-	if !canClaim {
-		t.Skip("records are not claimed here")
-	}
-	base, legacy := ownBase(t), ownBase(t)
-	dir := t.TempDir()
-	e := atExitEntry{Dir: dir, Pattern: "."}
-	file := filepath.Join(writeRecord(t, filepath.Join(legacy, "dead"), e), entriesFile)
-	f, ok := claimRecord(file)
-	if !ok {
-		t.Fatal("no claim")
-	}
-	defer f.Close()
-	if got := overlappingClaims(recordBases(base, legacy), "", e); len(got) != 1 || !strings.HasPrefix(got[0], filepath.Join(legacy, "dead")) {
-		t.Errorf("claims %v", got)
-	}
-	if got := overlappingClaims(recordBases(base, filepath.Join(dir, "missing")), "", e); len(got) != 0 {
-		t.Errorf("claims %v", got)
-	}
-	if inUse(recordBases(base, filepath.Join(dir, "missing")), everyRecord, t.TempDir()) {
+// An old folder that is not there holds no record that keeps a path.
+func TestInUseLegacyMissing(t *testing.T) {
+	if inUse(recordBases(t.TempDir(), filepath.Join(t.TempDir(), "missing")), everyRecord, t.TempDir()) {
 		t.Error("an old folder that is not there keeps a path")
 	}
 }
 
-// The test process names the old folder to its child, which sweeps it.
+// The test process names the old folder to its child, which takes over its
+// records.
 func TestRemoveAtExitLegacy(t *testing.T) {
 	if !canClaim {
 		t.Skip("records are not claimed here")
@@ -1519,7 +1525,7 @@ func TestRemoveAtExitLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	StopAtExit()
-	if exists(target) || exists(legacy) {
-		t.Errorf("kept what an old record lists (%v) or the old folder (%v)", exists(target), exists(legacy))
+	if exists(target) || exists(dead) {
+		t.Errorf("kept what an old record lists (%v) or the record (%v)", exists(target), exists(dead))
 	}
 }

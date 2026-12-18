@@ -43,8 +43,9 @@ func init() {
 }
 
 // runChild is the child of RemoveAtExit: it removes what its test process
-// registers on in, sweeps the other records next to rec and in legacy (a
-// folder of records that older test binaries kept, or ""), and removes rec.
+// registers on in, sweeps the other records next to rec, those of ended
+// test processes in legacy (a folder of records that older test binaries
+// kept, or "") moved there first (adoptLegacy), and removes rec.
 // Only a record in a folder of this user's (atExitName) is swept next to and
 // removed: atExitEnv names it. With one, what another running test
 // process's record lists stays (removeOwn); without one, all that was
@@ -72,10 +73,11 @@ func runChild(rec, legacy string, in io.Reader, pause time.Duration) {
 	}
 	swept := make(chan struct{})
 	go func() {
-		sweep(bases, rec, time.Now())
+		now := time.Now()
 		if legacy != "" {
-			dropLegacy(legacy)
+			adoptLegacy(legacy, base, now)
 		}
+		sweep(bases, rec, now)
 		close(swept)
 	}()
 	entries, done := readEntries(in)
@@ -125,9 +127,10 @@ var startBase = func() string {
 }()
 
 // legacyBase is where test binaries before #116 kept their records: in the
-// temp folder the process started with. The child sweeps it too, and a
-// registration waits for a claim there, until no record is left in it
-// (#133); "" when it is atExitBase.
+// temp folder the process started with; "" when it is atExitBase. The
+// child moves the records of ended test processes there into its own
+// folder, which its sweep then removes as its own (#133), and records held
+// there keep what they list.
 var legacyBase = func() string {
 	if b := filepath.Join(startTemp, atExitName); b != atExitBase() {
 		return b
@@ -142,12 +145,11 @@ var startTemp = os.TempDir()
 // child, "" for none.
 const legacyEnv = "JVMUP_TESTCACHE_LEGACY"
 
-// lockFile is the file in legacyBase whose lock test binaries of #102 took.
-const lockFile = ".lock"
-
-// legacyFolder reports whether dir may be swept as legacyBase: a folder
-// named for this user's records, not a link, of this user's only. It is
-// not made.
+// legacyFolder reports whether the records in dir may be taken over as
+// legacyBase: a folder named for this user's records, not a link, of this
+// user's only. It is not made, and it is never removed: in a temp folder
+// others may write to (/tmp) another user could make one of the same name
+// in its place.
 func legacyFolder(dir string) bool {
 	if !filepath.IsAbs(dir) || filepath.Base(dir) != atExitName {
 		return false
@@ -156,20 +158,58 @@ func legacyFolder(dir string) bool {
 	return err == nil && fi.IsDir() && owned(dir, fi)
 }
 
-// dropLegacy removes legacyBase once no record is left in it, only the lock
-// file of #102.
-func dropLegacy(dir string) {
-	des, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
+// adoptLegacy moves the records of ended test processes in legacy into
+// base: as sweep would claim them, under the claim each is written to a
+// new record folder in base, aged past sweepGrace, and then removed. The
+// sweep that follows claims and removes them in base, where every
+// registration sees its claims, whatever temp folder its process started
+// with; a claim in legacy, of one test process's temp folder, would be
+// seen by few (#133). A record not moved stays for a later child.
+func adoptLegacy(legacy, base string, now time.Time) {
+	des, _ := os.ReadDir(legacy)
 	for _, de := range des {
-		if de.Name() != lockFile {
-			return
+		rec := filepath.Join(legacy, de.Name())
+		fi, err := os.Lstat(rec)
+		if err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < sweepGrace {
+			continue
+		}
+		entries := entriesFiles(rec)
+		if len(entries) == 0 {
+			os.RemoveAll(rec)
+			continue
+		}
+		f, ok := claimRecord(entries[0])
+		if !ok {
+			continue
+		}
+		if list, _ := readEntries(f); len(list) == 0 || adoptRecord(base, list, now) == nil {
+			dropClaimed(f, rec)
+		} else {
+			f.Close()
 		}
 	}
-	os.Remove(filepath.Join(dir, lockFile))
-	os.Remove(dir)
+}
+
+// adoptRecord writes a record folder in base that lists list, as old as an
+// ended test process's.
+func adoptRecord(base string, list []atExitEntry, now time.Time) error {
+	rec, err := os.MkdirTemp(base, "")
+	if err != nil {
+		return err
+	}
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	for _, e := range list {
+		enc.Encode(e)
+	}
+	old := now.Add(-2 * sweepGrace)
+	if err = os.WriteFile(filepath.Join(rec, entriesFile), data.Bytes(), 0o600); err == nil {
+		err = os.Chtimes(rec, old, old)
+	}
+	if err != nil {
+		os.RemoveAll(rec)
+	}
+	return err
 }
 
 // recordBases are the folders of records to look at: base, and legacy when
@@ -261,7 +301,7 @@ func RemoveAtExit(dir, pattern string) error {
 		// Written first: a cleanup that claims a record from now on sees
 		// this entry; one that claimed before may be removing the path.
 		// Other registrations of this process do not wait meanwhile.
-		err = errors.Join(err, waitClaims(recordBases(filepath.Dir(rec), legacyBase()), rec, atExitEntry{Dir: dir, Pattern: pattern}))
+		err = errors.Join(err, waitClaims([]string{filepath.Dir(rec)}, rec, atExitEntry{Dir: dir, Pattern: pattern}))
 	}
 	return err
 }
@@ -662,16 +702,16 @@ func lastPass(pass int, done, left bool) bool {
 var removeAll = os.RemoveAll
 
 // removePass removes the matches of entries once, last registered first,
-// except one that inUse (nil: none) reports, asked just before its removal.
-// left reports whether it removed any, kept whether inUse kept one.
-func removePass(entries []atExitEntry, inUse func(string) bool) (left, kept bool) {
+// except those that inUse (nil: none) reports, asked just before each
+// removal, which it returns. left reports whether it removed any.
+func removePass(entries []atExitEntry, inUse func(string) bool) (left bool, kept []string) {
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
 		for _, m := range matches {
 			p := filepath.Join(e.Dir, filepath.FromSlash(m))
 			if inUse != nil && inUse(p) {
-				kept = true
+				kept = append(kept, p)
 				continue
 			}
 			left = true
@@ -698,7 +738,8 @@ func removePass(entries []atExitEntry, inUse func(string) bool) (left, kept bool
 // between checks, for up to keptWait (#133): the test process whose record
 // kept it may be ending too, and its child, which then finds rec no longer
 // held, removes the match. Without that, rec would stay, listing a path
-// already gone.
+// already gone. Only the matches kept are checked again: the others were
+// removed, and what appears there now is not this child's to remove.
 func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pause time.Duration) {
 	if !canClaim {
 		removeEntries(entries, done, pause)
@@ -709,6 +750,7 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 		return inUse(bases, func(r, file string) bool { return r != rec && recordHeld(file) }, p)
 	}
 	var keptEnd time.Time
+	var kept []string
 	for pass := 1; ; pass++ {
 		f, err := claimOwn(rec)
 		if err != nil {
@@ -721,9 +763,14 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 				entries = list
 			}
 		}
-		left, kept := removePass(entries, listed)
+		var left bool
+		if keptEnd.IsZero() {
+			left, kept = removePass(entries, listed)
+		} else {
+			kept = removeKept(kept, listed)
+		}
 		if !keptEnd.IsZero() || lastPass(pass, done, left) {
-			if !kept {
+			if len(kept) == 0 {
 				dropClaimed(f, rec)
 				return
 			}
@@ -740,6 +787,23 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 		f.Close()
 		time.Sleep(pause)
 	}
+}
+
+// removeKept removes the paths of kept that are there and that inUse no
+// longer reports, and returns those it reports.
+func removeKept(kept []string, inUse func(string) bool) []string {
+	var still []string
+	for _, p := range kept {
+		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if inUse(p) {
+			still = append(still, p)
+			continue
+		}
+		removeAll(p)
+	}
+	return still
 }
 
 // keptWait is how long removeOwn checks a match kept in its last pass
@@ -781,7 +845,7 @@ func entriesFiles(rec string) []string {
 	return files
 }
 
-// sweep removes the record folders in bases, other than own, of test
+// sweep removes the record folders in bases[0], other than own, of test
 // processes that have ended with their child (both killed): the matches of
 // what they registered, once, and then the records. A record still held
 // (also by another sweep), or made less than sweepGrace before now (its
@@ -799,8 +863,8 @@ func entriesFiles(rec string) []string {
 // are claimed before any is checked, and a registration waits for a claim
 // that may remove its path (waitClaims): one made before its path is used
 // is seen. Nothing else waits for a sweep, which may take a while to remove
-// a large cache (#116). The records of all bases are swept together (#133):
-// those claimed in one do not keep the matches of those in another.
+// a large cache (#116). It sweeps bases[0]; the records in all bases count
+// (legacyBase, #133).
 func sweep(bases []string, own string, now time.Time) {
 	type claim struct {
 		rec  string
@@ -809,7 +873,7 @@ func sweep(bases []string, own string, now time.Time) {
 	}
 	var claims []claim
 	claimed := map[string]bool{}
-	for _, base := range bases {
+	for _, base := range bases[:1] {
 		des, _ := os.ReadDir(base)
 		for _, de := range des {
 			rec := filepath.Join(base, de.Name())
@@ -836,7 +900,7 @@ func sweep(bases []string, own string, now time.Time) {
 		return inUse(bases, func(rec, _ string) bool { return !claimed[rec] }, p)
 	}
 	for _, c := range claims {
-		if _, kept := removePass(c.list, listed); kept {
+		if _, kept := removePass(c.list, listed); len(kept) > 0 {
 			c.f.Close()
 			continue
 		}
@@ -857,8 +921,8 @@ func dropClaimed(f *os.File, rec string) {
 // bases lists, of the entries files that count (rec, its folder, and file):
 // a match of its, a folder that holds one, or what one may match later.
 // When the records or a path cannot be read in full, p counts as in use;
-// a folder of records after the first that is not there holds none (old
-// records, removed once none is left: dropLegacy).
+// a folder of records after the first that is not there holds none
+// (legacyBase).
 func inUse(bases []string, counts func(rec, file string) bool, p string) bool {
 	if _, err := pathNames(p); err != nil {
 		return true

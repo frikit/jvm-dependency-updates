@@ -6801,14 +6801,16 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   seconds (its child then removes the path, and the first child its
   record). A registration waits for a removal of a path it may overlap that
   is under way (up to two minutes, once each: a suspended run's removal is
-  then reported as an error), and for no other; two patterns in one folder
-  that cannot match the same name, such as `a` and `b`, do not overlap.
-  That
+  then reported as an error), and for no other. In one folder, two
+  patterns overlap unless they cannot match the same name: `a` and `b` do
+  not, but any two parts with wildcards count as overlapping (`*.jar` and
+  `*.pom` do). That
   folder must be the user's own (on Windows: inside the user profile, where
   `%LocalAppData%` is by default); else no record is kept, and only that
   later removal is lost. Records that older versions of these tests kept
-  in `jvmup-at-exit-<uid>` in the temp folder are removed the same way,
-  and that folder once none is left. A
+  in `jvmup-at-exit-<uid>` in the temp folder are moved into the user
+  cache folder's, once their test processes have ended, and removed the
+  same way; that folder itself stays. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
