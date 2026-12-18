@@ -2294,7 +2294,9 @@ files, as Maven reads them:
   `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
   `MAVEN_USER_HOME`; when the distribution's folder there cannot be
   listed, the one Maven Wrapper 3.3 unpacks to, named by the hash of
-  `distributionUrl`) when the build has `mvnw`, otherwise the installation
+  `distributionUrl`; when that is not there either, or
+  `maven-wrapper.properties` cannot be read, the report warns that jvmup
+  reads no global settings for the build) when the build has `mvnw`, otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
@@ -4378,7 +4380,10 @@ version in place of `$MILL_VERSION` (up to 64 characters: digits, a dot
 and a digit, then letters, digits, `.`, `-` and `_`, as every Mill version
 on Maven Central is, so that a word between the parts is not one; not in
 base64; an absolute path that exists with such a version in place, such as
-a folder of the Mill that runs, is not masked at all), when the text around it is 6 characters
+a folder of the Mill that runs, is not masked at all; the folder's name is
+compared without case, so `mill-$MILL_VERSION` that a file system ignoring
+case, as macOS and Windows do by default, finds as `Mill-1.4.1` is such a
+path), when the text around it is 6 characters
 or more in all, and the text on each side of it on its own when that is 6
 characters or more) or a
 `systemProp.` set them)
@@ -4412,7 +4417,11 @@ plugins, and the init scripts of the Gradle user home; for Mill, its
 folders and build files jvmup could not read, whose reads are not masked
 (`jvmup: could not read these Mill build files or folders: core/; ...`).
 Mill 1.4.1 itself skips a folder whose `package.mill` it cannot see, and
-fails on one it cannot list (read from its source). A value that is an existing file or directory by absolute
+fails on one it cannot list (read from its source). The line also names a
+`mill-jvm-opts` or `mill-opts` file (`.mill-jvm-opts`,
+`.config/mill-opts`, `build.mill.yaml`) that exists but cannot be read,
+whose `-D` values are then not masked; Mill 1.4.1's launcher fails on
+such a file (read from its class files). A value that is an existing file or directory by absolute
 path, or a URL without userinfo, query or fragment, is not masked; of such
 a URL, a segment of its path that may be a token is masked, wherever it
 appears, and the rest of the URL still shows
