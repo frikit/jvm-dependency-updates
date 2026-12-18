@@ -24,17 +24,24 @@ type exportExtras struct {
 	IncludedBuilds []includedBuild `json:"includedBuilds"`
 	// ForcedBuilds are the included builds that only jvmup's request for
 	// their :help task configures.
-	ForcedBuilds []string `json:"forcedBuilds"`
-	Modules      []struct {
-		// Coordinates are the project's group:name, which Gradle substitutes
-		// for an external dependency when the build is included.
-		Coordinates  string `json:"coordinates"`
-		Dependencies []struct {
-			// SourceSetScope marks a dependency in a configuration of a Java or
-			// Kotlin source set (implementation, testImplementation, ...).
-			SourceSetScope bool `json:"sourceSetScope"`
-		} `json:"dependencies"`
-	} `json:"modules"`
+	ForcedBuilds []string       `json:"forcedBuilds"`
+	Modules      []exportModule `json:"modules"`
+}
+
+// exportModule is what the init script writes for jvmup about one module,
+// in the order of the model's modules.
+type exportModule struct {
+	// Coordinates are the project's group:name, which Gradle substitutes
+	// for an external dependency when the build is included.
+	Coordinates string `json:"coordinates"`
+	// RefusedRepository fails the resolution of every dependency of the
+	// project (markUnresolvable).
+	RefusedRepository *refusedRepository `json:"refusedRepository"`
+	Dependencies      []struct {
+		// SourceSetScope marks a dependency in a configuration of a Java or
+		// Kotlin source set (implementation, testImplementation, ...).
+		SourceSetScope bool `json:"sourceSetScope"`
+	} `json:"dependencies"`
 }
 
 type includedBuild struct {

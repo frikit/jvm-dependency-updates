@@ -159,6 +159,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	for _, e := range append([]*buildExport{main}, nested...) {
 		dropPluginTools(e.project, &e.extras, words)
+		// A repository whose authentication { } Gradle refuses leaves the
+		// dependencies of the projects that resolve through it unchecked,
+		// in every model, jvmup export's too.
+		markUnresolvable(e.project, &e.extras)
 	}
 	mergeNested(main, nested)
 	buildRoots := map[string]string{}
@@ -197,10 +201,6 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			p.Build.ProxyProperties = props
 		}
 	}
-	// A repository whose authentication { } Gradle refuses leaves
-	// dependencies unchecked in every model, jvmup export's too.
-	entries, _ := readCredentials(tmp)
-	markUnresolvable(p, entries)
 	return p, nil
 }
 
