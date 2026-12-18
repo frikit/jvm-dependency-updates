@@ -77,29 +77,43 @@ When the newest version's POM only points to new coordinates
 org.hibernate.orm:hibernate-core)`. JSON output carries a `relocation`
 object with `group`, `artifact` and `version`. Only the newest version's POM
 is read; a failed read is ignored, and Ivy-layout repositories are not
-checked. Placeholders in the relocation are resolved as Maven resolves
-them in a dependency's POM, also those mixed with text such as
-`${project.version}-new`, in this order:
+checked. Placeholders in the relocation are resolved as the build tool
+resolves them in a dependency's POM, also those mixed with text such as
+`${project.version}-new`.
 
-1. `project.groupId`, `project.artifactId`, `project.version` and
-   `project.parent.groupId`, `.artifactId` and `.version` (also with
-   `pom.`);
-2. the properties of the POM and of its parent POMs, a child's winning;
-3. in a Maven build, these system properties of the JVM Maven runs in,
+**Maven**, and the build tools whose rules `jvmup` has not checked, in this
+order:
+
+1. `project.groupId`, `project.artifactId`, `project.version`,
+   `project.packaging` and `project.parent.groupId`, `.artifactId` and
+   `.version` (also with `pom.`); the packaging is `jar` when the POM
+   declares none;
+2. with Maven 3.8.5 and 3.8.6, the `-D` options of `.mvn/maven.config`
+   (user properties, which those versions let win over a dependency's
+   properties: MNG-7563); a name not listed in step 4 leaves the
+   placeholder unresolved;
+3. the properties of the POM and of its parent POMs, a child's winning;
+4. in a Maven build, these system properties of the JVM Maven runs in,
    which Maven 3.10 and 4 use in a dependency's POM: `java.version`,
-   `java.home`, `os.name`, `os.version`, `os.arch`, `maven.version`,
-   `maven.home`, `file.separator`, `path.separator`, `line.separator`,
-   `revision`, `changelist` and `sha1`. Their values are those `mvn -v`
-   shows exactly when `jvmup` ran it (`os.name` only on macOS and Linux,
-   `os.version` only without letters, as `mvn -v` prints them in lower
-   case), or, when the Maven wrapper names the version and `mvn -v` did not
-   run, that version and the Java version of `JAVA_HOME`'s `release` file;
-   then the `-D` options of `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`,
-   `MAVEN_OPTS`, `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning
-   (the JVM keeps its own `java.version` over a `-D` option it starts
-   with);
-4. the unprefixed `groupId`, `artifactId`, `version` and `parent.groupId`,
-   `.artifactId` and `.version`.
+   `java.vendor`, `java.home`, `java.specification.version`,
+   `java.vm.specification.version`, `java.class.version`, `os.name`,
+   `os.version`, `os.arch`, `maven.version`, `maven.home`,
+   `file.separator`, `path.separator`, `line.separator`, `revision`,
+   `changelist` and `sha1`. Their values are those `mvn -v` shows exactly
+   when `jvmup` ran it (`os.name` only on macOS and Linux, `os.version`
+   only without letters, as `mvn -v` prints them in lower case; the
+   specification and class versions follow from a Java version of 9 or
+   later: 21 is `21` and `65.0`), or, when the Maven wrapper names the
+   version and `mvn -v` did not run, that version and the Java version of
+   `JAVA_HOME`'s `release` file (no `java.vendor` then); then the `-D`
+   options of `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`,
+   `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning (the JVM
+   keeps its own `java.version`, `java.vendor` and specification and class
+   versions over a `-D` option it starts with);
+5. the unprefixed `groupId`, `artifactId`, `version`, `packaging` and
+   `parent.groupId`, `.artifactId` and `.version`. With Maven before 3.10,
+   a `-D` option of the same name (`-Dversion=...`) wins over these, so
+   such a placeholder stays unresolved.
 
 So, as in Maven, a property of the same name wins over an unprefixed
 `${version}` or `${parent.groupId}`, but not over `${project.version}`. In a
@@ -108,20 +122,45 @@ lets them win over `${project.*}` too. With Maven before 3.9.0, a `-D`
 `revision`, `changelist` or `sha1` wins over the POM's property of that
 name (CI-friendly versions). Other system properties, other `-D` options
 and environment variables (`${user.home}`, `${maven.password}`,
-`${env.HOME}`, `${HOME}`) are not resolved, although Maven resolves some of
-them (Maven 3.9 and older all of them): a POM could otherwise put a secret
-from your environment into the report. No system property is resolved for
-other build tools.
+`${env.HOME}`, `${HOME}`, other `java.*` names) are not resolved, although
+Maven resolves some of them (Maven 3.9 and older all of them): a POM could
+otherwise put a secret from your environment into the report. `-D`
+options typed on the `mvn` command line are not seen.
+
+**coursier** (sbt, Mill, scala-cli, Bleep, Pants and Bazel's coursier
+resolver; checked with coursier 2.1.24, and in its source from 2.0.16 to
+2.1.27) and **Gradle** (checked with Gradle 9.9.4) fill the POM's own
+coordinates first, over any property of the same name: `groupId`,
+`artifactId` and `version`, also with `project.` and `pom.`, and
+`parent.groupId`, `.artifactId` and `.version`, also with `project.`;
+coursier also `project.packaging`. Then come the properties of the POM and
+its parents, a child's winning; never a system property. Neither knows
+`pom.parent.*`, the unprefixed `packaging` or `pom.packaging`. coursier
+fills the parent's names only when the POM has a parent; Gradle fills them
+with the POM's own coordinates when it has none. So `${version}` is the
+version even when the POM has a `version` property. An sbt repository read
+by Ivy (`useCoursier := false`) and Bazel's `maven` and `gradle` resolvers
+keep Maven's rules, which `jvmup` has not checked against them.
 
 Parent POMs are read however many levels up (up to 32; a parent that comes
-round again ends the chain), from the first repository the dependency is
-looked up in that has them, in the build's order, as Maven reads a parent
-from any repository of the build. Ivy repositories and repositories with
-content filters, which may exclude the parent's group, are not asked,
-except the repository of the POM itself, which is asked first when it is
-not in that list. Repositories that only a POM declares (its
-`<repositories>`), which Maven also reads, are not: `jvmup` looks only in
-the repositories the build declares.
+round again ends the chain), from the first repository of the module that
+has them, in the build's order, as Maven, coursier and Gradle read a
+parent from any repository of the build. A repository with a content filter
+(Gradle's `content { }`, `mavenContent { }`) is asked only when the filter
+admits the parent's group, artifact and version, also when it excludes the
+dependency itself, the POM's own repository too (checked with Gradle
+9.9.4); a filter that cannot be evaluated is not asked. Ivy repositories
+are not asked, and neither are repositories that only a POM declares (its
+`<repositories>`), which Maven also reads: `jvmup` looks only in the
+repositories the build declares.
+
+In a Maven build, a relocation is not shown when a parent POM's packaging
+is not `pom` (none declared is `jar`, and a `${...}` is not resolved):
+Maven refuses such a POM ("Invalid packaging for parent POM") and does not
+relocate it. Maven 3 checks every parent up the chain, Maven 4 only the
+POM's own parent (checked with Maven 3.8.8, 3.9.16, 3.10.3 and
+4.0.0-rc-7). A parent that cannot be read or found leaves the relocation
+shown. coursier and Gradle accept such parents.
 
 A field the relocation omits, or one with a placeholder that cannot be
 resolved or that grows past 4096 bytes, keeps the original value. A
