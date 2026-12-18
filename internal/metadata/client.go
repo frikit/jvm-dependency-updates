@@ -2732,9 +2732,8 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, nil
 	case http.StatusOK:
 	default:
-		if c.rjeNotFound(repo, resp.StatusCode, hint) {
-			return nil, nil
-		}
+		// The listing is jvmup's own request, which no tool makes: its
+		// status is reported (rjeNotFound is for the tool's).
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

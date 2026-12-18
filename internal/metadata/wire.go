@@ -844,8 +844,9 @@ func (w wire) forRepository(repo model.Repository) wire {
 	case model.ClientJBang:
 		// JBang 0.145.0 (maven-resolver 2.0.26, whose
 		// followInsecureRedirect is false by default) does not follow a
-		// redirect from https to http, while Kotlin scripts (resolver
-		// 1.9.27) do (observed through a logging server) (#181).
+		// redirect from https to http (observed through a logging server
+		// for #167), while Kotlin scripts (resolver 1.9.27, which has no
+		// such check) do (#181).
 		w.noDowngrade, w.jbang = true, true
 	}
 	if repo.ReadByIvy() {

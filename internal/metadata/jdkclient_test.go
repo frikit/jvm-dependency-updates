@@ -202,6 +202,13 @@ func TestRJEOtherStatusNotFound(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		case "redirect":
 			http.Redirect(w, r, "/redirect"+r.URL.Path, http.StatusFound)
+		case "listing":
+			// No maven-metadata.xml, and a listing jvmup asks for itself.
+			if strings.HasSuffix(r.URL.Path, ".xml") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
 		default:
 			n := 0
 			fmt.Sscan(status, &n)
@@ -220,6 +227,8 @@ func TestRJEOtherStatusNotFound(t *testing.T) {
 		{name: "the last 3xx", rje: "7.3", path: "redirect"},
 		{name: "503", rje: "7.3", path: "503", err: "HTTP 503"},
 		{name: "before 7.1", rje: "7.0", path: "403", err: "HTTP 403"},
+		// jvmup's own listing, after a 404 for maven-metadata.xml.
+		{name: "a 403 for the listing", rje: "7.3", path: "listing", err: "listing request returned HTTP 403"},
 		{name: "a repository of mixed resolvers", rje: "7.3", path: "403", mixed: true, err: "HTTP 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -148,8 +148,9 @@ func TestResolverInsecureRedirects(t *testing.T) {
 }
 
 // JBang (maven-resolver 2.0.26) does not follow a redirect from https to
-// http, while Kotlin scripts (resolver 1.9.27) do; the scripts exporter
-// marks JBang's repositories (observed with JBang 0.145.0) (#181).
+// http (observed with JBang 0.145.0 for #167), while Kotlin scripts
+// (resolver 1.9.27) do; the scripts exporter marks JBang's repositories
+// (#181).
 func TestJBangInsecureRedirects(t *testing.T) {
 	var asked atomic.Int32
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Add(1); fmt.Fprint(w, fixture) }))
