@@ -14,6 +14,7 @@ import (
 const bazelSecret = "s3cret-bazel-2e6b"
 
 func TestURLCredentials(t *testing.T) {
+	workspaceBazel(t)
 	module := func(repos string) map[string]string {
 		return map[string]string{"MODULE.bazel": `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"], repositories = [` + repos + `])
@@ -92,6 +93,7 @@ maven_install(artifacts = ["a:b:1"], repositories = [
 }
 
 func TestSpecCredentialWarnings(t *testing.T) {
+	workspaceBazel(t)
 	p, _ := run(t, map[string]string{"WORKSPACE": `load("@rules_jvm_external//:defs.bzl", "maven_install")
 load("@rules_jvm_external//:specs.bzl", "maven")
 maven_install(artifacts = ["a:b:1"], repositories = [
@@ -128,6 +130,7 @@ func checkWarnings(t *testing.T, got, want []string) {
 }
 
 func TestRulesVersionAndResolver(t *testing.T) {
+	workspaceBazel(t)
 	const install = `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `

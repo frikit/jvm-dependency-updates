@@ -379,7 +379,22 @@ as `fileOverride` are skipped.
   on Bazel 8.9.0). Before rules_jvm_external 6.1 the repositories of all
   the tags add up instead. A list with only `m2Local` (the local cache,
   which jvmup does not check) adds no Maven Central.
-* **WORKSPACE**: `maven_install`.
+* **WORKSPACE**: `maven_install`, in `WORKSPACE.bazel`, else `WORKSPACE`;
+  with Bzlmod on, `WORKSPACE.bzlmod` replaces both when it exists. jvmup
+  reads them only when the Bazel version reads them: Bazel 6 and 7.0
+  always, 7.1 to 7.7 unless `--noenable_workspace`, 8 only with
+  `--enable_workspace` in the `.bazelrc` files, and 9 never (it takes the
+  option and ignores it). Bazel 6 and 7.0 stop at `--enable_workspace`,
+  an option they do not know. When it skips a file with `maven_install`
+  rules, jvmup warns; with nothing else to check it fails with the reason.
+  Without a version in `.bazelversion` or `USE_BAZEL_VERSION`, Bazelisk
+  runs the latest Bazel, which reads no `WORKSPACE`. For a Bazel version
+  jvmup cannot tell, it reads the file and warns (checked with Bazel 6.5.0,
+  7.0.2, 7.7.3, 8.0.0, 8.9.0, 9.0.0 and 9.3.3).
+* Bazel 6 reads `MODULE.bazel` only with `--enable_bzlmod` (or
+  `--experimental_enable_bzlmod`) in the `.bazelrc` files, off by
+  default; without it jvmup reads only `WORKSPACE`, with a warning
+  (checked with Bazel 6.5.0).
 * With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8 do not
   read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
   With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
@@ -387,6 +402,11 @@ as `fileOverride` are skipped.
   reads `MODULE.bazel` all the same; for a Bazel version jvmup cannot
   tell, it reads `MODULE.bazel` and warns (checked with Bazel 7.3.0,
   7.7.3, 8.9.0, 9.0.0 and 9.3.3).
+* jvmup sees the options of the `.bazelrc` files (and, from Bazel 9, of
+  the files `BAZELRC` names), not those given on the `bazel` command line,
+  which it never runs: put options such as `--enable_workspace` or
+  `--lockfile_mode` that the build needs in a `.bazelrc` file (a
+  `try-import`ed `user.bazelrc` too).
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
   managed by the BOM.

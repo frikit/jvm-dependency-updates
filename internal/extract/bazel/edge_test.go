@@ -140,6 +140,7 @@ if X:
 }
 
 func TestUnreadableFiles(t *testing.T) {
+	workspaceBazel(t)
 	for _, name := range []string{"MODULE.bazel", "WORKSPACE"} {
 		dir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {

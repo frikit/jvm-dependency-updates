@@ -2588,6 +2588,12 @@ checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
 7.1 stop at such a lock file, also when an override sets the
 rules_jvm_external version, and so does every lookup, with Bazel's
 message; with `--lockfile_mode=off` jvmup does not use the lock file.
+Bazel 6 reads the lock file only with `--enable_bzlmod` and
+`--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
+6.4 and 6.5 read schema 3 as 7.0 does, and name it "Lock file" in their
+messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
+read any schema, which jvmup does not model: it warns and takes the
+`bazel_dep`.
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
