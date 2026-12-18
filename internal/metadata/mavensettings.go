@@ -122,7 +122,7 @@ func (e mavenEnv) splitEnvArgs(s, dir string) []argToken {
 	quotes := !e.config && parsesQuotes(e.version)
 	maven3 := e.version == "" || version.Compare(e.version, "4.0.0-alpha-1") < 0
 	if e.evals() {
-		args, _ := evalArgs(s, e.evalVars(dir), dir)
+		args, _, _ := evalArgs(s, e.evalVars(dir), dir)
 		return args
 	}
 	args := splitMavenArgs(s, e.goos, quotes)
@@ -251,18 +251,20 @@ func executable(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
-// evalFailure is the first expansion in MAVEN_ARGS s on which the mvn
-// script's eval stops: one the shell reports as a "bad substitution", such
-// as ${session.topDirectory}, or a ${NAME:?word} whose NAME is not set;
-// the script then exits before Maven starts (observed with the scripts of
-// rc-4 and rc-5) (#132, #144). Empty when there is none, or eval does not
-// run.
-func (e mavenEnv) evalFailure(s, dir string) evalStop {
+// evalOutcome tells how the mvn script's eval reads MAVEN_ARGS s. stop is
+// the first expansion on which it stops: one the shell reports as a "bad
+// substitution", such as ${session.topDirectory}, or a ${NAME:?word} whose
+// NAME is not set; the script then exits before Maven starts (observed
+// with the scripts of rc-4 and rc-5) (#132, #144); empty when there is
+// none. whole is set when s must stay as written: a word jvmup keeps as
+// written follows an assignment (evalArgs) (#154). Both are zero when eval
+// does not run.
+func (e mavenEnv) evalOutcome(s, dir string) (stop evalStop, whole bool) {
 	if !e.evals() {
-		return evalStop{}
+		return evalStop{}, false
 	}
-	_, stop := evalArgs(s, e.evalVars(dir), dir)
-	return stop
+	_, stop, whole = evalArgs(s, e.evalVars(dir), dir)
+	return stop, whole
 }
 
 // badSubstitution reports whether the shell refuses ${text} with "bad
@@ -751,11 +753,13 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	}
 	pass := true
 	cli := settingsOptions(args)
+	stop, whole := env.evalOutcome(env.getenv("MAVEN_ARGS"), dir)
 	// The mvn script of rc-4 and rc-5 puts its own arguments, in double
 	// quotes, through its eval too: a path holding $, `, " or \ would be
 	// read again, so the settings options then stay in MAVEN_ARGS, which
-	// keeps them as written (#144).
-	if env.evals() && (strings.ContainsAny(cli.user, "$`\"\\") || strings.ContainsAny(cli.global, "$`\"\\")) {
+	// keeps them as written (#144). So do they when MAVEN_ARGS without them
+	// would not make the assignments a word kept as written may read (#154).
+	if env.evals() && (whole || strings.ContainsAny(cli.user, "$`\"\\") || strings.ContainsAny(cli.global, "$`\"\\")) {
 		cli.used = make([]bool, len(args))
 		pass = false
 	}
@@ -786,7 +790,7 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		}
 		files.rest = strings.Join(rest, " ")
 	}
-	if stop := env.evalFailure(env.getenv("MAVEN_ARGS"), dir); stop.reason == "bad substitution" {
+	if stop.reason == "bad substitution" {
 		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports \"bad substitution\" for %s in MAVEN_ARGS (put a Maven ${...} in single quotes, or write \\${...}); jvmup reads the argument as written", env.version, stop.text))
 	} else if stop.text != "" {
 		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports %q for %s in MAVEN_ARGS; jvmup reads the argument as written", env.version, stop.reason, stop.text))

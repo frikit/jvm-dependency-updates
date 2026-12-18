@@ -550,7 +550,7 @@ func TestEvalArgsFields(t *testing.T) {
 		{`-Dx="$E" "a$"`, []string{"-Dx=", "a$"}},
 		{`x\ y "q\"r"`, []string{"x y", `q"r`}},
 	} {
-		args, bad := evalArgs(tc.in, envVars(get), t.TempDir())
+		args, bad, _ := evalArgs(tc.in, envVars(get), t.TempDir())
 		var got []string
 		for _, a := range args {
 			got = append(got, a.value)
