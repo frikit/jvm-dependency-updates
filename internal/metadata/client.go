@@ -127,6 +127,9 @@ type Client struct {
 	basicAnswered sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
+	// held404 and heldReads are what repositories answered requests
+	// without credentials held for a challenge (heldAnswered).
+	held404, heldReads sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
@@ -1127,6 +1130,12 @@ func (c *Client) Warnings() []string {
 		met = append(met, k.(string))
 		return true
 	})
+	c.held404.Range(func(k, v any) bool {
+		if _, read := c.heldReads.Load(k); !read {
+			met = append(met, v.(string))
+		}
+		return true
+	})
 	slices.Sort(met)
 	out := append(slices.Clone(c.settings.warnings), met...)
 	for _, r := range slices.Sorted(maps.Keys(c.bazel)) {
@@ -1288,15 +1297,9 @@ func (c *Client) Versions(ctx context.Context, repo model.Repository, group, art
 		c.mu.Unlock()
 		select {
 		case c.slots <- struct{}{}:
-			// A repository that answered "not found" to a lookup whose
-			// credentials waited for a challenge never saw them (#167).
-			held := new(atomic.Value)
-			call.versions, call.err = c.fetch(context.WithValue(ctx, heldTracker{}, held), repo, repo == configured, group, artifact)
+			call.versions, call.err = c.fetch(ctx, repo, repo == configured, group, artifact)
 			<-c.slots
 			if why := c.settings.withheldFor(configured.ID); why != "" && call.err == nil && len(call.versions) == 0 {
-				call.err = &Error{message: "not found, perhaps for want of credentials: " + why}
-			}
-			if why, _ := held.Load().(string); why != "" && call.err == nil && len(call.versions) == 0 {
 				call.err = &Error{message: "not found, perhaps for want of credentials: " + why}
 			}
 			if sentAny != nil && call.err == nil && len(call.versions) == 0 && !sentAny.Load() {
@@ -1854,13 +1857,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			at := effectiveURL(resp, u)
 			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
 				if hops == 0 {
-					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
-						note = notAskedNote(cred, challenges, c.wire.tool)
-					} else if held && resp.StatusCode != http.StatusOK && cred.sends() {
-						note = fmt.Sprintf("credentials from %s were held back: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP %d, asking for none", cred.source, c.wire.tool, resp.StatusCode)
-					}
-					if w0.wagonAuth && note != "" {
-						setHeldNote(ctx, note)
+					if held && cred.sends() {
+						c.heldAnswered(repo, cred, w0, resp.StatusCode)
+						switch resp.StatusCode {
+						case http.StatusUnauthorized:
+							note = notAskedNote(cred, challenges, w0.tool)
+						case http.StatusForbidden:
+							note = fmt.Sprintf("credentials from %s were held back: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none", cred.source, w0.tool)
+						}
 					}
 					cred = server{}
 				}
@@ -2341,6 +2345,21 @@ func unfollowedNote(resp *http.Response, u *url.URL, scheme string) string {
 	return ""
 }
 
+// heldAnswered records how repo answered a request without the
+// credentials cred, which wait for a 401 that asks for Basic
+// authentication: a 404 becomes a warning for the run unless the
+// repository also answered such a request with a file, as it then reads
+// without credentials (#167).
+func (c *Client) heldAnswered(repo model.Repository, cred server, w wire, status int) {
+	key := repoKey(repo)
+	switch status {
+	case http.StatusOK:
+		c.heldReads.Store(key, true)
+	case http.StatusNotFound:
+		c.held404.LoadOrStore(key, fmt.Sprintf("repository %s answered HTTP 404 to requests without the credentials from %s, which %s sends only after a 401 that asks for Basic authentication, and answered no such request with a file: what it has only for those credentials is not found, by the build either", repo.ID, cred.source, w.tool))
+	}
+}
+
 // sentTracker records whether the last request of a lookup sent
 // credentials (markSent), the one whose answer the lookup took.
 type sentTracker struct{}
@@ -2348,18 +2367,6 @@ type sentTracker struct{}
 // markSent records in ctx's sentTracker, if any, that credentials went.
 func markSent(ctx context.Context) {
 	setSent(ctx, true)
-}
-
-// heldTracker holds, as a *atomic.Value of a string, why credentials a
-// lookup held back for a challenge were not sent: the repository answered
-// without asking for them (#167).
-type heldTracker struct{}
-
-// setHeldNote records note in ctx's heldTracker, if any.
-func setHeldNote(ctx context.Context, note string) {
-	if t, ok := ctx.Value(heldTracker{}).(*atomic.Value); ok {
-		t.Store(note)
-	}
 }
 
 // setSent records in ctx's sentTracker, if any, whether the last request

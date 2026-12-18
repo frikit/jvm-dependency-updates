@@ -4110,12 +4110,18 @@ jvmup does too:
   `maven.resolver.transport=wagon`, and 3.10.3 and 4.0.0-rc-7 for a
   repository whose URL has a query, which they read with Wagon; source:
   wagon-http-shared 3.5.3). A repository that answers the request
-  without them with a 403 or a 404, asking for none, never gets them, and
-  the error says so: "credentials from settings.xml server corp were held
-  back ... HTTP 403, asking for none", and for a 404 "not found, perhaps
-  for want of credentials", as the build fails or misses the file the same
-  way. `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's: they go with the
-  first request, as for every tool.
+  without them with a 403, or a 401 that does not ask for Basic, never
+  gets them, and the build fails ("authorization failed ... 403
+  Forbidden", observed with 3.8.8); jvmup's error says so ("credentials
+  from settings.xml server corp were held back ... HTTP 403, asking for
+  none") rather than "no credentials found". A 404 is "not found", as for
+  Maven, and the report warns when the repository answered no request
+  without the credentials with a file: what it has only for them is not
+  found by the build either. So do the other tools that hold credentials
+  for a 401 that asks for Basic (URL userinfo for Leiningen, the Clojure
+  CLI and JBang, `~/.netrc` for Bazel's resolvers). With Wagon,
+  `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's, and go with the first
+  request.
 * `credentialEncoding` (`aether.connector.http.credentialEncoding` in
   Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10; with
   `.<repository ID>` added for one repository, which wins) sets the

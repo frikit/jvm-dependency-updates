@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -212,10 +213,13 @@ func TestWagonHeadersForAQueryRepository(t *testing.T) {
 }
 
 // Wagon's credentials wait for a 401 that asks for Basic: a repository
-// that answers the request without them with a 403 or a 404, or a 401
-// from another origin after a redirect, never gets them, and jvmup says
-// so rather than "no credentials found". JVMUP_REPO_<ID>_* are jvmup's
-// own and go with the first request (#167).
+// that answers the request without them with a 403, a 401 that does not
+// ask for Basic, or a 401 from another origin after a redirect never gets
+// them, and jvmup says so rather than "no credentials found" (observed
+// with Maven 3.8.8: one request, then "authorization failed ... 403
+// Forbidden"). A 404 is "not found", as for Maven, with a warning for the
+// run unless the repository answered another such request with a file.
+// JVMUP_REPO_<ID>_* are jvmup's own and go with the first request (#167).
 func TestWagonHeldCredentialsNotAsked(t *testing.T) {
 	isolateMaven(t)
 	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
@@ -235,25 +239,33 @@ func TestWagonHeldCredentialsNotAsked(t *testing.T) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/away/"):
 			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
-		case r.Header.Get("Authorization") == basic:
+		case r.Header.Get("Authorization") == basic, strings.HasPrefix(r.URL.Path, "/open/g/found/"):
 			fmt.Fprint(w, fixture)
 		case strings.HasPrefix(r.URL.Path, "/forbidden/"):
 			w.WriteHeader(http.StatusForbidden)
+		case strings.HasPrefix(r.URL.Path, "/bearer/"):
+			w.Header().Set("WWW-Authenticate", `Bearer realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer srv.Close()
+	const held = "credentials from settings.xml server corp were held back: Maven sends them only after a 401 that asks for Basic authentication, and "
+	const warning = "repository corp answered HTTP 404 to requests without the credentials from settings.xml server corp, which Maven sends only after a 401 that asks for Basic authentication, and answered no such request with a file"
 	for _, tc := range []struct {
 		name, path string
+		artifacts  []string
 		env        bool
 		err        string
-		auths      []string
+		warning    bool
 	}{
-		{name: "403", path: "forbidden", err: "HTTP 403 (credentials from settings.xml server corp were held back: Maven sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none)", auths: []string{""}},
-		{name: "404", path: "missing", err: "not found, perhaps for want of credentials: credentials from settings.xml server corp were held back", auths: []string{"", ""}},
-		{name: "a 401 from another origin", path: "away", err: "the 401 came from " + strings.TrimPrefix(other.URL, "http://") + " after a redirect", auths: []string{""}},
-		{name: "JVMUP_REPO_CORP_*", path: "forbidden", env: true, auths: []string{basic}},
+		{name: "403", path: "forbidden", artifacts: []string{"a"}, err: "HTTP 403 (" + held + "the repository answered the request without them with HTTP 403, asking for none)"},
+		{name: "a 401 that does not ask for Basic", path: "bearer", artifacts: []string{"a"}, err: "HTTP 401 (credentials from settings.xml server corp not sent: Maven sends them only after a 401 that asks for Basic authentication, and this one does not)"},
+		{name: "a 401 from another origin", path: "away", artifacts: []string{"a"}, err: "the 401 came from " + strings.TrimPrefix(other.URL, "http://") + " after a redirect"},
+		{name: "404", path: "missing", artifacts: []string{"a"}, warning: true},
+		{name: "404 from a repository that reads without credentials", path: "open", artifacts: []string{"a", "found"}},
+		{name: "JVMUP_REPO_CORP_*", path: "forbidden", artifacts: []string{"a"}, env: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mu.Lock()
@@ -266,17 +278,25 @@ func TestWagonHeldCredentialsNotAsked(t *testing.T) {
 			home := t.TempDir()
 			writeFiles(t, home, map[string]string{".m2/settings.xml": settings})
 			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.8.8"})
-			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/" + tc.path + "/"}, "g", "a")
+			var err error
+			for _, a := range tc.artifacts {
+				if _, e := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/" + tc.path + "/"}, "g", a); e != nil && err == nil {
+					err = e
+				}
+			}
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("error %v, want %q", err, tc.err)
 			}
 			if err != nil && strings.Contains(err.Error(), "no credentials found") {
 				t.Errorf("error %v", err)
 			}
+			if got := strings.Contains(strings.Join(c.Warnings(), "\n"), warning); got != tc.warning {
+				t.Errorf("warnings %q, want the held 404 one: %v", c.Warnings(), tc.warning)
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if fmt.Sprint(auths) != fmt.Sprint(tc.auths) {
-				t.Errorf("Authorization %q, want %q", auths, tc.auths)
+			if tc.env != slices.Contains(auths, basic) || len(auths) == 0 || tc.env != (auths[0] == basic) {
+				t.Errorf("Authorization %q", auths)
 			}
 		})
 	}

@@ -754,7 +754,8 @@ func (w wire) resolverRedirect(req *http.Request, via []*http.Request, base *url
 	}
 	loc := req.URL
 	if req.Response != nil {
-		if l, err := url.Parse(req.Response.Header.Get("Location")); err == nil {
+		targets, _ := req.Context().Value(redirectTargetsKey{}).(*redirectTargets)
+		if l, err := url.Parse(targets.location(req.Response)); err == nil {
 			loc = l
 		}
 	}
