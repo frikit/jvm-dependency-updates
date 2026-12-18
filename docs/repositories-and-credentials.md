@@ -4511,8 +4511,13 @@ checked. A class jvmup cannot follow (its superclass is in no jar of
 Maven's, or its class file has a constant pool entry jvmup does not
 know), and a JDK class when the JDK is not known or jvmup cannot read its
 classes and the name is in a JDK package (`java.`, `javax.`, `jdk.`,
-`sun.` and the like), are taken as there. The Java 8 class list was
-read from a Java 8 JDK's jars; Maven on Java 8 was not run.
+`sun.` and the like), are taken as there. Observed with Maven 3.9.16 on
+Zulu 8 (`mvn -X`: "Using transporter"): `javax.net.ssl.SSLException`
+and `com.sun.crypto.provider.SunJCE` (of `lib/ext`) among
+`nonRetryableClasses` keep Wagon, while
+`java.net.http.HttpTimeoutException`, a class of Java 11 and later, and
+a missing class give the native transport; on JDK 21 the first three
+keep Wagon.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200
