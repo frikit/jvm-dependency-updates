@@ -707,7 +707,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// read: warned about one by one unless the whole file is unknown.
 	var unread []int
 	functions := rc.functions
-	// own are the functions this file defines.
+	// own are the functions this file defines, earlier those defined before
+	// it, which it may call before it redefines one.
+	earlier := maps.Clone(functions)
 	own := map[string]bool{}
 	// The here-documents still open: their lines are input to a command,
 	// not commands, up to their delimiter.
@@ -925,7 +927,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		// body may call the functions of others: every file that defines
 		// one counts.
 		for f := range functions {
-			if !own[f] && wordPattern(f).MatchString(text) {
+			if (earlier[f] || !own[f]) && wordPattern(f).MatchString(text) {
 				for _, d := range rc.defining {
 					rc.undecided = append(rc.undecided, d.text)
 					rc.anyName = rc.anyName || d.anyName

@@ -397,9 +397,10 @@ jvmup reads the POM files itself. It never downloads anything for this.
   (name, `!name`, value and `!value`, from the user and system properties;
   `env.X` names an environment variable; Maven 3.9 and later add the
   project's packaging to the user properties when `-D` sets none, also for
-  its parents' and the `settings.xml` profiles, and Maven 3.8 does not:
-  with the Maven version not known, a profile that depends on it is taken
-  as inactive with a warning) and `<file>` (`<exists>` and
+  its parents' and the `settings.xml` profiles, and Maven 3.8 does not; a
+  `packaging` property of an active `settings.xml` profile wins over it with
+  Maven 4, not with 3.9 or 3.10: with the Maven version not known, a
+  profile that depends on it is taken as inactive with a warning) and `<file>` (`<exists>` and
   `<missing>`, with `${basedir}` or `${project.basedir}`, relative to the
   project's directory). Every condition of a profile must hold. Profiles
   in `settings.xml` (`<activeProfiles>` or their activation) add their

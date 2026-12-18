@@ -81,22 +81,52 @@ type buildCtx struct {
 	packaging, undecidedPackaging string
 }
 
-// packagingProperty reports whether the Maven that runs the build, of
-// version mavenVersion, makes a project's packaging a user property when
-// -D sets none: Maven 3.9 and later for profile activation, also in the
-// parents' and the settings.xml profiles; Maven 3.9 and 3.10 also for
-// ${packaging}, which then wins over a property of that name; Maven 3.8
-// for neither (checked with Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and
-// 4.0.0-rc-7, #178). known is false when the version is not known.
-func packagingProperty(mavenVersion string) (activation, interpolation, known bool) {
+// packagingUse is how a Maven version gives profile activation a
+// project's packaging as a user property when -D sets none.
+type packagingUse int
+
+const (
+	// noPackaging: none (Maven 3.8).
+	noPackaging packagingUse = iota
+	// packagingOverSettings: the packaging, over a packaging property of
+	// an active settings.xml profile (Maven 3.9 and 3.10).
+	packagingOverSettings
+	// packagingUnderSettings: the packaging when no active settings.xml
+	// profile sets one (Maven 4).
+	packagingUnderSettings
+)
+
+// packagingProperty reports how the Maven that runs the build, of version
+// mavenVersion, makes a project's packaging a user property when -D sets
+// none: for profile activation (activation), also in the parents' and the
+// settings.xml profiles, and for ${packaging} (interpolation, Maven 3.9 and
+// 3.10), where it then wins over a property of that name (checked with
+// Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and 4.0.0-rc-7, #178). known
+// is false when the version is not known.
+func packagingProperty(mavenVersion string) (activation packagingUse, interpolation, known bool) {
 	if mavenVersion == "" {
-		return false, false, false
+		return noPackaging, false, false
 	}
 	if version.Compare(mavenVersion, "3.9.0") < 0 {
-		return false, false, true
+		return noPackaging, false, true
 	}
 	major, _, _ := strings.Cut(mavenVersion, ".")
-	return true, version.Compare(major, "4") < 0, true
+	if version.Compare(major, "4") >= 0 {
+		return packagingUnderSettings, false, true
+	}
+	return packagingOverSettings, true, true
+}
+
+// packagingUser returns user, the user properties profile activation sees
+// with the active settings.xml profiles' properties, as the Maven version
+// that uses the packaging as use adds packaging to them, unless -D sets
+// one (set).
+func packagingUser(user properties, packaging string, use packagingUse, set bool) properties {
+	_, fromSettings := user["packaging"]
+	if set || use == noPackaging || use == packagingUnderSettings && fromSettings {
+		return user
+	}
+	return layer(user, properties{"packaging": packaging})
 }
 
 // staticPOM is one POM file read without Maven, in one build context, with
@@ -255,14 +285,11 @@ func (r *staticReader) project(path string) (*staticPOM, error) {
 	dir := filepath.Dir(path)
 	// Maven 3.9 and later add the packaging to the user properties when
 	// they lack it (packagingProperty).
-	user, undecided := r.s.user, ""
-	if _, set := r.s.user["packaging"]; !set {
-		switch activation, _, known := packagingProperty(r.s.mavenVersion); {
-		case activation:
-			user = layer(properties{"packaging": raw.packaging}, r.s.user)
-		case !known:
-			undecided = raw.packaging
-		}
+	_, set := r.s.user["packaging"]
+	use, _, known := packagingProperty(r.s.mavenVersion)
+	user, undecided := packagingUser(r.s.user, raw.packaging, use, set), ""
+	if !known && !set {
+		undecided = raw.packaging
 	}
 	ids := make([]string, len(r.s.settingsProfiles))
 	acts := make([]*activation, len(r.s.settingsProfiles))
@@ -281,7 +308,7 @@ func (r *staticReader) project(path string) (*staticPOM, error) {
 			settingsProps[e.XMLName.Local] = e.Value
 		}
 	}
-	ctx.user = layer(settingsProps, user)
+	ctx.user = packagingUser(layer(settingsProps, r.s.user), raw.packaging, use, set)
 	return r.build(path, ctx, true)
 }
 

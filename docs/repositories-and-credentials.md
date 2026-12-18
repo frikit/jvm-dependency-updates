@@ -560,16 +560,17 @@ macOS's `sh` reads the file), count as below (checked with the scripts of
 Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it or an
-earlier rc file defines, as the `mvn` script sources them all in one
-shell; checked with Maven 3.9.16: a function of a system `mavenrc` that
-`~/.mavenrc` calls sets what Maven sees), uses `eval`, a `source` or `.` it does not read, `set`, `read`, `declare` and the like,
-assigns inside a condition, loop or subshell, or has a `return`, `exit`
-or `exec` that may not run; in a batch file any line it is not certain
-of, as above), it takes the safe side for
+earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
+`set`, `read`, `declare` and the like, assigns inside a condition, loop or
+subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
+file any line it is not certain of, as above), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
-the file and line.
+the file and line. The `mvn` script sources its rc files in one shell, so
+a function one file defines runs when a later file calls it (checked with
+Maven 3.9.16: a function of a system `mavenrc` that `~/.mavenrc` calls
+sets what Maven sees).
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
 

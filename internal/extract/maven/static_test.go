@@ -717,3 +717,54 @@ func TestStaticProjectPackaging(t *testing.T) {
 		}
 	}
 }
+
+// A packaging property of an active settings.xml profile: Maven 3.8 and 4
+// activate a project's profiles with it, Maven 3.9 and 3.10 with the
+// project's packaging. With the version not known both profiles are not
+// evaluated (checked with mvn dependency:tree on Maven 3.8.8, 3.9.16,
+// 3.10.3 and 4.0.0-rc-7, #178).
+func TestStaticProjectSettingsPackaging(t *testing.T) {
+	root := t.TempDir()
+	profile := func(id, packaging string) string {
+		return `<profile><id>` + id + `</id><activation><property><name>packaging</name><value>` + packaging + `</value></property></activation>
+<dependencies><dependency><groupId>p</groupId><artifactId>marker-` + packaging + `</artifactId><version>1</version></dependency></dependencies></profile>`
+	}
+	writePOMs(t, root, map[string]string{
+		"pom.xml": `<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+<profiles>` + profile("w", "war") + profile("j", "jar") + `</profiles></project>`,
+		"settings.xml": `<settings><profiles><profile><id>s</id><properties><packaging>war</packaging></properties></profile></profiles>
+<activeProfiles><activeProfile>s</activeProfile></activeProfiles></settings>`,
+	})
+	for _, tc := range []struct {
+		maven string
+		rows  []string
+		notes int
+	}{
+		{"3.8.8", []string{"p:marker-war:1:library:compile"}, 0},
+		{"3.9.16", []string{"p:marker-jar:1:library:compile"}, 0},
+		{"3.10.3", []string{"p:marker-jar:1:library:compile"}, 0},
+		{"4.0.0-rc-7", []string{"p:marker-war:1:library:compile"}, 0},
+		{"", nil, 2},
+	} {
+		s := testSession(t, root, func(e *sessionEnv) {
+			e.runtime.version = tc.maven
+			e.settingsFiles = []string{filepath.Join(root, "settings.xml")}
+		})
+		p, err := staticProject(root, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rowsOf(p.Modules[0]); !slices.Equal(got, tc.rows) {
+			t.Errorf("%q: rows %q, want %q", tc.maven, got, tc.rows)
+		}
+		notes := 0
+		for _, w := range p.Warnings {
+			if strings.Contains(w, "on packaging depends on the Maven version") {
+				notes++
+			}
+		}
+		if notes != tc.notes {
+			t.Errorf("%q: %d notes, want %d (warnings %q)", tc.maven, notes, tc.notes, p.Warnings)
+		}
+	}
+}
