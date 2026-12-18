@@ -6,6 +6,19 @@ change behaviour.
 
 ## Unreleased
 
+## 0.33.1 — 2026-12-18
+
+### Fixed
+
+- The `(needs Maven …)` label of a Maven plugin update is no longer shown
+  when the POM's `<prerequisites><maven>` value is not a version, such as
+  text with a tab, a newline or a `|` in it, which broke the table row.
+  The check is the one the Scala label uses (#89).
+- The `(needs Maven …)` label is read from the POM in the first repository
+  that lists the version, the one it is offered from. A version whose first
+  repository has the Ivy layout is no longer labelled from a later Maven
+  repository's POM (#89).
+
 ## 0.33.0 — 2026-12-18
 
 ### Changed

@@ -451,11 +451,12 @@ func mavenRequirements(ctx context.Context, client MavenRequirementClient, build
 	}
 	required := map[key]string{}
 	var keys []key
-	// slot finds the repository that offered v to results[i].
+	// slot finds the repository that offered v to results[i], the first
+	// that lists it; an Ivy repository has no POM to read.
 	slot := func(i int, v string) (key, bool) {
 		for _, job := range answered[i] {
-			if job.err == nil && !job.repo.Ivy() && slices.Contains(job.versions, v) {
-				return key{job.repo, job.group, job.artifact, v}, true
+			if job.err == nil && slices.Contains(job.versions, v) {
+				return key{job.repo, job.group, job.artifact, v}, !job.repo.Ivy()
 			}
 		}
 		return key{}, false

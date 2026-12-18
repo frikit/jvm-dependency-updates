@@ -1,6 +1,8 @@
 package check
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -139,5 +141,54 @@ func TestMavenRequirements(t *testing.T) {
 				t.Errorf("read %d POMs, want %d: %v", poms, tc.pomsRequested, requests())
 			}
 		})
+	}
+}
+
+// prerequisiteStub answers every POM with the same Maven prerequisite and
+// counts the reads.
+type prerequisiteStub struct {
+	maven string
+	reads int
+}
+
+func (s *prerequisiteStub) MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error) {
+	s.reads++
+	return s.maven, nil
+}
+
+// The label comes from the repository that offered the version, the first
+// that lists it; an Ivy repository there has no POM, so no label.
+func TestMavenRequirementsOfferingRepository(t *testing.T) {
+	ivy := model.Repository{ID: "ivy", URL: "https://ivy.invalid/", Layout: model.LayoutIvy}
+	maven := model.Repository{ID: "maven", URL: "https://maven.invalid/"}
+	failed := model.Repository{ID: "failed", URL: "https://failed.invalid/"}
+	lookupIn := func(r model.Repository) *lookup {
+		l := &lookup{coordinate: coordinate{r, "p", "compiler"}, versions: []string{"1.0.0", "1.2.0"}}
+		if r == failed {
+			l.versions, l.err = nil, errors.New("unreachable")
+		}
+		return l
+	}
+	for _, tc := range []struct {
+		name  string
+		repos []model.Repository
+		want  map[string]string
+		reads int
+	}{
+		{"Ivy first", []model.Repository{ivy, maven}, nil, 0},
+		{"Maven first", []model.Repository{maven, ivy}, map[string]string{"1.2.0": "3.9.0"}, 1},
+		{"failed lookup first", []model.Repository{failed, maven}, map[string]string{"1.2.0": "3.9.0"}, 1},
+	} {
+		var lookups []*lookup
+		for _, r := range tc.repos {
+			lookups = append(lookups, lookupIn(r))
+		}
+		results := []Result{{Status: "outdated", Minor: "1.2.0", Latest: "1.2.0",
+			Dependency: model.Dependency{Group: "p", Artifact: "compiler", Version: "1.0.0", Kind: model.KindPlugin}}}
+		client := &prerequisiteStub{maven: "3.9.0"}
+		mavenRequirements(t.Context(), client, "3.8.8", results, [][]*lookup{lookups}, 0)
+		if !maps.Equal(results[0].RequiresMaven, tc.want) || client.reads != tc.reads {
+			t.Errorf("%s: %v after %d reads, want %v", tc.name, results[0].RequiresMaven, client.reads, tc.want)
+		}
 	}
 }

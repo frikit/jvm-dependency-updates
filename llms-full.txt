@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.33.0
+VERSION=0.33.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.33.1-0.20261218120000-abcdef123456`.
+`0.33.2-0.20261218120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1309,7 +1309,11 @@ org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0
   without it nothing is read or labelled.
 * `${property}` values are resolved from the plugin's POM and up to four
   parent POMs in the same repository; a version range such as `[3.9.0,)`
-  counts as its lower bound.
+  counts as its lower bound. A value that is not a version, such as text
+  with a tab or a newline in it, gives no label.
+* The POM is read from the first repository that lists the version, the one
+  it is offered from; a version whose first repository has the Ivy layout
+  is not labelled.
 * Only `<prerequisites>` is read. Plugins that state their requirement only
   in the jar's `META-INF/maven/plugin.xml` (`requiredMavenVersion`), such as
   quarkus-maven-plugin and openapi-generator-maven-plugin, are not labelled,
@@ -4762,7 +4766,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.33.0
+          VERSION: 0.33.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4827,8 +4831,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.33.0/jvmup_0.33.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.33.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.33.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.33.1/jvmup_0.33.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.33.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.33.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6569,6 +6573,19 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.33.1 — 2026-12-18
+
+### Fixed
+
+- The `(needs Maven …)` label of a Maven plugin update is no longer shown
+  when the POM's `<prerequisites><maven>` value is not a version, such as
+  text with a tab, a newline or a `|` in it, which broke the table row.
+  The check is the one the Scala label uses (#89).
+- The `(needs Maven …)` label is read from the POM in the first repository
+  that lists the version, the one it is offered from. A version whose first
+  repository has the Ivy layout is no longer labelled from a later Maven
+  repository's POM (#89).
 
 ## 0.33.0 — 2026-12-18
 
