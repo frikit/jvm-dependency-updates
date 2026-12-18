@@ -82,7 +82,7 @@ func TestExpandValues(t *testing.T) {
 		"nulls.txt":   "null",
 	})
 	scalar := func(v string) string {
-		s, found, err := expandScalar(root, v)
+		s, found, err := expandScalar(root, v, false)
 		switch {
 		case err != nil:
 			return "error: " + err.Error()
