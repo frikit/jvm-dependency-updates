@@ -2478,7 +2478,13 @@ included build whose settings had run when the main build failed in its
 own configuration did not fail: what it reads is masked too, but the line
 does not name it (`jvmup: Gradle failed before it reported ...`). A build
 is matched to its export by its settings directory, also when its settings
-script moves its root project (`rootProject.projectDir = file("core")`). A stopped
+script moves its root project (`rootProject.projectDir = file("core")`).
+When the folder that jvmup's init script writes to cannot be listed, or a
+file of it read, any Gradle run counts as one, failed or not: what the
+whole build tree reads is masked, the line at the end says that jvmup
+could not read all the credentials Gradle reported, and an export whose
+nested builds' files could not be listed fails rather than leave their
+modules out. A stopped
 run's error names the stop (`context canceled`), not the signal that ended
 the tool. jvmup then also masks the values that the build definition reads
 by a literal name:
@@ -2492,9 +2498,11 @@ environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
 `appendReplacement` makes it, as Mill passes it, and as it is; when the
-version of the Mill that runs is unknown, the text on each side of
-`$MILL_VERSION` is masked, each part on its own, so a part shorter than 6
-characters is not) or a
+version of the Mill that runs is unknown, the value is masked with any
+version in place of `$MILL_VERSION` (letters, digits, `.`, `-` and `_`, up
+to 64 characters; not in base64), when the text around it is 6 characters
+or more in all, and the text on each side of it on its own when that is 6
+characters or more) or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
