@@ -4264,6 +4264,14 @@ have only the native engine (observed with 0.11.75 and 0.11.79: 5
 attempts for a 503). Every version takes a 410 as a 404: the file is not
 there (observed with 0.11.73 and 0.11.79).
 
+Ivy takes any answer other than 200 as a file that is not there: a 5xx
+ends as "module not found" with an `Error: [Ivy] SERVER ERROR` line,
+and a 403 or a 429 as "module not found" alone, as a 404 does (observed
+with 0.11.76 and `jeka.dep.engine=ivy` against a server that answers
+503, 500, 429, 403 and 404). jvmup reports such a status as the
+lookup's error (`HTTP 503`, `HTTP 403`), not as a version list that is
+empty: the build fails on it as well, and the status says why.
+
 #### Bazel's maven and gradle resolvers
 
 rules_jvm_external's coursier resolver is in the coursier table above. Its

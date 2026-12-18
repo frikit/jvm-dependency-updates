@@ -375,6 +375,15 @@ func TestJeKaRetries(t *testing.T) {
 		if got := count(path); got != 1 || len(slept()) != 0 {
 			t.Errorf("%d requests, waited %v; want 1", got, slept())
 		}
+		// Ivy takes a 5xx, a 429 and a 403 as a file that is not there
+		// (observed with 0.11.76); jvmup reports the status (#167).
+		for _, status := range []string{"500", "429", "403"} {
+			srv, _ := actionServer(t, n(status, 3))
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: "0.11.76", JekaEngine: "ivy"})
+			if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "HTTP "+status) {
+				t.Errorf("%s: error %v", status, err)
+			}
+		}
 	})
 	t.Run("redirect: the chain starts over", func(t *testing.T) {
 		fakeRetryClock(t)
