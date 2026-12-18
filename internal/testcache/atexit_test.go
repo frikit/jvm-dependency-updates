@@ -1729,3 +1729,138 @@ func TestRemoveOwnLegacyLock(t *testing.T) {
 		t.Errorf("kept the path (%v) or the record (%v) with the lock free", exists(target), exists(own))
 	}
 }
+
+// handedList returns what the record rec handed over lists.
+func handedList(t *testing.T, rec string) []atExitEntry {
+	t.Helper()
+	files := entriesFiles(rec)
+	if !handedOver(files) {
+		t.Fatalf("entries files %v, want the record handed over", files)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := readEntries(strings.NewReader(string(data)))
+	return list
+}
+
+// A record handed over lists what was kept in the order it was registered,
+// and a cleanup that keeps only some of it hands it over again listing only
+// those: a match it removed and that is made again later is not the
+// record's (#146).
+func TestHandedOverKeepsOnlyWhatIsKept(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	saved := keptWait
+	keptWait = 50 * time.Millisecond
+	t.Cleanup(func() { keptWait = saved })
+	base := ownBase(t)
+	bases := []string{base}
+	a, b := t.TempDir(), t.TempDir()
+	es := []atExitEntry{{Dir: a, Pattern: "."}, {Dir: b, Pattern: "."}}
+	own := writeRecord(t, filepath.Join(base, "own"), es...)
+	holdA := filepath.Join(writeRecord(t, filepath.Join(base, "holdA"), es[0]), entriesFile)
+	heldA, err := holdRecord(holdA, os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer heldA.Close()
+	holdB := filepath.Join(writeRecord(t, filepath.Join(base, "holdB"), es[1]), entriesFile)
+	heldB, err := holdRecord(holdB, os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer heldB.Close()
+	removeOwn(bases, own, es, true, time.Millisecond)
+	if list := handedList(t, own); len(list) != 2 || !matchesOnly(list[0], a) || !matchesOnly(list[1], b) {
+		t.Fatalf("handed over %v, want %s then %s", list, a, b)
+	}
+	heldB.Close()
+	os.RemoveAll(filepath.Dir(holdB))
+	sweepHanded(bases)
+	if !exists(a) || exists(b) {
+		t.Fatalf("removed what a running process lists (%v), or kept what none does (%v)", !exists(a), exists(b))
+	}
+	if list := handedList(t, own); len(list) != 1 || !matchesOnly(list[0], a) {
+		t.Fatalf("handed over %v, want only %s", list, a)
+	}
+	// Made again, b is not the record's any more.
+	mkdirs(t, b)
+	heldA.Close()
+	os.RemoveAll(filepath.Dir(holdA))
+	sweepHanded(bases)
+	if exists(a) || exists(own) || !exists(b) {
+		t.Errorf("kept %v or the record %v, or removed what was made again %v", exists(a), exists(own), !exists(b))
+	}
+}
+
+// A record handed over that another cleanup has claimed is tried again
+// once that cleanup lets it go, up to handedWait (#146).
+func TestSweepHandedContested(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	base := ownBase(t)
+	target := t.TempDir()
+	rec := filepath.Join(base, "rec")
+	mkdirs(t, rec)
+	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(rec, handedFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := claimRecord(filepath.Join(rec, handedFile))
+	if !ok {
+		t.Fatal("no claim")
+	}
+	time.AfterFunc(150*time.Millisecond, func() { f.Close() })
+	start := time.Now()
+	sweepHanded([]string{base})
+	if exists(target) || exists(rec) {
+		t.Errorf("kept the path (%v) or the record (%v) let go after %v", exists(target), exists(rec), time.Since(start))
+	}
+}
+
+// The old folder of records is made when it is not there yet, so that its
+// lock is taken (a test binary of #102 started later makes it and registers
+// under it), and its lock is taken also when it is the folder of records
+// itself, with no user cache folder (#146).
+func TestLegacyLockPlaces(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	legacy := filepath.Join(t.TempDir(), atExitName)
+	if !prepareLegacy(legacy) || !legacyFolder(legacy) {
+		t.Fatal("the old folder was not made")
+	}
+	if prepareLegacy(filepath.Join(t.TempDir(), "other")) {
+		t.Error("a folder of another name is one")
+	}
+	t.Cleanup(func() { legacyLockStuck.Store(false) })
+	savedWait, savedKept := legacyLockWait, keptWait
+	legacyLockWait, keptWait = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { legacyLockWait, keptWait = savedWait, savedKept })
+	base := ownBase(t)
+	bases := recordBases(base, base)
+	if l := legacyLock(bases); l == nil {
+		t.Fatal("no lock when the old folder is the folder of records")
+	}
+	unlock, ok, err := lockFileNow(filepath.Join(base, lockFile))
+	if !ok || err != nil {
+		t.Fatalf("no lock: %v", err)
+	}
+	target := t.TempDir()
+	e := atExitEntry{Dir: target, Pattern: "."}
+	own := writeRecord(t, filepath.Join(base, "own"), e)
+	removeOwn(bases, own, []atExitEntry{e}, true, time.Millisecond)
+	if !exists(target) {
+		t.Error("removed the path without the lock of the folder of records")
+	}
+	unlock()
+	legacyLockStuck.Store(false)
+	sweepHanded(bases)
+	if exists(target) || exists(own) {
+		t.Errorf("kept the path (%v) or the record (%v) with the lock free", exists(target), exists(own))
+	}
+}

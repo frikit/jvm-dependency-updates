@@ -6813,11 +6813,12 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   later removal is lost. Records that older versions of these tests kept
   in `jvmup-at-exit-<uid>` in the temp folder are moved into the user
   cache folder's, once their test processes have ended, and removed the
-  same way; that folder itself stays. Every removal also takes the lock
-  file (`.lock`) of that old folder, which those older test processes take
-  while they register a path, so one registering a path being removed
-  waits for it; the very first versions take no lock and are not
-  protected, nor are older ones started with another temp folder. A
+  same way; that folder itself stays, and is made (empty) when it is not
+  there. Every removal also takes the lock file (`.lock`) of that old
+  folder, which those older test processes take while they register a
+  path, so one registering a path being removed waits for it; the very
+  first versions take no lock and are not protected, nor are older ones
+  started with another temp folder. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
