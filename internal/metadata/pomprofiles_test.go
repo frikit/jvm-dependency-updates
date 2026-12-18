@@ -119,6 +119,10 @@ func TestRelocationProfiles(t *testing.T) {
 			`<properties><pv>parpom</pv></properties></profile><profile><id>j</id><activation><property><name>packaging</name><value>jar</value></property></activation>` +
 			`<properties><pv>parjar</pv></properties></profile></profiles></project>`,
 		"pkgkid": profilePOM("pkgkid", "pkgpar", false, ""),
+		// An empty <os> never holds, so the profile is not active whatever
+		// its other conditions (#168).
+		"osempty": rawProfilePOM("osempty", "",
+			`<profile><id>a</id><activation><os/><property><name>packaging</name><value>jar</value></property></activation><properties><pv>osempty</pv></properties></profile>`),
 		"cver": rawProfilePOM("cver", "",
 			`<profile><id>a</id><activation><property><name>project.version</name><value>1</value></property></activation><properties><pv>cver</pv></properties></profile>`),
 	}
@@ -188,6 +192,8 @@ func TestRelocationProfiles(t *testing.T) {
 		{"maven", "3.10.3", "pkgkid", "base"},
 		{"maven", "4.0.0-rc-7", "pkgkid", "parjar"},
 		{"maven", "", "pkgkid", ""},
+		{"maven", "3.9.16", "osempty", "base"},
+		{"maven", "4.0.0-rc-7", "osempty", "base"},
 		{"maven", "", "pkg", ""},
 		{"maven", "3.10.3", "cver", "base"},
 		{"sbt", "1.11.7", "defother", "default"},
@@ -287,6 +293,7 @@ func TestRelocationProfiles(t *testing.T) {
 		{"latest", latest, "default", &Relocation{"g", "new-default", "1"}},
 		{"7.3", rje, "pkg", &Relocation{"g", "new-pkg", "1"}},
 		{"7.3", rje, "pkgkid", &Relocation{"g", "new-parjar", "1"}},
+		{"7.3", rje, "osempty", base},
 		{"7.3", rje, "noact", base},
 		{"7.3", rje, "cond", base},
 		{"7.3", rje, "absent", nil},
@@ -350,23 +357,22 @@ func TestMavenOSActivation(t *testing.T) {
 		system map[string]string
 		maven4 bool
 		want   tri
-		ok     bool
 	}{
-		{"empty", pomOS{}, mac, false, no, false},
-		{"family", pomOS{family: s("mac")}, mac, false, yes, true},
-		{"unix", pomOS{family: s("unix")}, mac, false, yes, true},
-		{"not windows", pomOS{family: s("!windows")}, mac, false, yes, true},
-		{"windows", pomOS{family: s("Windows")}, mac, false, no, true},
-		{"arch", pomOS{name: s("mac os x"), arch: s("aarch64")}, mac, false, yes, true},
-		{"other arch", pomOS{arch: s("amd64")}, mac, false, no, true},
-		{"version", pomOS{version: s("15.1")}, mac, false, yes, true},
-		{"version on Maven 4", pomOS{version: s("15.1")}, mac, true, maybe, true},
-		{"version regex", pomOS{version: s("regex:15.*")}, mac, false, maybe, true},
-		{"name not known", pomOS{name: s("linux")}, map[string]string{}, false, maybe, true},
-		{"one fails", pomOS{name: s("linux"), version: s("regex:x")}, mac, false, no, true},
+		{"empty never holds", pomOS{}, mac, false, no},
+		{"family", pomOS{family: s("mac")}, mac, false, yes},
+		{"unix", pomOS{family: s("unix")}, mac, false, yes},
+		{"not windows", pomOS{family: s("!windows")}, mac, false, yes},
+		{"windows", pomOS{family: s("Windows")}, mac, false, no},
+		{"arch", pomOS{name: s("mac os x"), arch: s("aarch64")}, mac, false, yes},
+		{"other arch", pomOS{arch: s("amd64")}, mac, false, no},
+		{"version", pomOS{version: s("15.1")}, mac, false, yes},
+		{"version on Maven 4", pomOS{version: s("15.1")}, mac, true, maybe},
+		{"version regex", pomOS{version: s("regex:15.*")}, mac, false, maybe},
+		{"name not known", pomOS{name: s("linux")}, map[string]string{}, false, maybe},
+		{"one fails", pomOS{name: s("linux"), version: s("regex:x")}, mac, false, no},
 	} {
-		if got, ok := mavenOSActivation(&tc.os, tc.system, tc.maven4); got != tc.want || ok != tc.ok {
-			t.Errorf("%s: %v %v", tc.name, got, ok)
+		if got := mavenOSActivation(&tc.os, tc.system, tc.maven4); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 }

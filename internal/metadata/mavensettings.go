@@ -70,9 +70,10 @@ type mavenEnv struct {
 	// getenv is not read through them (tests).
 	base func(string) string
 	// lookup is the environment Maven's JVM starts with, telling a
-	// variable set empty from one not set (mavenrcLookupOf); nil in tests,
-	// where getenv stands for it (jvmEnv).
-	lookup func(string) (string, bool)
+	// variable set empty from one not set, maybe when an rc file may
+	// change it in a way jvmup cannot tell (mavenrcLookupOf); nil in
+	// tests, where getenv stands for it (jvmEnv).
+	lookup func(string) (string, tri)
 	// config is true when a JAR-based Maven wrapper (wrapperMain) runs the
 	// build: its mvnw starts MavenWrapperMain with MAVEN_CONFIG and its own
 	// arguments, so MAVEN_CONFIG is on Maven's command line whatever the
@@ -99,15 +100,15 @@ type mavenEnv struct {
 }
 
 // jvmEnv is the environment variable name of Maven's JVM and whether it
-// is set: Maven makes one exported empty a property too (checked with Maven
-// 3.8.8 to 4.0.0-rc-7, #168). Without lookup, a variable getenv gives
-// empty is taken as not set.
-func (e mavenEnv) jvmEnv(name string) (string, bool) {
+// is set (yes, no, or maybe when an rc file may change it): Maven makes one
+// exported empty a property too (checked with Maven 3.8.8 to 4.0.0-rc-7,
+// #168). Without lookup, a variable getenv gives empty is taken as not set.
+func (e mavenEnv) jvmEnv(name string) (string, tri) {
 	if e.lookup != nil {
 		return e.lookup(name)
 	}
 	v := e.getenv(name)
-	return v, v != ""
+	return v, triOf(v != "")
 }
 
 // envArgs returns the arguments Maven's launcher puts on Maven's command
@@ -889,7 +890,13 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 		home, _ = os.UserHomeDir()
 	}
 	env := e
-	env.getenv, env.lookup = e.base, e.lookupEnv
+	env.getenv, env.lookup = e.base, nil
+	if e.lookupEnv != nil {
+		env.lookup = func(name string) (string, tri) {
+			v, set := e.lookupEnv(name)
+			return v, triOf(set)
+		}
+	}
 	if conf := wrapperGlobalSettings(wrapper, home, env); conf != "" {
 		if mvn := filepath.Join(filepath.Dir(filepath.Dir(conf)), "bin", "mvn"); isFile(mvn) {
 			return mvn

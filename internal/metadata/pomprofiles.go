@@ -276,9 +276,7 @@ func (c *Client) mavenActivation(doc, requested *pomDoc, a *pomActivation, tool 
 		add(mavenJDKActivation(strings.TrimSpace(*a.jdk), system["java.version"]))
 	}
 	if a.os != nil {
-		if t, ok := mavenOSActivation(a.os, system, maven4); ok {
-			add(t)
-		}
+		add(mavenOSActivation(a.os, system, maven4))
 	}
 	if a.property != nil {
 		add(propertyActivation(a.property.name, a.property.value, func(name string) (string, tri) {
@@ -402,10 +400,10 @@ func (c *Client) systemProperty(name string) (string, tri) {
 	}
 	if env, ok := strings.CutPrefix(name, "env."); ok && c.settings.pomLookupEnv != nil {
 		switch v, set := c.settings.pomLookupEnv(env); {
-		case !set:
+		case set == no:
 			return "", no
-		case v != "":
-			// Its value is never taken.
+		case set == maybe || v != "":
+			// Its value is never taken; an rc file may change it.
 			return "", maybe
 		}
 		return "", yes
@@ -469,11 +467,12 @@ func mavenJDKActivation(jdk, javaVersion string) tri {
 // mavenOSActivation is Maven's OperatingSystemProfileActivator: family,
 // name, arch and version, each compared in lower case and negated with !,
 // against the system properties jvmup knows; maybe when one it needs is
-// not known. ok is false for an <os> without any of them, which Maven
-// does not count. Maven 4's version ranges are not followed.
-func mavenOSActivation(o *pomOS, system map[string]string, maven4 bool) (t tri, ok bool) {
+// not known. An <os> without any of them never holds, which leaves the
+// whole activation false (checked with Maven 3.8.8, 3.9.16, 3.10.3 and
+// 4.0.0-rc-7, #168). Maven 4's version ranges are not followed.
+func mavenOSActivation(o *pomOS, system map[string]string, maven4 bool) tri {
 	if o.name == nil && o.family == nil && o.arch == nil && o.version == nil {
-		return no, false
+		return no
 	}
 	holds := yes
 	test := func(spec *string, property string, match func(test, actual string) bool) {
@@ -494,7 +493,7 @@ func mavenOSActivation(o *pomOS, system map[string]string, maven4 bool) (t tri, 
 	test(o.name, "os.name", equal)
 	test(o.arch, "os.arch", equal)
 	test(o.version, "os.version", equal)
-	return holds, true
+	return holds
 }
 
 type jdkRangeValue struct {

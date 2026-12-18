@@ -155,31 +155,41 @@ func TestReadMavenrc(t *testing.T) {
 // The environment Maven's JVM starts with tells a variable set empty from
 // one not set: an rc file's variable reaches it when the file exports it or
 // the environment already has it (checked with Maven 3.9.16 and
-// ~/.mavenrc, #168). On Windows set NAME= removes the variable.
+// ~/.mavenrc, #168). On Windows set NAME= removes the variable. When a
+// file whose effect jvmup cannot tell names the variable, or may set any
+// variable, the answer is maybe.
 func TestMavenrcLookup(t *testing.T) {
 	old := mavenrcSystemFiles
 	mavenrcSystemFiles = func(string) []string { return nil }
 	t.Cleanup(func() { mavenrcSystemFiles = old })
 	type result struct {
 		value string
-		set   bool
+		state tri
 	}
 	for _, tc := range []struct {
 		name, goos, user, bat string
 		env                   map[string]string
 		want                  result // of version
 	}{
-		{name: "not set", want: result{}},
-		{name: "set empty", env: map[string]string{"version": ""}, want: result{"", true}},
-		{name: "export version=", user: "export version=\n", want: result{"", true}},
-		{name: "export of several", user: "export A=1 version=\n", want: result{"", true}},
-		{name: "version= alone", user: "version=\n", want: result{}},
-		{name: "version= over the environment", user: "version=\n", env: map[string]string{"version": "1"}, want: result{"", true}},
-		{name: "assigned then exported", user: "version=2; export version\n", want: result{"2", true}},
-		{name: "exported, never assigned", user: "export version\n", want: result{}},
-		{name: "MAVEN_SKIP_RC", user: "export version=\n", env: map[string]string{"MAVEN_SKIP_RC": "1"}, want: result{}},
-		{name: "batch set", goos: "windows", bat: "set version=3\r\n", want: result{"3", true}},
-		{name: "batch set empty removes it", goos: "windows", bat: "set version=\r\n", env: map[string]string{"version": "1"}, want: result{}},
+		{name: "not set", want: result{"", no}},
+		{name: "set empty", env: map[string]string{"version": ""}, want: result{"", yes}},
+		{name: "export version=", user: "export version=\n", want: result{"", yes}},
+		{name: "export of several", user: "export A=1 version=\n", want: result{"", yes}},
+		{name: "version= alone", user: "version=\n", want: result{"", no}},
+		{name: "export ends at ;", user: "export A=1; version=\n", want: result{"", no}},
+		{name: "version= over the environment", user: "version=\n", env: map[string]string{"version": "1"}, want: result{"", yes}},
+		{name: "assigned then exported", user: "version=2; export version\n", want: result{"2", yes}},
+		{name: "exported, never assigned", user: "export version\n", want: result{"", no}},
+		{name: "MAVEN_SKIP_RC", user: "export version=\n", env: map[string]string{"MAVEN_SKIP_RC": "1"}, want: result{"", no}},
+		{name: "exported then unset", user: "export version=\nunset version\n", want: result{"", maybe}},
+		{name: "exported in a condition", user: "if [ -n \"$X\" ]; then export version=; fi\n", want: result{"", maybe}},
+		{name: "set -a", user: "set -a\nversion=\n", want: result{"", maybe}},
+		{name: "eval", user: "eval \"$X\"\n", env: map[string]string{"version": "1"}, want: result{"", maybe}},
+		{name: "an unknown file that does not name it", user: "if [ -n \"$X\" ]; then MAVEN_OPTS=-Da=1; fi\n", env: map[string]string{"version": "1"}, want: result{"1", yes}},
+		{name: "batch set", goos: "windows", bat: "set version=3\r\n", want: result{"3", yes}},
+		{name: "batch set empty removes it", goos: "windows", bat: "set version=\r\n", env: map[string]string{"version": "1"}, want: result{"", no}},
+		{name: "batch set in a condition", goos: "windows", bat: "if defined X set VERSION=1\r\n", want: result{"", maybe}},
+		{name: "batch call", goos: "windows", bat: "call other.bat\r\n", want: result{"", maybe}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -199,15 +209,15 @@ func TestMavenrcLookup(t *testing.T) {
 			if goos == "" {
 				goos = "linux"
 			}
-			v, set := mavenrcLookupOf(lookupEnv(vars), goos, "")("version")
-			if got := (result{v, set}); got != tc.want {
+			v, state := mavenrcLookupOf(lookupEnv(vars), goos, "")("version")
+			if got := (result{v, state}); got != tc.want {
 				t.Errorf("version: %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 	// Without the lookup, as in tests, an empty value is not set.
 	e := mavenEnv{getenv: env(map[string]string{"version": ""})}
-	if _, set := e.jvmEnv("version"); set {
+	if _, state := e.jvmEnv("version"); state != no {
 		t.Error("jvmEnv without lookup: set")
 	}
 }

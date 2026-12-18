@@ -291,9 +291,10 @@ type settings struct {
 	pomEnv map[string]bool
 	// pomLookupEnv is the environment of a Maven build, for env.* in a
 	// dependency POM's profile activation, telling a variable set empty
-	// from one not set (mavenEnv.jvmEnv); nil on Windows, where Maven
+	// from one not set, maybe when an rc file may change it
+	// (mavenEnv.jvmEnv); nil on Windows, where Maven
 	// keeps the names in upper case, and for other builds.
-	pomLookupEnv func(string) (string, bool)
+	pomLookupEnv func(string) (string, tri)
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool

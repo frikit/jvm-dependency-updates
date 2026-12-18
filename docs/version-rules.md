@@ -124,7 +124,10 @@ order:
    exported empty (`version= mvn`) counts too, as Maven then fills an
    empty value, and so does one that `~/.mavenrc` or a system `mavenrc`
    exports (`export version=...`); one it assigns without `export` reaches
-   Maven only when the environment already has it.
+   Maven only when the environment already has it. When an rc file that
+   `jvmup` cannot follow names the variable (in a condition, with `unset`
+   or `set -a`) or may set any variable (`eval`, `source`), the
+   placeholder stays unresolved.
 
 So, as in Maven, a property of the same name wins over an unprefixed
 `${version}` or `${parent.groupId}`, but not over `${project.version}`. In a
@@ -221,13 +224,15 @@ hold.
 * **Maven**: `<activeByDefault>` when no other profile of that POM is
   active; `<jdk>` against the build's Java version (a prefix such as `21`,
   a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
-  runs there too); `<property>` against the system properties above and
+  runs there too; an `<os>` with no `name`, `family`, `arch` or `version`
+  never holds, so neither does its profile); `<property>` against the system properties above and
   the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (with Maven 3.9
   and 4, `packaging` is the packaging of the requested POM, also in its
   parents' profiles, `jar` when it declares none; Maven 3.10 sets no
   `packaging`), and with Maven 4 also against the POM's own and inherited
   properties. `env.NAME` is the environment variable `NAME`: one exported
-  empty is set, so `<value>!</value>` does not hold for it. A `<file>`
+  empty is set, so `<value>!</value>` does not hold for it; one an rc
+  file may change in a way `jvmup` cannot follow is not decided. A `<file>`
   condition never holds with Maven 3.10 and later; with older versions it
   is not decided.
 * **Bazel's `maven` resolver** (rules_jvm_external 6.1 and later): Maven

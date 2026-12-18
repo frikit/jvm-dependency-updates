@@ -909,7 +909,8 @@ var pomFields = []string{"groupId", "artifactId", "version", "packaging", "paren
 // 3.8.8 and 3.9.16; 3.10.3 and 4.0.0-rc-7 take no environment variable,
 // #155). One exported empty wins too, with its empty value (version= gave
 // Maven 3.8.8 and 3.9.16 an empty ${version}, #168); a shell rc file's
-// export counts (jvmEnv). Only the names are kept, never the values. On
+// export counts, and so does a variable an rc file may change in a way
+// jvmup cannot tell (jvmEnv). Only the names are kept, never the values. On
 // Windows Maven keeps the names in upper case, which none of these is:
 // nil, as when the build is not a Maven build.
 func mavenPOMEnv(opts Options, env mavenEnv) map[string]bool {
@@ -918,7 +919,7 @@ func mavenPOMEnv(opts Options, env mavenEnv) map[string]bool {
 	}
 	names := map[string]bool{}
 	for _, name := range pomFields {
-		if _, set := env.jvmEnv(name); set {
+		if _, set := env.jvmEnv(name); set != no {
 			names[name] = true
 		}
 	}

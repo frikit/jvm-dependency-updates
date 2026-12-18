@@ -439,14 +439,17 @@ func TestRelocationMavenEnvironment(t *testing.T) {
 			t.Errorf("empty version, %q: got %+v, %v; want %+v", v, got, err, want)
 		}
 	}
-	// So does one a shell rc file exports, not one it only assigns.
+	// So does one a shell rc file exports, not one it only assigns, and one
+	// an rc file may change in a way jvmup cannot tell leaves it
+	// unresolved.
 	if shadowed {
 		unsetenv(t, "version")
 		t.Setenv("MAVEN_SKIP_RC", "")
 		old := mavenrcSystemFiles
 		mavenrcSystemFiles = func(string) []string { return nil }
 		t.Cleanup(func() { mavenrcSystemFiles = old })
-		for rc, want := range map[string]*Relocation{"export version=\n": nil, "version=\n": own} {
+		for rc, want := range map[string]*Relocation{"export version=\n": nil, "version=\n": own,
+			"export version=\nunset version\n": nil, "if [ -n \"$X\" ]; then MAVEN_OPTS=-Da=1; fi\n": own} {
 			home := t.TempDir()
 			writeFiles(t, home, map[string]string{".mavenrc": rc})
 			t.Setenv("HOME", home)
