@@ -102,17 +102,20 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	for _, tc := range []struct{ tool, version, want string }{
+	for _, tc := range []struct {
+		tool, version string
+		want          []string
+	}{
 		// Percent-decoded, US-ASCII ('?' for é and €), after the 401
 		// (observed with Gradle 8.5 and 9.9.4, #147).
-		{"gradle", "9.9.4", "753f3a70403f3f"},
+		{"gradle", "9.9.4", []string{"", "753f3a70403f3f"}},
 		// Percent-decoded, ISO-8859-1, after the 401 (observed with Maven
 		// 3.9.11 and 3.10.3, #175).
-		{"maven", "3.10.3", "75e93a7040e93f"},
+		{"maven", "3.10.3", []string{"", "75e93a7040e93f"}},
 		// As written, after the 401 (Wagon) (#167).
-		{"maven", "3.8.8", hex.EncodeToString([]byte(urlUserinfo))},
+		{"maven", "3.8.8", []string{"", hex.EncodeToString([]byte(urlUserinfo))}},
 		// Not sent.
-		{"sbt", "1.11.7", ""},
+		{"sbt", "1.11.7", []string{"", ""}},
 	} {
 		t.Run(tc.tool+" "+tc.version, func(t *testing.T) {
 			mu.Lock()
@@ -133,15 +136,8 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 			if !asked {
 				t.Fatalf("the metadata was not asked for; requests %q", seen)
 			}
-			want := []string{tc.want}
-			if tc.tool == "sbt" {
-				want = []string{"", ""}
-			}
-			if tc.tool == "gradle" || tc.tool == "maven" {
-				want = []string{"", tc.want}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("Authorization %q, want %q", got, want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
 			}
 		})
 	}
