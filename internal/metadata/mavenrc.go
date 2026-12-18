@@ -195,10 +195,19 @@ type mavenrc struct {
 	history map[string][]string
 	// undecided are the texts of the shell rc files whose effect jvmup
 	// cannot tell; anyName is set when one of them runs a command that may
-	// set or export a variable it does not name (also a call of a function,
-	// which another file may define). mayTouch reads them.
+	// set or export a variable it does not name. mayTouch reads them.
 	undecided []string
 	anyName   bool
+	// defining are the shell rc files read so far that define functions.
+	defining []shellRCFile
+}
+
+// shellRCFile is a shell rc file that defines functions: its text, and
+// whether it runs a command that may set a variable it does not name
+// (anyNameWords), also in a function body.
+type shellRCFile struct {
+	text    string
+	anyName bool
 }
 
 // rcSet is a line of an rc file that may set the launcher variables names
@@ -408,8 +417,12 @@ func (rc *mavenrc) mayTouch(name string) bool {
 	if len(rc.undecided) == 0 {
 		return false
 	}
-	word := regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
-	return slices.ContainsFunc(rc.undecided, word.MatchString)
+	return slices.ContainsFunc(rc.undecided, wordPattern(name).MatchString)
+}
+
+// wordPattern matches name as a word: not inside a longer name.
+func wordPattern(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
 }
 
 // markUnknown records that what an rc file sets is not known (where says
@@ -694,6 +707,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// read: warned about one by one unless the whole file is unknown.
 	var unread []int
 	functions := rc.functions
+	// own are the functions this file defines.
+	own := map[string]bool{}
 	// The here-documents still open: their lines are input to a command,
 	// not commands, up to their delimiter.
 	var heredocs []heredoc
@@ -745,7 +760,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		before := rc.rcValues(line)
 		words := shellCommandWords(line)
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
-			functions[m[1]+m[2]] = true
+			functions[m[1]+m[2]], own[m[1]+m[2]] = true, true
 		}
 		redirects, command := shellExecKind(line)
 		function := false
@@ -813,8 +828,6 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				doubts = append(doubts, "an assignment in a condition, loop or subshell")
 			case functions[w]:
 				doubts = append(doubts, "a call of the function "+w)
-				// Its body may set or export any variable.
-				anyName = true
 			}
 		}
 		again = again || inLoop(blocks, bodies)
@@ -899,9 +912,27 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			rc.exported[n] = true
 		}
 	}
+	defer func() {
+		if len(own) > 0 {
+			rc.defining = append(rc.defining, shellRCFile{text, anyName})
+		}
+	}()
 	if unknown != "" {
 		rc.undecided = append(rc.undecided, text)
 		rc.anyName = rc.anyName || anyName
+		// A file jvmup cannot follow that names a function of an earlier
+		// file may call it (also after an assignment, FOO=1 f), and its
+		// body may call the functions of others: every file that defines
+		// one counts.
+		for f := range functions {
+			if !own[f] && wordPattern(f).MatchString(text) {
+				for _, d := range rc.defining {
+					rc.undecided = append(rc.undecided, d.text)
+					rc.anyName = rc.anyName || d.anyName
+				}
+				break
+			}
+		}
 		rc.markUnknown(unknown)
 		return
 	}

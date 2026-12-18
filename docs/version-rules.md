@@ -245,8 +245,8 @@ hold.
   never holds, so neither does its profile); `<property>` against the system properties above and
   the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (with Maven 3.9
   and 4, `packaging` is the packaging of the requested POM, also in its
-  parents' profiles, `jar` when it declares none; Maven 3.10 sets no
-  `packaging`), and with Maven 4 also against the POM's own and inherited
+  parents' profiles, `jar` when it declares none, whatever `-Dpackaging`
+  says; Maven 3.10 sets no `packaging`), and with Maven 4 also against the POM's own and inherited
   properties. `env.NAME` is the environment variable `NAME`: one exported
   empty is set, so `<value>!</value>` does not hold for it; one an rc
   file may change in a way `jvmup` cannot follow is not decided. A `<file>`

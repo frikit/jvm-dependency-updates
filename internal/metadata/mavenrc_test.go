@@ -191,6 +191,8 @@ func TestMavenrcLookup(t *testing.T) {
 		{name: "a called function that may set any variable", system: "f() {\n  eval \"$X\"\n}\n", user: "f\n", env: map[string]string{"version": "1"}, want: result{"", maybe}},
 		{name: "through a function of another file", system: "setver() {\n  export version=\n}\nf() {\n  setver\n}\n", user: "f\n", want: result{"", maybe}},
 		{name: "a function not called", system: "setver() {\n  export version=\n}\n", user: "OTHER=1\n", want: result{"", no}},
+		{name: "a function called after an assignment", system: "setver() {\n  export version=\n}\n", user: "FOO=1 setver\n", want: result{"", maybe}},
+		{name: "an unknown file that names no function", system: "setver() {\n  export version=\n}\n", user: "if [ -n \"$X\" ]; then echo setverx; fi\n", want: result{"", no}},
 		{name: "batch set", goos: "windows", bat: "set version=3\r\n", want: result{"3", yes}},
 		{name: "batch set empty removes it", goos: "windows", bat: "set version=\r\n", env: map[string]string{"version": "1"}, want: result{"", no}},
 		{name: "batch set in a condition", goos: "windows", bat: "if defined X set VERSION=1\r\n", want: result{"", maybe}},

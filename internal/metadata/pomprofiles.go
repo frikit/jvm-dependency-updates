@@ -280,11 +280,12 @@ func (c *Client) mavenActivation(doc, requested *pomDoc, a *pomActivation, tool 
 	}
 	if a.property != nil {
 		add(propertyActivation(a.property.name, a.property.value, func(name string) (string, tri) {
-			if name == "packaging" && version.Compare(tool, "3.9.0") >= 0 && (maven4 || version.Compare(tool, "3.10.0") < 0) &&
-				!c.settings.pomUserDefines[name] {
+			if name == "packaging" && version.Compare(tool, "3.9.0") >= 0 && (maven4 || version.Compare(tool, "3.10.0") < 0) {
 				// Maven 3.9 and 4 take the requested POM's packaging as
-				// written, jar when it has none, unless a user property
-				// names it.
+				// written, jar when it has none, also with -Dpackaging
+				// (its DefaultArtifactDescriptorReader leaves a
+				// dependency's POM no other user property: checked with
+				// Maven 3.9.16 and 4.0.0-rc-7, #178).
 				if requested.packaging == "" {
 					return "jar", yes
 				}

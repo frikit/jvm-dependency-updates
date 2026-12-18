@@ -1784,9 +1784,11 @@ func bazelWhichPath(path, program, goos string) string {
 // The order of the variables and the command line is the JVM's (checked
 // with JDK 21 and 25), and Bazel's client passes _JAVA_OPTIONS on as it
 // passes the other two (blaze.cc in 8.4.2) (#158); JVM_FLAGS and
-// _JAVA_OPTIONS were read in the sources, not run in a pin (#178). The
-// resolver target's own jvm_flags (none in rules_jvm_external 7.3) are not
-// read.
+// _JAVA_OPTIONS were read in the sources, not run in a pin (#178).
+// JVM_FLAGS lands on the same command line as the repository rule's
+// JDK_JAVA_OPTIONS, which reached the gradle resolver's Gradle too (it runs
+// Gradle through the Tooling API, GradleProject of 7.3). The resolver
+// target's own jvm_flags (none in rules_jvm_external 7.3) are not read.
 func (b *bazelSetup) pinProperties() map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
