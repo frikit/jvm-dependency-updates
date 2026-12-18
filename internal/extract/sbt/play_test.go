@@ -1420,6 +1420,18 @@ func TestMarkPlayInherited(t *testing.T) {
 			"package build\nobject Deps extends Base",
 			"x += " + decl("build.Deps.pekko"),
 		}, owner, owner},
+		{"a parent a wildcard import brings", []string{
+			"package pins\ntrait Base { val pekko = " + play + " }",
+			"object Deps {}\nimport pins._\nobject Holder extends Base",
+			"x += " + decl("Holder.pekko"),
+		}, owner, owner},
+		// A parent is bound as a name: Scala 3 binds a library's wildcard
+		// before a member of the package in another file.
+		{"a parent of the package, a library wildcard beside", []string{
+			"package build\ntrait Base { val pekko = " + play + " }",
+			"package build\nimport com.example.lib._\nobject Deps extends Base { val other = 1 }",
+			"x += " + decl("build.Deps.pekko"),
+		}, owner, ""},
 		{"a parent named in full", []string{
 			"package pins\ntrait Base { val pekko = " + play + " }",
 			"object Deps extends _root_.pins.Base",
@@ -1446,6 +1458,15 @@ func TestMarkPlayInherited(t *testing.T) {
 			"x += " + decl("Deps.pekko"),
 		}, owner, owner},
 		{"an anonymous class", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nval x = new Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		// sbt finds an AutoPlugin through the classes it extends.
+		{"autoImport of a plugin that extends AutoPlugin through a class", []string{
+			"object JvmupTestPlugin extends Base { object autoImport { val pekko = " + play + " } }\nimport sbt._\nabstract class Base extends AutoPlugin",
+			"x += " + decl("pekko"),
+		}, owner, owner},
+		{"a plugin that extends AutoPlugin through a class, imported by name", []string{
+			"package build\nobject JvmupTestPlugin extends Base { val pekko = " + play + " }\nabstract class Base extends sbt.AutoPlugin",
+			"import com.example.lib._\nx += " + decl("JvmupTestPlugin.pekko"),
+		}, owner, owner},
 		{"autoImport extends a trait", []string{"object JvmupTestPlugin extends AutoPlugin { object autoImport extends Versions }\ntrait Versions { val pekko = " + play + " }", "x += " + decl("pekko")}, owner, owner},
 		// A parent jvmup cannot read may have the name.
 		{"a library parent before a wildcard import around", []string{other, "import Other._\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},

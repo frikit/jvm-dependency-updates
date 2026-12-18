@@ -1998,7 +1998,7 @@ func (s *playSrc) pluginByName(b *playBinding, name string) bool {
 			continue
 		}
 		for _, k := range other.named[name] {
-			if path, ok := other.owner(k); ok && other.blocks[k].parent < 0 && len(path) > 1 && strings.Contains(other.blocks[k].head, "AutoPlugin") {
+			if path, ok := other.owner(k); ok && other.blocks[k].parent < 0 && len(path) > 1 && s.plugin(g, k) {
 				found = true
 				b.objects = append(b.objects, path)
 				b.paths = append(b.paths, path)
@@ -2020,7 +2020,7 @@ func (s *playSrc) autoImported(b *playBinding, f int, name string) (open bool) {
 		}
 		for k := range other.blocks {
 			path, ok := other.owner(k)
-			if !ok || !other.autoImport(k) {
+			if !ok || !s.autoImport(g, k) {
 				continue
 			}
 			c, bound := s.members(f, [][]string{path}, name)
@@ -2197,11 +2197,19 @@ func (s *playSrc) clauseQual(f, k int) []string {
 	return q
 }
 
-// autoImport reports whether block b is the autoImport object of an
-// AutoPlugin, whose members sbt imports into .sbt files.
-func (f *playFile) autoImport(b int) bool {
-	k := f.blocks[b]
-	return k.name == "autoImport" && k.kind == 'o' && k.parent >= 0 && f.blocks[k.parent].kind == 'o' && strings.Contains(f.blocks[k.parent].head, "AutoPlugin")
+// plugin reports whether block b of file f is an AutoPlugin object: one
+// that extends sbt's AutoPlugin, also through classes and traits of the
+// sources (sbt 1.11.7 and 2.1.1 find it so).
+func (s *playSrc) plugin(f, b int) bool {
+	k := s.files[f].blocks[b]
+	return k.kind == 'o' && (strings.Contains(k.head, "AutoPlugin") || s.ancestors(f, b).autoPlugin)
+}
+
+// autoImport reports whether block b of file f is the autoImport object of
+// an AutoPlugin, whose members sbt imports into .sbt files.
+func (s *playSrc) autoImport(f, b int) bool {
+	k := s.files[f].blocks[b]
+	return k.name == "autoImport" && k.kind == 'o' && k.parent >= 0 && s.plugin(f, k.parent)
 }
 
 // members returns the defs named name in the objects or packages that

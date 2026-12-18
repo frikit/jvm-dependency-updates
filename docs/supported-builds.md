@@ -173,7 +173,9 @@ and 2.1.1):
   cannot read (a library's) may bring the name: it hides an import and a
   package member around, and a wildcard import of such an object counts
   as a library's. sbt's `AutoPlugin` brings only its own members
-  (`projectSettings`, `requires`, ...);
+  (`projectSettings`, `requires`, ...), and an object that extends it
+  through a class or trait of the sources is an `AutoPlugin` as well,
+  whose `autoImport` sbt imports;
 * a wildcard import of a library may bring the same name: one whose path
   names no object of the sources (or names a package of the sources, to
   which a library may add members), other than Play's `PlayVersion` and
