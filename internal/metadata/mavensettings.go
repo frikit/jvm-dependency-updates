@@ -897,8 +897,8 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 			return v, triOf(set)
 		}
 	}
-	if conf := wrapperGlobalSettings(wrapper, home, env); conf != "" {
-		if mvn := filepath.Join(filepath.Dir(filepath.Dir(conf)), "bin", "mvn"); isFile(mvn) {
+	if inst := wrapperInstallation(wrapper, home, env); inst != "" {
+		if mvn := filepath.Join(inst, "bin", "mvn"); isFile(mvn) {
 			return mvn
 		}
 	}
@@ -972,6 +972,37 @@ func mavenHomeOf(opts Options) string {
 		return ""
 	}
 	return opts.Build.MavenHome
+}
+
+// mavenClassHome is the Maven installation whose class path Wagon loads
+// the classes of its options from (newMavenClassPath): the one the build
+// names (Build.MavenHome), else the one that runs it: the distribution of
+// its Maven wrapper in the wrapper's cache (mavenLauncher; the wrapper's
+// Maven version is known, so jvmup does not ask Maven for its home; the
+// JAR-based wrapper starts it with its bin/m2.conf too) or the
+// installation a command names. "" when not known: the mvn on PATH (a
+// model checked later may run another), or a wrapper whose distribution
+// is not in the cache.
+func mavenClassHome(opts Options, home string, env mavenEnv) string {
+	if h := mavenHomeOf(opts); h != "" {
+		return h
+	}
+	switch launcher := mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv); launcher {
+	case "", wrapperLauncher:
+		return ""
+	default:
+		if wrapperMain(launcher) {
+			// The JAR-based wrapper starts the distribution itself.
+			return wrapperInstallation(filepath.Dir(launcher), home, env)
+		}
+		if real, err := filepath.EvalSymlinks(launcher); err == nil {
+			launcher = real
+		}
+		if inst := filepath.Dir(filepath.Dir(launcher)); filepath.Base(filepath.Dir(launcher)) == "bin" && isFile(filepath.Join(inst, "bin", "m2.conf")) {
+			return inst
+		}
+		return ""
+	}
 }
 
 // launcherOf is the Maven that runs the build opts describe.
@@ -1908,9 +1939,19 @@ func mavenWrapperDir(dir, goos string) string {
 	return extract.WrapperDir(dir, name)
 }
 
-// wrapperGlobalSettings finds conf/settings.xml of the distribution that
-// .mvn/wrapper/maven-wrapper.properties names, in the wrapper's cache.
+// wrapperGlobalSettings is conf/settings.xml of the wrapper's distribution
+// (wrapperInstallation), or "".
 func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
+	if inst := wrapperInstallation(dir, home, env); inst != "" {
+		return filepath.Join(inst, "conf", "settings.xml")
+	}
+	return ""
+}
+
+// wrapperInstallation finds the distribution that
+// .mvn/wrapper/maven-wrapper.properties names in the wrapper's cache: the
+// folder with its conf/settings.xml, or "".
+func wrapperInstallation(dir, home string, env mavenEnv) string {
 	data, err := os.ReadFile(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties"))
 	if err != nil {
 		return ""
@@ -1981,8 +2022,8 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 				}
 			}
 			for _, h := range hashes {
-				if conf := filepath.Join(dists, layout.dist, h, layout.inner, "conf", "settings.xml"); isFile(conf) {
-					return conf
+				if inst := filepath.Join(dists, layout.dist, h, layout.inner); isFile(filepath.Join(inst, "conf", "settings.xml")) {
+					return inst
 				}
 			}
 		}

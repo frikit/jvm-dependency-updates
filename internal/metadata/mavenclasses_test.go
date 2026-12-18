@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,13 @@ func writeJar(t *testing.T, file string, entries ...string) {
 func fakeMavenHome(t *testing.T) (home, userHome string) {
 	t.Helper()
 	home, userHome = t.TempDir(), t.TempDir()
+	fakeMavenHomeAt(t, home, userHome)
+	return home, userHome
+}
+
+// fakeMavenHomeAt writes fakeMavenHome's installation in home.
+func fakeMavenHomeAt(t *testing.T, home, userHome string) {
+	t.Helper()
 	writeFiles(t, home, map[string]string{"bin/m2.conf": `
 set maven.mainClass default org.apache.maven.cling.MavenCling
 
@@ -59,7 +67,6 @@ load       ${maven.home}/lib/*.jar
 	writeJar(t, filepath.Join(home, "lib", "ext", "handler.jar"), "com/example/Handler.class", "com/example/Strategy.class")
 	writeJar(t, filepath.Join(home, "lib", "ext", "redisson", "r.jar"), "org/example/Redis.class")
 	writeJar(t, filepath.Join(userHome, ".m2", "ext", "user.jar"), "org/example/UserExt.class")
-	return home, userHome
 }
 
 func TestMavenClassPath(t *testing.T) {
@@ -174,6 +181,67 @@ func TestMavenWagonClassesFromClient(t *testing.T) {
 			writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n",
 				".mvn/jvm.config": "-Dmaven.wagon.http.retryHandler.class=" + tc.class + "\n"})
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "3.9.16", Build: &model.BuildConfig{MavenHome: home}})
+			if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil {
+				t.Error("no error")
+			}
+			if n := count(path); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+}
+
+// With the Maven wrapper, the class path is that of the wrapper's
+// distribution in its cache (~/.m2/wrapper/dists or MAVEN_USER_HOME),
+// which the export does not ask Maven for, as it knows the wrapper's
+// version; also for a model checked without a Maven home (#139).
+func TestMavenWagonClassesWithWrapper(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_USER_HOME", "MAVEN_HOME", "M2_HOME")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("PATH", t.TempDir())
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	for _, tc := range []struct {
+		name, class string
+		userHome    bool // the distribution is in MAVEN_USER_HOME
+		model       bool // a model checked without Build
+		installed   bool
+		requests    int
+	}{
+		{name: "a handler in the distribution", class: "com.example.Handler", installed: true, requests: 1},
+		{name: "a handler that is not there", class: "com.example.Missing", installed: true, requests: 4},
+		{name: "MAVEN_USER_HOME", class: "com.example.Missing", userHome: true, installed: true, requests: 4},
+		{name: "a model", class: "com.example.Missing", model: true, installed: true, requests: 4},
+		// Not installed: only the name is checked.
+		{name: "no distribution", class: "com.example.Missing", requests: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.model && runtime.GOOS == "windows" {
+				t.Skip("without --command jvmup finds mvnw.cmd only in the build's folder on Windows")
+			}
+			fakeRetryClock(t)
+			srv, count := actionServer(t, []string{"close", "close", "close", "close", "close"})
+			dir, home, userHome := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			cache := filepath.Join(home, ".m2")
+			if tc.userHome {
+				cache = filepath.Join(t.TempDir(), "wrapper-home")
+				t.Setenv("MAVEN_USER_HOME", cache)
+			}
+			if tc.installed {
+				dist := filepath.Join(cache, "wrapper", "dists", "apache-maven-3.9.16", "0a1b2c")
+				fakeMavenHomeAt(t, dist, userHome)
+				writeFiles(t, dist, map[string]string{"conf/settings.xml": "<settings/>", "bin/mvn": "#!/bin/sh\n"})
+			}
+			writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\n", "mvnw.cmd": "@echo off\n",
+				".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.9.16-bin.zip\n",
+				".mvn/maven.config":                     "-Dmaven.resolver.transport=wagon\n",
+				".mvn/jvm.config":                       "-Dmaven.wagon.http.retryHandler.class=" + tc.class + "\n"})
+			var build *model.BuildConfig
+			if !tc.model {
+				build = &model.BuildConfig{MavenCommand: filepath.Join(dir, "mvnw")}
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: "maven", ToolVersion: "3.9.16", Build: build})
 			if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil {
 				t.Error("no error")
 			}

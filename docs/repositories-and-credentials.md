@@ -4299,7 +4299,10 @@ the repository with the next transport instead, and so does jvmup (see
 [the transport Maven uses](#the-transport-maven-uses)). Wagon loads these
 classes from Maven's own class path, the `[plexus.core]` entries of the
 installation's `bin/m2.conf` (`lib`, `lib/ext` and, in Maven 4,
-`~/.m2/ext`), which jvmup reads from the Maven home `mvn -v` names. The
+`~/.m2/ext`), which jvmup reads from the Maven home `mvn -v` names or,
+when `mvnw` runs the build (jvmup then does not ask Maven), from the
+wrapper's distribution in `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`),
+also for a model checked with `--model`. The
 retry handler and the status strategy must be classes there, as Wagon
 creates them; a `nonRetryableClasses` entry may also be a JDK class
 (`java.`, `javax.`, `jdk.`, `sun.` and the like, which jvmup takes as
@@ -4311,8 +4314,10 @@ Maven 3.9.16: `org/example/Handler`, `com.example.Missing` and
 among `nonRetryableClasses`, give the native transport; a handler class
 in a jar of `lib/ext`, and `java.io.IOException`,
 `java.net.http.HttpTimeoutException` or `java.sql.SQLException` among
-`nonRetryableClasses`, keep Wagon. When the Maven home is not known (a
-model checked with `--model` that names none), only the name is checked.
+`nonRetryableClasses`, keep Wagon. When the installation is not known (a
+model checked with `--model` that names none and has no `mvnw`, or a
+wrapper whose distribution is not downloaded yet), only the name is
+checked.
 A class of Maven's jars that is not a handler (or a strategy) breaks Wagon
 too; jvmup cannot tell, and takes it as the user's.
 
