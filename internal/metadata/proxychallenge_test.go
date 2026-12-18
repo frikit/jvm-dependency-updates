@@ -107,8 +107,9 @@ func mavenVersionThroughProxy(t *testing.T, p *httptest.Server, version string) 
 // credentials for each repository apart: the first request to each goes
 // without them, and once the proxy accepted them they go with the next
 // requests to that repository; a proxy that rejects them sees the next
-// request without them again (observed with rc-7 through a logging proxy,
-// three repositories, a pom and a jar each) (#139).
+// request without them again (observed with rc-7 through a logging proxy:
+// three repositories, two of them on one host, a pom and a jar each)
+// (#139).
 func TestProxyChallengeMaven4(t *testing.T) {
 	const meta = "GET http://repo.example.invalid/"
 	corp := model.Repository{ID: "corp", URL: "http://repo.example.invalid/corp"}
