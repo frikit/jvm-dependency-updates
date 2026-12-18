@@ -20,6 +20,9 @@ import (
 func TestIntegrationMavenSettingsFileInMavenArgs(t *testing.T) {
 	integrationOnly(t)
 	unsetenv(t, "MAVEN_ARGS")
+	// Maven and jvmup without the developer's home (exportEnv).
+	env, unset := exportEnv(t, "maven")
+	setEnv(t, env, unset)
 	// Maven keeps the parent, and the markers of its failed lookups, in the
 	// local repository: both Maven runs, and jvmup, use one of the test's
 	// own (#47).
