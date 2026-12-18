@@ -377,6 +377,12 @@ func deserialize(path, content string, typed bool) (fileValue, error) {
 		// with Pants 2.33.2, #122).
 		n, err := yamlite.ParseWith([]byte(content), yamlite.Options{DuplicateKeys: true, LibYAML: true})
 		var ye *yamlite.Error
+		if errors.As(err, &ye) && ye.ComplexKey() {
+			// serde_yaml reads a key that is a list or a map, but Pants'
+			// values have string keys only, and a list of strings no map:
+			// Pants stops, whatever the option (checked with Pants 2.33.2).
+			return fileValue{}, fmt.Errorf(stopPrefix+"@%s has a map key that is not a string at line %d, which Pants does not read", path, ye.Line)
+		}
 		if errors.As(err, &ye) && ye.Unsupported() && !strings.HasPrefix(ye.Msg, "multiple documents") {
 			// serde_yaml reads these (anchors, aliases, tags, ...); jvmup
 			// does not, which is no reason Pants stops for. serde_yaml

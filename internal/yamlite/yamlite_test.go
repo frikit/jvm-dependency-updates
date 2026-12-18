@@ -250,12 +250,18 @@ func TestLibYAML(t *testing.T) {
 			}
 		})
 	}
-	// An explicit key that is not a scalar is not supported.
-	for _, in := range []string{"[?[a]]\n", "[? {a: b}: x]\n", "{? [a]: x}\n", "{?{a: b}}\n"} {
+	// A key that is not a scalar is YAML libyaml reads, but not a string
+	// (#152); without the option it fails as before.
+	for _, in := range []string{"[?[a]]\n", "[? {a: b}: x]\n", "{? [a]: x}\n", "{?{a: b}}\n", "{[a]: x}\n", "[[a]: x]\n",
+		"? [a]\n: x\n", "? - a\n", "- ? a: b\n", "?\n  a: b\n: x\n"} {
 		_, err := ParseWith([]byte(in), Options{LibYAML: true})
 		var e *Error
-		if !errors.As(err, &e) || !e.Unsupported() {
+		if !errors.As(err, &e) || !e.ComplexKey() || e.Unsupported() {
 			t.Errorf("%q: got %v", in, err)
+		}
+		_, err = Parse([]byte(in))
+		if !errors.As(err, &e) || e.ComplexKey() {
+			t.Errorf("%q without LibYAML: got %v", in, err)
 		}
 	}
 	// What libyaml reads (Pants 2.33.2 gives these values).
@@ -359,5 +365,91 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 	// Without LibYAML only a line feed is a line break.
 	if n, err := Parse([]byte("[a\u0085b]\n")); err != nil || dump(n) != "[a\u0085b@1]@1" {
 		t.Errorf("without LibYAML: %v, %v", n, err)
+	}
+}
+
+// libyaml 0.2.5, SnakeYAML 2.5 and snakeyaml-engine 3.1.1 read these the
+// same, but where lib (LibYAML) and plain (Parse) say otherwise (#152;
+// each value checked with all three, and with Pants 2.33.2 for LibYAML).
+// A want that starts with "error: " is the error's message.
+func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
+	for _, tc := range []struct{ name, in, want, lib, plain string }{
+		// A '#' right after a token that is not a plain scalar.
+		{name: "comment after a comma", in: "a: [x,#c\n  y]\n", want: "{a@1=[x@1 y@1]@1}"},
+		{name: "comment after a bracket", in: "a: [x]#c\n", want: "{a@1=[x@1]@1}"},
+		{name: "comment after a quoted scalar", in: "\"q\"#c\n", want: `"q"@1`},
+		{name: "comment after a quoted value", in: "a: 'q'#c\nb: [\"r\"#c\n  ]\n", want: `{a@1="q"@1 b@2=["r"@2]@2}`},
+		{name: "comment after a quoted scalar over lines", in: "a: \"x\n  y\"#c\n", want: `{a@1="x y"@1}`},
+		{name: "comment after an explicit key's '?'", in: "a: {?#c\n  b: x}\n", lib: "{a@1={b@1=x@1}@1}"},
+		{name: "comment after a block scalar header", in: "a: |#c\n  x\n", lib: `{a@1="x\n"@1}`, plain: "error: bad block scalar header"},
+		{name: "'#' in a plain scalar", in: "a: [x#y, 'z'#c\n  ]\n", want: `{a@1=[x#y@1 "z"@1]@1}`},
+		// A comment ends a plain scalar.
+		{name: "comment line in a plain scalar", in: "a: x\n  # c\n  y\n", want: "error: text after a comment"},
+		{name: "comment after a plain scalar", in: "- x # c\n  y\n", want: "error: text after a comment"},
+		{name: "comment after a flow scalar", in: "[https://a.example/m2 # c\nhttps://b.example/m2]\n", want: "error: expected ',' or ']'"},
+		{name: "comment line in a flow scalar", in: "[x\n # c\n y]\n", want: "error: expected ',' or ']'"},
+		{name: "comment after a flow item", in: "[x # c\n , y]\n", want: "[x@1 y@1]"},
+		// Quotes in a flow collection, and quoted scalars over lines.
+		{name: "quote after text in a flow map", in: "a: {b  \"- \n}\n", want: `{a@1={b  "-@1=@1}@1}`},
+		{name: "comment line in a quoted flow scalar", in: "a: [\"x\n # c\n y\"]\n", want: `{a@1=["x # c y"@1]@1}`},
+		{name: "quoted scalar over lines", in: "a: \"x\n  # y\n\n  z\"\nb: - \n", want: "error: a list item cannot start"},
+		{name: "quoted value over lines", in: "a: 'x\n\n  y'\n- \"p\\\n  q\"\n", want: "error: list item where a map key"},
+		{name: "quoted item over lines", in: "- \"p\\\n  q\"\n- 'r\ns'\n", want: `["pq"@1 "r s"@3]`},
+		{name: "'%' in a quoted scalar over lines", in: "[\"https://repo.example/\\\n%20m2\"]\n", want: `["https://repo.example/%20m2"@1]`},
+		{name: "'%' in a plain scalar over lines", in: "[a\n%b]\n", want: "[a %b@1]"},
+		{name: "'%' where a flow node starts", in: "[a,\n%b]\n", want: "error: unexpected '%'"},
+		{name: "'%' where a block node starts", in: "a: x\n%b\n", want: "error: directives are not supported"},
+		// Explicit keys.
+		{name: "explicit key", in: "? a\n: x\n? 'b'\n? c\n:\n  - y\n", want: `{a@1=x@2 b@3=@3 c@4=[y@6]@6}`},
+		{name: "explicit key in a list item", in: "- ? a\n  : x\n- ? b\n", want: "[{a@1=x@2}@1 {b@3=@3}@3]"},
+		{name: "explicit key over lines", in: "?\n  a\n  b\n: x\n? |\n  c\n", want: "{a b@1=x@4 c\n@5=@5}"},
+		{name: "explicit key as a value", in: "a: ? b\n", want: "error: an explicit key where a value"},
+		{name: "list key", in: "? - a\n: x\n", lib: "error: a map key that is not a scalar", plain: "error: complex keys are not supported"},
+		{name: "list key in a flow map", in: "{?[a]: x}\n", lib: "error: a map key that is not a scalar"},
+		{name: "list item on a key's line", in: "'s': - \n", want: "error: a list item cannot start"},
+		// Plain scalars over lines.
+		{name: "document scalar at column 0", in: "a\nb\n", want: "a b@1"},
+		{name: "flow collection at column 0", in: "[a,\nb]\n", want: "[a@1 b@1]"},
+		{name: "scalar below its key", in: "a:\n  x\n y\n", want: "{a@1=x y@2}"},
+		{name: "blank line in a plain scalar", in: "a: x\n\n  y\n", want: "{a@1=x\ny@1}"},
+		{name: "tab before a line of a plain scalar", in: "a: x\n  \ty\n", lib: "{a@1=x y@1}", plain: "error: tab used for indentation"},
+		{name: "plain scalar that starts with an indicator", in: "a: ,x\n", want: "error: a plain scalar cannot start with ','"},
+		{name: "key that starts with an indicator", in: "}a: x\n", want: "error: a plain scalar cannot start with '}'"},
+		// Block scalars.
+		{name: "keep chomping keeps blank lines", in: "- |+\n  a\n\n", want: `["a\n\n"@1]`},
+		{name: "keep chomping of an empty scalar", in: "a: |+\n\n\nb: x\n", want: `{a@1="\n\n"@1 b@4=x@4}`},
+		{name: "blanks past the indentation are text", in: "a: >\n  x\n     \n  y\n", want: `{a@1="x\n   \ny\n"@1}`},
+		{name: "blank line indented deeper than the first", in: "a: |\n     \n  x\n", want: "error: less indented"},
+		{name: "no line break at the end of the input", in: "a: |\n  x", lib: `{a@1="x"@1}`, plain: `{a@1="x\n"@1}`},
+		{name: "tab after the indentation", in: "a: |\n  \tx\n", lib: "error: tab where the block scalar's indentation", plain: `{a@1="\tx\n"@1}`},
+		{name: "tab after the given indentation", in: "a: |2\n  \tx\n", want: `{a@1="\tx\n"@1}`},
+	} {
+		for _, o := range []Options{{LibYAML: true}, {}} {
+			want := tc.want
+			if o.LibYAML && tc.lib != "" {
+				want = tc.lib
+			} else if !o.LibYAML && tc.plain != "" {
+				want = tc.plain
+			}
+			if want == "" {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/%v", tc.name, o.LibYAML), func(t *testing.T) {
+				n, err := ParseWith([]byte(tc.in), o)
+				if msg, ok := strings.CutPrefix(want, "error: "); ok {
+					var e *Error
+					if !errors.As(err, &e) || !strings.Contains(e.Msg, msg) || e.Unsupported() != strings.HasSuffix(msg, "not supported") {
+						t.Errorf("got %v, %v, want %q", n, err, msg)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := dump(n); got != want && got != want+"@1" {
+					t.Errorf("got  %s\nwant %s", got, want)
+				}
+			})
+		}
 	}
 }

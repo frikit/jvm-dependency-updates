@@ -7,11 +7,11 @@ import (
 )
 
 // libyamlOnly matches what LibYAML reads otherwise: its other line breaks,
-// blank lines in a folded scalar, '?' in a flow collection, and a quoted
-// flow scalar over lines, which LibYAML reads with a '#' in it as text and
-// a quote after text not as an opener, and a line that starts with a tab
-// after its indentation, which LibYAML does not fold in a block scalar.
-var libyamlOnly = regexp.MustCompile("[\r\u0085\u2028\u2029?]|\n[ \t]*\n|[\"'][^\n]*\n|\n *\t")
+// '?' in a flow collection, and a line that starts with a tab after its
+// indentation, which LibYAML skips in a plain scalar and refuses in a block
+// scalar; and a block scalar at the end of the input without a line break,
+// which only snakeyaml-engine ends with one.
+var libyamlOnly = regexp.MustCompile("[\r\u0085\u2028\u2029?]|\n *\t|[|>][^\n]*(\n[^\n]*)*[^\n]$")
 
 // FuzzParse checks that Parse never panics, reports errors and nodes at lines
 // inside the input, and gives the same result twice.
@@ -33,6 +33,11 @@ func FuzzParse(f *testing.F) {
 		"[00000000 \"\n 00 #\n \"]",
 		"[0,\"\n#\n 0\"]",
 		">\n 0\n \t",
+		"a: [x,#c\n  y]#d\nb: \"q\"#e\nc: \"r\n  # s\n  t\"\n",
+		"? a\n: x\n- ? b\n",
+		"k: |+\n  a\n\n\nn: >\n  b\n     \n  c\n",
+		"top\nlevel\n%20\n",
+		"k: a\n  # c\n  b\n",
 	} {
 		f.Add(s)
 	}
