@@ -109,6 +109,26 @@ func TestUse(t *testing.T) {
 	}
 }
 
+// Maven gets a user home and local repository of the process's own, in
+// MAVEN_OPTS over the developer's, and ./mvnw a MAVEN_USER_HOME there; the
+// folder is removed at the end (#141).
+func TestUsePinsMaven(t *testing.T) {
+	root := plainDir(t)
+	env := map[string]string{"MAVEN_OPTS": `-Xmx1g -Duser.home=/home/dev "-Dmaven.repo.local=/home/dev/repo"`, "MAVEN_USER_HOME": "/home/dev/.m2"}
+	get, set := fakeEnv(env)
+	done := ok(use(root, runtime.GOOS, get, set, noSbt))
+	m2 := env["MAVEN_USER_HOME"]
+	dir := filepath.Dir(m2)
+	if filepath.Base(m2) != ".m2" || !strings.HasPrefix(filepath.Base(dir), "jvmup-maven-") || !exists(dir) ||
+		env["MAVEN_OPTS"] != "-Xmx1g -Duser.home="+dir+" -Dmaven.repo.local="+filepath.Join(m2, "repository") {
+		t.Fatalf("env %v", env)
+	}
+	done()
+	if exists(dir) {
+		t.Errorf("%s left behind", dir)
+	}
+}
+
 // A cache the developer chose is used as it is and never pruned.
 func TestUseReplacesTheDevelopersCache(t *testing.T) {
 	mine := filepath.Join(t.TempDir(), "my cache")
