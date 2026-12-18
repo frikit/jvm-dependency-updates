@@ -111,3 +111,28 @@ func TestUnreportedNote(t *testing.T) {
 		t.Errorf("note %q", n)
 	}
 }
+
+// The line for a run whose report could not all be read (#130).
+func TestUnreadNote(t *testing.T) {
+	if n := UnreadNote("Gradle"); !strings.HasPrefix(n, "jvmup: Gradle reported the repository credentials it resolved, but jvmup could not read all of them;") || !strings.HasSuffix(n, "secret\n") {
+		t.Errorf("note %q", n)
+	}
+}
+
+// A value known but for a version is masked with any version in place,
+// and each part of 6 characters or more on its own; not a URL that
+// secretParts leaves out, nor parts too short together (#130).
+func TestMaskAroundVersion(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	MaskAroundVersion("Abc12", "Xyz34")
+	MaskAroundVersion("Long-Head-130/", "/x")
+	MaskAroundVersion("https://repo.example/mill/", "/")
+	MaskAroundVersion("ab", "cd")
+	MaskAroundVersion("Only-Valu3-130")
+	in := "Abc121.0.6Xyz34 Long-Head-130/0.12.17/x Long-Head-130/ https://repo.example/mill/1.0.6/ ab1.0.6cd Only-Valu3-130 Abc12"
+	want := "*** *** *** https://repo.example/mill/1.0.6/ ab1.0.6cd *** Abc12"
+	if got := redact.Values(in); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

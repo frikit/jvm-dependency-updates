@@ -203,3 +203,45 @@ func TestSecretName(t *testing.T) {
 		}
 	}
 }
+
+// A value known but for a version between its parts is masked with any
+// version there, in the forms Secret masks but base64, wherever it ends in
+// output cut short, and in a long line of a ValueWriter; parts too short
+// together are not taken, and ForgetSecrets forgets it (#130).
+func TestSecretAround(t *testing.T) {
+	knownValues(t)
+	SecretAround("a/b", "c&d")
+	SecretAround("ab", "c")
+	for _, s := range []string{"a/b1.0.6c&d", "a%2Fb1.0.6c%26d", "a%2fb0.13.0-M1-28-c9e4f1c%26d", `a/b1.1.0-RC2c&d`} {
+		for _, read := range []func(string) string{Text, Values, Partial} {
+			if got := read("x " + s + " y"); got != "x *** y" {
+				t.Errorf("%q gave %q", s, got)
+			}
+		}
+	}
+	for _, s := range []string{"a/b c&d", "a/bc&d", "a/b1 0c&d", "ab1.0.6c", "a/b" + strings.Repeat("1", maxVersion+1) + "c&d"} {
+		if got := Text("x " + s); got != "x "+s {
+			t.Errorf("%q gave %q", s, got)
+		}
+	}
+	for in, want := range map[string]string{"x a/b1.0.6c": "x ***", "x a/b1.0": "x a/b1.0", "x a/b": "x a/b", "x 1.0.6": "x 1.0.6", "x a/b1.0.6c&d y": "x *** y"} {
+		if got := Partial(in); got != want {
+			t.Errorf("Partial %q: %q, want %q", in, got, want)
+		}
+	}
+	if got := string(JSON([]byte(`{"k":"a/b1.0.6c&d"}`))); got != `{"k":"***"}` {
+		t.Errorf("JSON: %s", got)
+	}
+	var out strings.Builder
+	w := NewValueWriter(&out)
+	w.Write([]byte("c " + strings.Repeat("y", lineLimit) + " a/b1.0.6"))
+	w.Write([]byte("c&d"))
+	w.Close()
+	if got := out.String(); strings.Contains(got, "a/b") || !strings.HasSuffix(got, "yyy ***") {
+		t.Errorf("ValueWriter: ... %.100q", got[len(got)-100:])
+	}
+	ForgetSecrets()
+	if got := Text("x a/b1.0.6c&d"); got != "x a/b1.0.6c&d" {
+		t.Errorf("forgotten: %q", got)
+	}
+}

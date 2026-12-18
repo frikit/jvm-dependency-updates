@@ -79,6 +79,26 @@ func MaskValues(values ...string) {
 	}
 }
 
+// MaskAroundVersion is MaskValues for a value build code read of which all
+// is known but a version: parts, with the version between each two (a
+// value that holds $MILL_VERSION when the version of the Mill that runs is
+// not known). Each part is taken on its own, as MaskValues takes a value,
+// and the whole value with any version in place (redact.SecretAround), so
+// that parts shorter than redact.MinSecret are masked where they stand
+// around a version. A value that secretParts leaves out, or takes only
+// the tokens of, with a version in place (an absolute path that exists, a
+// URL without user information, query or fragment) is not taken whole.
+func MaskAroundVersion(parts ...string) {
+	MaskValues(parts...)
+	if len(parts) < 2 {
+		return
+	}
+	sample := strings.Join(parts, "1.0.0")
+	if got := secretParts(sample); len(got) == 1 && got[0] == sample {
+		redact.SecretAround(parts...)
+	}
+}
+
 // secretParts returns what to mask of v, a value build code read: nothing
 // when v is an existing absolute path; for a URL without user information,
 // query or fragment, the segments of its path that may be a token
@@ -182,7 +202,15 @@ func UnreportedBuildsNote(tool string, stopped bool, builds string) string {
 	if builds != "" {
 		who = builds
 	}
-	return "jvmup: " + tool + " " + how + " before " + who + " reported the repository credentials it resolved; " +
-		"its output is masked with the secrets jvmup reads itself and the values of the environment variables " +
-		"and properties that the build files read by name, and may still show another secret\n"
+	return "jvmup: " + tool + " " + how + " before " + who + " reported the repository credentials it resolved; " + maskedWith
 }
+
+// UnreadNote is UnreportedNote for a run whose report of the repository
+// credentials jvmup could not read whole: the folder it was written to
+// could not be listed, or a file of it read.
+func UnreadNote(tool string) string {
+	return "jvmup: " + tool + " reported the repository credentials it resolved, but jvmup could not read all of them; " + maskedWith
+}
+
+const maskedWith = "its output is masked with the secrets jvmup reads itself and the values of the environment variables " +
+	"and properties that the build files read by name, and may still show another secret\n"
