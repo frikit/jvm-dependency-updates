@@ -1438,11 +1438,14 @@ type playSrc struct {
 	// whose ancestors were asked for while being read (ancestors).
 	params  map[playTpl]map[string]bool
 	pending map[playTpl]bool
-	// hidden are the members of each template that are private (private
-	// or private[this]): the templates that extend it do not inherit them.
-	// hiddenTypes are its private classes, traits and types, aliases the
-	// types it declares (type T = ...), which jvmup does not follow.
+	// hidden are the names of each template's members that are private
+	// (private or private[this]): the templates that extend it do not
+	// inherit them, unless a member of the name that is not private (an
+	// overload) is in shown. hiddenTypes are its private classes, traits
+	// and types, aliases the types it declares (type T = ...), which jvmup
+	// does not follow.
 	hidden      map[playTpl]map[string]bool
+	shown       map[playTpl]map[string]bool
 	hiddenTypes map[playTpl]map[string]bool
 	aliases     map[playTpl]map[string]bool
 	// refs are where the sources name a constant (references).
@@ -1602,7 +1605,7 @@ func (s *playSrc) index() {
 	s.clauses, s.quals = map[[2]int][][]string{}, map[[2]int][]string{}
 	s.types, s.objectBlocks, s.declared, s.bases = map[string][]playTpl{}, map[string][]playTpl{}, map[playTpl]map[string]bool{}, map[playTpl]*playBases{}
 	s.params, s.pending = map[playTpl]map[string]bool{}, map[playTpl]bool{}
-	s.hidden, s.hiddenTypes, s.aliases = map[playTpl]map[string]bool{}, map[playTpl]map[string]bool{}, map[playTpl]map[string]bool{}
+	s.hidden, s.shown, s.hiddenTypes, s.aliases = map[playTpl]map[string]bool{}, map[playTpl]map[string]bool{}, map[playTpl]map[string]bool{}, map[playTpl]map[string]bool{}
 	mark := func(m map[playTpl]map[string]bool, t playTpl, name string) {
 		if m[t] == nil {
 			m[t] = map[string]bool{}
@@ -1619,10 +1622,13 @@ func (s *playSrc) index() {
 				}
 				s.objectBlocks[p] = append(s.objectBlocks[p], playTpl{i, b})
 			}
-			if k.parent >= 0 && k.name != "" && privateBefore(f.mask, k.at) {
-				if k.kind == 'o' {
+			if k.parent >= 0 && k.name != "" && k.kind != 'b' {
+				switch {
+				case !privateBefore(f.mask, k.at):
+					mark(s.shown, playTpl{i, k.parent}, k.name)
+				case k.kind == 'o':
 					mark(s.hidden, playTpl{i, k.parent}, k.name)
-				} else {
+				default:
 					mark(s.hiddenTypes, playTpl{i, k.parent}, k.name)
 				}
 			}
@@ -1646,9 +1652,11 @@ func (s *playSrc) index() {
 			members, hidden, plain := headParams(k.head, caseClass)
 			for _, n := range members {
 				mark(s.declared, playTpl{i, b}, n)
-			}
-			for _, n := range hidden {
-				mark(s.hidden, playTpl{i, b}, n)
+				if slices.Contains(hidden, n) {
+					mark(s.hidden, playTpl{i, b}, n)
+				} else {
+					mark(s.shown, playTpl{i, b}, n)
+				}
 			}
 			for _, n := range plain {
 				mark(s.params, playTpl{i, b}, n)
@@ -1666,6 +1674,8 @@ func (s *playSrc) index() {
 			mark(s.declared, t, f.mask[m[2]:m[3]])
 			if privateBefore(f.mask, m[0]) {
 				mark(s.hidden, t, f.mask[m[2]:m[3]])
+			} else {
+				mark(s.shown, t, f.mask[m[2]:m[3]])
 			}
 		}
 		for _, m := range typeAlias.FindAllStringSubmatchIndex(f.mask, -1) {
@@ -1873,7 +1883,7 @@ func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, steps []pl
 					}
 					it, st, _, _ := s.inheritedTypes(o, name)
 					t = append(t, it...)
-					steps = append(steps, st...)
+					steps = addSteps(steps, st...)
 				}
 			}
 			if len(t) == 0 {
@@ -1882,6 +1892,17 @@ func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, steps []pl
 			out = append(out, t...)
 		}
 		return out, steps, len(out) > 0
+	}
+	// aliased reports whether an object owners name has a type member
+	// named name, its own or inherited: it binds the name, and jvmup does
+	// not follow it.
+	aliased := func(owners [][]string, name string) bool {
+		return slices.ContainsFunc(owners, func(p []string) bool {
+			return slices.ContainsFunc(s.objectBlocks[strings.Join(p, ".")], func(o playTpl) bool {
+				it, _, bound, _ := s.inheritedTypes(o, name)
+				return s.aliases[o][name] || bound && len(it) == 0
+			})
+		})
 	}
 	file := &s.files[f]
 	n := len(file.imports)
@@ -1940,7 +1961,7 @@ func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, steps []pl
 					auto = true
 				} else if t, st, ok := of(s.clausePaths(f, k), from); ok {
 					found = append(found, t...)
-					steps = append(steps, st...)
+					steps = addSteps(steps, st...)
 				} else {
 					return nil, nil, false, false
 				}
@@ -1956,7 +1977,10 @@ func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, steps []pl
 					auto = true
 				} else if t, st, ok := of(s.clausePaths(f, k), name); ok {
 					found = append(found, t...)
-					steps = append(steps, st...)
+					steps = addSteps(steps, st...)
+				} else if aliased(s.clausePaths(f, k), name) {
+					// A type member it brings binds the name.
+					return nil, nil, false, false
 				}
 				here = here || s.library(f, k)
 			}
@@ -1983,7 +2007,8 @@ func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, steps []pl
 
 // inheritedTypes returns the classes and traits named name that template
 // t inherits: nested in the classes and traits of the sources it extends,
-// not private ones (scalac 2.12.20 and 3.9.0), each with its step. bound
+// not private ones (scalac 2.12.20 and 3.9.0), with their steps: t's own,
+// by which it reached what it extends, and t's to each. bound
 // is set when one of them, or a type member, binds the name; open when a
 // parent jvmup cannot read may.
 func (s *playSrc) inheritedTypes(t playTpl, name string) (tpls []playTpl, steps []playStep, bound, open bool) {
@@ -1996,7 +2021,7 @@ func (s *playSrc) inheritedTypes(t playTpl, name string) (tpls []playTpl, steps 
 		for k, kb := range s.files[u.f].blocks {
 			if kb.parent == u.b && kb.kind == 't' && kb.name == name {
 				tpls = append(tpls, playTpl{u.f, k})
-				steps = append(steps, playStep{t, u})
+				steps = addSteps(steps, append(slices.Clone(a.steps), playStep{t, u})...)
 			}
 		}
 	}
@@ -2061,7 +2086,7 @@ func (s *playSrc) ancestors(f, b int) playBases {
 			continue
 		}
 		out.autoPlugin = out.autoPlugin || auto
-		out.steps = append(out.steps, steps...)
+		out.steps = addSteps(out.steps, steps...)
 		for _, t := range tpls {
 			a := s.ancestors(t.f, t.b)
 			for _, u := range append([]playTpl{t}, a.tpls...) {
@@ -2069,7 +2094,7 @@ func (s *playSrc) ancestors(f, b int) playBases {
 					out.tpls = append(out.tpls, u)
 				}
 			}
-			out.steps = append(out.steps, a.steps...)
+			out.steps = addSteps(out.steps, a.steps...)
 			out.autoPlugin = out.autoPlugin || a.autoPlugin
 			out.open = out.open || a.open
 		}
@@ -2092,9 +2117,9 @@ func (s *playSrc) declares(t playTpl, name string) bool {
 // inherits reports whether block t binds name as a member that the
 // templates extending it inherit: not a private one (private or
 // private[this]), which scalac 2.12.20 and 3.9.0 skip, binding the name
-// in a scope around.
+// in a scope around; but an overload that is not private is inherited.
 func (s *playSrc) inherits(t playTpl, name string) bool {
-	return s.declares(t, name) && !s.hidden[t][name]
+	return s.declares(t, name) && (!s.hidden[t][name] || s.shown[t][name])
 }
 
 // inherited returns what the members that template block b of file f
@@ -2193,6 +2218,14 @@ func (s *playSrc) overridden(f, b int, t playTpl, expr string) bool {
 // (scalac 2.12.20 and 3.9.0). A name that a scope inside the holder binds
 // first (the nested object's own val) is not the holder's.
 func (s *playSrc) rebound(steps []playStep, i int) bool {
+	d := s.defs[i]
+	return s.reboundExpr(steps, d.file, d.block, d.expr, i)
+}
+
+// reboundExpr reports whether the value expr in block b of file f reads,
+// as rebound has it, a member that a step's template overrides; def is
+// the def expr is the value of, -1 for none.
+func (s *playSrc) reboundExpr(steps []playStep, f, b int, expr string, def int) bool {
 	for _, st := range steps {
 		lineage := append([]playTpl{st.holder}, s.ancestors(st.holder.f, st.holder.b).tpls...)
 		others := []playTpl{st.by}
@@ -2212,16 +2245,15 @@ func (s *playSrc) rebound(steps []playStep, i int) bool {
 			}
 			return false
 		}
-		walk = func(i int) bool {
-			d := s.defs[i]
-			if seen[i] || d.expr == "" || d.expr[0] == '"' {
+		// walkAt walks the value expr in block b of file f.
+		walkAt := func(f, b int, expr string) bool {
+			if expr == "" || expr[0] == '"' {
 				return false
 			}
-			seen[i] = true
-			n := splitPath(d.expr)[0]
-			file := &s.files[d.file]
-			for blk := d.block; blk >= 0; blk = file.blocks[blk].parent {
-				t := playTpl{d.file, blk}
+			n := splitPath(expr)[0]
+			file := &s.files[f]
+			for blk := b; blk >= 0; blk = file.blocks[blk].parent {
+				t := playTpl{f, blk}
 				if slices.Contains(lineage, t) {
 					if slices.ContainsFunc(lineage, func(u playTpl) bool { return s.inherits(u, n) }) &&
 						slices.ContainsFunc(others, func(u playTpl) bool { return s.inherits(u, n) }) {
@@ -2234,7 +2266,7 @@ func (s *playSrc) rebound(steps []playStep, i int) bool {
 				}
 				if k := file.blocks[blk]; len(k.parents) > 0 || k.unread {
 					var scope []playTpl
-					for _, u := range s.ancestors(d.file, blk).tpls {
+					for _, u := range s.ancestors(f, blk).tpls {
 						if s.inherits(u, n) {
 							scope = append(scope, u)
 						}
@@ -2247,19 +2279,52 @@ func (s *playSrc) rebound(steps []playStep, i int) bool {
 			// Outside the holder: not its member.
 			return false
 		}
-		if walk(i) {
+		walk = func(i int) bool {
+			if seen[i] {
+				return false
+			}
+			seen[i] = true
+			d := s.defs[i]
+			return walkAt(d.file, d.block, d.expr)
+		}
+		if def >= 0 && walk(def) || def < 0 && walkAt(f, b, expr) {
 			return true
 		}
 	}
 	return false
 }
 
+// overriddenAt reports whether the version expression expr of a
+// declaration at offset at of file f, in the body of a class or trait
+// (also nested in one), reads a member of that class or trait that a
+// template of the sources extending it overrides: that template's own
+// declaration has another version (trait Base { def v = ...; val deps =
+// Seq(... % v) } and object Deps extends Base { override def v = ... }).
+func (s *playSrc) overriddenAt(f, at int, expr string) bool {
+	file := &s.files[f]
+	var steps []playStep
+	for blk := file.blockAt(at); blk >= 0; blk = file.blocks[blk].parent {
+		if file.blocks[blk].kind != 't' {
+			continue
+		}
+		holder := playTpl{f, blk}
+		for g := range s.files {
+			for k, kb := range s.files[g].blocks {
+				if (len(kb.parents) > 0 || kb.unread) && slices.Contains(s.ancestors(g, k).tpls, holder) {
+					steps = addSteps(steps, playStep{playTpl{g, k}, holder})
+				}
+			}
+		}
+	}
+	return len(steps) > 0 && s.reboundExpr(steps, f, file.blockAt(at), expr, -1)
+}
+
 // playObj is the body of an object that a path names through the classes
-// and traits its objects extend (inheritedObjects): block t, and the steps
-// on the way.
+// and traits its objects extend (inheritedObjects): block t, the body of
+// the object the path starts with (root), and the steps on the way.
 type playObj struct {
-	t     playTpl
-	steps []playStep
+	t, root playTpl
+	steps   []playStep
 }
 
 // inheritedObjects returns the bodies of the objects that path names
@@ -2275,28 +2340,33 @@ func (s *playSrc) inheritedObjects(path []string) []playObj {
 	prefix, name := path[:len(path)-1], path[len(path)-1]
 	var outer []playObj
 	for _, t := range s.objectBlocks[strings.Join(prefix, ".")] {
-		outer = append(outer, playObj{t: t})
+		outer = append(outer, playObj{t: t, root: t})
 	}
 	outer = append(outer, s.inheritedObjects(prefix)...)
 	var out []playObj
-	nested := func(t playTpl, steps []playStep) bool {
+	nested := func(t, root playTpl, steps []playStep) bool {
 		found := false
 		for k, kb := range s.files[t.f].blocks {
 			if kb.parent == t.b && kb.kind == 'o' && kb.name == name {
-				out = append(out, playObj{playTpl{t.f, k}, steps})
+				out = append(out, playObj{playTpl{t.f, k}, root, steps})
 				found = true
 			}
 		}
 		return found
 	}
 	for _, o := range outer {
+		// The steps by which the object reached what it extends (object
+		// Deps extends Base in object O extends Outer, with trait Outer {
+		// trait Base }) count for what is nested in it too.
+		a := s.ancestors(o.t.f, o.t.b)
+		steps := addSteps(slices.Clone(o.steps), a.steps...)
 		// Its own, which has no path when it is reached through a parent.
-		if len(o.steps) > 0 && nested(o.t, o.steps) || s.declares(o.t, name) {
+		if len(o.steps) > 0 && nested(o.t, o.root, steps) || s.declares(o.t, name) {
 			continue
 		}
-		for _, u := range s.ancestors(o.t.f, o.t.b).tpls {
+		for _, u := range a.tpls {
 			if s.inherits(u, name) {
-				nested(u, append(slices.Clone(o.steps), playStep{o.t, u}))
+				nested(u, o.root, addSteps(slices.Clone(steps), playStep{o.t, u}))
 			}
 		}
 	}
@@ -2306,8 +2376,18 @@ func (s *playSrc) inheritedObjects(path []string) []playObj {
 // sees reports whether file f sees the object body o: the object its path
 // starts with is one of a .scala file, or of f.
 func (s *playSrc) sees(f int, o playObj) bool {
-	g := o.steps[0].by.f
-	return g == f || s.files[g].scala
+	return o.root.f == f || s.files[o.root.f].scala
+}
+
+// addSteps returns steps with those of more it does not have: each
+// diamond of parents would double them.
+func addSteps(steps []playStep, more ...playStep) []playStep {
+	for _, st := range more {
+		if !slices.Contains(steps, st) {
+			steps = append(steps, st)
+		}
+	}
+	return steps
 }
 
 // lookup returns what name stands for at offset at of file f, as Scala
@@ -2906,7 +2986,12 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 		for _, dc := range decls {
 			var o string
 			e := dc.expr
-			switch n, ok := src.resolve(dc.file, dc.at, e); {
+			n, ok := src.resolve(dc.file, dc.at, e)
+			if ok && src.overriddenAt(dc.file, dc.at, e) {
+				// The value of an object that extends the trait it is in.
+				ok = false
+			}
+			switch {
 			case twirlKey.MatchString(e):
 				if !twirl {
 					return ""

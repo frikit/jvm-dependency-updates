@@ -2,6 +2,7 @@ package sbt
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -1644,11 +1646,95 @@ func TestMarkPlayInheritedNested(t *testing.T) {
 			"object Deps extends Base { override def v = \"1.0.2\" }\ntrait Base { def v = " + play + "; trait Inner { val pekko = v } }\nobject D extends Deps.Inner",
 			"x += " + decl("D.pekko"),
 		}, "", ""},
+		// A holder further out reads its members as the object around has
+		// them, two levels up too.
+		{"an object two levels up overrides", []string{
+			"object O extends Outer { override def v = \"1.0.3\"; object Deps extends Base }\ntrait Outer { def v = " + play + "; trait Base { object Versions { val pekko = v } } }",
+			"x += " + decl("O.Deps.Versions.pekko"),
+		}, "", ""},
+		{"an object two levels up overrides, in the body", []string{
+			"object O extends Outer { override def v = \"1.0.3\"; object Deps extends Base { val all = Seq(" + decl("Versions.pekko") + ") } }\ntrait Outer { def v = " + play + "; trait Base { object Versions { val pekko = v } } }",
+		}, "", ""},
+		{"a top-level object extends a class of an object that overrides", []string{
+			"object O extends Outer { override def v = \"1.0.3\" }\nobject Deps extends O.Base\ntrait Outer { def v = " + play + "; trait Base { object Versions { val pekko = v } } }",
+			"x += " + decl("Deps.Versions.pekko"),
+		}, "", ""},
+		{"a class nested two levels down", []string{
+			"object O extends Outer { override def v = \"1.0.3\"; object Deps extends Base { object D extends Inner } }\ntrait Outer { def v = " + play + "; trait Base { trait Inner { val pekko = v } } }",
+			"x += " + decl("O.Deps.D.pekko"),
+		}, "", ""},
+		{"a class of a nested object's path", []string{
+			"object O extends Outer { override def v = \"1.0.3\"; object Deps extends Base }\nobject D extends O.Deps.Inner\ntrait Outer { def v = " + play + "; trait Base { trait Inner { val pekko = v } } }",
+			"x += " + decl("D.pekko"),
+		}, "", ""},
+		{"two levels up, nothing overrides", []string{
+			"object O extends Outer { object Deps extends Base }\ntrait Outer { def v = " + play + "; trait Base { object Versions { val pekko = v } } }",
+			"x += " + decl("O.Deps.Versions.pekko"),
+		}, owner, owner},
+		// An overload is a member of its own: one private does not hide a
+		// public one.
+		{"a private overload", []string{
+			"object Other { val pekko = " + play + " }",
+			"object Outer {\n  import Other._\n  trait Base { def pekko = \"1.0.3\"; private def pekko(s: String) = s }\n  object Deps extends Base { val all = Seq(" + decl("pekko") + ") }\n}",
+		}, "", ""},
+		{"a private overload of a member the object overrides", []string{
+			"object Deps extends Base { override def v = \"1.0.3\" }\ntrait Base { private def v(x: Int) = \"1.0.2\"; def v = " + play + "; def pekko = v }",
+			"x += " + decl("Deps.pekko"),
+		}, "", ""},
+		{"a private overload, through a nested object", []string{
+			"object Deps extends Base { override def v = \"1.0.3\" }\ntrait Base { private def v(x: Int) = \"1.0.2\"; def v = " + play + "; object Versions { val pekko = v } }",
+			"x += " + decl("Deps.Versions.pekko"),
+		}, "", ""},
+		// A wildcard that brings a type member binds the name.
+		{"a type member a wildcard brings", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\nobject Types { type Inner = Other }\ntrait Other { val pekko = \"1.0.3\" }\nobject Wrap { import Types._; object D extends Inner }",
+			"x += " + decl("build.Wrap.D.pekko"),
+		}, "", ""},
+		{"an inherited type member a wildcard brings", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\ntrait HasAlias { type Inner = Other }\nobject Types extends HasAlias\ntrait Other { val pekko = \"1.0.3\" }\nobject Wrap { import Types._; object D extends Inner }",
+			"x += " + decl("build.Wrap.D.pekko"),
+		}, "", ""},
+		// A declaration in a trait's body reads its members as each object
+		// that extends it has them.
+		{"a declaration in a trait reads a member an object overrides", []string{
+			"object Deps extends Base { override def v = \"1.0.3\" }\ntrait Base { def v = " + play + "; val all = Seq(" + decl("v") + ") }",
+		}, "", ""},
+		{"a declaration in a trait reads a def that reads an overridden member", []string{
+			"object Deps extends Base { override def v = \"1.0.3\" }\ntrait Base { def v = " + play + "; def pekko = v; val all = Seq(" + decl("pekko") + ") }",
+		}, "", ""},
+		{"a declaration in an object nested in a trait", []string{
+			"object Deps extends Base { override def v = \"1.0.3\" }\ntrait Base { def v = " + play + "; object Versions { val all = Seq(" + decl("v") + ") } }",
+		}, "", ""},
+		{"a declaration in a trait, an anonymous class overrides", []string{
+			"object Deps { val b = new Base { override def v = \"1.0.3\" } }\ntrait Base { def v = " + play + "; val all = Seq(" + decl("v") + ") }",
+		}, "", ""},
+		{"a declaration in a trait, nothing overrides", []string{
+			"object Deps extends Base { def other = \"1.0.3\" }\ntrait Base { def v = " + play + "; val all = Seq(" + decl("v") + ") }",
+		}, owner, owner},
 		// _root_ names no member of the empty package.
 		{"_root_ and a trait of the empty package", []string{"object Deps extends _root_.Base\ntrait Base { val pekko = " + play + " }", "x += " + decl("Deps.pekko")}, "", ""},
 		{"_root_ and an object of the empty package", []string{"object Versions { val pekko = " + play + " }", "x += " + decl("_root_.Versions.pekko")}, "", ""},
 		{"_root_ and a package", []string{"package pins\nobject Versions { val pekko = " + play + " }", "x += " + decl("_root_.pins.Versions.pekko")}, owner, owner},
 	})
+}
+
+// A deep diamond of parents reached through an object around keeps one
+// step per holder: each level would double them.
+func TestMarkPlayDiamondSteps(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("object O extends Outer {\n")
+	const levels = 26
+	for i := 1; i <= levels; i++ {
+		fmt.Fprintf(&b, "  trait L%d extends B%d\n  trait R%d extends B%d\n  trait B%d extends L%d with R%d\n", i, i-1, i, i-1, i, i, i)
+	}
+	fmt.Fprintf(&b, "  object D extends B%d\n}\ntrait Outer { trait B0 { val pekko = play.core.PlayVersion.pekkoVersion } }", levels)
+	start := time.Now()
+	checkBinding(t, []bindingCase{{"a deep diamond", []string{b.String(), `x += "org.apache.pekko" %% "pekko-stream" % O.D.pekko`}, playOwner("pekkoVersion"), playOwner("pekkoVersion")}})
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
 }
 
 // The heads of templates: their parents, without a body too, and which
