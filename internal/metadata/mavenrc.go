@@ -865,6 +865,18 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 	}
 }
 
+// mavenrcShellOf is getenv with every variable the rc files of the mvn
+// script at script set, also those they do not export: the script sources
+// them, so its own shell, and an eval in it, sees them all (#132).
+func mavenrcShellOf(getenv func(string) string, goos, script string) func(string) string {
+	return func(name string) string {
+		if v, ok := readMavenrcOf(getenv, goos, script).vars[name]; ok {
+			return v
+		}
+		return getenv(name)
+	}
+}
+
 // MavenGetenv is the value of the environment variable name as the
 // Maven that runs the build in dir (l; forBuild) runs with it:
 // MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its rc files leave them
