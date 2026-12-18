@@ -7,6 +7,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -27,14 +28,17 @@ type locationKey struct{}
 type locationCreds struct {
 	mu sync.Mutex
 	by map[string]server
+	// preempted holds what went at once to each scheme, host and port
+	// (locationKeep's cachedForBuild and cachedForRepository).
+	preempted map[string]server
 }
 
 // add records the userinfo of loc, the Location that led to to, if it
-// has any.
-func (l *locationCreds) add(to *url.URL, loc string) {
+// has any, and returns it.
+func (l *locationCreds) add(to *url.URL, loc string) (server, bool) {
 	cred, ok := locationUserinfo(to, loc)
 	if !ok {
-		return
+		return server{}, false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -42,6 +46,142 @@ func (l *locationCreds) add(to *url.URL, loc string) {
 		l.by = map[string]server{}
 	}
 	l.by[originKey(to)] = cred
+	return cred, true
+}
+
+// locationKeep is how long a tool keeps what a Location's userinfo gave
+// beyond the lookup that met it, within one build (#161). Observed with
+// Maven 3.8.8, 3.9.11 and 3.10.3 and Gradle 9.9.4 against a logging
+// server, each lookup a redirect to another host with userinfo there.
+type locationKeep int
+
+const (
+	// keptForLookup: nothing (Maven 3.8 over Wagon, Ivy, tools not
+	// measured): each lookup waits for its own 401.
+	keptForLookup locationKeep = iota
+	// keptForRepository: Gradle's HttpClient keeps the userinfo in its
+	// credentials provider, one per repository, for the build: any later
+	// Basic 401 from that scheme, host and port to a request of the
+	// repository that sent no Authorization is answered with it, a
+	// redirect without userinfo or a request to the repository itself
+	// included; it never goes before the 401.
+	keptForRepository
+	// cachedForBuild and cachedForRepository: Maven's native transport
+	// caches Basic authentication for a scheme, host and port once
+	// credentials there were accepted (an answer other than 401;
+	// HttpClient's AuthCache), for the whole build in 3.9 and per
+	// repository in 3.10, and forgets it when they get a 401. A later
+	// redirect whose Location has userinfo for it sends that userinfo with
+	// the first request; the userinfo itself is not kept, so a Location
+	// without one gets nothing there.
+	cachedForBuild
+	cachedForRepository
+)
+
+// locationsFor returns the userinfo store of a lookup of repo: the
+// repository's for the build when the tool keeps it there
+// (keptForRepository), else the lookup's own.
+func (c *Client) locationsFor(w wire, repo model.Repository) *locationCreds {
+	if w.locationKept != keptForRepository {
+		return &locationCreds{}
+	}
+	c.locMu.Lock()
+	defer c.locMu.Unlock()
+	if c.locKept == nil {
+		c.locKept = map[string]*locationCreds{}
+	}
+	l, ok := c.locKept[repo.ID]
+	if !ok {
+		l = &locationCreds{}
+		c.locKept[repo.ID] = l
+	}
+	return l
+}
+
+// cacheKey is the key of u's scheme, host and port in the cache of
+// accepted Location credentials (cachedForBuild, cachedForRepository), ""
+// when the tool has none.
+func cacheKey(w wire, repo model.Repository, u *url.URL) string {
+	switch w.locationKept {
+	case cachedForBuild:
+		return "\x00" + originKey(u)
+	case cachedForRepository:
+		return repo.ID + "\x00" + originKey(u)
+	}
+	return ""
+}
+
+// noteLocationAuth records the answer to a Location's userinfo sent to u:
+// accepted when it is not a 401, else forgotten.
+func (c *Client) noteLocationAuth(w wire, repo model.Repository, u *url.URL, status int) {
+	k := cacheKey(w, repo, u)
+	if k == "" {
+		return
+	}
+	c.locMu.Lock()
+	defer c.locMu.Unlock()
+	if status == http.StatusUnauthorized {
+		delete(c.locAccepted, k)
+		return
+	}
+	if c.locAccepted == nil {
+		c.locAccepted = map[string]bool{}
+	}
+	c.locAccepted[k] = true
+}
+
+// preemptLocation puts the userinfo cred of a redirect's Location on req,
+// the request the redirect leads to, when the tool sends it at once there
+// (cachedForBuild, cachedForRepository) and req carries no Authorization
+// yet.
+func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
+	repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
+	k := cacheKey(w, repo, req.URL)
+	if k == "" || req.Header.Get("Authorization") != "" {
+		return nil
+	}
+	c.locMu.Lock()
+	accepted := c.locAccepted[k]
+	c.locMu.Unlock()
+	if !accepted {
+		return nil
+	}
+	cred = asLocationCredentials(w, cred)
+	if err := w.authorize(req, cred, c.http2(req.URL)); err != nil {
+		return err
+	}
+	markSent(req.Context())
+	if l, ok := req.Context().Value(locationKey{}).(*locationCreds); ok {
+		l.mu.Lock()
+		if l.preempted == nil {
+			l.preempted = map[string]server{}
+		}
+		l.preempted[originKey(req.URL)] = cred
+		l.mu.Unlock()
+	}
+	return nil
+}
+
+// preemptedFor returns what went at once to the URL that answered resp,
+// a response to u, and that URL, when the request sent it.
+func (l *locationCreds) preemptedFor(resp *http.Response, u *url.URL) (server, *url.URL, bool) {
+	if resp.Request == nil || resp.Request.Header.Get("Authorization") == "" {
+		return server{}, nil, false
+	}
+	at := effectiveURL(resp, u)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cred, ok := l.preempted[originKey(at)]
+	return cred, at, ok
+}
+
+// asLocationCredentials is cred, a Location's userinfo, as w sends it: a
+// password without a user as :password.
+func asLocationCredentials(w wire, cred server) server {
+	if cred.Username == "" {
+		cred.extraAuthorization = w.basicAuth("", cred.Password)
+	}
+	return cred
 }
 
 // forURL returns the userinfo a Location named for u's scheme, host and
@@ -73,10 +213,10 @@ func locationChallenge(w wire, resp *http.Response, u *url.URL, l *locationCreds
 	}
 	at := effectiveURL(resp, u)
 	cred, ok := l.forURL(at)
-	if ok && cred.Username == "" {
-		cred.extraAuthorization = w.basicAuth("", cred.Password)
+	if !ok {
+		return server{}, nil, false
 	}
-	return cred, at, ok
+	return asLocationCredentials(w, cred), at, true
 }
 
 // originKey is u's scheme, host and port, the default port of the scheme
