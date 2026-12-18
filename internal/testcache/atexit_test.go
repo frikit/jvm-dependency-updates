@@ -2209,3 +2209,75 @@ func TestRemoveOwnKeptHandedOver(t *testing.T) {
 		t.Error("removed a path the record handed over no longer lists")
 	}
 }
+
+// A cleanup that read a record's handed files before another claimed
+// (renamed, on Windows) the newest, and so took it for a stale one, finds
+// it gone once it holds the stale one: the record is contested, not
+// claimed, so that no cleanup works from the stale list (#165). A later
+// claim takes the newest.
+func TestClaimEntriesNewestClaimedMeanwhile(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	rec := filepath.Join(t.TempDir(), "rec")
+	gone, kept := t.TempDir(), t.TempDir()
+	stale := writeHanded(t, rec, handedFile+".claimed-1-1", time.Now().Add(-time.Hour), atExitEntry{Dir: gone, Pattern: "."}, atExitEntry{Dir: kept, Pattern: "."})
+	newest := writeHanded(t, rec, handedFile, time.Now().Add(-time.Minute), atExitEntry{Dir: kept, Pattern: "."})
+	// Read while the newest was being renamed: it sorted last.
+	seen := []string{stale, newest}
+	if err := os.Rename(newest, newest+".claimed-2-2"); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := claimEntries(seen); ok {
+		f.Close()
+		t.Fatal("claimed a record by its stale handed file while its newest was claimed meanwhile")
+	}
+	if files := entriesFiles(rec); len(files) != 2 {
+		t.Fatalf("entries files %v, want both still there", files)
+	}
+	f, ok := claimEntries(entriesFiles(rec))
+	if !ok {
+		t.Fatal("no claim once the record is let go")
+	}
+	defer f.Close()
+	if list, _ := readEntries(f); len(list) != 1 || list[0].Dir != kept {
+		t.Errorf("claimed with %v, want the newest list", list)
+	}
+}
+
+// Of two handed files written at once, the one not claimed is the newest:
+// handOver writes it last. One that cannot be read comes last.
+func TestNewestFirstTie(t *testing.T) {
+	rec := t.TempDir()
+	at := time.Now().Add(-time.Minute)
+	claimed := writeHanded(t, rec, handedFile+".claimed-1-1", at)
+	plain := writeHanded(t, rec, handedFile, at)
+	missing := filepath.Join(rec, handedFile+".claimed-3-3")
+	got := newestFirst([]string{missing, claimed, plain})
+	if want := []string{plain, claimed, missing}; !slices.Equal(got, want) {
+		t.Errorf("order %v, want %v", got, want)
+	}
+}
+
+// A removal that reports an error but leaves nothing behind is no failure:
+// the record goes, not handed over listing a path already gone (#165).
+func TestFailedRemovalGone(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	saved := removeAll
+	t.Cleanup(func() { removeAll = saved })
+	target := t.TempDir()
+	removeAll = func(p string) error {
+		os.RemoveAll(p)
+		return fmt.Errorf("reported anyway")
+	}
+	base := ownBase(t)
+	now := time.Now()
+	dead := writeRecord(t, filepath.Join(base, "dead"), atExitEntry{Dir: target, Pattern: "."})
+	os.Chtimes(dead, now.Add(-2*sweepGrace), now.Add(-2*sweepGrace))
+	sweep([]string{base}, "", now)
+	if exists(target) || exists(dead) {
+		t.Errorf("kept the path (%v) or the record (%v)", exists(target), exists(dead))
+	}
+}

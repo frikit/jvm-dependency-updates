@@ -696,9 +696,10 @@ func StopAtExit() {
 	atExit.w.Write([]byte(`{"Done":true}` + "\n"))
 	atExit.w.Close()
 	atExit.cmd.Wait()
-	// The child removed the record, unless it kept a path in use for a later
-	// sweep, but on Windows not the copy it ran, which Windows may hold a
-	// moment after the child has ended.
+	// The child removed the record, unless it kept a path for a later
+	// cleanup (one in use, or whose removal failed, #165), but on Windows
+	// not the copy it ran, which Windows may hold a moment after the child
+	// has ended.
 	if atExit.exe != "" {
 		for end := time.Now().Add(2 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 			if err := os.Remove(atExit.exe); err == nil || errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
@@ -1085,11 +1086,14 @@ func newestFirst(handed []string) []string {
 
 // claimEntries claims a record by its entries files, entries
 // (entriesFiles): the first, whose list counts, and then every other, a
-// stale handed file, which it removes (#165). When another cleanup holds
-// one, it lets go of what it claimed and reports false: that cleanup has
-// the record. On Windows the first then stays claimed but not held, for a
-// later cleanup to claim again. A record not handed over has one entries
-// file: only the first is claimed.
+// stale handed file, which it removes (#165). When one cannot be claimed,
+// held or gone, it lets go of what it claimed and reports false: another
+// cleanup has the record, or claimed (renamed, on Windows) one of its
+// files since entries was read, such as the newest, which this claim may
+// have taken for a stale one, and its order is out of date. On Windows
+// the first then stays claimed but not held, for a later cleanup to claim
+// again. A record not handed over has one entries file: only the first is
+// claimed.
 func claimEntries(entries []string) (*os.File, bool) {
 	f, ok := claimRecord(entries[0])
 	if !ok || !isHanded(entries[0]) {
@@ -1098,12 +1102,8 @@ func claimEntries(entries []string) (*os.File, bool) {
 	for _, stale := range entries[1:] {
 		g, ok := claimRecord(stale)
 		if !ok {
-			if present(stale) {
-				f.Close()
-				return nil, false
-			}
-			// Gone meanwhile: removed by a cleanup that had the record.
-			continue
+			f.Close()
+			return nil, false
 		}
 		// Windows removes a file only once it is closed.
 		os.Remove(g.Name())
@@ -1162,8 +1162,10 @@ var handedWait = 5 * time.Second
 // listing only what it keeps (handOver, #156): a match removed now and made
 // again later is not its. What it keeps includes a match whose removal
 // failed (removePass), which a later cleanup then tries again (#165): one
-// that can never be removed keeps its record, tried by every cleanup that
-// ends. A record a sweep claims is of a test process
+// that can never be removed keeps its record, and that of every other test
+// process that registered it, with no age limit, each claimed and tried
+// again by every cleanup that ends; removed by hand, the next cleanup
+// removes the records. A record a sweep claims is of a test process
 // that has ended, and its child has ended or is between passes (handOver).
 func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (contested bool) {
 	type claim struct {

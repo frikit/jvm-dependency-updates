@@ -111,8 +111,14 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   process's paths hands its record over the same way when it keeps some
   of them. A path whose removal fails (on Windows, a file another process
   still holds open) is kept the same way, so a later cleanup tries it
-  again; one that can never be removed is tried by every cleanup that
-  ends. A registration waits for a removal of a
+  again. This has two costs. When a removal fails after the tests have
+  run, the child tries it again for those two seconds, and the test
+  process waits for its child before it exits. A path that can never be
+  removed (say a folder made read-only) leaves one handed-over record for
+  each test process that registered it, with no age limit, and every
+  cleanup that ends claims each of them and tries the path again: delete
+  such a path by hand, and the next cleanup removes the records. A
+  registration waits for a removal of a
   path it may overlap that
   is under way (up to two minutes, once each: a suspended run's removal is
   then reported as an error), and for no other. In one folder, two
