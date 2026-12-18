@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -363,5 +364,56 @@ func TestMavenPOMPropertiesJVMOptions(t *testing.T) {
 		if defined, _ := mavenPOMDefines(opts, env); tc.want != "" && !defined["os.arch"] {
 			t.Errorf("%s: defined %v", tc.name, defined)
 		}
+	}
+}
+
+// Maven before 3.10 fills an unprefixed placeholder from an environment
+// variable after the system properties, so a variable named version wins
+// over the POM's ${version}: jvmup leaves it unresolved. Maven 3.10 and 4
+// take no environment variable (checked with Maven 3.8.8, 3.9.16, 3.10.3
+// and 4.0.0-rc-7, #155). On Windows Maven keeps the names in upper case.
+func TestRelocationMavenEnvironment(t *testing.T) {
+	isolateMaven(t)
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("version", "fromenv")
+	t.Setenv("groupId", "fromenv")
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		pomPath("ver", "1"):  pom("ver", "1", "", "", "new-${version}"),
+		pomPath("pver", "1"): pom("pver", "1", "", "", "new-${project.version}"),
+		pomPath("art", "1"):  pom("art", "1", "", "", "new-${artifactId}"),
+	})
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	shadowed := runtime.GOOS != "windows"
+	for _, tc := range []struct {
+		tool, version, artifact string
+		want                    string // "" when unresolved
+	}{
+		{"maven", "3.8.8", "ver", map[bool]string{true: "", false: "1"}[shadowed]},
+		{"maven", "3.9.16", "ver", map[bool]string{true: "", false: "1"}[shadowed]},
+		{"maven", "", "ver", map[bool]string{true: "", false: "1"}[shadowed]},
+		{"maven", "3.10.3", "ver", "1"},
+		{"maven", "4.0.0-rc-7", "ver", "1"},
+		{"maven", "3.9.16", "pver", "1"},
+		{"maven", "3.9.16", "art", "art"},
+		{"gradle", "", "ver", "1"},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, ProjectDir: t.TempDir()})
+		var want *Relocation
+		if tc.want != "" {
+			want = &Relocation{"g", "new-" + tc.want, "1"}
+		}
+		got, err := c.Relocation(t.Context(), a, "g", tc.artifact, "1")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s %q %s: got %+v, %v; want %+v", tc.tool, tc.version, tc.artifact, got, err, want)
+		}
+	}
+	env := mavenEnv{goos: "windows", getenv: func(k string) string { return "x" }}
+	if got := mavenPOMEnv(Options{Tool: "maven"}, env); got != nil {
+		t.Errorf("Windows: %v", got)
+	}
+	env.goos = "linux"
+	if got := mavenPOMEnv(Options{Tool: "maven"}, env); len(got) != len(pomFields) {
+		t.Errorf("linux: %v", got)
 	}
 }

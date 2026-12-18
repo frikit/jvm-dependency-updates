@@ -398,12 +398,15 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 //   - in a Maven build, the system properties of Maven's JVM that jvmup
 //     knows, as far as Maven 3.10 and 4 use them in a dependency's POM
 //     (mavenPOMProperties);
+//   - in a build with Maven before 3.10, the environment variables
+//     (mavenPOMEnv);
 //   - the unprefixed groupId, artifactId, version, packaging and
 //     parent.groupId, .artifactId and .version.
 //
-// A -D option whose value jvmup does not take (safePOMProperty) leaves the
-// reference unresolved where Maven would take it: in Maven 3.8.5 and 3.8.6
-// before the properties, in Maven before 3.10 before the unprefixed names.
+// A -D option whose value jvmup does not take (safePOMProperty), or an
+// environment variable, leaves the reference unresolved where Maven would
+// take it: in Maven 3.8.5 and 3.8.6 before the properties, in Maven before
+// 3.10 before the unprefixed names.
 //
 // coursier and Gradle fill the requested POM's own coordinates first, over
 // any property of the same name: groupId, artifactId and version, also
@@ -548,7 +551,7 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 		if v, ok := system[name]; ok {
 			return v, true
 		}
-		if shadowsFields && c.settings.pomDefines[name] {
+		if shadowsFields && (c.settings.pomDefines[name] || c.settings.pomEnv[name]) {
 			return "", false
 		}
 		if v := field(name); v != "" {
@@ -726,6 +729,31 @@ func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool)
 		defined[k], user[k] = true, true
 	}
 	return defined, user
+}
+
+// pomFields are the unprefixed names Maven fills from the requested POM
+// itself, after the properties and system properties.
+var pomFields = []string{"groupId", "artifactId", "version", "packaging", "parent.groupId", "parent.artifactId", "parent.version"}
+
+// mavenPOMEnv returns the names of pomFields that are environment variables
+// of a Maven build. Maven before 3.10 fills an unprefixed placeholder from
+// the environment variable of that name after the system properties, so
+// such a variable wins over the POM's own ${version} (checked with Maven
+// 3.8.8 and 3.9.16; 3.10.3 and 4.0.0-rc-7 take no environment variable,
+// #155). Only the names are kept, never the values. On Windows Maven
+// keeps the names in upper case, which none of these is: nil, as when the
+// build is not a Maven build.
+func mavenPOMEnv(opts Options, env mavenEnv) map[string]bool {
+	if opts.Tool != "maven" || env.goos == "windows" {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, name := range pomFields {
+		if env.getenv(name) != "" {
+			names[name] = true
+		}
+	}
+	return names
 }
 
 // versionSyntax is what a Maven or Scala version looks like: 3.9.0,
