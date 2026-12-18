@@ -2000,6 +2000,19 @@ jvmup does too:
   below then change nothing. When Wagon cannot load, the native
   transport sends, and the options below apply (see
   [the transport Maven uses](#the-transport-maven-uses)).
+* Wagon sends the repository's user and password (from a `settings.xml`
+  server or the URL's userinfo) only after a 401 that asks for Basic, for
+  each file: every lookup goes first without them, and with the server's
+  headers. It sends none when the username or the password is empty
+  (the native transport sends a username alone). A server's
+  `<configuration><httpConfiguration>` with `<usePreemptive>true</usePreemptive>`
+  in `<all>` or in `<get>` sends them with the first request, but only
+  when the other of the two is not there (even an empty `<all/>`), as
+  Wagon merges them; the native transport ignores it. jvmup does the
+  same (observed with Maven 3.8.8, 3.9.16 with
+  `maven.resolver.transport=wagon`, and 3.10.3 and 4.0.0-rc-7 for a
+  repository whose URL has a query, which they read with Wagon; source:
+  wagon-http-shared 3.5.3).
 * `credentialEncoding` (`aether.connector.http.credentialEncoding` in
   Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10; with
   `.<repository ID>` added for one repository, which wins) sets the
@@ -2333,7 +2346,7 @@ wire):
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
 | Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
 | Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401 |
-| Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
+| Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are, after the 401; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |

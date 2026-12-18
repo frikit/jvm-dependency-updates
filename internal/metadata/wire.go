@@ -130,6 +130,13 @@ type wire struct {
 	// jvmup follows 9.
 	maxRedirects    int
 	limitsRedirects bool
+	// wagonAuth says that the tool is Maven's Wagon, whose Apache
+	// HttpClient answers a 401 that asks for Basic authentication and
+	// sends no Basic authentication before it, for each file (its
+	// credentials only with a username and a password), unless the
+	// server's <httpConfiguration> asks for usePreemptive
+	// (server.wagonPreemptive) (#167).
+	wagonAuth bool
 }
 
 // challengeReader is how a tool reads the challenges of a 401 or a 407
@@ -321,8 +328,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		}
 		if toolVersion != "" && version.Compare(toolVersion, "3.9.0") < 0 {
 			// Maven 3.8 (Wagon): UTF-8 to the repository, US-ASCII to the
-			// proxy, userinfo as written (observed with 3.8.8).
+			// proxy, userinfo as written (observed with 3.8.8), after a 401
+			// that its Apache HttpClient reads as asking for Basic.
 			w.basic, w.proxy, w.userinfo = utf8Bytes, asciiBytes, userinfoRaw
+			w.wagonAuth, w.reader = true, readHTTPClient
 		} else {
 			// Maven 3.9 and later: maven-resolver's credentialEncoding,
 			// ISO-8859-1 by default (observed with 3.9.11 and 3.10.3), and
@@ -505,7 +514,8 @@ type mavenWire struct {
 // (observed with Maven 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3):
 //
 //   - Wagon (maven.resolver.transport=wagon, unless Wagon cannot load:
-//     mavenTransportOf) sends as Maven 3.8 does.
+//     mavenTransportOf) sends as Maven 3.8 does, Basic authentication
+//     after the 401 (wagonAuth).
 //   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver
 //     1.9; aether.transport.http.* in 3.10, resolver 2), for the
 //     repository (with the suffix .<id>) or for all, sets the charset of
@@ -522,9 +532,7 @@ func (w wire) forRepo(id string) wire {
 		// Wagon keeps no Location's userinfo beyond the lookup (observed
 		// with Maven 3.8.8).
 		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
-		// Of Maven 3.10, for a URL with a query, it goes after a 401
-		// (observed with 3.10.3) (#175).
-		w.userinfoAfterBasic = m.version != "" && version.Compare(m.version, "3.10.0") >= 0
+		w.wagonAuth = true
 		return w
 	}
 	if m.jdk {

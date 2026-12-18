@@ -23,7 +23,7 @@ func TestSentBasicIsMasked(t *testing.T) {
 		auth = append(auth, r.Header.Values("Authorization")...)
 		mu.Unlock()
 		if r.Header.Get("Authorization") == "" {
-			// Maven 3.9 and 3.10 answer it (#175).
+			// Maven 3.9 and 3.10 answer it (#175), and Maven's Wagon (#167).
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return

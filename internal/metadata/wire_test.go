@@ -105,7 +105,7 @@ func TestCredentialsOnTheWire(t *testing.T) {
 		mu.Unlock()
 		// Only the UTF-8 password is right.
 		if len(auth) == 0 || auth[0] != "Basic "+base64.StdEncoding.EncodeToString([]byte("u:"+pass)) {
-			// Maven 3.9 and later answer it (#175).
+			// Maven 3.9 and later answer it (#175), and Wagon (#167).
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -326,7 +326,7 @@ func TestMavenResolverOptionsFromSettingsProfiles(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			// Maven 3.9 and 3.10 send them after a 401 that asks for Basic
-			// authentication (#175).
+			// authentication (#175), and so does Wagon (#167).
 			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
 			s.setChallenge(`Basic realm="r"`)
 			u, _ := url.Parse(s.URL)
@@ -661,11 +661,13 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{after401: true, name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{after401: true, name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
 		{after401: true, name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
-		{name: "Maven 3.9.11 with Wagon", tool: "maven", version: "3.9.11", project: wagon, want: []string{raw}},
+		// Wagon sends userinfo after the 401 too (observed with Maven 3.8.8
+		// and 3.9.16 with Wagon) (#167).
+		{after401: true, name: "Maven 3.9.11 with Wagon", tool: "maven", version: "3.9.11", project: wagon, want: []string{raw}},
 		// The native transport reads it then, and waits for the 401 too.
 		{after401: true, name: "Maven 3.9.16 with Wagon that cannot load", tool: "maven", version: "3.9.16",
 			project: map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=\n"}, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
-		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
+		{after401: true, name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
 		{name: "Mill", tool: "mill", version: "1.4.1", want: []string{raw}},
 		{name: "scala-cli", tool: "scala-cli", want: []string{raw}},
 		{name: "Bazel", tool: "bazel", want: []string{raw}},
@@ -986,7 +988,8 @@ func TestRawUserinfo(t *testing.T) {
 
 // A settings.xml mirror whose URL has both userinfo and a query: Maven
 // 3.10.3 puts the path after the query, and sends the userinfo still
-// (#46), after a 401 that asks for Basic authentication (#175).
+// (#46), with Wagon, after a 401 that asks for Basic authentication (#167,
+// #175).
 func TestMirrorUserinfoWithQuery(t *testing.T) {
 	srv, seen := wireRepo(t, `Basic realm="r"`, "none")
 	mirror := strings.Replace(srv.URL, "://", "://u:p@", 1) + "/m2?x=1"

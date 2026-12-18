@@ -1536,6 +1536,29 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
 	}
+	// JVMUP_REPO_<ID>_* are jvmup's own credentials, not Maven's: they go
+	// with the first request, as for every tool (repoCredentials), so a
+	// repository that answers without them with no challenge still gets
+	// them.
+	if w.wagonAuth && cred.Username != "" && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+		// Wagon puts a server's username and password in its credentials
+		// only when neither is empty (AbstractHttpClientWagon in
+		// wagon-http-shared 3.5.3), and answers a 401 with them, for each
+		// file: the first request goes without, the server's headers on it
+		// (observed with Maven 3.8.8, 3.9.16 with
+		// maven.resolver.transport=wagon, and 3.10.3 and 4.0.0-rc-7 for a
+		// repository whose URL has a query; also for userinfo, and an
+		// empty password is never sent) (#167).
+		switch {
+		case cred.Password == "":
+			if note == "" {
+				note = "the username from " + cred.source + " was not sent: Maven's Wagon sends a username only with a password"
+			}
+			cred.Username = ""
+		case !cred.wagonPreemptive():
+			cred.afterBasic, cred.headersFirst = true, true
+		}
+	}
 	if w.maven != nil && w.maven.jdk {
 		// One request of the JDK's HttpClient: its attempts count together
 		// (jdkAttempts).

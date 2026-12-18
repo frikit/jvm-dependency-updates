@@ -29,11 +29,11 @@ type server struct {
 	// server, which Maven sends with each request to the repository with
 	// this ID; expand turns them into headers.
 	HTTPHeaders []headerProperty `xml:"configuration>httpHeaders>property"`
-	// WagonAll and WagonGet are the headers of Wagon's legacy
-	// <httpConfiguration> for all requests and for GET requests, which
-	// only the Wagon transport sends (see mavenSession).
-	WagonAll []headerProperty `xml:"configuration>httpConfiguration>all>headers>property"`
-	WagonGet []headerProperty `xml:"configuration>httpConfiguration>get>headers>property"`
+	// WagonAll and WagonGet are Wagon's legacy <httpConfiguration> for
+	// all requests and for GET requests, which only the Wagon transport
+	// reads (see mavenSession and wagonPreemptive).
+	WagonAll *wagonMethod `xml:"configuration>httpConfiguration>all"`
+	WagonGet *wagonMethod `xml:"configuration>httpConfiguration>get"`
 	// RepositoryOrigins are the origins Maven 3.10 binds the server's
 	// credentials to, besides those of its repositories and mirrors.
 	RepositoryOrigins []string `xml:"repositoryOrigins>repositoryOrigin"`
@@ -127,6 +127,43 @@ type headerProperty struct {
 	Value string `xml:"value"`
 }
 
+// wagonMethod is an <all> or <get> of Wagon's <httpConfiguration>.
+type wagonMethod struct {
+	Headers       []headerProperty `xml:"headers>property"`
+	UsePreemptive string           `xml:"usePreemptive"`
+}
+
+func (m *wagonMethod) headers() []headerProperty {
+	if m == nil {
+		return nil
+	}
+	return m.Headers
+}
+
+// wagonPreemptive reports whether Wagon sends the server's Basic
+// authentication with the first request to the repository, before a 401
+// (usePreemptive). Wagon reads it from <get> merged over <all>
+// (HttpConfiguration.getMethodConfiguration and ConfigurationUtils.merge
+// in wagon-http-shared 3.5.3), and the merge keeps it only when one of
+// the two is there: with both, even an empty <all/>, it is off (observed
+// with Maven 3.8.8: usePreemptive in <all> or in <get> alone sends Basic
+// first, true in any case; <all/> or <all> with headers next to <get>
+// with usePreemptive, or <all> with it next to a <get>, does not) (#167).
+func (c server) wagonPreemptive() bool {
+	var m *wagonMethod
+	switch {
+	case c.WagonAll != nil && c.WagonGet != nil:
+		return false
+	case c.WagonAll != nil:
+		m = c.WagonAll
+	case c.WagonGet != nil:
+		m = c.WagonGet
+	default:
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(m.UsePreemptive), "true")
+}
+
 // expand expands ${env.X} and ${user.home} in a settings.xml server as
 // Maven does, recording the first expression it could not expand, and sets
 // its headers from <httpHeaders>. Maven trims names and values (its XML
@@ -138,7 +175,7 @@ type headerProperty struct {
 func (c *server) expand(home string) {
 	c.unresolved = interpolate(home, &c.ID, &c.Username, &c.Password)
 	var names, values []*string
-	for _, list := range [][]headerProperty{c.HTTPHeaders, c.WagonAll, c.WagonGet} {
+	for _, list := range [][]headerProperty{c.HTTPHeaders, c.WagonAll.headers(), c.WagonGet.headers()} {
 		for i := range list {
 			names, values = append(names, &list[i].Name), append(values, &list[i].Value)
 		}
@@ -154,8 +191,8 @@ func (c *server) expand(home string) {
 		interpolate(home, &c.RepositoryOrigins[i])
 	}
 	c.headers = headerMap(c.HTTPHeaders)
-	c.wagonHeaders = headerMap(c.WagonAll)
-	if get := headerMap(c.WagonGet); get != nil {
+	c.wagonHeaders = headerMap(c.WagonAll.headers())
+	if get := headerMap(c.WagonGet.headers()); get != nil {
 		if c.wagonHeaders == nil {
 			c.wagonHeaders = map[string]string{}
 		}
