@@ -39,6 +39,10 @@ type proxyDef struct {
 	// nonProxyMatch, when set, decides in place of nonProxy which hosts
 	// go direct (leiningenNonProxy).
 	nonProxyMatch func(host string) bool
+	// unreadNonProxy, when set, names the hosts entries jvmup cannot
+	// read, masked: a host they may send direct may not get a plain http
+	// request with repository credentials through this proxy (#183).
+	unreadNonProxy string
 	// err, when set, is why the JVM cannot use the proxy (a port out of
 	// range): its proxy selector throws, so every request it would carry
 	// fails, and jvmup's fail too.
@@ -470,7 +474,13 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	// Native images (bleep, scala-cli's launcher, JBang's native binary) do
 	// not read JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
 	// property in it is ignored, in JAVA_OPTS read; JBang below).
-	native := tool == "jbang" && jbangNative(getenv, home, runtime.GOOS, runtime.GOARCH)
+	jbang, jbangVersion := jbangJVM, ""
+	if tool == "jbang" {
+		jbang, jbangVersion = jbangRuntime(getenv, runtime.GOOS, runtime.GOARCH)
+	}
+	// When jvmup cannot tell whether JBang runs natively, the JVM's
+	// sources, which include JBANG_JAVA_OPTIONS, are read (settings warns).
+	native := jbang == jbangNative
 	if tool != "pants" && tool != "bleep" && tool != "scala-cli" && !native {
 		env("JAVA_TOOL_OPTIONS")
 	}
@@ -660,7 +670,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	case "jbang", "kotlin":
 		if native {
 			// JBang's native binary (JBANG_USE_NATIVE=true with the binary
-			// installed, readJBangNative) runs without a java launcher: of
+			// installed, readJBangRuntime) runs without a java launcher: of
 			// all the JVM's variables it reads only JBANG_JAVA_OPTIONS,
 			// itself, once it starts (jbangNativeOptions). A -Duser.name
 			// set that way comes too late for the SOCKS user, which stays
@@ -668,7 +678,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			// macOS through logging SOCKS proxies: JAVA_TOOL_OPTIONS,
 			// JDK_JAVA_OPTIONS and _JAVA_OPTIONS were not used, a word in
 			// quotes was skipped and \v split words (#183).
-			addJVMProperties(props, jbangNativeOptions(getenv("JBANG_JAVA_OPTIONS")), "JBANG_JAVA_OPTIONS")
+			if jbangVersion == "" || version.Compare(jbangVersion, "0.140.0") >= 0 {
+				addJVMProperties(props, jbangNativeOptions(getenv("JBANG_JAVA_OPTIONS")), "JBANG_JAVA_OPTIONS")
+			}
 			delete(props, "user.name")
 			break
 		}

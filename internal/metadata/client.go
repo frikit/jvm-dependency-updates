@@ -610,6 +610,22 @@ func (r routing) transport(rt route) *http.Transport {
 	return t.(*http.Transport)
 }
 
+// carriesCredentials reports whether req carries repository credentials:
+// an Authorization header, or a header of the credentials it was sent
+// with.
+func carriesCredentials(req *http.Request) bool {
+	if req.Header.Get("Authorization") != "" {
+		return true
+	}
+	cred, _ := req.Context().Value(sentKey{}).(server)
+	for name := range cred.headers {
+		if req.Header.Get(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // restoreStatus gives a 300 that went on as a 302 its own code again.
 func restoreStatus(resp *http.Response) {
 	restoreUseProxy(resp)
@@ -643,6 +659,15 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
 	r.t = r.transport(rt)
 	d := rt.http
+	// A guess on the route sends no repository credentials in the clear
+	// through a proxy the build tool may not use for this host (#183).
+	if d != nil && d.unreadNonProxy != "" && strings.EqualFold(req.URL.Scheme, "http") && carriesCredentials(req) {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, errors.New("jvmup cannot tell whether Leiningen sends " + req.URL.Hostname() + " direct or through " +
+			d.source + " (" + d.unreadNonProxy + " uses regular expression syntax jvmup cannot read), so it sends this repository's credentials through no proxy")
+	}
 	if d == nil || d.proxy.User == nil && d.answer == nil {
 		return r.base(req)
 	}

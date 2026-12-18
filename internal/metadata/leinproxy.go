@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // leiningenProxy is the HTTP proxy Leiningen (2.13.1) takes from
@@ -59,7 +61,7 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 	// host (observed with no_proxy naming that host): no host bypasses
 	// that error.
 	case bad != "":
-		d.err = "Leiningen cannot read " + strconv.Quote(bad) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
+		d.err = "Leiningen cannot read " + strconv.Quote(redact.URL(bad)) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
 		d.nonProxyMatch = nil
 	case !good:
 		d.err = "Leiningen cannot read http_proxy as a URL, so it stops"
@@ -81,11 +83,16 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 			d.proxy.User = url.UserPassword(parts[0], pass)
 		}
 	}
-	if d.nonProxyMatch != nil {
+	if d.nonProxyMatch != nil && len(unread) > 0 {
+		var quoted []string
 		for _, e := range unread {
-			warnings = append(warnings, leiningenNonProxySource(getenv)+" entry "+strconv.Quote(e)+
-				" uses regular expression syntax jvmup cannot read (Java's lookaround, backreferences, possessive quantifiers and the like): jvmup sends no host direct for it, while Leiningen may, or may stop if Java cannot read it either")
+			// An entry may hold a URL with credentials.
+			q := strconv.Quote(redact.URL(e))
+			quoted = append(quoted, q)
+			warnings = append(warnings, leiningenNonProxySource(getenv)+" entry "+q+
+				" uses regular expression syntax jvmup cannot read (Java's lookaround, backreferences, possessive quantifiers and the like): jvmup sends no host direct for it, while Leiningen may; a lookup through http_proxy that would send a plain http repository's credentials fails instead")
 		}
+		d.unreadNonProxy = leiningenNonProxySource(getenv) + " entry " + strings.Join(quoted, ", ")
 	}
 	return d, warnings, true
 }
@@ -102,14 +109,12 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 // Go's syntax stands in for Java's, which has more: Leiningen reads
 // lookaround, backreferences and possessive quantifiers, and sends the
 // hosts they match direct (observed with Leiningen 2.13.1). bad is the
-// first entry, as written, that Java cannot read either, which stops
-// Leiningen (observed with an unclosed "("): one that Go finds unbalanced
-// in its parentheses or brackets, or ending in a backslash (javaRegexError).
-// Any other entry Go cannot read is in unread, as written, and matches no
-// host: jvmup cannot tell which hosts Leiningen sends direct for it, or
-// whether Java reads it at all (Go's errors for \1, \p{Lower} or x{1001}
-// are Java's for \i, \p{Foo} or a{2,1}; compared with JDK 21's
-// java.util.regex) (#183).
+// first entry, as written, that Java cannot read, which stops Leiningen
+// (observed with "(", "{x}" and "a{"): one javaRegexRejects finds, or
+// that Go finds unbalanced in its parentheses or brackets, or ending in a
+// backslash (javaRegexError). Any other entry Go cannot read is in unread,
+// as written, and matches no host: jvmup cannot tell which hosts Leiningen
+// sends direct for it (#183).
 func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string, unread []string) {
 	// Each entry as written, with the parts maven-resolver reads of it.
 	type entry struct {
@@ -132,15 +137,20 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 			if p == "" {
 				continue
 			}
-			// The entry is read alone: in the group it is matched in, "a)(b"
-			// would read.
+			// The entry is read alone, and matched as Go prints what it
+			// read: in a group around it "a)(b" would read, and a \Q
+			// without \E would quote the group's end.
 			expr := strings.NewReplacer(".", `\.`, "*", ".*").Replace(p)
-			_, err := syntax.Parse(expr, syntax.Perl)
+			parsed, err := syntax.Parse(expr, syntax.Perl|syntax.FoldCase)
 			var re *regexp.Regexp
 			if err == nil {
-				re, err = regexp.Compile(`(?i)^(?:` + expr + `)$`)
+				re, err = regexp.Compile(`^(?:` + parsed.String() + `)$`)
 			}
 			switch {
+			case javaRegexRejects(expr):
+				if bad == "" {
+					bad = e.written
+				}
 			case err == nil:
 				patterns = append(patterns, re)
 			case javaRegexError(err):

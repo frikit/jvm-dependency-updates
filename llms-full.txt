@@ -4973,14 +4973,18 @@ use:
     The native binary reads none of the JVM's variables, not even
     `JAVA_TOOL_OPTIONS`: only `JBANG_JAVA_OPTIONS`, itself, split at
     white space (space, tab, line breaks, `\v`, `\f`) with quotes kept,
-    each word that starts with `-D` (JBang 0.140.0 and later). A
+    each word that starts with `-D` (JBang 0.140.0 and later; an earlier
+    binary reads none, and scripts before 0.133.0 never run it). A
     `-Duser.name` there does not change the SOCKS user, which stays the
-    login name. jvmup follows the `jbang` on `PATH` (symbolic links
-    resolved, then `$JBANG_DIR/bin`, `~/.jbang/bin`, when neither the
-    binary nor `jbang.jar` is beside it) and reads the options as the
-    binary does; without a `jbang` on `PATH` it takes the JVM (observed
-    with JBang 0.145.0's macOS binary through logging SOCKS proxies; the
-    Windows names from `jbang.cmd` and `jbang.ps1`);
+    login name. jvmup follows the `jbang` on `PATH`, symbolic links
+    resolved: with the binary beside it, jvmup reads the options as the
+    binary does (its version from `version.txt` or `jbang.jar`'s
+    manifest), and with only `jbang.jar` beside it, as the JVM does. When
+    it cannot tell, with no `jbang` on `PATH` or one with neither beside
+    it (a version manager's shim), it reads the JVM's sources, which
+    include `JBANG_JAVA_OPTIONS`, so neither proxy is lost, and warns
+    (the binary observed with JBang 0.145.0 for macOS through logging
+    SOCKS proxies; the Windows names from `jbang.cmd` and `jbang.ps1`);
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
@@ -5015,14 +5019,21 @@ use:
     Leiningen also reads what Go's `regexp` cannot: lookaround,
     backreferences, possessive quantifiers (observed: `(?=repo)…`,
     `r(e)p(o).cl\2jars.org` and `…or?+g` sent those hosts direct).
-    jvmup fails every lookup only for an entry whose parentheses or
-    brackets do not close, or that ends in a backslash, which Java
-    cannot read either. Any other entry it cannot read matches no host,
-    so the hosts it may name go through the proxy (and with them a plain
-    `http` repository's credentials), and a warning quotes it: Leiningen may send them direct, or, if Java cannot read the
-    entry either (`\i`, `\p{Foo}`), stop. The reverse case is not
-    caught: an entry such as `{x}` or `a{`, which Go reads as text,
-    stops Leiningen ("Illegal repetition"), while jvmup goes on. A proxy Leiningen cannot connect to (two `@`, a
+    jvmup fails every lookup for an entry Java rejects as far as it can
+    tell without Java: parentheses or brackets that do not close (Java's
+    classes nest), a stray `)`, a trailing backslash, an escape Java
+    gives no meaning (`\i`) or that lacks what must follow it (`\x4`),
+    and a `{` that is no `{n}`, `{n,}` or `{n,m}` with n up to m (`{x}`,
+    `a{`, `a{2,1}`; observed: `{x}` and `a{` stop Leiningen with "Illegal
+    repetition"; the rest checked with JDK 21's `java.util.regex`). Any
+    other entry Go cannot read matches no host, so the hosts it may name
+    go through the proxy, and a warning quotes it, with any credentials
+    in it masked: Leiningen may send them direct, or stop if Java cannot
+    read it either (`\p{Foo}`). jvmup sends no repository credentials on
+    that guess: while such an entry is set, a lookup of a plain `http`
+    repository that would send its credentials through the proxy fails
+    and names the entry; lookups without credentials, and `https` ones,
+    whose credentials only the repository sees, go on. A proxy Leiningen cannot connect to (two `@`, a
     `file:` URL, port 0 or out of range) fails only the lookups that go
     through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
     through a logging proxy, and read in `leiningen.core.classpath` and

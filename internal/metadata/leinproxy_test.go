@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -365,13 +366,20 @@ func TestLeiningenNonProxyJavaSyntax(t *testing.T) {
 		{`\h`, unread},
 		{"(?u)a", unread},
 		{"x{1001}", unread},
-		// Java cannot read these either, but Go's error does not tell.
-		{`\i`, unread},
+		// Java cannot read these either: javaRegexRejects tells.
+		{`\i`, stop},
+		{"a{2,1}", stop},
+		{"(?=a", stop},
+		{"{x}", stop},
+		{"a{", stop},
+		{"[[a]", stop},
+		{`\x4`, stop},
+		// Java reads it; so does Go, which quotes the rest.
+		{`\Qlocalhost`, read},
+		// Java cannot read these either, but jvmup cannot tell.
 		{`\p{Foo}`, unread},
 		{"(?q)a", unread},
-		{"a{2,1}", unread},
 		{"[z-a]", unread},
-		{"(?=a", unread},
 	} {
 		for _, name := range []string{"no_proxy", "http_no_proxy"} {
 			if name == "no_proxy" && strings.Contains(tc.entry, ",") {
@@ -396,11 +404,11 @@ func TestLeiningenNonProxyJavaSyntax(t *testing.T) {
 }
 
 // An entry jvmup cannot read matches no host, while the others still
-// send theirs direct; one warning names each such entry, as written, and
-// its variable. An entry that stops Leiningen fails the lookups instead,
-// with no warning (#183).
+// send theirs direct; one warning names each such entry, as written but
+// with any credentials in it masked, and its variable. An entry that
+// stops Leiningen fails the lookups instead, with no warning (#183).
 func TestLeiningenUnreadNonProxy(t *testing.T) {
-	env := map[string]string{"http_proxy": "http://proxy.example:3128", "no_proxy": "(?=repo)repo.example.test,other.test,(?=repo)repo.example.test"}
+	env := map[string]string{"http_proxy": "http://proxy.example:3128", "no_proxy": "(?=repo)repo.example.test,other.test,(?=repo)repo.example.test,http://user:pa++word@cred.example.test:3128"}
 	getenv := func(n string) string { return env[n] }
 	d, warnings, ok := leiningenProxy(getenv)
 	if !ok || d.err != "" {
@@ -409,32 +417,67 @@ func TestLeiningenUnreadNonProxy(t *testing.T) {
 	if d.nonProxyMatch("repo.example.test") || !d.nonProxyMatch("x.other.test") {
 		t.Error("want repo.example.test through the proxy and x.other.test direct")
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], `no_proxy entry "(?=repo)repo.example.test"`) {
+	if len(warnings) != 2 || !strings.Contains(warnings[0], `no_proxy entry "(?=repo)repo.example.test"`) ||
+		!strings.Contains(warnings[1], `no_proxy entry "http://cred.example.test:3128"`) {
 		t.Errorf("warnings %q", warnings)
+	}
+	if all := strings.Join(warnings, "\n") + d.unreadNonProxy; strings.Contains(all, "pa++word") || !strings.Contains(d.unreadNonProxy, "(?=repo)") {
+		t.Errorf("warnings %q, unread %q", warnings, d.unreadNonProxy)
 	}
 	env["http_no_proxy"] = `\h|(`
 	d, warnings, _ = leiningenProxy(getenv)
 	if d.err == "" || warnings != nil {
 		t.Errorf("error %q, warnings %q, want Leiningen stopped", d.err, warnings)
 	}
+	// Credentials in an entry that stops Leiningen are masked too.
+	env["http_no_proxy"] = "http://user:pa++word@cred.example.test:3128/("
+	if d, _, _ = leiningenProxy(getenv); d.err == "" || strings.Contains(d.err, "pa++word") {
+		t.Errorf("error %q", d.err)
+	}
 }
 
-// The warning reaches the client's warnings, and a lookup goes through
-// http_proxy for the host the unread entry would name (#183).
+// For a host only an unread entry may send direct, a lookup goes on
+// through http_proxy without credentials, with the warning in the
+// client's warnings; one that would send a plain http repository's
+// credentials through it fails with the reason, and the proxy never sees
+// them (#183).
 func TestLeiningenUnreadNonProxyLookup(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("LEIN_JVM_OPTS", "")
 	t.Setenv("http_no_proxy", "")
-	p, seen := proxyServer(t, http.StatusOK)
+	var mu sync.Mutex
+	var seen []string
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.String()+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") == "" && strings.Contains(r.URL.Path, "/private/") {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(p.Close)
 	t.Setenv("http_proxy", p.URL)
 	t.Setenv("no_proxy", "(?=repo)repo.example.invalid")
+	t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "secret-pw")
 	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "leiningen"})
-	if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", "a"); err != nil {
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "open", URL: "http://repo.example.invalid/public/"}, "g", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if len(*seen) != 1 {
-		t.Errorf("proxy saw %q", *seen)
+	_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/private/"}, "g", "a")
+	if err == nil || !strings.Contains(err.Error(), "jvmup cannot tell whether Leiningen sends repo.example.invalid direct or through http_proxy") {
+		t.Errorf("error %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// Whether the first request goes without them depends on how jvmup
+	// sends these credentials; none reach the proxy.
+	if len(seen) == 0 || !strings.Contains(seen[0], "/public/") || strings.Contains(strings.Join(seen, "\n"), "Basic") {
+		t.Errorf("proxy saw %q, want the public lookup and no credentials", seen)
 	}
 	if w := strings.Join(c.Warnings(), "\n"); !strings.Contains(w, `no_proxy entry "(?=repo)repo.example.invalid" uses regular expression syntax jvmup cannot read`) {
 		t.Errorf("warnings %q", w)
