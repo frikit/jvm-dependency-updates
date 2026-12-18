@@ -251,7 +251,7 @@ func TestLibYAML(t *testing.T) {
 		})
 	}
 	// An explicit key that is not a scalar is not supported.
-	for _, in := range []string{"[?[a]]\n", "[? {a: b}: x]\n"} {
+	for _, in := range []string{"[?[a]]\n", "[? {a: b}: x]\n", "{? [a]: x}\n", "{?{a: b}}\n"} {
 		_, err := ParseWith([]byte(in), Options{LibYAML: true})
 		var e *Error
 		if !errors.As(err, &e) || !e.Unsupported() {
@@ -314,6 +314,11 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 		{"NEL in a literal scalar", "a: |\n  x\u0085  y\n", `{a@1="x\ny\n"@1}`},
 		{"LS in a literal scalar", "a: |\n  x\u2028  y\u2028", `{a@1="x\u2028y\u2028"@1}`},
 		{"LS in a folded scalar", "a: >\n  x\u2028  y\n", `{a@1="x\u2028y\n"@1}`},
+		{"blank LS line in a folded scalar", "- >-\n  x\n\u2028  y\n", `["x\u2028y"@1]`},
+		{"blank PS line in a literal scalar", "- |-\n  x\n\u2029  y\n", `["x\n\u2029y"@1]`},
+		{"blank lines before a folded scalar", "- >-\n\n  x\n  y\n", `["\nx y"@1]`},
+		{"more indented after a blank line", "- >-\n  x\n\n    y\n  z\n", `["x\n\n  y\nz"@1]`},
+		{"quote after an explicit key's '?'", "{r: [s], ?\"a # b\": x}\n", `{r@1=[s@1]@1 a # b@1=x@1}@1`},
 		{"flow collection below its key", "a:\n  - [x,\ny]\n", "{a@1=[[x@2 y@2]@2]@2}"},
 		{"quoted scalars over lines in a flow list", "[\"x\\\n\n y\", \"p\n # q r\" # c\n, 's\n\n\n  t', \"u\\ \n v\"]\n", `["x\ny"@1 "p # q r"@1 "s\n\nt"@1 "u  v"@1]`},
 		{"explicit flow key", "{?a: x, ? b\n  : y, ?'c', ?}\n", `{a@1=x@1 b@1=y@1 c@1=@1 @1=@1}`},

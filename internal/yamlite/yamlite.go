@@ -192,7 +192,7 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		num := nums[i]
 		body := strings.TrimLeft(raw, " ")
 		indent := len(raw) - len(body)
-		text, err := stripComment(body)
+		text, err := stripComment(body, o.LibYAML)
 		if err != nil {
 			return nil, &Error{num, err.Error()}
 		}
@@ -238,8 +238,9 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 
 // stripComment removes a trailing comment. A '#' starts a comment at the
 // start of the text or after whitespace, outside quotes; a quote opens only
-// where a scalar can start.
-func stripComment(s string) (string, error) {
+// where a scalar can start, with libyaml also after the '?' of an explicit
+// flow key ("{?'a # b': x}").
+func stripComment(s string, libyaml bool) (string, error) {
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -260,11 +261,17 @@ func stripComment(s string) (string, error) {
 			}
 		case c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
 			return s[:i], nil
-		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t[{,", s[i-1]) >= 0 || afterQuotedKey(s, i)):
+		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t[{,", s[i-1]) >= 0 || afterQuotedKey(s, i) || libyaml && afterExplicit(s, i)):
 			quote = c
 		}
 	}
 	return s, nil
+}
+
+// afterExplicit reports whether s[i] follows the '?' that starts an
+// explicit flow key, as in {?"a": x}.
+func afterExplicit(s string, i int) bool {
+	return i >= 1 && s[i-1] == '?' && (i == 1 || strings.IndexByte(" \t[{,", s[i-2]) >= 0)
 }
 
 // afterQuotedKey reports whether s[i] follows the ':' of a quoted key, as
@@ -512,7 +519,7 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 				for p.pos < len(p.lines) && p.lines[p.pos].idx <= i {
 					p.pos++
 				}
-				rest, _ = stripComment(rest)
+				rest, _ = stripComment(rest, true)
 				cur, idx = strings.TrimRight(rest, " \t"), i
 				sc.closeQuote()
 				continue
@@ -610,6 +617,36 @@ func (p *parser) fold(from, to int) string {
 	}
 	return lead + trail.String()
 }
+
+// foldBlock writes to b the lines of a block scalar as libyaml joins them:
+// the break that ends a line, then the breaks of the blank lines after it.
+// In a folded scalar, a line feed between two lines that do not start with
+// a blank is a space when no blank line comes between, and is dropped when
+// one does.
+func (p *parser) foldBlock(b *strings.Builder, body, brks []string, folded bool) {
+	var trail strings.Builder
+	prev := -1
+	for i, l := range body {
+		if l == "" {
+			trail.WriteString(brks[i])
+			continue
+		}
+		if prev >= 0 {
+			if lead := brks[prev]; !folded || lead != "\n" || isBlank(body[prev][0]) || isBlank(l[0]) {
+				b.WriteString(lead)
+			} else if trail.Len() == 0 {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteString(trail.String())
+		trail.Reset()
+		b.WriteString(l)
+		prev = i
+	}
+}
+
+// isBlank reports whether c is a space or a tab.
+func isBlank(c byte) bool { return c == ' ' || c == '\t' }
 
 // quoteGoesOn reports whether text starts a quoted scalar that LibYAML
 // reads on over the next lines: one its line does not close.
@@ -993,6 +1030,9 @@ func (f *flow) parse() (*Node, error) {
 					return nil, err
 				}
 			}
+			if k.Kind != Scalar && explicit {
+				return nil, f.err("complex keys are not supported")
+			}
 			if k.Kind != Scalar {
 				return nil, f.err("flow map keys must be scalars")
 			}
@@ -1160,7 +1200,13 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 	// folded scalar.
 	kept := func(i int) bool { return i >= 0 && len(brks[i]) == 3 }
 	var b strings.Builder
+	if p.libyaml {
+		p.foldBlock(&b, body, brks, folded)
+	}
 	for i, l := range body {
+		if p.libyaml {
+			break
+		}
 		switch {
 		case i == 0:
 		case folded && l != "" && body[i-1] == "":

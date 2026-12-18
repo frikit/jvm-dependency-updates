@@ -1034,6 +1034,7 @@ func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 		{"line breaks in flow scalars", "e.yaml", "[https://repo.example/m2, \"x\u0085y\", z\u2028w, a\u0085b, c\n\nd]\n", "@e.yaml", ok + ",x y,z\u2028w,a b,c\nd"},
 		{"quoted scalars over lines", "e.yaml", "- https://repo.example/m2\n- \"x\n  y\"\n- 'p\n\n  q'\n- \"r # s \\\n   t\"\n", "@e.yaml", ok + ",x y,p\nq,r # s t"},
 		{"quoted flow scalars over lines", "e.yaml", "[https://repo.example/m2, \"x\\\n\n y\", \"p\n # q r\", 's\n\n\n  t', \"u\\ \n v\"]\n", "@e.yaml", ok + ",x\ny,p # q r,s\n\nt,u  v"},
+		{"a quoted explicit key with a '#'", "e.yaml", repos + "extra: {?\"a # b\": x}\n", "@e.yaml:repos", ok},
 		{"a quoted flow key over lines", "e.yaml", repos + "extra: {\"a\n b\": x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
 		{"a flow list at the left margin", "e.yaml", "[https://repo.example/m2,\nb]\n", "@e.yaml", ok + ",b"},
 		{"other line breaks between items", "e.yaml", "- https://repo.example/m2\u0085- b\r- c\u2028  d\n", "@e.yaml", ok + ",b,c\u2028d"},

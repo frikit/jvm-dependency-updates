@@ -93,6 +93,11 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 			env.values[key], env.env[key] = tomlValue{str: v}, name
 		}
 	}
+	// A [GLOBAL] option's variable may also name its scope, and that name
+	// wins (checked with Pants 2.33.2).
+	if v, ok := lookupEnv("PANTS_GLOBAL_VERIFY_CONFIG"); ok {
+		env.values["GLOBAL.verify_config"], env.env["GLOBAL.verify_config"] = tomlValue{str: v}, "PANTS_GLOBAL_VERIFY_CONFIG"
+	}
 	files := []string{file}
 	if v, ok := lookupEnv("PANTS_CONFIG_FILES"); ok {
 		edits, err := expandList(root, v)
@@ -172,10 +177,24 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 // scope can have, such as [Coursier] (checked with Pants 2.33.2). The
 // message names the line, not the table: a name may hold a secret.
 func verifyStop(srcs []optionSource) string {
-	// A value jvmup cannot read may turn the check off.
-	v, ok, unknown, _ := scalarOption(srcs, "GLOBAL.verify_config", false)
-	if unknown != "" || ok && !strings.EqualFold(strings.TrimSpace(v), "true") {
+	v, ok, unknown, warnings := scalarOption(srcs, "GLOBAL.verify_config", false)
+	switch {
+	case len(warnings) > 0 && unknown == "" && !ok:
+		// The value stops the lookups itself, unless it is an @file's
+		// value that is not a string: Pants takes a JSON or YAML boolean
+		// (checked with Pants 2.33.2), which jvmup cannot tell from other
+		// values, and the check may be off.
+		if w := warnings[len(warnings)-1]; !strings.HasSuffix(w, " does not hold a string") {
+			return w
+		}
 		return ""
+	case unknown != "" || ok && strings.EqualFold(v, "false"):
+		// A value jvmup cannot read, such as a JSON false, may turn the
+		// check off.
+		return ""
+	case ok && !strings.EqualFold(v, "true"):
+		// Pants fails on any other value, also " true " and 1.
+		return stopPrefix + "[GLOBAL] verify_config: Problem parsing its bool value: Pants takes true or false"
 	}
 	for _, src := range srcs {
 		if src.noScope > 0 {
