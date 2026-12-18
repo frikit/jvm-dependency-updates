@@ -1136,8 +1136,8 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	norm, null, jsonErr := gsonJSON(data)
 	// Each top-level lockFileVersion Gson reads, in order.
 	var versions []json.RawMessage
+	var fields map[string]json.RawMessage
 	if jsonErr == nil && !null {
-		var fields map[string]json.RawMessage
 		fields, versions, jsonErr = topLevel(norm)
 		if jsonErr == nil {
 			// Gson matches names exactly, encoding/json in any case.
@@ -1180,7 +1180,7 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		}
 		// Schema 28 (Bazel 8.8, 8.9, 9.2 and 9.3) is checked.
 		if broken == "" && (checks || known && want == 28) {
-			broken, invalid = extensionsProblem(lock.ModuleExtensions)
+			broken, invalid = schema28Problem(fields)
 			if !checks {
 				invalid = ""
 			}
@@ -1841,52 +1841,6 @@ func registryHashes(raw json.RawMessage) (urls []string, problem string, crash b
 	return urls, "", false
 }
 
-// extensionsProblem checks the lock file's moduleExtensions as Bazel
-// reads those of schema 28: broken says why Gson fails (an extension or
-// repository that is null, an extension without generatedRepoSpecs, a null
-// repoRuleId), invalid why isValidLockfile refuses the file (a repository
-// without repoRuleId); checked with Bazel 8.8.0, 8.9.0, 9.2.0 and 9.3.3
-// (#145). A shape it cannot read counts as neither.
-func extensionsProblem(raw json.RawMessage) (broken, invalid string) {
-	var exts map[string]map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &exts); err != nil {
-		return "", ""
-	}
-	for _, id := range slices.Sorted(maps.Keys(exts)) {
-		byFactors := exts[id]
-		if byFactors == nil {
-			return "its moduleExtensions hold null for an extension", ""
-		}
-		for _, factors := range slices.Sorted(maps.Keys(byFactors)) {
-			ext := byFactors[factors]
-			if ext == nil {
-				return "its moduleExtensions hold null for an extension", ""
-			}
-			specsRaw, ok := ext["generatedRepoSpecs"]
-			if !ok || string(specsRaw) == "null" {
-				return "a module extension in it has no generatedRepoSpecs", ""
-			}
-			var specs map[string]map[string]json.RawMessage
-			if err := json.Unmarshal(specsRaw, &specs); err != nil {
-				continue
-			}
-			for _, name := range slices.Sorted(maps.Keys(specs)) {
-				spec := specs[name]
-				id, ok := spec["repoRuleId"]
-				switch {
-				case spec == nil:
-					return "a repository its module extensions generate is null", ""
-				case ok && string(id) == "null":
-					return "a repository its module extensions generate has a null repoRuleId", ""
-				case !ok && invalid == "":
-					invalid = "a repository its module extensions generate has no repoRuleId"
-				}
-			}
-		}
-	}
-	return "", invalid
-}
-
 // topLevel reads the top-level object of the strict JSON norm: its
 // fields that jvmup reads, by their exact names (the last of a name wins,
 // as in Gson's adapters), and each lockFileVersion in order, which Gson
@@ -1910,7 +1864,8 @@ func topLevel(norm []byte) (fields map[string]json.RawMessage, versions []json.R
 		switch name {
 		case "lockFileVersion":
 			versions = append(versions, v)
-		case "moduleDepGraph", "registryFileHashes", "moduleFileHash", "localOverrideHashes", "flags", "moduleExtensions":
+		case "moduleDepGraph", "registryFileHashes", "moduleFileHash", "localOverrideHashes", "flags", "moduleExtensions",
+			"selectedYankedVersions", "facts", "factsVersions":
 		default:
 			continue
 		}
