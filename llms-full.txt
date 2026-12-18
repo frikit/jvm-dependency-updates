@@ -3400,7 +3400,17 @@ both, as written, with `http://` and `https://` (every version from 2.1.0
 to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
 server), and takes the 3xx as the answer. jvmup reports that 3xx with the
 reason (`metadata request returned HTTP 302 (redirect not followed:
-coursier follows none from https to http)`). coursier never sends the
+coursier follows none from https to http)`). coursier reads a `Location`
+with `java.net.URI`, and so does jvmup for these tools: one it cannot
+parse (a space, `|`, `"`, `<`, `>` or `[` in the path, a malformed
+percent escape, a byte from 0x80 to 0xA0) fails the lookup (`failed to
+parse the Location header of a redirect`), as does one whose port is not
+a number; one that does not start with `http://` or `https://` once
+resolved (`http:/path`) is not followed, and the 3xx is the answer; and
+bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
+for percent-encoded as UTF-8 (`é` written as UTF-8 goes as
+`%C3%83%C2%A9`; observed with scala-cli 1.20.0 against a local server).
+coursier never sends the
 userinfo of a `Location` (`https://token@repo.example/...`), not even
 after a 401 (observed with scala-cli 1.20.0), and neither does jvmup for
 these tools. Maven and Gradle (Apache HttpClient) send it only when a

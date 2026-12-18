@@ -391,11 +391,11 @@ func TestRedirectTargetDowngrade(t *testing.T) {
 	} {
 		u, _ := url.Parse(tc.from)
 		resp := &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.to}}}
-		if _, ok := redirectTarget(resp, u); ok != tc.ok {
+		if _, ok, err := redirectTarget(resp, u, u.Scheme); ok != tc.ok || err != nil {
 			t.Errorf("%s -> %s: %v", tc.from, tc.to, ok)
 		}
 	}
-	if _, ok := redirectTarget(&http.Response{StatusCode: http.StatusFound, Header: http.Header{}}, &url.URL{Scheme: "http", Host: "a.example"}); ok {
+	if _, ok, _ := redirectTarget(&http.Response{StatusCode: http.StatusFound, Header: http.Header{}}, &url.URL{Scheme: "http", Host: "a.example"}, "http"); ok {
 		t.Error("a redirect without a Location is followed")
 	}
 }
