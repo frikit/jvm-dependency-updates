@@ -1102,6 +1102,8 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	// which a nested first match leaves unchecked. invalid says why a
 	// release that checks the file takes it for another schema (#145).
 	broken, invalid := "", ""
+	// crash is set when Bazel crashes at what broken names.
+	crash := false
 	var registryFiles []string
 	switch {
 	case tooLarge != "":
@@ -1124,7 +1126,9 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 			broken = "its top-level lockFileVersion " + kind + " is not an int Bazel can read"
 		}
 	case jsonErr == nil:
-		registryFiles, broken = registryHashes(lock.RegistryFileHashes)
+		if have >= registryHashSchema {
+			registryFiles, broken, crash = registryHashes(lock.RegistryFileHashes)
+		}
 		// Schema 28 (Bazel 8.8, 8.9, 9.2 and 9.3) is checked.
 		if broken == "" && (checks || known && want == 28) {
 			broken, invalid = extensionsProblem(lock.ModuleExtensions)
@@ -1167,11 +1171,16 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		hint = " This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
 	}
 	brokenStop := "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: " + broken + "." + hint
-	if null {
+	switch {
+	case null:
 		// Gson returns null for the file, which BazelLockFileFunction
-		// returns as its value (checked with Bazel 7.7.3, 8.7.0 and 9.2.0).
+		// returns as its value (checked with Bazel 7.0.2, 7.1.2, 7.7.3, 8.7.0
+		// and 9.2.0; #157).
 		brokenStop = "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value " +
 			"(IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"
+	case crash:
+		brokenStop = "Bazel stops: it crashes at a MODULE.bazel.lock whose " + strings.TrimPrefix(broken, "its ") +
+			" (JsonParseException: Invalid checksum)"
 	}
 	// mayParse is set when a Bazel version jvmup cannot tell may parse the
 	// file: one with a lockFileVersion, of no older schema than the newest
@@ -1620,41 +1629,69 @@ func checksLockfile(v string) (checks, ok bool) {
 	return false, true
 }
 
-// registryHashes reads registryFileHashes as Bazel does, and returns its
-// URLs. problem says why Bazel cannot read it, "" when it can: a URL named
-// twice ("duplicate key"), or a value that is no string, such as null
-// (checked with Bazel 7.7.3, 8.9.0 and 9.3.3; #145). jvmup does not check
-// the hashes themselves.
-func registryHashes(raw json.RawMessage) (urls []string, problem string) {
+// registryHashSchema is the first lock file schema with registryFileHashes
+// (Bazel 7.2); Bazel 7.0 and 7.1 skip the field (checked with Bazel 7.1.2,
+// a version 6 lock file holding "aa" and null there; #157).
+const registryHashSchema = 11
+
+// sha256Hex is a checksum Bazel takes in registryFileHashes: Checksum.fromString
+// with KeyType.SHA256, \p{XDigit}{64}.
+var sha256Hex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// notFound is the value registryFileHashes holds for a file the registry
+// does not have (GsonTypeAdapterUtil's NOT_FOUND_MARKER).
+const notFound = "not found"
+
+// registryHashes reads registryFileHashes as Bazel does, and returns the
+// URLs of the files it found. problem says why Bazel cannot read it, ""
+// when it can, Gson reading each entry's value before it checks the URL:
+// a value that is no string, such as null, a URL named twice ("duplicate
+// key"; checked with Bazel 7.7.3, 8.9.0 and 9.3.3; #145), or a string or
+// number that is neither 64 hexadecimal digits, in any case, nor "not
+// found", at which Bazel crashes (crash; JsonParseException, which
+// BazelLockFileFunction does not catch; checked with Bazel 7.7.3, 8.0.0,
+// 8.9.0 and 9.3.3, also with --lockfile_mode=off on 7.7.3; #157). A file
+// "not found" is no URL: a source.json the registry lacks stops Bazel
+// (IndexRegistry.getRepoSpec), so its version was not selected.
+func registryHashes(raw json.RawMessage) (urls []string, problem string, crash bool) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil, ""
+		return nil, "", false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, "its registryFileHashes is not an object"
+		return nil, "its registryFileHashes is not an object", false
 	}
 	seen := map[string]bool{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
-			return nil, ""
+			return nil, "", false
 		}
 		url, _ := t.(string)
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return nil, ""
+			return nil, "", false
 		}
-		if seen[url] {
-			return nil, "its registryFileHashes names " + redact.URL(url) + " twice"
-		}
-		seen[url] = true
+		// Gson's nextString takes a number as its text.
+		hash := string(v)
 		switch v[0] {
 		case 'n', 't', 'f', '{', '[':
-			return nil, "its registryFileHashes holds " + jsonKind(v) + " for " + redact.URL(url) + ", not a string"
+			return nil, "its registryFileHashes holds " + jsonKind(v) + " for " + redact.URL(url) + ", not a string", false
+		case '"':
+			_ = json.Unmarshal(v, &hash)
 		}
-		urls = append(urls, url)
+		if hash != notFound && !sha256Hex.MatchString(hash) {
+			return nil, "its registryFileHashes holds a value for " + redact.URL(url) + " that is no SHA-256 checksum", true
+		}
+		if seen[url] {
+			return nil, "its registryFileHashes names " + redact.URL(url) + " twice", false
+		}
+		seen[url] = true
+		if hash != notFound {
+			urls = append(urls, url)
+		}
 	}
-	return urls, ""
+	return urls, "", false
 }
 
 // extensionsProblem checks the lock file's moduleExtensions as Bazel

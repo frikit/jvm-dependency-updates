@@ -2628,9 +2628,18 @@ and control characters in strings pass. Bazel stops at anything but
 whitespace after the top-level object, at a top-level value that is no
 object, at a `registryFileHashes` that names a URL twice or holds `null`,
 and at a top-level `lockFileVersion` that Gson does not read as an `int`
-(a quoted `" 28 "` it does read). A file with no JSON value, only comments
-or `null`, crashes the releases without the check above (checked with
-7.7.3, 8.7.0 and 9.2.0): jvmup stops with that. Other values of the wrong type are not checked: jvmup
+(a quoted `" 28 "` it does read, and so are the decimal digits of other
+scripts, such as `"٢٨"` or `"２８"`, but not those beyond the Basic
+Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3 and 9.3.3). Bazel
+7.2 and later crash at a `registryFileHashes` value that is neither 64
+hexadecimal digits, in any case, nor `"not found"`, also with
+`--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
+the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup stops
+with that, and a `source.json` recorded as `"not found"` names no
+selected version. A file with no JSON value, only comments
+or `null`, crashes the releases without the check above in every mode in
+which they read it (checked with 7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0):
+jvmup stops with that. Other values of the wrong type are not checked: jvmup
 then warns that it cannot read the file and takes the `bazel_dep`.
 jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in

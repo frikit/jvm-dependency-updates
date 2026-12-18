@@ -15,6 +15,10 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 )
 
+// hash is a SHA-256 checksum, as registryFileHashes holds them: Bazel
+// crashes at another value (#157).
+const hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
 // Module resolution can raise rules_jvm_external above the root's
 // bazel_dep when another module asks for a later version; MODULE.bazel.lock
 // records the version Bazel selected (checked with bazel mod graph on Bazel
@@ -32,12 +36,12 @@ maven.install(artifacts = ["a:b:1"])
 		var b strings.Builder
 		b.WriteString(`{"lockFileVersion": 28, "registryFileHashes": {`)
 		for _, v := range []string{"4.4.2", "6.7", "7.1"} {
-			b.WriteString(`"https://bcr.bazel.build/modules/rules_jvm_external/` + v + `/MODULE.bazel": "aa", `)
+			b.WriteString(`"https://bcr.bazel.build/modules/rules_jvm_external/` + v + `/MODULE.bazel": "` + hash + `", `)
 		}
 		for _, v := range selected {
-			b.WriteString(`"https://registry.example/modules/rules_jvm_external/` + v + `/source.json": "bb", `)
+			b.WriteString(`"https://registry.example/modules/rules_jvm_external/` + v + `/source.json": "` + hash + `", `)
 		}
-		b.WriteString(`"https://bcr.bazel.build/modules/bazel_skylib/1.8.1/source.json": "cc"}, "moduleExtensions": {}}`)
+		b.WriteString(`"https://bcr.bazel.build/modules/bazel_skylib/1.8.1/source.json": "` + hash + `"}, "moduleExtensions": {}}`)
 		return b.String()
 	}
 	const graph = `{"lockFileVersion": 6, "moduleDepGraph": {"<root>": {"name": "", "version": "", "deps": {"rules_jvm_external": "rules_jvm_external@7.1", "dep": "dep@_"}},
@@ -128,10 +132,10 @@ maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `
 	registry := func(schema int, selected string) string {
-		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/%s/source.json": "bb"}}`, schema, selected)
+		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/%s/source.json": "`+hash+`"}}`, schema, selected)
 	}
 	const graph = `{"lockFileVersion": 6, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`
-	const unversioned = `{"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
+	const unversioned = `{"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}}`
 	const bazelDep = "the rules_jvm_external version is the root module's bazel_dep"
 	notKnown := func(shown string, schema int) string {
 		return fmt.Sprintf("the exact Bazel version is not known (%s), so jvmup cannot tell whether Bazel reads this lock file's schema (lockFileVersion %d): "+
@@ -302,7 +306,7 @@ func TestLockedVersionBazeliskrc(t *testing.T) {
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `
-	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
+	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}}`
 	const errorFallback = `Bazelisk stops: could not get Bazel version: not allowed to use fallback version "latest" (USE_BAZEL_FALLBACK_VERSION, with no USE_BAZEL_VERSION or .bazelversion)`
 	const slashes = `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://repo.example/bazel", could not parse version with more than one slash`
 	const notKnown = "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the Bazel version was not known when the model was exported (%s); export it again"
@@ -391,7 +395,7 @@ maven.install(artifacts = ["a:b:1"])
 	graph := func(version int, module string) string {
 		return fmt.Sprintf(`{"lockFileVersion": %d, "moduleFileHash": "%s", %s, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`, version, sum(module), flags)
 	}
-	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/6.7/source.json": "bb"}}`
+	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/6.7/source.json": "` + hash + `"}}`
 	const update = "Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	override := `single_version_override(module_name = "rules_jvm_external", version = "6.9")
 ` + module
@@ -492,8 +496,8 @@ maven.install(artifacts = ["a:b:1"])
 		return fmt.Sprintf("{\n  \"lockFileVersion\": %d,\n<<<<<<< ours\n  \"registryFileHashes\": {},\n=======\n  \"registryFileHashes\": {\"a\": \"b\"},\n>>>>>>> theirs\n  \"moduleExtensions\": {}\n}\n", schema)
 	}
 	const truncated = "{\n  \"lockFileVersion\": 28,\n  \"registryFileHashes\": {\n"
-	const tooLarge = `{"lockFileVersion": 2147483648, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
-	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}`
+	const tooLarge = `{"lockFileVersion": 2147483648, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}}`
+	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}`
 	const conflictStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (Expected ':' at line 3 column 10). " +
 		"This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
 	const tooLargeStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: its lockFileVersion 2147483648 is too large for Bazel to read. Try deleting it and rerun the build."
@@ -684,7 +688,7 @@ maven.install(artifacts = ["a:b:1"])
 	conflict := func(schema int) string {
 		return fmt.Sprintf("{\n  \"lockFileVersion\": %d,\n<<<<<<< ours\n  \"registryFileHashes\": {}\n=======\n>>>>>>> theirs\n}\n", schema)
 	}
-	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}`
+	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}`
 	const conflictStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (Expected ':' at line 3 column 10). " +
 		"This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
 	// With Bzlmod off, Bazel 7 and 8 read neither MODULE.bazel nor the
@@ -768,24 +772,49 @@ maven.install(artifacts = ["a:b:1"])
 `
 	const source = `"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json"`
 	lock := func(schema string, extra string) string {
-		return "{\n  \"lockFileVersion\": " + schema + ",\n  // a comment\n  # another\n  registryFileHashes: {" + source + ": 'bb'" + extra + "};\n  'moduleExtensions' => {}\n}\n"
+		return "{\n  \"lockFileVersion\": " + schema + ",\n  // a comment\n  # another\n  registryFileHashes: {" + source + ": '" + hash + "'" + extra + "};\n  'moduleExtensions' => {}\n}\n"
 	}
 	const above = "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7"
 	const failed = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: "
+	const crashed = "Bazel stops: it crashes at a MODULE.bazel.lock whose registryFileHashes holds a value for https://bcr.bazel.build/x that is no SHA-256 checksum (JsonParseException: Invalid checksum)"
 	for _, tc := range []struct {
 		name, bazel, lock, mode string
 		stop, rje, warning      string
 	}{
 		{name: "lenient JSON", bazel: "9.3.3", lock: lock("28", ""), rje: "7.1", warning: above},
 		{name: "lenient JSON, Bazel 7.7", bazel: "7.7.3", lock: lock("13", ""), rje: "7.1", warning: above},
-		{name: "a \\v after the colon", bazel: "9.3.3", lock: "{\"lockFileVersion\":\x0b28, \"registryFileHashes\": {" + source + ": \"bb\"}}", rje: "7.1", warning: above},
-		{name: "a quoted top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": " 28 ", "registryFileHashes": {` + source + `: "bb"}}`, rje: "7.1", warning: above},
+		{name: "a \\v after the colon", bazel: "9.3.3", lock: "{\"lockFileVersion\":\x0b28, \"registryFileHashes\": {" + source + ": \"" + hash + "\"}}", rje: "7.1", warning: above},
+		{name: "a quoted top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": " 28 ", "registryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "7.1", warning: above},
 		{name: "a comment after the value", bazel: "9.3.3", lock: lock("28", "") + "// end\n",
 			stop: failed + "it is not valid JSON (Use JsonReader.setLenient(true) to accept malformed JSON at line 8 column 2). Try deleting it and rerun the build."},
-		{name: "a URL twice", bazel: "8.9.0", lock: lock("28", ", "+source+": 'bb'"),
+		{name: "a URL twice", bazel: "8.9.0", lock: lock("28", ", "+source+": '"+hash+"'"),
 			stop: failed + "its registryFileHashes names https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json twice. Try deleting it and rerun the build."},
 		{name: "a null hash", bazel: "7.7.3", lock: lock("13", `, "https://bcr.bazel.build/x": null`),
 			stop: failed + "its registryFileHashes holds null for https://bcr.bazel.build/x, not a string. Try deleting it and rerun the build."},
+		// Bazel takes 64 hexadecimal digits in any case, or "not found",
+		// and crashes at anything else, also with --lockfile_mode=off where
+		// it reads the file (checked with Bazel 7.7.3, 8.0.0, 8.9.0 and
+		// 9.3.3; #157). The value stays out of the message.
+		{name: "a checksum too short", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "aa"`), stop: crashed},
+		{name: "a number", bazel: "8.9.0", lock: lock("28", `, "https://bcr.bazel.build/x": 1234`), stop: crashed},
+		{name: "a checksum too short, off mode, Bazel 7.7", bazel: "7.7.3", lock: lock("13", `, "https://bcr.bazel.build/x": "aa"`), mode: "off", stop: crashed},
+		{name: "a checksum too short, off mode, Bazel 9.3", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "aa"`), mode: "off", rje: "6.7",
+			warning: "--lockfile_mode=off: MODULE.bazel.lock is not used"},
+		{name: "a checksum in upper case", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "`+strings.ToUpper(hash)+`"`), rje: "7.1", warning: above},
+		{name: "not found", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "not found"`), rje: "7.1", warning: above},
+		// A source.json the registry lacks stops Bazel: its version was not
+		// selected.
+		{name: "a source.json not found", bazel: "9.3.3", lock: strings.Replace(lock("28", ""), "'"+hash+"'", `"not found"`, 1), rje: "6.7"},
+		// Bazel 7.0 and 7.1 skip registryFileHashes (checked with Bazel
+		// 7.1.2).
+		{name: "a checksum too short, Bazel 7.1", bazel: "7.1.2", lock: lock("6", `, "https://bcr.bazel.build/x": "aa", "https://bcr.bazel.build/y": null`), rje: "6.7"},
+		// Integer.parseInt takes the decimal digits of any script in the
+		// Basic Multilingual Plane (checked with Bazel 7.7.3 and 9.3.3).
+		{name: "a top-level lockFileVersion in Arabic-Indic digits", bazel: "9.3.3", lock: `// "lockFileVersion": 28
+{"lockFileVersion": "٢٨", "registryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "7.1", warning: above},
+		{name: "a top-level lockFileVersion in digits beyond the BMP", bazel: "7.7.3", lock: `// "lockFileVersion": 13
+{"lockFileVersion": "𝟏𝟑", "registryFileHashes": {` + source + `: "` + hash + `"}}`,
+			stop: failed + "its top-level lockFileVersion is a string, which Bazel cannot read as an int. Try deleting it and rerun the build."},
 		{name: "a null hash, another schema", bazel: "9.3.3", lock: lock("13", `, "https://bcr.bazel.build/x": null`), rje: "6.7",
 			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion 13, not 28)"},
 		{name: "a top-level lockFileVersion Gson cannot read", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": "abc"}`,
@@ -798,12 +827,20 @@ maven.install(artifacts = ["a:b:1"])
 		// Gson reads each top-level lockFileVersion, and names exactly.
 		{name: "two top-level lockFileVersions", bazel: "9.3.3", lock: `{"lockFileVersion": 28.5, "lockFileVersion": 28}`,
 			stop: failed + "its top-level lockFileVersion 28.5 is not an int Bazel can read. Try deleting it and rerun the build."},
-		{name: "a name in another case", bazel: "9.3.3", lock: `{"lockFileVersion": 28, "LOCKFILEVERSION": true, "RegistryFileHashes": {` + source + `: "bb"}}`, rje: "6.7"},
+		{name: "a name in another case", bazel: "9.3.3", lock: `{"lockFileVersion": 28, "LOCKFILEVERSION": true, "RegistryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "6.7"},
 		{name: "a top-level lockFileVersion of true", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": true}`,
 			stop: failed + "its top-level lockFileVersion is a boolean, which Bazel cannot read as an int. Try deleting it and rerun the build."},
-		{name: "a null top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": null, "registryFileHashes": {` + source + `: "bb"}}`, rje: "7.1", warning: above},
+		{name: "a null top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": null, "registryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "7.1", warning: above},
 		{name: "an array", bazel: "9.3.3", lock: `["lockFileVersion": 28]`, stop: failed + "it holds no JSON object. Try deleting it and rerun the build."},
 		{name: "a string", bazel: "9.3.3", lock: `"x" // "lockFileVersion": 28`, stop: failed + "it holds no JSON object. Try deleting it and rerun the build."},
+		// So does 7.0 and 7.1, in update and error mode, while with
+		// --lockfile_mode=off they do not read it (checked with Bazel 7.0.2
+		// and 7.1.2; #157).
+		{name: "no value, Bazel 7.0", bazel: "7.0.2", lock: `// "lockFileVersion": 3`,
+			stop: "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value (IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"},
+		{name: "null, Bazel 7.1, error mode", bazel: "7.1.2", lock: `null // "lockFileVersion": 6`, mode: "error",
+			stop: "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value (IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"},
+		{name: "null, Bazel 7.1, off mode", bazel: "7.1.2", lock: `null // "lockFileVersion": 6`, mode: "off", rje: "6.7"},
 		{name: "no value, Bazel 7.7", bazel: "7.7.3", lock: `// "lockFileVersion": 13`,
 			stop: "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value (IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"},
 		{name: "null, Bazel 9.2", bazel: "9.2.0", lock: `null // "lockFileVersion": 28`, mode: "off",
@@ -849,7 +886,7 @@ maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `
 	lock := func(schema int, spec string) string {
-		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"},
+		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "`+hash+`"},
 "moduleExtensions": {"//:ext.bzl%%ext": {"general": {"bzlTransitiveDigest": "eA==", "usagesDigest": "eQ==", "recordedInputs": [], "generatedRepoSpecs": {"r": %s}}}}}`, schema, spec)
 	}
 	const withID = `{"repoRuleId": "@@//:ext.bzl%_r", "attributes": {}}`
