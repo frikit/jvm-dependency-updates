@@ -300,6 +300,17 @@ func jvmArgs(s string) []string {
 	return out
 }
 
+// antOptsWords splits ANT_OPTS into the words java gets: as the shell
+// splits them for bin/ant's eval, but on Windows, where ant.bat runs java
+// without eval (not checked) and a backslash is a path's separator, as
+// java splits JDK_JAVA_OPTIONS (#127).
+func antOptsWords(s, goos string) []string {
+	if goos == "windows" {
+		return jvmArgs(s)
+	}
+	return shellWords(s)
+}
+
 // shellWords splits s as a POSIX shell splits the words of a command
 // line: white space outside quotes ends a word, single quotes keep what is
 // between them, a backslash keeps the next character (in double quotes
@@ -442,13 +453,13 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
 		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
 		// http.proxyHost) (#97). The script runs java through eval, so the
-		// shell's quotes and backslashes hold a word together (shellWords)
+		// shell's quotes and backslashes hold a word together (antOptsWords)
 		// (#127). ANT_OPTS as the files the script sources first leave it
 		// (readAntrc) (#115).
 		env("JDK_JAVA_OPTIONS")
 		antenv, _ := AntGetenv(getenv, runtime.GOOS)
 		if v := antenv("ANT_OPTS"); v != "" {
-			addJVMProperties(props, shellWords(v), "ANT_OPTS")
+			addJVMProperties(props, antOptsWords(v, runtime.GOOS), "ANT_OPTS")
 		}
 	case "grape":
 		// Groovy Grape, in the JVM the groovy launcher (startGroovy in

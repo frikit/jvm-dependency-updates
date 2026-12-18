@@ -716,7 +716,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// go once more, in the other charset: the JDK's HttpClient and
 	// HttpURLConnection answer each 407 in the charset its own challenge
 	// asks for (observed with JDK 21.0.13 and 25 through a logging proxy:
-	// UTF-8 rejected, then ISO-8859-1 taken, plain and CONNECT). jvmup
+	// UTF-8 rejected, then ISO-8859-1 taken; plain for both, CONNECT for
+	// HttpURLConnection). jvmup
 	// does not repeat what the proxy rejected (the JDK does, up to its
 	// retry limit), only what changes the bytes (#127).
 	again := func(basic, asksUTF8 bool) bool {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -95,9 +96,9 @@ func proxyCharsetClient(t *testing.T, tool string, p *httptest.Server) *Client {
 // The JDK keeps the charset a proxy took its credentials in, and drops it
 // with them once the proxy rejects them: the answer to that 407, and to a
 // later one, goes in the charset its own challenge asks for. Observed with
-// HttpURLConnection and the JDK's HttpClient of JDK 21.0.13 and 25 through
-// a logging proxy, plain and CONNECT (HttpURLConnection first sends the
-// rejected credentials once more, which jvmup does not) (#127).
+// HttpURLConnection of JDK 21.0.13 and 25 through a logging proxy, plain
+// and CONNECT, and with the JDK's HttpClient plain (HttpURLConnection first
+// sends the rejected credentials once more, which jvmup does not) (#127).
 func TestProxyCharsetAfterRejection(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
@@ -363,6 +364,9 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 		{"JBang: not JAVA_OPTS", "scripts", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS"}, "TOOL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.Contains(tc.env["ANT_OPTS"], `\`) {
+				t.Skip("ant.bat runs java without eval: a backslash stays")
+			}
 			clearProxyEnv(t)
 			ports := map[string]string{}
 			seen := map[string]func() []string{}
@@ -393,7 +397,7 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 	}
 }
 
-// ANT_OPTS words as the shell splits them for Ant's eval (#127).
+// ANT_OPTS words as the shell splits them for Ant's eval, on Unix (#127).
 func TestShellWords(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
@@ -409,9 +413,13 @@ func TestShellWords(t *testing.T) {
 		{`'' -Da`, []string{"", "-Da"}},
 		{`-Da=x\`, []string{`-Da=x\`}},
 	} {
-		if got := shellWords(tc.in); !slices.Equal(got, tc.want) {
-			t.Errorf("shellWords(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := antOptsWords(tc.in, "linux"); !slices.Equal(got, tc.want) {
+			t.Errorf("antOptsWords(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+	// ant.bat has no eval: a backslash stays, in a Windows path too.
+	if got, want := antOptsWords(`-Djava.io.tmpdir=C:\tmp\ -Dhttp.proxyHost=p`, "windows"), []string{`-Djava.io.tmpdir=C:\tmp\`, "-Dhttp.proxyHost=p"}; !slices.Equal(got, want) {
+		t.Errorf("on Windows: %q, want %q", got, want)
 	}
 }
 
