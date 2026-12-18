@@ -548,7 +548,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	if text, ok := jvmConfig(dir, env); ok {
 		addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")
 	}
-	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
+	addJVMProperties(props, env.mavenOptsArgs(dir), "MAVEN_OPTS")
 	config := mavenConfigFile(dir, env)
 	args := env.envArgValues(dir)
 	_, from := env.envArgs(dir)

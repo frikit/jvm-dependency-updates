@@ -90,11 +90,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		}
 	}
 	settings := findSettings(root, home, known, rt, command)
+	// unmasked are the warnings about secrets Maven gets that jvmup cannot
+	// mask in its output: every outcome carries them.
+	var unmasked []string
 	if known != "" {
 		// The secrets of the settings this Maven reads; those of every
 		// reading were taken before the version was known.
+		launcher := metadata.MavenLauncher{Home: mavenHome(rt, root, command), Command: command}
 		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root,
-			Build: &model.BuildConfig{MavenHome: mavenHome(rt, root, command), MavenCommand: command}})
+			Build: &model.BuildConfig{MavenHome: launcher.Home, MavenCommand: command}})
+		unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
 	}
 	// fallback reports what the POM files on disk declare, with err, when
 	// Maven cannot give the model. started is false when Maven could not
@@ -107,9 +112,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
 			}
+			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
 		}
-		return err
+		return withWarnings(err, unmasked)
 	}
 	if known != "" && version.Compare(known, oldestMaven) < 0 {
 		return nil, fallback(fmt.Errorf("Maven %s in %s (%s) is older than %s, the oldest Maven jvmup can ask for the model; use Maven %s or later", known, root, command, oldestMaven, oldestMaven), true)
@@ -130,7 +136,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	out.Close(err != nil)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines))
+			return nil, withWarnings(fmt.Errorf("Maven effective-pom in %s (%s): %w\n%s", root, command, ctx.Err(), lastLines(tail.String(), tailLines)), unmasked)
 		}
 		// Maven could not load the build (an unreachable parent POM, say)
 		// or could not start.
@@ -169,6 +175,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err := json.NewDecoder(file).Decode(&project); err != nil {
 		return nil, err
 	}
+	project.Warnings = append(project.Warnings, unmasked...)
 	// Build is never part of the model: set it after the round trip.
 	if opts.SkipBuildConfig {
 		// jvmup export: nothing is looked up.
@@ -177,6 +184,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		project.Build = buildConfig(data, rt, root, command)
 	}
 	return &project, nil
+}
+
+// withWarnings is err with the warnings after its message, each on a line
+// of its own, for an error that ends the run without a model to carry
+// them.
+func withWarnings(err error, warnings []string) error {
+	if len(warnings) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w\nwarning: %s", err, strings.Join(warnings, "\nwarning: "))
 }
 
 // buildConfig is what the lookups take from the Maven that ran: its

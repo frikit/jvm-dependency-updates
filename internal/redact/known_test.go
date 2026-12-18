@@ -194,3 +194,12 @@ func FuzzSecret(f *testing.F) {
 		}
 	})
 }
+
+// SecretName tells the names of -D options whose values jvmup masks.
+func TestSecretName(t *testing.T) {
+	for name, want := range map[string]bool{"repo.password": true, "x.Pass_Word": true, "ci.token": true, "a.api-key": true, "repo.url": false, "": false} {
+		if SecretName(name) != want {
+			t.Errorf("%q: %v", name, !want)
+		}
+	}
+}

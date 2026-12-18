@@ -65,20 +65,41 @@ type evalStop struct{ text, reason string }
 // word, a $(...) in it, may read the variable, so MAVEN_ARGS must stay as
 // written (#154).
 func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalStop, whole bool) {
-	st := &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}}
+	r := newEvalState(vars).eval(s, dir)
+	return r.args, r.stop, r.whole
+}
+
+// newEvalState is the state of an eval that has assigned nothing yet.
+func newEvalState(vars shellVars) *evalState {
+	return &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}}
+}
+
+// evalResult is what evalArgs makes of the words of one variable: kept
+// tells, for each of args, whether jvmup kept it as written, so that the
+// shell gives it a value jvmup does not know.
+type evalResult struct {
+	args  []argToken
+	kept  []bool
+	stop  evalStop
+	whole bool
+}
+
+// eval is evalArgs for words that follow those st has read in the same
+// eval: the variables those assigned hold for them (#164).
+func (st *evalState) eval(s, dir string) (r evalResult) {
 	assigned := false
 	for {
 		s = strings.TrimLeft(s, " \t\n;")
 		if s == "" {
-			return args, stop, whole
+			return r
 		}
 		before := st.assignments
 		fields, n, status, refused := evalWord(s, st)
 		if status != evalOK {
-			whole = whole || assigned
+			r.whole = r.whole || assigned
 			n = wordEnd(s)
-			if status == evalBad && stop.text == "" {
-				stop = refused
+			if status == evalBad && r.stop.text == "" {
+				r.stop = refused
 			}
 			// What the word assigns is not known either; a later word kept
 			// as written may read it too, also when jvmup takes this one out
@@ -87,7 +108,8 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 				st.unknown[m[1]] = true
 				assigned = true
 			}
-			args = append(args, argToken{s[:n], s[:n]})
+			r.args = append(r.args, argToken{s[:n], s[:n]})
+			r.kept = append(r.kept, true)
 			s = s[n:]
 			continue
 		}
@@ -95,7 +117,8 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 		assigned = assigned || st.assignments > before
 		for _, f := range fields {
 			for _, name := range f.names(dir) {
-				args = append(args, argToken{name, shellQuote(name)})
+				r.args = append(r.args, argToken{name, shellQuote(name)})
+				r.kept = append(r.kept, false)
 			}
 		}
 	}
