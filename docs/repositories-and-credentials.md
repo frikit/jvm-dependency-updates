@@ -2504,8 +2504,10 @@ with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
 `appendReplacement` makes it, as Mill passes it, and as it is; when the
 version of the Mill that runs is unknown, the value is masked with any
-version in place of `$MILL_VERSION` (letters, digits, `.`, `-` and `_`, up
-to 64 characters; not in base64), when the text around it is 6 characters
+version in place of `$MILL_VERSION` (up to 64 characters: digits, a dot
+and a digit, then letters, digits, `.`, `-` and `_`, as every Mill version
+on Maven Central is, so that a word between the parts is not one; not in
+base64), when the text around it is 6 characters
 or more in all, and the text on each side of it on its own when that is 6
 characters or more) or a
 `systemProp.` set them)

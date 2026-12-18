@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"regexp"
@@ -123,13 +124,59 @@ func ForgetSecrets() {
 	known.around = nil
 }
 
-// maxVersion is the longest version SecretAround takes between two parts.
-const maxVersion = 64
+// A version SecretAround takes between two parts is one as Mill's launcher
+// puts $MILL_VERSION in (1.0.6, 1.1.0-RC2, 0.13.0-M1-28-c9e4f1): up to
+// maxLead digits, a dot and a digit, then up to maxTail letters, digits,
+// dots, hyphens and underscores (versionPattern); every version of
+// com.lihaoyi:mill-dist and mill-main_2.13 on Maven Central is one. An
+// ordinary word, which starts with a letter, is not.
+const (
+	maxLead    = 16
+	maxTail    = 46
+	maxVersion = maxLead + 2 + maxTail
+)
 
-// versionByte reports whether c may be part of a version as Mill's launcher
-// puts $MILL_VERSION in (1.0.6, 1.1.0-RC2, 0.13.0-M1-28-c9e4f1).
+var (
+	versionPattern = fmt.Sprintf(`[0-9]{1,%d}\.[0-9][0-9A-Za-z._-]{0,%d}`, maxLead, maxTail)
+	versionRE      = regexp.MustCompile(`^` + versionPattern + `$`)
+)
+
+// IsVersion reports whether v is a version as SecretAround takes one.
+func IsVersion(v string) bool { return versionRE.MatchString(v) }
+
+// versionByte reports whether c may follow the first digit after the dot
+// of a version.
 func versionByte(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_'
+}
+
+// versionEnds returns the ends of the versions that start at s[p:] (each
+// end is an index of s), and whether s ends inside one, or right after
+// one: the start of a version that output cut short broke off.
+func versionEnds(s string, p int) (ends []int, cut bool) {
+	i := p
+	for i < len(s) && i-p < maxLead && '0' <= s[i] && s[i] <= '9' {
+		i++
+	}
+	switch {
+	case i == p:
+		return nil, false
+	case i == len(s):
+		return nil, true
+	case s[i] != '.':
+		return nil, false
+	}
+	i++
+	if i == len(s) {
+		return nil, true
+	}
+	if s[i] < '0' || s[i] > '9' {
+		return nil, false
+	}
+	for tail := i + 1 + maxTail; i < len(s) && i < tail && versionByte(s[i]); i++ {
+		ends = append(ends, i+1)
+	}
+	return ends, i == len(s)
 }
 
 // aroundForm is a form of a value SecretAround took: its parts, written in
@@ -178,13 +225,16 @@ func (f aroundForm) cutAt(s string) bool {
 		}
 		at = make([]bool, len(s)+1)
 		for p, ok := range after {
-			for j := 1; ok && j <= maxVersion && p+j <= len(s) && versionByte(s[p+j-1]); j++ {
-				if p+j == len(s) {
-					if seen >= cutPrefix {
-						return true
-					}
-				} else {
-					at[p+j] = true
+			if !ok {
+				continue
+			}
+			ends, cut := versionEnds(s, p)
+			if cut && seen >= cutPrefix {
+				return true
+			}
+			for _, e := range ends {
+				if e < len(s) {
+					at[e] = true
 				}
 			}
 		}
@@ -209,7 +259,7 @@ func partPattern(part string) string {
 }
 
 // SecretAround is Secret for a value of which all is known but a version:
-// parts, with a version (versionByte, up to maxVersion bytes) between each
+// parts, with a version (versionPattern, up to maxVersion bytes) between each
 // two, such as a -D option of mill-jvm-opts that holds $MILL_VERSION when
 // the version of the Mill that runs is not known. It is masked in the
 // forms Secret masks, but for base64, which hides where the version is.
@@ -260,7 +310,7 @@ func SecretAround(parts ...string) {
 		for i, p := range form {
 			quoted[i] = partPattern(p)
 		}
-		re, err := regexp.Compile(strings.Join(quoted, `[0-9A-Za-z._-]{1,64}`))
+		re, err := regexp.Compile(strings.Join(quoted, versionPattern))
 		if err != nil {
 			// Not expected; the error, which would quote the value, is not shown.
 			continue

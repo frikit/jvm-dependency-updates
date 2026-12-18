@@ -221,7 +221,7 @@ func TestSecretAround(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []string{"a/b c&d", "a/bc&d", "a/b1 0c&d", "ab1.0.6c", "a/b" + strings.Repeat("1", maxVersion+1) + "c&d"} {
+	for _, s := range []string{"a/b c&d", "a/bc&d", "a/b1 0c&d", "ab1.0.6c", "a/b" + strings.Repeat("1", maxVersion+1) + "c&d", "a/b1." + strings.Repeat("1", maxVersion) + "c&d"} {
 		if got := Text("x " + s); got != "x "+s {
 			t.Errorf("%q gave %q", s, got)
 		}
@@ -248,6 +248,33 @@ func TestSecretAround(t *testing.T) {
 	}
 }
 
+// The version between the parts is one: digits, a dot and a digit first,
+// so an ordinary word between short parts is not masked, in full or where
+// output cut short ends (#149). Before, any letters were taken.
+func TestSecretAroundVersionShape(t *testing.T) {
+	knownValues(t)
+	SecretAround("ab12", "cd")
+	for in, want := range map[string]string{
+		"ab12hellocd ab12 cd ab12.cd ab121.cd":  "ab12hellocd ab12 cd ab12.cd ab121.cd",
+		"ab121.0.6cd ab120.13.0-M1-28-c9e4f1cd": "*** ***",
+		"x ab1212345678901234567.1cd":           "x ab1212345678901234567.1cd",
+	} {
+		if got := Values(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"x ab12he": "x ab12he", "x ab12": "x ***", "x ab121": "x ***", "x ab121.": "x ***", "x ab121.0-M": "x ***", "x ab121.x": "x ab121.x", "x ab121.0c": "x ***"} {
+		if got := Partial(in); got != want {
+			t.Errorf("Partial %q: %q, want %q", in, got, want)
+		}
+	}
+	for v, want := range map[string]bool{"1.0.6": true, "0.13.0-M1-28-c9e4f1": true, "1.1.0-RC2": true, "hello": false, "1": false, "1.": false, "v1.0": false, "1.0 x": false} {
+		if IsVersion(v) != want {
+			t.Errorf("IsVersion(%q) = %v", v, !want)
+		}
+	}
+}
+
 // Review cases for SecretAround (#130): a part that is not UTF-8 once
 // decoded neither panics nor stays visible; parts that decode too short
 // are not taken; many versions in a row with a near miss at the end of
@@ -271,7 +298,7 @@ func TestSecretAroundEdges(t *testing.T) {
 	parts := append([]string{"Head-"}, slices.Repeat([]string{""}, 40)...)
 	SecretAround(append(parts, "Tail")...)
 	start := time.Now()
-	Partial("x Head-" + strings.Repeat("1", 2000) + "Tai!")
+	Partial("x Head-" + strings.Repeat("1.", 1000) + "Tai!")
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("Partial took %v", d)
 	}
