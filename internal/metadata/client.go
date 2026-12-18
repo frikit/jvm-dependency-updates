@@ -328,7 +328,7 @@ func (c *Client) init() {
 		// Maven's native transport decides on the Location before it
 		// counts the redirect (#167).
 		if rc, ok := req.Context().Value(repoCtxKey{}).(model.Repository); ok {
-			if err := w.resolverRedirect(req, via, rc.URL); err != nil {
+			if err := w.resolverRedirect(req, via, c.settings.writtenUserinfo(rc)); err != nil {
 				return err
 			}
 		}

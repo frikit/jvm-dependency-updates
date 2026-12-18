@@ -743,11 +743,12 @@ func resolverRedirects(v string, props map[string]string, id string) (redirectMo
 
 // resolverRedirect returns why Maven's native transport does not follow
 // the redirect to req, the next request after via, for the repository
-// whose URL is repoURL (redirects, noDowngrade); nil when it follows it.
+// whose URL is base, with the userinfo it was written with
+// (redirects, noDowngrade); nil when it follows it.
 // It checks the Location as written, before its count of redirects
 // (ResolverRedirectStrategy.isRedirected, then RedirectExec in HttpClient
 // 4.5.14) (#167).
-func (w wire) resolverRedirect(req *http.Request, via []*http.Request, repoURL string) error {
+func (w wire) resolverRedirect(req *http.Request, via []*http.Request, base *url.URL) error {
 	if w.redirects == redirectAny && !w.noDowngrade {
 		return nil
 	}
@@ -764,7 +765,7 @@ func (w wire) resolverRedirect(req *http.Request, via []*http.Request, repoURL s
 		// The Location resolved against the repository's URL, not the
 		// URL that answered (ResolverRedirectStrategy in resolver 2.0.25
 		// to 2.0.27).
-		if base, err := url.Parse(repoURL); err == nil && !sameAuthority(base, base.ResolveReference(loc)) {
+		if base != nil && !sameAuthority(base, base.ResolveReference(loc)) {
 			return errors.New("redirect not followed: Maven follows a redirect only to the repository's own host and port (redirectMode SAME_AUTHORITY)")
 		}
 	}
@@ -790,11 +791,15 @@ func sameAuthority(a, b *url.URL) bool {
 		}
 		return ""
 	}
+	// URI.getUserInfo: decoded.
 	info := func(u *url.URL) string {
 		if u.User == nil {
 			return ""
 		}
-		return u.User.String()
+		if p, ok := u.User.Password(); ok {
+			return u.User.Username() + ":" + p
+		}
+		return u.User.Username()
 	}
 	return a.Hostname() != "" && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b) && strings.EqualFold(info(a), info(b))
 }

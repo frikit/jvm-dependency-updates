@@ -2308,7 +2308,7 @@ wins; the lookup fails where Maven fails:
 | `aether.transport.apache.followRedirects` | 3.10 and 4 | the same |
 | `aether.transport.apache.followInsecureRedirects` | 3.10.0, 4.0.0-rc-7, and later as the fallback of the next name | unless `true`, a redirect from `https` to `http` fails the request, also with no option set |
 | `aether.transport.http.followInsecureRedirect` | 3.10.1 and later, Maven 4 after rc-7 | the same, and wins over the name above |
-| `aether.transport.http.redirectMode` | 3.10.1 and later, Maven 4 after rc-7 | `NONE` (follows none), `SAME_AUTHORITY` (only to the host, port and userinfo of the repository's URL, against which a relative `Location` is read) or `ANY`, in any case; it wins over `followRedirects`. Another value makes Maven read no repository at all ("Cannot access ... using the available connector factories"), and jvmup sends nothing |
+| `aether.transport.http.redirectMode` | 3.10.1 and later, Maven 4 after rc-7 | `NONE` (follows none), `SAME_AUTHORITY` (only to the host, port and userinfo of the repository's URL as written, against which a relative `Location` is read: an absolute `Location` to the same host without the URL's userinfo is refused, observed with 3.10.3) or `ANY`, in any case; it wins over `followRedirects`. Another value makes Maven read no repository at all ("Cannot access ... using the available connector factories"), and jvmup sends nothing |
 
 Maven 3.9.0 to 3.9.9 and Wagon, which also reads a repository whose URL
 has a query in Maven 3.10 and 4 (and then reads none of these options),
@@ -4639,15 +4639,18 @@ decision:
   `useSystemProperties` asks for one, `-DsocksProxyHost`, and a
   `settings.xml` proxy's Basic credentials after its 407 on an https
   tunnel too (observed with rc-5 on JDK 21 through a logging proxy). A
-  Wagon's `<httpConfiguration>` headers still follow the transport the
-  other repositories use.
+  server's Wagon `<httpConfiguration>` headers go to such a repository
+  only when Wagon reads it, as when the native transport is off and Wagon
+  comes next (from the sources; that case was not run).
 * From maven-resolver 2.0.18 the native transport refuses such a URL
   too ("URL must not have fragment or query"): Maven 3.10 (resolver
   2.0.24 and later) and Maven 4 from rc-6 (2.0.21) read that repository
   with Wagon, the query before the path (`m2?` too: `m2?/g/a/…`; after
   a fragment, which is not sent, Wagon asks `m2` itself), and the others
   with the native transport; with Wagon off or unable to load, with none. jvmup does the
-  same, with Wagon's retries, credentials and proxies (observed with
+  same, with Wagon's retries, credentials, proxies and the server's
+  `<httpConfiguration>` headers, which the other repositories do not get
+  (observed with
   3.10.3 and rc-7 through `mvn -X` and a logging server, for `m2?x=1`,
   `m2?`, `m2#f` and `m2#`, also with `maven.resolver.transport=native`;
   with 3.10.3 through a logging proxy, the JVM's proxy without

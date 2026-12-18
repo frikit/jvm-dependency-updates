@@ -167,3 +167,44 @@ func TestSameAuthority(t *testing.T) {
 		}
 	}
 }
+
+// redirectMode=SAME_AUTHORITY compares the userinfo the repository's URL
+// was written with, which the exporter moved to the build's credentials:
+// an absolute Location to the same host and port without it is refused, a
+// relative one keeps it (observed with Maven 3.10.3 through a logging
+// server) (#167).
+func TestSameAuthorityWithWrittenUserinfo(t *testing.T) {
+	isolateMaven(t)
+	var asked atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/abs/"):
+			http.Redirect(w, r, srv.URL+"/x/"+strings.TrimPrefix(r.URL.Path, "/abs/"), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/rel/"):
+			http.Redirect(w, r, "/x/"+strings.TrimPrefix(r.URL.Path, "/rel/"), http.StatusFound)
+		default:
+			asked.Add(1)
+			fmt.Fprint(w, fixture)
+		}
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		path    string
+		follows bool
+	}{{"abs", false}, {"rel", true}} {
+		asked.Store(0)
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Daether.transport.http.redirectMode=SAME_AUTHORITY\n"})
+		repoURL := srv.URL + "/" + tc.path + "/m2/"
+		build := &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Username: "u", Password: "p%40", FromURL: repoURL, Source: "the repository URL"}}}
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "3.10.3", Build: build})
+		_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repoURL, URLUserinfo: true}, "g", "a")
+		if tc.follows != (err == nil) || tc.follows != (asked.Load() == 1) {
+			t.Errorf("%s: error %v, target asked %d times", tc.path, err, asked.Load())
+		}
+		if !tc.follows && (err == nil || !strings.Contains(err.Error(), "SAME_AUTHORITY")) {
+			t.Errorf("%s: error %v", tc.path, err)
+		}
+	}
+}

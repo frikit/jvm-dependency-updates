@@ -1460,6 +1460,30 @@ func (s *settings) urlUserinfo(r model.Repository, declared bool) (user, pass st
 	return "", "", false
 }
 
+// writtenUserinfo is the URL of repository r with the userinfo it was
+// written with, which the exporter moved to the build's credentials
+// (fromURL), decoded as java.net.URI decodes it; nil when the URL does not
+// parse. Maven's redirectMode SAME_AUTHORITY compares it (#167).
+func (s *settings) writtenUserinfo(r model.Repository) *url.URL {
+	u, err := url.Parse(strings.TrimSpace(r.URL))
+	if err != nil {
+		return nil
+	}
+	if bc, ok := s.fromURL(r); ok && u.User == nil && (bc.Username != "" || bc.Password != "") {
+		dec := func(v string) string {
+			if d, err := url.PathUnescape(v); err == nil {
+				return d
+			}
+			return v
+		}
+		u.User = url.User(dec(bc.Username))
+		if bc.Password != "" {
+			u.User = url.UserPassword(dec(bc.Username), dec(bc.Password))
+		}
+	}
+	return u
+}
+
 // urlQuery returns the query, as written, of the URL of repository r,
 // whose credential parameters the model's URL lost
 // (model.Credential.Query), when r was declared, not a mirror standing in
