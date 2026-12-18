@@ -178,7 +178,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	} else {
 		r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"), bazel, bazeliskStop)
 	}
-	if stop := r.workspaceOptionStop(bazel, bazeliskStop); stop != "" {
+	if stop := r.optionStop(bazel, bazeliskStop); stop != "" {
 		r.stop = stop
 	}
 	lockStop := r.stop
@@ -202,7 +202,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// counts as missing, while Bazel stops at a WORKSPACE directory (checked
 	// with 7.7.3 and 8.9.0).
 	names := []string{"WORKSPACE.bazel", "WORKSPACE"}
-	if flags, _, _ := currentLockFlags(root); !skipModule && !flags.noBzlmod() {
+	if flags, _, _ := currentLockFlags(root, bazel); !skipModule && !flags.noBzlmod() {
 		names = append([]string{"WORKSPACE.bzlmod"}, names...)
 	}
 	readWorkspace, workspaceWhy := r.workspaceRead(bazel, bazeliskStop)
@@ -1101,15 +1101,17 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	// The schema: BazelLockFileFunction reads only its own lockFileVersion;
 	// with --lockfile_mode=error it stops at another.
 	have, tooLarge := lockFileVersionIn(data)
-	flags, mode, maybeError := currentLockFlags(r.root)
+	flags, mode, maybeError := currentLockFlags(r.root, bazel)
 	// Bazelisk takes the fork bazelbuild to be no fork (versions.go
 	// isFork).
 	selector := strings.TrimPrefix(bazel, "bazelbuild/")
 	want, known := lockFileVersion(selector)
 	known = known && bazeliskStop == ""
 	major6 := known && strings.HasPrefix(selector, "6.")
-	if known && want == 0 {
-		// Bazel 6.0 and 6.1 have no lock file (#157).
+	if major, _ := bazelMajor(selector); known && want == 0 || bazeliskStop == "" && major >= 0 && major < 6 {
+		// Bazel 6.0 and 6.1 have no lock file (#157), nor do Bazel 5 and
+		// older (checked with Bazel 5.4.1, which does not read a broken one;
+		// #171).
 		if relevant {
 			r.warnings = append(r.warnings, fmt.Sprintf("Bazel %s has no lock file, so MODULE.bazel.lock is not used; %s", bazel, bazelDep))
 		}
@@ -1147,8 +1149,9 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	// Each top-level lockFileVersion Gson reads, in order.
 	var versions []json.RawMessage
 	var fields map[string]json.RawMessage
+	var ordered []lockField
 	if jsonErr == nil && !null {
-		fields, versions, jsonErr = topLevel(norm)
+		fields, ordered, versions, jsonErr = topLevel(norm)
 		if jsonErr == nil {
 			// Gson matches names exactly, encoding/json in any case.
 			b, _ := json.Marshal(fields)
@@ -1161,12 +1164,18 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	// which a nested first match leaves unchecked. invalid says why a
 	// release that checks the file takes it for another schema (#145).
 	broken, invalid := "", ""
-	// crash is set when Bazel crashes at what broken names.
-	crash := false
+	// crash names the exception at which Bazel crashes at what broken
+	// names, which BazelLockFileFunction does not catch.
+	crash := ""
 	var registryFiles []string
 	switch {
 	case tooLarge != "":
 		broken = "its lockFileVersion " + shortDigits(tooLarge) + " is too large for Bazel to read"
+		if known && want <= 6 {
+			// Integer.parseInt fails, which Bazel 6.4 to 7.1 do not catch
+			// (checked with Bazel 6.5.0, 7.0.2 and 7.1.2; 7.2.1 stops; #171).
+			crash = "NumberFormatException"
+		}
 	case errors.Is(jsonErr, errNoObject):
 		broken = jsonErr.Error()
 	case jsonErr != nil && norm == nil:
@@ -1186,14 +1195,14 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		}
 	case jsonErr == nil:
 		if have >= registryHashSchema {
-			registryFiles, broken, crash = registryHashes(lock.RegistryFileHashes)
+			registryFiles, _, _ = registryHashes(lock.RegistryFileHashes)
 		}
-		// Schema 28 (Bazel 8.8, 8.9, 9.2 and 9.3) is checked.
-		if broken == "" && (checks || known && want == 28) {
-			broken, invalid = schema28Problem(fields)
-			if !checks {
-				invalid = ""
-			}
+		// The release that parses the file, from 7.2, is checked (#171).
+		shape, shaped := lockShapeFor(selector, have, want, known, plus)
+		p := lockFileProblem(ordered, have, shape, shaped && bazeliskStop == "")
+		broken, crash, invalid = p.broken, p.crash, p.invalid
+		if !checks {
+			invalid = ""
 		}
 	}
 	// shown names a Bazel version jvmup cannot tell.
@@ -1246,9 +1255,8 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		// and 9.2.0; #157).
 		brokenStop = "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value " +
 			"(IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"
-	case crash:
-		brokenStop = "Bazel stops: it crashes at a MODULE.bazel.lock whose " + strings.TrimPrefix(broken, "its ") +
-			" (JsonParseException: Invalid checksum)"
+	case crash != "":
+		brokenStop = "Bazel stops: it crashes at a MODULE.bazel.lock whose " + strings.TrimPrefix(broken, "its ") + " (" + crash + ")"
 	}
 	// mayParse is set when a Bazel version jvmup cannot tell may parse the
 	// file: one with a lockFileVersion, of no older schema than the newest
@@ -1299,7 +1307,7 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		return
 	case tooLarge != "" && readsKnown:
 		// Every Bazel that reads the file stops at it: Integer.parseInt
-		// fails, which Bazel 7.0 and 7.1 do not catch.
+		// fails, which Bazel 6.4 to 7.1 do not catch, and crash.
 		r.stop = brokenStop
 		return
 	case known && have == want && broken != "":
@@ -1557,16 +1565,18 @@ func offReads(v string) (reads, ok bool) {
 // the .bazelrc files Bazel 7 and 8 do not read it, while 9.0 and later
 // take the option and read it all the same (checked with Bazel 7.7.3,
 // 8.9.0, 9.0.0 and 9.3.3: bazel query with a MODULE.bazel that names a
-// module no registry has). Bazel 6 and older read it only with
-// --enable_bzlmod (or --experimental_enable_bzlmod), off by default
-// (checked with Bazel 6.5.0; BuildLanguageOptions from 6.0.0 to 6.6.0;
-// #157). With WORKSPACE turned
+// module no registry has). Bazel 6 reads it only with --enable_bzlmod (or
+// --experimental_enable_bzlmod), off by default (checked with Bazel
+// 6.5.0; BuildLanguageOptions from 6.0.0 to 6.6.0; #157), Bazel 5 only
+// with --experimental_enable_bzlmod, and Bazel 4 never (checked with
+// Bazel 4.2.4 and 5.4.1; an option a version does not know counts for
+// nothing, as Bazel stops at it: optionStop; #171). With WORKSPACE turned
 // off too (--enable_workspace, true by default in Bazel 7.1 to 7.7 and
 // false from 8.0), Bazel 7.1 to 8 stop: stop says so (checked with 7.3.0,
 // 7.7.3 and 8.9.0). For a Bazel version jvmup cannot tell, it reads
 // MODULE.bazel and warns (#145). why says why it skips MODULE.bazel.
 func (r *reader) bzlmodOff(bazel, bazeliskStop string) (skip bool, stop, why string) {
-	flags, _, _ := currentLockFlags(r.root)
+	flags, _, _ := currentLockFlags(r.root, bazel)
 	fi, err := os.Stat(filepath.Join(r.root, "MODULE.bazel"))
 	hasModule := err == nil && fi.Mode().IsRegular()
 	selector := strings.TrimPrefix(bazel, "bazelbuild/")
@@ -1575,7 +1585,16 @@ func (r *reader) bzlmodOff(bazel, bazeliskStop string) (skip bool, stop, why str
 		if major < 0 || major > 6 || bazeliskStop != "" || flags.Bzlmod != nil {
 			return false, "", ""
 		}
-		why = fmt.Sprintf("Bazel %s does not read MODULE.bazel without --enable_bzlmod", redact.URL(bazel))
+		// Bazel 5 knows only --experimental_enable_bzlmod, and Bazel 4 and
+		// older neither (checked with Bazel 4.2.4 and 5.4.1; #171).
+		switch {
+		case major < 5:
+			why = fmt.Sprintf("Bazel %s does not read MODULE.bazel", redact.URL(bazel))
+		case major == 5:
+			why = fmt.Sprintf("Bazel %s does not read MODULE.bazel without --experimental_enable_bzlmod", redact.URL(bazel))
+		default:
+			why = fmt.Sprintf("Bazel %s does not read MODULE.bazel without --enable_bzlmod", redact.URL(bazel))
+		}
 		if hasModule {
 			r.warnings = append(r.warnings, why+", so its maven.install and maven.artifact tags are not checked")
 		}
@@ -1627,7 +1646,7 @@ func (r *reader) bzlmodOff(bazel, bazeliskStop string) (skip bool, stop, why str
 // and no version the latest release, and a major version jvmup does not
 // know yet is taken as 9.
 func (r *reader) workspaceRead(bazel, bazeliskStop string) (read bool, why string) {
-	flags, _, _ := currentLockFlags(r.root)
+	flags, _, _ := currentLockFlags(r.root, bazel)
 	selector := strings.TrimPrefix(bazel, "bazelbuild/")
 	major, minor := bazelMajor(selector)
 	named := "Bazel " + redact.URL(bazel)
@@ -1663,19 +1682,68 @@ func (r *reader) workspaceRead(bazel, bazeliskStop string) (read bool, why strin
 	return false, named + " reads WORKSPACE files only with --enable_workspace"
 }
 
-// workspaceOptionStop is Bazel's stop at --enable_workspace in the
-// .bazelrc files, which Bazel 7.0 and older do not know (checked with
-// Bazel 6.5.0 and 7.0.2; #157), "" when it does not stop.
-func (r *reader) workspaceOptionStop(bazel, bazeliskStop string) string {
-	flags, _, _ := currentLockFlags(r.root)
-	if flags.WorkspaceArg == "" || bazeliskStop != "" {
+// optionStop is Bazel's stop at the first option of the .bazelrc files
+// that jvmup reads (parseLockFlags) and the Bazel version does not know
+// (unknownOption), "" when it does not stop or jvmup cannot tell the
+// version.
+func (r *reader) optionStop(bazel, bazeliskStop string) string {
+	if bazeliskStop != "" {
 		return ""
 	}
-	major, minor := bazelMajor(strings.TrimPrefix(bazel, "bazelbuild/"))
-	if major >= 0 && major <= 6 || major == 7 && minor == 0 {
-		return "Bazel stops: " + flags.WorkspaceArg + " :: Unrecognized option: " + flags.WorkspaceArg
+	home, _ := os.UserHomeDir()
+	args, _, _ := metadata.BazelOptions(r.root, home)
+	for _, a := range args {
+		if unknownOption(a, bazel) {
+			a = redact.URL(a)
+			return "Bazel stops: " + a + " :: Unrecognized option: " + a
+		}
 	}
 	return ""
+}
+
+// bazelOptionSince is the first Bazel release that knows each option
+// jvmup reads from the .bazelrc files (parseLockFlags); an older one stops
+// at it, "Unrecognized option", whatever its value, and later ones keep
+// them all, some as options that do nothing (BuildLanguageOptions,
+// RepositoryOptions and BazelRulesModule, read at 4.2.4, 5.0.0 to 5.4.1,
+// 6.0.0 to 6.5.0, 7.0.0 to 7.4.0, 7.7.3, 8.0.0, 8.9.0, 9.0.0 and 9.3.3;
+// checked with Bazel 4.2.4, 5.4.1, 6.0.0, 6.1.2, 6.2.0, 7.0.2, 7.2.1 and
+// 7.3.0, each option in a common line, --enable_bzlmod in a build line
+// too; #157, #171).
+var bazelOptionSince = map[string][2]int{
+	"experimental_enable_bzlmod": {5, 0}, "registry": {5, 0}, "check_direct_dependencies": {5, 0}, "ignore_dev_dependency": {5, 0},
+	"enable_bzlmod": {6, 0}, "override_module": {6, 0}, "allow_yanked_versions": {6, 0}, "check_bazel_compatibility": {6, 0},
+	"lockfile_mode": {6, 2}, "enable_workspace": {7, 1}, "incompatible_use_plus_in_repo_names": {7, 3},
+}
+
+// bazelBoolOptions are the options of bazelOptionSince that take --noname.
+var bazelBoolOptions = []string{"experimental_enable_bzlmod", "enable_bzlmod", "ignore_dev_dependency", "enable_workspace", "incompatible_use_plus_in_repo_names"}
+
+// unknownOption says whether the Bazel version v does not know the
+// option a, one of bazelOptionSince; false when jvmup cannot tell the
+// version. A track N.x or N.* is its newest release, which knows them
+// all from 6 on.
+func unknownOption(a, v string) bool {
+	name, ok := strings.CutPrefix(a, "--")
+	if !ok {
+		return false
+	}
+	name, _, _ = strings.Cut(name, "=")
+	if rest, no := strings.CutPrefix(name, "no"); no && slices.Contains(bazelBoolOptions, rest) {
+		name = rest
+	}
+	since, ok := bazelOptionSince[name]
+	if !ok {
+		return false
+	}
+	major, minor := bazelMajor(strings.TrimPrefix(v, "bazelbuild/"))
+	switch {
+	case major < 0:
+		return false
+	case minor < 0:
+		return major < since[0]
+	}
+	return major < since[0] || major == since[0] && minor < since[1]
 }
 
 // latestMajor is the newest Bazel major version jvmup knows.
@@ -1869,23 +1937,23 @@ func registryHashes(raw json.RawMessage) (urls []string, problem string, crash b
 
 // topLevel reads the top-level object of the strict JSON norm: its
 // fields that jvmup reads, by their exact names (the last of a name wins,
-// as in Gson's adapters), and each lockFileVersion in order, which Gson
-// reads one by one.
-func topLevel(norm []byte) (fields map[string]json.RawMessage, versions []json.RawMessage, err error) {
+// as in Gson's adapters), the same in the order written (ordered), and
+// each lockFileVersion in order, which Gson reads one by one.
+func topLevel(norm []byte) (fields map[string]json.RawMessage, ordered []lockField, versions []json.RawMessage, err error) {
 	dec := json.NewDecoder(bytes.NewReader(norm))
 	if _, err := dec.Token(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	fields = map[string]json.RawMessage{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		name, _ := t.(string)
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		switch name {
 		case "lockFileVersion":
@@ -1896,8 +1964,9 @@ func topLevel(norm []byte) (fields map[string]json.RawMessage, versions []json.R
 			continue
 		}
 		fields[name] = v
+		ordered = append(ordered, lockField{name, v})
 	}
-	return fields, versions, nil
+	return fields, ordered, versions, nil
 }
 
 // jsonKind names a JSON value in a message: a number as it is, other
@@ -2001,9 +2070,6 @@ type lockFlags struct {
 	UsePlus   bool  `json:"-"`
 	Workspace *bool `json:"-"`
 	ModeSet   bool  `json:"-"`
-	// WorkspaceArg is the first option that sets --enable_workspace, as
-	// written.
-	WorkspaceArg string `json:"-"`
 }
 
 // currentLockFlags are the resolution flags of a build of root, from its
@@ -2013,10 +2079,12 @@ type lockFlags struct {
 // mode is the last --lockfile_mode ("update" by default). When Bazelisk
 // runs no Bazel, of a version jvmup cannot tell, maybeError says why
 // another Bazel may still run with --lockfile_mode=error ("" when none
-// may, or mode is error; #106).
-func currentLockFlags(root string) (f lockFlags, mode, maybeError string) {
+// may, or mode is error; #106). An option the Bazel version bazel does
+// not know, at which it stops (optionStop), counts for nothing (#171).
+func currentLockFlags(root, bazel string) (f lockFlags, mode, maybeError string) {
 	home, _ := os.UserHomeDir()
 	args, latest, uncertain := metadata.BazelOptions(root, home)
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return unknownOption(a, bazel) })
 	f, mode = parseLockFlags(args)
 	if latest == nil || mode == "error" {
 		return f, mode, ""
@@ -2057,7 +2125,6 @@ func parseLockFlags(args []string) (f lockFlags, mode string) {
 		}
 		if v, ok := metadata.BazelBool(args[i], "enable_workspace"); ok {
 			f.Workspace = &v
-			f.WorkspaceArg = cmp.Or(f.WorkspaceArg, args[i])
 			continue
 		}
 		if v, ok := metadata.BazelBool(args[i], "ignore_dev_dependency"); ok {

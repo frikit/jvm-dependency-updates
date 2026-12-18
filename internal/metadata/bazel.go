@@ -1086,6 +1086,27 @@ func bazelrcWords(data []byte) [][]string {
 // Bazel 9.3.3).
 var bazelBuildCommands = []string{"always", "common", "build"}
 
+// bazelReadsAlways says whether the Bazel version selector v reads the
+// always lines: from 6.3, while older releases skip them as lines of a
+// command they do not know (BlazeOptionHandler, read at 6.2.0, 6.2.1 and
+// 6.3.0; checked with Bazel 5.4.1, 6.0.0, 6.1.2 and 6.2.0, which run with
+// an option they do not know in an always line, and 6.5.0 and 7.0.2,
+// which stop at it; #171). A track is its newest release; a version
+// jvmup cannot tell reads them.
+func bazelReadsAlways(v string) bool {
+	major := bazelMajor(v)
+	if major <= 0 || major > 6 {
+		return true
+	}
+	if major < 6 {
+		return false
+	}
+	_, rest, _ := strings.Cut(v[strings.LastIndex(v, "/")+1:], ".")
+	minor, _, _ := strings.Cut(rest, ".")
+	n, err := strconv.Atoi(minor)
+	return err != nil || n >= 3
+}
+
 // args returns the options of the rc lines for a build, as Bazel's
 // ConfigExpander has them (Bazel 7, 8 and 9; checked with 7.7.3, 8.9.0 and
 // 9.3.3):
@@ -1104,6 +1125,9 @@ var bazelBuildCommands = []string{"always", "common", "build"}
 func (rc *bazelrc) args() []string {
 	rc.byConfig = map[string][]*bazelrcLine{}
 	for _, cmd := range bazelBuildCommands {
+		if cmd == "always" && !bazelReadsAlways(rc.version) {
+			continue
+		}
 		for i := range rc.lines {
 			if l := &rc.lines[i]; l.command == cmd {
 				rc.byConfig[l.config] = append(rc.byConfig[l.config], l)
