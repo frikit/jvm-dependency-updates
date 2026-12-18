@@ -2958,7 +2958,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `|` (expansions such as `$HOME` stay as written); `JAVA_OPTS` does not
     count; `ANT_OPTS` as the files
     Ant's launcher runs first leave it: `/etc/ant.conf` (only without
-    `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
+    `ANT_HOME`, or with `/usr/share/ant`; Homebrew's `ant` wrapper sets
+    only `JAVA_HOME`, so it reads the file too, from the formula of Ant
+    1.10.18), `~/.ant/ant.conf` and
     `~/.antrc` on Unix, `antrc_pre.bat` in `%HOME%`,
     `%HOMEDRIVE%%HOMEPATH%` and `%USERPROFILE%` on Windows (the scripts of
     Ant 1.10.15), read as Maven's rc files are, plain assignments only,
@@ -3063,7 +3065,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     kotlinc's `JAVA_OPTS` (observed through a logging proxy). jvmup does
     the same. Their connections take the JVM's `-DsocksProxyHost` from
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
-    do (not checked);
+    do, to the repository and to a `settings.xml` proxy alike, with the
+    host name resolved first (observed with JBang 0.145.0 and Kotlin
+    2.5.0 through a logging SOCKS proxy);
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
@@ -3076,8 +3080,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     logging proxy). Leiningen sends the URL's user and password as
     written, without percent-decoding, in ISO-8859-1 and only after a 407;
     jvmup takes the proxy variables as described at the start of this
-    section, so it sends them decoded, in UTF-8, at once. Its plain sockets take `-DsocksProxyHost`, as
-    maven-resolver's do (not checked).
+    section, so it sends them decoded, in UTF-8, at once. Leiningen and the
+    Clojure CLI take `-DsocksProxyHost` as JBang does (observed through a
+    logging SOCKS proxy).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,

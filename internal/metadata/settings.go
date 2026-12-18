@@ -1957,7 +1957,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// JAVA_TOOL_OPTIONS or from their launchers' JBANG_JAVA_OPTIONS
 		// and JAVA_OPTS (observed through a logging proxy) (#142, #158).
 		// Their plain sockets take the JVM's -DsocksProxyHost, as Maven's
-		// do (not checked). Grape's repositories keep the JVM's proxies
+		// do, also to a settings.xml proxy (observed with JBang 0.145.0,
+		// Kotlin 2.5.0 and the Clojure CLI 1.12.8.1686 through a logging
+		// SOCKS proxy) (#158). Grape's repositories keep the JVM's proxies
 		// (ivyProxies).
 		s.proxies, s.httpForHTTPS, s.socksForProxy = nil, true, true
 		if !s.proxyEnv {
@@ -1973,8 +1975,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Leiningen (2.13.1) takes its HTTP proxy only from http_proxy,
 		// which jvmup's environment proxy covers: neither settings.xml
 		// proxies nor the JVM's -Dhttp(s).proxyHost (observed through a
-		// logging proxy) (#158). Its plain sockets take the JVM's
-		// -DsocksProxyHost, as maven-resolver's do (not checked).
+		// logging proxy). Its plain sockets take the JVM's
+		// -DsocksProxyHost, as maven-resolver's do (observed with a logging
+		// SOCKS proxy) (#158).
 		s.proxies, s.socksForProxy = nil, true
 		if d, ok := jvmSocketProxy(props); ok && !s.proxyEnv {
 			s.proxies = []proxyDef{d}
