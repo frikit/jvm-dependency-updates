@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,23 +40,49 @@ func TestRemoveAfter(t *testing.T) {
 	}
 }
 
-// What cannot be removed costs one pass after the tests' cleanups have run
-// (Done), and a bounded number of pauses after a process that ended early.
-func TestRemoveAfterGivesUp(t *testing.T) {
+// hold keeps file from being removed until release: on Windows, where a
+// process that is ending may hold a registered file open past the retry
+// window, it is held open (#72); elsewhere its folder is made read-only.
+func hold(t *testing.T, file string) (release func()) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("a read-only folder does not keep its entries on Windows")
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return func() { f.Close() }
 	}
-	dir := t.TempDir()
-	stuck := filepath.Join(dir, "locked", "stuck")
-	mkdirs(t, stuck)
-	if err := os.Chmod(filepath.Dir(stuck), 0o555); err != nil {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only folder keeps nothing from root")
+	}
+	dir := filepath.Dir(file)
+	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(filepath.Dir(stuck), 0o755) })
-	if os.Remove(stuck) == nil {
-		t.Skip("a read-only folder keeps nothing here (root)")
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	return func() { os.Chmod(dir, 0o755) }
+}
+
+// heldFile is a registered file that hold keeps, and its entry.
+func heldFile(t *testing.T) (string, []byte) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "locked")
+	mkdirs(t, dir)
+	file := filepath.Join(dir, "stuck")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	line, _ := json.Marshal(atExitEntry{Dir: filepath.Dir(stuck), Pattern: "stuck"})
+	line, _ := json.Marshal(atExitEntry{Dir: dir, Pattern: "stuck"})
+	return file, line
+}
+
+// What cannot be removed, such as a file another process keeps open on
+// Windows, costs one pass after the tests' cleanups have run (Done), and a
+// bounded number of pauses after a process that ended early; it stays.
+func TestRemoveAfterGivesUp(t *testing.T) {
+	file, line := heldFile(t)
+	hold(t, file)
 	for _, tc := range []struct {
 		in       string
 		pause    time.Duration
@@ -70,8 +97,19 @@ func TestRemoveAfterGivesUp(t *testing.T) {
 			t.Errorf("%q: took %v", tc.in, took)
 		}
 	}
-	if !exists(stuck) {
-		t.Fatal("removed from a read-only folder")
+	if !exists(file) {
+		t.Fatal("removed a file that is held")
+	}
+}
+
+// A file held for part of the retry window is removed once it is let go.
+func TestRemoveAfterOutlastsAHold(t *testing.T) {
+	file, line := heldFile(t)
+	release := hold(t, file)
+	time.AfterFunc(120*time.Millisecond, release)
+	removeAfter(strings.NewReader(string(line)+"\n"), 50*time.Millisecond)
+	if exists(file) {
+		t.Fatal("kept a file let go within the retry window")
 	}
 }
 
@@ -109,9 +147,39 @@ func TestRemoveAtExitBadPattern(t *testing.T) {
 	StopAtExit()
 }
 
+// useBase points the record folders at a temporary folder of the test's
+// and returns it; the test's child is stopped at the end.
+func useBase(t *testing.T) string {
+	t.Helper()
+	StopAtExit()
+	base := filepath.Join(t.TempDir(), atExitName)
+	old := atExitBase
+	atExitBase = func() string { return base }
+	t.Cleanup(func() {
+		StopAtExit()
+		atExitBase = old
+	})
+	return base
+}
+
+// records returns the record folders in base.
+func records(t *testing.T, base string) []string {
+	t.Helper()
+	des, err := os.ReadDir(base)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var recs []string
+	for _, de := range des {
+		recs = append(recs, filepath.Join(base, de.Name()))
+	}
+	return recs
+}
+
 // RemoveAtExit's child removes what was registered when the tests have run
-// (StopAtExit), and only then.
+// (StopAtExit), and only then; the record of what was registered goes too.
 func TestStopAtExit(t *testing.T) {
+	base := useBase(t)
 	dir := t.TempDir()
 	f := filepath.Join(dir, "a", "processId")
 	mkdirs(t, filepath.Dir(f))
@@ -125,16 +193,261 @@ func TestStopAtExit(t *testing.T) {
 	if !exists(f) {
 		t.Fatal("removed while the process runs")
 	}
+	recs := records(t, base)
+	if len(recs) != 1 {
+		t.Fatalf("records %v", recs)
+	}
+	data, err := os.ReadFile(filepath.Join(recs[0], entriesFile))
+	if want, _ := json.Marshal(atExitEntry{Dir: dir, Pattern: "*/processId"}); err != nil || string(data) != string(want)+"\n" {
+		t.Errorf("record %q %v", data, err)
+	}
 	StopAtExit()
 	if exists(f) {
 		t.Fatal("kept after StopAtExit")
 	}
+	if recs := records(t, base); len(recs) != 0 {
+		t.Errorf("kept records %v", recs)
+	}
 	StopAtExit()
 }
 
+// The records stay in the temp folder the process started with, also when
+// a test points TMPDIR at a folder of its own, and their folder is the
+// user's own.
+func TestAtExitBase(t *testing.T) {
+	want := atExitBase()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, t.TempDir())
+	}
+	if got := atExitBase(); got != want || filepath.Dir(got) != filepath.Clean(startTemp) {
+		t.Errorf("record folder %s, want %s in %s", got, want, startTemp)
+	}
+	if uid := os.Getuid(); uid >= 0 && filepath.Base(want) != "jvmup-at-exit-"+strconv.Itoa(uid) {
+		t.Errorf("record folder %s is not per user", want)
+	}
+}
+
+// The child sweeps and removes only a record it can hold in a folder named
+// for this user's records: a stray or old JVMUP_TESTCACHE_AT_EXIT value
+// ("1") removes nothing next to it.
+func TestRunChildForeignRecord(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * sweepGrace)
+	sibling := filepath.Join(dir, "unrelated")
+	mkdirs(t, sibling)
+	os.Chtimes(sibling, old, old)
+	target := filepath.Join(dir, "target")
+	mkdirs(t, target)
+	line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+	t.Chdir(dir)
+	for _, rec := range []string{"1", filepath.Join(dir, "rec")} {
+		mkdirs(t, filepath.Join(dir, "rec"))
+		runChild(rec, strings.NewReader(string(line)+"\n{\"Done\":true}\n"), time.Millisecond)
+		if !exists(sibling) || !exists(filepath.Join(dir, "rec")) {
+			t.Fatalf("%q: removed a folder next to it or the record", rec)
+		}
+		if exists(target) {
+			t.Errorf("%q: kept what was registered", rec)
+		}
+		mkdirs(t, target)
+	}
+	// A record of this user's is swept next to and removed.
+	base := filepath.Join(dir, atExitName)
+	rec := filepath.Join(base, "rec")
+	mkdirs(t, rec)
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rec, entriesFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(base, "stale")
+	mkdirs(t, stale)
+	os.Chtimes(stale, old, old)
+	runChild(rec, strings.NewReader(""), time.Millisecond)
+	if exists(rec) || exists(stale) {
+		t.Errorf("kept the record (%v) or a stale one (%v)", exists(rec), exists(stale))
+	}
+}
+
+// The record folder is only this user's: a sweep removes what the records
+// in it list. Without one, the child still cleans up after the test
+// process; only a sweep cannot.
+func TestRemoveAtExitForeignBase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder permissions do not say who may write on Windows")
+	}
+	base := useBase(t)
+	mkdirs(t, base)
+	if err := os.Chmod(base, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := RemoveAtExit(dir, "."); err != nil {
+		t.Fatal(err)
+	}
+	if atExit.rec != "" || len(records(t, base)) != 0 {
+		t.Fatalf("a record %q in a folder others may write to", atExit.rec)
+	}
+	StopAtExit()
+	if exists(dir) {
+		t.Fatal("kept what was registered")
+	}
+}
+
+// On Windows the child runs from a copy of the test binary in its record
+// folder, not from go test's work folder, which go test could then not
+// remove after a timeout; the copy goes with the record (#72).
+func TestRemoveAtExitCopiesTestBinary(t *testing.T) {
+	base := useBase(t)
+	copyTestBinary = true
+	t.Cleanup(func() { copyTestBinary = runtime.GOOS == "windows" })
+	dir := t.TempDir()
+	if err := RemoveAtExit(dir, "."); err != nil {
+		t.Fatal(err)
+	}
+	exe, _ := os.Executable()
+	child := atExit.cmd.Path
+	if recs := records(t, base); len(recs) != 1 || child != filepath.Join(recs[0], filepath.Base(exe)) {
+		t.Fatalf("child %s, records %v", child, recs)
+	}
+	StopAtExit()
+	if exists(dir) || exists(child) {
+		t.Fatal("kept what was registered or the copy")
+	}
+}
+
+// A sweep removes what the records of ended test processes list, once, and
+// the records; a record still held, made a moment ago or its own stays.
+func TestSweep(t *testing.T) {
+	base := t.TempDir()
+	targets := t.TempDir()
+	now := time.Now()
+	old := now.Add(-2 * sweepGrace)
+	record := func(name string, mtime time.Time, lines ...string) (rec, target string) {
+		rec = filepath.Join(base, name)
+		target = filepath.Join(targets, name)
+		mkdirs(t, rec, target)
+		line, _ := json.Marshal(atExitEntry{Dir: target, Pattern: "."})
+		data := string(line) + "\n" + strings.Join(lines, "")
+		if err := os.WriteFile(filepath.Join(rec, entriesFile), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(rec, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return rec, target
+	}
+	deadRec, deadTarget := record("dead", old, `{"Dir":"`) // cut short by a kill
+	heldRec, heldTarget := record("held", old)
+	f, err := holdRecord(filepath.Join(heldRec, entriesFile), os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	youngRec, youngTarget := record("young", now)
+	ownRec, ownTarget := record("own", old)
+	// A sweep that was killed after it claimed the entries file.
+	claimedRec, claimedTarget := record("claimed", old)
+	if err := os.Rename(filepath.Join(claimedRec, entriesFile), filepath.Join(claimedRec, entriesFile+".claimed-1-1")); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(claimedRec, old, old)
+	// A child on Windows could not remove the copy of the test binary it
+	// ran, only its entries.
+	leftRec := filepath.Join(base, "left")
+	mkdirs(t, leftRec)
+	os.Chtimes(leftRec, old, old)
+
+	sweep(base, ownRec, now)
+	for _, gone := range []string{deadRec, deadTarget, leftRec, claimedRec, claimedTarget} {
+		if exists(gone) {
+			t.Errorf("kept %s", gone)
+		}
+	}
+	for _, kept := range []string{heldRec, heldTarget, youngRec, youngTarget, ownRec, ownTarget} {
+		if !exists(kept) {
+			t.Errorf("removed %s", kept)
+		}
+	}
+}
+
+// When the test process and its child are both killed, what they
+// registered stays, and the child of the next test process removes it
+// (#72). The helper is this test binary run again; it runs its child from
+// a copy of the test binary, as on Windows.
+func TestBothKilled(t *testing.T) {
+	base := useBase(t)
+	work := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestBothKilledHelper$", "-test.timeout=10m")
+	cmd.Env = append(os.Environ(), "JVMUP_TESTCACHE_KILLED="+work, "JVMUP_TESTCACHE_KILLED_BASE="+base)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	for end := time.Now().Add(20 * time.Second); !exists(filepath.Join(work, "ready")); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the helper did not kill its child")
+		}
+	}
+	cmd.Process.Kill()
+	cmd.Wait()
+	target := filepath.Join(work, "target")
+	recs := records(t, base)
+	if !exists(target) || len(recs) != 1 {
+		t.Fatalf("target kept %v, records %v", exists(target), recs)
+	}
+	// Older than a sweep's grace.
+	old := time.Now().Add(-2 * sweepGrace)
+	if err := os.Chtimes(recs[0], old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
+		t.Fatal(err)
+	}
+	StopAtExit()
+	// Windows may hold the killed child's copy of the test binary a moment
+	// longer: a record without entries is removed by the sweep after.
+	if exists(target) || exists(filepath.Join(recs[0], entriesFile)) || runtime.GOOS != "windows" && exists(recs[0]) {
+		t.Fatalf("the next child kept the target (%v) or the record (%v)", exists(target), exists(recs[0]))
+	}
+}
+
+func TestBothKilledHelper(t *testing.T) {
+	work := os.Getenv("JVMUP_TESTCACHE_KILLED")
+	if work == "" {
+		t.Skip("run by TestBothKilled")
+	}
+	atExitBase = func() string { return os.Getenv("JVMUP_TESTCACHE_KILLED_BASE") }
+	copyTestBinary = true
+	target := filepath.Join(work, "target")
+	mkdirs(t, target)
+	if err := RemoveAtExit(target, "."); err != nil {
+		t.Fatal(err)
+	}
+	// The child first, as it would clean up after the helper; waited for,
+	// so that it has ended before the helper is killed.
+	if err := atExit.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	atExit.cmd.Wait()
+	ready := filepath.Join(work, "ready")
+	if err := os.WriteFile(ready+".new", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ready+".new", ready); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Hour)
+}
+
 // A go test -timeout panic skips done: the private cache a test process
-// used goes once that process has ended (#60). The helper is this test
-// binary run again with a short timeout.
+// used goes once that process has ended (#60), and so do the child's record
+// and the copy of the test binary it runs on Windows (#72). The helper is
+// this test binary run again with a short timeout.
 func TestPrivateCacheAfterTimeout(t *testing.T) {
 	base := plainDir(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPrivateCacheHelper$", "-test.timeout=3s")
@@ -151,9 +464,23 @@ func TestPrivateCacheAfterTimeout(t *testing.T) {
 	if !strings.HasPrefix(cache, filepath.Join(base, "jvmup-coursier-")) {
 		t.Fatalf("private cache %q not in %s", cache, base)
 	}
-	for end := time.Now().Add(20 * time.Second); exists(cache); time.Sleep(50 * time.Millisecond) {
+	// The child removes its record, except, on Windows, the copy of the
+	// test binary it runs: that goes once the child has ended.
+	recBase := filepath.Join(base, atExitName)
+	kept := func() bool {
+		if exists(cache) {
+			return true
+		}
+		for _, rec := range records(t, recBase) {
+			if runtime.GOOS != "windows" || exists(filepath.Join(rec, entriesFile)) || os.RemoveAll(rec) != nil {
+				return true
+			}
+		}
+		return false
+	}
+	for end := time.Now().Add(20 * time.Second); kept(); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatalf("private cache %s kept after the timeout", cache)
+			t.Fatalf("private cache %s (%v) or records %v kept after the timeout", cache, exists(cache), records(t, recBase))
 		}
 	}
 }
@@ -164,6 +491,8 @@ func TestPrivateCacheHelper(t *testing.T) {
 		t.Skip("run by TestPrivateCacheAfterTimeout")
 	}
 	tempBases = func() []string { return []string{base} }
+	atExitBase = func() string { return filepath.Join(base, atExitName) }
+	copyTestBinary = true
 	env := map[string]string{}
 	get, set := fakeEnv(env)
 	// No user cache folder: a private cache.

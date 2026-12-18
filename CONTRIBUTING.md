@@ -90,8 +90,18 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   child process of each test process
   waits for it to end and then stops those Mill daemons and removes the
   private cache and the tests' copies of the fixtures
-  (`testcache.RemoveAtExit`); a daemon left some other way stops itself
-  after a minute without a client (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
+  (`testcache.RemoveAtExit`). On Windows that child runs from a copy of the
+  test binary, so `go test` can still remove its work folder. Each test
+  process also lists what it registered in a record folder under
+  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
+  started with, which it and its child hold while
+  they run; when both are killed (say `kill -9` on the process group), the
+  child of a later test process removes what the unheld records list. That
+  folder must be the user's own (on Windows: inside the user profile, where
+  `TEMP` is by default); else no record is kept, and only that later
+  removal is lost. A
+  daemon left some other way stops itself after a minute without a client
+  (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
   (`-Dorg.gradle.daemon=false` in `GRADLE_OPTS`; the Gradle exporter's
   tests also pass `--no-daemon`, since a Gradle wrapper takes

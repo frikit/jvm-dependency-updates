@@ -6,6 +6,40 @@ change behaviour.
 
 ## Unreleased
 
+## 0.34.1 — 2026-12-18
+
+### Fixed
+
+- Integration tests: on Windows, the child process that cleans up after a
+  test process now runs from a copy of the test binary in the temp folder.
+  Before this, after a `go test -timeout` panic, it ran the test binary in
+  `go test`'s work folder, which `go test` then could not remove (#72).
+- Integration tests: when a test process and its cleanup child are both
+  killed (for example `kill -9` on the process group), what they
+  registered (the private coursier cache, the fixture copies, the Mill
+  daemons' `processId` files) is now removed by the cleanup child of a
+  later test process. Before this it stayed in the temp folder. The
+  records live in a folder of the user's own; on Windows it must be inside
+  the user profile, where `TEMP` is by default. Without that folder, the
+  cleanup after a timeout still works; only this later removal is lost
+  (#72).
+- Integration tests: the real-wrapper Gradle daemon test now drops the
+  developer's `-Dgradle.user.home` and `-Dorg.gradle.daemon.registry.base`
+  options whole and keeps the other options as written. On Unix,
+  `GRADLE_OPTS` and `JAVA_OPTS` are split as Gradle's start script splits
+  them (quotes and backslashes, as `xargs` reads them); on Windows, and
+  for the other variables, they are split as the JVM splits them. A quoted value with several spaces in a row is no
+  longer rejoined with one space. A quoted or backslash-escaped Gradle
+  user home with a space no longer leaves part of itself behind. An
+  escaped quote no longer hides the option that follows it (#72).
+
+### Added
+
+- Integration tests: tests for a registered file that is held past the
+  cleanup's retry window and for one released within it. On Windows the
+  file is held open, as by a process that is still ending; elsewhere its
+  folder is made read-only (#72).
+
 ## 0.34.0 — 2026-12-18
 
 ### Fixed

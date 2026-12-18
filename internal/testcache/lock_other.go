@@ -2,7 +2,14 @@
 
 package testcache
 
-import "os"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
 
 // Without flock (Windows) the shared cache is used but never pruned: the
 // test servers' entries stay in the tests' own folder, which nothing else
@@ -14,3 +21,50 @@ func tryExclusive(*os.File) bool { return false }
 func shared(*os.File) error { return nil }
 
 func unlock(*os.File) {}
+
+// holdRecord opens a record's entries file and keeps it open while this
+// process runs: on Windows a file that is open (os.OpenFile does not share
+// delete access) cannot be renamed, so a sweep cannot claim it.
+func holdRecord(path string, flag int) (*os.File, error) {
+	return os.OpenFile(path, flag, 0o600)
+}
+
+// claimRecord renames a record's entries file (or one a sweep claimed but
+// did not finish), which Windows refuses while the test process, its child
+// or another sweep has it open, and opens it: they have ended. Elsewhere
+// records are never claimed.
+func claimRecord(path string) (*os.File, bool) {
+	if runtime.GOOS != "windows" {
+		return nil, false
+	}
+	claimed := filepath.Join(filepath.Dir(path), fmt.Sprintf("%s.claimed-%d-%d", entriesFile, os.Getpid(), time.Now().UnixNano()))
+	if os.Rename(path, claimed) != nil {
+		return nil, false
+	}
+	f, err := os.Open(claimed)
+	return f, err == nil
+}
+
+// startHome is the user's profile folder when the process started: tests
+// point USERPROFILE at folders of their own.
+var startHome, _ = os.UserHomeDir()
+
+// owned reports whether dir is in this user's profile folder, which only
+// the user may write to: Windows has no file owner os.FileInfo shows, and a
+// temp folder (TEMP) may be pointed elsewhere, such as at a shared folder.
+func owned(dir string, _ os.FileInfo) bool {
+	home := startHome
+	if home == "" {
+		return false
+	}
+	// Long names for short ones (RUNNER~1), and links resolved.
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return false
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(home, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}

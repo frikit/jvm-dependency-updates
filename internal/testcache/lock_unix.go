@@ -23,3 +23,39 @@ func shared(f *os.File) error {
 }
 
 func unlock(f *os.File) { f.Close() }
+
+// holdRecord opens a record's entries file and holds it, shared, while this
+// process runs: a sweep claims only records nobody holds.
+func holdRecord(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// claimRecord opens a record's entries file under the exclusive lock, which
+// it gets only when neither the test process nor its child holds it: both
+// have ended.
+func claimRecord(path string) (*os.File, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	if !tryExclusive(f) {
+		f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
+// owned reports whether this user owns dir (fi) and nobody else may write
+// to it.
+func owned(dir string, fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid() && fi.Mode().Perm()&0o022 == 0
+}

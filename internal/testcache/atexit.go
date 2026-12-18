@@ -1,7 +1,9 @@
 package testcache
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -10,24 +12,59 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
 )
 
 // atExitEnv marks the child process of RemoveAtExit: the test binary run
-// again, which does the removals and exits before any test runs.
+// again, which does the removals and exits before any test runs. Its value
+// is the child's record folder.
 const atExitEnv = "JVMUP_TESTCACHE_AT_EXIT"
 
+// entriesFile is the file in a record folder that lists what its test
+// process registered, one JSON atExitEntry a line.
+const entriesFile = "entries"
+
 func init() {
-	if os.Getenv(atExitEnv) != "1" {
+	rec := os.Getenv(atExitEnv)
+	if rec == "" {
 		return
 	}
 	// Ctrl-C reaches the whole process group: the child outlives the test
 	// process it waits for.
 	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	removeAfter(os.Stdin, time.Second)
+	runChild(rec, os.Stdin, time.Second)
 	os.Exit(0)
+}
+
+// runChild is the child of RemoveAtExit: it removes what its test process
+// registers on in (removeAfter), sweeps the other records next to rec, and
+// removes rec. Only a record it can hold, in a folder of this user's
+// (atExitName), is swept next to and removed: atExitEnv names it.
+func runChild(rec string, in io.Reader, pause time.Duration) {
+	var held *os.File
+	if filepath.IsAbs(rec) && filepath.Base(filepath.Dir(rec)) == atExitName && ownFolder(filepath.Dir(rec)) == nil {
+		// While the child holds the record, a sweep leaves it alone.
+		held, _ = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY)
+	}
+	swept := make(chan struct{})
+	go func() {
+		if held != nil {
+			sweep(filepath.Dir(rec), rec, time.Now())
+		}
+		close(swept)
+	}()
+	removeAfter(in, pause)
+	<-swept
+	if held == nil {
+		return
+	}
+	held.Close()
+	// On Windows the copy of the test binary this child runs stays: the
+	// test process removes it after StopAtExit, else the next sweep.
+	os.RemoveAll(rec)
 }
 
 // atExitEntry is what RemoveAtExit sends its child: the matches of Pattern
@@ -39,9 +76,36 @@ type atExitEntry struct {
 
 var atExit struct {
 	sync.Mutex
-	w   *os.File
+	w   *os.File // the pipe to the child
+	rec string   // the record folder
+	f   *os.File // its entries file, held
 	cmd *exec.Cmd
 }
+
+// atExitBase is the folder of this user's test processes' record folders,
+// in the temp folder the process started with: a test that points TMPDIR at
+// a folder of its own, removed at its end, may make the first registration.
+var atExitBase = func() string { return filepath.Join(startTemp, atExitName) }
+
+var startTemp = os.TempDir()
+
+// atExitName is per user: the temp folder may be shared (/tmp).
+var atExitName = func() string {
+	if uid := os.Getuid(); uid >= 0 {
+		return fmt.Sprintf("jvmup-at-exit-%d", uid)
+	}
+	return "jvmup-at-exit"
+}()
+
+// copyTestBinary runs the child from a copy of the test binary in its record
+// folder: on Windows a running program cannot be removed, and the child
+// would keep go test from removing its work folder, where the test binary
+// is, after a go test -timeout panic (#72).
+var copyTestBinary = runtime.GOOS == "windows"
+
+// sweepGrace is how old a record folder must be before a sweep looks at it:
+// a test process makes the folder and then holds its entries file.
+const sweepGrace = time.Minute
 
 // RemoveAtExit removes the matches of pattern (fs.Glob, slash-separated,
 // "." for dir itself) in dir once this test process has ended, however it
@@ -50,6 +114,12 @@ var atExit struct {
 // whose write end only this process has; when the pipe closes (this process
 // has ended, or StopAtExit was called) the child removes the matches, last
 // registered first, and exits.
+//
+// What is registered is also written to a record folder of this process in
+// the temp folder (atExitBase), held by this process and the child while
+// they run. When both are killed (#72), the child of a later test process
+// sweeps the records that nobody holds: it removes their matches, once, and
+// then the records.
 func RemoveAtExit(dir, pattern string) error {
 	if _, err := path.Match(pattern, ""); err != nil || !fs.ValidPath(pattern) {
 		return fmt.Errorf("testcache: bad pattern %q", pattern)
@@ -62,6 +132,7 @@ func RemoveAtExit(dir, pattern string) error {
 	if err != nil {
 		return err
 	}
+	line = append(line, '\n')
 	atExit.Lock()
 	defer atExit.Unlock()
 	if atExit.w == nil {
@@ -69,7 +140,12 @@ func RemoveAtExit(dir, pattern string) error {
 			return fmt.Errorf("testcache: start the process that cleans up after this one: %w", err)
 		}
 	}
-	_, err = atExit.w.Write(append(line, '\n'))
+	_, err = atExit.w.Write(line)
+	if atExit.f != nil {
+		if _, ferr := atExit.f.Write(line); ferr != nil {
+			err = errors.Join(err, fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr))
+		}
+	}
 	return err
 }
 
@@ -78,22 +154,99 @@ func startAtExit() error {
 	if err != nil {
 		return err
 	}
+	// Without a record (its folder is not this user's own, or cannot be
+	// made) the child still cleans up after this process, from the test
+	// binary itself; only a later sweep cannot.
+	rec, f := newRecord()
+	if rec != "" && copyTestBinary {
+		if copied, err := copyFile(exe, rec); err == nil {
+			exe = copied
+		}
+	}
 	r, w, err := os.Pipe()
 	if err != nil {
+		dropRecord(rec, f)
 		return err
 	}
 	defer r.Close()
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), atExitEnv+"=1")
+	cmd.Env = append(os.Environ(), atExitEnv+"="+cmp.Or(rec, noRecord))
 	cmd.Stdin = r
 	// No stdout or stderr: go test waits for every process that holds the
 	// test binary's.
 	if err := cmd.Start(); err != nil {
 		w.Close()
+		dropRecord(rec, f)
 		return err
 	}
-	atExit.w, atExit.cmd = w, cmd
+	atExit.w, atExit.rec, atExit.f, atExit.cmd = w, rec, f, cmd
 	return nil
+}
+
+// noRecord is the atExitEnv value of a child without a record.
+const noRecord = "-"
+
+// newRecord makes this process's record folder and holds its entries file;
+// "" and nil when it cannot.
+func newRecord() (string, *os.File) {
+	base := atExitBase()
+	if ownFolder(base) != nil {
+		return "", nil
+	}
+	rec, err := os.MkdirTemp(base, "")
+	if err != nil {
+		return "", nil
+	}
+	f, err := holdRecord(filepath.Join(rec, entriesFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND)
+	if err != nil {
+		os.RemoveAll(rec)
+		return "", nil
+	}
+	return rec, f
+}
+
+func dropRecord(rec string, f *os.File) {
+	if f != nil {
+		f.Close()
+	}
+	if rec != "" {
+		os.RemoveAll(rec)
+	}
+}
+
+// ownFolder makes dir, a folder only this user may write to, and checks
+// that it is one: a sweep removes what the records in it list.
+func ownFolder(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || !owned(dir, fi) {
+		return fmt.Errorf("%s is not a folder of this user's only", dir)
+	}
+	return nil
+}
+
+// copyFile copies the program at src into dir, keeping its name.
+func copyFile(src, dir string) (string, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	dst := filepath.Join(dir, filepath.Base(src))
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return dst, err
 }
 
 // StopAtExit does what RemoveAtExit registered now, when the tests have
@@ -104,27 +257,35 @@ func StopAtExit() {
 	if atExit.w == nil {
 		return
 	}
+	if atExit.f != nil {
+		atExit.f.Close()
+	}
 	atExit.w.Write([]byte(`{"Done":true}` + "\n"))
 	atExit.w.Close()
 	atExit.cmd.Wait()
-	atExit.w, atExit.cmd = nil, nil
+	// The child removed the record, but on Windows not the copy it ran,
+	// which Windows may hold a moment after the child has ended.
+	for end := time.Now().Add(2 * time.Second); atExit.rec != "" && os.RemoveAll(atExit.rec) != nil && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	atExit.w, atExit.rec, atExit.f, atExit.cmd = nil, "", nil, nil
 }
 
-// removeAfter reads what to remove from r until it closes, then removes it,
-// last registered first: a test's Mill daemons stop before the cache they
-// use goes. After the tests' cleanups have run (Done), once: what is left is
-// what they could not remove either. Else the matches are removed again
-// after each pause, for at least 4 pauses and up to 29 while some are left:
-// a process that is ending may still hold them open, which Windows does not
-// let go, or write them (a Mill daemon that was starting).
+// removeAfter reads what to remove from r until it closes, then removes it
+// (removeEntries).
 func removeAfter(r io.Reader, pause time.Duration) {
-	var entries []atExitEntry
-	done := false
+	entries, done := readEntries(r)
+	removeEntries(entries, done, pause)
+}
+
+// readEntries reads atExitEntry lines until r closes or a line is not one
+// (cut short by a kill); done reports whether one was Done.
+func readEntries(r io.Reader) (entries []atExitEntry, done bool) {
 	dec := json.NewDecoder(r)
 	for {
 		var e atExitEntry
 		if dec.Decode(&e) != nil {
-			break
+			return entries, done
 		}
 		if e.Done {
 			done = true
@@ -132,6 +293,18 @@ func removeAfter(r io.Reader, pause time.Duration) {
 		}
 		entries = append(entries, e)
 	}
+}
+
+// removeEntries removes the matches of entries, last registered first: a
+// test's Mill daemons stop before the cache they use goes. After the tests'
+// cleanups have run (done), once: what is left is what they could not
+// remove either. Else the matches are removed again after each pause, for
+// at least 4 pauses and up to 29 while some are left: a process that is
+// ending may still hold them open, which Windows does not let go, or write
+// them (a Mill daemon that was starting). A file held open for longer stays,
+// on Windows: the tests' own temporary folders are then left in the temp
+// folder.
+func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
 	for pass := 1; ; pass++ {
 		left := false
 		for i := len(entries) - 1; i >= 0; i-- {
@@ -146,5 +319,40 @@ func removeAfter(r io.Reader, pause time.Duration) {
 			return
 		}
 		time.Sleep(pause)
+	}
+}
+
+// sweep removes the record folders in base, other than own, of test
+// processes that have ended with their child (both killed): the matches of
+// what they registered, once, and then the records. A record still held
+// (also by another sweep), or made less than sweepGrace before now (its
+// process may not hold it yet), is left alone; one without an entries file
+// (its child could not remove the copy of the test binary it ran) is
+// removed. An entries file that a sweep claimed but did not finish
+// (entries.claimed-*) is claimed again.
+func sweep(base, own string, now time.Time) {
+	des, _ := os.ReadDir(base)
+	for _, de := range des {
+		rec := filepath.Join(base, de.Name())
+		fi, err := os.Lstat(rec)
+		if rec == own || err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < sweepGrace {
+			continue
+		}
+		entries, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		if len(entries) == 0 {
+			os.RemoveAll(rec)
+			continue
+		}
+		f, ok := claimRecord(entries[0])
+		if !ok {
+			continue
+		}
+		list, _ := readEntries(f)
+		removeEntries(list, true, 0)
+		// Under the claim: another sweep finds nothing left to claim (on
+		// Windows the claimed file goes with the folder, below).
+		os.Remove(f.Name())
+		f.Close()
+		os.RemoveAll(rec)
 	}
 }
