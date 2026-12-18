@@ -1094,9 +1094,10 @@ nothing:
   request to the repository's host and port, through a proxy too, but not
   on a CONNECT, and not to another host or port after a redirect. A header
   without a value goes with an empty one. In the request that answers an
-  `http://` proxy's 407, Gradle sends the header twice, and so does jvmup
-  (observed with Gradle 8.5 and 9.9.4 through a logging proxy; through a
-  CONNECT tunnel the proxy never sees it). Without
+  `http://` proxy's 407, Gradle sends the header twice, and so does jvmup,
+  except an `Authorization` header, which goes once (observed with Gradle
+  8.5 and 9.9.4 through a logging proxy; through a CONNECT tunnel the proxy
+  never sees it). Without
   an `HttpHeaderAuthentication` Gradle sends the header with no request,
   and nothing else in its place, so jvmup sends nothing to that repository
   either, not even its `<name>Username` and `<name>Password` Gradle
@@ -1104,8 +1105,8 @@ nothing:
   Gradle 8.5 and 9.9.4 through a logging server).
 * Gradle fails every request to a repository, before it sends anything,
   when its URL has user information (`https://user:password@host/...`) and
-  its `authentication { }` an `HttpHeaderAuthentication` ("Only
-  HttpClientHttpHeaderCredentials supported ... got
+  its `authentication { }` an `HttpHeaderAuthentication`, whatever its
+  credentials ("Only HttpClientHttpHeaderCredentials supported ... got
   UsernamePasswordCredentials"), and when its `HttpHeaderCredentials` have
   no name, with an `HttpHeaderAuthentication` or without ("Name may not be
   null"; both observed with Gradle 8.5 and 9.9.4 through a logging
@@ -1126,7 +1127,8 @@ nothing:
   repositories `maven`, `maven2` and so on in each project, so when
   repositories with the same name get different credentials (or some get
   none), each credential is matched by the repository's name and URL
-  instead, never by its host alone: Gradle sends a repository's credentials
+  instead (a declaration with user information in its URL and one without
+  are two), never by its host alone: Gradle sends a repository's credentials
   to that repository only, and another repository on that host may use
   another port. When declarations with the same name and URL get different
   credentials, none is used, and the export warns, naming the repository:
