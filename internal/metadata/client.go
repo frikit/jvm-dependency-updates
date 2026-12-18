@@ -119,8 +119,9 @@ type Client struct {
 	proxyAsked sync.Map
 	// socksTransports holds a transport per SOCKS proxy (routing.transport).
 	socksTransports sync.Map
-	// basicAnswered holds the repositories of a Gradle build (by ID and
-	// URL) whose 401 the credentials held back for it answered (getOnce).
+	// basicAnswered holds the repositories (by ID and URL) whose 401 the
+	// credentials held back for them answered, for a tool that keeps the
+	// answer (getOnce).
 	basicAnswered sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
@@ -1440,6 +1441,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic && !preemptive
 	}
+	// JVMUP_REPO_<ID>_* are jvmup's own credentials, not the tool's: they
+	// go with the first request, as for every tool (repoCredentials).
+	if w.configuredAfterBasic && cred.Username != "" && !cred.afterBasic && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+		cred.afterBasic, cred.headersFirst = true, true
+	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
 	}
@@ -1471,9 +1477,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// refused (observed with Gradle 8.5 and 9.9.4 through a logging server:
 	// a username and password, or a URL's user and password next to them,
 	// went with each request after the first 401; a URL's user and
-	// password alone waited for a 401 at each request).
+	// password alone waited for a 401 at each request). The Clojure CLI
+	// and JBang keep it for any credentials they hold back
+	// (wire.keepsAnswer).
 	answerKey := repoKey(repo)
-	keepsAnswer := c.opts.Tool == "gradle" && has && cred.afterBasic
+	keepsAnswer := cred.afterBasic && (w.keepsAnswer || c.opts.Tool == "gradle" && has)
 	if _, answered := c.basicAnswered.Load(answerKey); keepsAnswer && answered {
 		cred.afterBasic = false
 	}
@@ -1482,7 +1490,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	c.noteOwnSent(w, repo, u, cred, locations)
 	held := cred.held()
 	if held {
-		resp, err = c.send(ctx, w, u, server{})
+		first := server{}
+		if cred.headersFirst {
+			first.headers = cred.headers
+		}
+		resp, err = c.send(ctx, w, u, first)
 	} else {
 		resp, err = c.send(ctx, w, u, cred)
 	}
@@ -1665,7 +1677,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 	case held && cred.afterBasic, netrcAsked:
 		// URL userinfo for Leiningen, the Clojure CLI and JBang
-		// (wire.userinfoAfterBasic) and ~/.netrc for Bazel's maven and
+		// (wire.userinfoAfterBasic), and their configured credentials
+		// (wire.configuredAfterBasic), and ~/.netrc for Bazel's maven and
 		// gradle resolvers go after a 401 that asks for Basic
 		// authentication as the tool reads it (wire.asksForBasic), in the
 		// charset it asks for when the tool follows that, to the URL that

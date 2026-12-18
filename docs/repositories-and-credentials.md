@@ -426,6 +426,11 @@ files, as Maven reads them:
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 
+For the Clojure CLI and JBang, a server's username and password wait for a
+401 that asks for Basic authentication, its `<httpHeaders>` going with the
+first request, as the tools send them (see
+[userinfo in repository URLs](#userinfo-in-repository-urls)).
+
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
 instead), `/etc/mavenrc` and `~/.mavenrc`; `mvn.cmd` calls
@@ -1471,6 +1476,9 @@ own, and jvmup sends it the same way: see
   output). `:mirrors` are applied as Leiningen applies them: a mirror
   keyed by a repository ID or a `#"regex"` takes the place of every
   repository it matches, under its `:name`, with its own credentials.
+  The username and password wait for a 401 that asks for Basic
+  authentication, as Leiningen sends them (see
+  [userinfo in repository URLs](#userinfo-in-repository-urls)).
 * **Ivy.** `<credentials host="…" realm="…" username="…" passwd="…"/>`
   in `ivysettings.xml` (Ant) or Groovy Grape's `grapeConfig.xml` and the
   files they include, with `${…}` properties expanded. Ivy keeps one entry
@@ -2240,10 +2248,25 @@ asks for Digest authentication. A Digest challenge without a `nonce`,
 which they cannot answer, gets Basic (observed with Leiningen 2.13.1,
 Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging server;
 Kotlin scripts use the same maven-resolver transport, from its source).
-This holds for the user and password in the URL only: the tools wait for
-the 401 with Leiningen's `:username` and `:password` and a `settings.xml`
-server's credentials too, and answer such a 401 with Digest as well, but
-jvmup sends those with the first request, as Basic authentication.
+Leiningen's `:username` and `:password` and a `settings.xml` server's
+username and password wait for the 401 in the same way, and jvmup holds
+them back as the tools do: they go after a 401 that asks for Basic
+authentication, not to one that offers Digest too, and not after a 403,
+a 404 or a 401 without a challenge; a `settings.xml` server's
+`<httpHeaders>` go with the first request (observed with Leiningen
+2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
+server). `JVMUP_REPO_<ID>_*` still go with the first request.
+Once a 401 was answered, the Clojure CLI and JBang send the credentials
+at once with each later request to that repository, other files and
+`maven-metadata.xml` alike, until one is refused; another repository on
+the same host and port waits for its own 401. Leiningen waits for a 401
+at each file (it sends them at once only for the checksum of a file it
+just got, which jvmup does not ask for). jvmup does the same per
+repository, for the user and password in the URL too (observed with the
+same versions). Kotlin scripts (2.5.0) keep the answer only within one
+resolution, so each `@file:DependsOn` waits for its 401 again (observed);
+jvmup cannot tell their repositories from JBang's and keeps it, so such a
+repository sees fewer 401s from jvmup, with the same credentials sent.
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
 Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,

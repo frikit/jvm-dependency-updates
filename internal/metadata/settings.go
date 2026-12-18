@@ -98,8 +98,13 @@ type server struct {
 	// realm: the userinfo of maven-resolver's tools and of Gradle,
 	// Gradle's username and password without a BasicAuthentication
 	// (model.Credential's AfterBasic), and ~/.netrc for Bazel's maven and
-	// gradle resolvers (the JDK's HttpClient, Gradle).
+	// gradle resolvers (the JDK's HttpClient, Gradle), and the configured
+	// credentials of Leiningen, the Clojure CLI and JBang
+	// (wire.configuredAfterBasic).
 	afterBasic bool
+	// headersFirst sends the headers on the request that waits for the
+	// 401 (wire.configuredAfterBasic).
+	headersFirst bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
 	// redirect, the entry of the host that asks answers for the maven
 	// resolver from 7.1, this one only where it is bound for the others

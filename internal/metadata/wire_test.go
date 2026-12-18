@@ -666,7 +666,9 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{after401: true, name: "Leiningen: userinfo wins over :username and :password", tool: "leiningen", build: build, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{after401: true, name: "Clojure CLI: userinfo wins over the settings.xml server", tool: "clojure", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{after401: true, name: "JBang: decoded, ISO-8859-1", tool: "scripts", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
-		{name: "JBang: the settings.xml server wins", tool: "scripts", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
+		// #175: the server's credentials wait for the 401 too (observed with
+		// JBang 0.145.0).
+		{after401: true, name: "JBang: the settings.xml server wins", tool: "scripts", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
 		{name: "Ant's Ivy", tool: "ant", ivy: true, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
 	} {
@@ -802,8 +804,9 @@ func TestChallengeCharset(t *testing.T) {
 			want: [][]string{{latin1}, {utf8}}, ok: true},
 		{name: "JBang, Kotlin scripts: JVMUP_REPO_*", tool: "scripts", challenge: utf8Challenge, env: true,
 			want: [][]string{{latin1}}},
+		// After the 401 (#175).
 		{name: "Leiningen", tool: "leiningen", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
-			want: [][]string{{latin1}}},
+			want: [][]string{nil, {latin1}}},
 		{name: "sbt with coursier", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{utf8}}, ok: true},
 		{name: "Ant: Ivy's credentials, after the challenge", tool: "ant", challenge: `Basic charset=UTF-8 , realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{ivyCred}}, ivy: true,
