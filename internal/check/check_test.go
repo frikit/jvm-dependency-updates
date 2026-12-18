@@ -588,6 +588,36 @@ func TestRelocationOfLatest(t *testing.T) {
 	}
 }
 
+// Gradle looks a parent POM up in every repository of the module whose
+// content filter admits the parent, also one that excludes the dependency
+// (#141): the client gets them all, in order, filters kept.
+func TestRelocationParentsKeepContentFilters(t *testing.T) {
+	deps := model.Repository{ID: "deps", URL: "https://deps.invalid", Content: &model.RepositoryContent{
+		Include: []model.ContentRule{{Group: "org.hibernate"}}}}
+	parents := model.Repository{ID: "parents", URL: "https://parents.invalid", Content: &model.RepositoryContent{
+		Include: []model.ContentRule{{Group: "org.hibernate.parents"}}}}
+	client := &parentsSource{source: source(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
+		return []string{"5.6.15.Final", "7.4.17.Final"}, nil
+	})}
+	p := project(model.Dependency{Group: "org.hibernate", Artifact: "hibernate-core", Version: "5.6.15.Final"})
+	p.Modules[0].Repositories = []model.Repository{parents, deps}
+	Run(t.Context(), p, Options{MetadataClient: client})
+	if !reflect.DeepEqual(client.parents, []model.Repository{parents, deps}) || client.repo.Content != nil {
+		t.Fatalf("repository %+v, parents %+v", client.repo, client.parents)
+	}
+}
+
+type parentsSource struct {
+	source
+	repo    model.Repository
+	parents []model.Repository
+}
+
+func (s *parentsSource) Relocation(_ context.Context, r model.Repository, _, _, _ string, parents ...model.Repository) (*metadata.Relocation, error) {
+	s.repo, s.parents = r, parents
+	return nil, nil
+}
+
 func TestFailedRepositories(t *testing.T) {
 	answers := map[string][]string{"ok": {"1", "2"}, "same": {"1"}, "flavour": {"2-jre"}, "empty": {}}
 	for _, tc := range []struct {
@@ -728,35 +758,42 @@ func TestModuleStop(t *testing.T) {
 	}
 }
 
-// A parent is looked for in the repositories a result was looked up in, in
-// order, but not in an Ivy repository or one with a content filter, which
-// may exclude the parent's group. Repositories that differ only in how
-// their credentials are declared are different lists.
+// A parent is looked for in the repositories the module declares for the
+// result, in order, content filters kept, but not in an Ivy repository.
+// Repositories that differ only in how their credentials are declared, or
+// in their content filters, are different lists.
 func TestParentsOf(t *testing.T) {
 	plain := model.Repository{ID: "plain", URL: "https://plain.invalid/"}
-	filtered := model.Repository{ID: "filtered", URL: "https://filtered.invalid/"}
+	filtered := model.Repository{ID: "filtered", URL: "https://filtered.invalid/", Content: &model.RepositoryContent{
+		Include: []model.ContentRule{{Group: "g"}}}}
 	ivy := model.Repository{ID: "ivy", URL: "https://ivy.invalid/", Layout: model.LayoutIvy}
 	other := model.Repository{ID: "other", URL: "https://other.invalid/"}
-	job := func(r model.Repository) *lookup { return &lookup{coordinate: coordinate{r, "g", "a"}} }
-	filter := &model.RepositoryContent{}
-	p := parentsOf([][]*lookup{{job(filtered), job(plain), job(ivy)}, {job(plain), job(other)}},
-		[][]*model.RepositoryContent{{filter, nil, nil}})
-	var ids []string
-	for _, r := range p.repos {
-		ids = append(ids, r.ID)
-	}
-	if !slices.Equal(ids, []string{"plain", "other"}) {
-		t.Errorf("got %v", ids)
+	p := parentsOf([]model.Repository{filtered, plain, ivy, plain, other})
+	if !reflect.DeepEqual(p.repos, []model.Repository{filtered, plain, other}) {
+		t.Errorf("got %+v", p.repos)
 	}
 	withUserinfo := plain
 	withUserinfo.URLUserinfo = true
 	withQuery := plain
 	withQuery.QueryCredentials = "token"
+	withFilter := plain
+	withFilter.Content = &model.RepositoryContent{ReleasesOnly: true}
+	otherFilter := plain
+	otherFilter.Content = &model.RepositoryContent{SnapshotsOnly: true}
 	keys := map[string]bool{}
-	for _, r := range []model.Repository{plain, withUserinfo, withQuery} {
-		keys[parentsOf([][]*lookup{{job(r)}}, nil).key] = true
+	for _, r := range []model.Repository{plain, withUserinfo, withQuery, withFilter, otherFilter} {
+		keys[parentsOf([]model.Repository{r}).key] = true
 	}
-	if len(keys) != 3 {
+	if len(keys) != 5 {
 		t.Errorf("keys %v", keys)
 	}
+}
+
+// lookupRepos are the repositories of lookups, in order.
+func lookupRepos(lookups []*lookup) []model.Repository {
+	var repos []model.Repository
+	for _, l := range lookups {
+		repos = append(repos, l.repo)
+	}
+	return repos
 }
