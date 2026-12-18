@@ -1057,7 +1057,8 @@ func FindMavenSettings(dir, home, mavenVersion string, l MavenLauncher) MavenSet
 
 // mavenSettingsFiles returns the settings files Maven uses for the build in
 // dir. For a Maven build (maven is true) it reads -s / --settings and -gs /
-// --global-settings from .mvn/maven.config and MAVEN_ARGS, and finds the
+// --global-settings from .mvn/maven.config (of the .mvn folder Maven reads,
+// mavenEnv.baseDir) and MAVEN_ARGS, and finds the
 // global settings of the Maven that runs: the wrapper's distribution, else
 // mvn on PATH, else MAVEN_HOME. Other builds use ~/.m2/settings.xml only.
 //
@@ -1205,7 +1206,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 // ${...} in the value of the -D options of .mvn/maven.config and MAVEN_ARGS
 // as in a settings path (mavenInterpolator), not in a JVM option's
 // (observed with Maven 3.9.1, 3.9.9 and 3.10.3 and mvn --encrypt-password)
-// (#115). As in plexus-sec-dispatcher, a leading ~ is the home directory.
+// (#115). The .mvn folder is the one Maven reads (mavenEnv.baseDir;
+// checked: a module run alone takes the parent's jvm.config
+// -Dsettings.security) (#179). As in plexus-sec-dispatcher, a leading ~ is the home directory.
 // Other builds use the default file.
 func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	file := filepath.Join(home, ".m2", "settings-security.xml")
@@ -1987,7 +1990,8 @@ type MavenInvocation struct {
 }
 
 // ReadMavenInvocation reads the options the Maven of version mavenVersion
-// ("" if not known), run as l says (forBuild), takes for the build in dir. .mvn/maven.config is split
+// ("" if not known), run as l says (forBuild), takes for the build in dir,
+// from the .mvn folder it reads (mavenEnv.baseDir). .mvn/maven.config is split
 // as mavenConfigArgs splits it (checked with Maven 3.10.3: the line
 // "-Da=1 -Db=2" sets a to "1 -Db=2"); Maven before 3.9 ignores MAVEN_ARGS.
 func ReadMavenInvocation(dir, mavenVersion string, l MavenLauncher) MavenInvocation {

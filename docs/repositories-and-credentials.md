@@ -413,9 +413,13 @@ files, as Maven reads them:
   the nearest folder at or above the build with a `.mvn` folder, else the
   build itself; a JAR-based wrapper's Unix `mvnw` searches from its own
   folder, so in a module below it the wrapper's `.mvn` counts (checked
-  with Maven 3.9.9's `mvn` and maven-wrapper 3.3.2, from a module).
+  with Maven 3.9.9's `mvn` and maven-wrapper 3.3.2, from a module; see
+  [which `.mvn` folder](#which-mvn-folder)).
   `.mvn/maven.config` is read as the Maven that runs reads it (see
-  [below](#how-mvnmavenconfig-is-read)).
+  [below](#how-mvnmavenconfig-is-read)). When it exists but cannot be
+  read, Maven stops before it reads any settings, and jvmup reads no
+  settings file either: it sends none of their credentials, and the report
+  warns.
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
@@ -424,9 +428,12 @@ files, as Maven reads them:
   installation that `--command` names, when it is `bin/mvn` of one.
   Otherwise (`mvnw` runs the build, or `jvmup check --model` without
   `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
-  `MAVEN_USER_HOME`; when the distribution's folder there cannot be
-  listed, the one Maven Wrapper 3.3 unpacks to, named by the hash of
-  `distributionUrl`; when that is not there either, or
+  `MAVEN_USER_HOME`; the folder the wrapper itself unpacks to, named by
+  the hash of `distributionUrl`, first, and when the distribution's folder
+  there cannot be listed, that one alone: the JAR-based wrapper hashes the
+  URL as a properties file reads it, the script-only `mvnw` hashes the line
+  as written, escapes such as `https\://` and all, as maven-wrapper 3.3.2
+  does; when that is not there either, or
   `maven-wrapper.properties`, or its `.mvn/wrapper` folder, cannot be
   read, the report warns that jvmup reads no global settings for the
   build: the wrapper stops then, so the `mvn` on `PATH` never runs it)
@@ -804,6 +811,24 @@ With `-v`, these warnings are printed on stderr before Maven's output,
 when the Maven version is known before Maven runs (the wrapper's, or what
 `mvn -v` said); the report and the model carry them too, and `jvmup
 export` and the JSON report do not print them on stderr a second time.
+
+#### Which `.mvn` folder
+
+Maven reads `.mvn/maven.config` and `.mvn/jvm.config` from one folder,
+`MAVEN_PROJECTBASEDIR`, and jvmup reads the same one for every reader
+(settings files, `settings.security`, proxies and resolver options, the
+static fallback's properties, the masked values and the warnings): the
+nearest folder that has a `.mvn`, from the folder Maven runs in up to the
+file system root, so a module run alone reads its parent's when it has
+none of its own (as `bin/mvn` and `mvnw.cmd` find it); for the `mvnw` of a
+JAR-based wrapper, from the script's own folder up (so `../mvnw` run from a
+module with a `.mvn` of its own reads the parent's); `MAVEN_BASEDIR` wins
+in all of them. `bin/mvn` puts that folder in for `${MAVEN_PROJECTBASEDIR}`
+in `jvm.config`.
+Checked with Maven 3.10.3 and both script types of maven-wrapper 3.3.2,
+run from a module (`-X` names the settings read, and `mvn
+--encrypt-password` the `settings.security` of the parent's
+`jvm.config`).
 
 #### How `.mvn/maven.config` is read
 
@@ -2446,13 +2471,13 @@ they are). It reads them before the build tool runs:
   white space and also one option a line, as Maven 3.9 and later read
   `.mvn/maven.config` and Mill reads its option files (with their
   variables put in), so that a value with a space, or from a variable,
-  is masked whole. Maven's files are those of the `.mvn` folder it reads:
-  the nearest of the project and its parents that has one, as `bin/mvn`
-  finds it (a module run alone reads its parent's; checked with Maven
-  3.10.3). When an
+  is masked whole. Maven's files are those of the
+  [`.mvn` folder it reads](#which-mvn-folder), and those of the nearest
+  of the project and its parents that has one when that differs. When an
   option file of the build's tool exists but cannot be read, the report
   warns that jvmup uses none of its options and masks none of its values,
-  and says what the tool does: Maven stops on `.mvn/maven.config`, and
+  and says what the tool does: Maven stops on `.mvn/maven.config` (jvmup
+  then reads no settings file either), and
   its launcher goes on without `.mvn/jvm.config`; sbt's launcher goes on
   without `.jvmopts` and `.sbtopts` (checked with Maven 3.10.3 and sbt
   2.1.3); Mill's launcher stops on the `mill-jvm-opts` or `mill-opts`

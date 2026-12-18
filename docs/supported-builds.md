@@ -46,7 +46,10 @@ the README for tested versions. The build tool's own version is checked too:
 sbt (`project/build.properties`), Mill, the Maven wrapper and the Gradle
 wrapper (`gradle/wrapper/gradle-wrapper.properties`, looked up on
 `repo.gradle.org`). A Gradle or Maven wrapper in a parent directory, up to
-the repository root, counts as the build's wrapper.
+the repository root, counts as the build's wrapper. For Maven it is the
+script the export runs: `mvnw`, or `mvnw.cmd` on Windows; a parent's
+`maven-wrapper.properties` next to the other system's script alone is not
+read, nor is its Maven version taken.
 
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
