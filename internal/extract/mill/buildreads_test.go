@@ -152,7 +152,7 @@ func TestUnreportedRunNamesUnreadBuildFiles(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error")
 	}
-	line := "jvmup: could not read these Mill build files or folders: hidden/, locked/package.mill, named/; what they read by name is not masked\n"
+	line := "jvmup: could not read these Mill build files or folders: hidden/, locked/package.mill, named/; what they read by name or set is not masked\n"
 	note := extract.UnreportedNote("Mill", false)
 	if l := log.String(); !strings.Contains(l, "[error] read *** *** HIDDEN-Valu3-149\n") || !strings.HasSuffix(l, line+note) {
 		t.Errorf("log %q", l)
@@ -167,6 +167,47 @@ func TestUnreportedRunNamesUnreadBuildFiles(t *testing.T) {
 	}
 }
 
+// A mill-jvm-opts or mill-opts file that exists but cannot be read is
+// named with the unread build files, once, since the -D values it sets are
+// not masked; a file that does not exist is not (#159). Before, it was
+// skipped without a word. Mill 1.4.1's launcher fails on such a file
+// (ClientUtil.readOptsFileLines reads any file that exists).
+func TestMaskBuildReadsNamesUnreadOptionFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs files the user cannot read")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-jvm-opts":        "-Dlocked.pw=Locked-Valu3-159\n",
+		".config/mill-opts":     "-Dconfig.pw=Config-Valu3-159\n",
+		"build.mill.yaml":       "mill-opts: [\"-Dyaml.pw=Yaml-Valu3-159\"]\n",
+		"build.mill":            "package build\n",
+		"core/package.mill":     "package build.core\nval a = sys.props(\"locked.pw\") + sys.props(\"config.pw\") + sys.props(\"yaml.pw\") + sys.props(\"open.pw\")\n",
+		".config/mill-jvm-opts": "-Dopen.pw=Open-Valu3-159\n",
+	})
+	for _, f := range []string{".mill-jvm-opts", ".config/mill-opts", "build.mill.yaml", "build.mill"} {
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(path, 0o644) })
+	}
+	unread := maskBuildReads(dir, "1.4.1")
+	slices.Sort(unread)
+	if want := []string{".config/mill-opts", ".mill-jvm-opts", "build.mill", "build.mill.yaml"}; !slices.Equal(unread, want) {
+		t.Errorf("unread %q, want %q", unread, want)
+	}
+	// The file that can be read still is.
+	if got := redact.Values("Open-Valu3-159"); got != "***" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // At most five unread paths are named, each masked with the known secrets
 // and with a control character shown as ?, as the line is not redacted
 // with the output (#149).
@@ -175,7 +216,7 @@ func TestUnreadNote(t *testing.T) {
 	t.Cleanup(redact.ForgetSecrets)
 	redact.Secret("Path-Valu3-149")
 	got := unreadNote([]string{"a/Path-Valu3-149/", "b\njvmup: fake/", "c/", "d/", "e/", "f/", "g/"})
-	if want := "jvmup: could not read these Mill build files or folders: a/***/, b?jvmup: fake/, c/, d/, e/ and 2 more; what they read by name is not masked"; got != want {
+	if want := "jvmup: could not read these Mill build files or folders: a/***/, b?jvmup: fake/, c/, d/, e/ and 2 more; what they read by name or set is not masked"; got != want {
 		t.Errorf("got %q", got)
 	}
 }

@@ -37,10 +37,11 @@ const maxBuildFile = 1 << 20
 // its place, and the text on each side of $MILL_VERSION on its own too
 // (extract.MaskAroundVersion).
 //
-// It returns the folders it could not list and the build files it could
-// not read, relative to dir (a folder ends with /): what their build code
-// reads is not masked, but for the package.mill (and, in dir, the root
-// build file) of a folder that could not be listed, which is read by name.
+// It returns the folders it could not list and the build and option files
+// it could not read, relative to dir (a folder ends with /): what their
+// build code reads, or their -D options set, is not masked, but for the
+// package.mill (and, in dir, the root build file) of a folder that could
+// not be listed, which is read by name.
 func maskBuildReads(dir, millVersion string) (unread []string) {
 	var env, props []string
 	readFile := func(path string) bool {
@@ -98,8 +99,17 @@ func maskBuildReads(dir, millVersion string) (unread []string) {
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
 	extract.SystemProperties(sysProps, extract.JVMOptions(os.Getenv("JAVA_OPTS")))
 	extract.MaskReadValues(env, props, sysProps)
-	// -D in mill-opts sets a system property for the build too.
-	for _, opt := range append(launcherOptions(dir, "mill-jvm-opts"), launcherOptions(dir, "mill-opts")...) {
+	// -D in mill-opts sets a system property for the build too. An option
+	// file that exists but cannot be read is named (#159): Mill's launcher
+	// fails on it, and the values it sets are not masked.
+	jvmOpts, unreadJVM := readLauncherOptions(dir, "mill-jvm-opts")
+	millOpts, unreadMill := readLauncherOptions(dir, "mill-opts")
+	for _, f := range append(unreadJVM, unreadMill...) {
+		if !slices.Contains(unread, f) {
+			unread = append(unread, f)
+		}
+	}
+	for _, opt := range append(jvmOpts, millOpts...) {
 		for _, o := range launcherInterpolation(opt, dir, millVersion) {
 			one := map[string]string{}
 			extract.SystemProperties(one, []string{o})
@@ -133,7 +143,7 @@ func unreadNote(unread []string) string {
 	if n := len(unread) - most; n > 0 {
 		list += fmt.Sprintf(" and %d more", n)
 	}
-	return "jvmup: could not read these Mill build files or folders: " + list + "; what they read by name is not masked"
+	return "jvmup: could not read these Mill build files or folders: " + list + "; what they read by name or set is not masked"
 }
 
 // launcherInterpolation returns opt, a line of mill-jvm-opts or an item of

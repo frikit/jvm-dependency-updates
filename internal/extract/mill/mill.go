@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -672,9 +673,22 @@ func millOpts(dir string) []string { return launcherOptions(dir, "mill-opts") }
 // .config/<name>, one per line, and the entry name of build.mill.yaml or a
 // root build file's "//|" header.
 func launcherOptions(dir, name string) []string {
-	var opts []string
-	for _, f := range []string{"." + name, filepath.Join(".config", name)} {
-		if data, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+	opts, _ := readLauncherOptions(dir, name)
+	return opts
+}
+
+// readLauncherOptions is launcherOptions, with the files of those places
+// that exist but could not be read, relative to dir with / (#159).
+func readLauncherOptions(dir, name string) (opts, unread []string) {
+	read := func(f string) ([]byte, bool) {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unread = append(unread, f)
+		}
+		return data, err == nil
+	}
+	for _, f := range []string{"." + name, ".config/" + name} {
+		if data, ok := read(f); ok {
 			for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r", "\n"), "\n") {
 				if t := strings.TrimSpace(line); !strings.HasPrefix(t, "#") {
 					opts = append(opts, t)
@@ -683,8 +697,8 @@ func launcherOptions(dir, name string) []string {
 		}
 	}
 	for _, f := range append([]string{"build.mill.yaml"}, buildFiles...) {
-		data, err := os.ReadFile(filepath.Join(dir, f))
-		if err != nil {
+		data, ok := read(f)
+		if !ok {
 			continue
 		}
 		header := string(data)
@@ -714,7 +728,7 @@ func launcherOptions(dir, name string) []string {
 			}
 		}
 	}
-	return opts
+	return opts, unread
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).
