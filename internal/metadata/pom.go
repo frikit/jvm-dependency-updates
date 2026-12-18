@@ -421,9 +421,10 @@ func (c *Client) bazelResolver(repo model.Repository) string {
 // resolver in a rules_jvm_external version whose profile activation jvmup
 // knows: from 6.1, which added it, it builds a dependency's POM with
 // Maven's model builder (3.9.6 in 6.1, 3.9.10 in 6.9 to 7.3), the system
-// properties of the pin's JVM and no user property but the POM's packaging
-// (read in the sources of 6.1, 6.9, 7.2 and 7.3 and of Maven 3.9.10's
-// DefaultArtifactDescriptorReader and DefaultModelBuilder; not run, #168).
+// properties of the pin's JVM and no user property but the requested POM's
+// packaging (read in the sources of 6.1, 6.9, 7.2 and 7.3 and of the
+// DefaultArtifactDescriptorReader, DefaultModelBuilder and profile
+// activation of Maven 3.9.6 and 3.9.10; not run, #168).
 func (c *Client) bazelMavenProfiles(repo model.Repository) bool {
 	return c.opts.Tool == "bazel" && !repo.ReadByIvy() && c.bazelResolver(repo) == "maven" && c.settings.bazel != nil && !c.settings.bazel.before("6.1")
 }

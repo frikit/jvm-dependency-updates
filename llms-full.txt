@@ -1740,8 +1740,8 @@ order:
    where Maven keeps their names in upper case). An environment variable
    exported empty (`version= mvn`) counts too, as Maven then fills an
    empty value, and so does one that `~/.mavenrc` or a system `mavenrc`
-   exports (`export version=...`); one it assigns without `export` does
-   not reach Maven.
+   exports (`export version=...`); one it assigns without `export` reaches
+   Maven only when the environment already has it.
 
 So, as in Maven, a property of the same name wins over an unprefixed
 `${version}` or `${parent.groupId}`, but not over `${project.version}`. In a
@@ -1853,7 +1853,7 @@ hold.
   `packaging`. So `<activeByDefault>`, `packaging` and a profile with no
   condition Maven knows are decided; `<jdk>`, `<os>`, `<file>` and any
   other `<property>` are not. Read in the sources of rules_jvm_external
-  and Maven 3.9.10, not checked against a Bazel run.
+  6.1 to 7.3 and Maven 3.9.6 and 3.9.10, not checked against a Bazel run.
 * **coursier**: `<activeByDefault>`, whatever the other profiles; `<jdk>`
   and `<os>` against the Java version and system `jvmup` cannot know for
   coursier, so not decided; `<property>` against the POM's coordinates

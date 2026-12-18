@@ -209,9 +209,10 @@ func (c *Client) profilesChecked(rules pomRules, bazelMaven bool) bool {
 //   - Bazel's maven resolver (bazelMaven) has Maven 3.9's rules with the
 //     system properties of the pin's JVM, which jvmup does not know (its
 //     -D options come from JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
-//     _JAVA_OPTIONS, the java_binary launcher's JVM_FLAGS and Bazel's
-//     --host_jvmopt, among others), and no user property but the POM's
-//     packaging: only that and the POM itself decide.
+//     _JAVA_OPTIONS, the java_binary launcher's JVM_FLAGS and the Java
+//     configuration's default JVM options, among others), and no user
+//     property but the requested POM's packaging: only that and the POM
+//     itself decide.
 func (c *Client) activation(doc, requested *pomDoc, id [3]string, a *pomActivation, rules pomRules, bazelMaven bool) tri {
 	if a == nil {
 		return no
