@@ -107,6 +107,8 @@ func TestRelocationToolRules(t *testing.T) {
 		{"sbt, Ivy", client(Options{Tool: "sbt", ToolVersion: "1.11.7"}), ivyRead, 0},
 		{"bazel, coursier", client(Options{Tool: "bazel"}), a, 1},
 		{"bazel, maven resolver", client(Options{Tool: "bazel", BazelResolver: "maven"}), a, 0},
+		// Bazel's version is not Maven's: no Maven 4 order of properties.
+		{"bazel 8, maven resolver", client(Options{Tool: "bazel", ToolVersion: "8.4.2", BazelResolver: "maven"}), a, 0},
 		{"gradle", client(Options{Tool: "gradle", ToolVersion: "9.9.4"}), a, 2},
 	}
 	for _, tool := range tools {
@@ -261,6 +263,13 @@ func TestRelocationParentContentFilters(t *testing.T) {
 	af, aBoth, bp := with(a, only("g")), with(a, only("g", "p")), with(b, only("p"))
 	bad := with(b, &model.RepositoryContent{Include: []model.ContentRule{{Group: "(?<=x)p", Match: model.MatchRegex}}})
 	releases := with(a, &model.RepositoryContent{ReleasesOnly: true})
+	// includeVersion 'p', 'parent', '2' and onlyForConfigurations, which the
+	// model does not express: whether the build asks there is not known.
+	pinned := with(a, &model.RepositoryContent{Include: []model.ContentRule{{Group: "g"}, {Group: "p", Artifact: "parent"}},
+		Versioned: []model.ContentRule{{Group: "p", Artifact: "parent"}}})
+	pinnedOther := with(a, &model.RepositoryContent{Versioned: []model.ContentRule{{Group: "o"}}})
+	limited := with(a, &model.RepositoryContent{Limits: []string{"configurations"}})
+	badVersioned := with(a, &model.RepositoryContent{Versioned: []model.ContentRule{{Group: "(?<=x)p", Match: model.MatchRegex}}})
 	c := NewClient(Options{HomeDir: t.TempDir(), Tool: "gradle"})
 	for _, tc := range []struct {
 		name     string
@@ -278,6 +287,11 @@ func TestRelocationParentContentFilters(t *testing.T) {
 		{"a filter that cannot be evaluated is not asked", "dep", []model.Repository{bad, a}, "fromA"},
 		{"releases only, a snapshot parent", "snap", []model.Repository{releases, b}, "fromB"},
 		{"releases only, a release parent", "dep", []model.Repository{releases, b}, "fromA"},
+		{"a version rule for the parent", "dep", []model.Repository{pinned, b}, "fromB"},
+		{"a version rule for the parent, alone", "dep", []model.Repository{pinned}, ""},
+		{"a version rule for another module", "dep", []model.Repository{pinnedOther, b}, "fromA"},
+		{"a filter on configurations", "dep", []model.Repository{limited, b}, "fromB"},
+		{"a version rule that cannot be evaluated", "dep", []model.Repository{badVersioned, b}, "fromB"},
 	} {
 		var want *Relocation
 		if tc.want != "" {
@@ -296,10 +310,11 @@ func TestMavenPOMDefines(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dcfg=1\n", ".mvn/jvm.config": "-Djvm=1"})
 	env := mavenEnv{goos: "linux", version: "3.9.16", getenv: func(k string) string {
-		return map[string]string{"MAVEN_OPTS": "-Dopts=1", "MAVEN_ARGS": "-Dargs=1", "JAVA_TOOL_OPTIONS": "-Dtool=1"}[k]
+		return map[string]string{"MAVEN_OPTS": "-Dopts=1", "MAVEN_ARGS": "-Dargs=1", "JAVA_TOOL_OPTIONS": "-Dtool=1",
+			"JDK_JAVA_OPTIONS": "-Djdk=1", "_JAVA_OPTIONS": "-Dversion=other"}[k]
 	}}
 	defined, user := mavenPOMDefines(Options{Tool: "maven", ProjectDir: dir}, env)
-	if want := map[string]bool{"cfg": true, "args": true, "jvm": true, "opts": true, "tool": true}; !maps.Equal(defined, want) {
+	if want := map[string]bool{"cfg": true, "args": true, "jvm": true, "opts": true, "tool": true, "jdk": true, "version": true}; !maps.Equal(defined, want) {
 		t.Errorf("defined %v", defined)
 	}
 	if want := map[string]bool{"cfg": true, "args": true}; !maps.Equal(user, want) {

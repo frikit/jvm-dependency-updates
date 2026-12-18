@@ -84,3 +84,29 @@ func TestServesVersion(t *testing.T) {
 		})
 	}
 }
+
+// A version rule of the module, or a filter on what the lookup is for,
+// leaves it undecided; a regular expression that cannot be evaluated is an
+// error.
+func TestUndecided(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content *RepositoryContent
+		want    bool
+		err     bool
+	}{
+		{"no filter", nil, false, false},
+		{"groups only", &RepositoryContent{Include: []ContentRule{{Group: "g"}}}, false, false},
+		{"a version rule of the module", &RepositoryContent{Versioned: []ContentRule{{Group: "g", Artifact: "m"}}}, true, false},
+		{"a version rule of another module", &RepositoryContent{Versioned: []ContentRule{{Group: "g", Artifact: "other"}}}, false, false},
+		{"limits", &RepositoryContent{Limits: []string{"attributes"}}, true, false},
+		{"a bad regular expression", &RepositoryContent{Versioned: []ContentRule{{Group: "(?<=x)g", Match: MatchRegex}}}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.content.Undecided("g", "m")
+			if got != tc.want || (err != nil) != tc.err {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}

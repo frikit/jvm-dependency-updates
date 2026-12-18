@@ -780,11 +780,16 @@ func TestParentsOf(t *testing.T) {
 	withFilter.Content = &model.RepositoryContent{ReleasesOnly: true}
 	otherFilter := plain
 	otherFilter.Content = &model.RepositoryContent{SnapshotsOnly: true}
+	// Rules that would read alike written out without quotes.
+	regex := plain
+	regex.Content = &model.RepositoryContent{Include: []model.ContentRule{{Group: "g|x Artifact:.*", Artifact: "a", Match: model.MatchRegex}}}
+	otherRegex := plain
+	otherRegex.Content = &model.RepositoryContent{Include: []model.ContentRule{{Group: "g|x", Artifact: ".* Artifact:a", Match: model.MatchRegex}}}
 	keys := map[string]bool{}
-	for _, r := range []model.Repository{plain, withUserinfo, withQuery, withFilter, otherFilter} {
+	for _, r := range []model.Repository{plain, withUserinfo, withQuery, withFilter, otherFilter, regex, otherRegex} {
 		keys[parentsOf([]model.Repository{r}).key] = true
 	}
-	if len(keys) != 5 {
+	if len(keys) != 7 {
 		t.Errorf("keys %v", keys)
 	}
 }

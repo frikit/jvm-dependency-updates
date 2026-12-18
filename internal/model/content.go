@@ -63,6 +63,20 @@ func anyRule(rules []ContentRule, group, module string) (bool, error) {
 	return false, nil
 }
 
+// Undecided reports whether the filter c depends, for group:module, on
+// what the model does not express: a version rule of the module, or the
+// configurations or attributes of the lookup (Limits). A nil filter
+// decides every module.
+func (c *RepositoryContent) Undecided(group, module string) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	if len(c.Limits) > 0 {
+		return true, nil
+	}
+	return anyRule(c.Versioned, group, module)
+}
+
 // Admits reports whether the build looks group:module up in a repository
 // with content filter c; a nil filter admits every module.
 func (c *RepositoryContent) Admits(group, module string) (bool, error) {

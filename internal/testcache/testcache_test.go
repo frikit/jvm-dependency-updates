@@ -114,7 +114,8 @@ func TestUse(t *testing.T) {
 // folder is removed at the end (#141).
 func TestUsePinsMaven(t *testing.T) {
 	root := plainDir(t)
-	env := map[string]string{"MAVEN_OPTS": `-Xmx1g -Duser.home=/home/dev "-Dmaven.repo.local=/home/dev/repo"`, "MAVEN_USER_HOME": "/home/dev/.m2"}
+	env := map[string]string{"MAVEN_OPTS": `-Xmx1g -Duser.home=/home/dev "-Dmaven.repo.local=/home/dev/repo"`, "MAVEN_USER_HOME": "/home/dev/.m2",
+		"_JAVA_OPTIONS": "-Xss2m -Duser.home=/home/dev", "MAVEN_ARGS": "-B -Dmaven.repo.local=/home/dev/.m2/repository -Dx=1"}
 	get, set := fakeEnv(env)
 	done := ok(use(root, runtime.GOOS, get, set, noSbt))
 	m2 := env["MAVEN_USER_HOME"]
@@ -122,6 +123,11 @@ func TestUsePinsMaven(t *testing.T) {
 	if filepath.Base(m2) != ".m2" || !strings.HasPrefix(filepath.Base(dir), "jvmup-maven-") || !exists(dir) ||
 		env["MAVEN_OPTS"] != "-Xmx1g -Duser.home="+dir+" -Dmaven.repo.local="+filepath.Join(m2, "repository") {
 		t.Fatalf("env %v", env)
+	}
+	// _JAVA_OPTIONS and MAVEN_ARGS would win over MAVEN_OPTS, ~/.mavenrc
+	// would set them again.
+	if env["_JAVA_OPTIONS"] != "-Xss2m" || env["MAVEN_ARGS"] != "-B -Dx=1" || env["MAVEN_SKIP_RC"] != "1" {
+		t.Errorf("env %v", env)
 	}
 	done()
 	if exists(dir) {

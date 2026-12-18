@@ -1766,7 +1766,11 @@ parent from any repository of the build. A repository with a content filter
 (Gradle's `content { }`, `mavenContent { }`) is asked only when the filter
 admits the parent's group, artifact and version, also when it excludes the
 dependency itself, the POM's own repository too (checked with Gradle
-9.9.4); a filter that cannot be evaluated is not asked. Ivy repositories
+9.9.4). A filter that cannot be evaluated is not asked, and neither is one
+whose rule for the parent also names a version (`includeVersion`,
+`excludeVersion`) or that depends on configurations or attributes
+(`onlyForConfigurations`, `onlyForAttribute`), which the model does not
+express. Ivy repositories
 are not asked, and neither are repositories that only a POM declares (its
 `<repositories>`), which Maven also reads: `jvmup` looks only in the
 repositories the build declares.
@@ -7195,6 +7199,11 @@ dependency is looked up in the repository only when its `group` and
 from the repository, `snapshotsOnly` only versions ending in `-SNAPSHOT`; a
 snapshots-only repository is asked only for a `-SNAPSHOT` declaration or with
 `--pre-release`.
+`versioned` lists, as rules, the modules for which a rule of the build also
+names a version (Gradle's `includeVersion`, `excludeVersion` and their like),
+and `limits` names what else the filter depends on (`configurations`,
+`attributes`); the model does not express either, so no parent POM is asked
+for there where they apply (for `limits`, everywhere).
 A dependency that no repository admits is reported as unchecked.
 
 | Rule field | Required | Meaning |

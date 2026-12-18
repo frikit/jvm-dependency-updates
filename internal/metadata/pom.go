@@ -512,9 +512,15 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 			return property(name)
 		}, &readErr)
 	}
-	tool := c.opts.ToolVersion
-	propertiesFirst := version.Compare(tool, "4.0.0-rc-5") >= 0
-	ciFriendly := tool != "" && version.Compare(tool, "3.9.0") < 0
+	// The version rules below are Maven's: the version of another tool
+	// whose builds keep Maven's rules (Bazel, sbt's Ivy) says nothing.
+	maven := c.opts.Tool == "maven"
+	tool := ""
+	if maven {
+		tool = c.opts.ToolVersion
+	}
+	propertiesFirst := maven && version.Compare(tool, "4.0.0-rc-5") >= 0
+	ciFriendly := maven && tool != "" && version.Compare(tool, "3.9.0") < 0
 	// MNG-7563: Maven 3.8.5 and 3.8.6 put the user properties first.
 	userFirst := version.Compare(tool, "3.8.5") >= 0 && version.Compare(tool, "3.8.7") < 0
 	// Maven before 3.10 takes every system property (and -D option) there.
@@ -590,7 +596,8 @@ func (c *Client) substitute(value string, lookup func(name string) (string, bool
 // build's, as Maven searches them), with at.repo first when the list lacks
 // it. Ivy repositories are skipped, and so is a repository whose content
 // filter does not admit the parent's coordinates or version (Gradle's,
-// checked with 9.9.4), or cannot be evaluated. When none has it, the error
+// checked with 9.9.4), cannot be evaluated, or depends on what the model
+// does not express (a version rule of the parent, configurations). When none has it, the error
 // is that of the first repository that could not be read.
 func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, version string) (*pomDoc, error) {
 	own := repoKey(at.repo)
@@ -604,6 +611,9 @@ func (c *Client) parentPOM(ctx context.Context, at pomAt, group, artifact, versi
 			continue
 		}
 		if ok, err := repo.Content.Admits(group, artifact); err != nil || !ok || !repo.Content.ServesVersion(version) {
+			continue
+		}
+		if undecided, err := repo.Content.Undecided(group, artifact); err != nil || undecided {
 			continue
 		}
 		repo.Content = nil
@@ -679,8 +689,9 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 
 // mavenPOMDefines returns the names of the -D options of a Maven build:
 // defined those of its JVM options (JAVA_TOOL_OPTIONS, .mvn/jvm.config,
-// MAVEN_OPTS), .mvn/maven.config and MAVEN_ARGS, user those of the last
-// two, which Maven keeps as user properties. Maven 3.8.5 and 3.8.6 let a
+// MAVEN_OPTS, and JDK_JAVA_OPTIONS and _JAVA_OPTIONS, which the java
+// launcher and HotSpot add), .mvn/maven.config and MAVEN_ARGS, user those
+// of the last two, which Maven keeps as user properties. Maven 3.8.5 and 3.8.6 let a
 // user property win over a dependency POM's property of that name
 // (MNG-7563), and Maven before 3.10 lets any -D option win over the
 // unprefixed ${version} and its like (checked with 3.8.5, 3.8.6, 3.8.7,
@@ -692,7 +703,11 @@ func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool)
 		return nil, nil
 	}
 	defined, user = map[string]bool{}, map[string]bool{}
-	for k := range mavenJVMProperties(opts.ProjectDir, env) {
+	jvm := mavenJVMProperties(opts.ProjectDir, env)
+	for _, name := range []string{"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+		addJVMProperties(jvm, jvmArgs(env.getenv(name)), name)
+	}
+	for k := range jvm {
 		defined[k] = true
 	}
 	for k := range defines(mavenProfileArgs(opts.ProjectDir, env)) {

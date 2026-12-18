@@ -470,6 +470,14 @@ type RepositoryContent struct {
 	// repository; SnapshotsOnly only versions ending in -SNAPSHOT.
 	ReleasesOnly  bool `json:"releasesOnly,omitempty"`
 	SnapshotsOnly bool `json:"snapshotsOnly,omitempty"`
+	// Versioned are the modules for which a rule of the build also names
+	// a version (Gradle's includeVersion, excludeVersion and their like),
+	// which the model does not express. Their declarations are unchecked;
+	// a parent POM of theirs is not asked for here (Undecided).
+	Versioned []ContentRule `json:"versioned,omitempty"`
+	// Limits name what else the build's filter depends on
+	// ("configurations", "attributes"): no parent POM is asked for here.
+	Limits []string `json:"limits,omitempty"`
 }
 
 // ContentRule matches modules by group and, optionally, artifact (Gradle's

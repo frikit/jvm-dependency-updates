@@ -149,7 +149,11 @@ parent from any repository of the build. A repository with a content filter
 (Gradle's `content { }`, `mavenContent { }`) is asked only when the filter
 admits the parent's group, artifact and version, also when it excludes the
 dependency itself, the POM's own repository too (checked with Gradle
-9.9.4); a filter that cannot be evaluated is not asked. Ivy repositories
+9.9.4). A filter that cannot be evaluated is not asked, and neither is one
+whose rule for the parent also names a version (`includeVersion`,
+`excludeVersion`) or that depends on configurations or attributes
+(`onlyForConfigurations`, `onlyForAttribute`), which the model does not
+express. Ivy repositories
 are not asked, and neither are repositories that only a POM declares (its
 `<repositories>`), which Maven also reads: `jvmup` looks only in the
 repositories the build declares.

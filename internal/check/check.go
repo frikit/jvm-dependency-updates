@@ -3,6 +3,7 @@ package check
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -616,7 +617,10 @@ func parentsOf(repos []model.Repository) pomParents {
 		p.repos = append(p.repos, r)
 		fmt.Fprintf(&b, "%q %q %q %q %q %q %t", r.ID, r.URL, r.Layout, r.Client, r.QueryCredentials, r.Scope, r.URLUserinfo)
 		if r.Content != nil {
-			fmt.Fprintf(&b, " %+v", *r.Content)
+			// JSON quotes each rule's fields: two filters never share a key.
+			data, _ := json.Marshal(r.Content)
+			b.WriteString(" ")
+			b.Write(data)
 		}
 		b.WriteString(";")
 	}

@@ -327,9 +327,23 @@ var mavenProperties = []string{"-Duser.home=", "-Dmaven.repo.local="}
 // user.home from the system user, so pointing $HOME elsewhere does not move
 // ~/.m2, and Maven would refresh the metadata files of the developer's
 // local repository (#141). MAVEN_OPTS names it and the local repository
-// in it (a -D option of the build's .mvn/maven.config or MAVEN_ARGS still
-// wins), MAVEN_USER_HOME the folder ./mvnw downloads Maven to.
+// in it (a -D option of the build's .mvn/maven.config still wins),
+// MAVEN_USER_HOME the folder ./mvnw downloads Maven to. Those options go
+// from _JAVA_OPTIONS, which HotSpot applies after the command line, and
+// from MAVEN_ARGS, which Maven 3.9 and later reads after MAVEN_OPTS; and
+// MAVEN_SKIP_RC keeps the developer's ~/.mavenrc and the system mavenrc
+// files from setting them again (a test that reads an rc file unsets it).
 func pinMaven(dir string, getenv func(string) string, setenv func(string, string) error) {
+	for _, name := range []string{"_JAVA_OPTIONS", "MAVEN_ARGS"} {
+		if opts := getenv(name); opts != "" {
+			if kept := withoutProperties(opts, mavenProperties); kept != opts {
+				setenv(name, kept)
+			}
+		}
+	}
+	if getenv("MAVEN_SKIP_RC") == "" {
+		setenv("MAVEN_SKIP_RC", "1")
+	}
 	m2 := filepath.Join(dir, ".m2")
 	opts := withoutProperties(getenv("MAVEN_OPTS"), mavenProperties)
 	setenv("MAVEN_OPTS", strings.TrimSpace(opts+" -Duser.home="+dir+" -Dmaven.repo.local="+filepath.Join(m2, "repository")))
