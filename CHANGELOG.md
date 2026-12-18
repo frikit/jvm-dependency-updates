@@ -6,6 +6,25 @@ change behaviour.
 
 ## Unreleased
 
+## 0.36.1 — 2026-12-18
+
+### Fixed
+
+- Bazel: a Bazel version with more than one `/` (a URL, for example) in
+  `USE_BAZEL_VERSION`, `.bazelversion` or `USE_BAZEL_FALLBACK_VERSION` now
+  fails every lookup with Bazelisk's reason ("could not parse version with
+  more than one slash"), as Bazelisk 1.31.0 runs no Bazel then. Before,
+  jvmup took it as a version it could not tell and went on. A version of
+  `~user/...` fails the same way with Bazelisk's own reason; an absolute
+  path and `~/...` stay a local Bazel binary (#94).
+- Bazel: a local Bazel binary as the version (`/opt/bazel/8.4.2`,
+  `~/bin/latest`) is a version jvmup cannot tell, as Bazelisk reports it
+  "unknown". Before, jvmup read the file name as a version selector,
+  which could pick the wrong environment rules for the lookups (#94).
+- Tests no longer read the machine's system bazelrc
+  (`/etc/bazel.bazelrc`) or depend on `HTTP_PROXY`/`HTTPS_PROXY` in the
+  developer's environment (#94).
+
 ## 0.36.0 — 2026-12-18
 
 ### Added
