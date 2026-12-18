@@ -1075,6 +1075,13 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	if floor, ok := trackSchema(selector); ok && bazeliskStop == "" && have < floor {
 		mayParse = false
 	}
+	// fallback names the version jvmup takes instead, for a root that
+	// depends on rules_jvm_external; these warnings are shown for any
+	// root, as Bazel may stop.
+	fallback := ""
+	if relevant {
+		fallback = "; " + bazelDep
+	}
 	notKnown := fmt.Sprintf("the exact Bazel version is not known (%s), so jvmup cannot tell whether Bazel stops: set an exact version in .bazelversion or USE_BAZEL_VERSION", shown)
 	// unparsed names, in a stop for a Bazel version jvmup cannot tell, a
 	// file Bazel may stop at in its own schema too.
@@ -1105,8 +1112,8 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 			if tooLarge == "" {
 				when = fmt.Sprintf(", and stop when its schema (lockFileVersion %d) is theirs", have)
 			}
-			r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock cannot be parsed: %s. With --lockfile_mode=off, Bazel 7.2 to 9.2 still read it%s; %s; %s",
-				broken, when, notKnown, bazelDep))
+			r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock cannot be parsed: %s. With --lockfile_mode=off, Bazel 7.2 to 9.2 still read it%s; %s%s",
+				broken, when, notKnown, fallback))
 			return
 		}
 		if relevant {
@@ -1168,8 +1175,8 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	if broken != "" {
 		// A Bazel version jvmup cannot tell parses the file when its
 		// schema is the one that Bazel reads.
-		r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock cannot be parsed: %s. Bazel stops at it when its schema (lockFileVersion %d) is the one Bazel reads; %s; %s",
-			broken, have, notKnown, bazelDep))
+		r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock cannot be parsed: %s. Bazel stops at it when its schema (lockFileVersion %d) is the one Bazel reads; %s%s",
+			broken, have, notKnown, fallback))
 		return
 	}
 	if jsonErr != nil {

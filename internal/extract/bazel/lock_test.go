@@ -644,3 +644,24 @@ func TestOffReads(t *testing.T) {
 		}
 	}
 }
+
+// Bazel reads the lock file of a WORKSPACE build too, so it stops there
+// as well; a warning names no bazel_dep the root does not have (#129).
+func TestLockedVersionUnparsableWorkspace(t *testing.T) {
+	const workspace = `http_archive(name = "rules_jvm_external", strip_prefix = "rules_jvm_external-5.3", url = "https://example.com/rje-5.3.tar.gz")
+load("@rules_jvm_external//:defs.bzl", "maven_install")
+maven_install(artifacts = ["a:b:1"])
+`
+	const conflict = "{\n  \"lockFileVersion\": 28,\n<<<<<<< ours\n  \"registryFileHashes\": {}\n=======\n>>>>>>> theirs\n}\n"
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p, _ := run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict})
+	if !strings.HasPrefix(p.Build.Stop, "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON") {
+		t.Errorf("stop %q", p.Build.Stop)
+	}
+	t.Setenv("USE_BAZEL_VERSION", "9.x")
+	p, _ = run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict})
+	got := strings.Join(p.Warnings, "\n")
+	if p.Build.Stop != "" || p.Build.RulesJVMExternal != "5.3" || !strings.Contains(got, "MODULE.bazel.lock cannot be parsed") || strings.Contains(got, "bazel_dep") {
+		t.Errorf("stop %q, version %q, warnings %q", p.Build.Stop, p.Build.RulesJVMExternal, got)
+	}
+}
