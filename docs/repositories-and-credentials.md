@@ -306,8 +306,8 @@ corp.pass-on-redirect=false
   request, and asks once more without credentials when a 4xx names a
   realm it had not seen; jvmup does the same for those versions
   (observed with Mill 1.1.10; Mill 1.4.1 does neither). For other
-  builds, entries without a realm go with the first request; sbt builds
-  use none (above).
+  builds, entries without a realm go with the first request; sbt and
+  Gradle builds use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
