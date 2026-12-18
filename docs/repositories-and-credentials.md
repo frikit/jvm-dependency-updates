@@ -3142,8 +3142,8 @@ use:
     jvmup fails every lookup only for an entry whose parentheses or
     brackets do not close, or that ends in a backslash, which Java
     cannot read either. Any other entry it cannot read matches no host,
-    so the hosts it may name go through the proxy, and a warning quotes
-    it: Leiningen may send them direct, or, if Java cannot read the
+    so the hosts it may name go through the proxy (and with them a plain
+    `http` repository's credentials), and a warning quotes it: Leiningen may send them direct, or, if Java cannot read the
     entry either (`\i`, `\p{Foo}`), stop. The reverse case is not
     caught: an entry such as `{x}` or `a{`, which Go reads as text,
     stops Leiningen ("Illegal repetition"), while jvmup goes on. A proxy Leiningen cannot connect to (two `@`, a

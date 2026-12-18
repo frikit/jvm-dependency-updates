@@ -132,7 +132,14 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 			if p == "" {
 				continue
 			}
-			re, err := regexp.Compile(`(?i)^(?:` + strings.NewReplacer(".", `\.`, "*", ".*").Replace(p) + `)$`)
+			// The entry is read alone: in the group it is matched in, "a)(b"
+			// would read.
+			expr := strings.NewReplacer(".", `\.`, "*", ".*").Replace(p)
+			_, err := syntax.Parse(expr, syntax.Perl)
+			var re *regexp.Regexp
+			if err == nil {
+				re, err = regexp.Compile(`(?i)^(?:` + expr + `)$`)
+			}
 			switch {
 			case err == nil:
 				patterns = append(patterns, re)
@@ -157,9 +164,8 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 
 // javaRegexError reports whether Go's error for a pattern is one
 // java.util.regex.Pattern gives too: an unclosed or unmatched parenthesis,
-// an unclosed bracket, or a trailing backslash (which Go reports as a
-// missing parenthesis behind the group leiningenNonProxy wraps the pattern
-// in). Go's other errors are mixed: Java reads some of those patterns and
+// an unclosed bracket, or a trailing backslash. Go's other errors are
+// mixed: Java reads some of those patterns and
 // not others. Compared with JDK 21 on the patterns of
 // TestLeiningenNonProxyJavaSyntax (#183).
 func javaRegexError(err error) bool {

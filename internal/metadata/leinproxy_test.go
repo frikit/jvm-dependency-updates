@@ -338,6 +338,8 @@ func TestLeiningenNonProxyJavaSyntax(t *testing.T) {
 		{"(a", stop},
 		{"a)", stop},
 		{"x(y)z)", stop},
+		// Read alone, not inside the group jvmup matches it in.
+		{"a)(b", stop},
 		{"(?:a", stop},
 		{"[", stop},
 		{"[a", stop},
