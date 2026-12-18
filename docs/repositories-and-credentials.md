@@ -2286,9 +2286,9 @@ the tool's, observed on the wire with `?access_token=T&x=1`:
 
 | Tool | The query in the URLs asked for |
 |---|---|
-| Gradle (9.9.4), Maven 3.9 (3.9.9, 3.9.11, 3.9.12, 3.9.16) with its default transport | left out: `/m2/com/example/lib/maven-metadata.xml` |
+| Gradle (9.9.4), Maven 3.9 (3.9.9, 3.9.11, 3.9.12, 3.9.16) with its default transport, Maven 4.0.0-alpha-9 to rc-5 (rc-5), which reads that repository with its native transport | left out: `/m2/com/example/lib/maven-metadata.xml` |
 | Maven before 3.9 (3.8.8), 3.9 with `maven.resolver.transport=wagon`, Maven 3.10 (3.10.2, 3.10.3, every transport), sbt (1.9.9, coursier and Ivy), Mill (1.4.1) | before the path, which lands in the query: `/m2?access_token=T&x=1/com/example/lib/maven-metadata.xml` |
-| the other tools, and Maven 4 (not measured) | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
+| the other tools, and Maven 4 from rc-6 (not modelled: rc-7 read such a repository with Wagon, the query before the path) | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
 
 So with none of the measured tools does a token in the query reach a
 repository as a query of the file asked for; jvmup sends what the tool
@@ -2306,7 +2306,8 @@ wire):
 | Tool | Userinfo |
 |---|---|
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
-| Maven 3.9 and later (3.9.11, 3.10.3) | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401 |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
