@@ -2,9 +2,7 @@ package metadata
 
 import (
 	"errors"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -34,7 +32,8 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 	if err != nil {
 		return "the Maven wrapper's " + props + " cannot be read: jvmup reads no global settings for this build, so mirrors, servers and proxies that the wrapper's Maven reads there are not used"
 	}
-	dist := parseProperties(javaprops.Latin1(data))["distributionUrl"]
+	values := parseProperties(javaprops.Latin1(data))
+	dist := values["distributionUrl"]
 	if dist == "" {
 		return ""
 	}
@@ -43,25 +42,13 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		// property" (#179).
 		return "the Maven wrapper's mvnw reads no distributionUrl line in " + props + " (it reads a line only when a line feed ends it, and only distributionUrl=… as written) and stops: jvmup reads no global settings for this build"
 	}
-	// The file name of the URL's path, without a query or a fragment
-	// (PathAssembler.getBaseName of maven-wrapper.jar).
-	base, _, _ := strings.Cut(dist, "#")
-	base, _, _ = strings.Cut(base, "?")
-	if u, err := url.Parse(base); err == nil && u.Host != "" {
-		base = u.EscapedPath()
-	}
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(base), ".zip"), ".tar.gz")
-	cache := env.getenv("MAVEN_USER_HOME")
-	if cache == "" {
-		cache = filepath.Join(home, ".m2")
-	}
-	for _, d := range []string{strings.TrimSuffix(name, "-bin"), name} {
-		if d == "." || d == ".." {
+	script, jar := wrapperDistFolders(wrapper, home, env, values)
+	for _, folder := range []string{script, jar} {
+		if folder == "" {
 			continue
 		}
-		folder := filepath.Join(cache, "wrapper", "dists", d)
 		if _, err := os.ReadDir(folder); err != nil && !errors.Is(err, os.ErrNotExist) {
-			if !wrapperFolderShown(dist, d) {
+			if !wrapperFolderShown(dist, filepath.Base(folder)) {
 				folder = "in " + filepath.Dir(folder)
 			}
 			return "the Maven wrapper's distribution folder " + folder + " cannot be listed, and no folder in it named by the hash of distributionUrl holds conf/settings.xml: jvmup reads no global settings for this build, so mirrors, servers and proxies that the wrapper's Maven reads there are not used"
@@ -76,7 +63,8 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 // file name may be a part of the user information, of a parameter or of the
 // query. A value the wrapper cannot use may put any of these there (a ?, #
 // or / in a password, no scheme, no path), and the name alone does not tell,
-// so the value as written decides (#159).
+// so the value as written decides (#159). The script-only wrapper takes what
+// follows the last slash of the whole value, also of a query (#167).
 func wrapperFolderShown(dist, folder string) bool {
 	urlPath, rest := dist, ""
 	if i := strings.IndexAny(dist, "?#"); i >= 0 {

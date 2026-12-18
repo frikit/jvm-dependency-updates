@@ -27,6 +27,12 @@ func TestMavenValuesNotShown(t *testing.T) {
 		"ci:Zq9secret@repo.example",
 		"ci/Zq9secret",
 		"Zq9secret",
+		// The script-only wrapper takes what follows the last slash, without
+		// what follows its last dot (#167).
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret",
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret.x",
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip#a/Zq9secret",
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret.x",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip;sig=Zq9secret",
 		"https://repo.example/maven/apache-maven-3.9.9-bin;sig=Zq9secret.zip",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip%3Fsig%3DZq9secret",
@@ -43,7 +49,6 @@ func TestMavenValuesNotShown(t *testing.T) {
 	for _, url := range []string{
 		"https://ci:Zq9secret@repo.example/maven/apache-maven-3.9.9-bin.zip",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret",
-		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip#Zq9secret",
 	} {
 		cases = append(cases, testCase{url, wrapper, "distributionUrl=" + url + "\n", "apache-maven-3.9.9 cannot be listed"})

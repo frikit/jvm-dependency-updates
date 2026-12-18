@@ -463,7 +463,16 @@ files, as Maven reads them:
   io.takari JAR's MD5 in base 32), the layout of the kind `mvnw` names
   first (from the sources of Maven Wrapper 3.1.1 to 3.3.4 and io.takari
   maven-wrapper 0.5.6; checked against the folders Maven Wrapper 3.3.4
-  made). When none has that name, the first in name order.
+  made). When none has that name, the first in name order. The folder of
+  the distribution is the last segment of `distributionUrl` without what
+  follows its last dot, and for the script-only wrapper without `-bin`
+  too: a `.tar.gz` URL is `apache-maven-3.9.9-bin.tar` (which the script
+  uses only when it is already there: it downloads only a `.zip`). The
+  JAR's is in the `distributionPath` (`wrapper/dists`) of the
+  `distributionBase`, `MAVEN_USER_HOME` or `PROJECT` (the project
+  folder), and is the one folder the archive unpacked to, whatever its
+  name; the script-only wrapper reads neither property (checked by
+  running Maven Wrapper 3.3.4).
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 
