@@ -97,8 +97,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	var version string
 	defer func() {
 		if failed && !reported {
-			maskBuildReads(dir, version)
 			note := extract.UnreportedNote("Mill", ctx.Err() != nil)
+			if unread := maskBuildReads(dir, version); len(unread) > 0 {
+				note = unreadNote(unread) + "\n" + note
+			}
 			log.note(strings.TrimSuffix(note, "\n"))
 			if err != nil {
 				// The tail it quotes was redacted before these were known,

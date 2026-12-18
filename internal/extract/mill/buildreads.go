@@ -1,6 +1,7 @@
 package mill
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -33,10 +34,38 @@ const maxBuildFile = 1 << 20
 // runs. When it is unknown (""), the value is masked with any version in
 // its place, and the text on each side of $MILL_VERSION on its own too
 // (extract.MaskAroundVersion).
-func maskBuildReads(dir, millVersion string) {
+//
+// It returns the folders it could not list and the build files it could
+// not read, relative to dir (a folder ends with /): what their build code
+// reads is not masked, but for the package.mill (and, in dir, the root
+// build file) of a folder that could not be listed, which is read by name.
+func maskBuildReads(dir, millVersion string) (unread []string) {
 	var env, props []string
+	readFile := func(path string) bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		e, p := extract.ReadNames(data)
+		env, props = append(env, e...), append(props, p...)
+		return true
+	}
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// dir itself, or a folder that could not be listed (WalkDir
+			// goes on with the entries it did list).
+			if d == nil || d.IsDir() {
+				unread = append(unread, relPath(dir, path)+"/")
+				names := []string{"package.mill"}
+				if path == dir {
+					names = buildFiles
+				}
+				for _, name := range names {
+					if info, err := os.Stat(filepath.Join(path, name)); err == nil && info.Mode().IsRegular() && info.Size() <= maxBuildFile {
+						readFile(filepath.Join(path, name))
+					}
+				}
+			}
 			return nil
 		}
 		name := d.Name()
@@ -52,12 +81,15 @@ func maskBuildReads(dir, millVersion string) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+		if err != nil {
+			unread = append(unread, rel)
 			return nil
 		}
-		if data, err := os.ReadFile(path); err == nil {
-			e, p := extract.ReadNames(data)
-			env, props = append(env, e...), append(props, p...)
+		if !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+			return nil
+		}
+		if !readFile(path) {
+			unread = append(unread, rel)
 		}
 		return nil
 	})
@@ -76,6 +108,18 @@ func maskBuildReads(dir, millVersion string) {
 			}
 		}
 	}
+	return unread
+}
+
+// unreadNote is the line jvmup adds, before UnreportedNote, when
+// maskBuildReads could not read the build files or folders unread.
+func unreadNote(unread []string) string {
+	const most = 5
+	list := strings.Join(unread[:min(len(unread), most)], ", ")
+	if n := len(unread) - most; n > 0 {
+		list += fmt.Sprintf(" and %d more", n)
+	}
+	return "jvmup: could not read these Mill build files or folders: " + list + "; what they read by name is not masked"
 }
 
 // launcherInterpolation returns opt, a line of mill-jvm-opts or an item of

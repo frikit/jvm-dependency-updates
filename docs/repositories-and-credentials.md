@@ -2534,7 +2534,12 @@ the builds that its settings scripts include by a literal path
 `.groovy` and `.java` sources of an included build such as its convention
 plugins, and the init scripts of the Gradle user home; for Mill, its
 `*.mill` files, `build.mill.scala`, `build.sc` and the sources of
-`mill-build/`. A value that is an existing file or directory by absolute
+`mill-build/`; of a Mill folder that cannot be listed, only its
+`package.mill` is read, by name, and a line before the note names the
+folders and build files jvmup could not read, whose reads are not masked
+(`jvmup: could not read these Mill build files or folders: core/; ...`).
+Mill 1.4.1 itself skips a folder whose `package.mill` it cannot see, and
+fails on one it cannot list (read from its source). A value that is an existing file or directory by absolute
 path, or a URL without userinfo, query or fragment, is not masked; of such
 a URL, a segment of its path that may be a token is masked, wherever it
 appears, and the rest of the URL still shows
