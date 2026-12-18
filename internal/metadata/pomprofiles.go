@@ -131,8 +131,9 @@ func triOf(b bool) tri {
 //
 // A profile is active when its activation holds (activation) or, for one
 // active by default, when no other profile of the POM is, whatever its own
-// conditions.
-func (c *Client) profileProperties(doc *pomDoc, rules pomRules) (values map[string]string, unknown map[string]bool) {
+// conditions; coursier takes one active by default whatever the others
+// (Resolution.profileIsActive of 2.1.24). id is the POM's coordinates.
+func (c *Client) profileProperties(doc *pomDoc, id [3]string, rules pomRules) (values map[string]string, unknown map[string]bool) {
 	if len(doc.profiles) == 0 || rules == ivyPOMRules {
 		// sbt's Ivy applies no profile, not even one active by default
 		// (checked with sbt 1.9.9).
@@ -141,14 +142,23 @@ func (c *Client) profileProperties(doc *pomDoc, rules pomRules) (values map[stri
 	conds := make([]tri, len(doc.profiles))
 	anyActive := no
 	for i, p := range doc.profiles {
-		conds[i] = c.activation(doc, p.activation, rules)
+		if rules == gradlePOMRules && p.activation != nil && p.activation.activeByDefault {
+			// Gradle takes it as one active by default only, its
+			// <property> unread (PomReader.parseActivePomProfiles).
+			continue
+		}
+		conds[i] = c.activation(doc, id, p.activation, rules)
 		anyActive = or(anyActive, conds[i])
 	}
 	values, unknown = map[string]string{}, map[string]bool{}
 	for i, p := range doc.profiles {
 		state := conds[i]
 		if p.activation != nil && p.activation.activeByDefault {
-			state = or(state, not(anyActive))
+			if rules == coursierPOMRules {
+				state = yes
+			} else {
+				state = or(state, not(anyActive))
+			}
 		}
 		if !c.profilesChecked(rules) && p.activation != nil {
 			// A tool whose profile rules jvmup has not checked.
@@ -189,7 +199,7 @@ func (c *Client) profilesChecked(rules pomRules) bool {
 //     and system properties (Maven 4 also the POM's and its parents'). It
 //     ignores <file> from 3.10 (Maven 3.9 and older check the file), and
 //     Maven 4 knows <packaging> and <condition>.
-func (c *Client) activation(doc *pomDoc, a *pomActivation, rules pomRules) tri {
+func (c *Client) activation(doc *pomDoc, id [3]string, a *pomActivation, rules pomRules) tri {
 	if a == nil {
 		return no
 	}
@@ -207,7 +217,7 @@ func (c *Client) activation(doc *pomDoc, a *pomActivation, rules pomRules) tri {
 		if a.property != nil {
 			present = true
 			holds = and(holds, propertyActivation(a.property.name, a.property.value, func(name string) (string, tri) {
-				return c.modelProperty(doc, name)
+				return coursierActivationProperty(doc, id, name)
 			}))
 		}
 		if !present {
@@ -223,7 +233,7 @@ func (c *Client) activation(doc *pomDoc, a *pomActivation, rules pomRules) tri {
 		return c.mavenActivation(doc, a, tool)
 	}
 	// The Maven version is not known: the rules of 3.9 and of 4 must agree.
-	if v3, v4 := c.mavenActivation(doc, a, "3.9.16"), c.mavenActivation(doc, a, "4.0.0"); v3 == v4 {
+	if v3, v4 := c.mavenActivation(doc, a, "3.9.16"), c.mavenActivation(doc, a, "4.0.0"); v3 == v4 && v3 == c.mavenActivation(doc, a, "3.8.8") {
 		return v3
 	}
 	return maybe
@@ -249,6 +259,14 @@ func (c *Client) mavenActivation(doc *pomDoc, a *pomActivation, tool string) tri
 	}
 	if a.property != nil {
 		add(propertyActivation(a.property.name, a.property.value, func(name string) (string, tri) {
+			if name == "packaging" && version.Compare(tool, "3.9.0") >= 0 && !c.settings.pomUserDefines[name] {
+				// Maven 3.9 and later take the POM's packaging as written,
+				// jar when it has none, unless a user property names it.
+				if doc.packaging == "" {
+					return "jar", yes
+				}
+				return doc.packaging, yes
+			}
 			v, defined := c.systemProperty(name)
 			if maven4 && defined == no {
 				return c.modelProperty(doc, name)
@@ -278,10 +296,48 @@ func (c *Client) mavenActivation(doc *pomDoc, a *pomActivation, tool string) tri
 	return holds
 }
 
+// coursierActivationProperty is a property for coursier's profile
+// activation: the POM's coordinates and packaging (also with project. and
+// pom.) and, when it has a parent, the parent's (parent., project.parent.),
+// over its own properties, whose placeholders coursier fills from each
+// other (maybe here), over its parents' (maybe: not read here)
+// (Resolution.projectProperties of 2.1.24).
+func coursierActivationProperty(doc *pomDoc, id [3]string, name string) (string, tri) {
+	packaging := doc.packaging
+	if packaging == "" {
+		packaging = "jar"
+	}
+	static := map[string]string{
+		"pom.groupId": id[0], "pom.artifactId": id[1], "pom.version": id[2],
+		"groupId": id[0], "artifactId": id[1], "version": id[2],
+		"project.groupId": id[0], "project.artifactId": id[1], "project.version": id[2],
+		"project.packaging": packaging,
+	}
+	if p := doc.parent; p.artifact != "" {
+		for _, prefix := range []string{"project.parent.", "parent."} {
+			static[prefix+"groupId"], static[prefix+"artifactId"], static[prefix+"version"] = p.group, p.artifact, p.version
+		}
+	}
+	if v, ok := static[name]; ok {
+		if strings.Contains(v, "${") {
+			return "", maybe
+		}
+		return v, yes
+	}
+	if v, ok := doc.properties[name]; ok && strings.Contains(v, "${") {
+		return "", maybe
+	}
+	return modelPropertyOf(doc, name)
+}
+
 // modelProperty is the POM's own property name for profile activation:
 // yes with its value when the POM has it, no when neither it nor a parent
 // can (it has no parent), maybe otherwise.
 func (c *Client) modelProperty(doc *pomDoc, name string) (string, tri) {
+	return modelPropertyOf(doc, name)
+}
+
+func modelPropertyOf(doc *pomDoc, name string) (string, tri) {
 	if v, ok := doc.properties[name]; ok {
 		return v, yes
 	}

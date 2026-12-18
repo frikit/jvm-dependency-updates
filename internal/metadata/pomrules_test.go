@@ -359,7 +359,7 @@ func TestMavenPOMPropertiesJVMOptions(t *testing.T) {
 		{"Java 8 reads no JDK_JAVA_OPTIONS", map[string]string{"JAVA_TOOL_OPTIONS": "-Dos.arch=tool", "JDK_JAVA_OPTIONS": "-Dos.arch=jdk"}, "1.8.0_472", "tool"},
 		{"the JVM keeps java.version", map[string]string{"_JAVA_OPTIONS": "-Djava.version=99", "JDK_JAVA_OPTIONS": "-Djava.version=98"}, "", ""},
 	} {
-		env := mavenEnv{goos: "linux", version: "3.10.3", getenv: func(k string) string { return tc.vars[k] }}
+		env := mavenEnv{goos: "linux", version: "3.10.3", java: tc.java, getenv: func(k string) string { return tc.vars[k] }}
 		opts := Options{Tool: "maven", ProjectDir: dir}
 		if tc.java != "" {
 			opts.Build = &model.BuildConfig{MavenSystemProperties: model.JVMProperties{"java.version": tc.java}}
@@ -422,6 +422,17 @@ func TestRelocationMavenEnvironment(t *testing.T) {
 	env.goos = "linux"
 	if got := mavenPOMEnv(Options{Tool: "maven"}, env); len(got) != len(pomFields) {
 		t.Errorf("linux: %v", got)
+	}
+
+	// A -Denv.artifactId option is the environment variable for Maven
+	// before 3.10, on any system.
+	project := t.TempDir()
+	writeFiles(t, project, map[string]string{".mvn/maven.config": "-Denv.artifactId=x\n"})
+	for v, want := range map[string]*Relocation{"3.9.16": nil, "3.10.3": {"g", "new-art", "1"}} {
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: v, ProjectDir: project})
+		if got, err := c.Relocation(t.Context(), a, "g", "art", "1"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("-Denv.artifactId, %s: got %+v, %v", v, got, err)
+		}
 	}
 }
 
@@ -496,6 +507,12 @@ func TestRelocationParentCoordinates(t *testing.T) {
 		pomPath("own", "1"):              pom("own", "1", "g:parent:${revision}", "", "new-${p}", "revision", "1"),
 		pomPath("none", "1"):             pom("none", "1", "g:parent:${revision}", "", "new-${p}"),
 		pomPath("pver", "1"):             pom("pver", "1", "g:parent:${project.version}", "", "new-${p}"),
+		// Gradle reads mid's parent with deep's properties, which win.
+		pomPath("top", "2"):  pom("top", "2", "", "pom", "", "p", "from-top"),
+		pomPath("mid", "1"):  pom("mid", "1", "g:top:${gp.version}", "pom", "", "gp.version", "9"),
+		pomPath("deep", "1"): pom("deep", "1", "g:mid:1", "", "new-${p}", "gp.version", "2"),
+		// A parent Ivy cannot fill gives no ${parent.version}.
+		pomPath("ivyalias", "1"): pom("ivyalias", "1", "g:parent:${project.version}", "", "new-${parent.version}"),
 	})
 	a := model.Repository{ID: "a", URL: fileURL(root)}
 	for _, tc := range []struct {
@@ -504,6 +521,9 @@ func TestRelocationParentCoordinates(t *testing.T) {
 		{"gradle", "own", "from-1"},
 		{"gradle", "none", ""},
 		{"gradle", "pver", "from-1"},
+		{"gradle", "deep", "from-top"},
+		{"bazel, gradle", "deep", "from-top"},
+		{"maven", "deep", ""},
 		{"maven", "own", "from-literal"},
 		{"maven", "none", "from-literal"},
 		{"sbt", "own", "from-literal"},
@@ -511,12 +531,16 @@ func TestRelocationParentCoordinates(t *testing.T) {
 		{"sbt, Ivy", "own", "from-1"},
 		{"sbt, Ivy", "none", ""},
 		{"sbt, Ivy", "pver", ""},
+		{"sbt, Ivy", "ivyalias", ""},
 	} {
-		tool, repo := tc.tool, a
+		tool, repo, resolver := tc.tool, a, ""
 		if rest, ok := strings.CutSuffix(tool, ", Ivy"); ok {
 			tool, repo.Client = rest, model.ClientIvy
 		}
-		c := NewClient(Options{HomeDir: t.TempDir(), Tool: tool, ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
+		if rest, ok := strings.CutSuffix(tool, ", gradle"); ok {
+			tool, resolver = rest, "gradle"
+		}
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: tool, ToolVersion: "3.10.3", ProjectDir: t.TempDir(), BazelResolver: resolver})
 		var want *Relocation
 		if tc.want != "" {
 			want = &Relocation{"g", "new-" + tc.want, "1"}

@@ -409,8 +409,8 @@ files, as Maven reads them:
   path stays relative to the folder jvmup runs in, also after `-f`. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
-  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`
-  (which Maven 4's `mvn` ignores), else
+  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`,
+  also set in `~/.mavenrc` (which Maven 4's `mvn` ignores), else
   the nearest folder at or above the build with a `.mvn` folder, else the
   build itself; a JAR-based wrapper's Unix `mvnw` searches from its own
   folder, so in a module below it the wrapper's `.mvn` counts (checked
@@ -488,8 +488,8 @@ turns them off (checked with the scripts of Maven 3.8.8, 3.9.9, 3.9.11,
 3.10.3, 4.0.0-rc-5 and rc-7). On Windows jvmup reads the batch files that
 the `mvn.cmd` next to that Maven's `bin/mvn` calls, as its lines name them
 (Maven 3's two when it names none or cannot be read). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` (`MAVEN_CONFIG` for
-a [JAR-based wrapper](#4-maven-settingsxml-servers)), `MAVEN_DEBUG_OPTS`
-and `JAVA_HOME` they set wherever it reads those variables for a Maven
+a [JAR-based wrapper](#4-maven-settingsxml-servers)), `MAVEN_DEBUG_OPTS`,
+`MAVEN_BASEDIR` and `JAVA_HOME` they set wherever it reads those variables for a Maven
 build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
@@ -543,8 +543,8 @@ lines). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
 ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
-skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS` or
-`JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
+skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS`,
+`MAVEN_BASEDIR` or `JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
 not see. In Maven's rc files (not in `~/.antrc`, `ant.conf` or
 `~/.groovy/startup`), a line that only sources a file with `.` by a path
 jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test

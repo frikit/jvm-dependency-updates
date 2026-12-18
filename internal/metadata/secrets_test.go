@@ -269,6 +269,25 @@ func TestRegisterReactorRootSecrets(t *testing.T) {
 	if got := redact.Text("rootJvmPw1 rootCfgPw1"); got != "*** ***" {
 		t.Errorf("%q", got)
 	}
+
+	// Maven 4 ignores MAVEN_BASEDIR: the reactor root's files are scanned,
+	// also before the version is known. A value with a space is one
+	// argument from Maven 3.9, and --define takes the next line.
+	other := t.TempDir()
+	writeFiles(t, other, map[string]string{".mvn/maven.config": "-Dcorp.password=otherPw1\n"})
+	t.Setenv("MAVEN_BASEDIR", other)
+	writeFiles(t, root, map[string]string{".mvn/maven.config": "-Dcorp.password=first second\n--define\nnexus.token=tokenPw1\n"})
+	for _, v := range []string{"4.0.0-rc-7", ""} {
+		redact.ForgetSecrets()
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(root, "module"), Tool: "maven", ToolVersion: v})
+		want := "*** *** otherPw1"
+		if v == "" {
+			want = "*** *** ***" // MAVEN_BASEDIR's too, for Maven 3
+		}
+		if got := redact.Text("first second tokenPw1 otherPw1"); got != want {
+			t.Errorf("%q: %q", v, got)
+		}
+	}
 }
 
 // Under the eval of Maven 4.0.0-rc-4 and rc-5, a -D option of MAVEN_ARGS

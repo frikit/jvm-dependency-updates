@@ -1788,8 +1788,10 @@ Ivy and the build tools whose rules `jvmup` has not checked.
 
 A parent's coordinates are requested as the POM writes them in Maven and
 coursier, `${...}` included. Gradle fills a placeholder there from the
-POM's own coordinates and properties, and sbt's Ivy from the POM's own
-properties; a placeholder they cannot fill leaves the POM without a parent,
+POM's own coordinates and properties (a grandparent's coordinates from
+the properties of the POMs below it too, the nearest winning), and sbt's
+Ivy from the POM's own properties; a placeholder they cannot fill leaves
+the POM without a parent,
 as those tools then fail on it (checked with Maven 3.8.8 to 4.0.0-rc-7,
 coursier 2.1.24, Gradle 9.9.4 and sbt 1.9.9).
 
@@ -1832,17 +1834,20 @@ hold.
   active; `<jdk>` against the build's Java version (a prefix such as `21`,
   a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
   runs there too); `<property>` against the system properties above and
-  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, and with Maven 4
-  also against the POM's own and inherited properties. A `<file>` condition
+  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (from Maven 3.9,
+  `packaging` is the POM's packaging, `jar` when it declares none), and with
+  Maven 4 also against the POM's own and inherited properties. A `<file>` condition
   never holds with Maven 3.10 and later; with older versions it is not
   decided.
-* **coursier**: `<activeByDefault>`; `<jdk>` and `<os>` against the Java
-  version and system `jvmup` cannot know for coursier, so not decided;
-  `<property>` against the POM's own and inherited properties, never a
-  system property. A `<file>` condition never holds.
-* **Gradle**: `<activeByDefault>`, and a profile whose `<property>` name
-  starts with `!`, which is always active. Gradle ignores the other
-  conditions.
+* **coursier**: `<activeByDefault>`, whatever the other profiles; `<jdk>`
+  and `<os>` against the Java version and system `jvmup` cannot know for
+  coursier, so not decided; `<property>` against the POM's coordinates
+  (`project.version` and the like) and its own and inherited properties,
+  never a system property. A `<file>` condition never holds.
+* **Gradle**: a profile whose `<property>` name starts with `!`, which is
+  always active, and, when there is none, those with `<activeByDefault>`
+  (one with both counts as active by default only). Gradle ignores the
+  other conditions.
 * **sbt's Ivy** applies no profile.
 
 When `jvmup` cannot decide whether a profile is active (a property it does
@@ -2435,7 +2440,8 @@ files, as Maven reads them:
   path stays relative to the folder jvmup runs in, also after `-f`. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
-  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
+  `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`,
+  also set in `~/.mavenrc` (which Maven 4's `mvn` ignores), else
   the nearest folder at or above the build with a `.mvn` folder, else the
   build itself; a JAR-based wrapper's Unix `mvnw` searches from its own
   folder, so in a module below it the wrapper's `.mvn` counts (checked
@@ -2513,8 +2519,8 @@ turns them off (checked with the scripts of Maven 3.8.8, 3.9.9, 3.9.11,
 3.10.3, 4.0.0-rc-5 and rc-7). On Windows jvmup reads the batch files that
 the `mvn.cmd` next to that Maven's `bin/mvn` calls, as its lines name them
 (Maven 3's two when it names none or cannot be read). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` (`MAVEN_CONFIG` for
-a [JAR-based wrapper](#4-maven-settingsxml-servers)), `MAVEN_DEBUG_OPTS`
-and `JAVA_HOME` they set wherever it reads those variables for a Maven
+a [JAR-based wrapper](#4-maven-settingsxml-servers)), `MAVEN_DEBUG_OPTS`,
+`MAVEN_BASEDIR` and `JAVA_HOME` they set wherever it reads those variables for a Maven
 build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
@@ -2568,8 +2574,8 @@ lines). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
 ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
-skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS` or
-`JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
+skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS`,
+`MAVEN_BASEDIR` or `JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
 not see. In Maven's rc files (not in `~/.antrc`, `ant.conf` or
 `~/.groovy/startup`), a line that only sources a file with `.` by a path
 jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test
@@ -2860,7 +2866,9 @@ file system root, so a module run alone reads its parent's when it has
 none of its own (as `bin/mvn` and `mvnw.cmd` find it); for the `mvnw` of a
 JAR-based wrapper, from the script's own folder up (so `../mvnw` run from a
 module with a `.mvn` of its own reads the parent's); `MAVEN_BASEDIR` wins
-in all of them. `mvn` and `mvn.cmd` of Maven 3.10 and later put that
+in all of them, except that Maven 4's own `mvn` ignores it (checked with
+Maven 3.8.8, 3.9.16, 3.10.3 and 4.0.0-rc-7). On Windows a `.mvn` of any
+kind counts, also a file. `mvn` and `mvn.cmd` of Maven 3.10 and later put that
 folder in for `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` in
 `jvm.config`, and jvmup does the same; earlier Mavens and the JAR-based
 wrapper's scripts leave them as written (Maven 3.9.11 looked for the
@@ -2881,14 +2889,6 @@ that ran (with `--command`, always the latter). When it is not
 known, jvmup reads the file as Maven 3.9 and later
 do: every current Maven does, and a file with one option or value per line
 reads the same under both rules.
-
-The `.mvn` folder is the one Maven reads: that of the nearest folder at or
-above the project that has one, as the `mvn` script finds it. So jvmup run
-in a module of a reactor reads the root's `.mvn/maven.config` and
-`.mvn/jvm.config` (and expands `${maven.multiModuleProjectDirectory}`,
-`${session.rootDirectory}` and `${MAVEN_PROJECTBASEDIR}` to that folder).
-With Maven 3, `MAVEN_BASEDIR` names the folder instead; Maven 4 ignores it
-(checked with Maven 3.8.8, 3.9.16, 3.10.3 and 4.0.0-rc-7).
 
 * **Maven 3.9 and later** take each line as one argument, exactly as
   written; Maven 3.9.3 and later skip lines that start with `#`. The line

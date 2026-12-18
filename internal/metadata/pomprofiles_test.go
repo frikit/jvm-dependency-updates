@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,6 +35,14 @@ func profilePOM(artifact, parent string, own bool, props string, profiles ...[2]
 	return b.String()
 }
 
+// rawProfilePOM is a POM with the property pv=base, the elements extra and
+// the profiles given, relocated to new-${pv}.
+func rawProfilePOM(artifact, extra, profiles string) string {
+	return "<project><groupId>g</groupId><artifactId>" + artifact + "</artifactId><version>1</version>" + extra +
+		"<properties><pv>base</pv></properties><profiles>" + profiles + "</profiles>" +
+		"<distributionManagement><relocation><artifactId>new-${pv}</artifactId></relocation></distributionManagement></project>"
+}
+
 // Properties of the active profiles of a dependency's POM and of its
 // parents, as Maven 3.9.16, 3.10.3 and 4.0.0-rc-7, coursier 2.1.24 and
 // Gradle 9.9.4 fill them (mvn dependency:tree, coursier resolve and gradle
@@ -45,6 +54,13 @@ func TestRelocationProfiles(t *testing.T) {
 	isolateMaven(t)
 	t.Setenv("MAVEN_SKIP_RC", "1")
 	t.Setenv("JVMUPX", "set")
+	unsetenv(t, "JVMUPNONE")
+	// On Windows Maven keeps environment names in upper case: jvmup does
+	// not decide env. conditions there.
+	noenv := "noenv"
+	if runtime.GOOS == "windows" {
+		noenv = ""
+	}
 	def := [2]string{"<activeByDefault>true</activeByDefault>", "default"}
 	root := t.TempDir()
 	poms := map[string]string{
@@ -79,6 +95,18 @@ func TestRelocationProfiles(t *testing.T) {
 		"builtin":  profilePOM("builtin", "", true, "", [2]string{"<property><name>!user.name</name></property>", "nouser"}),
 		"expanded": profilePOM("expanded", "", true, "", [2]string{"<property><name>${x}</name></property>", "expanded"}),
 		"cond":     profilePOM("cond", "", true, "", [2]string{"<condition>true</condition>", "cond"}),
+		// A default profile and another active one setting another name.
+		"defother": rawProfilePOM("defother", "",
+			`<profile><id>a</id><activation><activeByDefault>true</activeByDefault></activation><properties><pv>default</pv></properties></profile>`+
+				`<profile><id>b</id><activation><property><name>!nosuchprop</name></property></activation><properties><qv>x</qv></properties></profile>`),
+		// Gradle takes a default profile with a ! property as a default one.
+		"gdefneg": rawProfilePOM("gdefneg", "",
+			`<profile><id>a</id><activation><activeByDefault>true</activeByDefault></activation><properties><pv>default</pv></properties></profile>`+
+				`<profile><id>b</id><activation><activeByDefault>true</activeByDefault><property><name>!nosuchprop</name></property></activation><properties><qv>x</qv></properties></profile>`),
+		"pkg": rawProfilePOM("pkg", "<packaging>bundle</packaging>",
+			`<profile><id>a</id><activation><property><name>packaging</name><value>bundle</value></property></activation><properties><pv>pkg</pv></properties></profile>`),
+		"cver": rawProfilePOM("cver", "",
+			`<profile><id>a</id><activation><property><name>project.version</name><value>1</value></property></activation><properties><pv>cver</pv></properties></profile>`),
 	}
 	files := map[string]string{}
 	for name, body := range poms {
@@ -121,12 +149,23 @@ func TestRelocationProfiles(t *testing.T) {
 		{"maven", "3.10.3", "defcond", "defcond"},
 		{"maven", "3.10.3", "negval", "negval"},
 		{"maven", "3.10.3", "and", "base"},
-		{"maven", "3.10.3", "env", "noenv"},
+		{"maven", "3.10.3", "env", noenv},
 		{"maven", "3.10.3", "envset", ""},
 		{"maven", "3.10.3", "builtin", ""},
 		{"maven", "3.10.3", "expanded", ""},
 		{"maven", "3.10.3", "cond", "base"},
 		{"maven", "4.0.0-rc-7", "cond", ""},
+		{"maven", "3.10.3", "defother", "base"},
+		{"maven", "3.10.3", "gdefneg", "base"},
+		{"maven", "3.9.16", "pkg", "pkg"},
+		{"maven", "3.8.8", "pkg", "base"},
+		{"maven", "", "pkg", ""},
+		{"maven", "3.10.3", "cver", "base"},
+		{"sbt", "1.11.7", "defother", "default"},
+		{"sbt", "1.11.7", "gdefneg", "default"},
+		{"sbt", "1.11.7", "cver", "cver"},
+		{"gradle", "9.9.4", "defother", "base"},
+		{"gradle", "9.9.4", "gdefneg", "default"},
 		{"maven", "", "default", "default"},
 		{"maven", "", "file", ""},
 		{"maven", "", "ownprop", ""},

@@ -171,8 +171,10 @@ Ivy and the build tools whose rules `jvmup` has not checked.
 
 A parent's coordinates are requested as the POM writes them in Maven and
 coursier, `${...}` included. Gradle fills a placeholder there from the
-POM's own coordinates and properties, and sbt's Ivy from the POM's own
-properties; a placeholder they cannot fill leaves the POM without a parent,
+POM's own coordinates and properties (a grandparent's coordinates from
+the properties of the POMs below it too, the nearest winning), and sbt's
+Ivy from the POM's own properties; a placeholder they cannot fill leaves
+the POM without a parent,
 as those tools then fail on it (checked with Maven 3.8.8 to 4.0.0-rc-7,
 coursier 2.1.24, Gradle 9.9.4 and sbt 1.9.9).
 
@@ -215,17 +217,20 @@ hold.
   active; `<jdk>` against the build's Java version (a prefix such as `21`,
   a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
   runs there too); `<property>` against the system properties above and
-  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, and with Maven 4
-  also against the POM's own and inherited properties. A `<file>` condition
+  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (from Maven 3.9,
+  `packaging` is the POM's packaging, `jar` when it declares none), and with
+  Maven 4 also against the POM's own and inherited properties. A `<file>` condition
   never holds with Maven 3.10 and later; with older versions it is not
   decided.
-* **coursier**: `<activeByDefault>`; `<jdk>` and `<os>` against the Java
-  version and system `jvmup` cannot know for coursier, so not decided;
-  `<property>` against the POM's own and inherited properties, never a
-  system property. A `<file>` condition never holds.
-* **Gradle**: `<activeByDefault>`, and a profile whose `<property>` name
-  starts with `!`, which is always active. Gradle ignores the other
-  conditions.
+* **coursier**: `<activeByDefault>`, whatever the other profiles; `<jdk>`
+  and `<os>` against the Java version and system `jvmup` cannot know for
+  coursier, so not decided; `<property>` against the POM's coordinates
+  (`project.version` and the like) and its own and inherited properties,
+  never a system property. A `<file>` condition never holds.
+* **Gradle**: a profile whose `<property>` name starts with `!`, which is
+  always active, and, when there is none, those with `<activeByDefault>`
+  (one with both counts as active by default only). Gradle ignores the
+  other conditions.
 * **sbt's Ivy** applies no profile.
 
 When `jvmup` cannot decide whether a profile is active (a property it does

@@ -203,6 +203,13 @@ func TestMavenCredentialScope(t *testing.T) {
 			settings: settingsXML(server("corp", ""), ""), err: "with maven.repository.credentialScope=strict"},
 		{name: "maven.config over _JAVA_OPTIONS", files: map[string]string{".mvn/maven.config": "-Dmaven.repository.credentialScope=id\n"},
 			env: map[string]string{"_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"}, settings: settingsXML(server("corp", ""), ""), auth: basic},
+		// _JAVA_OPTIONS comes after .mvn/jvm.config, JDK_JAVA_OPTIONS before.
+		{name: "strict in _JAVA_OPTIONS over jvm.config", files: map[string]string{".mvn/jvm.config": "-Dmaven.repository.credentialScope=id\n"},
+			env:      map[string]string{"_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"},
+			settings: settingsXML(server("corp", origins("https://other.example")), ""), err: "Maven does not send"},
+		{name: "jvm.config over JDK_JAVA_OPTIONS", files: map[string]string{".mvn/jvm.config": "-Dmaven.repository.credentialScope=id\n"},
+			env:      map[string]string{"JDK_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"},
+			settings: settingsXML(server("corp", origins("https://other.example")), ""), auth: basic},
 		{name: "strict in an active profile", settings: settingsXML(server("corp", ""),
 			`<profiles><profile><id>p</id><properties><maven.repository.credentialScope>strict</maven.repository.credentialScope></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`),
 			err: "with maven.repository.credentialScope=strict"},

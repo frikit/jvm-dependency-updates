@@ -491,7 +491,7 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 				p := chain[i-1].parent
 				switch rules {
 				case gradlePOMRules:
-					p = c.gradleParent(ctx, pomAt{repo: at.repo, group: ids[i-1][0], artifact: ids[i-1][1], version: ids[i-1][2]}, chain[i-1])
+					p = c.gradleParent(ctx, pomAt{repo: at.repo, group: ids[i-1][0], artifact: ids[i-1][1], version: ids[i-1][2]}, chain[i-1], chain[:i-1])
 				case ivyPOMRules:
 					p = ivyParent(chain[i-1])
 				}
@@ -509,7 +509,7 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 				chain, ids = append(chain, parent), append(ids, id)
 			}
 			for len(overlays) <= i {
-				values, unknown := c.profileProperties(chain[len(overlays)], rules)
+				values, unknown := c.profileProperties(chain[len(overlays)], ids[len(overlays)], rules)
 				overlays = append(overlays, &overlay{values, unknown})
 			}
 			if overlays[i].unknown[name] {
@@ -571,8 +571,10 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 		return ""
 	}
 	if rules == ivyPOMRules {
-		parent := doc.parent
-		if parent.artifact == "" {
+		// The parent's coordinates as Ivy reads the parent (ivyParent);
+		// none when it cannot fill them.
+		parent := ivyParent(doc)
+		if doc.parent.artifact == "" {
 			parent.group, parent.version = at.group, at.version
 		}
 		first := map[string]string{"parent.groupId": parent.group, "project.parent.groupId": parent.group,
@@ -643,7 +645,9 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 		if v, ok := system[name]; ok {
 			return v, true
 		}
-		if shadowsFields && (c.settings.pomDefines[name] || c.settings.pomEnv[name]) {
+		// Maven before 3.10 also looks up env.<name> among the system
+		// properties, which a -Denv.version=... option sets.
+		if shadowsFields && (c.settings.pomDefines[name] || c.settings.pomDefines["env."+name] || c.settings.pomEnv[name]) {
 			return "", false
 		}
 		if v := field(name); v != "" {
@@ -692,7 +696,24 @@ func (c *Client) substitute(value string, lookup func(name string) (string, bool
 // ask for the parent as written; checked with Maven 3.8.8 to 4.0.0-rc-7,
 // coursier 2.1.24 and Gradle 9.9.4, #155). A coordinate that cannot be
 // filled leaves no parent: Gradle then fails on the POM.
-func (c *Client) gradleParent(ctx context.Context, at pomAt, doc *pomDoc) (parent struct{ group, artifact, version string }) {
+//
+// below are the POMs whose parent chain led to doc, the requested one
+// first: Gradle reads a parent with the <properties> of those below it,
+// which win over its own, the nearest one winning
+// (GradlePomModuleDescriptorParser and PomReader of Gradle 8.13 and 9.0).
+func (c *Client) gradleParent(ctx context.Context, at pomAt, doc *pomDoc, below []*pomDoc) (parent struct{ group, artifact, version string }) {
+	if len(below) > 0 {
+		props := maps.Clone(doc.properties)
+		if props == nil {
+			props = map[string]string{}
+		}
+		for _, d := range below {
+			maps.Copy(props, d.properties)
+		}
+		merged := *doc
+		merged.properties = props
+		doc = &merged
+	}
 	fill := func(v string) (string, bool) {
 		if !strings.Contains(v, "${") {
 			return v, true
@@ -824,32 +845,13 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	if opts.Build != nil {
 		maps.Copy(props, opts.Build.MavenSystemProperties)
 	}
-	for k, p := range mavenStartProperties(opts, env) {
+	for k, p := range mavenStartProperties(opts.ProjectDir, env) {
 		if !jvmKeeps(k) {
 			props[k] = p.value
 		}
 	}
 	maps.Copy(props, defines(mavenProfileArgs(opts.ProjectDir, env)))
 	maps.DeleteFunc(props, func(k, _ string) bool { return !safePOMProperty(k) })
-	return props
-}
-
-// mavenStartProperties are the -D options Maven's JVM starts with, a later
-// one winning: JAVA_TOOL_OPTIONS, which HotSpot reads first; JDK_JAVA_OPTIONS,
-// which the java launcher of Java 9 and later puts before the command line;
-// the command line, .mvn/jvm.config then MAVEN_OPTS; and _JAVA_OPTIONS,
-// which HotSpot applies after it (checked with Maven 3.10.3 on JDK 21, #155).
-// JDK_JAVA_OPTIONS is left out when Maven ran on Java 8, whose launcher does
-// not read it.
-func mavenStartProperties(opts Options, env mavenEnv) map[string]jvmProperty {
-	props := map[string]jvmProperty{}
-	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	if opts.Build == nil || !strings.HasPrefix(opts.Build.MavenSystemProperties["java.version"], "1.") {
-		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
-	}
-	addJVMProperties(props, jvmArgs(jvmConfigText(opts.ProjectDir, env)), ".mvn/jvm.config")
-	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
-	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
 	return props
 }
 
@@ -867,7 +869,7 @@ func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool)
 		return nil, nil
 	}
 	defined, user = map[string]bool{}, map[string]bool{}
-	for k := range mavenStartProperties(opts, env) {
+	for k := range mavenStartProperties(opts.ProjectDir, env) {
 		defined[k] = true
 	}
 	for k := range defines(mavenProfileArgs(opts.ProjectDir, env)) {
