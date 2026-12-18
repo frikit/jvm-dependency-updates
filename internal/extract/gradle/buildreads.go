@@ -210,16 +210,20 @@ func maskBuildReads(root string, builds ...string) {
 	// gradle.properties, the user home's winning, as in Gradle.
 	rootValues := propertyFile(filepath.Join(root, "gradle.properties"))
 	maps.Copy(rootValues, homeValues)
+	// The JVM's options, _JAVA_OPTIONS after its command line; then what
+	// Gradle sets once it runs, over them: org.gradle.jvmargs and
+	// systemProp.* (checked with Gradle 9.9.4) (#142, #158).
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
+	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS")} {
+		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
+	}
+	extract.AddJavaOptions(sysProps, os.LookupEnv)
+	extract.SystemProperties(sysProps, extract.JVMOptions(rootValues["org.gradle.jvmargs"]))
 	for k, v := range rootValues {
 		if name, ok := strings.CutPrefix(k, "systemProp."); ok {
 			sysProps[name] = v
 		}
 	}
-	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS"), rootValues["org.gradle.jvmargs"]} {
-		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
-	}
-	extract.AddJavaOptions(sysProps, os.LookupEnv)
 	extract.MaskReadValues(env, props, sysProps)
 	// -Dorg.gradle.project.<name> in GRADLE_OPTS and the like sets the
 	// Gradle property <name>.

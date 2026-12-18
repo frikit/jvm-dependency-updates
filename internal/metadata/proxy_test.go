@@ -1523,3 +1523,27 @@ func TestSbtRunnerOrder(t *testing.T) {
 		}
 	}
 }
+
+// Leiningen's and the Clojure CLI's JVMs take their SOCKS proxy from the
+// java launcher's variables and their scripts' own (#158).
+func TestClojureJVMProperties(t *testing.T) {
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-DsocksProxyHost=tool.example -DsocksProxyPort=1",
+		"JDK_JAVA_OPTIONS":  "-DsocksProxyHost=jdk.example",
+		"LEIN_JVM_OPTS":     "-Xmx1g  -DsocksProxyHost=lein.example",
+		"CLJ_JVM_OPTS":      "-DsocksProxyHost=clj.example",
+	}
+	getenv := func(k string) string { return env[k] }
+	for tool, want := range map[string]string{"leiningen": "lein.example", "clojure": "clj.example"} {
+		props := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)
+		if p := props["socksProxyHost"]; p.value != want || props["socksProxyPort"].value != "1" {
+			t.Errorf("%s: %v %v, want %s", tool, p, props["socksProxyPort"], want)
+		}
+	}
+	env["_JAVA_OPTIONS"] = "-DsocksProxyHost=late.example"
+	for _, tool := range []string{"leiningen", "clojure"} {
+		if p := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)["socksProxyHost"]; p.value != "late.example" || p.source != "_JAVA_OPTIONS" {
+			t.Errorf("%s: _JAVA_OPTIONS wins: %v", tool, p)
+		}
+	}
+}

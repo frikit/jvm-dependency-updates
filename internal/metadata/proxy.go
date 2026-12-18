@@ -598,6 +598,18 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		for _, name := range []string{"JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
 			set(strings.Fields(getenv(name)), name)
 		}
+	case "leiningen", "clojure":
+		// The JVM that resolves, for its SOCKS proxy: the lein script puts
+		// LEIN_JVM_OPTS on its command line unquoted (2.13.1), the clojure
+		// script CLJ_JVM_OPTS (1.12.8.1686), after JDK_JAVA_OPTIONS; the
+		// JVM reads _JAVA_OPTIONS last (#158).
+		env("JDK_JAVA_OPTIONS")
+		own := "LEIN_JVM_OPTS"
+		if tool == "clojure" {
+			own = "CLJ_JVM_OPTS"
+		}
+		addJVMProperties(props, strings.Fields(getenv(own)), own)
+		env("_JAVA_OPTIONS")
 	case "scripts":
 		// The JVMs of JBang and Kotlin scripts, for their SOCKS proxy: the
 		// variables every java launcher reads. JBANG_JAVA_OPTIONS and
