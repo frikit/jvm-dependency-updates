@@ -3000,7 +3000,10 @@ use:
     and `SBT_OPTS` (from the scripts of 1.9.6, 1.11.7 and 1.12.0, run with
     a `java` that prints its arguments). `sbt.bat` takes, after
     `JAVA_OPTS` and `.jvmopts`, only the first of `.sbtopts`, `SBT_OPTS`
-    and `conf/sbtconfig.txt` (from the 1.12.0 script; not run on Windows).
+    and `conf/sbtconfig.txt`, and of `.jvmopts` and `.sbtopts` only the
+    first word of each line, so a `.sbtopts` with only comments leaves
+    `SBT_OPTS` in use (from the scripts of 1.9.7, 1.10.0, 1.11.7, 1.12.0
+    and 2.1.3; not run on Windows).
     Then come `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
     sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
     `java`'s command line after `SBT_OPTS`, so they win over it. Runners
@@ -3087,8 +3090,21 @@ use:
     launcher does, while `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java`
     as one argument (0.145.0), so the JVM reads it as a single option
     (from the scripts; not run on Windows). With `JBANG_USE_NATIVE=true`
-    JBang's native binary runs instead, which gets none of these options;
-    jvmup does not read that variable;
+    (exactly; `jbang.ps1` also takes `TRUE`) the `jbang` script runs
+    JBang's native binary when one sits beside it
+    (`jbang.bin-<os>-<arch>` or `jbang.bin`, `.exe` on Windows, as in the
+    platform downloads from 0.141.0), else `jbang.jar` on a JVM as above.
+    The native binary reads none of the JVM's variables, not even
+    `JAVA_TOOL_OPTIONS`: only `JBANG_JAVA_OPTIONS`, itself, split at
+    white space (space, tab, line breaks, `\v`, `\f`) with quotes kept,
+    each word that starts with `-D` (JBang 0.140.0 and later). A
+    `-Duser.name` there does not change the SOCKS user, which stays the
+    login name. jvmup follows the `jbang` on `PATH` (symbolic links
+    resolved, then `$JBANG_DIR/bin`, `~/.jbang/bin`, when neither the
+    binary nor `jbang.jar` is beside it) and reads the options as the
+    binary does; without a `jbang` on `PATH` it takes the JVM (observed
+    with JBang 0.145.0's macOS binary through logging SOCKS proxies; the
+    Windows names from `jbang.cmd` and `jbang.ps1`);
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
@@ -3119,7 +3135,18 @@ use:
     the repository's host, and jvmup then fails every lookup: an
     `http_proxy` that is no URL even with `http://` in front
     (`proxy.example.com:abc`), or a host entry such as `(` that is no
-    regular expression. A proxy Leiningen cannot connect to (two `@`, a
+    regular expression. Each entry is a Java regular expression, and
+    Leiningen also reads what Go's `regexp` cannot: lookaround,
+    backreferences, possessive quantifiers (observed: `(?=repo)…`,
+    `r(e)p(o).cl\2jars.org` and `…or?+g` sent those hosts direct).
+    jvmup fails every lookup only for an entry whose parentheses or
+    brackets do not close, or that ends in a backslash, which Java
+    cannot read either. Any other entry it cannot read matches no host,
+    so the hosts it may name go through the proxy, and a warning quotes
+    it: Leiningen may send them direct, or, if Java cannot read the
+    entry either (`\i`, `\p{Foo}`), stop. The reverse case is not
+    caught: an entry such as `{x}` or `a{`, which Go reads as text,
+    stops Leiningen ("Illegal repetition"), while jvmup goes on. A proxy Leiningen cannot connect to (two `@`, a
     `file:` URL, port 0 or out of range) fails only the lookups that go
     through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
     through a logging proxy, and read in `leiningen.core.classpath` and

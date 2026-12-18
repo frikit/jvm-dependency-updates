@@ -927,6 +927,8 @@ func clearProxyEnv(t *testing.T) {
 	for _, k := range []string{"ANT_OPTS", "JAVA_OPTS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
 		t.Setenv(k, "")
 	}
+	// JBang's native binary reads only JBANG_JAVA_OPTIONS (#183).
+	t.Setenv("JBANG_USE_NATIVE", "")
 }
 
 func TestClientUsesBuildProxy(t *testing.T) {
@@ -1575,5 +1577,38 @@ func TestSbtOptionsOrder(t *testing.T) {
 	}
 	if got := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)["c"].value; got != want {
 		t.Errorf("SBT_OPTS and .sbtopts: %q, want %q", got, want)
+	}
+}
+
+// sbt.bat takes the first word of each line of .jvmopts and .sbtopts, as
+// its bare for /F does, skipping ";" and "#" lines (from the scripts of
+// 1.9.7, 1.10.0, 1.11.7, 1.12.0 and 2.1.3; not run on Windows) (#183).
+func TestSbtBatWords(t *testing.T) {
+	data := "-Da=1 -Db=2\r\n\t -Dc=3\t-Dd=4\n\n   \n#-De=5\n  # -Df=6\n;-Dg=7\n-Dh=8 # x\n-J-Di=9"
+	want := []string{"-Da=1", "-Dc=3", "-Dh=8", "-J-Di=9"}
+	if got := sbtBatWords([]byte(data)); !slices.Equal(got, want) {
+		t.Errorf("words %q, want %q", got, want)
+	}
+	if got := sbtBatWords([]byte("# only\n\n")); got != nil {
+		t.Errorf("words %q, want none", got)
+	}
+}
+
+// On Windows a .sbtopts without an option leaves SBT_OPTS in use, and only
+// the first word of a .jvmopts line is read (#183).
+func TestSbtBatOptionFiles(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("sbt.bat runs on Windows")
+	}
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	sbtRunnerVersion = func(string) string { return "" }
+	env := map[string]string{"SBT_OPTS": "-Dc=sbtoptsenv"}
+	getenv := func(k string) string { return env[k] }
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".jvmopts": "-Da=jvmopts -Db=jvmopts\n", ".sbtopts": "# -Dc=sbtopts\n"})
+	props := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)
+	if props["a"].value != "jvmopts" || props["b"].value != "" || props["c"].value != "sbtoptsenv" {
+		t.Errorf("properties %+v", props)
 	}
 }

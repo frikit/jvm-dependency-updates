@@ -2004,8 +2004,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// SOCKS proxy) (#158, #173).
 		s.proxyEnv = false
 		s.proxies, s.socksForProxy, s.httpForHTTPS = nil, true, true
-		if d, ok := leiningenProxy(os.Getenv); ok {
+		if d, w, ok := leiningenProxy(os.Getenv); ok {
 			s.proxies = append(s.proxies, d)
+			s.warnings = append(s.warnings, w...)
 		} else {
 			// On Windows these name http_proxy's variable, or its https twin.
 			for _, name := range []string{"https_proxy", "HTTPS_PROXY", "HTTP_PROXY"} {

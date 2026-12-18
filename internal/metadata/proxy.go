@@ -427,7 +427,8 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 // (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
 // launcher with an empty environment, and bleep is a native image that does
 // not read JAVA_TOOL_OPTIONS (bleep 1.0.0-RC2 sources): neither has any here; Pants
-// 2.34's [coursier].jvm_options come from the extractor.
+// 2.34's [coursier].jvm_options come from the extractor. JBang's native
+// binary reads only JBANG_JAVA_OPTIONS.
 // Maven is not here: it uses settings.xml proxies (and mavenJVMProperties
 // for SOCKS). When jvmup runs Gradle or sbt, the properties of its JVM
 // replace these (buildProxyProperties).
@@ -466,10 +467,11 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	if tool == "ant" || tool == "grape" {
 		getenv = launcherEnv(tool, getenv, runtime.GOOS)
 	}
-	// Native images (bleep, scala-cli's launcher) do not read
-	// JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
-	// property in it is ignored, in JAVA_OPTS read).
-	if tool != "pants" && tool != "bleep" && tool != "scala-cli" {
+	// Native images (bleep, scala-cli's launcher, JBang's native binary) do
+	// not read JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
+	// property in it is ignored, in JAVA_OPTS read; JBang below).
+	native := tool == "jbang" && jbangNative(getenv, home, runtime.GOOS, runtime.GOARCH)
+	if tool != "pants" && tool != "bleep" && tool != "scala-cli" && !native {
 		env("JAVA_TOOL_OPTIONS")
 	}
 	switch tool {
@@ -517,12 +519,27 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// reads in that order, then SBT_OPTS (from the scripts of 1.9.6,
 		// 1.11.7 and 1.12.0, run with a java that prints its arguments).
 		// sbt.bat (1.12.0) puts JAVA_OPTS and .jvmopts, then the first of
-		// .sbtopts, SBT_OPTS and conf/sbtconfig.txt (from the script; not
-		// run on Windows) (#158).
+		// .sbtopts, SBT_OPTS and conf/sbtconfig.txt, then
+		// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS (below), and reads only
+		// the first word of each line of .jvmopts and .sbtopts
+		// (sbtBatWords), so a .sbtopts without one leaves SBT_OPTS in use
+		// (from the scripts of 1.9.7, 1.10.0, 1.11.7, 1.12.0 and 2.1.3;
+		// not run on Windows) (#158, #183).
 		env("JAVA_OPTS")
-		file(".jvmopts")
-		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
-		hasSbtopts := projectDir != "" && err == nil
+		batFile := func(name string) bool {
+			data, err := os.ReadFile(filepath.Join(projectDir, name))
+			if projectDir == "" || err != nil {
+				return false
+			}
+			words := sbtBatWords(data)
+			addJVMProperties(props, words, name)
+			return len(words) > 0
+		}
+		if runtime.GOOS == "windows" {
+			batFile(".jvmopts")
+		} else {
+			file(".jvmopts")
+		}
 		global := func() {
 			for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
 				path(f, f)
@@ -533,8 +550,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			file(".sbtopts")
 			global()
 			env("SBT_OPTS")
-		case hasSbtopts:
-			file(".sbtopts")
+		case batFile(".sbtopts"):
 		case getenv("SBT_OPTS") != "":
 			env("SBT_OPTS")
 		default:
@@ -642,6 +658,20 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JDK_JAVA_OPTIONS")
 		env("_JAVA_OPTIONS")
 	case "jbang", "kotlin":
+		if native {
+			// JBang's native binary (JBANG_USE_NATIVE=true with the binary
+			// installed, readJBangNative) runs without a java launcher: of
+			// all the JVM's variables it reads only JBANG_JAVA_OPTIONS,
+			// itself, once it starts (jbangNativeOptions). A -Duser.name
+			// set that way comes too late for the SOCKS user, which stays
+			// the login name. Observed with JBang 0.145.0's binary for
+			// macOS through logging SOCKS proxies: JAVA_TOOL_OPTIONS,
+			// JDK_JAVA_OPTIONS and _JAVA_OPTIONS were not used, a word in
+			// quotes was skipped and \v split words (#183).
+			addJVMProperties(props, jbangNativeOptions(getenv("JBANG_JAVA_OPTIONS")), "JBANG_JAVA_OPTIONS")
+			delete(props, "user.name")
+			break
+		}
 		// The JVM of JBang or of Kotlin's script runner, for its SOCKS
 		// proxy: the jbang script puts JBANG_JAVA_OPTIONS on java's command
 		// line unquoted, kotlinc (which the kotlin and kotlinr scripts run)
@@ -1111,6 +1141,22 @@ func pinnedMillVersion(dir string) string {
 		return ""
 	}
 	return ""
+}
+
+// sbtBatWords are the options sbt.bat takes from .jvmopts or .sbtopts:
+// it reads them with a bare for /F, which takes the first word of each
+// line (words end at spaces and tabs) and skips lines whose word starts
+// with ";", and it skips a word that starts with "#" (from the scripts of
+// 1.9.7, 1.10.0, 1.11.7, 1.12.0 and 2.1.3; not run on Windows) (#183).
+func sbtBatWords(data []byte) []string {
+	var words []string
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.FieldsFunc(strings.TrimSuffix(line, "\r"), func(r rune) bool { return r == ' ' || r == '\t' })
+		if len(fields) > 0 && !strings.HasPrefix(fields[0], ";") && !strings.HasPrefix(fields[0], "#") {
+			words = append(words, fields[0])
+		}
+	}
+	return words
 }
 
 // sbtComment is a comment after an option in an sbt options file.

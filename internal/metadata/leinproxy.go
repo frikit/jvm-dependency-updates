@@ -1,9 +1,12 @@
 package metadata
 
 import (
+	"errors"
 	"net"
 	"net/url"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,13 +34,15 @@ import (
 // connection of its own; leiningen.core.classpath and maven-resolver
 // 1.9.25's DefaultProxySelector and HttpTransporter) (#173).
 // ok is false when http_proxy is blank; err is set on the def when
-// Leiningen cannot use the value, as every request then fails.
-func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
+// Leiningen cannot use the value, as every request then fails. warnings
+// name the entries of hosts that go direct that jvmup cannot read
+// (leiningenNonProxy).
+func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, ok bool) {
 	v := getenv("http_proxy")
 	if strings.TrimFunc(v, javaWhitespace) == "" {
-		return proxyDef{}, false
+		return proxyDef{}, nil, false
 	}
-	match, bad := leiningenNonProxy(getenv)
+	match, bad, unread := leiningenNonProxy(getenv)
 	d = proxyDef{scheme: "http", source: "http_proxy", challenge: challengeEach, nonProxyMatch: match}
 	u, good := javaURL(v)
 	if !good {
@@ -76,7 +81,13 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 			d.proxy.User = url.UserPassword(parts[0], pass)
 		}
 	}
-	return d, true
+	if d.nonProxyMatch != nil {
+		for _, e := range unread {
+			warnings = append(warnings, leiningenNonProxySource(getenv)+" entry "+strconv.Quote(e)+
+				" uses regular expression syntax jvmup cannot read (Java's lookaround, backreferences, possessive quantifiers and the like): jvmup sends no host direct for it, while Leiningen may, or may stop if Java cannot read it either")
+		}
+	}
+	return d, warnings, true
 }
 
 // leiningenNonProxy matches a repository's host against the hosts
@@ -86,10 +97,20 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 // entries, and matches each, case ignored, against the whole host as a
 // regular expression in which "." is literal and "*" any text
 // (DefaultProxySelector.NonProxyHosts in 1.9.25). Nothing is trimmed: "a,
-// b" makes " b" an entry no host matches. bad is the first entry, as
-// written, that is no regular expression, which stops Leiningen (observed
-// with an unclosed "("); Go's syntax stands in for Java's.
-func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string) {
+// b" makes " b" an entry no host matches.
+//
+// Go's syntax stands in for Java's, which has more: Leiningen reads
+// lookaround, backreferences and possessive quantifiers, and sends the
+// hosts they match direct (observed with Leiningen 2.13.1). bad is the
+// first entry, as written, that Java cannot read either, which stops
+// Leiningen (observed with an unclosed "("): one that Go finds unbalanced
+// in its parentheses or brackets, or ending in a backslash (javaRegexError).
+// Any other entry Go cannot read is in unread, as written, and matches no
+// host: jvmup cannot tell which hosts Leiningen sends direct for it, or
+// whether Java reads it at all (Go's errors for \1, \p{Lower} or x{1001}
+// are Java's for \i, \p{Foo} or a{2,1}; compared with JDK 21's
+// java.util.regex) (#183).
+func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string, unread []string) {
 	// Each entry as written, with the parts maven-resolver reads of it.
 	type entry struct {
 		written string
@@ -112,13 +133,16 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 				continue
 			}
 			re, err := regexp.Compile(`(?i)^(?:` + strings.NewReplacer(".", `\.`, "*", ".*").Replace(p) + `)$`)
-			if err != nil {
+			switch {
+			case err == nil:
+				patterns = append(patterns, re)
+			case javaRegexError(err):
 				if bad == "" {
 					bad = e.written
 				}
-				continue
+			case !slices.Contains(unread, e.written):
+				unread = append(unread, e.written)
 			}
-			patterns = append(patterns, re)
 		}
 	}
 	return func(host string) bool {
@@ -128,7 +152,26 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 			}
 		}
 		return false
-	}, bad
+	}, bad, unread
+}
+
+// javaRegexError reports whether Go's error for a pattern is one
+// java.util.regex.Pattern gives too: an unclosed or unmatched parenthesis,
+// an unclosed bracket, or a trailing backslash (which Go reports as a
+// missing parenthesis behind the group leiningenNonProxy wraps the pattern
+// in). Go's other errors are mixed: Java reads some of those patterns and
+// not others. Compared with JDK 21 on the patterns of
+// TestLeiningenNonProxyJavaSyntax (#183).
+func javaRegexError(err error) bool {
+	var e *syntax.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code {
+	case syntax.ErrMissingParen, syntax.ErrUnexpectedParen, syntax.ErrMissingBracket, syntax.ErrTrailingBackslash:
+		return true
+	}
+	return false
 }
 
 // leiningenNonProxySource names the variable leiningenNonProxy read.

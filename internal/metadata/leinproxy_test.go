@@ -53,7 +53,7 @@ func TestLeiningenProxyValue(t *testing.T) {
 		// An entry that is no regular expression stops Leiningen.
 		{value: "http://proxy.example:3128", noProxy: "(|repo.example.test", err: true},
 	} {
-		d, ok := leiningenProxy(func(name string) string {
+		d, _, ok := leiningenProxy(func(name string) string {
 			return map[string]string{"http_proxy": tc.value, "http_no_proxy": tc.noProxy}[name]
 		})
 		if !ok {
@@ -84,12 +84,12 @@ func TestLeiningenProxyValue(t *testing.T) {
 		}
 	}
 	for _, v := range []string{"", " \t", "\u2003"} {
-		if _, ok := leiningenProxy(func(string) string { return v }); ok {
+		if _, _, ok := leiningenProxy(func(string) string { return v }); ok {
 			t.Errorf("%q: want no proxy", v)
 		}
 	}
 	// A no-break space is not blank to Clojure: it is read as a host.
-	if _, ok := leiningenProxy(func(name string) string { return map[string]string{"http_proxy": "\u00a0"}[name] }); !ok {
+	if _, _, ok := leiningenProxy(func(name string) string { return map[string]string{"http_proxy": "\u00a0"}[name] }); !ok {
 		t.Error("no-break space: no proxy")
 	}
 }
@@ -119,7 +119,7 @@ func TestLeiningenNonProxy(t *testing.T) {
 		{httpNo: "repo.example", host: "repo.example.test"},
 		{host: "repo.example.test"},
 	} {
-		match, _ := leiningenNonProxy(func(name string) string {
+		match, _, _ := leiningenNonProxy(func(name string) string {
 			return map[string]string{"http_no_proxy": tc.httpNo, "no_proxy": tc.no}[name]
 		})
 		if got := match(tc.host); got != tc.direct {
@@ -310,5 +310,131 @@ func TestLeiningenStopsWhateverTheHost(t *testing.T) {
 				t.Errorf("error %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Leiningen reads Java's regular expressions: lookaround, backreferences
+// and possessive quantifiers send the hosts they match direct (observed
+// with Leiningen 2.13.1: "(?=repo1)repo1.maven.org", "(?!repo1)…",
+// "r(e)p(o).cl\2jars.org" and "repo1.maven.or?+g" in no_proxy), and only
+// a pattern Java cannot read stops it. An entry Go cannot read is
+// unread unless Go's error is one Java gives too; which patterns JDK 21's
+// java.util.regex reads is noted by each, with maven-resolver's rewriting
+// and no_proxy's "*" applied (#183).
+func TestLeiningenNonProxyJavaSyntax(t *testing.T) {
+	const (
+		read = iota
+		stop
+		unread
+	)
+	for _, tc := range []struct {
+		entry string
+		want  int
+	}{
+		{"repo.example.test", read},
+		// Java cannot read these either: Leiningen stops.
+		{"(", stop},
+		{")", stop},
+		{"(a", stop},
+		{"a)", stop},
+		{"x(y)z)", stop},
+		{"(?:a", stop},
+		{"[", stop},
+		{"[a", stop},
+		{"[^a", stop},
+		{"[]", stop},
+		{"[^]", stop},
+		{"a[b", stop},
+		{`\`, stop},
+		{`a\`, stop},
+		// Java reads these, Go does not.
+		{"(?=repo1)repo1.maven.org", unread},
+		{"(?!repo1)repo1.maven.org", unread},
+		{"(?<=a)b", unread},
+		{"(?<!a)b", unread},
+		{"(?>ab)", unread},
+		{`r(e)p(o).cl\2jars.org`, unread},
+		{`\1`, unread},
+		{`(?<n>a)\k<n>`, unread},
+		{"repo1.maven.or?+g", unread},
+		{"a++", unread},
+		{"a{2}+", unread},
+		{`\p{Lower}`, unread},
+		{`\h`, unread},
+		{"(?u)a", unread},
+		{"x{1001}", unread},
+		// Java cannot read these either, but Go's error does not tell.
+		{`\i`, unread},
+		{`\p{Foo}`, unread},
+		{"(?q)a", unread},
+		{"a{2,1}", unread},
+		{"[z-a]", unread},
+		{"(?=a", unread},
+	} {
+		for _, name := range []string{"no_proxy", "http_no_proxy"} {
+			if name == "no_proxy" && strings.Contains(tc.entry, ",") {
+				continue // no_proxy splits it
+			}
+			_, bad, got := leiningenNonProxy(func(n string) string {
+				if n == name {
+					return tc.entry
+				}
+				return ""
+			})
+			switch {
+			case tc.want == stop && (bad != tc.entry || got != nil):
+				t.Errorf("%s %q: bad %q, unread %q, want it to stop Leiningen", name, tc.entry, bad, got)
+			case tc.want == unread && (bad != "" || !slices.Equal(got, []string{tc.entry})):
+				t.Errorf("%s %q: bad %q, unread %q, want it unread", name, tc.entry, bad, got)
+			case tc.want == read && (bad != "" || got != nil):
+				t.Errorf("%s %q: bad %q, unread %q, want it read", name, tc.entry, bad, got)
+			}
+		}
+	}
+}
+
+// An entry jvmup cannot read matches no host, while the others still
+// send theirs direct; one warning names each such entry, as written, and
+// its variable. An entry that stops Leiningen fails the lookups instead,
+// with no warning (#183).
+func TestLeiningenUnreadNonProxy(t *testing.T) {
+	env := map[string]string{"http_proxy": "http://proxy.example:3128", "no_proxy": "(?=repo)repo.example.test,other.test,(?=repo)repo.example.test"}
+	getenv := func(n string) string { return env[n] }
+	d, warnings, ok := leiningenProxy(getenv)
+	if !ok || d.err != "" {
+		t.Fatalf("proxy %v, error %q", ok, d.err)
+	}
+	if d.nonProxyMatch("repo.example.test") || !d.nonProxyMatch("x.other.test") {
+		t.Error("want repo.example.test through the proxy and x.other.test direct")
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `no_proxy entry "(?=repo)repo.example.test"`) {
+		t.Errorf("warnings %q", warnings)
+	}
+	env["http_no_proxy"] = `\h|(`
+	d, warnings, _ = leiningenProxy(getenv)
+	if d.err == "" || warnings != nil {
+		t.Errorf("error %q, warnings %q, want Leiningen stopped", d.err, warnings)
+	}
+}
+
+// The warning reaches the client's warnings, and a lookup goes through
+// http_proxy for the host the unread entry would name (#183).
+func TestLeiningenUnreadNonProxyLookup(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("LEIN_JVM_OPTS", "")
+	t.Setenv("http_no_proxy", "")
+	p, seen := proxyServer(t, http.StatusOK)
+	t.Setenv("http_proxy", p.URL)
+	t.Setenv("no_proxy", "(?=repo)repo.example.invalid")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "leiningen"})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*seen) != 1 {
+		t.Errorf("proxy saw %q", *seen)
+	}
+	if w := strings.Join(c.Warnings(), "\n"); !strings.Contains(w, `no_proxy entry "(?=repo)repo.example.invalid" uses regular expression syntax jvmup cannot read`) {
+		t.Errorf("warnings %q", w)
 	}
 }
