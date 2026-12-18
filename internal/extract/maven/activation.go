@@ -44,6 +44,10 @@ type activationContext struct {
 	// external is a POM from the local repository (an imported BOM or its
 	// parent): Maven ignores the user properties and file activation there.
 	external bool
+	// undecidedPackaging is the project's packaging when the Maven
+	// version is not known and user has no packaging: Maven 3.9 and later
+	// would add it there, 3.8 would not (packagingProperty).
+	undecidedPackaging string
 }
 
 // selectProfiles returns the indexes of the active profiles among ids and
@@ -114,7 +118,7 @@ func (c activationContext) conditions(a *activation) (bool, string) {
 		check(c.os(a))
 	}
 	if a.Property != nil {
-		check(c.property(c.expand(a.Property.Name), c.expand(a.Property.Value)), "")
+		check(c.property(c.expand(a.Property.Name), c.expand(a.Property.Value)))
 	}
 	if a.File != nil {
 		check(c.file(a.File.Exists, a.File.Missing), "")
@@ -232,13 +236,25 @@ func (c activationContext) os(a *activation) (bool, string) {
 
 // property is PropertyProfileActivator: the user properties, then the
 // system properties; a name alone needs a non-empty value, !name an empty
-// or missing one; a value must equal it, !value must not.
-func (c activationContext) property(name, value string) bool {
+// or missing one; a value must equal it, !value must not. why is not empty
+// when the answer depends on the packaging property that the Maven
+// version, which jvmup does not know, may add (undecidedPackaging).
+func (c activationContext) property(name, value string) (on bool, why string) {
+	on = c.propertyIn(c.userProperties(), name, value)
+	if c.undecidedPackaging != "" && !c.external && strings.TrimPrefix(name, "!") == "packaging" &&
+		c.propertyIn(layer(properties{"packaging": c.undecidedPackaging}, c.userProperties()), name, value) != on {
+		return false, "its <property> activation on packaging depends on the Maven version (3.9 and later set it, 3.8 does not), which jvmup could not learn"
+	}
+	return on, ""
+}
+
+// propertyIn is property with the user properties user.
+func (c activationContext) propertyIn(user properties, name, value string) bool {
 	name, reverseName := strings.CutPrefix(name, "!")
 	if name == "" {
 		return false
 	}
-	actual, ok := c.userProperties()[name]
+	actual, ok := user[name]
 	if !ok {
 		actual, ok = c.s.system[name]
 	}

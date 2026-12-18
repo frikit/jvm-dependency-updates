@@ -621,3 +621,99 @@ func TestStaticProjectMavenNotStarted(t *testing.T) {
 		t.Errorf("warnings %q, tool version %q", p.Warnings, p.ToolVersion)
 	}
 }
+
+// Maven 3.9 and later make a project's packaging a user property, unless
+// -D sets one, for profile activation (its own, its parents' and the
+// settings.xml profiles); Maven 3.9 and 3.10 also take it for ${packaging}
+// over a property of that name; Maven 3.8 does neither. With the version
+// not known such a profile is not evaluated and ${packaging} stays
+// unresolved (checked with mvn dependency:tree on Maven 3.8.8, 3.9.10,
+// 3.9.16, 3.10.2, 3.10.3 and 4.0.0-rc-7, #178).
+func TestStaticProjectPackaging(t *testing.T) {
+	root := t.TempDir()
+	activation := func(packaging string) string {
+		return `<activation><property><name>packaging</name><value>` + packaging + `</value></property></activation>`
+	}
+	writePOMs(t, root, map[string]string{
+		"pom.xml": `<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+<modules><module>child</module></modules><properties><sv>1.0</sv><pv>off</pv></properties>
+<profiles><profile><id>pk-parent</id>` + activation("jar") + `<properties><pv>on</pv></properties></profile>
+<profile><id>pk-parent-pom</id>` + activation("pom") + `
+<dependencies><dependency><groupId>p</groupId><artifactId>marker-pom</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>`,
+		"child/pom.xml": `<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></parent><artifactId>child</artifactId>
+<properties><packaging>7.7</packaging></properties>
+<dependencies><dependency><groupId>p</groupId><artifactId>t-pk</artifactId><version>${packaging}</version></dependency>
+<dependency><groupId>p</groupId><artifactId>t-sv</artifactId><version>${sv}</version></dependency>
+<dependency><groupId>p</groupId><artifactId>t-pv</artifactId><version>${pv}</version></dependency></dependencies>
+<profiles><profile><id>pk-own</id>` + activation("jar") + `
+<dependencies><dependency><groupId>p</groupId><artifactId>marker-own</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>`,
+		"settings.xml": `<settings><profiles><profile><id>s-pk</id>` + activation("jar") + `<properties><sv>9.9</sv></properties></profile></profiles></settings>`,
+	})
+	rows := func(m model.Module) []string {
+		got := rowsOf(m)
+		slices.Sort(got)
+		return got
+	}
+	row := func(artifact, version string) string {
+		r := "p:" + artifact + ":" + version + ":library:compile"
+		if artifact != "marker-own" && artifact != "marker-pom" {
+			r += " managed by property " + strings.TrimPrefix(artifact, "t-")
+			if artifact == "t-pk" {
+				r = strings.Replace(r, "property pk", "property packaging", 1)
+			}
+		}
+		return r
+	}
+	marker := []string{row("marker-pom", "1")}
+	for _, tc := range []struct {
+		maven, define string
+		root, child   []string
+		notes         []string
+	}{
+		{maven: "3.8.8", child: []string{row("t-pk", "7.7"), row("t-pv", "off"), row("t-sv", "1.0")}},
+		{maven: "3.9.16", root: marker, child: []string{row("marker-own", "1"), row("t-pk", "jar"), row("t-pv", "on"), row("t-sv", "9.9")}},
+		{maven: "3.10.3", root: marker, child: []string{row("marker-own", "1"), row("t-pk", "jar"), row("t-pv", "on"), row("t-sv", "9.9")}},
+		{maven: "4.0.0-rc-7", root: marker, child: []string{row("marker-own", "1"), row("t-pk", "7.7"), row("t-pv", "on"), row("t-sv", "9.9")}},
+		{maven: "3.9.16", define: "pom", root: marker, child: []string{row("t-pk", "pom"), row("t-pv", "off"), row("t-sv", "1.0")}},
+		{maven: "3.8.8", define: "pom", root: marker, child: []string{row("t-pk", "pom"), row("t-pv", "off"), row("t-sv", "1.0")}},
+		{maven: "", child: []string{row("t-pk", "${packaging}") + " (unresolved Maven property)", row("t-pv", "off"), row("t-sv", "1.0")},
+			notes: []string{"profile s-pk in settings.xml", "profile pk-parent-pom in pom.xml", "profile pk-own in child/pom.xml", "profile pk-parent in pom.xml"}},
+		{maven: "", define: "pom", root: marker, child: []string{row("t-pk", "pom"), row("t-pv", "off"), row("t-sv", "1.0")}},
+	} {
+		name := tc.maven + " -Dpackaging=" + tc.define
+		files := map[string]string{".mvn/maven.config": ""}
+		if tc.define != "" {
+			files[".mvn/maven.config"] = "-Dpackaging=" + tc.define + "\n"
+		}
+		writePOMs(t, root, files)
+		s := testSession(t, root, func(e *sessionEnv) {
+			e.runtime.version = tc.maven
+			e.settingsFiles = []string{filepath.Join(root, "settings.xml")}
+		})
+		p, err := staticProject(root, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Modules) != 2 {
+			t.Fatalf("%s: modules %+v", name, p.Modules)
+		}
+		if got := rows(p.Modules[0]); !slices.Equal(got, tc.root) {
+			t.Errorf("%s: root rows %q, want %q", name, got, tc.root)
+		}
+		if got := rows(p.Modules[1]); !slices.Equal(got, tc.child) {
+			t.Errorf("%s: child rows %q, want %q", name, got, tc.child)
+		}
+		var notes []string
+		for _, w := range p.Warnings {
+			if strings.Contains(w, "on packaging depends on the Maven version") {
+				notes = append(notes, w[:strings.Index(w, " not evaluated")])
+			}
+		}
+		slices.Sort(notes)
+		want := slices.Clone(tc.notes)
+		slices.Sort(want)
+		if !slices.Equal(notes, want) {
+			t.Errorf("%s: notes %q, want %q (warnings %q)", name, notes, want, p.Warnings)
+		}
+	}
+}
