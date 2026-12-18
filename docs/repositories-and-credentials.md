@@ -339,8 +339,9 @@ same way (observed with scala-cli 1.20.0 and Mill 1.4.1 against a local
 server; the versions from the bytecode of coursier 2.1.0-M7 and
 2.1.0-RC1). sbt sends none of them, as for coursier's other entries
 (observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
-file is the one of [scala-cli's mirrors](#coursier-mirrors), a JSON
-document such as:
+file is the one of [scala-cli's mirrors](#coursier-mirrors) (for Pants,
+the `-Dscala-cli.config` of `[coursier].jvm_options` or the default file,
+never `SCALA_CLI_CONFIG`), a JSON document such as:
 
 ```json
 {"repositories": {"credentials": [
@@ -2044,8 +2045,10 @@ builds alike (checked with scala-cli 1.19.0, Mill 1.4.1, sbt 1.9.9, 1.13.2
 and 2.1.2, and rules_jvm_external 5.3 and 6.7; rules_jvm_external before
 5.0 runs coursier 2.0, which does not read them, checked with 4.5), and so
 does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill, scala-cli and
-Bazel, and for Pants from `[coursier].jvm_options`) the `scala-cli.config`
-property, else `secrets/config.json` in scala-cli's data folder:
+Bazel) the `scala-cli.config` property, else `secrets/config.json` in
+scala-cli's data folder. Pants runs coursier without the environment, so
+for Pants it is the `-Dscala-cli.config` of `[coursier].jvm_options`, else
+the default file, never `SCALA_CLI_CONFIG` (see [coursier's proxy setup](#coursiers-proxy-setup)):
 
 | OS | File |
 |---|---|
