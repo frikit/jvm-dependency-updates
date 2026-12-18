@@ -2941,9 +2941,10 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   JBang and Kotlin scripts, which start with the `java` launcher,
   `JDK_JAVA_OPTIONS` comes before the tool's own sources and
   `_JAVA_OPTIONS` after them, so it wins: the JVM reads it after its
-  command line (checked with JDK 21 and 25; with Gradle 9.9.4, with and
-  without a forked daemon, `org.gradle.jvmargs` and `systemProp.*` still
-  win, as Gradle sets them once it runs):
+  command line (checked with JDK 21 and 25, and with Mill 1.4.1 through a
+  logging proxy, where it wins over `mill-jvm-opts`; with Gradle 9.9.4,
+  with and without a forked daemon, `org.gradle.jvmargs` and
+  `systemProp.*` still win, as Gradle sets them once it runs):
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
     Ivy 2.5.3 on JDK 21 through a logging proxy); on Unix its launcher
@@ -3189,8 +3190,17 @@ Proxy credentials:
   rules_jvm_external's maven resolver uses, of JDK 21 and 25 through a
   logging proxy; CONNECT with `HttpURLConnection` only). jvmup does the same, each request
   from the 407 it got, never from what another request met meanwhile. The
-  JDK sends rejected credentials again up to its retry limit; jvmup sends
-  them once more only when the new charset changes their bytes.
+  JDK sends rejected credentials again up to its retry limit:
+  `HttpURLConnection` asks its Authenticator again after each 407 and
+  stops after `http.maxRedirects` requests in all (20 by default), and
+  the JDK's `HttpClient` after `jdk.httpclient.auth.retrylimit` retries (3
+  by default: five requests, then `too many authentication attempts`;
+  observed with JDK 21 and 25 through a proxy that rejects everything,
+  plain and CONNECT). jvmup sends rejected credentials once more only
+  when the new charset changes their bytes: a proxy that rejects the same
+  bytes rejects them every time, so the lookup fails as the build tool's
+  does, and jvmup does not send rejected credentials to it up to 19 more
+  times.
 * The JDK sends Basic proxy credentials on an https tunnel only when
   `jdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, and to
   an http repository when `jdk.http.auth.proxying.disabledSchemes` does
@@ -3678,6 +3688,14 @@ proxy and repository):
   through a logging proxy); jvmup does the same.
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
+* The maven resolver looks everything up with one `HttpClient` of the JDK
+  (`HttpDownloader` in 7.2), which keeps the credentials a proxy took for
+  the whole client, apart for plain requests and for CONNECT tunnels:
+  once the proxy took them, every later request of the same kind through
+  it sends them at once, also for another repository (observed with JDK
+  21 and 25 through a logging proxy that tunnels). jvmup does the same.
+  The gradle resolver keeps them per repository, as Maven's native
+  transport does.
 
 When the installs of a build use different resolvers, jvmup looks each
 repository up as the resolver of the installs that list it does: with its

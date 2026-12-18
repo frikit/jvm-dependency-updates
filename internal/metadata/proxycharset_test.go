@@ -629,3 +629,39 @@ func TestCoursierHTTPSProxyUser(t *testing.T) {
 		})
 	}
 }
+
+// rules_jvm_external's maven resolver looks everything up with one
+// HttpClient of the JDK (HttpDownloader in 7.2), which keeps the
+// credentials a proxy took for the client, apart for plain requests and
+// for tunnels: a later request of the same kind through that proxy sends
+// them at once, for another repository too (observed with JDK 21.0.13 and
+// 25 through a logging proxy that tunnels) (#142).
+func TestBazelMavenProxyCache(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	latin1 := wireHex(latin1Bytes, wireUser, wirePass)
+	ask, ok := proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK}
+	for _, tc := range []struct {
+		schemes []string
+		steps   []proxyStep // the proxy's answers, in order
+		want    []string
+	}{
+		{[]string{"http", "http"}, []proxyStep{ask, ok}, []string{"", latin1, latin1}},
+		{[]string{"https", "https"}, []proxyStep{ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT " + latin1}},
+		// What one kind took does not go with the other at once.
+		{[]string{"http", "https", "http"}, []proxyStep{ask, ok, ask, ok}, []string{"", latin1, "CONNECT ", "CONNECT " + latin1, latin1}},
+		{[]string{"https", "http", "https"}, []proxyStep{ask, ok, ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "", latin1, "CONNECT " + latin1}},
+	} {
+		t.Run(strings.Join(tc.schemes, " "), func(t *testing.T) {
+			p, seen := scriptProxy(t, tc.steps...)
+			c := proxyCharsetClient(t, "bazel", p)
+			for i, scheme := range tc.schemes {
+				id := fmt.Sprintf("r%d", i)
+				c.Versions(t.Context(), model.Repository{ID: id, URL: scheme + "://" + id + ".example.invalid/m2/"}, "g", "a")
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

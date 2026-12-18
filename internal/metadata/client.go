@@ -718,8 +718,12 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// asks for (observed with JDK 21.0.13 and 25 through a logging proxy:
 	// UTF-8 rejected, then ISO-8859-1 taken; plain for both, CONNECT for
 	// HttpURLConnection). jvmup
-	// does not repeat what the proxy rejected (the JDK does, up to its
-	// retry limit), only what changes the bytes (#127).
+	// does not repeat what the proxy rejected, only what changes the bytes
+	// (#127): the JDK does, up to http.maxRedirects requests in all for
+	// HttpURLConnection (20) and jdk.httpclient.auth.retrylimit retries for
+	// HttpClient (3), but a proxy that rejects the same bytes rejects them
+	// every time, so only the count of rejected tries would differ
+	// (observed with JDK 21.0.13 and 25 through a rejecting proxy) (#142).
 	again := func(basic, asksUTF8 bool) bool {
 		if !basic || asksUTF8 == utf8 || d.proxy.User == nil {
 			return false
