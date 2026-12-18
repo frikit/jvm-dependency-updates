@@ -1,8 +1,10 @@
 // Package yamlite reads the subset of YAML that build files use: block maps
 // and lists, plain and quoted scalars, single-line or multi-line flow
 // collections (with single-pair maps such as [key: value] in flow lists),
-// block scalars, comments and one optional document start. Anchors,
-// aliases, tags, complex keys and multi-document streams are rejected.
+// block scalars, explicit keys ("? key"), comments and one optional
+// document start. It reads them as SnakeYAML and snakeyaml-engine do.
+// Anchors, aliases, tags, directives, keys that are not scalars and
+// multi-document streams are rejected.
 package yamlite
 
 import (
@@ -124,7 +126,13 @@ type Options struct {
 	// indentation, and a quoted scalar over lines too ("a: \"x\ny\"" is
 	// "x y"). A flow node that starts with '?' is an explicit key ("{?a:
 	// x}", "[?a]"), which the simple-key limits do not apply to; elsewhere
-	// it fails.
+	// it fails, and a '#' right after it starts a comment ("{?#c"), as
+	// after the header of a block scalar ("|#c"). A tab before a line of a
+	// plain scalar is a blank ("a: x\n  \ty" is "x y"); a tab where a block
+	// scalar's indentation is not known yet, or not reached, fails. A block
+	// scalar at the end of the input without a line break ends without one.
+	// A map key that is a list or a map is read, but fails with an error
+	// whose ComplexKey is true.
 	LibYAML bool
 }
 
