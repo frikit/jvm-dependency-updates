@@ -1813,12 +1813,21 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 	}
 	dists := filepath.Join(cache, "wrapper", "dists")
 	// Wrapper 3.3 unpacks to <name>/<hash>/; older ones to <name>-bin/<hash>/<name>/.
-	for _, pattern := range []string{
-		filepath.Join(dists, unpacked, "*", "conf", "settings.xml"),
-		filepath.Join(dists, name, "*", unpacked, "conf", "settings.xml"),
-	} {
-		if m, _ := filepath.Glob(pattern); len(m) > 0 {
-			return m[0]
+	// The folders are listed by name, in name order: the cache's path, or
+	// the distribution's name, may hold characters that filepath.Glob
+	// reads as a pattern (a MAVEN_USER_HOME with [), which made it find
+	// none.
+	for _, layout := range []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}} {
+		if layout.dist == "." || layout.dist == ".." {
+			continue
+		}
+		// A folder that cannot be listed is taken as not there, as the
+		// glob took it.
+		entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
+		for _, e := range entries {
+			if conf := filepath.Join(dists, layout.dist, e.Name(), layout.inner, "conf", "settings.xml"); isFile(conf) {
+				return conf
+			}
 		}
 	}
 	return ""

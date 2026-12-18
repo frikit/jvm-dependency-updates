@@ -180,6 +180,20 @@ func TestMavenSettingsFiles(t *testing.T) {
 				"mvnw.cmd": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
 			home: map[string]string{".m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
 			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
+		// A cache whose path holds [ was read as a pattern, which failed:
+		// no global settings (#149).
+		{name: "wrapper 3.3 layout, MAVEN_USER_HOME with [", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"},
+			home: map[string]string{"m2[x/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_USER_HOME": "home:m2[x"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m2[x/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml"}},
+		{name: "older wrapper layout, MAVEN_USER_HOME with [", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
+			home: map[string]string{"m2[x/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_USER_HOME": "home:m2[x"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m2[x/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
 		{name: "mvn on PATH, Homebrew layout", maven: true,
 			home: map[string]string{"maven/bin/mvn": "", "maven/libexec/conf/settings.xml": "<settings/>"},
 			mvn:  "maven/bin/mvn",
