@@ -4248,13 +4248,15 @@ After a redirect to another host the JDK's `HttpClient` keeps the
 server's `<httpHeaders>` but `Authorization`, `Cookie`, `Origin`,
 `Referer` and `Host`, and its Authenticator answers that host's 401
 with the repository's `settings.xml` user and password (a URL's
-userinfo it never sends, to any host); it follows 4 redirects, none
-from https to http, and Maven fails on the 3xx it gets then. jvmup does
-the same (observed with rc-5 on JDK 21 through a logging server: a
-redirect from `127.0.0.1` to `localhost`, and a chain of redirects that
-ended at the fifth request with HTTP 302; `RedirectFilter` in JDK 21 and
-25). The native transport sends nothing of the repository's to another
-host and follows more redirects.
+userinfo it never sends, to any host). jvmup sends neither to another
+host: it sends a repository's credentials and headers only to the
+repository. The `HttpClient` follows 4 redirects, none from https to
+http, and Maven fails on the 3xx it gets then, and so does jvmup
+(observed with rc-5 on JDK 21 through a logging server: a redirect from
+`127.0.0.1` to `localhost`, and a chain of redirects that ended at the
+fifth request with HTTP 302; `RedirectFilter` in JDK 21 and 25). The
+native transport sends nothing of the repository's to another host
+and follows more redirects.
 
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK

@@ -111,9 +111,6 @@ type server struct {
 	// credentials files, coursier's, JVMUP_REPO_<ID>_*), which go with the
 	// first request (wire.configuredAfterBasic).
 	settingsServer bool
-	// anyHost answers a 401 from any host, after a redirect elsewhere too:
-	// the JDK's Authenticator in Maven 4's JDK transport.
-	anyHost bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
 	// redirect, the entry of the host that asks answers for the maven
 	// resolver from 7.1, this one only where it is bound for the others

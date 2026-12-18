@@ -345,7 +345,6 @@ func (c *Client) init() {
 		// The request's own wire: a retry may have switched it (UTF-8
 		// after a challenge that asked for it).
 		w := c.requestWire(req.Context())
-		jdk := w.maven != nil && w.maven.jdk
 		if jdkClientStops(w, req, via) {
 			restoreStatus(req.Response)
 			return http.ErrUseLastResponse
@@ -381,14 +380,13 @@ func (c *Client) init() {
 		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme || sent.coursierRedirects {
 			req.Header.Del("Authorization")
 			// net/http forwards other headers: a repository's own (tokens)
-			// stay with its host. The JDK's HttpClient forwards them to
+			// stay with its host. Maven 4's JDK transport forwards them to
 			// another host but Authorization, Cookie, Origin, Referer and
 			// Host (Utils.DISALLOWED_REDIRECT_HEADERS_SET in JDK 21 and
-			// 25; observed with rc-5 on JDK 21) (#139).
+			// 25; observed with rc-5 on JDK 21) (#139); jvmup sends them
+			// only to the repository (SECURITY.md).
 			for name := range sent.headers {
-				if !jdk || jdkDropsOnRedirect(name) {
-					req.Header.Del(name)
-				}
+				req.Header.Del(name)
 			}
 			// Coursier forwards credentials, headers included, only for
 			// pass-on-redirect=true, and otherwise uses its own entry for
@@ -1511,9 +1509,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// from the first request, but not an Authorization header among
 		// them, which the Authenticator's HttpClient leaves out (observed
 		// with 4.0.0-rc-5 on JDK 21).
-		// The Authenticator answers whichever host asks, after a redirect
-		// to another host too (observed with rc-5 on JDK 21) (#139).
-		cred.afterBasic, cred.headersFirst, cred.anyHost = true, true, true
+		cred.afterBasic, cred.headersFirst = true, true
 		cred.headers = maps.Clone(cred.headers)
 		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
@@ -1796,14 +1792,12 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				cred = server{}
 				break
 			} else if !cred.netrcHost && !sameOrigin(at, u) {
-				if !cred.anyHost {
-					cred = server{}
-					break
-				}
-				// The answer is the redirected request again, without the
-				// headers the JDK leaves out there.
-				cred.headers = maps.Clone(cred.headers)
-				maps.DeleteFunc(cred.headers, func(k, _ string) bool { return jdkDropsOnRedirect(k) })
+				// Maven 4's JDK transport answers another host's 401 too
+				// (its Authenticator answers any host; observed with rc-5 on
+				// JDK 21) (#139), but jvmup sends a repository's credentials
+				// only to the repository (SECURITY.md).
+				cred = server{}
+				break
 			}
 			// Each challenge says its own charset.
 			w = w0
@@ -1912,16 +1906,6 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		}
 	}
 	return resp, hint, nil
-}
-
-// jdkDropsOnRedirect reports whether the JDK's HttpClient leaves the
-// header name out of a request redirected to another origin.
-func jdkDropsOnRedirect(name string) bool {
-	switch strings.ToLower(name) {
-	case "authorization", "cookie", "origin", "referer", "host":
-		return true
-	}
-	return false
 }
 
 // keptOnRedirect reports whether a redirect from u to to keeps cred, as

@@ -1,7 +1,6 @@
 package metadata
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -398,15 +397,16 @@ func TestIvyMultipleChoices(t *testing.T) {
 // Maven 4's JDK transport follows a redirect to another host with the
 // server's headers but Authorization, Cookie, Origin, Referer and Host,
 // and its Authenticator answers the new host's 401 with the repository's
-// credentials; it follows 4 redirects, none from https to http, and fails
-// on the 3xx it then gets (observed with 4.0.0-rc-5 on JDK 21 through a
-// logging server: a redirect from 127.0.0.1 to localhost, and a chain of
+// credentials; jvmup sends neither there, as it sends a repository's
+// credentials only to the repository (SECURITY.md). It follows 4
+// redirects, none from https to http, and fails on the 3xx it then gets,
+// and so does jvmup (observed with 4.0.0-rc-5 on JDK 21 through a logging
+// server: a redirect from 127.0.0.1 to localhost, and a chain of
 // redirects; RedirectFilter in JDK 21 and 25) (#139).
 func TestMavenJDKTransportRedirects(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
 	unsetRepoEnv(t, "corp")
-	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("cu:cp"))
 	type hit struct{ auth, token, cookie string }
 	var mu sync.Mutex
 	var seen []hit
@@ -423,34 +423,40 @@ func TestMavenJDKTransportRedirects(t *testing.T) {
 		fmt.Fprint(w, fixture)
 	}))
 	t.Cleanup(target.Close)
-	client := func(version string) *Client {
+	client := func(version string, env bool) *Client {
 		cred := model.Credential{RepositoryID: "corp", Host: "127.0.0.1", Source: "src", Username: "cu", Password: "cp",
 			Headers: map[string]string{"X-Token": "t1", "Cookie": "c=1"}}
+		if env {
+			// JVMUP_REPO_* over the build's user and password.
+			cred.Username, cred.Password = "x", "y"
+			t.Setenv("JVMUP_REPO_CORP_USERNAME", "cu")
+			t.Setenv("JVMUP_REPO_CORP_PASSWORD", "cp")
+		}
 		return NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: version,
 			Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
 	}
 	for _, tc := range []struct {
 		version string
-		want    []hit
+		env     bool
 	}{
-		{"4.0.0-rc-5", []hit{{"", "t1", ""}, {basic, "t1", ""}}},
-		// The Apache transport sends nothing of the repository's to
-		// another host.
-		{"4.0.0-rc-7", []hit{{"", "", ""}}},
+		{"4.0.0-rc-5", false},
+		{"4.0.0-rc-5", true},
+		{"4.0.0-rc-7", false},
 	} {
-		t.Run("another host "+tc.version, func(t *testing.T) {
+		t.Run(fmt.Sprintf("another host %s env=%v", tc.version, tc.env), func(t *testing.T) {
+			want := []hit{{"", "", ""}}
 			mu.Lock()
 			seen = nil
 			mu.Unlock()
 			origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
-			_, err := client(tc.version).Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
+			_, err := client(tc.version, tc.env).Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
 			mu.Lock()
 			defer mu.Unlock()
-			if !reflect.DeepEqual(seen, tc.want) {
-				t.Errorf("the target saw %q, want %q", seen, tc.want)
+			if !reflect.DeepEqual(seen, want) {
+				t.Errorf("the target saw %q, want %q", seen, want)
 			}
-			if wantOK := len(tc.want) == 2; (err == nil) != wantOK {
-				t.Errorf("error %v", err)
+			if err == nil {
+				t.Error("the target's 401 was answered")
 			}
 		})
 	}
