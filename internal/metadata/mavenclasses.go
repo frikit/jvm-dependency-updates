@@ -3,6 +3,7 @@ package metadata
 import (
 	"archive/zip"
 	"bufio"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,16 +20,25 @@ import (
 type mavenClassPath struct {
 	entries []string // jar files and folders
 	once    sync.Once
-	classes map[string]bool // the .class entries of the jars and folders
+	// classes are the .class entries of the jars and folders, with the
+	// first jar or folder that has each.
+	classes map[string]string
+	// javaHome is the JDK Maven runs on, "" when not known; jdk lists its
+	// classes (jdkClasses), jdkKnown whether it could.
+	javaHome string
+	jdkOnce  sync.Once
+	jdk      map[string]bool
+	jdkKnown bool
 }
 
 // newMavenClassPath reads bin/m2.conf of the Maven installation home: the
 // load and optionally lines of its [plexus.core] realm, with ${maven.home},
 // ${user.home} (userHome, the user.home of Maven's JVM) and the values of
 // its set lines (or the system property of that name in props, the
-// system properties of Maven's JVM, which wins over a default). nil when
-// home is "" or has no bin/m2.conf.
-func newMavenClassPath(home, userHome string, props map[string]string) *mavenClassPath {
+// system properties of Maven's JVM, which wins over a default); javaHome
+// is the JDK Maven runs on ("" when not known). nil when home is "" or
+// has no bin/m2.conf.
+func newMavenClassPath(home, userHome, javaHome string, props map[string]string) *mavenClassPath {
 	if home == "" {
 		return nil
 	}
@@ -57,7 +67,7 @@ func newMavenClassPath(home, userHome string, props map[string]string) *mavenCla
 			s = s[i+j+1:]
 		}
 	}
-	cp := &mavenClassPath{}
+	cp := &mavenClassPath{javaHome: javaHome}
 	realm := ""
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -97,8 +107,22 @@ func (cp *mavenClassPath) has(name string) (found, known bool) {
 	if cp == nil {
 		return false, false
 	}
+	return cp.where(classEntry(name)) != "", true
+}
+
+// classEntry is the entry of a class file of that binary name.
+func classEntry(name string) string { return strings.ReplaceAll(name, ".", "/") + ".class" }
+
+// where is the jar or folder of the class path the entry is first found in,
+// "" when none has it.
+func (cp *mavenClassPath) where(entry string) string {
 	cp.once.Do(func() {
-		cp.classes = map[string]bool{}
+		cp.classes = map[string]string{}
+		add := func(name, from string) {
+			if _, ok := cp.classes[name]; !ok {
+				cp.classes[name] = from
+			}
+		}
 		for _, e := range cp.entries {
 			st, err := os.Stat(e)
 			switch {
@@ -107,7 +131,7 @@ func (cp *mavenClassPath) has(name string) (found, known bool) {
 				_ = filepath.WalkDir(e, func(p string, d os.DirEntry, err error) error {
 					if err == nil && !d.IsDir() && strings.HasSuffix(p, ".class") {
 						if rel, err := filepath.Rel(e, p); err == nil {
-							cp.classes[filepath.ToSlash(rel)] = true
+							add(filepath.ToSlash(rel), e)
 						}
 					}
 					return nil
@@ -119,14 +143,112 @@ func (cp *mavenClassPath) has(name string) (found, known bool) {
 				}
 				for _, zf := range z.File {
 					if strings.HasSuffix(zf.Name, ".class") {
-						cp.classes[zf.Name] = true
+						add(zf.Name, e)
 					}
 				}
 				z.Close()
 			}
 		}
 	})
-	return cp.classes[strings.ReplaceAll(name, ".", "/")+".class"], true
+	return cp.classes[entry]
+}
+
+// read returns the class file of the entry, as the class path loads it.
+func (cp *mavenClassPath) read(entry string) ([]byte, bool) {
+	from := cp.where(entry)
+	if from == "" {
+		return nil, false
+	}
+	if st, err := os.Stat(from); err == nil && st.IsDir() {
+		data, err := os.ReadFile(filepath.Join(from, filepath.FromSlash(entry)))
+		return data, err == nil
+	}
+	z, err := zip.OpenReader(from)
+	if err != nil {
+		return nil, false
+	}
+	defer z.Close()
+	f, err := z.Open(entry)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	return data, err == nil
+}
+
+// inJDK reports whether the class of that binary name is one of the JDK
+// Maven runs on; known is false when that JDK's classes are not known.
+func (cp *mavenClassPath) inJDK(name string) (found, known bool) {
+	if cp == nil {
+		return false, false
+	}
+	cp.jdkOnce.Do(func() { cp.jdk, cp.jdkKnown = jdkClasses(cp.javaHome) })
+	return cp.jdk[strings.ReplaceAll(name, ".", "/")], cp.jdkKnown
+}
+
+// creates reports whether Wagon can create the class of that binary name
+// as the interface iface (a binary name): loadClass, getConstructor() and
+// newInstance, then Class.cast (AbstractHttpClientWagon in Wagon 3.5.3).
+// The class must be on the class path, public, neither abstract nor an
+// interface, with a public constructor without arguments, and implement
+// iface through its superclasses and interfaces. known is false when a
+// class it extends or implements is neither on the class path nor the
+// JDK's, or cannot be read. Observed with Maven 3.10.3: a class of
+// Maven's jars that is not a handler (ClassCastException), an abstract one
+// without such a constructor (NoSuchMethodException), and a strategy as
+// the handler, make it read with the native transport.
+func (cp *mavenClassPath) creates(name, iface string) (ok, known bool) {
+	if cp == nil {
+		return false, false
+	}
+	data, found := cp.read(classEntry(name))
+	if !found {
+		return false, true
+	}
+	c, err := readJavaClass(data)
+	if err != nil {
+		return false, false
+	}
+	if !c.public || c.abstract || c.iface || !c.publicNoArgs {
+		return false, true
+	}
+	return cp.implements(c, strings.ReplaceAll(iface, ".", "/"), map[string]bool{})
+}
+
+// implements reports whether c extends or implements target (a binary
+// name with slashes).
+func (cp *mavenClassPath) implements(c javaClass, target string, seen map[string]bool) (ok, known bool) {
+	known = true
+	for _, t := range append([]string{c.super}, c.interfaces...) {
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		if t == target {
+			return true, true
+		}
+		data, found := cp.read(t + ".class")
+		if !found {
+			// A class of the JDK implements none of HttpClient's
+			// interfaces; one that is nowhere is not known.
+			if !jdkPackage(strings.ReplaceAll(t, "/", ".")) {
+				known = false
+			}
+			continue
+		}
+		super, err := readJavaClass(data)
+		if err != nil {
+			known = false
+			continue
+		}
+		if ok, k := cp.implements(super, target, seen); ok {
+			return true, true
+		} else if !k {
+			known = false
+		}
+	}
+	return false, known
 }
 
 // javaBinaryName reports whether name may be a binary class name a class
@@ -142,9 +264,10 @@ func javaBinaryName(name string) bool {
 }
 
 // jdkPackage reports whether name is in a package of the JDK, whose
-// classes Maven's realm loads but jvmup cannot list (observed with Maven
-// 3.9.16: java.io.IOException, java.net.http.HttpTimeoutException and
-// java.sql.SQLException load).
+// classes Maven's realm loads (observed with Maven 3.9.16:
+// java.io.IOException, java.net.http.HttpTimeoutException and
+// java.sql.SQLException load): what jvmup assumes when it cannot list the
+// JDK's classes (mavenClassPath.inJDK).
 func jdkPackage(name string) bool {
 	for _, p := range []string{"java.", "javax.", "jdk.", "sun.", "com.sun.", "org.w3c.", "org.xml.", "org.ietf."} {
 		if strings.HasPrefix(name, p) {

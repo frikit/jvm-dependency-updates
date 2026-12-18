@@ -4323,23 +4323,34 @@ installation's `bin/m2.conf` (`lib`, `lib/ext` and, in Maven 4,
 when `mvnw` runs the build (jvmup then does not ask Maven), from the
 wrapper's distribution in `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`),
 also for a model checked with `--model`. The
-retry handler and the status strategy must be classes there, as Wagon
-creates them; a `nonRetryableClasses` entry may also be a JDK class
-(`java.`, `javax.`, `jdk.`, `sun.` and the like, which jvmup takes as
-there). So a name with a space or a slash, an empty entry, an HttpClient
-class under the other package, a class that is not there (a typo, a
-missing jar) or a JDK class as the handler breaks Wagon. Observed with
-Maven 3.9.16: `org/example/Handler`, `com.example.Missing` and
-`java.lang.String` as the handler or the strategy, and a missing class
-among `nonRetryableClasses`, give the native transport; a handler class
-in a jar of `lib/ext`, and `java.io.IOException`,
-`java.net.http.HttpTimeoutException` or `java.sql.SQLException` among
-`nonRetryableClasses`, keep Wagon. When the installation is not known (a
-model checked with `--model` that names none and has no `mvnw`, or a
-wrapper whose distribution is not downloaded yet), only the name is
-checked.
-A class of Maven's jars that is not a handler (or a strategy) breaks Wagon
-too; jvmup cannot tell, and takes it as the user's.
+retry handler and the status strategy must be classes there that Wagon
+can create and cast: public, neither abstract nor an interface, with a
+public constructor without arguments, and a handler
+(`HttpRequestRetryHandler`) or a strategy
+(`ServiceUnavailableRetryStrategy`) through their superclasses and
+interfaces, which jvmup reads from the class files. A
+`nonRetryableClasses` entry may also be a class of the JDK Maven runs on,
+which jvmup lists from that JDK's `lib/modules` (the `java.home` of `mvn
+-v`, else `JAVA_HOME`). So a name with a space or a slash, an empty entry,
+an HttpClient class under the other package, a class that is not there (a
+typo, a missing jar), a class of another type, or a JDK class as the
+handler breaks Wagon. Observed with Maven 3.9.16: `org/example/Handler`,
+`com.example.Missing` and `java.lang.String` as the handler or the
+strategy, and a missing class among `nonRetryableClasses`, give the
+native transport; a handler class in a jar of `lib/ext`, and
+`java.io.IOException`, `java.net.http.HttpTimeoutException` or
+`java.sql.SQLException` among `nonRetryableClasses`, keep Wagon. Observed
+with Maven 3.10.3: a class of Maven's jars that is not a handler, an
+abstract one without that constructor, and the default strategy as the
+handler, give the native transport, as do `javax.net.ssl.Missing` and
+`javax.Missing` among `nonRetryableClasses`; `javax.net.ssl.SSLException`
+and `java.lang.String` there keep Wagon. When the installation is not
+known (a model checked with `--model` that names none and has no `mvnw`,
+or a wrapper whose distribution is not downloaded yet), only the name is
+checked. A class jvmup cannot follow (its superclass is in no jar of
+Maven's), and a JDK class when the JDK is not known or has no
+`lib/modules` (Java 8) and the name is in a JDK package (`java.`,
+`javax.`, `jdk.`, `sun.` and the like), are taken as there.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200

@@ -714,7 +714,11 @@ func readSettings(opts Options) (s settings, err error) {
 		if h := jvm["user.home"]; h != "" {
 			userHome = h
 		}
-		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon, newMavenClassPath(mavenClassHome(opts, home, mavenEnv), userHome, jvm))
+		javaHome := ""
+		if opts.Build != nil {
+			javaHome = opts.Build.ProxyProperties["java.home"]
+		}
+		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon, newMavenClassPath(mavenClassHome(opts, home, mavenEnv), userHome, javaHome, jvm))
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
 		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)

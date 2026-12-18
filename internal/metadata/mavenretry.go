@@ -516,9 +516,16 @@ func javaDecode(s string) (int, bool) {
 // among nonRetryableClasses, make it read with the native transport; a
 // handler class in a jar of lib/ext, and java.io.IOException,
 // java.net.http.HttpTimeoutException or java.sql.SQLException among
-// nonRetryableClasses, keep Wagon. A class of Maven's jars that is not of
-// the right type fails too, which jvmup cannot tell: it takes the class as
-// one it does not know.
+// nonRetryableClasses, keep Wagon. The handler and the strategy must also
+// be public, neither abstract nor an interface, with a public constructor
+// without arguments, and of the right type (mavenClassPath.creates); a
+// nonRetryableClasses entry outside Maven's jars must be a class of the
+// JDK Maven runs on (its lib/modules), or, when that is not known, in a
+// package of the JDK (observed with Maven 3.10.3: a class of Maven's jars
+// that is not a handler, or is abstract, or is the strategy, as the
+// handler, and javax.net.ssl.Missing or javax.Missing among
+// nonRetryableClasses, make it read with the native transport;
+// javax.net.ssl.SSLException and java.lang.String there keep Wagon).
 func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, classes *mavenClassPath) {
 	// Integer.getInteger: a value Integer.decode does not read is the
 	// default.
@@ -533,14 +540,28 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 	refuse := func(key, why string) {
 		p.refuse = fmt.Errorf("not sent: %s cannot load its HTTP transport: -D%s %s", p.tool, key, why)
 	}
-	// loads reports whether the class can be loaded, as a created and
-	// cast class (the handler, the strategy) or, with jdk, as any class.
-	loads := func(name string, jdk bool) bool {
+	// creates reports whether Wagon can create the class as iface (the
+	// handler, the strategy: mavenClassPath.creates); loads whether it can
+	// load it as any class, of Maven's jars or the JDK's
+	// (nonRetryableClasses). A class path jvmup does not know, or a
+	// class it cannot follow, is taken as the user's.
+	creates := func(name, iface string) bool {
+		if !javaBinaryName(name) || wagonRelocated(name, pkg) {
+			return false
+		}
+		ok, known := classes.creates(name, pkg+"."+iface)
+		return ok || !known
+	}
+	loads := func(name string) bool {
 		if !javaBinaryName(name) || wagonRelocated(name, pkg) {
 			return false
 		}
 		found, known := classes.has(name)
-		return found || !known || jdk && jdkPackage(name)
+		if found || !known {
+			return true
+		}
+		inJDK, jdkKnown := classes.inJDK(name)
+		return inJDK || !jdkKnown && jdkPackage(name)
 	}
 	const handlerKey = "maven.wagon.http.retryHandler.class"
 	handler, set := wagon[handlerKey]
@@ -562,7 +583,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 				names = names[:len(names)-1]
 			}
 			for _, n := range names {
-				if !loads(n, true) {
+				if !loads(n) {
 					refuse(key, "names a class it cannot load")
 					return
 				}
@@ -574,7 +595,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 		// count option is not read (observed with 3.9.11).
 		p.immediate = 3
 	default:
-		if !loads(handler, false) {
+		if !creates(handler, "client.HttpRequestRetryHandler") {
 			refuse(handlerKey, "names a class it cannot load")
 			return
 		}
@@ -593,7 +614,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 		codes = map[int]bool{408: true, 429: true, 500: true, 502: true, 503: true, 504: true}
 	case s == "default":
 		codes = map[int]bool{503: true}
-	case !loads(s, false):
+	case !creates(s, "client.ServiceUnavailableRetryStrategy"):
 		refuse(strategyKey, "names a class it cannot load")
 		return
 	}
