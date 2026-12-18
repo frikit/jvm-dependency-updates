@@ -237,7 +237,7 @@ func adoptLegacy(legacy, base string, now time.Time) {
 			os.RemoveAll(rec)
 			continue
 		}
-		f, ok := claimRecord(entries[0])
+		f, ok := claimEntries(entries)
 		if !ok {
 			continue
 		}
@@ -762,40 +762,49 @@ var removeAll = os.RemoveAll
 
 // removePass removes the matches of entries once, last registered first,
 // except those that inUse (nil: none) reports, asked just before each
-// removal, which it returns. left reports whether it removed any. With
-// lock, each is checked and removed under it (removeUnless).
+// removal. It returns those it kept, in the order of removal: those, and
+// those whose removal failed and that are still there (a file held open on
+// Windows), so that a record handed over lists them for a later cleanup to
+// try again (#165). left reports whether it tried to remove any. With lock,
+// each is checked and removed under it (removeUnless).
 func removePass(entries []atExitEntry, inUse func(string) bool, lock func() (func(), bool)) (left bool, kept []string) {
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
 		for _, m := range matches {
 			p := filepath.Join(e.Dir, filepath.FromSlash(m))
-			if removeUnless(p, inUse, lock) {
+			k, tried := removeUnless(p, inUse, lock)
+			if k {
 				kept = append(kept, p)
-				continue
 			}
-			left = true
+			left = left || tried
 		}
 	}
 	return left, kept
 }
 
-// removeUnless removes p unless inUse (nil: none) reports it, and reports
-// whether p was kept. With lock (legacyLock) both are done under it, and p
-// is kept when it cannot be taken.
-func removeUnless(p string, inUse func(string) bool, lock func() (func(), bool)) (kept bool) {
+// removeUnless removes p unless inUse (nil: none) reports it. kept reports
+// whether p is still there: in use, or its removal failed; tried whether
+// its removal was tried. With lock (legacyLock) both are done under it, and
+// p is kept when it cannot be taken.
+func removeUnless(p string, inUse func(string) bool, lock func() (func(), bool)) (kept, tried bool) {
 	if lock != nil {
 		unlock, ok := lock()
 		if !ok {
-			return true
+			return true, false
 		}
 		defer unlock()
 	}
 	if inUse != nil && inUse(p) {
-		return true
+		return true, false
 	}
-	removeAll(p)
-	return false
+	return removeAll(p) != nil && present(p), true
+}
+
+// present reports whether p is there, or whether that cannot be told.
+func present(p string) bool {
+	_, err := os.Lstat(p)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // removeOwn is removeEntries for a child with a record, rec in bases[0],
@@ -818,7 +827,10 @@ func removeUnless(p string, inUse func(string) bool, lock func() (func(), bool))
 // others were removed, and what appears there now is not this child's to
 // remove. Past keptWait the child hands rec over (handOver): it then lists
 // only what is still kept, and a cleanup that ends later, such as the child
-// of the test process that kept it, finishes it at once (#146).
+// of the test process that kept it, finishes it at once (#146). A match
+// whose removal failed and that is still there (a file held open on
+// Windows) is kept the same way: tried again, and then handed over for a
+// later cleanup to try again, not dropped with rec (#165).
 //
 // A sweep may claim rec between passes and hand it over listing only what
 // it kept (#156). A registration waits only for what a claimed record
@@ -848,7 +860,7 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 		if err != nil {
 			return
 		}
-		if unclaimedName(filepath.Base(f.Name())) == handedFile {
+		if isHanded(f.Name()) {
 			// A sweep handed rec over between passes, listing only what it
 			// kept (#156): a registration waits only for what the claim
 			// lists now, and the rest is no longer this child's to remove.
@@ -898,14 +910,15 @@ func listedIn(list []atExitEntry, p string) bool {
 }
 
 // removeKept removes the paths of kept that are there and that inUse no
-// longer reports, under lock (removeUnless), and returns those it keeps.
+// longer reports, under lock (removeUnless), and returns those it keeps:
+// those, and those whose removal failed again.
 func removeKept(kept []string, inUse func(string) bool, lock func() (func(), bool)) []string {
 	var still []string
 	for _, p := range kept {
 		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if removeUnless(p, inUse, lock) {
+		if k, _ := removeUnless(p, inUse, lock); k {
 			still = append(still, p)
 		}
 	}
@@ -927,10 +940,17 @@ func unclaimedName(name string) string {
 	return name
 }
 
-// handedOver reports whether entries, the entries files of a record, are
-// of one handed over (handOver), also when a cleanup has claimed it.
+// handedOver reports whether entries, the entries files of a record
+// (entriesFiles), are of one handed over (handOver), also when a cleanup
+// has claimed it, and when it has more than one handed file (#165).
 func handedOver(entries []string) bool {
-	return len(entries) == 1 && unclaimedName(filepath.Base(entries[0])) == handedFile
+	return len(entries) > 0 && isHanded(entries[0])
+}
+
+// isHanded reports whether the entries file at path is a handed file
+// (handOver), claimed or not.
+func isHanded(path string) bool {
+	return unclaimedName(filepath.Base(path)) == handedFile
 }
 
 // handOver ends removals that kept paths, a child's of its own record or a
@@ -1002,7 +1022,7 @@ func claimOwn(rec string) (*os.File, error) {
 		if len(entries) == 0 {
 			return nil, fmt.Errorf("testcache: %s has no entries", rec)
 		}
-		if f, ok := claimRecord(entries[0]); ok {
+		if f, ok := claimEntries(entries); ok {
 			return f, nil
 		}
 		if time.Now().After(end) {
@@ -1017,21 +1037,80 @@ func claimOwn(rec string) (*os.File, error) {
 // (handOver), only its handed file counts: the entries file it replaced
 // stays when the cleanup that handed it over was killed before removing
 // it, and lists what is no longer rec's (#156).
+//
+// A record may have more than one handed file (#165), on Windows, where a
+// claim renames the file: a cleanup that hands over again a record handed
+// over before writes a new handed file, and is killed before it removes
+// the one it claimed. The newest comes first (newestFirst): what it lists
+// is what is still rec's, and the others are stale (claimEntries).
 func entriesFiles(rec string) []string {
 	des, _ := os.ReadDir(rec)
 	var files, handed []string
 	for _, de := range des {
 		if strings.HasPrefix(de.Name(), entriesFile) {
 			files = append(files, filepath.Join(rec, de.Name()))
-			if unclaimedName(de.Name()) == handedFile {
+			if isHanded(de.Name()) {
 				handed = append(handed, files[len(files)-1])
 			}
 		}
 	}
 	if len(handed) > 0 {
-		return handed
+		return newestFirst(handed)
 	}
 	return files
+}
+
+// newestFirst orders the handed files of a record newest first: by the
+// time they were written, which a claim (a rename) keeps, and of two
+// written at once the one not claimed first, as handOver writes that one
+// last. One that cannot be read comes last.
+func newestFirst(handed []string) []string {
+	if len(handed) < 2 {
+		return handed
+	}
+	written := map[string]time.Time{}
+	for _, h := range handed {
+		if fi, err := os.Lstat(h); err == nil {
+			written[h] = fi.ModTime()
+		}
+	}
+	slices.SortStableFunc(handed, func(a, b string) int {
+		if c := written[b].Compare(written[a]); c != 0 {
+			return c
+		}
+		return cmp.Compare(strings.Count(filepath.Base(a), ".claimed-"), strings.Count(filepath.Base(b), ".claimed-"))
+	})
+	return handed
+}
+
+// claimEntries claims a record by its entries files, entries
+// (entriesFiles): the first, whose list counts, and then every other, a
+// stale handed file, which it removes (#165). When another cleanup holds
+// one, it lets go of what it claimed and reports false: that cleanup has
+// the record. On Windows the first then stays claimed but not held, for a
+// later cleanup to claim again. A record not handed over has one entries
+// file: only the first is claimed.
+func claimEntries(entries []string) (*os.File, bool) {
+	f, ok := claimRecord(entries[0])
+	if !ok || !isHanded(entries[0]) {
+		return f, ok
+	}
+	for _, stale := range entries[1:] {
+		g, ok := claimRecord(stale)
+		if !ok {
+			if present(stale) {
+				f.Close()
+				return nil, false
+			}
+			// Gone meanwhile: removed by a cleanup that had the record.
+			continue
+		}
+		// Windows removes a file only once it is closed.
+		os.Remove(g.Name())
+		g.Close()
+		os.Remove(g.Name())
+	}
+	return f, true
 }
 
 // sweep removes the record folders in bases[0], other than own, of test
@@ -1081,7 +1160,10 @@ var handedWait = 5 * time.Second
 // contested reports whether one handed over could not be claimed. A record
 // that keeps a path is handed over, again for one handed over before,
 // listing only what it keeps (handOver, #156): a match removed now and made
-// again later is not its. A record a sweep claims is of a test process
+// again later is not its. What it keeps includes a match whose removal
+// failed (removePass), which a later cleanup then tries again (#165): one
+// that can never be removed keeps its record, tried by every cleanup that
+// ends. A record a sweep claims is of a test process
 // that has ended, and its child has ended or is between passes (handOver).
 func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (contested bool) {
 	type claim struct {
@@ -1108,7 +1190,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 				os.RemoveAll(rec)
 				continue
 			}
-			f, ok := claimRecord(entries[0])
+			f, ok := claimEntries(entries)
 			if !ok {
 				contested = contested || handed
 				continue

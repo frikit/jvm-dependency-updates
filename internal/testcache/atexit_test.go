@@ -1990,3 +1990,222 @@ func TestLegacyLockPlaces(t *testing.T) {
 		t.Errorf("kept the path (%v) or the record (%v) with the lock free", exists(target), exists(own))
 	}
 }
+
+// writeHanded writes the handed file name of the record rec, listing
+// entries, as written at mtime.
+func writeHanded(t *testing.T, rec, name string, mtime time.Time, entries ...atExitEntry) string {
+	t.Helper()
+	mkdirs(t, rec)
+	var data strings.Builder
+	enc := json.NewEncoder(&data)
+	for _, e := range entries {
+		enc.Encode(e)
+	}
+	p := filepath.Join(rec, name)
+	if err := os.WriteFile(p, []byte(data.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A record may have two handed files: on Windows a cleanup that hands over
+// again a record it claimed (renamed) is killed before it removes the file
+// it claimed, and the next may be killed after it claimed the new one. It
+// is still handed over, so the next cleanup to end finishes it at once, by
+// the newest list: what the older lists and the newest does not was
+// removed, and made again is not the record's. Its stale file goes, and a
+// record handed over again has one handed file (#165).
+func TestHandedTwice(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	stale, newer := handedFile+".claimed-1-1", handedFile
+	for _, tc := range []struct {
+		name         string
+		stale, newer string
+	}{
+		{"claimed and not", stale, newer},
+		{"both claimed", handedFile + ".claimed-2-2", handedFile + ".claimed-9-9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := ownBase(t)
+			bases := []string{base}
+			kept, remade, shared := t.TempDir(), t.TempDir(), t.TempDir()
+			now := time.Now()
+			rec := filepath.Join(base, "rec")
+			writeHanded(t, rec, tc.stale, now.Add(-time.Hour), atExitEntry{Dir: kept, Pattern: "."}, atExitEntry{Dir: remade, Pattern: "."}, atExitEntry{Dir: shared, Pattern: "."})
+			newest := writeHanded(t, rec, tc.newer, now.Add(-time.Minute), atExitEntry{Dir: kept, Pattern: "."}, atExitEntry{Dir: shared, Pattern: "."})
+			files := entriesFiles(rec)
+			if !handedOver(files) || len(files) != 2 || files[0] != newest {
+				t.Fatalf("entries files %v, want the record handed over, %s first", files, newest)
+			}
+			// A running test process still lists shared: the record is
+			// handed over again.
+			live := filepath.Join(writeRecord(t, filepath.Join(base, "live"), atExitEntry{Dir: shared, Pattern: "."}), entriesFile)
+			held, err := holdRecord(live, os.O_RDONLY)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			sweepHanded(bases)
+			if exists(kept) || !exists(remade) || !exists(shared) {
+				t.Fatalf("kept %v, or removed what the record no longer lists (%v) or what a running process lists (%v)", exists(kept), !exists(remade), !exists(shared))
+			}
+			if files := entriesFiles(rec); len(files) != 1 {
+				t.Errorf("entries files %v, want only the one handed over again", files)
+			}
+			if list := handedList(t, rec); len(list) != 1 || !matchesOnly(list[0], shared) {
+				t.Errorf("handed over %v, want only %s", list, shared)
+			}
+			held.Close()
+			os.RemoveAll(filepath.Dir(live))
+			sweepHanded(bases)
+			if exists(shared) || exists(rec) || !exists(remade) {
+				t.Errorf("kept %v or the record %v, or removed what it no longer lists %v", exists(shared), exists(rec), !exists(remade))
+			}
+		})
+	}
+	// A cleanup that holds a stale handed file has the record: the next
+	// waits until it lets go (sweepHanded), and then finishes it.
+	base := ownBase(t)
+	kept := t.TempDir()
+	rec := filepath.Join(base, "rec")
+	old := writeHanded(t, rec, stale, time.Now().Add(-time.Hour), atExitEntry{Dir: kept, Pattern: "."})
+	writeHanded(t, rec, newer, time.Now().Add(-time.Minute), atExitEntry{Dir: kept, Pattern: "."})
+	f, ok := claimRecord(old)
+	if !ok {
+		t.Fatal("no claim")
+	}
+	if g, ok := claimEntries(entriesFiles(rec)); ok {
+		g.Close()
+		t.Fatal("claimed a record whose stale handed file another cleanup holds")
+	}
+	time.AfterFunc(150*time.Millisecond, func() { f.Close() })
+	sweepHanded([]string{base})
+	if exists(kept) || exists(rec) {
+		t.Errorf("kept the path (%v) or the record (%v) let go", exists(kept), exists(rec))
+	}
+}
+
+// A match whose removal fails, such as a file held open on Windows, is kept
+// as one in use is: a sweep hands its record over listing it, and a child
+// tries it again for keptWait and then hands its record over, so the next
+// cleanup to end tries again, not the record dropped with it (#165).
+func TestFailedRemovalKept(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	savedWait, savedRemove := keptWait, removeAll
+	keptWait = 100 * time.Millisecond
+	t.Cleanup(func() { keptWait, removeAll = savedWait, savedRemove })
+	stuck, other := t.TempDir(), t.TempDir()
+	fails := 0 // removals of stuck that fail; -1: all
+	removeAll = func(p string) error {
+		if p == stuck && fails != 0 {
+			fails--
+			return fmt.Errorf("held open")
+		}
+		return os.RemoveAll(p)
+	}
+	es := []atExitEntry{{Dir: stuck, Pattern: "."}, {Dir: other, Pattern: "."}}
+	base := ownBase(t)
+	bases := []string{base}
+	check := func(what, rec string) {
+		t.Helper()
+		if !exists(stuck) || exists(other) {
+			t.Fatalf("%s: removed what fails (%v), or kept the rest (%v)", what, !exists(stuck), exists(other))
+		}
+		if list := handedList(t, rec); len(list) != 1 || !matchesOnly(list[0], stuck) {
+			t.Fatalf("%s: handed over %v, want only %s", what, list, stuck)
+		}
+		fails = 0
+		sweepHanded(bases)
+		if exists(stuck) || exists(rec) {
+			t.Fatalf("%s: a later cleanup kept the path (%v) or the record (%v)", what, exists(stuck), exists(rec))
+		}
+	}
+	// A sweep of an ended test process's record.
+	now := time.Now()
+	dead := writeRecord(t, filepath.Join(base, "dead"), es...)
+	os.Chtimes(dead, now.Add(-2*sweepGrace), now.Add(-2*sweepGrace))
+	fails = -1
+	sweep(bases, "", now)
+	check("sweep", dead)
+	// A child's own removal.
+	mkdirs(t, stuck, other)
+	own := writeRecord(t, filepath.Join(base, "own"), es...)
+	fails = -1
+	removeOwn(bases, own, es, true, time.Millisecond)
+	check("child", own)
+	// One that fails a moment only is removed within keptWait, and the
+	// record with it.
+	mkdirs(t, stuck, other)
+	own = writeRecord(t, filepath.Join(base, "own"), es...)
+	fails = 2
+	removeOwn(bases, own, es, true, time.Millisecond)
+	if exists(stuck) || exists(other) || exists(own) {
+		t.Errorf("kept %v %v or the record %v", exists(stuck), exists(other), exists(own))
+	}
+}
+
+// A sweep may hand over the record of a child that is checking its kept
+// matches again (keptWait): the child then checks only those the record
+// still lists, and leaves the others, which a registration no longer waits
+// for (#156, #165).
+func TestRemoveOwnKeptHandedOver(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	saved := keptWait
+	keptWait = 10 * time.Second
+	t.Cleanup(func() { keptWait = saved })
+	base := ownBase(t)
+	bases := []string{base}
+	a, b, mine := t.TempDir(), t.TempDir(), t.TempDir()
+	// Removed last registered first: mine, then b and a, kept.
+	es := []atExitEntry{{Dir: a, Pattern: "."}, {Dir: b, Pattern: "."}, {Dir: mine, Pattern: "."}}
+	own := writeRecord(t, filepath.Join(base, "own"), es...)
+	live := filepath.Join(writeRecord(t, filepath.Join(base, "live"), es[:2]...), entriesFile)
+	held, err := holdRecord(live, os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		removeOwn(bases, own, es, true, time.Millisecond)
+	}()
+	// The child's pass is under its claim: once mine is gone, the next
+	// claim is the test's, between the child's checks again.
+	end := time.Now().Add(20 * time.Second)
+	for exists(mine) {
+		if time.Now().After(end) {
+			t.Fatal("the child did not remove its own path")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	var f *os.File
+	for {
+		var ok bool
+		if f, ok = claimEntries(entriesFiles(own)); ok {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no claim of the child's record")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	handOver(f, own, []string{a})
+	held.Close()
+	<-finished
+	if exists(a) || exists(own) {
+		t.Errorf("kept the path the record lists (%v), or the record (%v)", exists(a), exists(own))
+	}
+	if !exists(b) {
+		t.Error("removed a path the record handed over no longer lists")
+	}
+}
