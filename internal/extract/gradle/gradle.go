@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -100,10 +101,16 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// did not finish without a failure of their own (unreportedBuilds).
 	// When the folder the init script wrote to could not be listed, or a
 	// file of it read, what Gradle reported is not known, whether it failed
-	// or not: what the whole build tree reads is masked.
+	// or not: what the whole build tree reads is masked, also by the builds
+	// that wrote an export. The exports are read before the log is passed
+	// on, so that their folder is known to be listed by then.
 	var unreported string
+	main, nested, exportErr := readExports(output)
 	names, started, listErr := unreportedBuilds(tmp)
-	maskAll := func() {
+	if errors.Is(exportErr, errListing) {
+		listErr = exportErr
+	}
+	maskAll := func(all bool) {
 		roots := []string{root}
 		if main, err := readExport(output); err == nil {
 			for _, b := range main.extras.IncludedBuilds {
@@ -112,14 +119,17 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		}
 		// Also those Gradle started, which a settings script may include
 		// by a path jvmup cannot read (includeBuild(dir)).
+		if all {
+			started = startedBuilds(tmp)
+		}
 		maskBuildReads(root, append(roots, started...)...)
 	}
 	switch {
 	case runErr != nil && (ctx.Err() != nil || !fileExists(filepath.Join(tmp, extract.ProxyFile))):
-		maskAll()
+		maskAll(!read || listErr != nil)
 		unreported = extract.UnreportedNote("Gradle", ctx.Err() != nil)
 	case !read || listErr != nil:
-		maskAll()
+		maskAll(true)
 		unreported = extract.UnreadNote("Gradle")
 	case runErr != nil && len(started) > 0:
 		maskBuildReads(root, started...)
@@ -137,7 +147,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if runErr != nil && ctx.Err() != nil {
 		runErr = ctx.Err()
 	}
-	main, nested, err := readExports(output)
+	err = exportErr
 	if runErr != nil {
 		// The main build is exported before Gradle configures the included builds
 		// that only jvmup asks for. Their failure must not fail an export that
@@ -249,12 +259,14 @@ func registerSecrets(dir string) (ok bool) {
 			redact.Secret(m.Secret)
 		}
 	}
-	if props, ok := extract.ReadProxyProperties(filepath.Join(dir, extract.ProxyFile)); ok {
-		for k, v := range props {
-			redact.Property(k, v)
-		}
+	proxy := filepath.Join(dir, extract.ProxyFile)
+	props, proxyOK := extract.ReadProxyProperties(proxy)
+	for k, v := range props {
+		redact.Property(k, v)
 	}
-	return credsOK && secretsOK && maskedOK
+	// A proxy file that is there but cannot be read may hold a password.
+	proxyOK = proxyOK || !fileExists(proxy)
+	return credsOK && secretsOK && maskedOK && proxyOK
 }
 
 // gradleCommand returns the command that runs Gradle in root and the

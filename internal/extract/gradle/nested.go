@@ -3,6 +3,7 @@ package gradle
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,6 +51,10 @@ func (e *buildExport) dir() string {
 // readDir lists a folder: os.ReadDir, which tests replace.
 var readDir = os.ReadDir
 
+// errListing is the error of matchingFiles for a folder it could not list
+// whole.
+var errListing = errors.New("list jvmup's Gradle export folder")
+
 // matchingFiles returns the files in dir whose names match pattern, in
 // name order. It lists dir by name: dir may hold characters that
 // filepath.Glob reads as a pattern (a TMPDIR with [ or ]). When dir cannot
@@ -64,7 +69,16 @@ func matchingFiles(dir, pattern string) ([]string, error) {
 		}
 	}
 	if err != nil {
-		err = fmt.Errorf("list jvmup's Gradle export folder: %w", err)
+		err = fmt.Errorf("%w: %w", errListing, err)
+		// The main build's file (credentials.json for credentials*.json) is
+		// looked for by name; the others' names hold a hash.
+		if !strings.Contains(pattern, "-*") {
+			file := filepath.Join(dir, strings.Replace(pattern, "*", "", 1))
+			if _, statErr := os.Stat(file); statErr == nil && !slices.Contains(files, file) {
+				files = append(files, file)
+				slices.Sort(files)
+			}
+		}
 	}
 	return files, err
 }
@@ -144,6 +158,19 @@ func unreportedBuilds(dir string) (names, dirs []string, err error) {
 		names = append(names, name)
 	}
 	return names, dirs, err
+}
+
+// startedBuilds returns the directories of every build that Gradle
+// started to configure (started-<hash>.json in dir), of the files listed.
+func startedBuilds(dir string) []string {
+	files, _ := matchingFiles(dir, "started-*.json")
+	var dirs []string
+	for _, file := range files {
+		if d := markerDir(file); d != "" {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
 }
 
 // markerDir reads the directory that a started- or finished-<hash>.json

@@ -108,7 +108,8 @@ func fakeWrite() int {
 // file, as a build that failed before the init script wrote them; it
 // writes JVMUP_FAKE_MODEL as the main build's export when set; with
 // JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it;
-// with JVMUP_FAKE_OK set it does not fail.
+// with JVMUP_FAKE_OK set it does not fail. JVMUP_FAKE_FILES, a JSON object
+// of file names and contents, are written last, over the others.
 func fakeCredentials() int {
 	out := ""
 	for _, arg := range os.Args[1:] {
@@ -131,6 +132,12 @@ func fakeCredentials() int {
 		}
 		if model := os.Getenv("JVMUP_FAKE_MODEL"); model != "" {
 			files[filepath.Base(out)] = model
+		}
+		if extra := os.Getenv("JVMUP_FAKE_FILES"); extra != "" {
+			if err := json.Unmarshal([]byte(extra), &files); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 		}
 		for name, content := range files {
 			if err := os.WriteFile(filepath.Join(filepath.Dir(out), name), []byte(content), 0600); err != nil {
