@@ -177,7 +177,7 @@ func TestMavenSettingsFiles(t *testing.T) {
 			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml"}},
 		{name: "older wrapper layout", maven: true,
 			files: map[string]string{
-				"mvnw.cmd": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
 			home: map[string]string{".m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
 			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
 		// A cache whose path holds [ was read as a pattern, which failed:
@@ -451,16 +451,37 @@ func TestWrapperGlobalSettingsInParentFolder(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", dir, got, dist)
 		}
 	}
+	// Only the script the export runs on the host counts (mavenCommand):
+	// mvnw, and mvnw.cmd on Windows. With only the other one, the mvn on
+	// PATH runs the build, and its settings are read.
+	real, err := filepath.EvalSymlinks(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onPath := filepath.Join(real, "conf", "settings.xml")
+	if got := globalSettings(module, home, mavenEnv{getenv: env.getenv, lookPath: env.lookPath, goos: "windows"}); got != onPath {
+		t.Errorf("windows, mvnw only: got %q, want %q", got, onPath)
+	}
+	if err := os.Rename(filepath.Join(root, "mvnw"), filepath.Join(root, "mvnw.cmd")); err != nil {
+		t.Fatal(err)
+	}
+	if got := globalSettings(module, home, mavenEnv{getenv: env.getenv, lookPath: env.lookPath, goos: "windows"}); got != dist {
+		t.Errorf("windows, mvnw.cmd: got %q, want %q", got, dist)
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		if got := globalSettings(module, home, mavenEnv{getenv: env.getenv, lookPath: env.lookPath, goos: goos}); got != onPath {
+			t.Errorf("%s, mvnw.cmd only: got %q, want %q", goos, got, onPath)
+		}
+	}
+	if err := os.Rename(filepath.Join(root, "mvnw.cmd"), filepath.Join(root, "mvnw")); err != nil {
+		t.Fatal(err)
+	}
 	// Outside a repository the parent folders are not looked at, as the
 	// export does not run their wrapper.
 	if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	real, err := filepath.EvalSymlinks(inst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := globalSettings(module, home, env), filepath.Join(real, "conf", "settings.xml"); got != want {
+	if got, want := globalSettings(module, home, env), onPath; got != want {
 		t.Errorf("no repository: got %q, want %q", got, want)
 	}
 }

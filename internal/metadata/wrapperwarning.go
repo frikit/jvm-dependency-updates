@@ -22,7 +22,7 @@ import (
 // file name of distributionUrl's path. The wrapper is the one that runs the
 // build (mavenWrapperDir): in dir or a parent folder (#169).
 func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
-	wrapper := mavenWrapperDir(dir)
+	wrapper := mavenWrapperDir(dir, env.goos)
 	if wrapper == "" {
 		return ""
 	}

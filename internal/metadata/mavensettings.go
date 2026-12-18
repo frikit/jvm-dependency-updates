@@ -1770,7 +1770,7 @@ func mavenOption(arg string, names ...string) (value string, inline, found bool)
 // 3.3.2, checked), so the mvn on PATH never runs the build, and none is
 // found (wrapperUnlistedWarning says so).
 func globalSettings(dir, home string, env mavenEnv) string {
-	if wrapper := mavenWrapperDir(dir); wrapper != "" {
+	if wrapper := mavenWrapperDir(dir, env.goos); wrapper != "" {
 		if _, err := os.Stat(filepath.Join(wrapper, ".mvn", "wrapper", "maven-wrapper.properties")); !errors.Is(err, os.ErrNotExist) {
 			return wrapperGlobalSettings(wrapper, home, env)
 		}
@@ -1798,19 +1798,22 @@ func globalSettings(dir, home string, env mavenEnv) string {
 }
 
 // mavenWrapperDir is the folder of the Maven wrapper that runs the build in
-// dir: dir or the nearest parent up to the repository root with mvnw or
-// mvnw.cmd, as the extractor finds the wrapper's properties
-// (wrapperDependency; the export runs the script of the host's kind found
-// the same way, mavenCommand); "" when there is none.
+// dir on goos: dir or the nearest parent up to the repository root with
+// the script the export runs there (mavenCommand: mvnw, or mvnw.cmd on
+// Windows); "" when there is none, and the mvn on PATH runs the build.
 // Both types of maven-wrapper 3.3.2 read .mvn/wrapper/maven-wrapper.properties
 // next to the script, also when a module runs ../mvnw (checked: the
 // module's build then reads conf/settings.xml of the distribution the
-// parent's properties name).
-func mavenWrapperDir(dir string) string {
+// parent's maven-wrapper.properties names).
+func mavenWrapperDir(dir, goos string) string {
 	if dir == "" {
 		return ""
 	}
-	return extract.WrapperDir(dir, "mvnw", "mvnw.cmd")
+	name := "mvnw"
+	if goos == "windows" {
+		name = "mvnw.cmd"
+	}
+	return extract.WrapperDir(dir, name)
 }
 
 // wrapperGlobalSettings finds conf/settings.xml of the distribution that
