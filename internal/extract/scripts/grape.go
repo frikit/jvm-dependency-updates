@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
-	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/ant"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -105,9 +103,8 @@ func (g *grapeState) load() {
 // "default" and "relaxed" name packaged settings; a missing file gives the
 // packaged default), else grapeConfig.xml in grape.root, else in
 // groovy.root, else in ~/.groovy. The system properties are those of
-// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS (also as
-// ~/.groovy/startup sets it), which the groovy launcher passes on; -D
-// options on its command line are not seen.
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, JAVA_OPTS and _JAVA_OPTIONS
+// (groovyProperties); -D options on its command line are not seen.
 func grapeConfig(root string, props map[string]string) (file string, vars map[string]string, unseen string) {
 	home := props["user.home"]
 	if home == "" {
@@ -151,20 +148,12 @@ func grapeConfig(root string, props map[string]string) (file string, vars map[st
 	return "", vars, ""
 }
 
-// groovyProperties returns the system properties the groovy launcher
-// passes on: those of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS,
-// and warnings about lines of ~/.groovy/startup jvmup cannot follow.
+// groovyProperties returns the system properties of the JVM the groovy
+// launcher starts: those of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, JAVA_OPTS
+// and _JAVA_OPTIONS, as ~/.groovy/startup leaves them, and warnings about
+// its lines jvmup cannot follow (metadata.GroovyProperties) (#158).
 func groovyProperties() (map[string]string, []string) {
-	props, _ := extract.LauncherProperties(lookupEnv)
-	// JAVA_OPTS as ~/.groovy/startup, which the launcher sources first,
-	// leaves it (#115).
-	getenv, warnings := metadata.GroovyGetenv(func(name string) string {
-		v, _ := lookupEnv(name)
-		return v
-	}, runtime.GOOS)
-	// The launcher splits JAVA_OPTS at white space, without quotes.
-	extract.SystemProperties(props, strings.Fields(getenv("JAVA_OPTS")))
-	return props, warnings
+	return metadata.GroovyProperties(lookupEnv)
 }
 
 // grapeEngine says why jvmup cannot model Groovy's grabs, or "": Groovy

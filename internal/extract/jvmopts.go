@@ -48,10 +48,10 @@ func SystemProperties(props map[string]string, opts []string) {
 }
 
 // LauncherProperties returns the Java system properties that the
-// environment gives every JVM the java launcher starts: JAVA_TOOL_OPTIONS,
-// then JDK_JAVA_OPTIONS, which wins. Options on the command line, which
-// jvmup cannot see, win over both. Each value names the variable it came
-// from in sources.
+// environment gives every JVM the java launcher starts before its command
+// line: JAVA_TOOL_OPTIONS, then JDK_JAVA_OPTIONS, which wins. Options on
+// the command line win over both, and _JAVA_OPTIONS over all of them
+// (AddJavaOptions). Each value names the variable it came from in sources.
 func LauncherProperties(lookupEnv func(string) (string, bool)) (props, sources map[string]string) {
 	props, sources = map[string]string{}, map[string]string{}
 	if lookupEnv == nil {
@@ -66,4 +66,18 @@ func LauncherProperties(lookupEnv func(string) (string, bool)) (props, sources m
 		}
 	}
 	return props, sources
+}
+
+// AddJavaOptions adds the -D options of _JAVA_OPTIONS to props: the JVM
+// reads that variable after its command line, so they win over the
+// command line's options, JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS (checked
+// with JDK 21 and 25). Callers add the command line's options they know
+// first; what the program sets once it runs (System.setProperty) wins
+// over it.
+func AddJavaOptions(props map[string]string, lookupEnv func(string) (string, bool)) {
+	if lookupEnv == nil {
+		return
+	}
+	v, _ := lookupEnv("_JAVA_OPTIONS")
+	SystemProperties(props, JVMOptions(v))
 }

@@ -3,6 +3,7 @@ package metadata
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -121,6 +122,26 @@ func launcherEnv(tool string, getenv func(string) string, goos string) func(stri
 		}
 		return getenv(name)
 	}
+}
+
+// GroovyProperties returns the Java system properties of the JVM that the
+// groovy launcher starts, as far as jvmup can see them: those of
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, JAVA_OPTS as startGroovy splits it,
+// then _JAVA_OPTIONS, which the JVM reads after its command line, all as
+// ~/.groovy/startup (on Windows, the .groovy\*.bat files) leaves them
+// (jvmProxyProperties, launcherEnv) (#158). -D options on the command
+// line, which jvmup cannot see, come between JAVA_OPTS and _JAVA_OPTIONS.
+// The warnings are about what jvmup could not read in those files.
+func GroovyProperties(lookupEnv func(string) (string, bool)) (map[string]string, []string) {
+	getenv := func(name string) string {
+		v, _ := lookupEnv(name)
+		return v
+	}
+	props := map[string]string{}
+	for k, p := range jvmProxyProperties("grape", "", "", getenv) {
+		props[k] = p.value
+	}
+	return props, readLauncherRC("grape", getenv, runtime.GOOS).warnings
 }
 
 // launcherOptsValue is the value of the variable the launcher of tool puts

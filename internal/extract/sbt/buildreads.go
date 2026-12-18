@@ -147,7 +147,8 @@ func credentialsPath(e, dir string) string {
 // sbtSystemProperties returns the system properties of the JVM sbt runs
 // in that jvmup can see: JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, then
 // JAVA_OPTS, .jvmopts, SBT_OPTS and .sbtopts, as the sbt launcher script
-// passes them on (-J-D is a -D there).
+// passes them on (-J-D is a -D there), then _JAVA_OPTIONS, which the JVM
+// reads after its command line (#158).
 func sbtSystemProperties(dir string) map[string]string {
 	props, _ := extract.LauncherProperties(os.LookupEnv)
 	// The launcher drops lines that start with # and a # after white
@@ -175,6 +176,7 @@ func sbtSystemProperties(dir string) map[string]string {
 		}
 		extract.SystemProperties(props, opts)
 	}
+	extract.AddJavaOptions(props, os.LookupEnv)
 	return props
 }
 

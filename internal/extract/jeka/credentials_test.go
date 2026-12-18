@@ -55,6 +55,15 @@ jeka.repos.download.password=s3cret-a
 			repos: []string{"https://tool.example.com/maven"},
 		},
 		{
+			// The JVM reads _JAVA_OPTIONS after its command line (#158).
+			name:  "system properties win: JEKA_OPTS < _JAVA_OPTIONS",
+			files: map[string]string{"jeka.properties": "jeka.repos.download=corp\njeka.repos.corp=https://file.example.com/maven\njeka.repos.corp.username=file\njeka.repos.corp.password=s3cret-file\n"},
+			environ: []string{"JEKA_OPTS=-Djeka.repos.corp.password=s3cret-opts",
+				"_JAVA_OPTIONS=-Djeka.repos.corp.password=s3cret-late -Djeka.repos.corp=https://late.example.com/maven"},
+			want:  []string{"corp late.example.com file:s3cret-late"},
+			repos: []string{"https://late.example.com/maven"},
+		},
+		{
 			name:    "jekaGithub: GITHUB_TOKEN wins",
 			files:   map[string]string{"jeka.properties": "jeka.repos.download=jekaGithub, mavenCentral\njeka.repos.jekaGithub.username=me\njeka.repos.jekaGithub.password=s3cret-pat\njeka.repos.mavenCentral.username=ignored\n"},
 			environ: []string{"GITHUB_TOKEN=s3cret-token"},

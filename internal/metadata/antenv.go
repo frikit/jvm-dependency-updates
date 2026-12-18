@@ -32,17 +32,3 @@ func AntSystemProperties(getenv func(string) string) map[string]string {
 	}
 	return out
 }
-
-// GroovyGetenv returns getenv with JAVA_OPTS as ~/.groovy/startup (on
-// Windows, the .groovy\*.bat files), which the groovy launcher runs first,
-// leaves it (readLauncherRC), and the warnings about what jvmup could not
-// read in it.
-func GroovyGetenv(getenv func(string) string, goos string) (func(string) string, []string) {
-	rc := readLauncherRC("grape", getenv, goos)
-	return func(name string) string {
-		if v, ok := rc.vars[name]; ok && name == "JAVA_OPTS" {
-			return v
-		}
-		return getenv(name)
-	}, rc.warnings
-}

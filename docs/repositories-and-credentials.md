@@ -1788,7 +1788,8 @@ own, and jvmup sends it the same way: see
   `jeka.repos.<name>=<url>`. A username or a password alone is sent too,
   as JeKa sends Basic authentication unless both are blank. For repository
   settings jvmup reads JeKa's sources, highest first:
-  * Java system properties: `-D` options in `JEKA_OPTS` (which the `jeka`
+  * Java system properties: `-D` options in `_JAVA_OPTIONS` (which the
+    JVM reads after its command line), `JEKA_OPTS` (which the `jeka`
     launcher passes to Java as one argument), `JDK_JAVA_OPTIONS` and
     `JAVA_TOOL_OPTIONS`, in that order, and over them the `-Dname=value`
     options of the `jeka.cmd._append*` properties, which JeKa appends to
@@ -1833,7 +1834,8 @@ own, and jvmup sends it the same way: see
 * **bld.** For a repository the build names (`repository("corp")`), its URL
   `bld.repo.<name>` and `bld.repo.<name>.username` and `.password`, from
   the sources the build's `properties()` has, highest first:
-  * Java system properties: the `-D` options of `bld.javaOptions` in
+  * Java system properties: the `-D` options of `_JAVA_OPTIONS` (which
+    the JVM reads after its command line), of `bld.javaOptions` in
     `lib/bld/bld-wrapper.properties`, `JDK_JAVA_OPTIONS` and
     `JAVA_TOOL_OPTIONS`. jvmup cannot see the `./bld` command line, whose
     `-D` options the wrapper passes to the build's JVM. Put them in
@@ -2587,7 +2589,7 @@ compared without case, so `mill-$MILL_VERSION` that a file system ignoring
 case, as macOS and Windows do by default, finds as `Mill-1.4.1` is such a
 path), when the text around it is 6 characters
 or more in all, and the text on each side of it on its own when that is 6
-characters or more) or a
+characters or more), `_JAVA_OPTIONS` or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,

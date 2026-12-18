@@ -93,7 +93,8 @@ var includeBuildRead = regexp.MustCompile(`\bincludeBuild\s*\(?\s*(?:file\s*\(\s
 // each build (its own, as Gradle reads them) and of the Gradle user home,
 // the systemProp. entries of the main build's and the user home's, from
 // ORG_GRADLE_PROJECT_<name>, and from the -D options of GRADLE_OPTS,
-// JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and org.gradle.jvmargs.
+// JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+// org.gradle.jvmargs and _JAVA_OPTIONS.
 // A value that holds no secret, such as a version number, is left out
 // (extract.MaskValues).
 func maskBuildReads(root string, builds ...string) {
@@ -218,6 +219,7 @@ func maskBuildReads(root string, builds ...string) {
 	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS"), rootValues["org.gradle.jvmargs"]} {
 		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
 	}
+	extract.AddJavaOptions(sysProps, os.LookupEnv)
 	extract.MaskReadValues(env, props, sysProps)
 	// -Dorg.gradle.project.<name> in GRADLE_OPTS and the like sets the
 	// Gradle property <name>.

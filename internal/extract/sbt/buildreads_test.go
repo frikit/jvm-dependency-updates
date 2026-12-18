@@ -41,8 +41,10 @@ func TestReadBuild(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("JDK_JAVA_OPTIONS", "")
-	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1")
+	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1 -Dfrom.late=0")
 	t.Setenv("SBT_OPTS", `-Dsbt.global.base="`+global+`"`)
+	// The JVM reads _JAVA_OPTIONS after its command line (#158).
+	t.Setenv("_JAVA_OPTIONS", "-Dfrom.late=4")
 	writeTree(t, dir, map[string]string{
 		"build.sbt": `credentials += Credentials(Path.userHome / ".ivy2" / ".credentials")
 credentials += Credentials(file("creds/corp.properties"))
@@ -81,7 +83,7 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 	if !reflect.DeepEqual(r.credentials, want) {
 		t.Errorf("credentials %q, want %q", r.credentials, want)
 	}
-	for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": "2", "from.jvmopts": "3", "sbt.global.base": global} {
+	for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": "2", "from.jvmopts": "3", "from.late": "4", "sbt.global.base": global} {
 		if r.sysProps[k] != v {
 			t.Errorf("system property %s = %q, want %q", k, r.sysProps[k], v)
 		}

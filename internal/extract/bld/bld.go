@@ -184,9 +184,10 @@ func (b *builder) fileOrEnv(key string) (string, bool) {
 
 // readSystemProperties reads the Java system properties jvmup can see: the
 // environment's JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS, which reach both
-// the bld wrapper and the build JVM it starts, and the -D options of
+// the bld wrapper and the build JVM it starts, the -D options of
 // bld.javaOptions in bld-wrapper.properties, which the wrapper passes to
-// the build JVM after the command line's. -D options given to ./bld are
+// the build JVM after the command line's, and _JAVA_OPTIONS, which both
+// JVMs read after their command line (#158). -D options given to ./bld are
 // not known here.
 func (b *builder) readSystemProperties() {
 	b.wrapperJVM, _ = extract.LauncherProperties(b.lookupEnv)
@@ -194,6 +195,8 @@ func (b *builder) readSystemProperties() {
 	if v, _, ok := extract.PropertyExact(b.wrapper, "bld.javaOptions"); ok {
 		extract.SystemProperties(b.buildJVM, splitOptions(v))
 	}
+	extract.AddJavaOptions(b.wrapperJVM, b.lookupEnv)
+	extract.AddJavaOptions(b.buildJVM, b.lookupEnv)
 }
 
 // splitOptions splits bld.javaOptions as bld's wrapper does: at white
