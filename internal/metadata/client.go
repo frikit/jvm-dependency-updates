@@ -659,7 +659,9 @@ func (c *Client) Warnings() []string {
 // entries for its host, ~/.netrc as Bazel reads it, the user information
 // of its URL as the tool sends it), or those of a mirror that stands in for it, as getOnce picks them; a
 // credential held back until the repository asks (a realm, Ivy's, a tool
-// that resolves with coursier) counts too.
+// that resolves with coursier) counts too, and so does one for another
+// host when the tool picks the credentials of each host a redirect leads
+// to (coursier, Ivy over the JDK).
 func (c *Client) SendsCredentials(repo model.Repository) bool {
 	c.once.Do(c.init)
 	if c.initErr != nil {
@@ -676,26 +678,26 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 	declared := eff == repo
 	// A mirror keeps the scope of the repository it replaces (Versions).
 	sc := c.settings.scope(repo.ID)
+	sc.scalafmt = eff.Client == model.ClientScalafmtDynamic
 	if cred, _ := c.settings.repoCredentials(eff, sc, u, declared); cred.sends() {
 		return true
 	}
-	// Ivy over the JDK answers a 401 with the entry for its realm.
-	if c.ivyJDK(eff) {
-		if _, _, realms := c.settings.ivyFor(u, ""); len(realms) > 0 {
-			return true
-		}
+	// Ivy over the JDK answers a 401 with the entry for its realm, and
+	// after a redirect the entry of the host that asks: an entry for any
+	// host may go (#80).
+	if c.ivyJDK(eff) && c.settings.ivyEntries() {
+		return true
 	}
 	// A tool's coursier picks its entries for the URL that asks, also
-	// those for a realm (autoFor): whether a realm's entry goes depends on
-	// the challenge, which only the lookup sees; a lookup that found
-	// nothing without sending any credentials says so (Versions). For other
-	// tools, coursier's entries with a realm answer the challenge that names
-	// it.
+	// those for a realm (autoFor), and after a redirect those of the new
+	// host (coursierHops): whether one goes depends on the challenges and
+	// redirects, which only the lookup sees, so an entry for any host
+	// counts; a lookup that found nothing without sending any credentials
+	// says so (Versions) (#80). For other tools, coursier's entries with a
+	// realm answer the challenge that names it.
 	if c.coursierLoop(eff) {
-		for _, cc := range c.settings.autoCredentials(sc) {
-			if cc.matches(u) {
-				return true
-			}
+		if slices.ContainsFunc(c.settings.autoCredentials(sc), coursierCredential.usable) {
+			return true
 		}
 	} else if !c.settings.noMavenSettings(eff) {
 		var entries []coursierCredential
@@ -709,6 +711,14 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 			if (cc.realm != "" || c.settings.coursierHeld) && cc.matches(u) {
 				return true
 			}
+		}
+		// After a redirect to another host, coursier's entry without a
+		// realm for the new location goes (CheckRedirect): one for any
+		// host may (#80).
+		if !c.settings.coursierHeld && !sc.mixed && slices.ContainsFunc(c.settings.coursier, func(cc coursierCredential) bool {
+			return cc.realm == "" && cc.username != ""
+		}) {
+			return true
 		}
 	}
 	w := c.wire.forRepository(eff)
@@ -959,6 +969,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if !ok {
 		sc = c.settings.scope(repo.ID)
 	}
+	sc.scalafmt = repo.Client == model.ClientScalafmtDynamic
 	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
@@ -1198,6 +1209,9 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	// What the tool cannot send either.
 	replaced := w.replaced(cred, c.http2(u))
 	hint = c.settings.authHint(resp.StatusCode, repo.ID, u, cred, note)
+	if why := c.settings.sbtPortNote(repo, u); why != "" && hint != "" && note == "" && !cred.sends() {
+		hint = strings.TrimSuffix(hint, ")") + "; " + why + ")"
+	}
 	if hint != "" && note == "" && len(replaced) > 0 {
 		// The build fails the same way.
 		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))
@@ -1233,11 +1247,12 @@ type hopsKey struct{}
 
 // coursierLoop reports whether the tool reads repository repo with
 // coursier's own requests (CacheUrl): a tool that resolves with coursier,
-// and sbt for a repository it does not read through Ivy; not
-// sbt-scalafmt's scalafmt-dynamic, whose credentials are keyed to its
-// repositories.
+// and sbt for a repository it does not read through Ivy, also with
+// sbt-scalafmt's scalafmt-dynamic, which sends the credentials keyed to
+// its repository first and picks coursier's own at each hop (#80).
 func (c *Client) coursierLoop(repo model.Repository) bool {
-	return (c.settings.coursierHeld || c.settings.tool == "sbt") && repo.Client == ""
+	return (c.settings.coursierHeld || c.settings.tool == "sbt") && repo.Client == "" ||
+		c.settings.tool == "sbt" && repo.Client == model.ClientScalafmtDynamic
 }
 
 // maxCoursierHops is coursier's default maxRedirections, which counts the
@@ -1264,9 +1279,13 @@ const maxCoursierHops = 20
 // So each host of a redirect chain gets its own entry, and one realm of a
 // host with several gets its own. Observed with scala-cli 1.20.0 and Mill
 // 1.4.1 (COURSIER_CREDENTIALS) and sbt 1.11.7 and 2.1.3 (sbt's
-// credentials) against a logging repository (#53).
+// credentials) against a logging repository (#53). coursier before 2.1.26
+// (oldHops) sends one more request without credentials before an entry
+// it picks at a 4xx, and one when a 4xx names a realm it had not seen and
+// it has nothing to send (#80).
 func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
 	ctx = context.WithValue(ctx, hopsKey{}, true)
+	old := c.settings.oldHops(sc)
 	if !auth.sends() {
 		auth, _ = c.settings.autoFor(u, "", sc)
 	}
@@ -1299,14 +1318,24 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 		}
 		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		next := auth
-		if !next.sends() {
+		picked := !next.sends()
+		if picked {
 			next, _ = c.settings.autoFor(u, asked, sc)
 		}
-		next.optional = false
+		// coursier before 2.1.26 holds back the entry it picks here for
+		// one more request (oldHops).
+		if !picked || !old {
+			next.optional = false
+		}
 		// coursier's nothingLeftToTry: the same credentials as before, which
 		// the repository has already seen with its realm.
 		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
 		stop := same && (!auth.sends() || !named || realmKnown && realm == asked)
+		if old && same && !auth.sends() && named && (!realmKnown || realm != asked) {
+			// coursier before 2.1.26 asks once more without credentials
+			// when a 4xx names a realm it had not seen.
+			stop = false
+		}
 		if !stop && hops >= maxCoursierHops {
 			// coursier's maxRedirections counts these retries too.
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))

@@ -186,7 +186,9 @@ func TestPOMCachePerClient(t *testing.T) {
 		fmt.Fprint(w, pom)
 	}))
 	t.Cleanup(srv.Close)
-	cred := model.Credential{Host: strings.TrimPrefix(srv.URL, "http://"), Username: wireUser, Password: wirePass, Source: "src"}
+	// sbt 1.11.7 matches its credentials by host name alone (#80).
+	host, _, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	cred := model.Credential{Host: host, Username: wireUser, Password: wirePass, Source: "src"}
 	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
 	ivy := model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}
 	if _, err := c.Relocation(t.Context(), ivy, "g", "a", "1"); err == nil || !strings.Contains(err.Error(), "401") {

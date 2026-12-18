@@ -24,6 +24,11 @@ type coursierCredential struct {
 	auto               bool // false: never matched by host
 	passOnRedirect     bool
 	source             string
+	// written is the host as the entry gives it; hostOnly says that the
+	// tool's coursier compares it, whole, with the URL's host (before
+	// 2.1.27), so a port or a scheme in it never matches.
+	written  string
+	hostOnly bool
 }
 
 // coursierHost splits [scheme://]host[:port][/] as coursier does; other
@@ -31,7 +36,7 @@ type coursierCredential struct {
 var coursierHost = regexp.MustCompile(`^(?:([a-zA-Z][a-zA-Z0-9+.-]*)://)?(\[[^\]/]*\]|[^:/\[\]]*)(?::([0-9]+))?/?$`)
 
 func newCoursierCredential(host, user, pass, source string) coursierCredential {
-	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, source: source}
+	c := coursierCredential{username: user, password: pass, httpsOnly: true, auto: true, source: source, written: host}
 	if m := coursierHost.FindStringSubmatch(host); m != nil {
 		c.scheme, c.host, c.port = strings.ToLower(m[1]), m[2], m[3]
 	} else {
@@ -39,6 +44,16 @@ func newCoursierCredential(host, user, pass, source string) coursierCredential {
 	}
 	c.host = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(c.host, "["), "]"))
 	return c
+}
+
+// usable reports whether the credential matches some URL: one with a
+// user, picked by host, whose host, compared as written (hostOnly), is a
+// host name or an IPv6 address in brackets, not host:port or a URL.
+func (c coursierCredential) usable() bool {
+	if !c.auto || c.username == "" {
+		return false
+	}
+	return !c.hostOnly || !strings.Contains(c.written, "/") && (!strings.Contains(c.written, ":") || strings.HasPrefix(c.written, "["))
 }
 
 func defaultPort(scheme string) string {
@@ -53,12 +68,27 @@ func defaultPort(scheme string) string {
 
 // matches reports whether the credential may be sent to u: a bare host
 // matches HTTPS on any port (and HTTP when https-only is false); a host with
-// a scheme matches only that scheme and port, ignoring https-only.
+// a scheme matches only that scheme and port, ignoring https-only. With
+// hostOnly, the host as written must be the URL's host (java.net.URI's
+// getHost, IPv6 in brackets), on any port, over HTTPS or, when https-only
+// is false, HTTP (DirectCredentials.matches before coursier 2.1.27, from
+// the bytecode of 2.1.24 to 2.1.26 and of the coursier in sbt 1.13.1 and
+// 2.1.0; observed with sbt 1.13.1 and 2.1.0, which never send an entry
+// for 127.0.0.1:<port>, and 1.13.2 and 2.1.1, which do) (#80).
 func (c coursierCredential) matches(u *url.URL) bool {
 	if !c.auto || c.username == "" {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
+	if c.hostOnly {
+		host := u.Hostname()
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		// That coursier compares the host as written, case included; sbt's
+		// exporter gives it in lower case, so jvmup ignores case.
+		return (scheme == "https" || scheme == "http" && !c.httpsOnly) && strings.EqualFold(c.written, host)
+	}
 	switch {
 	case c.scheme != "" && scheme != c.scheme:
 		return false
@@ -241,6 +271,10 @@ func parseCoursierProperties(text, source string) ([]coursierCredential, []strin
 // coursierInline is coursier's CredentialsParser line: host[(realm)] user:password,
 // where host may carry a scheme and a port.
 var coursierInline = regexp.MustCompile(`^((?:[a-zA-Z][a-zA-Z0-9+.-]*://)?[a-zA-Z0-9.-]*(?::[0-9]+)?)(\(.*\))?[ ]+([^ :][^:]*):(.*)$`)
+
+// coursierOldInlineHost is the host of an inline COURSIER_CREDENTIALS line
+// for coursier 2.1.24 (scalafmt-dynamic): no scheme and no port.
+var coursierOldInlineHost = regexp.MustCompile(`^[a-zA-Z0-9.-]*$`)
 
 // parseCoursierInline parses inline COURSIER_CREDENTIALS. As in coursier, one
 // malformed line makes the whole value ignored.

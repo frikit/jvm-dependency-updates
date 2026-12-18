@@ -123,13 +123,19 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			// One request for the metadata; for sbt, which sends no
-			// userinfo, one without Authorization.
+			// userinfo, two without Authorization: sbt 1.11.7's coursier
+			// asks once more when the 401 names a realm it had not seen
+			// (#80).
 			got, asked := seen["/m2/org/e2e/lib/maven-metadata.xml"]
 			if !asked {
 				t.Fatalf("the metadata was not asked for; requests %q", seen)
 			}
-			if !slices.Equal(got, []string{tc.want}) {
-				t.Errorf("Authorization %q, want %q", got, []string{tc.want})
+			want := []string{tc.want}
+			if tc.tool == "sbt" {
+				want = []string{"", ""}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("Authorization %q, want %q", got, want)
 			}
 		})
 	}

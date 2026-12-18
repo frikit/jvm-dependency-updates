@@ -6,6 +6,37 @@ change behaviour.
 
 ## Unreleased
 
+## 0.35.0 — 2026-12-18
+
+### Changed
+
+- sbt: a credential written as `host:port` is sent only by sbt 1.13.2
+  and later and sbt 2.1.1 and later, whose coursier matches the host and
+  port. Older sbt compares the host as written with the URL's host, on
+  any port, so `repo.example:8443` never matches; sbt's Ivy never takes
+  `host:port` either. The same holds for such an entry in a credentials
+  file of `~/.sbt`. A 401 now says why such an entry was not sent
+  (observed with sbt 1.13.1, 1.13.2, 2.1.0 and 2.1.1) (#80).
+- sbt before 1.13.2 and sbt 2 before 2.0.10 (coursier before 2.1.26):
+  jvmup sends the extra request without credentials that their coursier
+  sends when a 4xx names a realm it had not seen, before the entry for
+  that realm and before giving up (#80).
+- `jvmup check --model`: a repository that lost the credential
+  parameters of its URL and has no credentials of its own, but redirects
+  to a host the tool has an entry for (also coursier's entries without a
+  realm, which Maven and other tools send after a redirect), no longer
+  leaves what it lacks unchecked up front. The lookup decides: missing when the entry went,
+  unchecked when nothing was sent (#80).
+
+### Fixed
+
+- sbt-scalafmt before 2.6: the scalafmt lookup now sends coursier's own
+  credentials (`COURSIER_CREDENTIALS`, `credentials.properties`) as
+  scalafmt-dynamic's coursier does: after a 4xx, and at the host a
+  redirect leads to, matched by host as written and over HTTP too. An
+  inline line with a scheme or a port makes it ignore the whole value.
+  Before, they were never sent (observed with sbt-scalafmt 2.5.6) (#80).
+
 ## 0.34.1 — 2026-12-18
 
 ### Fixed

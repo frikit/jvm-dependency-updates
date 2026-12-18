@@ -68,8 +68,12 @@ func TestHeldCredentials(t *testing.T) {
 		{"sbt 1.11.7: sent after a 429", "sbt", "1.11.7", sbtCred(""), "", 429, []string{"", auth}},
 		{"sbt 1.11.7: sent after a 404", "sbt", "1.11.7", sbtCred(""), "", 404, []string{"", auth}},
 		{"sbt 1.11.7: a realm waits for its challenge", "sbt", "1.11.7", sbtCred("Realm"), "", 408, []string{""}},
-		{"sbt 1.11.7: the realm's challenge", "sbt", "1.11.7", sbtCred("Realm"), "", 401, []string{"", auth}},
-		{"sbt 1.11.7: another realm's challenge", "sbt", "1.11.7", sbtCred("Other"), "", 401, []string{""}},
+		// coursier 2.1.23 asks once more without them when the realm is
+		// new to it (#80).
+		{"sbt 1.11.7: the realm's challenge", "sbt", "1.11.7", sbtCred("Realm"), "", 401, []string{"", "", auth}},
+		{"sbt 1.11.7: another realm's challenge", "sbt", "1.11.7", sbtCred("Other"), "", 401, []string{"", ""}},
+		{"sbt 2.1.3: the realm's challenge", "sbt", "2.1.3", sbtCred("Realm"), "", 401, []string{"", auth}},
+		{"sbt 2.1.3: another realm's challenge", "sbt", "2.1.3", sbtCred("Other"), "", 401, []string{""}},
 		{"sbt 2.1.3: a 408 is retried without them", "sbt", "2.1.3", sbtCred(""), "", 408, []string{"", "", "", "", ""}},
 		{"sbt 2.1.3: sent after a 401", "sbt", "2.1.3", sbtCred(""), "", 401, []string{"", auth}},
 		{"scala-cli 1.19.0: coursier's, after a 404", "scala-cli", "1.19.0", nil, "127.0.0.1 u:p", 404, []string{"", auth}},
