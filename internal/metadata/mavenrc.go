@@ -155,11 +155,20 @@ func shellMaybeSet(line string) []string {
 			continue
 		}
 		for _, a := range fields[i+1:] {
-			if strings.ContainsAny(a, ";|&<>") || a == "in" || a == "do" {
+			if a == "in" || a == "do" {
 				break
 			}
-			if shellName(a) {
-				out = append(out, a)
+			// read P; ..., read -r P<file: the name before a separator or
+			// a redirection is the last.
+			n, _, cut := strings.Cut(a, ";")
+			if k := strings.IndexAny(n, "|&<>"); k >= 0 {
+				n, cut = n[:k], true
+			}
+			if shellName(n) {
+				out = append(out, n)
+			}
+			if cut {
+				break
 			}
 		}
 	}

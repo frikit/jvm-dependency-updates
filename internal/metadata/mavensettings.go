@@ -294,6 +294,11 @@ type mavenEval struct {
 	// config is the text of .mvn/jvm.config that the script adds to
 	// MAVEN_OPTS, "" without one.
 	config string
+	// doubtful are the variables (MAVEN_OPTS, MAVEN_DEBUG_OPTS, MAVEN_ARGS)
+	// whose text an rc file may set in a way jvmup does not read, as
+	// MAVEN_ARGS="-Dp=$P" after P=$(...): the eval may give any option in
+	// them a value jvmup does not know (#164).
+	doubtful map[string]bool
 }
 
 // evalScript reads the variables of the eval of the mvn script for the
@@ -311,6 +316,12 @@ func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 		st.doubtful = func(name string) bool { return e.rc.doubtful(name) && !scriptVariables[name] }
 	}
 	var m mavenEval
+	if e.rc != nil {
+		m.doubtful = map[string]bool{}
+		for _, name := range []string{"MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "MAVEN_ARGS"} {
+			m.doubtful[name] = e.rc.doubtful(name)
+		}
+	}
 	m.opts = st.eval(e.shellValue("MAVEN_OPTS"), dir)
 	if text, ok := jvmConfig(dir, e); ok {
 		m.config = text
@@ -422,7 +433,7 @@ func (m mavenEval) defines() []evalDefine {
 			if v.r.kept[i] {
 				return unquoted(v.r.args[i].raw), false
 			}
-			return v.r.args[i].value, !v.r.doubtful[i]
+			return v.r.args[i].value, !v.r.doubtful[i] && !m.doubtful[v.from]
 		}
 		for i := 0; i < len(v.r.args); i++ {
 			w, known := word(i)

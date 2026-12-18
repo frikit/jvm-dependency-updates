@@ -606,7 +606,8 @@ whose value the `eval` makes with what jvmup does not evaluate, such as a
 command substitution (`-Drepo.password=$(security find-generic-password -w
 -s repo)`), a positional parameter, a variable that such a word assigns, or
 one that an rc file sets in a way jvmup does not read (also after a sourced
-file), reaches Maven with a value jvmup does not know. jvmup masks the text as
+file, or in `MAVEN_ARGS="-Drepo.password=$P"`, which the rc file expands
+itself), reaches Maven with a value jvmup does not know. jvmup masks the text as
 written, not that value, so Maven's output, or a build that prints the
 property, may show it. jvmup warns for each such option, naming the option
 and the variable, never the word; an option whose name jvmup cannot

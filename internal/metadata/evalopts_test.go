@@ -282,6 +282,10 @@ func TestMavenUnmaskedSecretsRCVariables(t *testing.T) {
 		{name: "export with backquotes", version: "4.0.0-rc-5", rc: "export P=`cat ~/pw`\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
 		{name: "a sourced file", version: "4.0.0-rc-5", rc: ". ~/.secrets\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS"},
 		{name: "a variable made from one", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nQ=\"x$P\"\nMAVEN_ARGS='-Drepo.password=$Q'\n", from: "MAVEN_ARGS"},
+		{name: "double quotes", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nMAVEN_ARGS=\"-Drepo.password=$P\"\n", from: "MAVEN_ARGS"},
+		{name: "double quotes in MAVEN_OPTS", version: "4.0.0-rc-4", rc: "P=$(printf dummy-164)\nMAVEN_OPTS=\"-Drepo.password=$P\"\n", from: "MAVEN_OPTS"},
+		{name: "double quotes after a sourced file", version: "4.0.0-rc-5", rc: ". ~/.secrets\nMAVEN_ARGS=\"-Drepo.password=$P\"\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS"},
+		{name: "read before a separator", version: "4.0.0-rc-5", rc: "read -r P< ~/pw; true\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
 		{name: "a sourced file, then set", version: "4.0.0-rc-5", rc: ". ~/.secrets\nP=dummy-164\nMAVEN_ARGS='-Drepo.password=$P'\n"},
 		{name: "set again", version: "4.0.0-rc-5", rc: "P=$(printf a)\nP=dummy-164\nMAVEN_ARGS='-Drepo.password=$P'\n"},
 		{name: "Maven 3", version: "3.9.9", rc: "P=$(printf dummy-164)\nMAVEN_ARGS='-Drepo.password=$P'\n"},
@@ -376,6 +380,21 @@ func TestMavenJVMOptionsOrder(t *testing.T) {
 		}
 		if got := readMavenInvocation(dir, tc.env).JVMProperties["https.proxyHost"]; got != tc.want {
 			t.Errorf("%s (wrapper %v): invocation %q", tc.env.version, tc.env.config, got)
+		}
+	}
+}
+
+func TestShellMaybeSet(t *testing.T) {
+	for line, want := range map[string]string{
+		"read P; echo":                  "P",
+		"while read -r P Q; do :; done": "P Q",
+		"read -r P<file":                "P",
+		"export A=1 B":                  "A B",
+		"x=$(cmd) && ${Y:=z}":           "x Y",
+		"for i in a b; do :; done":      "i",
+	} {
+		if got := strings.Join(shellMaybeSet(line), " "); got != want {
+			t.Errorf("%s: %q, want %q", line, got, want)
 		}
 	}
 }
