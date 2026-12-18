@@ -120,7 +120,11 @@ order:
    a `-D` option or an environment variable of the same name
    (`-Dversion=...`, `version=... mvn`) wins over these, so such a
    placeholder stays unresolved (an environment variable not on Windows,
-   where Maven keeps their names in upper case).
+   where Maven keeps their names in upper case). An environment variable
+   exported empty (`version= mvn`) counts too, as Maven then fills an
+   empty value, and so does one that `~/.mavenrc` or a system `mavenrc`
+   exports (`export version=...`); one it assigns without `export` does
+   not reach Maven.
 
 So, as in Maven, a property of the same name wins over an unprefixed
 `${version}` or `${parent.groupId}`, but not over `${project.version}`. In a
@@ -164,10 +168,11 @@ properties of the POM and its parents, then `groupId`, `artifactId` and
 `parent.artifactId`, the packaging or `pom.parent.*`, and no system property
 or environment variable.
 
-Bazel's `maven` resolver reads POMs with Maven's own model builder (3.9.10
-in rules_jvm_external 6.9) and keeps Maven's rules, without a system
-property: `jvmup` does not know those of the resolver's JVM. So do Ant's
-Ivy and the build tools whose rules `jvmup` has not checked.
+Bazel's `maven` resolver reads POMs with Maven's own model builder (3.9.6
+in rules_jvm_external 6.1, 3.9.10 in 6.9 to 7.3) and keeps Maven's rules,
+without a system property: `jvmup` does not know those of the resolver's
+JVM. It sees no environment variable. So do Ant's Ivy and the build tools
+whose rules `jvmup` has not checked.
 
 A parent's coordinates are requested as the POM writes them in Maven and
 coursier, `${...}` included. Gradle fills a placeholder there from the
@@ -217,11 +222,21 @@ hold.
   active; `<jdk>` against the build's Java version (a prefix such as `21`,
   a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
   runs there too); `<property>` against the system properties above and
-  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (from Maven 3.9,
-  `packaging` is the POM's packaging, `jar` when it declares none), and with
-  Maven 4 also against the POM's own and inherited properties. A `<file>` condition
-  never holds with Maven 3.10 and later; with older versions it is not
-  decided.
+  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (with Maven 3.9
+  and 4, `packaging` is the packaging of the requested POM, also in its
+  parents' profiles, `jar` when it declares none; Maven 3.10 sets no
+  `packaging`), and with Maven 4 also against the POM's own and inherited
+  properties. `env.NAME` is the environment variable `NAME`: one exported
+  empty is set, so `<value>!</value>` does not hold for it. A `<file>`
+  condition never holds with Maven 3.10 and later; with older versions it
+  is not decided.
+* **Bazel's `maven` resolver** (rules_jvm_external 6.1 and later): Maven
+  3.9's rules, with the system properties of the resolver's JVM, which
+  `jvmup` does not know, and no user property but the requested POM's
+  `packaging`. So `<activeByDefault>`, `packaging` and a profile with no
+  condition Maven knows are decided; `<jdk>`, `<os>`, `<file>` and any
+  other `<property>` are not. Read in the sources of rules_jvm_external
+  and Maven 3.9.10, not checked against a Bazel run.
 * **coursier**: `<activeByDefault>`, whatever the other profiles; `<jdk>`
   and `<os>` against the Java version and system `jvmup` cannot know for
   coursier, so not decided; `<property>` against the POM's coordinates
@@ -235,8 +250,9 @@ hold.
 
 When `jvmup` cannot decide whether a profile is active (a property it does
 not know, a `<jdk>` or `<os>` for coursier, a Maven version it does not
-know, Bazel's `maven` resolver and the other tools above), a placeholder
-that profile could set stays unresolved.
+know, a system property of Bazel's `maven` resolver, Ant's Ivy and tools
+whose rules it has not checked), a placeholder that profile could set
+stays unresolved.
 
 A field the relocation omits, or one with a placeholder that cannot be
 resolved or that grows past 4096 bytes, keeps the original value. A
