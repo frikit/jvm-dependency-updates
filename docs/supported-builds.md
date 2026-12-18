@@ -375,7 +375,11 @@ jvmup reads the POM files itself. It never downloads anything for this.
   profiles; the POMs' properties and their parents'; the system properties
   (`-D` from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`,
   `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` and `_JAVA_OPTIONS`, `user.home`,
-  `java.version`, `maven.version`); and `env.*`. A POM from the local
+  `java.version`, `maven.version`); and `env.*`. Maven 3.9 and 3.10 take
+  the project's packaging for `${packaging}`, over a property of that
+  name, unless `-D` sets one (Maven 3.8 and 4 take the property; with the
+  Maven version not known, a property that differs leaves it
+  unresolved; checked with Maven 3.8.8 to 4.0.0-rc-7). A POM from the local
   repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
   `revision`, `sha1` and `changelist` from outside its own properties.
   Maven 3.9 and later read `.mvn/maven.config` one option per line; for an
@@ -391,7 +395,11 @@ jvmup reads the POM files itself. It never downloads anything for this.
   profile of the same POM is active), `<jdk>` (a prefix, `!` or a range),
   `<os>` (family, name, arch and version, `!` and `regex:`), `<property>`
   (name, `!name`, value and `!value`, from the user and system properties;
-  `env.X` names an environment variable) and `<file>` (`<exists>` and
+  `env.X` names an environment variable; Maven 3.9 and later add the
+  project's packaging to the user properties when `-D` sets none, also for
+  its parents' and the `settings.xml` profiles, and Maven 3.8 does not:
+  with the Maven version not known, a profile that depends on it is taken
+  as inactive with a warning) and `<file>` (`<exists>` and
   `<missing>`, with `${basedir}` or `${project.basedir}`, relative to the
   project's directory). Every condition of a profile must hold. Profiles
   in `settings.xml` (`<activeProfiles>` or their activation) add their
