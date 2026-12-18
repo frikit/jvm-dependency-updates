@@ -536,7 +536,10 @@ type retrier struct {
 	// forRepo, when set, is the policy for the repository with that ID
 	// and URL (Maven reads its retry settings per repository ID;
 	// rules_jvm_external's maven resolver names a repository by its URL).
-	forRepo func(id, url string) *retryPolicy
+	// query says that the repository's URL had a query, also one of
+	// credential parameters only, which the model keeps apart
+	// (model.Repository.QueryCredentials).
+	forRepo func(id, url string, query bool) *retryPolicy
 	// noIvy: a repository read through Ivy is asked once (withIvy).
 	noIvy  bool
 	sleep  func(ctx context.Context, d time.Duration) error
@@ -586,7 +589,8 @@ func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	if r.forRepo != nil {
 		id, _ := ctx.Value(repoIDKey{}).(string)
 		u, _ := ctx.Value(repoURLKey{}).(string)
-		return r.forRepo(id, u)
+		q, _ := ctx.Value(repoQueryKey{}).(bool)
+		return r.forRepo(id, u, q)
 	}
 	return r.policy
 }

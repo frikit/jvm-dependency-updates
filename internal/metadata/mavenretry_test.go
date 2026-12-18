@@ -1246,7 +1246,7 @@ func TestMavenTransportForURL(t *testing.T) {
 		{"3.10", "3.10.3", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil).forURL(tc.url)
+			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil).forURL(tc.url, false)
 			if got.kind != tc.kind {
 				t.Errorf("kind %d, want %d", got.kind, tc.kind)
 			}
@@ -1293,6 +1293,7 @@ func TestMavenTransportPerRepository(t *testing.T) {
 	}{
 		{"plain", srv.URL + "/m2/", "", []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic}},
 		{"a query", srv.URL + "/m2?x=1", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
+		{"an empty query", srv.URL + "/m2?", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
 		{"a mirror with a query", srv.URL + "/m2/", srv.URL + "/mirror?x=1", []string{"/mirror/g/a/maven-metadata.xml " + basic}},
 		{"a plain mirror", srv.URL + "/m2?x=1", srv.URL + "/mirror/", []string{"/mirror/g/a/maven-metadata.xml ", "/mirror/g/a/maven-metadata.xml " + basic}},
 	} {
@@ -1322,7 +1323,57 @@ func TestMavenTransportPerRepository(t *testing.T) {
 	// once, the native one again.
 	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)
 	again := func(p *retryPolicy) bool { return p.kind(http.StatusServiceUnavailable) != final }
-	if jdk, native := pol.forRepo("corp", srv.URL+"/m2/"), pol.forRepo("corp", srv.URL+"/m2?x=1"); again(jdk) || !again(native) {
+	if jdk, native := pol.forRepo("corp", srv.URL+"/m2/", false), pol.forRepo("corp", srv.URL+"/m2?x=1", false); again(jdk) || !again(native) {
 		t.Errorf("a 503 asked again: JDK %v, native %v", again(jdk), again(native))
+	}
+}
+
+// A URL whose query is credential parameters only keeps them apart
+// (model.Repository.QueryCredentials, extract.MoveUserinfo); Maven 4.0.0-rc-5
+// still reads it with the native transport, which leaves the query out,
+// for metadata and POMs alike (#139).
+func TestMavenTransportQueryCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	unsetRepoEnv(t, "qc")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("cu:cp"))
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI()+" "+auth)
+		mu.Unlock()
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			fmt.Fprint(w, `<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>`)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>qc</id><username>cu</username><password>cp</password></server></servers></settings>`})
+	repo := model.Repository{ID: "qc", URL: srv.URL + "/m2", QueryCredentials: "access_token"}
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
+		Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "qc", FromURL: srv.URL + "/m2", Query: "access_token=t"}}}})
+	if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil {
+		t.Error(err)
+	}
+	if _, err := c.MavenPrerequisite(t.Context(), repo, "g", "a", "1"); err != nil {
+		t.Error(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"/m2/g/a/maven-metadata.xml " + basic, "/m2/g/a/1/a-1.pom " + basic}; !slices.Equal(seen, want) {
+		t.Errorf("the server saw %q, want %q", seen, want)
+	}
+	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)
+	if p := pol.forRepo("qc", repo.URL, true); p.kind(http.StatusServiceUnavailable) == final {
+		t.Error("the JDK transport's retries for a URL with credential parameters")
 	}
 }

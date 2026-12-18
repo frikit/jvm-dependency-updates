@@ -100,7 +100,7 @@ func resolverRetrier(tool string) *retrier {
 		p.tool = name
 		return p
 	}
-	return &retrier{policy: policy(""), forRepo: func(id, _ string) *retryPolicy { return policy(id) }, noIvy: true,
+	return &retrier{policy: policy(""), forRepo: func(id, _ string, _ bool) *retryPolicy { return policy(id) }, noIvy: true,
 		sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
 
@@ -145,7 +145,7 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 		props[k] = p.value
 	}
 	var p *retryPolicy
-	var forRepo func(id, url string) *retryPolicy
+	var forRepo func(id, url string, query bool) *retryPolicy
 	switch {
 	case b.resolver == "gradle":
 		gradle := "9.5.0"
@@ -156,7 +156,7 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 	case b.before("7.1"):
 		t := mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}
 		p = mavenTransportPolicy(t, props, nil, "")
-		forRepo = func(_, url string) *retryPolicy { return mavenTransportPolicy(t, props, nil, url) }
+		forRepo = func(_, url string, _ bool) *retryPolicy { return mavenTransportPolicy(t, props, nil, url) }
 	default:
 		p = rjeDownloaderPolicy(name+"'s maven resolver", props)
 	}

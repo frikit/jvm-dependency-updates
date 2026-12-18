@@ -1709,6 +1709,10 @@ type repoIDKey struct{}
 // the build declares it (model.Repository.URL).
 type repoURLKey struct{}
 
+// repoQueryKey marks a request's context when its repository's URL had
+// credential parameters in its query (model.Repository.QueryCredentials).
+type repoQueryKey struct{}
+
 // route picks the proxies for u as the build tool's JVM would. Without an
 // HTTP proxy, or under Gradle (whose HTTP client opens plain sockets) also
 // with one, the connection goes through the socket's SOCKS proxy unless

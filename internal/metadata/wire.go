@@ -186,7 +186,8 @@ func (w wire) under(u *url.URL, query string, dir bool, parts ...string) *url.UR
 		return v
 	}
 	if w.query == queryDropped {
-		v.RawQuery = ""
+		// An empty query (m2?) goes too.
+		v.RawQuery, v.ForceQuery = "", false
 	}
 	if dir {
 		v.Path = strings.TrimRight(v.Path, "/") + "/"
@@ -553,7 +554,7 @@ func (w wire) forRepo(id string) wire {
 // after a 401 (observed with Ivy 2.6.0 over the JDK 21 and over HttpClient
 // 4.5.14) (#151).
 func (w wire) forRepository(repo model.Repository) wire {
-	if w.mavenQuery != nil && strings.ContainsAny(repo.URL, "?#") {
+	if w.mavenQuery != nil && (repo.QueryCredentials != "" || strings.ContainsAny(repo.URL, "?#")) {
 		w = *w.mavenQuery
 	}
 	w = w.forRepo(repo.ID)

@@ -83,9 +83,11 @@ import (
 // (mavenWagonKey).
 func mavenRetrier(t mavenTransport, props, wagon map[string]string) *retrier {
 	return &retrier{
-		policy:  mavenTransportPolicy(t, props, wagon, ""),
-		forRepo: func(id, url string) *retryPolicy { return mavenTransportPolicy(t.forURL(url), props, wagon, id) },
-		sleep:   retrySleep, now: retryNow, jitter: retryJitter,
+		policy: mavenTransportPolicy(t, props, wagon, ""),
+		forRepo: func(id, url string, query bool) *retryPolicy {
+			return mavenTransportPolicy(t.forURL(url, query), props, wagon, id)
+		},
+		sleep: retrySleep, now: retryNow, jitter: retryJitter,
 	}
 }
 
@@ -136,8 +138,11 @@ type mavenTransport struct {
 // Maven reads that repository with the next transport, the others with
 // the JDK one (observed with rc-5 through mvn -X: "Using transporter
 // ApacheTransporter" for http://host/m2?x=1 and http://host/m2#f) (#139).
-func (t mavenTransport) forURL(url string) mavenTransport {
-	if t.query != nil && strings.ContainsAny(url, "?#") {
+//
+// query says that the URL had a query the model keeps apart: one of
+// credential parameters only (model.Repository.QueryCredentials).
+func (t mavenTransport) forURL(url string, query bool) mavenTransport {
+	if t.query != nil && (query || strings.ContainsAny(url, "?#")) {
 		return *t.query
 	}
 	return t
