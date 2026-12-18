@@ -585,6 +585,11 @@ func TestDocumentMarkersAndExplicitValues(t *testing.T) {
 		{name: "document end in a quoted scalar", in: "a: \"b\n... x\"\n", want: "error: content after document end"},
 		{name: "document end in a flow collection", in: "[a,\n... x]\n", want: "error: content after document end"},
 		{name: "dots in a quoted scalar", in: "a: \"b\n...x\"\n", want: `{a@1="b ...x"@1}`},
+		{name: "document end before a comment-like line in a quoted scalar", in: "a: \"b\n... # c\"\n", want: "error: a document end marker inside a quoted scalar"},
+		{name: "document end before a comment line in a quoted scalar", in: "a: \"b\n...\n# c\"\n", want: "error: a document end marker inside a quoted scalar"},
+		{name: "document end in a quoted list item", in: "- 'b\n...\n#'\n", want: "error: a document end marker inside a quoted scalar"},
+		{name: "document end in a quoted scalar in a flow list", in: "[\"b\n... # c\"]\n", want: "error: a document end marker inside a quoted scalar"},
+		{name: "document end in a quoted explicit key", in: "? \"a\n... # b\" c\n", want: "error: a document end marker inside a quoted scalar"},
 		{name: "dots on the document start line", in: "--- ...\n", want: "...@1"},
 		{name: "two document ends", in: "a\n...\n...\n", want: "a@1"},
 		// snakeyaml-engine ends a plain scalar at a line that starts with
@@ -636,6 +641,23 @@ func TestDocumentMarkersAndExplicitValues(t *testing.T) {
 		{name: "map after a quoted key", in: "? 'a'\n  b: c\n", want: "error: unexpected indentation"},
 		{name: "explicit value after a value", in: "? 'a'\n  b\n: c\n", lib: "error: unexpected indentation", plain: "error: expected a key before ':'"},
 		{name: "flow collection on a quoted key's line", in: "? 'a' [b]\n", want: "error: unexpected text after quoted scalar"},
+		// A '#' in a second quoted scalar on an explicit key's line is
+		// text, and a block scalar after a quoted key over lines starts on
+		// the line that closes the key, also where that looks like a
+		// comment line (checked with snakeyaml-engine 3.2).
+		{name: "comment sign in a quoted value", in: "? 'a' 'b #c'\n# the users'\nx: y\n", lib: "error: unexpected text after quoted scalar", plain: `{a@1="b #c"@1 x@3=y@3}`},
+		{name: "comment sign in a quoted value in a list", in: "- ? 'a' 'b #c'\n  # the users'\n  x: y\n", lib: "error: unexpected text after quoted scalar", plain: `[{a@1="b #c"@1 x@3=y@3}@1]`},
+		{name: "comment sign in a double-quoted value", in: "? \"a\" \"b #c\"\n# say \"\nx: y\n", lib: "error: unexpected text after quoted scalar", plain: `{a@1="b #c"@1 x@3=y@3}`},
+		{name: "scalar after a quoted value", in: "? 'a' 'b #c'\n  d'\n", lib: "error: unexpected text after quoted scalar", plain: "error: unexpected indentation"},
+		{name: "comment after a quoted value", in: "? 'a' 'b #c' # d\n", lib: "error: unexpected text after quoted scalar", plain: `{a@1="b #c"@1}`},
+		{name: "comment right after a quoted value", in: "? 'a' 'b'#c\n", lib: "error: unexpected text after quoted scalar", plain: `{a@1="b"@1}`},
+		{name: "quoted value over lines with a comment sign", in: "? 'a' 'b #c\n  d'\n", lib: "error: unexpected text after quoted scalar", plain: `{a@1="b #c d"@1}`},
+		{name: "block scalar after a key closed on a comment-like line", in: "? \"a\n  # b\" |\n  x\n", lib: "error: unexpected text after quoted scalar", plain: `{a # b@1="x\n"@2}`},
+		{name: "folded scalar after a key closed on a comment-like line", in: "? 'a\n  # b' >-\n  x\n  y\n", lib: "error: unexpected text after quoted scalar", plain: `{a # b@1="x y"@2}`},
+		{name: "block scalar after a key closed on a comment-like line in a list", in: "- ? \"a\n    # b\" |\n    x\n", lib: "error: unexpected text after quoted scalar", plain: `[{a # b@1="x\n"@2}@1]`},
+		{name: "quoted value after a key closed on a comment-like line", in: "? \"a\n  # b\" 'c\n  d'\n", lib: "error: unexpected text after quoted scalar", plain: `{a # b@1="c d"@2}`},
+		{name: "plain value over lines after a key closed on a comment-like line", in: "? \"a\n  # b\" c\n  e\n", lib: "error: unexpected text after quoted scalar", plain: "{a # b@1=c e@2}"},
+		{name: "comment after a value after a key over lines", in: "? \"a\n  b\" c # d\n  e\n", lib: "error: unexpected text after quoted scalar", plain: "error: text after a comment"},
 		// A flow collection where a block key starts is a key that is not a
 		// scalar; elsewhere a ':' after it is not valid YAML.
 		{name: "flow collection as a key in a list", in: "- [] : x\n", lib: "error: a map key that is not a scalar", plain: "error: complex keys are not supported"},
@@ -647,6 +669,11 @@ func TestDocumentMarkersAndExplicitValues(t *testing.T) {
 		{name: "key with an anchor", in: "&a x: y\n", want: "error: anchors are not supported"},
 		{name: "key with a tag", in: "- !t x:\n", want: "error: tags are not supported"},
 		{name: "alias key", in: "*a : y\n", want: "error: aliases are not supported"},
+		{name: "anchor and alias key", in: "a: 1\n&b *c : e\n", want: "error: anchors are not supported"},
+		// A line that starts with one and holds no key is no map entry.
+		{name: "alias where a key is expected", in: "a: 1\n*b\n", want: "error: expected a map key"},
+		{name: "anchor where a key is expected", in: "a: 1\n&b c\n", want: "error: expected a map key"},
+		{name: "tag where a key is expected", in: "a: 1\n!b\n", want: "error: expected a map key"},
 		// snakeyaml-engine fails where the first line of a block scalar
 		// that is not blank, or the end of the input, is less indented than
 		// a blank line before it, but not at column 0.

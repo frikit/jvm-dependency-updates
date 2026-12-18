@@ -92,6 +92,8 @@ func TestExpandValues(t *testing.T) {
 		"blockkey.yaml": "url:\n|-\n  https://a.example/m2\nrepos:\n- https://a.example/m2\n-\n|-\n  https://b.example/m2\n",
 		"colon.yaml":    "url: https://a.example/m2:\n\n  x\n",
 		"flowkey.yaml":  "- [https://a.example/m2]: x\n",
+		"alias.yaml":    "url: https://a.example/m2\n*b\n",
+		"inline.yaml":   "url: a: https://a.example/m2\n",
 	})
 	scalar := func(v string) string {
 		s, found, err := expandScalar(root, v, false)
@@ -126,6 +128,8 @@ func TestExpandValues(t *testing.T) {
 		"@nulls.txt:a":        "null",
 		"@blockkey.yaml:url":  "https://a.example/m2",
 		"@colon.yaml:url":     "error: Pants stops: @colon.yaml is not valid YAML",
+		"@alias.yaml:url":     "error: Pants stops: @alias.yaml is not valid YAML",
+		"@inline.yaml:url":    "error: Pants stops: @inline.yaml is not valid YAML",
 	} {
 		if got := scalar(in); got != want {
 			t.Errorf("scalar %s: %q, want %q", in, got, want)

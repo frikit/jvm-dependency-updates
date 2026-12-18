@@ -45,6 +45,7 @@ func FuzzParse(f *testing.F) {
 		"a:\n|\n x\n-\n>\n y\n? 'k' v\n? \"k\n z\" w\n",
 		"? a # c\n  b\n? c\n  \t d\n? |\n  e\n f\n- [] : x\n",
 		"a: b:\n\n  c\n  k: |\n     \n  d: 1\n&a x: y\n",
+		"? 'a' 'b #c'\n# d'\n? \"e\n  # f\" |\n  x\ng: \"h\n... # i\"\n*j\n",
 	} {
 		f.Add(s)
 	}

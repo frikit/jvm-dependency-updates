@@ -150,8 +150,16 @@ type parser struct {
 	// afterCol is the column after starts at, in characters, on a later
 	// line than the key's (quotedLines): snakeyaml-engine fails on a
 	// value there that is not deeper than the map.
+	// afterIdx is the source line after is on, afterCmt set when a comment
+	// ends it. head, -1 for none, is the source line explicitValue reads
+	// after from, which the scalar readers take as the line read last
+	// (cur), and headCmt is afterCmt for it.
 	after    string
 	afterCol int
+	afterIdx int
+	afterCmt bool
+	head     int
+	headCmt  bool
 	tabEnd   bool
 }
 
@@ -317,7 +325,7 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		}
 		lines = append(lines, line{num: num, idx: i, indent: indent, text: text, cmt: cmt, dir: dir})
 	}
-	p := &parser{raw: raws, nums: nums, brks: brks, lines: lines, dupes: o.DuplicateKeys, libyaml: o.LibYAML, tabs: tabs, docIdx: docIdx}
+	p := &parser{raw: raws, nums: nums, brks: brks, lines: lines, dupes: o.DuplicateKeys, libyaml: o.LibYAML, tabs: tabs, docIdx: docIdx, head: -1}
 	n := &Node{Kind: Scalar, Line: 1}
 	if len(lines) > 0 {
 		// The document's own scalar may go on at column 0.
@@ -427,6 +435,13 @@ node:
 			}
 			if k < len(s) && s[k] == ':' && (k+1 == len(s) || isBlank(s[k+1])) {
 				i = k + 1
+				continue node
+			}
+			if k > j && k < len(s) && (s[k] == '"' || s[k] == '\'') {
+				// A second quoted scalar, the value snakeyaml-engine takes
+				// after an explicit key ("? 'a' 'b #c'"): a '#' in it is
+				// text. Anywhere else it fails.
+				i = k
 				continue node
 			}
 			return plainCut(s, j)
@@ -713,11 +728,17 @@ func (p *parser) mapping(indent int) (*Node, error) {
 func (p *parser) explicitValue(indent int) (n *Node, ok bool, err error) {
 	if text := p.after; text != "" {
 		p.after = ""
-		prev := p.lines[p.pos-1]
-		if strings.IndexByte("[{&*!", text[0]) >= 0 || startsBlock(text) || p.afterCol <= indent {
-			return nil, false, &Error{prev.num, "unexpected text after quoted scalar"}
+		num := p.lines[p.pos-1].num
+		if p.afterCol != math.MaxInt {
+			// On the line that closes a quoted key over lines, which may
+			// look like a comment line and then is not in p.lines.
+			num, p.head, p.headCmt = p.nums[p.afterIdx], p.afterIdx, p.afterCmt
+			defer func() { p.head = -1 }()
 		}
-		n, err = p.value(prev.num, text, indent)
+		if strings.IndexByte("[{&*!", text[0]) >= 0 || startsBlock(text) || p.afterCol <= indent {
+			return nil, false, &Error{num, "unexpected text after quoted scalar"}
+		}
+		n, err = p.value(num, text, indent)
 		return n, err == nil, err
 	}
 	l := p.peek()
@@ -770,6 +791,15 @@ func (p *parser) tabbed(l *line) bool {
 	return !p.libyaml && !l.dir && l.indent > 0 && l.text[0] == '\t'
 }
 
+// cur returns the source line read last, and whether a comment ends it.
+func (p *parser) cur() (int, bool) {
+	if p.head >= 0 {
+		return p.head, p.headCmt
+	}
+	l := p.lines[p.pos-1]
+	return l.idx, l.cmt
+}
+
 // properties are the errors for a node that starts with an anchor, an
 // alias or a tag.
 var properties = map[byte]string{'&': "anchors are not supported", '*': "aliases are not supported", '!': "tags are not supported"}
@@ -795,8 +825,23 @@ func splitKey(text string) (key, rest string, ok bool, err error) {
 		return "", "", false, nil
 	}
 	if msg, ok := properties[text[0]]; ok {
-		// "&a x: y" is the key "x" with an anchor, not "&a x".
-		return "", "", false, errors.New(msg)
+		// "&a x: y" is the key "x" with an anchor, not "&a x", and "*a : y"
+		// has an alias as its key. Text that holds no key after them is no
+		// map entry: libyaml and snakeyaml-engine fail on it.
+		end := strings.IndexAny(text, " \t")
+		if end < 0 {
+			return "", "", false, nil
+		}
+		rest := strings.TrimLeft(text[end:], " \t")
+		if text[0] == '*' && emptyKey(rest) {
+			return "", "", false, errors.New(msg)
+		}
+		if text[0] != '*' {
+			if _, _, ok, err := splitKey(rest); ok || err != nil {
+				return "", "", false, errors.New(msg)
+			}
+		}
+		return "", "", false, nil
 	}
 	if explicit(text) {
 		return "", "", false, fmt.Errorf("complex keys are not supported")
@@ -889,8 +934,7 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	var b strings.Builder
 	b.WriteString(text)
 	// The scalar ends at a comment: a line after it fails.
-	prev := p.lines[p.pos-1]
-	cmt := prev.cmt
+	prev, cmt := p.cur()
 	for {
 		l := p.peek()
 		if l == nil || l.indent <= indent {
@@ -907,13 +951,13 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		if _, _, ok, _ := splitKey(l.text); ok {
 			return nil, &Error{l.num, "unexpected map key after a scalar"}
 		}
-		if cmt || p.commentBetween(prev.idx, l.idx) {
+		if cmt || p.commentBetween(prev, l.idx) {
 			if p.inKey {
 				break // the key's value may follow (explicitValue)
 			}
 			return nil, &Error{l.num, "text after a comment that ends a scalar"}
 		}
-		if !p.libyaml && len(p.tabsIn(prev.idx, l.idx)) > 0 {
+		if !p.libyaml && len(p.tabsIn(prev, l.idx)) > 0 {
 			// snakeyaml-engine skips only spaces before the next line of a
 			// plain scalar: a tab on a line between ends the scalar.
 			if p.inKey {
@@ -921,7 +965,7 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 			}
 			return nil, &Error{l.num, "text after a tab that ends a scalar"}
 		}
-		if err := p.plainTabs(prev.idx, l.idx, indent, false); err != nil {
+		if err := p.plainTabs(prev, l.idx, indent, false); err != nil {
 			return nil, err
 		}
 		// The line read as a scalar's: a quote in it is text.
@@ -942,16 +986,16 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 			// scalar over lines.
 			return nil, &Error{l.num, "a ':' after a scalar over lines"}
 		}
-		b.WriteString(p.fold(prev.idx, l.idx))
+		b.WriteString(p.fold(prev, l.idx))
 		b.WriteString(t)
-		prev, cmt = *l, c
+		prev, cmt = l.idx, c
 		p.pos++
 	}
 	next := len(p.raw)
 	if l := p.peek(); l != nil {
 		next = l.idx
 	}
-	if err := p.plainTabs(prev.idx, next, indent, cmt); err != nil {
+	if err := p.plainTabs(prev, next, indent, cmt); err != nil {
 		return nil, err
 	}
 	return &Node{Kind: Scalar, Line: num, Value: b.String()}, nil
@@ -1009,6 +1053,9 @@ func (p *parser) flowLines(num int, text string, indent int) (*Node, error) {
 			breaks = append(breaks, b.Len()+1)
 			i, rest, ok := p.quoteLines(&b, sc.quote, cur[sc.start:], 1, idx)
 			if !ok {
+				if i < len(p.raw) {
+					return nil, p.unterminated(num, i)
+				}
 				return nil, &Error{num, "unterminated flow collection"}
 			}
 			for p.pos < len(p.lines) && p.lines[p.pos].idx <= i {
@@ -1201,26 +1248,27 @@ func (p *parser) quoteGoesOn(text string) bool {
 // fold, the blanks around it dropped; a backslash before it in a
 // double-quoted scalar drops it, and the blanks after it.
 func (p *parser) quotedLines(num int, text string) (*Node, error) {
-	open := p.lines[p.pos-1]
+	open, _ := p.cur()
 	// The text keeps the blanks that end its line, which the scan needs.
-	body := strings.TrimLeft(p.raw[open.idx], " ")
+	body := strings.TrimLeft(p.raw[open], " ")
 	var b strings.Builder
-	i, rest, ok := p.quoteLines(&b, text[0], text+body[len(strings.TrimRight(body, " \t")):], 1, open.idx)
+	i, rest, ok := p.quoteLines(&b, text[0], text+body[len(strings.TrimRight(body, " \t")):], 1, open)
 	if !ok {
-		return nil, &Error{num, "unterminated quoted scalar"}
+		return nil, p.unterminated(num, i)
 	}
 	if r := strings.TrimLeft(rest, " \t"); r != "" && r[0] != '#' {
 		if !p.inKey {
 			return nil, &Error{p.nums[i], "unexpected text after quoted scalar"}
 		}
 		// The key's value may start there (explicitValue).
-		t, _ := stripComment(r, p.libyaml)
+		t, cmt := stripComment(r, p.libyaml)
 		raw := p.raw[i]
 		p.after, p.afterCol = strings.TrimRight(t, " \t"), utf8.RuneCountInString(raw[:len(raw)-len(r)])
+		p.afterIdx, p.afterCmt = i, cmt
 	}
 	// The closing line is the scalar's too: its text may look like a
 	// comment line.
-	p.markTabs(open.idx, i+1)
+	p.markTabs(open, i+1)
 	for p.pos < len(p.lines) && p.lines[p.pos].idx <= i {
 		p.pos++
 	}
@@ -1231,13 +1279,24 @@ func (p *parser) quotedLines(num int, text string) (*Node, error) {
 	return &Node{Kind: Scalar, Line: num, Value: v, Quoted: true}, nil
 }
 
+// unterminated is the error for a quoted scalar that starts on line num and
+// that no line closes, or that a document end marker on source line i
+// ends.
+func (p *parser) unterminated(num, i int) error {
+	if i < len(p.raw) {
+		return &Error{p.nums[i], "a document end marker inside a quoted scalar"}
+	}
+	return &Error{num, "unterminated quoted scalar"}
+}
+
 // quoteLines writes to b a quoted scalar with quote q that goes on from
 // cur, the text of source line i (with the blanks that end it) scanned
 // from start, as libyaml reads one: up to its closing quote, the lines
 // folded as fold does, the blanks around each break dropped; a backslash
 // that ends a line of a double-quoted scalar drops the break, and the
 // blanks after it. It returns the line of the closing quote and its text
-// after the quote; ok is false when no line closes it.
+// after the quote; ok is false when no line closes it, or when a "..."
+// line at column 0 comes first (it returns that line).
 func (p *parser) quoteLines(b *strings.Builder, q byte, cur string, start, i int) (int, string, bool) {
 	var trail strings.Builder
 	for {
@@ -1260,7 +1319,10 @@ func (p *parser) quoteLines(b *strings.Builder, q byte, cur string, start, i int
 		for i++; i < len(p.raw) && strings.TrimLeft(p.raw[i], " \t") == ""; i++ {
 			trail.WriteString(p.brks[i])
 		}
-		if i == len(p.raw) {
+		if i == len(p.raw) || marker(p.raw[i], "...") {
+			// libyaml and snakeyaml-engine fail on a document end marker
+			// inside a quoted scalar, also where the line after it looks
+			// like a comment.
 			return i, "", false
 		}
 		switch {
@@ -1786,7 +1848,7 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 	// deep is the most spaces a blank line before the first line that is
 	// not blank has, and col where that line, or the end of the input after
 	// blank lines, starts.
-	head := p.lines[p.pos-1].idx
+	head, _ := p.cur()
 	i, top, deep, col := head+1, 0, 0, 0
 	for ; i < len(p.raw); i++ {
 		sp := len(p.raw[i]) - len(strings.TrimLeft(p.raw[i], " "))
@@ -1835,7 +1897,7 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 		body, brks = append(body, raw[width:]), append(brks, p.brks[i])
 		last = len(body) - 1
 	}
-	p.markTabs(p.lines[p.pos-1].idx, i)
+	p.markTabs(head, i)
 	if !p.libyaml {
 		// snakeyaml-engine skips no tab before the next token after a
 		// block scalar, also on the token's line.
