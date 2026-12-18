@@ -6,6 +6,39 @@ change behaviour.
 
 ## Unreleased
 
+## 0.40.0 — 2026-12-18
+
+### Fixed
+
+- Ivy over Apache HttpClient (Ant with HttpClient on Ivy's class path): a
+  Basic challenge that RFC 9110 calls malformed is answered, as HttpClient
+  4.5 answers it, with the realm HttpClient reads: a quoted realm without
+  its end runs to the end of the header, of a realm given twice the last
+  counts, and a value runs to the next comma or semicolon outside quotes.
+  Before, jvmup sent nothing (checked with Ivy 2.6.0 and HttpClient
+  4.5.14) (#98).
+- Ivy (Ant, Groovy Grape, sbt with `useCoursier := false`): a realm that
+  is empty or only white space, in the challenge (`realm=" "`) or in a
+  `<credentials>` entry, is no realm, as Ivy keys it; such a challenge
+  gets the entry without a realm (checked with Ivy 2.6.0 over the JDK and
+  HttpClient, and sbt's Ivy) (#98).
+- Ivy and the tools that resolve with coursier: a realm with non-ASCII
+  bytes is read as Java reads it, one ISO-8859-1 character a byte, so the
+  UTF-8 bytes of `é` ask for the entry for `Ã©`, not the one for `é`
+  (checked with JDK 21 and 25, Ivy 2.6.0, HttpClient 4.5.14 and scala-cli
+  1.20.0) (#98).
+- Mill and Bazel's coursier resolver: `jdk.http.auth.proxying.disabledSchemes`
+  and `jdk.http.auth.tunneling.disabledSchemes` now also remove schemes
+  other than Basic from the proxy's 407. With Digest disabled, a proxy that
+  offers Digest and a Basic challenge with `charset="UTF-8"` gets the
+  credentials once more as UTF-8, as the JDK sends them (checked with JDK
+  21 and 25) (#98).
+- Ivy over Apache HttpClient: a Digest challenge whose algorithm is a name
+  or alias Java accepts (`SHA256`, `sha3-256`, `SHA-512/256`) is taken as
+  answered with Digest, as HttpClient answers it, so no Basic credentials
+  are sent and the 401 says why (checked with Ivy 2.6.0 and HttpClient
+  4.5.14 on JDK 21) (#98).
+
 ## 0.39.0 — 2026-12-18
 
 ### Changed
