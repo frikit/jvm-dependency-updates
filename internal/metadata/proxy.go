@@ -300,6 +300,60 @@ func jvmArgs(s string) []string {
 	return out
 }
 
+// shellWords splits s as a POSIX shell splits the words of a command
+// line: white space outside quotes ends a word, single quotes keep what is
+// between them, a backslash keeps the next character (in double quotes
+// only before $, `, ", \ and a newline), and a backslash before a newline
+// joins the lines. Expansions ($name, $(...), globs) stay as written.
+func shellWords(s string) []string {
+	var out []string
+	var b strings.Builder
+	in, quote, escaped := false, rune(0), false
+	for _, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+			if r == '\n' {
+				continue
+			}
+			if quote == '"' && !strings.ContainsRune("$`\"\\", r) {
+				b.WriteRune('\\')
+			}
+			b.WriteRune(r)
+			in = true
+		case quote == '\'' && r == '\'':
+			quote = 0
+		case quote == '\'':
+			b.WriteRune(r)
+		case r == '\\':
+			escaped = true
+		case quote == '"' && r == '"':
+			quote = 0
+		case quote == '"':
+			b.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote, in = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if in {
+				out = append(out, b.String())
+				b.Reset()
+				in = false
+			}
+		default:
+			b.WriteRune(r)
+			in = true
+		}
+	}
+	if escaped {
+		b.WriteRune('\\')
+		in = true
+	}
+	if in {
+		out = append(out, b.String())
+	}
+	return out
+}
+
 // addJVMProperties adds the -Dname=value (and sbt's -J-Dname=value) options
 // of args to props; a later one overrides an earlier one, as in java.
 func addJVMProperties(props map[string]jvmProperty, args []string, source string) {
@@ -387,12 +441,14 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// line, after the java launcher's JDK_JAVA_OPTIONS: ANT_OPTS wins,
 		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
 		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
-		// http.proxyHost) (#97). ANT_OPTS as the files the script sources
-		// first leave it (readAntrc) (#115).
+		// http.proxyHost) (#97). The script runs java through eval, so the
+		// shell's quotes and backslashes hold a word together (shellWords)
+		// (#127). ANT_OPTS as the files the script sources first leave it
+		// (readAntrc) (#115).
 		env("JDK_JAVA_OPTIONS")
 		antenv, _ := AntGetenv(getenv, runtime.GOOS)
 		if v := antenv("ANT_OPTS"); v != "" {
-			addJVMProperties(props, jvmArgs(v), "ANT_OPTS")
+			addJVMProperties(props, shellWords(v), "ANT_OPTS")
 		}
 	case "grape":
 		// Groovy Grape, in the JVM the groovy launcher (startGroovy in

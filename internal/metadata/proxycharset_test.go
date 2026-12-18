@@ -1,20 +1,27 @@
 package metadata
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // proxyStep is a proxy's answer to one request: a status and its
-// Proxy-Authenticate fields (newline separated).
+// Proxy-Authenticate fields (newline separated); status 0 closes the
+// connection without an answer.
 type proxyStep struct {
 	status    int
 	challenge string
@@ -43,6 +50,10 @@ func scriptProxy(t *testing.T, steps ...proxyStep) (*httptest.Server, func() []s
 			}
 		}
 		switch {
+		case step.status == 0:
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				conn.Close()
+			}
 		case step.status != http.StatusOK:
 			w.WriteHeader(step.status)
 		case r.Method == http.MethodConnect:
@@ -136,6 +147,70 @@ func TestProxyCharsetAfterRejection(t *testing.T) {
 	}
 }
 
+// Credentials the proxy rejected are not kept while they go again in the
+// other charset: when that try fails too (the proxy hangs up, also on the
+// connection net/http opens to try again), the next lookup goes without
+// them (#127).
+func TestProxyCharsetRetryFails(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	ok := proxyStep{status: http.StatusOK}
+	steps := []proxyStep{{http.StatusProxyAuthRequired, `Basic realm="p", charset="UTF-8"`}, ok, {http.StatusProxyAuthRequired, `Basic realm="p"`}}
+	for _, tool := range []string{"mill", "bazel"} {
+		for _, scheme := range []string{"http", "https"} {
+			t.Run(tool+" "+scheme, func(t *testing.T) {
+				// Past the steps the proxy hangs up, until the last lookup,
+				// whose requests it records and refuses.
+				var mu sync.Mutex
+				n, last := 0, false
+				var auth []string
+				p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					step := proxyStep{}
+					if n < len(steps) {
+						step = steps[n]
+					}
+					n++
+					if last {
+						auth = append(auth, r.Header.Get("Proxy-Authorization"))
+						step = proxyStep{status: http.StatusForbidden}
+					}
+					mu.Unlock()
+					switch {
+					case step.status == 0:
+						if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+							conn.Close()
+						}
+					case step.status != http.StatusOK:
+						w.Header().Set("Proxy-Authenticate", step.challenge)
+						w.WriteHeader(step.status)
+					case r.Method == http.MethodConnect:
+						w.WriteHeader(http.StatusForbidden)
+					default:
+						fmt.Fprint(w, fixture)
+					}
+				}))
+				t.Cleanup(p.Close)
+				c := proxyCharsetClient(t, tool, p)
+				repo := model.Repository{ID: "corp", URL: scheme + "://repo.example.invalid/m2/"}
+				c.Versions(t.Context(), repo, "g", "a")
+				if _, err := c.Versions(t.Context(), repo, "g", "b"); err == nil {
+					t.Fatal("the lookup whose second try failed succeeded")
+				}
+				mu.Lock()
+				last = true
+				mu.Unlock()
+				c.Versions(t.Context(), repo, "g", "c")
+				mu.Lock()
+				defer mu.Unlock()
+				if len(auth) == 0 || auth[0] != "" {
+					t.Errorf("the next lookup carried %q first, want no credentials", auth)
+				}
+			})
+		}
+	}
+}
+
 // Each request answers its own 407: a proxy that asked another request
 // for UTF-8 meanwhile does not make jvmup answer this one, whose challenge
 // is Digest only, nor send it again in UTF-8 (#127).
@@ -176,20 +251,33 @@ func TestProxyCharsetNotFromAnotherRequest(t *testing.T) {
 						fmt.Fprint(w, fixture)
 					}
 				}))
+				// The proxy's handler waits for release, which every way out
+				// of the test closes, before p.Close.
+				var releaseOnce sync.Once
+				free := func() { releaseOnce.Do(func() { close(release) }) }
 				t.Cleanup(p.Close)
+				t.Cleanup(free)
 				c := proxyCharsetClient(t, tool, p)
-				done := make(chan error)
+				done := make(chan error, 1)
 				go func() {
 					_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: scheme + "://a.example.invalid/m2/"}, "g", "a")
 					done <- err
 				}()
-				<-aSeen
+				select {
+				case <-aSeen:
+				case err := <-done:
+					t.Fatalf("the lookup through the Digest-only proxy ended first: %v", err)
+				case <-time.After(10 * time.Second):
+					t.Fatal("the lookup through the Digest-only proxy did not reach it")
+				}
 				// Another repository's proxy took UTF-8 credentials meanwhile.
 				c.Versions(t.Context(), model.Repository{ID: "corp", URL: scheme + "://b.example.invalid/m2/"}, "g", "a")
-				if _, ok := c.proxyUTF8.Load(c.proxyCharsetKey(scheme, strings.TrimPrefix(p.URL, "http://"))); !ok {
+				kept := false
+				c.proxyAsked.Range(func(_, v any) bool { kept = kept || v == true; return true })
+				if !kept {
 					t.Fatalf("the other lookup left no UTF-8 for the proxy")
 				}
-				close(release)
+				free()
 				err := <-done
 				mu.Lock()
 				defer mu.Unlock()
@@ -262,6 +350,10 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 		{"Ant: ANT_OPTS wins", "ant", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "ANT_OPTS": "-Dhttp.proxyPort=OPTS"}, "OPTS"},
 		{"Ant: ANT_OPTS quoted", "ant", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "ANT_OPTS": `'-Dhttp.proxyPort=OPTS'`}, "OPTS"},
 		{"Ant: ANT_OPTS for the Maven tasks too", "ant", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "ANT_OPTS": "-Dhttp.proxyPort=OPTS"}, "OPTS"},
+		// eval reads a backslash as the shell does: here it holds the
+		// space, so the port is part of -Dx's value.
+		{"Ant: ANT_OPTS backslash", "ant", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "ANT_OPTS": `-Dx=a\ -Dhttp.proxyPort=OPTS`}, "TOOL"},
+		{"Ant: ANT_OPTS escaped bar", "ant", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "ANT_OPTS": `-Dhttp.proxyPort=OPTS -Dhttp.nonProxyHosts=other.example\|repo.example.invalid`}, ""},
 		{"Ant: not JAVA_OPTS", "ant", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS"}, "TOOL"},
 		{"Grape: JDK_JAVA_OPTIONS wins", "scripts", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK"}, "JDK"},
 		{"Grape: JAVA_OPTS wins", "scripts", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Xmx1g -Dhttp.proxyPort=OPTS"}, "OPTS"},
@@ -288,7 +380,8 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 				t.Setenv(k, fix(v))
 			}
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool})
-			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/m2/", Client: tc.client}, "g", "a"); err != nil {
+			// Without a proxy (want "") the lookup goes direct, and fails.
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/m2/", Client: tc.client}, "g", "a"); (err != nil) != (tc.want == "") {
 				t.Fatal(err)
 			}
 			for name, s := range seen {
@@ -298,4 +391,157 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ANT_OPTS words as the shell splits them for Ant's eval (#127).
+func TestShellWords(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"  -Da=1\t-Db=2\n", []string{"-Da=1", "-Db=2"}},
+		{`-Da='x y' -Db="x y"`, []string{"-Da=x y", "-Db=x y"}},
+		{`-Da=x\ y`, []string{"-Da=x y"}},
+		{`-Da=x\|y -Db="x\|y" -Dc='x\|y'`, []string{"-Da=x|y", `-Db=x\|y`, `-Dc=x\|y`}},
+		{`-Da="\$x\"\\"`, []string{`-Da=$x"\`}},
+		{"-Da=x\\\n-Db", []string{"-Da=x-Db"}},
+		{`'' -Da`, []string{"", "-Da"}},
+		{`-Da=x\`, []string{`-Da=x\`}},
+	} {
+		if got := shellWords(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("shellWords(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Grape's repositories may take a SOCKS proxy that JBang's do not
+// (settings.ivyProxies), which net/http's connection pool does not see: a
+// connection one opened is not reused for the other, either way round
+// (#127).
+func TestGrapeConnectionsApart(t *testing.T) {
+	for _, grapeFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint("Grape first ", grapeFirst), func(t *testing.T) {
+			clearProxyEnv(t)
+			var mu sync.Mutex
+			conns := map[string]bool{}
+			origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				conns[r.RemoteAddr] = true
+				mu.Unlock()
+				fmt.Fprint(w, fixture)
+			}))
+			origin.Start()
+			t.Cleanup(origin.Close)
+			o, _ := url.Parse(origin.URL)
+			socks, seen := socksServer(t, o.Host, "")
+			sh, sp, _ := net.SplitHostPort(socks)
+			t.Setenv("JAVA_OPTS", "-DsocksProxyHost="+sh+" -DsocksProxyPort="+sp+" -DsocksNonProxyHosts=")
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "scripts"})
+			grape := model.Repository{ID: "grape", URL: origin.URL + "/m2/", Client: model.ClientIvy}
+			jbang := model.Repository{ID: "jbang", URL: origin.URL + "/m2/"}
+			order := []model.Repository{jbang, grape}
+			if grapeFirst {
+				order = []model.Repository{grape, jbang}
+			}
+			for _, repo := range order {
+				if _, err := c.Versions(t.Context(), repo, "g", repo.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if got := len(seen()); got != 1 {
+				t.Errorf("the SOCKS proxy saw %d connections, want Grape's", got)
+			}
+			if len(conns) != 2 {
+				t.Errorf("the repository saw connections from %d addresses, want one direct and one through SOCKS", len(conns))
+			}
+		})
+	}
+}
+
+// Credentials the JDK kept for the proxy and the proxy then rejected,
+// offering Digest next to Basic: the error says so, and names Digest,
+// which the JDK answers next (#127).
+func TestProxySchemeNamedAfterRejection(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK},
+				proxyStep{http.StatusProxyAuthRequired, `Digest realm="d", nonce="n"` + "\n" + `Basic realm="p"`})
+			c := proxyCharsetClient(t, "mill", p)
+			repo := model.Repository{ID: "corp", URL: scheme + "://repo.example.invalid/m2/"}
+			c.Versions(t.Context(), repo, "g", "a")
+			_, err := c.Versions(t.Context(), repo, "g", "b")
+			const want = "the proxy rejected the credentials sent; the proxy offers Digest authentication, which the JDK answers rather than Basic"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("error %v, want it to say %q", err, want)
+			}
+			if got := seen(); len(got) != 3 {
+				t.Errorf("proxy saw %q, want three requests", got)
+			}
+		})
+	}
+}
+
+// A lookup over a tunnel already open sends no CONNECT and says nothing
+// about the proxy's credentials: it does not keep them for the proxy
+// again when another request had them rejected meanwhile (#127).
+func TestProxyTunnelReuseKeepsNothing(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	var c *Client
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/b") {
+			// Another request had the credentials rejected.
+			c.proxyAsked.Clear()
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	p, pseen := schemeProxy(t, `Basic realm="p"`, false, 0)
+	pu, _ := url.Parse(p.URL)
+	props := model.JVMProperties{"http.nonProxyHosts": "", "http.proxyProtocol": "http", "jdk.http.auth.tunneling.disabledSchemes": ""}
+	for _, s := range []string{"http", "https"} {
+		props[s+".proxyHost"], props[s+".proxyPort"] = pu.Hostname(), pu.Port()
+		props[s+".proxyUser"], props[s+".proxyPassword"] = "su", "sp"
+	}
+	c = NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", Build: &model.BuildConfig{ProxyProperties: props}})
+	c.tlsConfig = &tls.Config{RootCAs: pool}
+	repo := model.Repository{ID: "corp", URL: srv.URL + "/m2/"}
+	if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil {
+		t.Fatal(err, pseen())
+	}
+	kept := func() bool {
+		n := 0
+		c.proxyAsked.Range(func(_, _ any) bool { n++; return true })
+		return n > 0
+	}
+	if !kept() {
+		t.Fatal("the proxy's credentials were not kept")
+	}
+	for i := range 5 {
+		if !kept() {
+			t.Fatal("the proxy's credentials were not kept")
+		}
+		var reused atomic.Bool
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused.Store(i.Reused) }})
+		if _, err := c.Versions(ctx, repo, "g", fmt.Sprint("b", i)); err != nil {
+			t.Fatal(err)
+		}
+		if reused.Load() {
+			if kept() {
+				t.Error("a lookup over a tunnel already open kept the proxy's credentials")
+			}
+			return
+		}
+		// A new tunnel: its CONNECT carried the credentials, which the
+		// proxy took.
+		c.Versions(t.Context(), repo, "g", fmt.Sprint("a", i))
+	}
+	t.Skip("net/http kept no tunnel for the next lookup")
 }

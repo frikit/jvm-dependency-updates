@@ -109,13 +109,15 @@ type Client struct {
 	poms     map[pomKey]*pomCall
 	// wire is how the build tool encodes credentials.
 	wire wire
-	// proxyUTF8 holds the proxies that last took credentials in UTF-8
-	// (routing.roundTrip's settle), by proxyCharsetKey; h1 the scheme://host
-	// of repositories that answered over HTTP/1.1, where the JDK's
-	// HttpClient sends header values as US-ASCII.
-	proxyUTF8, h1 sync.Map
+	// h1 holds the scheme://host of repositories that answered over
+	// HTTP/1.1, where the JDK's HttpClient sends header values as
+	// US-ASCII.
+	h1 sync.Map
 	// proxyAsked holds the repository ID and proxy host pairs whose proxy
-	// asked for credentials (challengeOnce).
+	// took the credentials it asked for (challengeOnce), each with the
+	// charset they went in (true for UTF-8), in one entry so that a
+	// request never sees one without the other (routing.roundTrip's
+	// settle).
 	proxyAsked sync.Map
 	// socksTransports holds a transport per SOCKS proxy (routing.transport).
 	socksTransports sync.Map
@@ -250,13 +252,16 @@ func (c *Client) init() {
 	// state.
 	t.OnProxyConnectResponse = func(ctx context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
 		cs, tracked := ctx.Value(connectKey{}).(connectState)
+		if tracked {
+			cs.answered.Store(true)
+		}
 		if tracked && resp.StatusCode == http.StatusProxyAuthRequired {
 			_, text, _ := strings.Cut(resp.Status, " ")
 			ch := resp.Header.Values("Proxy-Authenticate")
 			rt, _ := ctx.Value(routeKey{}).(route)
 			w := c.requestWire(ctx).forProxy(rt.http)
 			return &proxyChallengeError{text: text, challenges: ch, sent: cs.mode == connectSent, basic: w.asksForBasic(ch, false),
-				utf8: w.proxyAsksUTF8(ch, false), why: w.unsentProxyScheme(ch)}
+				utf8: w.proxyAsksUTF8(ch, false), why: w.unsentProxyScheme(ch, cs.mode == connectSent)}
 		}
 		if _, text, ok := strings.Cut(resp.Status, " "); tracked && resp.StatusCode != http.StatusOK && ok {
 			// The proxy took the credentials and refused the tunnel: the
@@ -500,12 +505,20 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		resp, err := r.roundTripHop(once)
 		if resp != nil {
-			// The request the tool sent, as net/http's client sees it.
-			resp.Request = req
+			// The request the tool sent, as net/http's client sees it,
+			// marked when it went through the proxy with credentials.
+			sent := resp.Request != nil && resp.Request.Header.Get("Proxy-Authorization") != ""
+			if resp.Request = req; sent {
+				resp.Request = req.WithContext(context.WithValue(req.Context(), proxyAuthSentKey{}, true))
+			}
 		}
 		return resp, 1 + max(int(conns.Load()-calls.Load()), 0), err
 	})
 }
+
+// proxyAuthSentKey marks the context of a response's request that carried
+// Proxy-Authorization.
+type proxyAuthSentKey struct{}
 
 // transportCallsKey marks a request's context with the count of the
 // requests jvmup hands net/http's transport for it (routing.base).
@@ -634,7 +647,6 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if d == nil || d.proxy.User == nil && d.answer == nil {
 		return r.base(req)
 	}
-	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
 	// Credentials picked by the proxy's challenge (proxyDef.answer) go
 	// in d, the request's own copy, once the proxy asks.
 	answers := func(challenges []string) bool {
@@ -650,7 +662,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// The JDK's HttpClient of the maven resolver, one for every
 		// repository, keeps the proxy's answer per proxy and scheme
 		// (AuthenticationFilter's cache in JDK 21; observed: after one
-		// 407, a request to another host carried it at once).
+		// 407, a request to another host carried it at once), and with it
+		// the charset it was sent in (observed with JDK 21 and 25: after a
+		// 407 for UTF-8 to an http:// request, a CONNECT whose own 407
+		// names no charset was answered in ISO-8859-1).
 		asked = strings.ToLower(req.URL.Scheme) + "\x00" + d.proxy.Host
 	}
 	// Gradle and the maven and gradle resolvers of rules_jvm_external
@@ -689,17 +704,14 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if mode == challengeJVM {
 		mode, asked = challengeOnce, "\x00"+d.proxy.Host
 	}
-	withhold := mode == challengeEach
-	if mode == challengeOnce {
-		_, before := r.c.proxyAsked.Load(asked)
-		withhold = !before
-	}
 	// The charset of this request's credentials (a tool that follows the
 	// proxy's challenge, wire.proxyChallenge): sent at once, the one the
-	// proxy took last (the JDK's authentication cache); in answer to a
+	// proxy took them in (the JDK's authentication cache); in answer to a
 	// 407, the one its own Basic challenge asks for, never what another
 	// request met meanwhile (#127).
-	_, utf8 := r.c.proxyUTF8.Load(charsetKey)
+	kept, before := r.c.proxyAsked.Load(asked)
+	utf8, _ := kept.(bool)
+	withhold := mode == challengeEach || mode == challengeOnce && !before
 	// again reports whether credentials the proxy rejected with this 407
 	// go once more, in the other charset: the JDK's HttpClient and
 	// HttpURLConnection answer each 407 in the charset its own challenge
@@ -725,21 +737,12 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// rejects them: a later challenge decides the charset again
 	// (observed with JDK 21.0.13 and 25 through a logging proxy) (#127).
 	settle := func(sent, rejected bool) {
-		if !sent {
-			return
-		}
-		if rejected || !utf8 {
-			r.c.proxyUTF8.Delete(charsetKey)
-		} else {
-			r.c.proxyUTF8.Store(charsetKey, true)
-		}
-		if mode != challengeOnce {
-			return
-		}
-		if rejected {
+		switch {
+		case !sent:
+		case rejected:
 			r.c.proxyAsked.Delete(asked)
-		} else {
-			r.c.proxyAsked.Store(asked, true)
+		default:
+			r.c.proxyAsked.Store(asked, utf8)
 		}
 	}
 	// A tool that follows the charset of a 407 answers each 407 to
@@ -755,8 +758,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if strings.EqualFold(req.URL.Scheme, "https") {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse reads the challenge of a 407.
+		// answered says that the proxy answered this request's CONNECT,
+		// not a tunnel already open.
+		answered := new(atomic.Bool)
 		with := func(m connectMode) *http.Request {
-			return req.WithContext(context.WithValue(req.Context(), connectKey{}, connectState{m, utf8}))
+			return req.WithContext(context.WithValue(req.Context(), connectKey{}, connectState{m, utf8, answered}))
 		}
 		var pc *proxyChallengeError
 		if withhold {
@@ -770,18 +776,20 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 				}
 				return nil, pc
 			}
-			utf8 = pc.utf8
+			utf8, answered = pc.utf8, new(atomic.Bool)
 		}
 		resp, err := r.base(with(connectSent))
 		if errors.As(err, &pc) && again(pc.basic, pc.utf8) {
-			utf8 = pc.utf8
+			// The rejected credentials are not kept while they go again.
+			settle(true, true)
+			utf8, answered = pc.utf8, new(atomic.Bool)
 			resp, err = r.base(with(connectSent))
 		}
 		// A proxy that answers otherwise than 407 took the credentials,
 		// also when it refuses the tunnel (HttpURLConnection keeps them
-		// then too; observed with JDK 21.0.13 and 25 and a 502).
-		var refused *proxyRefusedError
-		settle(err == nil || errors.As(err, &pc) || errors.As(err, &refused), err != nil && refused == nil)
+		// then too; observed with JDK 21.0.13 and 25 and a 502). A tunnel
+		// already open says nothing about them.
+		settle(answered.Load(), errors.As(err, &pc))
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
@@ -829,6 +837,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	if sent && err == nil && resp.StatusCode == http.StatusProxyAuthRequired {
 		if basic, asksUTF8 := challenge(resp); again(basic, asksUTF8) {
 			drain(resp)
+			// The rejected credentials are not kept while they go again.
+			settle(true, true)
 			utf8 = asksUTF8
 			resp, err = send(true, true)
 		}
@@ -848,10 +858,12 @@ type repoCredentialsKey struct{}
 type connectKey struct{}
 
 // connectState is whether a CONNECT carries the proxy's credentials, and
-// in which charset (utf8, for a tool that follows the challenge).
+// in which charset (utf8, for a tool that follows the challenge);
+// OnProxyConnectResponse sets answered once the proxy answers it.
 type connectState struct {
-	mode connectMode
-	utf8 bool
+	mode     connectMode
+	utf8     bool
+	answered *atomic.Bool
 }
 
 type connectMode int
@@ -894,7 +906,7 @@ func (e *proxyChallengeError) Error() string {
 	if e.note != "" {
 		return e.text + " (" + e.note + ")"
 	}
-	if !e.sent && !e.basic {
+	if !e.basic {
 		return e.text + " (" + e.why + ")"
 	}
 	return e.text
@@ -926,10 +938,15 @@ func schemeName(s string) string {
 
 // unsentProxyScheme explains why jvmup did not answer a proxy's 407 whose
 // challenges ask for no Basic authentication as the tool reads them
-// (asksForBasic); w is forProxy's. HttpURLConnection (readURLConnection)
-// answers Digest or NTLM, or the scheme -Dhttp.auth.preference names,
-// rather than a Basic challenge next to it (urlConnChallenges) (#127).
-func (w wire) unsentProxyScheme(challenges []string) string {
+// (asksForBasic); w is forProxy's, and sent says that the request carried
+// credentials, which the proxy rejected. HttpURLConnection
+// (readURLConnection) answers Digest or NTLM, or the scheme
+// -Dhttp.auth.preference names, rather than a Basic challenge next to it
+// (urlConnChallenges) (#127).
+func (w wire) unsentProxyScheme(challenges []string, sent bool) string {
+	if sent {
+		return "the proxy rejected the credentials sent; " + w.unsentProxyScheme(challenges, false)
+	}
 	names := schemeNames(challenges)
 	isBasic := func(n string) bool { return strings.EqualFold(n, "Basic") }
 	if w.reader == readURLConnection && slices.ContainsFunc(names, isBasic) {
@@ -938,7 +955,7 @@ func (w wire) unsentProxyScheme(challenges []string) string {
 			if c.preferred {
 				why = "which -Dhttp.auth.preference makes the JDK answer rather than Basic"
 			}
-			return fmt.Sprintf("the proxy offers %s authentication, %s and jvmup cannot send, so the build tool sends no Basic credentials, and neither does jvmup", schemeName(c.scheme), why)
+			return fmt.Sprintf("the proxy offers %s authentication, %s and jvmup cannot send, so neither the build tool nor jvmup answers it with Basic credentials", schemeName(c.scheme), why)
 		}
 	}
 	switch {
@@ -947,7 +964,7 @@ func (w wire) unsentProxyScheme(challenges []string) string {
 	case len(names) == 0:
 		return "the proxy names no authentication scheme; jvmup sends only Basic credentials"
 	}
-	return "the proxy asks for " + strings.Join(names, " or ") + " authentication, not Basic, the only scheme jvmup answers with; the build tool does not send Basic credentials to it either"
+	return "the proxy asks for " + strings.Join(names, " or ") + " authentication, not Basic, the only scheme jvmup answers with; the build tool does not answer it with Basic credentials either"
 }
 
 // wireKey holds the encoding of a request's credentials (Client.get) in its
@@ -974,21 +991,6 @@ func (c *Client) proxyAuthorization(ctx context.Context, utf8 bool) string {
 	pass, _ := d.proxy.User.Password()
 	redact.Credentials(d.proxy.User.Username(), pass)
 	return c.requestWire(ctx).proxyAuth(d.proxy.User.Username(), pass, utf8)
-}
-
-// proxyCharsetKey is the key of proxyUTF8 for the proxy at host (host:port)
-// and a request to a URL of scheme: the proxy alone, or for
-// rules_jvm_external's maven resolver the proxy and the scheme, as the
-// JDK's HttpClient keeps a proxy's answer, the charset it was sent in
-// included, per proxy and scheme (AuthenticationFilter's
-// proxy.http://host:port/ and proxy.https://host:port/ in JDK 21 and 25;
-// observed with both: after a 407 for UTF-8 to an http:// request, a
-// CONNECT whose own 407 names no charset was answered in ISO-8859-1).
-func (c *Client) proxyCharsetKey(scheme, host string) string {
-	if b := c.settings.bazel; b != nil && b.resolver == "maven" {
-		return strings.ToLower(scheme) + "\x00" + host
-	}
-	return host
 }
 
 // Warnings are problems with the configuration jvmup read for its lookups,
@@ -1793,7 +1795,10 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 			if hint == "" {
 				hint = " ()"
 			}
-			hint = strings.TrimSuffix(hint, ")") + "; " + w.forProxy(rt.http).unsentProxyScheme(ch) + ")"
+			// The request that met the 407 carried credentials the proxy
+			// rejected.
+			sent := resp.Request != nil && resp.Request.Context().Value(proxyAuthSentKey{}) != nil
+			hint = strings.TrimSuffix(hint, ")") + "; " + w.forProxy(rt.http).unsentProxyScheme(ch, sent) + ")"
 			hint = strings.Replace(hint, "(; ", "(", 1)
 		} else if rt.http != nil && rt.http.answer != nil && rt.http.answer(ch) == nil {
 			if hint == "" {
