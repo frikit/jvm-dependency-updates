@@ -1029,8 +1029,16 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		rc.maybe, rc.certain = map[string]bool{}, map[string]bool{}
 	}
 	// The scopes setlocal opens, innermost last: endlocal ends the
-	// innermost, and those still open end with the file.
+	// innermost, and those still open end with the file. saved holds,
+	// for each, which variables were doubtful when it opened: what may
+	// change in it is dropped with it.
 	var locals []map[string]string
+	var saved []*mavenrc
+	restore := func() {
+		last := saved[len(saved)-1]
+		saved = saved[:len(saved)-1]
+		rc.maybe, rc.certain, rc.any = last.maybe, last.certain, last.any
+	}
 	get := func(n string) string {
 		for i := len(locals) - 1; i >= -1; i-- {
 			vars := rc.vars
@@ -1072,6 +1080,10 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		}
 	}
 	defer func() {
+		// cmd ends the scopes still open when the file ends.
+		for len(saved) > 0 {
+			restore()
+		}
 		if unknown != "" {
 			rc.markUnknown(unknown)
 			return
@@ -1108,6 +1120,7 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		case first == "setlocal" || strings.HasPrefix(first, "setlocal"):
 			if !inBlock {
 				locals = append(locals, map[string]string{})
+				saved = append(saved, &mavenrc{maybe: maps.Clone(rc.maybe), certain: maps.Clone(rc.certain), any: rc.any})
 			}
 			if !compound {
 				continue
@@ -1115,6 +1128,7 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		case first == "endlocal":
 			if !inBlock && len(locals) > 0 {
 				locals = locals[:len(locals)-1]
+				restore()
 			}
 			if !compound {
 				continue
@@ -1149,7 +1163,7 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				unread = append(unread, i+1)
 			}
 			if runs {
-				rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), again: stopped, batch: true}, calls)
+				rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), again: stopped, batch: true}, calls, len(locals) > 0)
 			}
 			continue
 		}
@@ -1157,14 +1171,14 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		if strings.HasPrefix(rest, `"`) {
 			end := strings.LastIndexByte(rest, '"')
 			if end <= 0 {
-				rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), batch: true}, false)
+				rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), batch: true}, false, len(locals) > 0)
 				continue
 			}
 			rest = rest[1:end]
 		}
 		k, v, found := strings.Cut(rest, "=")
 		if !found || k == "" || strings.ContainsAny(k, " %") {
-			rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), batch: true}, false)
+			rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), batch: true}, false, len(locals) > 0)
 			continue
 		}
 		k = strings.ToUpper(k)
@@ -1231,14 +1245,19 @@ func batchMaybeSet(line string) []string {
 
 // recordBatchSet records the batch line s, which jvmup does not read: the
 // variables it may set are doubtful, and when one is a launcher's variable
-// (every one after a call, which may set any) it is kept in rc.sets.
-func (rc *mavenrc) recordBatchSet(s rcSet, calls bool) {
+// (every one after a call, which may set any) it is kept in rc.sets. local
+// is set inside setlocal, whose changes cmd drops when the file ends: they
+// never reach Maven.
+func (rc *mavenrc) recordBatchSet(s rcSet, calls, local bool) {
 	set := batchMaybeSet(s.text)
 	for _, n := range set {
 		rc.maybe[n] = true
 	}
 	if calls {
 		rc.any, rc.certain = true, map[string]bool{}
+	}
+	if local {
+		return
 	}
 	var names []string
 	for _, n := range launcherVariables {

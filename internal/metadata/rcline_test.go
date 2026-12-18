@@ -118,6 +118,11 @@ func TestMavenUnmaskedSecretsBatchLines(t *testing.T) {
 		{name: "delayed expansion", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=!PW!\"\r\n", warn: file + " line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
 		{name: "a variable a block may set", bat: "if defined CI set PW=x\r\nif defined CI set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 2 may set MAVEN_OPTS"},
 		{name: "endlocal & set", bat: "setlocal\r\nset PW=local-188\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n"},
+		// cmd drops what changes inside setlocal when the file ends.
+		{name: "inside setlocal", bat: "setlocal\r\nset /p MAVEN_OPTS=<pw.txt\r\ncall other.cmd\r\nendlocal\r\n"},
+		{name: "set again after setlocal", bat: "setlocal\r\nset /p MAVEN_OPTS=<pw.txt\r\nendlocal\r\nset \"MAVEN_OPTS=%MAVEN_OPTS% -Dx=1\"\r\n"},
+		{name: "endlocal & set of what set /p read", bat: "setlocal\r\nset /p PW=<pw.txt\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 3 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
+		{name: "endlocal & set after a call", bat: "setlocal\r\ncall other.cmd\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 3 may set MAVEN_OPTS"},
 		{name: "more than one command", bat: "set A=1 & set MAVEN_ARGS=-Drepo.password=amp-188\r\n"},
 		{name: "after a goto", bat: "goto :next\r\n:next\r\nset \"MAVEN_OPTS=-Drepo.password=goto-188\"\r\n"},
 		{name: "a value cmd reads again", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=a^b\"\r\n", warn: file + " line 1 may set MAVEN_OPTS"},

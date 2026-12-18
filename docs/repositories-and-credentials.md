@@ -732,7 +732,8 @@ that jvmup cannot read or that `mvn.cmd`'s command line would read again
 a value with `%NAME%` replaced as cmd replaces it: where the line, or the
 parenthesised block that holds it, starts (a `set` earlier in the same
 block is not seen), and `endlocal & set "NAME=%NAME%"` with the value of
-the scope it ends; it masks each plain value. Nothing after an `exit` runs,
+the scope it ends; it masks each plain value. A line inside `setlocal`
+gets no warning, as cmd drops what it sets when the file ends. Nothing after an `exit` runs,
 unless a `goto` or `call` before it may jump there. These rules come from
 the batch language and the text of `mvn.cmd` of Maven 3.9.9, 4.0.0-rc-5
 and rc-7 (which put `%MAVEN_OPTS%` on `java`'s command line); they were not
