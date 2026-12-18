@@ -134,9 +134,11 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 		srcs = append(srcs, src)
 	}
 	bootstrap := append(slices.Clone(srcs), optionSource{name: env.name, values: map[string]tomlValue{}, env: map[string]string{}, root: root})
-	for _, name := range []string{"PANTS_PANTSRC", "PANTS_PANTSRC_FILES"} {
+	// PANTS_GLOBAL_PANTSRC wins over PANTS_PANTSRC, and so for the files
+	// (checked with Pants 2.33.2).
+	for _, name := range []string{"PANTS_PANTSRC", "PANTS_PANTSRC_FILES", "PANTS_GLOBAL_PANTSRC", "PANTS_GLOBAL_PANTSRC_FILES"} {
 		if v, ok := lookupEnv(name); ok {
-			key := "GLOBAL." + strings.ToLower(strings.TrimPrefix(name, "PANTS_"))
+			key := "GLOBAL." + strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(name, "PANTS_"), "GLOBAL_"))
 			bootstrap[len(bootstrap)-1].values[key] = tomlValue{str: v}
 			bootstrap[len(bootstrap)-1].env[key] = name
 		}
@@ -146,7 +148,11 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 	if unknown != "" {
 		warnings = append(warnings, jvmupStopPrefix+strings.TrimPrefix(unknown, "jvmup skips a value: ")+"; jvmup does not know which rc files apply")
 	}
-	if !ok || !strings.EqualFold(strings.TrimSpace(pantsrc), "false") {
+	if ok && !strings.EqualFold(pantsrc, "true") && !strings.EqualFold(pantsrc, "false") {
+		// Pants fails on any other value, also " false " and "yes".
+		warnings = append(warnings, stopPrefix+"[GLOBAL] pantsrc: Problem parsing its bool value: Pants takes true or false")
+	}
+	if !ok || !strings.EqualFold(pantsrc, "false") {
 		// Which rc files apply decides the repositories: when jvmup cannot
 		// read the list, it stops the lookups.
 		rcFiles, w := listOption(bootstrap, "GLOBAL.pantsrc_files", defaultPantsrcFiles, true)

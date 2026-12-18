@@ -445,8 +445,9 @@ files. `scala_artifact` gets the Scala suffix from
 Options are read as Pants 2.34 layers them, a later source editing the
 lists of an earlier one: `pants.toml` (or the files `PANTS_CONFIG_FILES`
 names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
-(unless `[GLOBAL] pantsrc = false`; `pantsrc_files` and
-`PANTS_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
+(unless `[GLOBAL] pantsrc = false`, or `PANTS_PANTSRC` or
+`PANTS_GLOBAL_PANTSRC`, which wins; `pantsrc_files`,
+`PANTS_PANTSRC_FILES` and `PANTS_GLOBAL_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
 `PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
 `PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `['…']`
 replaces the list, and `+['…'],-['…']` edits it (each edit with its `+`
@@ -566,7 +567,8 @@ the lookups, as Pants fails on it. A JSON, YAML or TOML `@file` boolean
 there is the value (`verify_config = "@v.json:check"` with `{"check":
 true}` keeps the check on), and a number, list or dict stops the lookups,
 as Pants fails on it ("Expected value of type bool"; checked with Pants
-2.33.2); so it is for `[GLOBAL] pantsrc`.
+2.33.2); so it is for `[GLOBAL] pantsrc`, which also stops the lookups
+when it is neither true nor false (`"yes"`, `" false "`).
 Which scopes and options exist depends on the Pants version, its backends
 and plugins (which may add options to any scope), so jvmup stops the
 lookups only at a table name no scope can have: `[pants]`, or one with a
