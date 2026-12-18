@@ -160,8 +160,10 @@ func TestIvyRedirectLimits(t *testing.T) {
 		{"ant", model.ClientIvyHTTPClient, 50, true},
 		{"ant", model.ClientIvyHTTPClient, 51, false},
 		{"leiningen", model.ClientIvyHTTPClient, 50, true},
-		{"jeka", "", 9, true},
-		{"jeka", "", 10, false},
+		// The JDK's HttpClient gives JeKa the fifth 3xx, which it reports
+		// (#176).
+		{"jeka", "", 4, true},
+		{"jeka", "", 5, false},
 	} {
 		t.Run(fmt.Sprintf("%s%s/%d", tc.tool, tc.client, tc.redirects), func(t *testing.T) {
 			mu.Lock()
@@ -172,8 +174,12 @@ func TestIvyRedirectLimits(t *testing.T) {
 			if ok := err == nil; ok != tc.ok {
 				t.Errorf("error %v; want it to fail: %v", err, !tc.ok)
 			}
-			if !tc.ok && !strings.Contains(err.Error(), "too many redirects") {
-				t.Errorf("error %v; want too many redirects", err)
+			wantErr := "too many redirects"
+			if tc.tool == "jeka" {
+				wantErr = "HTTP 302"
+			}
+			if !tc.ok && (!strings.Contains(err.Error(), wantErr) || tc.tool == "jeka" && strings.Contains(err.Error(), "too many redirects")) {
+				t.Errorf("error %v; want %s", err, wantErr)
 			}
 			// The answer with the redirect one too many is the last.
 			want := tc.redirects + 1
@@ -382,5 +388,42 @@ func TestJDKClientTarget(t *testing.T) {
 	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka"})
 	if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/m2/"}, "g", "a"); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
 		t.Errorf("error %v; want the 302", err)
+	}
+}
+
+// The JDK's HttpClient follows 4 redirects, and with Redirect.NORMAL
+// (JeKa) not from https to http; rules_jvm_external's maven resolver
+// follows with Redirect.ALWAYS (#176).
+func TestJDKClientStops(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, u, nil)
+		return r
+	}
+	via := func(n int, u string) []*http.Request {
+		var v []*http.Request
+		for range n {
+			v = append(v, req(u))
+		}
+		return v
+	}
+	jeka, bazel := wireFor("jeka", "", wireOptions{}), wireFor("bazel", "", wireOptions{bazelResolver: "maven"})
+	for _, tc := range []struct {
+		name     string
+		w        wire
+		n        int
+		from, to string
+		want     bool
+	}{
+		{"jeka 4th", jeka, 4, "https://a.example/x", "https://a.example/y", false},
+		{"jeka 5th", jeka, 5, "https://a.example/x", "https://a.example/y", true},
+		{"jeka to http", jeka, 1, "https://a.example/x", "http://a.example/y", true},
+		{"jeka http to https", jeka, 1, "http://a.example/x", "https://a.example/y", false},
+		{"bazel to http", bazel, 1, "https://a.example/x", "http://a.example/y", false},
+		{"bazel 5th", bazel, 5, "http://a.example/x", "http://a.example/y", true},
+		{"maven", wireFor("maven", "3.9.11", wireOptions{}), 5, "https://a.example/x", "http://a.example/y", false},
+	} {
+		if got := jdkClientStops(tc.w, req(tc.to), via(tc.n, tc.from)); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

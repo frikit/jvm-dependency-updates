@@ -116,6 +116,20 @@ func (t *redirectTargets) take(resp *http.Response) (to *url.URL, circular bool)
 	return to, circular
 }
 
+// jdkClientStops reports whether the JDK's HttpClient, which reads the
+// Location of req's redirect for w (locationJDK), gives the tool the 3xx
+// instead of following it: after 4 redirects (RedirectFilter's
+// DEFAULT_MAX_REDIRECTS, 5, counts the one it does not follow), and with
+// Redirect.NORMAL from https to http (RedirectFilter in JDK 21 and 25;
+// observed with JeKa 0.11.79 on JDK 21: HTTP 302 at the fifth request)
+// (#176).
+func jdkClientStops(w wire, req *http.Request, via []*http.Request) bool {
+	if w.location != locationJDK {
+		return false
+	}
+	return len(via) > 4 || !w.locationAlways && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")
+}
+
 // followedStatus reports whether net/http follows a redirect with status.
 func followedStatus(status int) bool {
 	switch status {
@@ -387,7 +401,7 @@ func httpClientDecode(s string) string {
 // 21 and 25, also with -Dfile.encoding=COMPAT) (#176): the URL has them
 // so in its RawPath and RawQuery, which net/url's String and EscapedPath
 // write percent-encoded as UTF-8, and routing requests them as written
-// (Client.requestAsWritten). written says that u itself is such a target, whose
+// (routing.roundTripAsWritten). written says that u itself is such a target, whose
 // path and query the JDK resolves loc against as written.
 func urlConnectionTarget(u *url.URL, loc string, written bool) (*url.URL, error) {
 	base := *u

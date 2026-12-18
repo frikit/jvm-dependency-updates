@@ -179,6 +179,7 @@ func (c *Client) noteLocationAuth(w wire, repo model.Repository, u *url.URL, sta
 // the cache to that host (ownFromCache): Apache HttpClient puts the
 // Location's userinfo in place of them for that host, and picks
 // credentials again for a request that did not answer a challenge (#176).
+// An Authorization header the repository configures stays (noteOwnSent).
 func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 	repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
 	k := cacheKey(w, repo, req.URL)
@@ -195,11 +196,9 @@ func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 	cred = asLocationCredentials(w, cred)
 	// Masked in all output, as sendOnce masks what it sends.
 	redact.Credentials(cred.Username, cred.Password)
-	req.Header.Del("Authorization")
-	if err := w.authorize(req, cred, c.http2(req.URL)); err != nil {
+	if err := c.sendPreempted(req, w, cred); err != nil {
 		return err
 	}
-	markSent(req.Context())
 	if l != nil {
 		l.mu.Lock()
 		if l.preempted == nil {
@@ -211,15 +210,55 @@ func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 	return nil
 }
 
+// sendPreempted puts cred, a Location's userinfo, on req in place of the
+// Authorization it carries.
+func (c *Client) sendPreempted(req *http.Request, w wire, cred server) error {
+	req.Header.Del("Authorization")
+	if err := w.authorize(req, cred, c.http2(req.URL)); err != nil {
+		return err
+	}
+	markSent(req.Context())
+	return nil
+}
+
+// keepPreempted puts on req, a redirect without userinfo, the Location's
+// userinfo that went at once to its scheme, host and port earlier in the
+// chain (preemptLocation), in place of the repository's own credentials
+// net/http copies from the first request, or of none on another host than
+// the first request's: HttpClient's credentials
+// provider holds that userinfo for the host now, and the AuthCache sends
+// it (observed with Maven 3.9.11 and 3.10.3: own credentials, the
+// Location's userinfo at once on a redirect to the same host, and again
+// on the next redirect there without one) (#176).
+func (c *Client) keepPreempted(req *http.Request, w wire) error {
+	l, _ := req.Context().Value(locationKey{}).(*locationCreds)
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	cred, ok := l.preempted[originKey(req.URL)]
+	l.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return c.sendPreempted(req, w, cred)
+}
+
 // noteOwnSent records, when the repository's own Basic credentials cred
-// go with the first request to u (not held), that Maven's native transport sends
-// them so from its AuthCache, without waiting for a 401, because the
-// cache holds u's host (cachedForBuild, cachedForRepository) (#176).
-// Credentials of the repository's headers are not Basic.
+// go with the first request to u (not held), that Maven's native
+// transport sends them so from its AuthCache, without waiting for a 401:
+// because the cache holds u's host (cachedForBuild, cachedForRepository),
+// or because preemptiveAuth puts it there (observed with Maven 3.9.11 and
+// 3.10.3) (#176). An Authorization header of the repository's own goes in
+// their place, and HttpClient leaves it.
 func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred server, l *locationCreds) {
 	k := cacheKey(w, repo, u)
-	if k == "" || cred.Username == "" || cred.held() || l == nil {
+	if k == "" || cred.Username == "" || cred.held() || l == nil || cred.headerAuthorization() {
 		return
+	}
+	if w.preemptiveAuth {
+		// The host goes in the cache with the request.
+		c.noteLocationAuth(w, repo, u, http.StatusOK)
 	}
 	c.locMu.Lock()
 	cached := c.locAccepted[k]
@@ -229,6 +268,16 @@ func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred ser
 		l.ownFromCache = originKey(u)
 		l.mu.Unlock()
 	}
+}
+
+// headerAuthorization reports whether c's headers set Authorization.
+func (c server) headerAuthorization() bool {
+	for name := range c.headers {
+		if strings.EqualFold(name, "Authorization") {
+			return true
+		}
+	}
+	return false
 }
 
 // ownCached reports whether the repository's own credentials went to u's
@@ -242,26 +291,21 @@ func (l *locationCreds) ownCached(u *url.URL) bool {
 	return l.ownFromCache != "" && l.ownFromCache == originKey(u)
 }
 
-// noteOwnAnswered records the answer resp, to a request of u, to the
-// repository's own Basic credentials cred when they went with the first
-// request (not held): Maven's AuthCache takes them, as a Location's userinfo, once
-// accepted at that scheme, host and port (an answer other than 401, a
-// redirect elsewhere too), and forgets the host on a 401 (observed with
-// Maven 3.9.11 and 3.10.3 against a logging server: a later Location's
-// userinfo for that host then goes with the first request) (#176). Maven
-// sends them after a 401, or at once with preemptiveAuth, and jvmup with
-// the first request, so the first answer stands for the one after that
-// 401: a repository that never asks for them fills Maven's cache, not
-// jvmup's.
-func (c *Client) noteOwnAnswered(w wire, repo model.Repository, u *url.URL, cred server, resp *http.Response) {
-	if cred.Username == "" || cred.held() || resp == nil {
+// noteOwnAnswered records a 401 in resp, the answer to a request of u, to
+// the repository's own Basic credentials cred when they went at once from
+// Maven's AuthCache (noteOwnSent): it forgets the host (#176). Without
+// preemptiveAuth Maven sends them only after the repository's 401, and
+// then fills the cache with the host; jvmup sends them with the first
+// request and cannot tell whether the repository would have asked, so
+// their answer fills nothing.
+func (c *Client) noteOwnAnswered(w wire, repo model.Repository, u *url.URL, cred server, resp *http.Response, l *locationCreds) {
+	if cred.Username == "" || cred.held() || resp == nil || !l.ownCached(u) {
 		return
 	}
-	status := resp.StatusCode
-	if at := effectiveURL(resp, u); !sameOrigin(at, u) || resp.Request != nil && resp.Request.Header.Get("Authorization") == "" {
-		status = http.StatusFound
+	if at := effectiveURL(resp, u); resp.StatusCode == http.StatusUnauthorized && sameOrigin(at, u) &&
+		resp.Request != nil && resp.Request.Header.Get("Authorization") != "" {
+		c.noteLocationAuth(w, repo, u, http.StatusUnauthorized)
 	}
-	c.noteLocationAuth(w, repo, u, status)
 }
 
 // preemptedFor returns what went at once to the URL that answered resp,

@@ -84,6 +84,14 @@ type wire struct {
 	// Location's userinfo gave (locationKeep) (#161).
 	location     locationReader
 	locationKept locationKeep
+	// locationAlways: the JDK's HttpClient that reads the Location
+	// (locationJDK) follows it with Redirect.ALWAYS, from https to http
+	// too (jdkClientStops) (#176).
+	locationAlways bool
+	// preemptiveAuth: Maven's native transport sends the repository's
+	// credentials with the first request and puts the host in its
+	// AuthCache (forRepo) (#176).
+	preemptiveAuth bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -286,8 +294,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// (observed with 7.2).
 			w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
 			w.challenge, w.proxyChallenge, w.proxyHeld, w.reader = true, true, true, readJDK
-			// It reads a Location as the JDK's HttpClient does (#176).
-			w.location = locationJDK
+			// It reads a Location as the JDK's HttpClient does, with
+			// Redirect.ALWAYS (HttpDownloader) (#176).
+			w.location, w.locationAlways = locationJDK, true
 		default:
 			// coursier's proxy Authenticator, as Mill's.
 			w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
@@ -397,6 +406,9 @@ func (w wire) forRepo(id string) wire {
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") &&
 		(resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0) {
 		w.basic = asciiBytes
+	}
+	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
+		w.preemptiveAuth = true
 	}
 	return w
 }

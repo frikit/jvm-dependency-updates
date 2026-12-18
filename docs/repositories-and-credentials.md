@@ -1123,8 +1123,8 @@ own, and jvmup sends it the same way: see
   20th redirect of a chain fails, or the `http.maxRedirects`th when the
   tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`,
   `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning; sbt's JVM
-  as the export reads it); jvmup stops there too, for every repository
-  read through Ivy, and at the 10th for other clients. Each 401 the JDK
+  as the export reads it); jvmup stops there too. Over HttpClient, Ivy
+  follows 50 (see [redirects](#redirects)). Each 401 the JDK
   answers counts as one more redirect in the same budget: when it would be
   the last, the 401 stays the answer and no credentials go (observed with
   JDK 21 and `-Dhttp.maxRedirects=3`: a redirect and a 401 send them, two
@@ -1615,17 +1615,22 @@ and Gradle 9.9.4 against a local server):
   the whole build, Maven 3.10 per repository (its ID and URL). A 401 to
   it forgets the host, and whatever the answer, it is reported as the
   answer to that userinfo. The userinfo itself is not kept: a `Location` without one gets
-  nothing there. The repository's own credentials fill this cache too,
-  once accepted at a host: a later `Location`'s userinfo for that host
-  then goes with the first request, and on a redirect to the same host
-  takes the place of the repository's own credentials, which Maven sent
-  at once because the cache held the host. In the lookup where they were
-  accepted after the repository's 401, they stay on such a redirect
-  (observed with Maven 3.9.11 and 3.10.3). Maven sends them after a 401,
-  or at once with `preemptiveAuth`, and fills the cache only then; jvmup
-  sends them with the first request and takes their first answer (other
-  than 401, a redirect included) for that, so a repository that never
-  asks for them fills jvmup's cache but not Maven's.
+  nothing there. The repository's own credentials fill this cache too:
+  Maven sends them after the repository's 401, or at once with
+  `preemptiveAuth`, and either way puts the host in the cache. Where they
+  go at once from the cache, a redirect to the same host whose `Location`
+  has userinfo sends that userinfo in their place, and so does the next
+  redirect to that host without userinfo; a later `Location`'s userinfo
+  for that host goes with the first request (observed with Maven 3.9.11
+  and 3.10.3). In the lookup where they were accepted after the
+  repository's 401, they stay on such a redirect. jvmup sends them with
+  the first request, and cannot tell whether the repository would have
+  asked: they fill its cache only with `preemptiveAuth`, so a repository
+  that never asks for them fills no cache (as in Maven), and one that
+  asks for them gets them, not a later `Location`'s userinfo, on a
+  redirect to the same host (Maven sends that userinfo there). A 401 to
+  them forgets the host. An `Authorization` header the repository
+  configures stays on every such request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
   of the same repository that sent none, is answered with it, also after
@@ -1683,8 +1688,8 @@ server):
   the request that answers a 401 there, take that path as written. A path
   that starts with `//` goes as the whole URL (`GET http://host//x`),
   where the JDK sends the path alone. It follows 19 redirects of a
-  request and fails on the 20th (`http.maxRedirects`, which jvmup does not
-  read), and so does jvmup (`too many redirects`).
+  request and fails on the 20th, or on the `http.maxRedirects`th where
+  jvmup sees that property, and so does jvmup (`too many redirects`).
 * The JDK's HttpClient (JeKa's native engine, the maven resolver of
   rules_jvm_external) reads the first `Location` field and resolves it as
   `java.net.URI` does: `?t=x` and an empty `Location` go to `/g/a/`, and
@@ -1696,7 +1701,11 @@ server):
   followed, and the 3xx is the answer. Bytes beyond US-ASCII, each read as
   an ISO-8859-1 character, are asked for percent-encoded as UTF-8, in the
   query too (observed with the HttpClient of the JDK 21 against a local
-  server), and so does jvmup.
+  server), and so does jvmup. It follows 4 redirects of a request, and the
+  fifth 3xx is the answer, as is one from `https` to `http` for JeKa
+  (`Redirect.NORMAL`; rules_jvm_external follows it with
+  `Redirect.ALWAYS`); jvmup reports that answer (`HTTP 302`), as JeKa
+  does.
 * The other tools (bld, Amper, Buck2, and Please, which is written in Go)
   are not measured: jvmup reads the `Location` as Go's net/http does (the
   first field, RFC 3986). Maven 4's transports are not measured either:

@@ -313,6 +313,12 @@ func (c *Client) init() {
 					err = c.preemptLocation(req, c.requestWire(req.Context()), fromLocation)
 				}
 			}()
+		} else {
+			defer func() {
+				if err == nil {
+					err = c.keepPreempted(req, c.requestWire(req.Context()))
+				}
+			}()
 		}
 		// Ivy over the JDK counts its redirects across the 401s it
 		// answers (jdkHop); other clients each request's own.
@@ -335,6 +341,10 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
+		if jdkClientStops(c.requestWire(req.Context()), req, via) {
+			restoreStatus(req.Response)
+			return http.ErrUseLastResponse
+		}
 		// Ivy over the JDK, in Ant, Grape and sbt (whose Ivy registers no
 		// URL handler of its own): HttpURLConnection follows only 300 to
 		// 307, and only to the same scheme (followRedirect in JDK 21); Ivy
@@ -1394,7 +1404,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
-	c.noteOwnAnswered(w, repo, u, cred, resp)
+	c.noteOwnAnswered(w, repo, u, cred, resp, locations)
 	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
 	// later, its HttpDownloader on the JDK's HttpClient) answers the 401 of
 	// any host with that host's ~/.netrc entry: also when the repository's
