@@ -277,16 +277,22 @@ func (c *Client) init() {
 		}
 		// The URL the tool's client goes to (readLocation), dot segments
 		// and all (#161).
+		// Apache HttpClient refuses a redirect to a URI an earlier
+		// redirect of the request went to (RedirectLocations; circular
+		// redirects are not allowed by default): the URL first asked for
+		// is not among them, so a Location that names it again is
+		// followed once (observed with Maven 3.8.8 and 3.10.3 and Gradle
+		// 9.9.4: two requests, then a failure).
 		if t, ok := req.Context().Value(redirectTargetsKey{}).(*redirectTargets); ok {
-			if to := t.take(req.Response); to != nil {
+			to, circular := t.take(req.Response)
+			if circular {
+				restoreStatus(req.Response)
+				return errCircularRedirect
+			}
+			if to != nil {
 				u := *to
 				req.URL = &u
 			}
-		}
-		rw := c.requestWire(req.Context())
-		if rw.location == locationHTTPClient && circularRedirect(req, via) {
-			restoreStatus(req.Response)
-			return errCircularRedirect
 		}
 		// net/http would send a Location's userinfo as Basic with the
 		// request it leads to: getOnce sends it as the tool does
@@ -303,7 +309,7 @@ func (c *Client) init() {
 		if hasLocation {
 			defer func() {
 				if err == nil {
-					err = c.preemptLocation(req, rw, fromLocation)
+					err = c.preemptLocation(req, c.requestWire(req.Context()), fromLocation)
 				}
 			}()
 		}
@@ -547,7 +553,7 @@ func (r routing) roundTripHop(req *http.Request) (*http.Response, error) {
 
 // errCircularRedirect is the error of a redirect to a URL that an earlier
 // redirect of the request went to, which Apache HttpClient refuses
-// (circularRedirect).
+// (redirectTargets).
 var errCircularRedirect = errors.New("circular redirect: the Location of a redirect names a URL an earlier redirect went to")
 
 // heldLocationKey marks a request of coursierHops whose Location net/http

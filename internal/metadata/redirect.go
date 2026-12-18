@@ -32,32 +32,46 @@ const (
 // redirectTargets holds, for each redirect of a request that net/http
 // follows, the URL the tool goes to (Client.readLocation), which
 // CheckRedirect puts in the next request: net/http would resolve the
-// Location itself, and remove the dot segments that Java keeps.
+// Location itself, and remove the dot segments that Java keeps. For
+// Apache HttpClient it also holds each URI a redirect of the request went
+// to, as HttpClient compares them (RedirectLocations), and which redirect
+// goes to one of them again.
 type redirectTargets struct {
-	mu sync.Mutex
-	by map[*http.Response]*url.URL
+	mu       sync.Mutex
+	by       map[*http.Response]*url.URL
+	seen     map[string]bool
+	circular map[*http.Response]bool
 }
 
 type redirectTargetsKey struct{}
 
-func (t *redirectTargets) put(resp *http.Response, to *url.URL) {
+// put records to, the URL resp redirects to, and for Apache HttpClient its
+// URI as HttpClient compares it (key; empty for the other clients).
+func (t *redirectTargets) put(resp *http.Response, to *url.URL, key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.by == nil {
-		t.by = map[*http.Response]*url.URL{}
+		t.by, t.seen, t.circular = map[*http.Response]*url.URL{}, map[string]bool{}, map[*http.Response]bool{}
 	}
 	t.by[resp] = to
+	if key != "" {
+		t.circular[resp] = t.seen[key]
+		t.seen[key] = true
+	}
 }
 
-func (t *redirectTargets) take(resp *http.Response) *url.URL {
+// take returns the URL resp redirects to, and whether an earlier redirect
+// of the request went there (Apache HttpClient only).
+func (t *redirectTargets) take(resp *http.Response) (to *url.URL, circular bool) {
 	if t == nil {
-		return nil
+		return nil, false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	to := t.by[resp]
+	to, circular = t.by[resp], t.circular[resp]
 	delete(t.by, resp)
-	return to
+	delete(t.circular, resp)
+	return to, circular
 }
 
 // followedStatus reports whether net/http follows a redirect with status.
@@ -81,6 +95,7 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 		return nil
 	}
 	var to *url.URL
+	var key string
 	switch r {
 	case locationHTTPClient:
 		// HttpClient reads the first field (getFirstHeader).
@@ -89,7 +104,7 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 			return errLocationUnparsable
 		}
 		var err error
-		if to, err = httpClientTarget(req.URL, loc); err != nil {
+		if to, key, err = httpClientTarget(req.URL, loc); err != nil {
 			return err
 		}
 	case locationURLConnection:
@@ -101,7 +116,7 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 	}
 	resp.Header["Location"] = []string{to.String()}
 	if t, ok := req.Context().Value(redirectTargetsKey{}).(*redirectTargets); ok {
-		t.put(resp, to)
+		t.put(resp, to, key)
 	}
 	return nil
 }
@@ -119,13 +134,16 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 // 0xE9 to %EF%BF%BD (observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and
 // Ivy 2.6.0 over HttpClient 4.5.14). The userinfo and query stay as
 // written, each byte beyond US-ASCII percent-encoded as UTF-8 (javaASCII).
-func httpClientTarget(u *url.URL, loc string) (*url.URL, error) {
+// key is that URI with its fragment, as HttpClient compares the URIs a
+// request was redirected to: userinfo and fragment count, the case of the
+// scheme and host does not (java.net.URI.equals).
+func httpClientTarget(u *url.URL, loc string) (to *url.URL, key string, err error) {
 	base := *u
 	base.User, base.Fragment, base.RawFragment = nil, "", ""
 	var resolved string
 	switch {
 	case loc == "":
-		return &base, nil
+		return &base, base.String(), nil
 	case strings.HasPrefix(loc, "?"):
 		base.RawQuery, base.ForceQuery = "", false
 		resolved = base.String() + loc
@@ -134,7 +152,7 @@ func httpClientTarget(u *url.URL, loc string) (*url.URL, error) {
 	}
 	r := splitJavaURI(resolved)
 	if !r.hasAuthority || r.opaque {
-		return nil, errLocationUnparsable
+		return nil, "", errLocationUnparsable
 	}
 	var b strings.Builder
 	b.WriteString(strings.ToLower(r.scheme))
@@ -150,11 +168,14 @@ func httpClientTarget(u *url.URL, loc string) (*url.URL, error) {
 		b.WriteByte('?')
 		b.WriteString(javaASCII(r.query))
 	}
-	to, err := url.Parse(b.String())
-	if err != nil {
-		return nil, errLocationUnparsable
+	if to, err = url.Parse(b.String()); err != nil {
+		return nil, "", errLocationUnparsable
 	}
-	return to, nil
+	key = b.String()
+	if r.hasFragment {
+		key += "#" + javaASCII(r.fragment)
+	}
+	return to, key, nil
 }
 
 // cutUserinfo splits authority at its last @, as java.net.URI takes the
@@ -253,28 +274,6 @@ func urlConnectionTarget(u *url.URL, loc string) (*url.URL, error) {
 		return nil, errLocationUnparsable
 	}
 	return to, nil
-}
-
-// circularRedirect reports whether req, a redirect of via, goes to a URL
-// that an earlier redirect of the request went to, which Apache
-// HttpClient refuses (RedirectLocations; circular redirects are not
-// allowed by default): the URL first asked for is not among them, so a
-// Location that names it again is followed once (observed with Maven
-// 3.8.8 and 3.10.3 and Gradle 9.9.4: two requests, then a failure).
-func circularRedirect(req *http.Request, via []*http.Request) bool {
-	key := func(u *url.URL) string {
-		v := *u
-		v.User, v.Fragment, v.RawFragment = nil, "", ""
-		v.Scheme, v.Host = strings.ToLower(v.Scheme), strings.ToLower(v.Host)
-		return v.String()
-	}
-	to := key(req.URL)
-	for _, r := range via[1:] {
-		if key(r.URL) == to {
-			return true
-		}
-	}
-	return false
 }
 
 // javaURI holds the components of a URI that java.net.URI parses, as

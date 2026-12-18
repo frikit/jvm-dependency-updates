@@ -258,13 +258,13 @@ func TestHTTPClientTarget(t *testing.T) {
 		{"http://u:p\xc3\xa9@127.0.0.1:2/m.xml#f", "http://u:p%C3%83%C2%A9@127.0.0.1:2/m.xml"},
 		{"/m.xml?\xc3\xa9", "http://127.0.0.1:1/m.xml?%C3%83%C2%A9"},
 	} {
-		to, err := httpClientTarget(u, tc.loc)
+		to, _, err := httpClientTarget(u, tc.loc)
 		if err != nil || to.String() != tc.want {
 			t.Errorf("%q: %v %v, want %q", tc.loc, to, err, tc.want)
 		}
 	}
 	for _, loc := range []string{"http:/x", "http:x"} {
-		if to, err := httpClientTarget(u, loc); !errors.Is(err, errLocationUnparsable) {
+		if to, _, err := httpClientTarget(u, loc); !errors.Is(err, errLocationUnparsable) {
 			t.Errorf("%q: %v %v, want an error", loc, to, err)
 		}
 	}
@@ -430,15 +430,15 @@ func TestRedirectLocationAsTheTool(t *testing.T) {
 				cl := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
 				vs, err := cl.Versions(t.Context(), model.Repository{ID: "corp", URL: a.URL + "/" + c + "/", Client: tc.client}, "g", "a")
 				got := seen()
-				if w.err != "" {
+				switch {
+				case w.err != "":
 					if err == nil || !strings.HasPrefix(err.Error(), w.err) {
 						t.Errorf("versions %v, error %v; want %q", vs, err, w.err)
 					}
-					return
-				}
-				if err != nil || len(vs) == 0 {
+				case err != nil || len(vs) == 0:
 					t.Errorf("versions %v, error %v", vs, err)
 				}
+				// A refused Location leads to no request.
 				if !slices.Equal(got, w.seen) {
 					t.Errorf("requests %q, want %q", got, w.seen)
 				}
@@ -644,5 +644,91 @@ func TestWireLocation(t *testing.T) {
 		if w.location != tc.reader || w.locationKept != tc.kept {
 			t.Errorf("%+v: reader %v, kept %v", tc, w.location, w.locationKept)
 		}
+	}
+}
+
+// Apache HttpClient compares the URIs a request was redirected to whole,
+// userinfo and fragment included (RedirectLocations, java.net.URI.equals;
+// checked against HttpClient 4.5.14's DefaultRedirectStrategy): a
+// redirect to the same path with userinfo or a fragment is not circular
+// (#161).
+func TestCircularRedirectWholeURI(t *testing.T) {
+	clearProxyEnv(t)
+	var mu sync.Mutex
+	var got []string
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.URL.Path)
+		if r.URL.Path != "/y" {
+			mu.Unlock()
+			w.Header().Set("Location", "/y")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		hits++
+		n := hits
+		mu.Unlock()
+		switch n {
+		case 1:
+			w.Header().Set("Location", "http://u:p@"+r.Host+"/y")
+		case 2:
+			w.Header().Set("Location", "/y#f")
+		default:
+			w.Header().Set("Location", "/y")
+		}
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/x/"}, "g", "a")
+	if err == nil || !strings.Contains(err.Error(), "circular redirect") {
+		t.Errorf("error %v; want a circular redirect", err)
+	}
+	want := []string{"/x/g/a/maven-metadata.xml", "/y", "/y", "/y"}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("requests %q, want %q", got, want)
+	}
+}
+
+// Lookups run in parallel: the userinfo a tool keeps for the build or a
+// repository goes only to the host its Location named, whichever lookup
+// meets it first (#161).
+func TestLocationUserinfoKeptConcurrently(t *testing.T) {
+	clearProxyEnv(t)
+	a, _, seen := redirectServer(t, map[string][]string{
+		"p":    {"http://tok:pw@{b}/auth/{rest}"},
+		"bare": {"http://{b}/auth/{rest}"},
+	})
+	tok := basicBytes("tok:pw")
+	for _, tool := range []struct{ name, version string }{{"maven", "3.9.11"}, {"maven", "3.10.3"}, {"gradle", "9.9.4"}} {
+		t.Run(tool.name+tool.version, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			seen()
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool.name, ToolVersion: tool.version})
+			var wg sync.WaitGroup
+			for i := range 24 {
+				wg.Go(func() {
+					path := []string{"/p/", "/bare/", "/plain/"}[i%3]
+					repo := model.Repository{ID: fmt.Sprint("r", i%2), URL: fmt.Sprintf("%s%s%d/", a.URL, path, i)}
+					if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil && !strings.Contains(err.Error(), "HTTP 401") {
+						t.Errorf("%v: %v", repo.URL, err)
+					}
+				})
+			}
+			wg.Wait()
+			for _, r := range seen() {
+				host, rest, _ := strings.Cut(r, " ")
+				_, auth, hasAuth := strings.Cut(rest, " ")
+				if hasAuth && (host != "b" || auth != tok) {
+					t.Errorf("request %q", r)
+				}
+			}
+		})
 	}
 }

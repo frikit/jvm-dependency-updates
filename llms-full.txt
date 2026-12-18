@@ -3480,8 +3480,8 @@ server):
   in the tool's charset (above). A `Location` that `java.net.URI` does not
   parse (a space in the path) fails the lookup (`failed to parse the
   Location header of a redirect`), and so does a redirect back to a URL an
-  earlier redirect of the request went to, an empty `Location` included
-  (`circular redirect`).
+  earlier redirect of the request went to, userinfo and fragment
+  compared too, an empty `Location` included (`circular redirect`).
 * Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
   reads the last field and resolves it as `java.net.URL` does: `?t=x` goes
   to `/g/a/?t=x`, an empty `Location` to the same URL again until too many
