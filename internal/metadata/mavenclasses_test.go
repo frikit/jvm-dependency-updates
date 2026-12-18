@@ -65,7 +65,14 @@ load       ${maven.home}/lib/maven-*.jar
 load       ${maven.home}/lib/*.jar
 `, "conf/logging/com/example/Logged.class": ""})
 	writeJar(t, filepath.Join(home, "lib", "httpclient-4.5.14.jar"), "org/apache/http/impl/client/DefaultHttpRequestRetryHandler.class", "org/apache/http/NoHttpResponseException.class")
-	writeJar(t, filepath.Join(home, "lib", "ext", "handler.jar"), "com/example/Handler.class", "com/example/Strategy.class")
+	writeClassJar(t, filepath.Join(home, "lib", "ext", "handler.jar"),
+		testClass{name: "com/example/Handler", super: "java/lang/Object", flags: accPublic,
+			interfaces: []string{"org/apache/http/client/HttpRequestRetryHandler"}, publicNoArgs: true},
+		testClass{name: "com/example/Strategy", super: "java/lang/Object", flags: accPublic,
+			interfaces: []string{"org/apache/http/client/ServiceUnavailableRetryStrategy"}, publicNoArgs: true})
+	// A class file jvmup cannot read is taken as usable, as a class it
+	// cannot check is (mavenClassPath.creates).
+	writeJar(t, filepath.Join(home, "lib", "ext", "broken.jar"), "com/example/Broken.class")
 	writeJar(t, filepath.Join(home, "lib", "ext", "redisson", "r.jar"), "org/example/Redis.class")
 	writeJar(t, filepath.Join(userHome, ".m2", "ext", "user.jar"), "org/example/UserExt.class")
 }
@@ -301,6 +308,9 @@ func TestMavenWagonClassTypes(t *testing.T) {
 		kind    mavenTransportKind
 	}{
 		{"a handler", "3.9.16", map[string]string{handlerKey: "com.example.RealHandler"}, cp, transportWagon},
+		// A class file jvmup cannot read is not checked (not measured
+		// against Maven).
+		{"an unreadable class", "3.9.16", map[string]string{handlerKey: "com.example.Broken"}, cp, transportWagon},
 		{"a class that is not a handler", "3.9.16", map[string]string{handlerKey: "com.example.NotHandler"}, cp, transportNative},
 		{"an abstract handler", "3.9.16", map[string]string{handlerKey: "com.example.AbstractHandler"}, cp, transportNative},
 		{"a handler without a constructor without arguments", "3.9.16", map[string]string{handlerKey: "com.example.NoArgsHandler"}, cp, transportNative},
