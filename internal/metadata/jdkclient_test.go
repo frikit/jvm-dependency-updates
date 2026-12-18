@@ -197,8 +197,13 @@ func TestRJEOtherStatusNotFound(t *testing.T) {
 	clearProxyEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch status := strings.Split(r.URL.Path, "/")[1]; status {
-		case "401":
+		case "401", "401netrc":
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "401bearer":
+			w.Header().Set("WWW-Authenticate", `Bearer realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "401bare":
 			w.WriteHeader(http.StatusUnauthorized)
 		case "redirect":
 			http.Redirect(w, r, "/redirect"+r.URL.Path, http.StatusFound)
@@ -216,28 +221,54 @@ func TestRJEOtherStatusNotFound(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	host, _ := url.Parse(srv.URL)
 	for _, tc := range []struct {
 		name, rje, path string
 		mixed           bool
-		err             string
+		// netrc gives the repository's host a ~/.netrc entry the
+		// resolver sends; noBuild is jvmup check --model.
+		netrc, noBuild bool
+		err            string
 	}{
+		// The JDK's AuthenticationFilter (JDK 21) asks the Authenticator,
+		// which has no ~/.netrc entry: "No credentials provided", which
+		// HttpDownloader takes as a 401.
 		{name: "401", rje: "7.3", path: "401"},
+		// It returns a 401 with no Basic challenge as is.
+		{name: "401 with no Basic challenge", rje: "7.3", path: "401bearer"},
+		// "WWW-Authenticate header missing" and "too many authentication
+		// attempts" are IOExceptions, which the resolver reports.
+		{name: "401 with no WWW-Authenticate", rje: "7.3", path: "401bare", err: "HTTP 401"},
+		{name: "401 that rejects the ~/.netrc entry", rje: "7.3", path: "401netrc", netrc: true, err: "HTTP 401"},
+		{name: "429", rje: "7.3", path: "429"},
 		{name: "403", rje: "7.1", path: "403"},
 		{name: "418", rje: "7.2", path: "418"},
 		{name: "the last 3xx", rje: "7.3", path: "redirect"},
 		{name: "503", rje: "7.3", path: "503", err: "HTTP 503"},
 		{name: "before 7.1", rje: "7.0", path: "403", err: "HTTP 403"},
+		{name: "a version not known", path: "403", err: "HTTP 403"},
+		{name: "jvmup check --model", rje: "7.3", path: "403", noBuild: true, err: "HTTP 403"},
 		// jvmup's own listing, after a 404 for maven-metadata.xml.
 		{name: "a 403 for the listing", rje: "7.3", path: "listing", err: "listing request returned HTTP 403"},
 		{name: "a repository of mixed resolvers", rje: "7.3", path: "403", mixed: true, err: "HTTP 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeRetryClock(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			build := &model.BuildConfig{RulesJVMExternal: tc.rje}
 			if tc.mixed {
 				build.BazelResolvers = map[string]string{"corp": model.BazelMixedResolvers}
 			}
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: build})
+			if tc.netrc {
+				writeFiles(t, home, map[string]string{".netrc": "machine " + host.Hostname() + " login nu password np\n"})
+				build.BazelNetrc = map[string]string{"corp": "resolver"}
+			}
+			if tc.noBuild {
+				build = nil
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: build})
 			repo := model.Repository{ID: "corp", URL: srv.URL + "/" + tc.path + "/m2/"}
 			for _, a := range []string{"a", "b"} {
 				vs, err := c.Versions(t.Context(), repo, "g", a)

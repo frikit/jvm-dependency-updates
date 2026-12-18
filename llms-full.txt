@@ -4399,8 +4399,9 @@ repositories of a JBang script, which the exporter marks as JBang's
 (`client` `jbang` in the model); it follows it for a Kotlin script's.
 
 rules_jvm_external's `HttpDownloader` takes the 3xx it gets after its
-redirects, as any answer other than a 2xx, as a file that is not there,
-and goes on to the next repository; so does jvmup, with a warning (see
+redirects, as most answers other than a 2xx, as a file that is not there,
+and goes on to the next repository; so does jvmup, with a warning, for a
+build it reads whose rules_jvm_external is known to be 7.1 or later (see
 [the maven resolver's retries](#retries)).
 
 Maven's native transport also reads which redirects it follows at all,
@@ -6439,17 +6440,26 @@ of the build (an unknown one is taken as the latest):
   its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
-  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3): a 401 or a 403
-  (it logs "Authentication failed for <host>. Results from this host
-  will be missing from the generated lock file."), the 3xx after its
-  last redirect, a 429 or any other status but the 5xx above. jvmup
-  takes such an answer as "not found" too, so what only that repository
-  holds is missing from the report as from the lock file, and warns once
-  per repository and status (from the sources; Bazel is not run here). A
-  repository that installs with different resolvers share keeps the
-  status. jvmup keeps a refused connection, and a 5xx it stopped asking,
-  as a failure: the row names that repository under
-  `failedRepositories`, or, when no repository answers, carries the
+  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3): a 403 (it logs
+  "Authentication failed for <host>. Results from this host will be
+  missing from the generated lock file."), the 3xx after its last
+  redirect, a 429 or any other status but the 5xx above. A 401 is such
+  an answer only when it asks for Basic authentication and `~/.netrc`
+  has no entry for the host (the JDK's "No credentials provided"), or
+  when none of its challenges is Basic. A 401 without `WWW-Authenticate`,
+  or one to the `~/.netrc` credentials the resolver sent ("too many
+  authentication attempts"), is an error the resolver reports (the JDK
+  21 `AuthenticationFilter`). jvmup takes the answers that are not found
+  as "not found" too, so what only that repository holds is missing from
+  the report as from the lock file, and warns once per repository and
+  status (from the sources; Bazel is not run here). It does so only when
+  jvmup reads the build itself and knows its rules_jvm_external is 7.1 or
+  later: with `jvmup check --model`, or an unknown version, the status
+  stays a failure. A repository that installs with different resolvers
+  share keeps the status, and so does a 401 when jvmup holds back the
+  build's `~/.netrc` credentials. jvmup keeps a refused connection, and a
+  5xx it stopped asking, as a failure: the row names that repository
+  under `failedRepositories`, or, when no repository answers, carries the
   error.
 * The maven resolver before 7.1 (6.1 to 7.0) reads through maven-resolver
   1.9's native transport, which jvmup follows as Maven 3.9's below, with

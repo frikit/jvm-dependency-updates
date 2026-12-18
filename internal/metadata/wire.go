@@ -130,9 +130,6 @@ type wire struct {
 	// jvmup follows 9.
 	maxRedirects    int
 	limitsRedirects bool
-	// aether: the tool reads Maven repositories with maven-resolver, and
-	// Ivy's with Ivy (resolverRedirects).
-	aether bool
 	// wagonAuth says that the tool is Maven's Wagon, whose Apache
 	// HttpClient answers a 401 that asks for Basic authentication and
 	// sends no Basic authentication before it, for each file (its
@@ -546,7 +543,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 // redirects followed, the sixth fails. Ivy's repositories keep their own
 // (forRepository) (#167).
 func (w *wire) resolverRedirects() {
-	w.maxRedirects, w.limitsRedirects, w.aether = 5, true, true
+	w.maxRedirects, w.limitsRedirects = 5, true
 }
 
 // mavenWire is the configuration of maven-resolver that decides how Maven

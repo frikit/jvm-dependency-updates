@@ -68,6 +68,9 @@ func TestBazelNetrc(t *testing.T) {
 		challenge string
 		want      string // what the requests sent, user:password each
 		err       string // in the lookup's error
+		// warned puts err in the warnings, with no error: rules_jvm_external's
+		// maven resolver from 7.1 takes the 401 as "not found" (#181).
+		warned bool
 	}{
 		{name: "coursier without use_credentials_from_home_netrc_file", netrc: file, want: ":,:",
 			err: "or a machine " + host + " entry in ~/.netrc with use_credentials_from_home_netrc_file = True"},
@@ -123,8 +126,8 @@ func TestBazelNetrc(t *testing.T) {
 		{name: "gradle resolver: US-ASCII whatever the challenge asks for", mode: "resolver", resolver: "gradle", rje: "7.2", challenge: `Basic realm="r", charset="UTF-8"`,
 			netrc: "machine " + host + " login nu password né\n", want: ":,nu:n?"},
 		// parse_netrc reads a machine without a name; NetrcParser does not.
-		{name: "resolver: a file NetrcParser refuses gives nothing", mode: "resolver", resolver: "maven", netrc: file + "machine\n", want: ":",
-			err: "~/.netrc cannot be parsed (an unexpected end of the file)"},
+		{name: "resolver: a file NetrcParser refuses gives nothing", mode: "resolver", resolver: "maven", rje: "7.2", netrc: file + "machine\n", want: ":",
+			err: "~/.netrc cannot be parsed (an unexpected end of the file)", warned: true},
 		{name: "resolver: a # line is a comment, a later entry wins", mode: "resolver", resolver: "gradle",
 			netrc: "# c\n" + file + "machine " + host + " login n2 password p2\n", want: ":,n2:p2"},
 		{name: "resolver: the pin JVM's user.home", mode: "resolver", resolver: "gradle", netrc: file,
@@ -175,13 +178,15 @@ func TestBazelNetrc(t *testing.T) {
 			if sent := strings.Join(got, ","); sent != tc.want {
 				t.Errorf("sent %q, want %q (err %v)", sent, tc.want, err)
 			}
-			// rules_jvm_external's maven resolver from 7.1 takes a 401 as
-			// "not found", with a warning (#181).
-			if text := fmt.Sprint(err) + "\n" + strings.Join(c.Warnings(), "\n"); tc.err != "" && !strings.Contains(text, tc.err) {
-				t.Errorf("error %v, warnings %q, want %q", err, c.Warnings(), tc.err)
+			warnings := strings.Join(c.Warnings(), "\n")
+			switch {
+			case tc.warned && (err != nil || !strings.Contains(warnings, tc.err)):
+				t.Errorf("error %v, warnings %q, want %q in the warnings", err, warnings, tc.err)
+			case !tc.warned && tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+				t.Errorf("error %v, want %q", err, tc.err)
 			}
-			if err != nil && (strings.Contains(err.Error(), "np") || strings.Contains(err.Error(), "secret")) {
-				t.Errorf("error shows the password: %v", err)
+			if text := fmt.Sprint(err) + "\n" + warnings; strings.Contains(text, "np") || strings.Contains(text, "secret") {
+				t.Errorf("error or warnings show the password: %v, %q", err, warnings)
 			}
 		})
 	}
