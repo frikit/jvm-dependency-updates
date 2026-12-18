@@ -1468,7 +1468,7 @@ func TestMarkPlayInherited(t *testing.T) {
 			"package build\nobject JvmupTestPlugin extends Base { val pekko = " + play + " }\nabstract class Base extends sbt.AutoPlugin",
 			"import com.example.lib._\nx += " + decl("JvmupTestPlugin.pekko"),
 		}, owner, owner},
-		{"autoImport extends a trait", []string{"object JvmupTestPlugin extends AutoPlugin { object autoImport extends Versions }\ntrait Versions { val pekko = " + play + " }", "x += " + decl("pekko")}, owner, owner},
+		{"autoImport extends a trait", []string{"object JvmupTestPlugin extends sbt.AutoPlugin { object autoImport extends Versions }\ntrait Versions { val pekko = " + play + " }", "x += " + decl("pekko")}, owner, owner},
 		// A parent jvmup cannot read may have the name.
 		{"a library parent before a wildcard import around", []string{other, "import Other._\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
 		{"a library parent before an import by name around", []string{other, "import Other.pekko\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
@@ -1521,6 +1521,133 @@ func TestMarkPlayInherited(t *testing.T) {
 		{"Scala 3 anonymous class with an indented body", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nval x = new Base:\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
 		{"Scala 3 parents with commas", []string{"object Deps extends A, Base\ntrait A\n" + base(play), "x += " + decl("Deps.pekko")}, "-", owner},
 		{"Scala 3 indented body", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nobject Deps extends Base:\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
+	})
+}
+
+// An object nested in a class or trait is followed through the objects
+// that extend it, a private member is not inherited, a parent's name binds
+// a class or trait that a template around inherits first, and _root_ has
+// no member of the empty package (scalac 2.12.20 and 3.9.0). A def nested
+// in a trait reads its members as the object that extends it has them.
+func TestMarkPlayInheritedNested(t *testing.T) {
+	decl := func(v string) string { return `"org.apache.pekko" %% "pekko-stream" % ` + v }
+	play := "play.core.PlayVersion.pekkoVersion"
+	owner := playOwner("pekkoVersion")
+	nested := func(v string) string { return "trait Base { object Versions { val pekko = " + v + " } }" }
+	checkBinding(t, []bindingCase{
+		// Inherited objects.
+		{"a path to an inherited object", []string{"object Deps extends Base\n" + nested(play), "x += " + decl("Deps.Versions.pekko")}, owner, owner},
+		{"a wildcard import of an inherited object", []string{"object Deps extends Base\n" + nested(play), "import Deps.Versions._\nx += " + decl("pekko")}, owner, owner},
+		{"an import by name of an inherited object", []string{"object Deps extends Base\n" + nested(play), "import Deps.Versions\nx += " + decl("Versions.pekko")}, owner, owner},
+		{"an inherited object in the object's body", []string{"object Deps extends Base { val all = Seq(" + decl("Versions.pekko") + ") }\n" + nested(play)}, owner, owner},
+		{"an import of an inherited object in the object's body", []string{"object Deps extends Base { import Versions._; val all = Seq(" + decl("pekko") + ") }\n" + nested(play)}, owner, owner},
+		{"an inherited object's own value", []string{"object Deps extends Base\n" + nested(`"1.0.2"`), "x += " + decl("Deps.Versions.pekko")}, "", ""},
+		{"an object nested in an inherited object", []string{
+			"object Deps extends Base\ntrait Base { object Versions { object Pins { val pekko = " + play + " } } }",
+			"x += " + decl("Deps.Versions.Pins.pekko"),
+		}, owner, owner},
+		{"an inherited object that extends a trait", []string{
+			"object Deps extends Base\ntrait Base { object Versions extends Pins }\ntrait Pins { val pekko = " + play + " }",
+			"x += " + decl("Deps.Versions.pekko"),
+		}, owner, owner},
+		{"through a trait that extends the trait", []string{"object Deps extends Mid\ntrait Mid extends Base\n" + nested(play), "x += " + decl("Deps.Versions.pekko")}, owner, owner},
+		// The nested object reads the trait's members as the object has them.
+		{"an inherited object reads a member the object overrides", []string{
+			"object Deps extends Base { override def v = \"1.0.2\" }\ntrait Base { def v = " + play + "; object Versions { val pekko = v } }",
+			"x += " + decl("Deps.Versions.pekko"),
+		}, "", ""},
+		{"in the object's body, a member it overrides", []string{
+			"object Deps extends Base { override def v = \"1.0.2\"; val all = Seq(" + decl("Versions.pekko") + ") }\ntrait Base { def v = " + play + "; object Versions { val pekko = v } }",
+		}, "", ""},
+		{"an inherited object reads a member nothing overrides", []string{
+			"object Deps extends Base { def other = \"1.0.2\" }\ntrait Base { def v = " + play + "; object Versions { val pekko = v } }",
+			"x += " + decl("Deps.Versions.pekko"),
+		}, owner, owner},
+		{"a nested object reads a member another parent overrides", []string{
+			"object Deps extends Base with Pinned\ntrait Pinned extends Base { override def v = \"1.0.2\" }\ntrait Base { def v = " + play + "; object Versions { object Pins { val pekko = v } } }",
+			"x += " + decl("Deps.Versions.Pins.pekko"),
+		}, "", ""},
+		{"an inherited object's own val before the trait's", []string{
+			"object Deps extends Base { override def v = \"1.0.2\" }\ntrait Base { def v = \"1.0.3\"; object Versions { val v = " + play + "; val pekko = v } }",
+			"x += " + decl("Deps.Versions.pekko"),
+		}, owner, owner},
+		{"an inherited object's parent binds the name before the trait", []string{
+			"package build\ntrait BaseV { def v = \"1.0.2\" }",
+			"package build\nobject Deps extends Base { override def v = \"1.0.3\" }\ntrait Base extends BaseV { object Versions extends Pins { val pekko = v } }\ntrait Pins { def v = " + play + " }",
+			"x += " + decl("build.Deps.Versions.pekko"),
+		}, owner, owner},
+		// Private members are not inherited: the name binds around.
+		{"a private object", []string{
+			"object Deps extends Base { val all = Seq(" + decl("Versions.pekko") + ") }\ntrait Base { private object Versions { val pekko = \"1.0.2\" } }",
+			"object Versions { val pekko = " + play + " }",
+		}, owner, owner},
+		{"a private val", []string{"object Outer {\n  val pekko = " + play + "\n  trait Base { private val pekko = \"1.0.2\" }\n  object Deps extends Base { val all = Seq(" + decl("pekko") + ") }\n}"}, owner, owner},
+		{"a private[this] lazy val", []string{"object Outer {\n  val pekko = " + play + "\n  trait Base { private[this] lazy val pekko = \"1.0.2\" }\n  object Deps extends Base { val all = Seq(" + decl("pekko") + ") }\n}"}, owner, owner},
+		{"a private val parameter", []string{"object Outer {\n  val pekko = " + play + "\n  class K(private val pekko: String)\n  object Deps extends K(\"1.0.2\") { val all = Seq(" + decl("pekko") + ") }\n}"}, owner, owner},
+		{"a private case class parameter", []string{"object Outer {\n  val pekko = " + play + "\n  case class K(private val pekko: String)\n  object Deps extends K(\"1.0.2\") { val all = Seq(" + decl("pekko") + ") }\n}"}, owner, owner},
+		{"a qualified private val is inherited", []string{
+			"object Other { val pekko = " + play + " }",
+			"object Outer {\n  import Other._\n  trait Base { private[Outer] val pekko = \"1.0.2\" }\n  object Deps extends Base { val all = Seq(" + decl("pekko") + ") }\n}",
+		}, "", ""},
+		{"a protected val is inherited", []string{
+			"object Other { val pekko = " + play + " }",
+			"object Outer {\n  import Other._\n  trait Base { protected val pekko = \"1.0.2\" }\n  object Deps extends Base { val all = Seq(" + decl("pekko") + ") }\n}",
+		}, "", ""},
+		{"a private def an inherited def reads is not overridden", []string{
+			"object Deps extends Base { def v = \"1.0.2\" }\ntrait Base { private def v = " + play + "; def pekko = v }",
+			"x += " + decl("Deps.pekko"),
+		}, owner, owner},
+		// Parents bind as terms do.
+		{"a class an object around inherits before one of the package in another file", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\ntrait Base { trait Inner { val pekko = \"1.0.2\" } }\nobject O extends Base { object D extends Inner }",
+			"x += " + decl("build.O.D.pekko"),
+		}, "", ""},
+		{"a class an object around inherits", []string{
+			"package build\ntrait Inner { val pekko = \"1.0.2\" }",
+			"package build\ntrait Base { trait Inner { val pekko = " + play + " } }\nobject O extends Base { object D extends Inner }",
+			"x += " + decl("build.O.D.pekko"),
+		}, owner, owner},
+		{"a class an object around inherits before a top-level one of the file", []string{
+			"package build\ntrait Inner { val pekko = \"1.0.2\" }\ntrait Base { trait Inner { val pekko = " + play + " } }\nobject O extends Base { object D extends Inner }",
+			"x += " + decl("build.O.D.pekko"),
+		}, owner, owner},
+		{"a library parent of an object around", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\nobject O extends com.example.lib.HasInner { object D extends Inner }",
+			"x += " + decl("build.O.D.pekko"),
+		}, "", ""},
+		{"a private class is not inherited", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\ntrait Base { private trait Inner { val pekko = \"1.0.2\" } }\nobject O extends Base { object D extends Inner }",
+			"x += " + decl("build.O.D.pekko"),
+		}, owner, owner},
+		{"an inherited type member", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\ntrait Base { type Inner = Other }\ntrait Other { val pekko = \"1.0.2\" }\nobject O extends Base { object D extends Inner }",
+			"x += " + decl("build.O.D.pekko"),
+		}, "", ""},
+		{"a type member around", []string{
+			"package build\ntrait Inner { val pekko = " + play + " }",
+			"package build\nobject O { type Inner = Other; object D extends Inner }\ntrait Other { val pekko = \"1.0.2\" }",
+			"x += " + decl("build.O.D.pekko"),
+		}, "", ""},
+		{"an inherited class reads a member the object around overrides", []string{
+			"object O extends Base { override def v = \"1.0.2\"; object D extends Inner }\ntrait Base { def v = " + play + "; trait Inner { val pekko = v } }",
+			"x += " + decl("O.D.pekko"),
+		}, "", ""},
+		{"a class of an object's path that it inherits", []string{
+			"object Deps extends Base\ntrait Base { trait Inner { val pekko = " + play + " } }\nobject D extends Deps.Inner",
+			"x += " + decl("D.pekko"),
+		}, owner, owner},
+		{"a class of an object's path that reads a member it overrides", []string{
+			"object Deps extends Base { override def v = \"1.0.2\" }\ntrait Base { def v = " + play + "; trait Inner { val pekko = v } }\nobject D extends Deps.Inner",
+			"x += " + decl("D.pekko"),
+		}, "", ""},
+		// _root_ names no member of the empty package.
+		{"_root_ and a trait of the empty package", []string{"object Deps extends _root_.Base\ntrait Base { val pekko = " + play + " }", "x += " + decl("Deps.pekko")}, "", ""},
+		{"_root_ and an object of the empty package", []string{"object Versions { val pekko = " + play + " }", "x += " + decl("_root_.Versions.pekko")}, "", ""},
+		{"_root_ and a package", []string{"package pins\nobject Versions { val pekko = " + play + " }", "x += " + decl("_root_.pins.Versions.pekko")}, owner, owner},
 	})
 }
 
