@@ -6,6 +6,32 @@ change behaviour.
 
 ## Unreleased
 
+## 0.33.0 — 2026-12-18
+
+### Changed
+
+- While jvmup exports the build, SIGTERM and a hangup (SIGHUP) now cancel
+  the export as Ctrl-C does, and jvmup exits `2`. Before, they ended jvmup
+  at once and left the build tool running. At other times they still end
+  jvmup at once. A hangup that is ignored, as under `nohup`, stays ignored
+  (#83).
+
+### Fixed
+
+- Mill: a cancelled export (Ctrl-C, SIGTERM, a hangup) now stops the JVM
+  that Mill's launcher starts, not only the launcher. Before, that JVM kept
+  running until its task ended and held the lock on the build's `out`
+  folder. Each Mill command now runs in a process group of its own; on
+  Windows, `taskkill /T` ends its process tree (#83).
+- Mill: a cancelled export now fails at once, with an error that names the
+  cancelled Mill run. Before, a cancel during the task listing ran the
+  `mvnDeps` fallback. A cancel during the meta-build or plugin run gave a
+  model with a warning (#83).
+- Mill: when the Mill version cannot be found (the version check failed
+  and nothing pins it), Mill now runs with `-i` instead of `--no-daemon`.
+  Mill 0.x reads `--no-daemon` as a task name and starts its server to run
+  it (#83).
+
 ## 0.32.0 — 2026-12-17
 
 ### Fixed

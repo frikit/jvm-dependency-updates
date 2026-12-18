@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.32.0
+VERSION=0.33.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.32.1-0.20261217120000-abcdef123456`.
+`0.33.1-0.20261218120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4762,7 +4762,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.32.0
+          VERSION: 0.33.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -4827,8 +4827,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.32.0/jvmup_0.32.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.32.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.32.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.33.0/jvmup_0.33.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.33.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.33.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6569,6 +6569,32 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.33.0 — 2026-12-18
+
+### Changed
+
+- While jvmup exports the build, SIGTERM and a hangup (SIGHUP) now cancel
+  the export as Ctrl-C does, and jvmup exits `2`. Before, they ended jvmup
+  at once and left the build tool running. At other times they still end
+  jvmup at once. A hangup that is ignored, as under `nohup`, stays ignored
+  (#83).
+
+### Fixed
+
+- Mill: a cancelled export (Ctrl-C, SIGTERM, a hangup) now stops the JVM
+  that Mill's launcher starts, not only the launcher. Before, that JVM kept
+  running until its task ended and held the lock on the build's `out`
+  folder. Each Mill command now runs in a process group of its own; on
+  Windows, `taskkill /T` ends its process tree (#83).
+- Mill: a cancelled export now fails at once, with an error that names the
+  cancelled Mill run. Before, a cancel during the task listing ran the
+  `mvnDeps` fallback. A cancel during the meta-build or plugin run gave a
+  model with a warning (#83).
+- Mill: when the Mill version cannot be found (the version check failed
+  and nothing pins it), Mill now runs with `-i` instead of `--no-daemon`.
+  Mill 0.x reads `--no-daemon` as a task name and starts its server to run
+  it (#83).
 
 ## 0.32.0 — 2026-12-17
 
