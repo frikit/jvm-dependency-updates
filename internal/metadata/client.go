@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -385,6 +386,64 @@ type routing struct {
 }
 
 func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
+	l := lookupOf(req.Context())
+	if l == nil {
+		return r.roundTripHop(req)
+	}
+	// The tool's own re-sends of this request, a hop of a redirect chain
+	// (sendHop). net/http sends a GET once more by itself when a reused
+	// connection closes before the answer (persistConn.shouldRetryRequest);
+	// that send counts as one of the tool's. Over HTTP/1.1 (http, which
+	// net/http never sends over HTTP/2 here), a body net/http cannot replay
+	// keeps it from sending it at all, so that a count of 0 holds too; an
+	// empty body is no body on the wire: no Content-Length nor
+	// Transfer-Encoding for a GET (transferWriter.probeRequestBody). Over
+	// TLS the connection may be HTTP/2, where such a body would be sent as
+	// a DATA frame.
+	// After an earlier request to the host used up its retries, this one
+	// is sent once.
+	p := l.p
+	l.mu.Lock()
+	if l.once && p.immediate > 0 {
+		one := *p
+		one.immediate = 0
+		p = &one
+	}
+	l.mu.Unlock()
+	return l.r.sendHop(req.Context(), p, l.b, func() (*http.Response, int, error) {
+		// net/http's re-sends are the connections it got beyond the
+		// requests jvmup gave it (a proxy's 407 makes two).
+		var conns, calls atomic.Int32
+		ctx := context.WithValue(req.Context(), transportCallsKey{}, &calls)
+		once := req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { conns.Add(1) },
+		}))
+		if strings.EqualFold(req.URL.Scheme, "http") {
+			once.Body, once.GetBody, once.ContentLength = io.NopCloser(strings.NewReader("")), nil, 0
+		}
+		resp, err := r.roundTripHop(once)
+		if resp != nil {
+			// The request the tool sent, as net/http's client sees it.
+			resp.Request = req
+		}
+		return resp, 1 + max(int(conns.Load()-calls.Load()), 0), err
+	})
+}
+
+// transportCallsKey marks a request's context with the count of the
+// requests jvmup hands net/http's transport for it (routing.base).
+type transportCallsKey struct{}
+
+// base hands req to net/http's transport, counting it.
+func (r routing) base(req *http.Request) (*http.Response, error) {
+	if calls, ok := req.Context().Value(transportCallsKey{}).(*atomic.Int32); ok {
+		calls.Add(1)
+	}
+	return r.t.RoundTrip(req)
+}
+
+// roundTripHop sends one request.
+func (r routing) roundTripHop(req *http.Request) (*http.Response, error) {
 	resp, err := r.roundTrip(req)
 	// The JDK's HttpURLConnection, over which Ivy reads, follows a 300
 	// with a Location as it follows a 302 (followRedirect in JDK 21 and
@@ -422,7 +481,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		return r.c.useProxy.RoundTrip(req)
 	}
 	if r.c.settings.proxyEnv {
-		return r.t.RoundTrip(req)
+		return r.base(req)
 	}
 	id, _ := req.Context().Value(repoIDKey{}).(string)
 	rt, err := r.c.settings.route(req.URL, id)
@@ -435,7 +494,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
 	d := rt.http
 	if d == nil || d.proxy.User == nil {
-		return r.t.RoundTrip(req)
+		return r.base(req)
 	}
 	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
 	_, utf8 := r.c.proxyUTF8.Load(charsetKey)
@@ -494,9 +553,9 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse notes the challenge of a 407.
 		if mode == preemptive {
-			resp, err := r.t.RoundTrip(req)
+			resp, err := r.base(req)
 			if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
-				return r.t.RoundTrip(req)
+				return r.base(req)
 			}
 			return resp, err
 		}
@@ -505,7 +564,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		}
 		var pc *proxyChallengeError
 		if withhold {
-			resp, err := r.t.RoundTrip(with(connectWithheld))
+			resp, err := r.base(with(connectWithheld))
 			if !errors.As(err, &pc) {
 				return resp, err
 			}
@@ -517,9 +576,9 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 					Header: http.Header{"Proxy-Authenticate": pc.challenges}})
 			}
 		}
-		resp, err := r.t.RoundTrip(with(connectSent))
+		resp, err := r.base(with(connectSent))
 		if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
-			resp, err = r.t.RoundTrip(with(connectSent))
+			resp, err = r.base(with(connectSent))
 		}
 		settle(err == nil || errors.As(err, &pc), err != nil)
 		return resp, err
@@ -531,7 +590,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		if auth {
 			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context(), req.URL.Scheme))
 		}
-		return r.t.RoundTrip(out)
+		return r.base(out)
 	}
 	resp, err := send(!withhold)
 	sent := !withhold
@@ -980,9 +1039,13 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 
 // get requests u from repository repo, as getOnce, again for as long as
 // the build tool's coursier, or Maven's transport, would when the answer
-// is one worth trying again (retryPolicy).
+// is one worth trying again (retryPolicy). The transport repeats a single
+// request of a redirect chain (sendHop), and Maven's next attempt after a
+// status asks the hop that answered with it (lookupRetry.takeResume).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
+	ctx = withIvy(ctx, repo.ReadByIvy())
+	ctx = c.retry.withLookup(ctx)
 	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
 		resp, hint, err := c.getOnce(ctx, repo, declared, u)
 		if err != nil || resp.StatusCode != http.StatusOK {
@@ -1528,6 +1591,12 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 		return nil, err
 	}
 	setSent(ctx, cred.sends() || cred.extraAuthorization != "" || req.Header.Get("Authorization") != "")
+	if hop := lookupOf(ctx).takeResume(req); hop != nil {
+		// Maven asks again the hop that answered with the status, with
+		// what that request carried.
+		req = hop
+		setSent(ctx, req.Header.Get("Authorization") != "")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// net/http wraps errors with the requested URL (possibly containing secrets).

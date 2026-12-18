@@ -6,6 +6,52 @@ change behaviour.
 
 ## Unreleased
 
+## 0.39.0 — 2026-12-18
+
+### Changed
+
+- Retries now repeat the request of a redirect chain that failed, as the
+  build tools do: Maven's transports send a hop that got no answer again
+  and ask a retried status of the hop that answered it, not the
+  repository; the JDK re-send under coursier is per hop, while coursier's
+  own retries still start over (#93).
+- Gradle builds are retried as Gradle does: 3 attempts, after 1 and 2 s,
+  for an HTTP 5xx, 408 or 429 or a refused, reset or closed connection or
+  a timeout, each with its HttpClient's 3 re-sends at once;
+  `org.gradle.internal.repository.max.tentatives` and `initial.backoff`
+  are followed. Before, Gradle builds were asked once (#93).
+- Leiningen, Clojure CLI, JBang and Kotlin script and Maven Resolver Ant
+  Tasks lookups get maven-resolver's default retries: 3 re-sends at once,
+  and HTTP 429 and 503 (also 502 and 504 for scripts) asked again after
+  the `Retry-After` or 5, 10 and 15 s. Repositories read through Ivy are
+  still asked once (#93).
+- Maven 4.0.0-alpha-9 to rc-5, which read repositories with the JDK
+  transport unless `maven.resolver.transport` names another, are retried
+  as that transport does: once more after a closed or refused connection,
+  no status asked again (#93).
+- Wagon's `maven.wagon.http.retryHandler.class` and
+  `retryHandler.nonRetryableClasses` are followed; a handler class jvmup
+  does not know is asked once, saying so (#93).
+
+### Fixed
+
+- Maven: a repository whose retry options Maven refuses (a negative
+  count, interval or `intervalMax`, a `serviceUnavailable` entry that is
+  not a number, an unknown `retryHandler.name`, or on Maven 3.8 a Wagon
+  class or a status strategy count that Wagon cannot load) is no longer
+  asked: jvmup reports it as not sent, naming the option but not its
+  value. From Maven 3.9, where Maven then falls back to its native
+  transport, jvmup sends nothing and says so (#93).
+- Maven: a retried status is counted per redirect hop, and once a
+  request's re-sends at once were used up, the next requests to that
+  repository are sent once (#93).
+- Maven: `JDK_JAVA_OPTIONS` is read for Maven's JVM, after
+  `JAVA_TOOL_OPTIONS` and before `.mvn/jvm.config` and `MAVEN_OPTS`, for
+  retry options and proxy settings (#93).
+- Go's own re-send of a request on a reused connection no longer goes
+  beyond the tool's retry count: it is turned off over `http://` and
+  counted as one of the tool's re-sends over `https://` (#93).
+
 ## 0.38.0 — 2026-12-18
 
 ### Fixed

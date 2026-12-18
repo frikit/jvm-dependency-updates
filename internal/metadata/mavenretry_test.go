@@ -219,11 +219,11 @@ func TestMavenRetryPolicy(t *testing.T) {
 		{version: "3.9.0", props: map[string]string{"aether.connector.http.retryHandler.count": "1"}, immediate: 3},
 		{version: "3.9.1", props: map[string]string{"aether.connector.http.retryHandler.count": "1"}, immediate: 1},
 		{version: "3.9.16", props: map[string]string{"aether.connector.http.retryHandler.count": " 1"}, immediate: 3, statuses: []int{429, 503}, waits: []string{"5s", "10s", "15s"}},
-		{version: "3.9.16", props: map[string]string{"aether.connector.http.retryHandler.count": "-1"}, immediate: 0, statuses: []int{429, 503}},
+		{version: "3.9.4", props: map[string]string{"aether.connector.http.retryHandler.count": "-1"}, immediate: 0},
 		{version: "3.9.16", props: map[string]string{"aether.connector.http.retryHandler.interval": "x", "aether.connector.http.retryHandler.intervalMax": "7000"},
 			immediate: 3, statuses: []int{429, 503}, waits: []string{"5s", "0snot asked again: Maven 3.9.16 waits at most 7s, not 10s", "0snot asked again: Maven 3.9.16 waits at most 7s, not 15s"}},
 		{version: "3.10.3", props: map[string]string{"aether.transport.http.retryHandler.intervalMax": "7000"}, immediate: 3, statuses: []int{429, 502, 503, 504}, waits: []string{"5s", "7s", "7s"}},
-		{version: "3.10.3", props: map[string]string{"aether.transport.http.retryHandler.serviceUnavailable": "408, x,500"}, immediate: 3, statuses: []int{408, 500}, waits: []string{"5s", "10s", "15s"}},
+		{version: "3.10.3", props: map[string]string{"aether.transport.http.retryHandler.serviceUnavailable": "408,, ,500"}, immediate: 3, statuses: []int{408, 500}, waits: []string{"5s", "10s", "15s"}},
 		{version: "3.10.3", id: "corp", props: map[string]string{"aether.transport.http.retryHandler.count.corp": "x", "aether.transport.http.retryHandler.count": "1"}, immediate: 1, statuses: []int{429, 502, 503, 504}, waits: []string{"5s"}},
 		{version: "3.10.3", id: "corp", props: map[string]string{"aether.transport.http.retryHandler.count.other": "0"}, immediate: 3, statuses: []int{429, 502, 503, 504}, waits: []string{"5s", "10s", "15s"}},
 		{version: "4.0.0-rc-7", immediate: 3, statuses: []int{429, 503}, waits: []string{"5s", "10s", "15s"}},
@@ -249,24 +249,25 @@ func TestMavenRetryPolicy(t *testing.T) {
 func TestMavenRetryTimeBudget(t *testing.T) {
 	c := &testClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 	r := &retrier{policy: mavenRetryPolicy("3.10.3", nil, nil, ""), sleep: c.Sleep, now: c.Now, jitter: func(time.Duration) time.Duration { return 0 }}
-	u, _ := url.Parse("http://repo.example/x")
+	b := &budget{start: c.Now(), now: c.Now}
 	sends := 0
-	_, _, err := r.do(t.Context(), u, func() (*http.Response, string, error) {
+	_, err := r.sendHop(t.Context(), r.policy, b, func() (*http.Response, int, error) {
 		sends++
 		c.advance(maxRetryTime)
-		return nil, "", io.EOF
+		return nil, 1, io.EOF
 	})
 	if sends != 1 || err == nil || !strings.HasSuffix(err.Error(), "EOF (jvmup starts none after 30s, Maven 3.10.3 would try again)") {
 		t.Errorf("%d sends, %v", sends, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	sends = 0
-	_, _, err = r.do(ctx, u, func() (*http.Response, string, error) {
+	b = &budget{start: c.Now(), now: c.Now}
+	_, err = r.sendHop(ctx, r.policy, b, func() (*http.Response, int, error) {
 		sends++
 		if sends == 2 {
 			cancel()
 		}
-		return nil, "", io.EOF
+		return nil, 1, io.EOF
 	})
 	if sends != 2 || err != io.EOF {
 		t.Errorf("%d sends, %v", sends, err)
@@ -308,7 +309,7 @@ func TestMavenRetryThroughTunnel(t *testing.T) {
 			pool.AddCert(srv.Certificate())
 			p, seen := schemeProxy(t, `Basic realm="p"`, false, 0)
 			clearProxyEnv(t)
-			unsetEnv(t, "JAVA_TOOL_OPTIONS", "MAVEN_ARGS", "MAVEN_OPTS")
+			unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_ARGS", "MAVEN_OPTS")
 			t.Setenv("MAVEN_SKIP_RC", "1")
 			pu, _ := url.Parse(p.URL)
 			home, dir := t.TempDir(), t.TempDir()
@@ -336,7 +337,7 @@ func TestMavenRetryThroughTunnel(t *testing.T) {
 // Maven decides on a status from its headers and closes the answer: a body
 // that stalls does not hold the retry up (#78).
 func TestMavenRetryDoesNotReadTheBody(t *testing.T) {
-	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS")
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
 	t.Setenv("MAVEN_SKIP_RC", "1")
 	clearProxyEnv(t)
 	slept := fakeRetryClock(t)
@@ -377,7 +378,7 @@ func TestMavenRetryDoesNotReadTheBody(t *testing.T) {
 // One repository that used up its retries does not stop another one on
 // the same host, whose options differ (#78).
 func TestMavenRetryPerRepository(t *testing.T) {
-	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS")
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
 	t.Setenv("MAVEN_SKIP_RC", "1")
 	clearProxyEnv(t)
 	fakeRetryClock(t)
@@ -394,5 +395,494 @@ func TestMavenRetryPerRepository(t *testing.T) {
 	}
 	if a, b := count("/a/org/example/lib/maven-metadata.xml"), count("/b/org/example/lib/maven-metadata.xml"); a != 1 || b != 2 {
 		t.Errorf("%d and %d requests, want 1 and 2", a, b)
+	}
+}
+
+// redirectServer answers every request with a 302 to the same path on to,
+// and counts the requests per path.
+func redirectServer(t *testing.T, to string) (*httptest.Server, func(path string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]int{}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path]++
+		mu.Unlock()
+		http.Redirect(w, r, to+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(s.Close)
+	return s, func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[path]
+	}
+}
+
+// After a redirect, Maven asks again the host that failed, not the
+// repository: HttpClient's RedirectExec runs both retry loops for each hop,
+// and the JDK's HttpURLConnection under coursier re-sends the hop too,
+// while coursier's own retries start the chain over (observed with Maven
+// 3.8.8, 3.9.16, 3.10.3 and 4.0.0-rc-5, and scala-cli 1.20.0, through a
+// 302 to another port that answers a 503 or closes the connection) (#93).
+func TestRetryRedirectHop(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "CI")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	s := time.Second
+	for _, tc := range []struct {
+		name, tool, version string
+		actions             []string
+		first, hop          int
+		slept               []time.Duration
+	}{
+		{"Maven: closed", "maven", "3.10.3", []string{"close"}, 1, 2, nil},
+		{"Maven: 503", "maven", "3.10.3", []string{"503"}, 1, 2, []time.Duration{5 * s}},
+		{"Maven: 503, then closed", "maven", "3.10.3", []string{"503", "close"}, 1, 3, []time.Duration{5 * s}},
+		{"Maven: 503 twice", "maven", "3.10.3", []string{"503", "503"}, 1, 3, []time.Duration{5 * s, 10 * s}},
+		{"Maven 3.9: 503", "maven", "3.9.16", []string{"503"}, 1, 2, []time.Duration{5 * s}},
+		{"Wagon: closed", "maven", "3.8.8", []string{"close"}, 1, 2, nil},
+		{"Maven 4, JDK transport: closed", "maven", "4.0.0-rc-5", []string{"close"}, 1, 2, nil},
+		{"coursier: reset", "scala-cli", "1.20.0", []string{"reset"}, 1, 2, nil},
+		{"coursier: 503", "scala-cli", "1.20.0", []string{"503"}, 2, 2, []time.Duration{s}},
+		{"sbt 1.11.7: reset", "sbt", "1.11.7", []string{"reset"}, 1, 2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slept := fakeRetryClock(t)
+			hop, hopCount := actionServer(t, tc.actions)
+			first, firstCount := redirectServer(t, hop.URL)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			vs, err := c.Versions(t.Context(), repo(first.URL), "org.example", "lib")
+			if err != nil || len(vs) != 2 {
+				t.Errorf("got %v %v", vs, err)
+			}
+			if a, b := firstCount(path), hopCount(path); a != tc.first || b != tc.hop {
+				t.Errorf("%d requests to the repository and %d to the hop, want %d and %d", a, b, tc.first, tc.hop)
+			}
+			if got := slept(); !reflect.DeepEqual(got, tc.slept) {
+				t.Errorf("waited %v, want %v", got, tc.slept)
+			}
+		})
+	}
+}
+
+// Maven refuses a repository whose retry options its native transport
+// cannot read, before any request: a count, interval or intervalMax below
+// 0 or a serviceUnavailable entry Integer.parseInt does not read (resolver
+// 1.9.16 and later, Maven 3.9.5 and later), a retryHandler.name other than
+// standard or default (resolver 1.9.13 and later, Maven 3.9.3 and later);
+// Wagon fails to load when a class it is told to load cannot be (observed
+// with Maven 3.8.8, 3.9.9, 3.9.11, 3.9.16, 3.10.3 and 4.0.0-rc-7) (#93).
+func TestMavenRetryOptionsRefused(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	cfg := func(lines ...string) map[string]string {
+		return map[string]string{".mvn/maven.config": strings.Join(lines, "\n") + "\n"}
+	}
+	jvm := func(opts string) map[string]string { return map[string]string{".mvn/jvm.config": opts + "\n"} }
+	for _, tc := range []struct {
+		name, version string
+		files         map[string]string
+		requests      int
+		err           string
+	}{
+		{"statuses with a space", "3.10.3", cfg("-Daether.transport.http.retryHandler.serviceUnavailable=429, 503"), 0,
+			"not sent: Maven 3.10.3 refuses the repository, as aether.transport.http.retryHandler.serviceUnavailable is not a list of HTTP statuses"},
+		{"statuses for the repository", "3.10.3", cfg("-Daether.transport.http.retryHandler.serviceUnavailable.central=x"), 0, "serviceUnavailable.central is"},
+		{"count below 0", "3.10.3", cfg("-Daether.transport.http.retryHandler.count=-1"), 0, "retryHandler.count is below 0"},
+		{"count for the repository wins", "3.10.3", cfg("-Daether.transport.http.retryHandler.count=-1", "-Daether.transport.http.retryHandler.count.central=2"), 1, ""},
+		{"interval below 0, 3.9", "3.9.16", cfg("-Daether.connector.http.retryHandler.interval=-5"), 0, "aether.connector.http.retryHandler.interval is below 0"},
+		{"intervalMax below 0, Maven 4", "4.0.0-rc-7", cfg("-Daether.transport.http.retryHandler.intervalMax=-1"), 0, "intervalMax is below 0"},
+		{"handler name", "3.10.3", cfg("-Daether.transport.apache.retryHandler.name=bogus"), 0, "aether.transport.apache.retryHandler.name is not standard or default"},
+		{"handler name, 3.9", "3.9.9", cfg("-Daether.connector.http.retryHandler.name=bogus"), 0, "aether.connector.http.retryHandler.name"},
+		{"no check before 3.9.5", "3.9.4", cfg("-Daether.connector.http.retryHandler.count=-1"), 1, ""},
+		{"no name before 3.9.3", "3.9.2", cfg("-Daether.connector.http.retryHandler.name=bogus"), 1, ""},
+		{"the JDK transport reads none", "4.0.0-rc-5", cfg("-Daether.transport.http.retryHandler.interval=-5"), 1, ""},
+		{"Wagon: a handler it cannot load", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=org.apache.http.impl.client.StandardHttpRequestRetryHandler"), 0,
+			"not sent: Maven 3.8.8 (Wagon) cannot load its HTTP transport: -Dmaven.wagon.http.retryHandler.class names a class it cannot load"},
+		{"Wagon: a class with a space", "3.8.8", jvm(`"-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.net.UnknownHostException, java.io.IOException" -Dmaven.wagon.http.retryHandler.class=default`), 0,
+			"retryHandler.nonRetryableClasses names a class it cannot load"},
+		{"Wagon: a class under the relocated package", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.http.NoHttpResponseException"), 0, "cannot load"},
+		{"Wagon 3.9: the native transport would read it", "3.9.11", map[string]string{
+			".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Daether.connector.http.retryHandler.count=-1\n",
+			".mvn/jvm.config":   "-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.maven.wagon.providers.http.httpclient.NoHttpResponseException\n"}, 0,
+			"which jvmup does not follow"},
+		{"Wagon: an empty strategy", "3.8.8", jvm("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), 0, "serviceUnavailableRetryStrategy.class names a class"},
+		{"Wagon: no retries for the strategy", "3.8.8", jvm("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=standard -Dmaven.wagon.http.serviceUnavailableRetryStrategy.maxRetries=0"), 0,
+			"-Dmaven.wagon.http.serviceUnavailableRetryStrategy.maxRetries is not above 0"},
+		{"Wagon: no interval for the strategy", "3.8.8", jvm("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=default -Dmaven.wagon.http.serviceUnavailableRetryStrategy.retryInterval=-1"), 0,
+			"retryInterval is not above 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			srv, count := actionServer(t, nil)
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: tc.version})
+			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, want error %q", err, tc.err)
+			}
+			if n := count(path); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+}
+
+// Wagon's retry handler: maven.wagon.http.retryHandler.class=default reads
+// nonRetryableClasses, which replace HttpClient's list and match
+// subclasses; a known HttpClient handler class is created with no
+// arguments (3 retries, the count not read); a class jvmup does not know
+// is sent once (observed with Maven 3.8.8 and 3.9.11: a connection closed
+// before the answer is NoHttpResponseException, a reset SocketException;
+// Maven 3.8's Wagon relocates HttpClient) (#93).
+func TestMavenWagonRetryHandler(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	close5 := []string{"close", "close", "close", "close", "close"}
+	reset5 := []string{"reset", "reset", "reset", "reset", "reset"}
+	wagon39 := func(opts string) map[string]string {
+		return map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n", ".mvn/jvm.config": opts + "\n"}
+	}
+	jvm := func(opts string) map[string]string { return map[string]string{".mvn/jvm.config": opts + "\n"} }
+	const def = "-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses="
+	for _, tc := range []struct {
+		name, version string
+		files         map[string]string
+		actions       []string
+		requests      int
+		err           string
+	}{
+		{"IOException", "3.8.8", jvm(def + "java.io.IOException"), close5, 1, "metadata request failed"},
+		{"another exception", "3.8.8", jvm(def + "java.net.UnknownHostException"), close5, 4, "(after 4 attempts, as Maven 3.8.8 (Wagon) makes)"},
+		{"relocated in 3.8", "3.8.8", jvm(def + "org.apache.maven.wagon.providers.http.httpclient.NoHttpResponseException"), close5, 1, "metadata request failed"},
+		{"a closed connection", "3.9.11", wagon39(def + "org.apache.http.NoHttpResponseException"), close5, 1, "metadata request failed"},
+		{"a reset is a SocketException", "3.9.11", wagon39(def + "org.apache.http.NoHttpResponseException"), reset5, 4, "(after 4 attempts"},
+		{"SocketException, trailing comma", "3.9.11", wagon39(def + "java.net.SocketException,"), reset5, 1, "metadata request failed"},
+		{"the list without default", "3.9.11", wagon39("-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.io.IOException"), close5, 4, "(after 4 attempts"},
+		{"a known handler class", "3.9.11", wagon39("-Dmaven.wagon.http.retryHandler.class=org.apache.http.impl.client.StandardHttpRequestRetryHandler -Dmaven.wagon.http.retryHandler.count=1"), close5, 4, "(after 4 attempts"},
+		{"Wagon 3.9 cannot load: not followed", "3.10.3", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), []string{"503", "503", "503", "503", "503"}, 0, "which jvmup does not follow"},
+		{"a class jvmup does not know", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry"), close5, 1,
+			"(not sent again: Maven 3.8.8 (Wagon) retries with a handler class jvmup does not know (-Dmaven.wagon.http.retryHandler.class))"},
+		{"a class jvmup does not know, and the default strategy", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=default -Dmaven.wagon.http.serviceUnavailableRetryStrategy.retryInterval=1"), []string{"503"}, 2, ""},
+		{"a count as Integer.decode reads it", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.count=0x1"), close5, 2, "(after 2 attempts"},
+		{"an octal count", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.count=010"), close5[:4], 5, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			srv, count := actionServer(t, tc.actions)
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: tc.version})
+			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, want error %q", err, tc.err)
+			}
+			if n := count(path); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+}
+
+// Maven 4.0.0-alpha-9 to rc-5 read repositories with maven-resolver's JDK
+// transport unless maven.resolver.transport names another: the JDK's
+// HttpClient sends a request again once after a connection closed before
+// the answer, and asks no status again (observed with 4.0.0-alpha-13,
+// rc-4 and rc-5 on JDK 21 and 25) (#93).
+func TestMavenJDKTransportRetries(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	close5 := []string{"close", "close", "close", "close", "close"}
+	for _, tc := range []struct {
+		name, version, transport string
+		actions                  []string
+		requests                 int
+		err                      string
+	}{
+		{"closed", "4.0.0-rc-5", "", close5, 2, "(after 2 attempts, as Maven 4.0.0-rc-5 (JDK transport) makes)"},
+		{"closed once", "4.0.0-rc-5", "", close5[:1], 2, ""},
+		{"a 503 is the answer", "4.0.0-rc-5", "", []string{"503"}, 1, "HTTP 503"},
+		{"transport jdk", "4.0.0-alpha-13", "jdk", close5, 2, "(after 2 attempts"},
+		{"transport apache", "4.0.0-rc-5", "apache", close5, 4, "(after 4 attempts, as Maven 4.0.0-rc-5 makes)"},
+		{"rc-6 ships none", "4.0.0-rc-6", "", close5, 4, "(after 4 attempts"},
+		{"alpha-8 ships none", "4.0.0-alpha-8", "", close5, 4, "(after 4 attempts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			srv, count := actionServer(t, tc.actions)
+			dir := t.TempDir()
+			if tc.transport != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=" + tc.transport + "\n"})
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: tc.version})
+			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, want error %q", err, tc.err)
+			}
+			if n := count(path); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+	// A refused connection is sent once more too.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	fakeRetryClock(t)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+	if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 2 attempts") {
+		t.Errorf("refused: %v", err)
+	}
+}
+
+// net/http sends a GET once more by itself when a reused connection closes
+// before the answer; that send is the tool's, so that Maven with a count
+// of 0 asks once (#93).
+func TestNoResendOnAReusedConnection(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "CI")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	for _, tc := range []struct {
+		name, tool, version, config string
+		requests                    int
+		ok                          bool
+	}{
+		{"Maven, count 0", "maven", "3.10.3", "-Daether.transport.http.retryHandler.count=0\n", 1, false},
+		{"Maven", "maven", "3.10.3", "", 2, true},
+		{"sbt 1.11.7: the JDK's one re-send", "sbt", "1.11.7", "", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			served := map[string]int{}
+			seen := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, ok := r.Header["Content-Length"]; ok || len(r.TransferEncoding) > 0 {
+					t.Errorf("a GET with a body: %v %v", r.Header, r.TransferEncoding)
+				}
+				mu.Lock()
+				served[r.RemoteAddr]++
+				seen[r.URL.Path]++
+				again := served[r.RemoteAddr] > 1
+				mu.Unlock()
+				if again {
+					// The connection is reused: close it unanswered.
+					c, _, err := w.(http.Hijacker).Hijack()
+					if err == nil {
+						c.Close()
+					}
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			t.Cleanup(srv.Close)
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.config})
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: tc.tool, ToolVersion: tc.version, Concurrency: 1})
+			if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "a"); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "b")
+			if (err == nil) != tc.ok {
+				t.Errorf("error %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if n := seen["/org/example/b/maven-metadata.xml"]; n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+}
+
+// Maven's JVM takes JDK_JAVA_OPTIONS after JAVA_TOOL_OPTIONS and before
+// .mvn/jvm.config and MAVEN_OPTS (observed with Maven 3.10.3 on JDK 21,
+// through a retry count set in each) (#93).
+func TestMavenJDKJavaOptions(t *testing.T) {
+	const key = "aether.transport.http.retryHandler.count"
+	for _, tc := range []struct {
+		name   string
+		env    map[string]string
+		config string
+		want   string
+		source string
+	}{
+		{"alone", map[string]string{"JDK_JAVA_OPTIONS": "-D" + key + "=0"}, "", "0", "JDK_JAVA_OPTIONS"},
+		{"over JAVA_TOOL_OPTIONS", map[string]string{"JAVA_TOOL_OPTIONS": "-D" + key + "=0", "JDK_JAVA_OPTIONS": "-D" + key + "=1"}, "", "1", "JDK_JAVA_OPTIONS"},
+		{"under MAVEN_OPTS", map[string]string{"JDK_JAVA_OPTIONS": "-D" + key + "=0", "MAVEN_OPTS": "-D" + key + "=2"}, "", "2", "MAVEN_OPTS"},
+		{"under jvm.config", map[string]string{"JDK_JAVA_OPTIONS": "-D" + key + "=0"}, "-D" + key + "=1", "1", ".mvn/jvm.config"},
+	} {
+		dir := t.TempDir()
+		if tc.config != "" {
+			writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.config})
+		}
+		env := mavenEnv{goos: "linux", version: "3.10.3", getenv: func(k string) string { return tc.env[k] }}
+		if p := mavenJVMProperties(dir, env)[key]; p.value != tc.want || p.source != tc.source {
+			t.Errorf("%s: got %v, want %s from %s", tc.name, p, tc.want, tc.source)
+		}
+		if got := mavenResolverProperties(dir, env)[key]; got != tc.want {
+			t.Errorf("%s: resolver property %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Over TLS, where the connection may be HTTP/2, net/http's own re-send on a
+// reused connection is counted as one of Maven's (#93).
+func TestResendOnAReusedTLSConnectionCounts(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	fakeRetryClock(t)
+	var mu sync.Mutex
+	n := 0
+	seen := map[string]int{}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n++
+		seen[r.URL.Path]++
+		first := n == 1
+		mu.Unlock()
+		if !first {
+			// Every request after the first: closed unanswered, so the
+			// reused connection fails and so does every new one.
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				c.Close()
+			}
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Daether.transport.http.retryHandler.count=1\n"})
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "3.10.3", Concurrency: 1})
+	c.tlsConfig = &tls.Config{RootCAs: pool}
+	if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "a"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "b")
+	if err == nil || !strings.Contains(err.Error(), "(after 2 attempts, as Maven 3.10.3 makes)") {
+		t.Errorf("error %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := seen["/org/example/b/maven-metadata.xml"]; got != 2 {
+		t.Errorf("%d requests, want 2", got)
+	}
+}
+
+// A proxy's 407 makes two requests for one send of the tool's: neither is
+// a re-send of net/http's, so Maven's count is left whole (#93).
+func TestProxyChallengeIsNoResend(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_ARGS", "MAVEN_OPTS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	fakeRetryClock(t)
+	var mu sync.Mutex
+	var seen []string
+	authorized := 0
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth := r.Header.Get("Proxy-Authorization") != ""
+		seen = append(seen, fmt.Sprintf("%s auth=%v", r.URL.Path, auth))
+		if auth {
+			authorized++
+		}
+		n := authorized
+		mu.Unlock()
+		switch {
+		case !auth:
+			w.Header().Set("Proxy-Authenticate", `Basic realm="p"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+		case n == 1:
+			// The first request with credentials: closed unanswered.
+			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				c.Close()
+			}
+		default:
+			fmt.Fprint(w, fixture)
+		}
+	}))
+	t.Cleanup(p.Close)
+	pu, _ := url.Parse(p.URL)
+	home, dir := t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>sp</id><protocol>http</protocol><host>` + pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>su</username><password>sp</password></proxy></proxies></settings>`})
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Daether.transport.http.retryHandler.count=1\n"})
+	c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: dir, Concurrency: 1})
+	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}
+	if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil {
+		mu.Lock()
+		defer mu.Unlock()
+		t.Errorf("%v; proxy saw %q", err, seen)
+	}
+}
+
+// Maven counts a status's attempts per hop: with a count of 1, a 503 from
+// the repository and then a 503 from the host it redirects to are each
+// asked once more (ServiceUnavailableRetryExec inside RedirectExec) (#93).
+func TestMavenStatusAttemptsPerHop(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	fakeRetryClock(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	hop, hopCount := actionServer(t, []string{"503"})
+	var mu sync.Mutex
+	first := 0
+	repoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		first++
+		n := first
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		http.Redirect(w, r, hop.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(repoSrv.Close)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Daether.transport.http.retryHandler.count=1\n"})
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "3.10.3"})
+	if _, err := c.Versions(t.Context(), repo(repoSrv.URL), "org.example", "lib"); err != nil {
+		t.Error(err)
+	}
+	if n := hopCount(path); first != 2 || n != 2 {
+		t.Errorf("%d requests to the repository, %d to the hop; want 2 and 2", first, n)
+	}
+}
+
+// Once a request's re-sends at once are used up, the next requests to that
+// repository are sent once, until it answers (#93).
+func TestMavenResendsGiveUp(t *testing.T) {
+	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	clearProxyEnv(t)
+	fakeRetryClock(t)
+	srv, count := actionServer(t, []string{"close", "close", "close", "close", "close"})
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3", Concurrency: 1})
+	r := repo(srv.URL)
+	if _, err := c.Versions(t.Context(), r, "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 4 attempts") {
+		t.Errorf("first: %v", err)
+	}
+	if _, err := c.Versions(t.Context(), r, "org.example", "lib"); err == nil {
+		t.Error("second: no error")
+	}
+	if n := count("/org/example/lib/maven-metadata.xml"); n != 5 {
+		t.Errorf("%d requests, want 4 and then 1", n)
 	}
 }

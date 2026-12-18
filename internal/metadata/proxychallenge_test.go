@@ -88,6 +88,7 @@ func mavenThroughProxy(t *testing.T, p *httptest.Server) *Client {
 	t.Helper()
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
 	t.Setenv("MAVEN_ARGS", "")
 	t.Setenv("MAVEN_OPTS", "")
 	pu, _ := url.Parse(p.URL)

@@ -19,6 +19,8 @@ func TestReadProxyProperties(t *testing.T) {
 			"JVMProperties[https.proxyHost https.proxyPassword java.home socksProxyHost]"},
 		{"coursier's retry settings are kept", `{"coursier.max-http-retry-after":"30s","coursier.exception-retry":"2","coursier.ttl":"1h","lmcoursier.internal.shaded.coursier.exception-retry":"3"}`, true,
 			"JVMProperties[coursier.exception-retry coursier.max-http-retry-after lmcoursier.internal.shaded.coursier.exception-retry]"},
+		{"Gradle's retry settings are kept", `{"org.gradle.internal.repository.max.tentatives":"5","org.gradle.internal.repository.initial.backoff":"10","org.gradle.internal.network.retry.max.attempts":"2"}`, true,
+			"JVMProperties[org.gradle.internal.repository.initial.backoff org.gradle.internal.repository.max.tentatives]"},
 		{"empty file: the exporter wrote nothing", "", false, "JVMProperties[]"},
 		{"broken", `{"https.proxyPassword":"pw-secret"`, false, "JVMProperties[]"},
 		{"not an object", `null`, false, "JVMProperties[]"},
