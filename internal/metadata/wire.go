@@ -99,7 +99,8 @@ type wire struct {
 	prefersDigest bool
 	// configuredAfterBasic holds the username and password configured for
 	// the repository (Leiningen's :username and :password, a settings.xml
-	// server) back until a 401 that asks for Basic authentication, with
+	// server; Maven 3.9 and 3.10: forRepo) back until a 401 that asks for
+	// Basic authentication, with
 	// the server's headers on the request that waits for it
 	// (server.headersFirst); JVMUP_REPO_<ID>_* still go with the first
 	// request (Client.getOnce).
@@ -107,9 +108,12 @@ type wire struct {
 	// keepsAnswer says that once a 401 of the repository was answered with
 	// Basic authentication, the tool sends it at once with each later
 	// request to that repository, until one is refused (Client.getOnce):
-	// the Clojure CLI and JBang; Gradle for a repository with credentials
-	// of its own.
+	// the Clojure CLI, JBang and Maven 3.9 and 3.10 (forRepo); Gradle for
+	// a repository with credentials of its own.
 	keepsAnswer bool
+	// answerByHost keeps that answer for every repository on the same
+	// scheme, host and port (Maven 3.9).
+	answerByHost bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -457,9 +461,31 @@ func (w wire) forRepo(id string) wire {
 			w.basic, w.proxy = cs, cs
 		}
 	}
-	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") &&
-		(resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0) {
-		w.basic = asciiBytes
+	preemptive := false
+	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
+		preemptive = true
+		if resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0 {
+			w.basic = asciiBytes
+		}
+	}
+	// Without preemptiveAuth, the Apache HttpClient of Maven 3.9's and
+	// 3.10's transport holds a server's username and password back until a
+	// 401 that asks for Basic authentication, its <httpHeaders> going with
+	// the first request, answers a 401 that also offers Digest with Digest,
+	// and sends nothing to a 403 or a 401 without a challenge. Once it
+	// answered with Basic, it sends them at once: Maven 3.10 to that
+	// repository, Maven 3.9 to every repository on the same scheme, host
+	// and port, a Basic and Digest one too, each with its own credentials.
+	// The user and password of the URL wait the same way. With
+	// preemptiveAuth they go with the first request (observed with Maven
+	// 3.9.11 and 3.10.3 through a logging server) (#175). Its other
+	// transports, and Maven 4, are not measured.
+	switch strings.ToLower(strings.TrimSpace(m.props["maven.resolver.transport"])) {
+	case "", "default", "native", "apache":
+		if !preemptive && m.version != "" && version.Compare(m.version, "4.0.0-alpha-1") < 0 {
+			w.configuredAfterBasic, w.keepsAnswer, w.prefersDigest = true, true, true
+			w.userinfoAfterBasic, w.answerByHost = true, resolver19
+		}
 	}
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
 		w.preemptiveAuth = true

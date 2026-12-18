@@ -92,9 +92,10 @@ func configuredClient(t *testing.T, tool string) *Client {
 // a 401 that also offers Digest is answered with Digest, which jvmup cannot
 // send, and a 403 or a 401 without a challenge gets none of them. The
 // Clojure CLI and JBang then send them at once to the same repository,
-// until they are refused, and Leiningen waits for a 401 at each file
-// (observed with Leiningen 2.13.1, Clojure CLI 1.12.8.1686 and JBang
-// 0.145.0 through a logging server) (#175).
+// and Leiningen waits for a 401 at each file (observed with Leiningen
+// 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
+// server). jvmup waits again after a refusal, which ends the tools'
+// resolution, so what they do next is not observed (#175).
 func TestConfiguredCredentialsAfterBasic401(t *testing.T) {
 	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
 	srv, seen, refuse := configuredAuthRepo(t, "u", "p")
@@ -219,5 +220,73 @@ func TestUserinfoAnswerKept(t *testing.T) {
 		if got := seen(); !slices.Equal(got, want) {
 			t.Errorf("%s: %q, want %q", tool, got, want)
 		}
+	}
+}
+
+// Maven 3.9's and 3.10's own transport hold a settings.xml server's
+// username and password back until a 401 that asks for Basic
+// authentication, its <httpHeaders> on the first request, and answer a 401
+// that also offers Digest with Digest; then they send them at once, Maven
+// 3.10 to that repository, Maven 3.9 to every repository on the same
+// host and port. preemptiveAuth sends them with the first request
+// (observed with Maven 3.9.11 and 3.10.3 through a logging server) (#175).
+func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	srv, seen, _ := configuredAuthRepo(t, "u", "p")
+	up := wireHex(latin1Bytes, "u", "p")
+	client := func(version, config string) *Client {
+		home, dir := t.TempDir(), t.TempDir()
+		var servers string
+		for _, id := range []string{"corp", "other"} {
+			servers += `<server><id>` + id + `</id><username>u</username><password>p</password>` +
+				`<configuration><httpHeaders><property><name>X-Test</name><value>v</value></property></httpHeaders></configuration></server>`
+		}
+		writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers>" + servers + "</servers></settings>"})
+		if config != "" {
+			writeFiles(t, dir, map[string]string{".mvn/maven.config": config + "\n"})
+		}
+		return NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: "maven", ToolVersion: version})
+	}
+	lookup := func(c *Client, segment, id, artifact string) error {
+		_, err := c.Versions(t.Context(), model.Repository{ID: id, URL: srv.URL + "/" + segment + "/"}, "g", artifact)
+		return err
+	}
+	for _, version := range []string{"3.9.11", "3.10.3"} {
+		t.Run(version, func(t *testing.T) {
+			c := client(version, "")
+			for _, step := range []struct{ segment, id, artifact string }{{"basic", "corp", "a"}, {"basic", "corp", "b"}, {"other", "other", "a"}} {
+				if err := lookup(c, step.segment, step.id, step.artifact); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{"basic  v", "basic " + up + " v", "basic " + up + " v", "other " + up + " v"}
+			if version == "3.10.3" {
+				want = []string{"basic  v", "basic " + up + " v", "basic " + up + " v", "other  v", "other " + up + " v"}
+			}
+			if got := seen(); !slices.Equal(got, want) {
+				t.Errorf("after a 401: %q, want %q", got, want)
+			}
+			// Digest wins over Basic.
+			c = client(version, "")
+			if err := lookup(c, "both", "corp", "a"); err == nil || !strings.Contains(err.Error(), "asks for Digest authentication") {
+				t.Errorf("Basic and Digest: %v", err)
+			}
+			if got, want := seen(), []string{"both  v"}; !slices.Equal(got, want) {
+				t.Errorf("Basic and Digest: %q, want %q", got, want)
+			}
+			// preemptiveAuth: with the first request.
+			key := "-Daether.transport.http.preemptiveAuth=true"
+			if version == "3.9.11" {
+				key = "-Daether.connector.http.preemptiveAuth=true"
+			}
+			c = client(version, key)
+			if err := lookup(c, "both", "corp", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := seen(), []string{"both " + up + " v"}; !slices.Equal(got, want) {
+				t.Errorf("preemptiveAuth: %q, want %q", got, want)
+			}
+		})
 	}
 }

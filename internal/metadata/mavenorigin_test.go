@@ -44,7 +44,9 @@ func mavenRequestIn(t *testing.T, s *headerServer, id string, files map[string]s
 	if len(reqs) == 0 {
 		t.Fatal("no request")
 	}
-	return reqs[0], err
+	// The last: Maven 3.9 and 3.10 send a server's username and password
+	// after a 401 that asks for Basic authentication (#175).
+	return reqs[len(reqs)-1], err
 }
 
 // A server whose password cannot be decrypted still sends its headers, as

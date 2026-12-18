@@ -431,7 +431,9 @@ func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
 		{name: "a Maven without conf/settings.xml", mavenHome: "other", noConf: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newHeaderServer(t, func(http.Header) bool { return true })
+			// Maven 3.9 sends a server's credentials after a 401 that asks
+			// for Basic authentication (#175).
+			s := newHeaderServer(t, func(h http.Header) bool { return tc.want == "" || h.Get("Authorization") != "" })
 			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
 			writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.11/abc/conf/settings.xml": server("wrapper")})
 			writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\n", "global.xml": server("gs"),
@@ -453,7 +455,8 @@ func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
 			if tc.want != "" {
 				want = "Basic " + base64.StdEncoding.EncodeToString([]byte(tc.want+":p"))
 			}
-			if got := s.requests()[0].Get("Authorization"); got != want {
+			reqs := s.requests()
+			if got := reqs[len(reqs)-1].Get("Authorization"); got != want {
 				t.Errorf("Authorization %q, want %q (%s)", got, want, tc.want)
 			}
 		})

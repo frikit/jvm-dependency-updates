@@ -1430,7 +1430,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// and whether or not it sends them (model.Credential's Unsent), and not
 	// for one with only those (roundTrip).
 	has := cred.sends() || cred.unsent
+	usedUserinfo := false
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
+		usedUserinfo = true
 		// Gradle sends the URL's user and password with the first request
 		// when its preemptive authentication is on, which the repository's
 		// own credentials say (a BasicAuthentication in its authentication
@@ -1443,7 +1445,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	// JVMUP_REPO_<ID>_* are jvmup's own credentials, not the tool's: they
 	// go with the first request, as for every tool (repoCredentials).
-	if w.configuredAfterBasic && cred.Username != "" && !cred.afterBasic && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+	// The user and password of the URL go as wire.userinfoAfterBasic says.
+	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
 	}
 	if cred.originWarning != "" {
@@ -1480,7 +1483,10 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// password alone waited for a 401 at each request). The Clojure CLI
 	// and JBang keep it for any credentials they hold back
 	// (wire.keepsAnswer).
-	answerKey := repoKey(repo)
+	var answerKey any = repoKey(repo)
+	if w.answerByHost {
+		answerKey = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + urlPort(u)
+	}
 	keepsAnswer := cred.afterBasic && (w.keepsAnswer || c.opts.Tool == "gradle" && has)
 	if _, answered := c.basicAnswered.Load(answerKey); keepsAnswer && answered {
 		cred.afterBasic = false

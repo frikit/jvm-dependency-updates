@@ -430,6 +430,18 @@ For the Clojure CLI and JBang, a server's username and password wait for a
 401 that asks for Basic authentication, its `<httpHeaders>` going with the
 first request, as the tools send them (see
 [userinfo in repository URLs](#userinfo-in-repository-urls)).
+So do Maven 3.9's and 3.10's own transport, without `preemptiveAuth`
+([Maven's resolver options](#non-ascii-characters-on-the-wire)): a 401
+that also offers Digest is answered with Digest, which jvmup cannot send,
+and a 403, a 404 or a 401 without a challenge gets nothing. Once a 401 was
+answered with Basic authentication, Maven 3.10 sends the credentials at
+once with the later requests to that repository, and Maven 3.9 with the
+later requests to every repository on the same scheme, host and port,
+each with its own server's credentials, also to one whose 401 offers
+Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
+first request (observed with Maven 3.9.11 and 3.10.3 through a logging
+server). Wagon, and Maven 4, are unchanged by this. `JVMUP_REPO_<ID>_*`
+go with the first request.
 
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
@@ -2242,7 +2254,8 @@ reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
-Leiningen, the Clojure CLI, JBang and Gradle send the userinfo after a 401
+Leiningen, the Clojure CLI, JBang, Gradle, and Maven 3.9 and 3.10 without
+`preemptiveAuth`, send the userinfo after a 401
 whose `WWW-Authenticate` header starts with `Basic` and white space, as
 Apache HttpClient 4.5 reads it (also a Basic challenge without its end
 quote, not `Negotiate, Basic realm="x"` in one header), and only to the
@@ -2266,8 +2279,10 @@ a 404 or a 401 without a challenge; a `settings.xml` server's
 server). `JVMUP_REPO_<ID>_*` still go with the first request.
 Once a 401 was answered, the Clojure CLI and JBang send the credentials
 at once with each later request to that repository, other files and
-`maven-metadata.xml` alike, until one is refused; another repository on
-the same host and port waits for its own 401. Leiningen waits for a 401
+`maven-metadata.xml` alike; another repository on
+the same host and port waits for its own 401. jvmup waits for a 401 again
+once such a request is refused (the tools end the resolution there, so
+what they do next is not observed). Leiningen waits for a 401
 at each file (it sends them at once only for the checksum of a file it
 just got, which jvmup does not ask for). jvmup does the same per
 repository, for the user and password in the URL too (observed with the
