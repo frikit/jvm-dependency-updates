@@ -4809,7 +4809,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
-    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` as the files
+    Ivy 2.5.3 on JDK 21 through a logging proxy); its shell launcher runs
+    `java` through `eval`, so quotes in `ANT_OPTS` hold a word together;
+    `JAVA_OPTS` does not count; `ANT_OPTS` as the files
     Ant's launcher runs first leave it: `/etc/ant.conf` (only without
     `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
     `~/.antrc` on Unix, `antrc_pre.bat` in `%HOME%`,
@@ -4819,7 +4821,7 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     seen;
   * Groovy Grape (the repositories of a scripts build read through Ivy):
     `JDK_JAVA_OPTIONS`, then `JAVA_OPTS`, which the `groovy` launcher
-    puts on its JVM's command line, split at white space, as
+    puts on its JVM's command line, split at white space, quotes kept, as
     `~/.groovy/startup` (which the Unix launcher sources first) leaves it
     (observed with Groovy 6.0.1: `http.proxyHost` and `http.maxRedirects`
     in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
@@ -5015,6 +5017,16 @@ Proxy credentials:
   Bazel 8.9.0 and 9.3.3; Pants not checked on the wire). Maven's
   Wagon sends them with every request; Gradle waits for the 407, as the
   bullet above says.
+* The JDK keeps the charset a proxy took the credentials in, with them.
+  When the proxy rejects them, it drops both and answers that 407, and
+  each later one, in the charset its own Basic challenge asks for: UTF-8
+  rejected, ISO-8859-1 taken, then ISO-8859-1 with every later request
+  (observed with `HttpURLConnection` and the JDK's `HttpClient`, which
+  rules_jvm_external's maven resolver uses, of JDK 21 and 25 through a
+  logging proxy, plain and CONNECT). jvmup does the same, each request
+  from the 407 it got, never from what another request met meanwhile. The
+  JDK sends rejected credentials again up to its retry limit; jvmup sends
+  them once more only when the new charset changes their bytes.
 * The JDK sends Basic proxy credentials on an https tunnel only when
   `jdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, and to
   an http repository when `jdk.http.auth.proxying.disabledSchemes` does
@@ -5051,7 +5063,8 @@ Proxy credentials:
   jvmup reads it as the JDK does, for Mill and Bazel's coursier and for
   Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`),
   from the same places as the proxy properties; a scheme it cannot send
-  gets nothing, and the error says so. scala-cli's native launcher ignores
+  gets nothing, and the error names the scheme the JDK answers in place
+  of Basic (Digest, NTLM or the preferred one). scala-cli's native launcher ignores
   the property (checked with scala-cli 1.20.0), and jvmup takes Pants'
   native coursier to do the same (not checked); so does Ivy over Apache
   HttpClient, which prefers Digest, then Basic (checked with Ivy 2.6.0
