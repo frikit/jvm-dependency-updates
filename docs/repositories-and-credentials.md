@@ -4471,17 +4471,23 @@ decision:
   versions leaves the query out (observed with rc-5 through `mvn -X` and
   a logging server: `http://host/m2?x=1` read as `/m2/g/a/...`, with
   Basic from the first request after Maven's own `.meta/prefixes.txt`,
-  as jvmup sends it). The JVM's proxies and a Wagon's
-  `<httpConfiguration>` headers still follow the transport the other
-  repositories use.
+  as jvmup sends it). The proxies follow the transport that reads the
+  repository: for the native transport no JVM proxy unless
+  `useSystemProperties` asks for one, `-DsocksProxyHost`, and a
+  `settings.xml` proxy's Basic credentials after its 407 on an https
+  tunnel too (observed with rc-5 on JDK 21 through a logging proxy). A
+  Wagon's `<httpConfiguration>` headers still follow the transport the
+  other repositories use.
 * From maven-resolver 2.0.18 the native transport refuses such a URL
   too ("URL must not have fragment or query"): Maven 3.10 (resolver
   2.0.24 and later) and Maven 4 from rc-6 (2.0.21) read that repository
   with Wagon, the query before the path, and the others with the native
   transport; with Wagon off or unable to load, with none. jvmup does the
-  same, with Wagon's retries and credentials (observed with 3.10.3 and
-  rc-7 through `mvn -X` and a logging server, for `m2?x=1`, `m2?`,
-  `m2#f` and `m2#`, also with `maven.resolver.transport=native`).
+  same, with Wagon's retries, credentials and proxies (observed with
+  3.10.3 and rc-7 through `mvn -X` and a logging server, for `m2?x=1`,
+  `m2?`, `m2#f` and `m2#`, also with `maven.resolver.transport=native`;
+  with 3.10.3 through a logging proxy, the JVM's proxy without
+  `useSystemProperties`).
 
 jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`

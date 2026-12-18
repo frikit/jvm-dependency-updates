@@ -937,8 +937,46 @@ type mavenJVM struct {
 	// JVM's proxies (ProxySelector.getDefault()) whatever the resolver's
 	// options say, and does not send their credentials (observed with
 	// 4.0.0-rc-5 on JDK 21 through a logging proxy).
-	jdk   bool
-	props map[string]jvmProperty
+	jdk bool
+	// native: the native transport, which sends a settings.xml proxy's
+	// credentials once the proxy asked for them (challengeOnce).
+	native bool
+	props  map[string]jvmProperty
+	// query, when set, routes a repository whose URL the transport
+	// refuses, which another transport reads (mavenTransport.forURL).
+	query *mavenJVM
+}
+
+// newMavenJVM is the routing of the Maven of that version for the
+// repositories it reads with transport kind.
+func newMavenJVM(version string, kind mavenTransportKind, props map[string]jvmProperty) *mavenJVM {
+	return &mavenJVM{version: version, wagon: kind == transportWagon, jdk: kind == transportJDK, native: kind == transportNative, props: props}
+}
+
+// forRepo is the routing of a repository whose URL has a query or a
+// fragment (repoHasQuery) when query is set, else m.
+func (m *mavenJVM) forRepo(query bool) *mavenJVM {
+	if query && m.query != nil {
+		return m.query
+	}
+	return m
+}
+
+// mavenSettingsProxy is d, a settings.xml proxy, as the Maven transport
+// that m routes for sends its credentials: the native transport answers a
+// 407 with them and keeps sending them to that repository; Wagon sends
+// them at once (observed with Maven 3.8.8, 3.9.11, 3.10.3 and
+// 4.0.0-rc-7, and with rc-5 for a repository its native transport reads:
+// a CONNECT without, then with them after the 407) (#153). The JDK
+// transport's wait for the 407 is the wire's (proxyHeld), which also
+// follows the charset the 407 asks for.
+func (m *mavenJVM) mavenSettingsProxy(d *proxyDef) *proxyDef {
+	if !m.native || d.challenge != preemptive {
+		return d
+	}
+	c := *d
+	c.challenge = challengeOnce
+	return &c
 }
 
 // settingsProxy is d, a settings.xml proxy for u, as Maven 3.10 uses it
@@ -1713,6 +1751,13 @@ type repoURLKey struct{}
 // credential parameters in its query (model.Repository.QueryCredentials).
 type repoQueryKey struct{}
 
+// repoHasQuery reports whether repo's URL has a query or a fragment, also
+// one of credential parameters that the model keeps apart, which some of
+// Maven's transports refuse (mavenTransport.forURL).
+func repoHasQuery(repo model.Repository) bool {
+	return repo.QueryCredentials != "" || strings.ContainsAny(repo.URL, "?#")
+}
+
 // route picks the proxies for u as the build tool's JVM would. Without an
 // HTTP proxy, or under Gradle (whose HTTP client opens plain sockets) also
 // with one, the connection goes through the socket's SOCKS proxy unless
@@ -1730,9 +1775,15 @@ func (s *settings) route(u *url.URL, repoID string) (route, error) {
 // (ivyProxies), the JDK's client reads the repository, not the tool's other
 // one: an http proxy does not serve https repositories, and the connection
 // to the proxy goes without SOCKS (#142). In a scripts build JBang's and
-// Kotlin's runners have theirs too (runnerProxies) (#173).
+// Kotlin's runners have theirs too (runnerProxies) (#173). A repository
+// whose URL has a query or a fragment, which Maven may read with another
+// transport, goes as that one routes (mavenJVM.forRepo) (#153).
 func (s *settings) routeVia(u *url.URL, repo model.Repository) (route, error) {
 	var r route
+	var m *mavenJVM
+	if s.mavenJVM != nil {
+		m = s.mavenJVM.forRepo(repoHasQuery(repo))
+	}
 	proxies, own := s.proxies, repo.ReadByIvy() && s.ivyProxies != nil
 	if own {
 		proxies = s.ivyProxies
@@ -1741,10 +1792,10 @@ func (s *settings) routeVia(u *url.URL, repo model.Repository) (route, error) {
 	}
 	d := proxyFor(proxies, u, s.httpForHTTPS && !own)
 	switch {
-	case d != nil && s.mavenJVM != nil:
-		d = s.mavenJVM.settingsProxy(d, u, repo.ID)
-	case d == nil && s.mavenJVM != nil:
-		d = s.mavenJVM.jvmProxy(s.jvmProxies, u, repo.ID)
+	case d != nil && m != nil:
+		d = m.settingsProxy(m.mavenSettingsProxy(d), u, repo.ID)
+	case d == nil && m != nil:
+		d = m.jvmProxy(s.jvmProxies, u, repo.ID)
 	case d == nil:
 		d = proxyFor(s.jvmProxies, u, false)
 	}
@@ -1768,6 +1819,16 @@ func (s *settings) routeVia(u *url.URL, repo model.Repository) (route, error) {
 		sd := &proxies[i]
 		if sd.scheme != "socket" || !sd.jdk || sd.bypasses(host) {
 			continue
+		}
+		if m != nil && m.jdk {
+			// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4,
+			// Wagon) open plain sockets, which go through -DsocksProxyHost,
+			// also to an HTTP proxy (checked with Maven 3.8.8, 3.9.11,
+			// 3.10.3 and 4.0.0-rc-7, and with rc-5 for a repository its
+			// native transport reads (#153)). The JDK transport's
+			// HttpClient opens socket channels, which do not (observed with
+			// 4.0.0-rc-5 on JDK 21).
+			break
 		}
 		if why := sd.unusable(); why != "" {
 			return r, errors.New(why)

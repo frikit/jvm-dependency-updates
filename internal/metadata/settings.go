@@ -1898,8 +1898,12 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's JVM proxies serve the repositories no settings.xml proxy
 		// serves, when it uses system properties for them (mavenJVM);
 		// SOCKS is left to the socket.
-		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon,
-			jdk: s.mavenTransport.kind == transportJDK, props: props}
+		s.mavenJVM = newMavenJVM(opts.ToolVersion, s.mavenTransport.kind, props)
+		if q := s.mavenTransport.query; q != nil {
+			// A repository the transport refuses is read by another, which
+			// routes it as that transport does (mavenTransport.forURL).
+			s.mavenJVM.query = newMavenJVM(opts.ToolVersion, q.kind, props)
+		}
 		for _, d := range jvmProxies(props, "") {
 			if d.scheme == "socket" || d.socks() {
 				continue
@@ -1907,23 +1911,10 @@ func (s *settings) readProxies(opts Options, home string) error {
 			d.proxy.User, d.challenge = mavenJVMProxyAuth(props, d.scheme, d.proxy), challengeEach
 			s.jvmProxies = append(s.jvmProxies, d)
 		}
-		// The native transport answers a 407 with settings.xml proxy
-		// credentials and keeps sending them to that repository; Wagon
-		// sends them at once (observed with Maven 3.8.8, 3.9.11, 3.10.3
-		// and 4.0.0-rc-7). The JDK
-		// transport's wait for the 407 is the wire's (proxyHeld), which
-		// also follows the charset the 407 asks for.
-		if s.mavenTransport.kind == transportNative {
-			for i := range s.proxies {
-				s.proxies[i].challenge = challengeOnce
-			}
-		}
-		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)
-		// open plain sockets, which go through -DsocksProxyHost, also to an
-		// HTTP proxy (checked with Maven 3.8.8, 3.9.11, 3.10.3 and
-		// 4.0.0-rc-7). The JDK transport's HttpClient opens socket
-		// channels, which do not (observed with 4.0.0-rc-5 on JDK 21).
-		if d, ok := jvmSocketProxy(props); ok && s.mavenTransport.kind != transportJDK {
+		// The native transport's wait for a settings.xml proxy's 407, and
+		// the JDK transport's own way past -DsocksProxyHost, are taken per
+		// repository (route, mavenJVM).
+		if d, ok := jvmSocketProxy(props); ok {
 			s.proxies = append(s.proxies, d)
 		}
 		s.socksForProxy = true

@@ -1422,3 +1422,98 @@ func TestMavenJDKTransportAuthorizationHeader(t *testing.T) {
 		})
 	}
 }
+
+// A repository that Maven reads with another transport than the others,
+// as the build's transport refuses its URL's query (mavenTransport.forURL),
+// is routed as that transport routes: in rc-5 the native transport takes
+// no JVM proxy without useSystemProperties and goes through
+// -DsocksProxyHost; in 3.10 and rc-7 Wagon takes the JVM's proxy (observed
+// with rc-5 on JDK 21 through a logging proxy: http://repo.example/m2?x=1
+// went direct, http://repo.example/m2 through -Dhttp.proxyHost; a
+// connection to a LAN address went to -DsocksProxyHost for the first only)
+// (#153).
+func TestMavenRoutePerRepositoryTransport(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	const jvmProxy = "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128"
+	for _, tc := range []struct {
+		name, version, opts string
+		query               bool
+		want                string
+	}{
+		{"rc-5 JDK transport: the JVM's proxy", "4.0.0-rc-5", jvmProxy, false, "http://p.example:3128"},
+		{"rc-5 native transport: no JVM proxy", "4.0.0-rc-5", jvmProxy, true, ""},
+		{"rc-5 native transport: the JVM's proxy with useSystemProperties", "4.0.0-rc-5", jvmProxy + " -Daether.transport.apache.useSystemProperties=true", true, "http://p.example:3128"},
+		{"rc-5 JDK transport: no SOCKS", "4.0.0-rc-5", "-DsocksProxyHost=s.example", false, ""},
+		{"rc-5 native transport: SOCKS", "4.0.0-rc-5", "-DsocksProxyHost=s.example", true, "socks5://s.example:1080"},
+		{"3.10 native transport: no JVM proxy", "3.10.3", jvmProxy, false, ""},
+		{"3.10 Wagon: the JVM's proxy", "3.10.3", jvmProxy, true, "http://p.example:3128"},
+		{"rc-7 Wagon: the JVM's proxy", "4.0.0-rc-7", jvmProxy, true, "http://p.example:3128"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version, ProjectDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, _ := url.Parse("http://repo.example/m2/g/a/maven-metadata.xml")
+			repo := model.Repository{ID: "corp", URL: "http://repo.example/m2"}
+			if tc.query {
+				repo.URL += "?x=1"
+			}
+			r, err := s.routeFor(u, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			switch {
+			case r.http != nil:
+				got = r.http.proxy.String()
+			case r.socks != nil:
+				got = r.socks.proxy.String()
+			}
+			if got != tc.want {
+				t.Errorf("route %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A settings.xml proxy gets its Basic credentials on an https repository's
+// tunnel in rc-5 for a repository the native transport reads, after the
+// 407, while the JDK transport sends none there; in 3.10 a repository Wagon
+// reads gets them at once, as US-ASCII (observed with rc-5 on JDK 21 through a logging
+// proxy: CONNECT without, then with them for https://repo.example/m2?x=1,
+// twice without for https://repo.example/m2) (#153).
+func TestMavenSettingsProxyPerRepositoryTransport(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	basic := wireHex(latin1Bytes, wireUser, wirePass)
+	for _, tc := range []struct {
+		name, version, url string
+		want               []string
+	}{
+		{"rc-5 JDK transport", "4.0.0-rc-5", "https://repo.example.invalid/m2/", []string{"CONNECT "}},
+		{"rc-5 native transport", "4.0.0-rc-5", "https://repo.example.invalid/m2?x=1", []string{"CONNECT ", "CONNECT " + basic}},
+		{"3.10 native transport", "3.10.3", "https://repo.example.invalid/m2/", []string{"CONNECT ", "CONNECT " + basic}},
+		{"3.10 Wagon", "3.10.3", "https://repo.example.invalid/m2?x=1", []string{"CONNECT " + wireHex(asciiBytes, wireUser, wirePass)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			last := strings.TrimPrefix(tc.want[len(tc.want)-1], "CONNECT ")
+			if len(tc.want) == 1 && last == "" {
+				last = "never"
+			}
+			p, seen := wireProxy(t, `Basic realm="p"`, last)
+			pu, _ := url.Parse(p.URL)
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>p</id><protocol>http</protocol><host>` +
+				pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>` + wireUser + `</username><password>` + wirePass +
+				`</password></proxy></proxies></settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: tc.url}, "g", "a")
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
