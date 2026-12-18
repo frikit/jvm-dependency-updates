@@ -139,6 +139,7 @@ type retryPolicy struct {
 	// httpWait, when set, is the wait before the attempt that follows the
 	// n-th (from 1) answer to retry, in place of delay and retryAfter; a
 	// note that is not empty says why the tool does not retry it.
+	// (with oneBackoff, the n-th attempt, counted with the failures).
 	httpWait func(resp *http.Response, now time.Time, n int) (wait time.Duration, note string)
 	// linear, when set, is the wait before the next attempt per attempt
 	// made, after an HTTP status and after a failure alike, in place of
@@ -148,6 +149,10 @@ type retryPolicy struct {
 	// HTTP statuses, after which a request that got no answer is not
 	// tried again (rules_jvm_external's HttpDownloader).
 	errAttempts int
+	// statusAttempts, when set, bounds the attempts after an HTTP status
+	// to ask again in place of attempts, by that status (JeKa: more after
+	// a 429).
+	statusAttempts func(status int) int
 }
 
 // maxRetryWait bounds how long jvmup waits between the attempts of one
@@ -1065,7 +1070,11 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 					lastHop = hop
 				}
 			}
-			if attempt >= p.attempts {
+			limit := p.attempts
+			if p.statusAttempts != nil {
+				limit = p.statusAttempts(resp.StatusCode)
+			}
+			if attempt >= limit {
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
 				if p.endless {
 					note = fmt.Sprintf(" (after %d attempts; %s keeps trying)", attempt, p.tool)
@@ -1073,8 +1082,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 				break
 			}
 			if p.httpWait != nil {
+				n := httpFailures + 1
+				if p.oneBackoff {
+					n = attempt
+				}
 				var why string
-				if wait, why = p.httpWait(resp, now, httpFailures+1); why != "" {
+				if wait, why = p.httpWait(resp, now, n); why != "" {
 					note = " (" + why + ")"
 					if attempt > 1 {
 						note = fmt.Sprintf(" (after %d attempts; %s)", attempt, why)
@@ -1223,6 +1236,8 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 		return &retrier{policy: gradleRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "leiningen", "clojure", "scripts", "ant":
 		return resolverRetrier(opts.Tool)
+	case "jeka":
+		return &retrier{policy: jekaRetryPolicy(props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "bazel":
 		if s.bazel != nil && s.bazel.resolver != "coursier" {
 			return bazelResolverRetrier(s.bazel)

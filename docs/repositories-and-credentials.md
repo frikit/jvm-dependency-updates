@@ -4089,8 +4089,8 @@ answers without an error. As in coursier, no request goes to a host while
 its pause runs: one whose pause is longer than jvmup waits fails without
 being sent, saying so. The error says why it stopped, for example
 `metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
-makes)`. Gradle, Maven and the other tools that resolve with
-maven-resolver follow below.
+makes)`. Gradle, Maven, the other tools that resolve with
+maven-resolver, and JeKa follow below.
 
 #### Gradle
 
@@ -4133,6 +4133,21 @@ Kotlin scripts as JBang, and the Ant tasks (2.0.0, resolver 2.0) as Maven
 3.10.0, from their sources. jvmup reads none of their retry options.
 Repositories these tools read through Ivy (Groovy Grape, Ant's Ivy tasks)
 are asked once.
+
+#### JeKa
+
+JeKa (0.11.76 and later; jvmup takes any JeKa as 0.11.79) asks a request
+that got no answer (an unknown host excepted) or an HTTP 5xx again until
+5 attempts in all, and a 429 until 8, counted together. Before each
+attempt it waits 0.5 s, twice as long each time (0.5, 1, 2, 4 s), or,
+after a 429, the `Retry-After` in seconds when that is longer (a date is
+not read). Each attempt starts over at the repository's URL, and below it
+the JDK's `HttpClient` sends a request again at once as for
+[Maven's JDK transport](#maven): once after a closed or reset connection,
+3 more times after a refused one. jvmup does the same within its own
+limit of 15 s of waiting, so a 429 that stays is asked 5 times, not 8.
+This comes from the sources of JeKa 0.11.79 (`RepoClient`); 0.11.73 to
+0.11.75 retried less, and 0.11.72 and earlier read through Ivy.
 
 #### Bazel's maven and gradle resolvers
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -184,6 +185,48 @@ func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
 		return final
 	}
 	p.errKind = func(f netFailure) bool { return f == resetFail || f == timeoutFail || f == tlsFail }
+	jdkResends(p, props)
+	return p
+}
+
+// jekaRetryPolicy is how JeKa 0.11.76 and later repeat a repository
+// request (RepoClient.download in 0.11.79, from its sources; jvmup takes
+// any JeKa as 0.11.79): a failure without an answer (an IOException, but
+// not an unknown host) or an HTTP 5xx until 5 attempts in all, a 429 until
+// 8, counted together; before each attempt it waits 0.5 s, twice as long
+// each time, or after a 429 the Retry-After in seconds when that is longer
+// (a date is not read). A 404 or 410 is not found, any other status an
+// error. Each attempt starts at the repository's URL, and below it the
+// JDK's HttpClient sends again at once (jdkResends, with the system
+// properties of its JVM).
+func jekaRetryPolicy(props map[string]string) *retryPolicy {
+	const first = 500 * time.Millisecond
+	p := &retryPolicy{attempts: 5, errDelay: first, multiplier: 2, oneBackoff: true, tool: "JeKa"}
+	p.kind = func(status int) retryKind {
+		if status == http.StatusTooManyRequests || status >= 500 {
+			return failed
+		}
+		return final
+	}
+	p.statusAttempts = func(status int) int {
+		if status == http.StatusTooManyRequests {
+			return 8
+		}
+		return 5
+	}
+	p.errKind = func(f netFailure) bool { return f != notNetwork && f != hostFail }
+	p.httpWait = func(resp *http.Response, _ time.Time, n int) (time.Duration, string) {
+		wait := backoff(first, 2, n-1, 0)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			// parseRetryAfter: Long.parseLong of the trimmed value, taken
+			// when above 0.
+			v := strings.TrimFunc(resp.Header.Get("Retry-After"), func(r rune) bool { return r <= ' ' })
+			if s, err := strconv.ParseInt(v, 10, 64); err == nil && s > 0 {
+				wait = max(wait, time.Duration(min(s, math.MaxInt64/int64(time.Second)))*time.Second)
+			}
+		}
+		return wait, ""
+	}
 	jdkResends(p, props)
 	return p
 }
