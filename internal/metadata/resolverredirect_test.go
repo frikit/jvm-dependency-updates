@@ -37,7 +37,9 @@ func TestResolverRedirectOptions(t *testing.T) {
 		name, version, opts string
 		// elsewhere redirects to the other server, else to the same one.
 		elsewhere bool
-		err       string
+		// query: the repository's URL has a query.
+		query bool
+		err   string
 	}{
 		{name: "redirectMode NONE", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=NONE", err: "Maven follows none"},
 		{name: "redirectMode none, for the repository", version: "3.10.1", opts: "-Daether.transport.http.redirectMode.corp=none -Daether.transport.http.redirectMode=ANY", err: "Maven follows none"},
@@ -58,6 +60,11 @@ func TestResolverRedirectOptions(t *testing.T) {
 		{name: "3.9.16 reads no 3.10 name", version: "3.9.16", opts: "-Daether.transport.apache.followRedirects=false"},
 		{name: "followRedirects is new in 3.9.10", version: "3.9.9", opts: "-Daether.connector.http.followRedirects=false"},
 		{name: "Wagon follows", version: "3.9.16", opts: "-Daether.connector.http.followRedirects=false -Dmaven.resolver.transport=wagon"},
+		// A repository URL with a query is read with Wagon (#153).
+		{name: "Wagon reads a query", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=NONE", query: true},
+		{name: "Wagon reads a query, an unknown redirectMode", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=bogus", query: true},
+		// rc-5's JDK transport reads none of them.
+		{name: "the JDK transport follows", version: "4.0.0-rc-5", opts: "-Daether.transport.apache.followRedirects=false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			targetAsked.Store(0)
@@ -76,6 +83,9 @@ func TestResolverRedirectOptions(t *testing.T) {
 				}))
 				defer srv.Close()
 				repo = srv.URL + "/m2/"
+			}
+			if tc.query {
+				repo += "?x=1"
 			}
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: tc.version})
 			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repo}, "g", "a")
@@ -105,25 +115,28 @@ func TestResolverInsecureRedirects(t *testing.T) {
 	for _, tc := range []struct {
 		version, opts string
 		follows       bool
+		query         string
 	}{
-		{"3.10.3", "", false},
-		{"3.10.3", "-Daether.transport.http.followInsecureRedirect=true", true},
-		{"3.10.3", "-Daether.transport.apache.followInsecureRedirects=true", true},
-		{"3.10.3", "-Daether.transport.http.followInsecureRedirect.corp=false -Daether.transport.apache.followInsecureRedirects=true", false},
-		{"3.10.0", "", false},
-		{"3.10.0", "-Daether.transport.apache.followInsecureRedirects.corp=true", true},
-		{"3.10.0", "-Daether.transport.http.followInsecureRedirect=true", false},
-		{"4.0.0-rc-7", "", false},
-		{"3.9.16", "", true},
-		{"", "", false},
+		// Wagon reads a repository URL with a query, and follows.
+		{"3.10.3", "", true, "?x=1"},
+		{"3.10.3", "", false, ""},
+		{"3.10.3", "-Daether.transport.http.followInsecureRedirect=true", true, ""},
+		{"3.10.3", "-Daether.transport.apache.followInsecureRedirects=true", true, ""},
+		{"3.10.3", "-Daether.transport.http.followInsecureRedirect.corp=false -Daether.transport.apache.followInsecureRedirects=true", false, ""},
+		{"3.10.0", "", false, ""},
+		{"3.10.0", "-Daether.transport.apache.followInsecureRedirects.corp=true", true, ""},
+		{"3.10.0", "-Daether.transport.http.followInsecureRedirect=true", false, ""},
+		{"4.0.0-rc-7", "", false, ""},
+		{"3.9.16", "", true, ""},
+		{"", "", false, ""},
 	} {
-		t.Run(tc.version+" "+tc.opts, func(t *testing.T) {
+		t.Run(tc.version+" "+tc.opts+tc.query, func(t *testing.T) {
 			asked.Store(0)
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{".mvn/maven.config": strings.ReplaceAll(tc.opts, " ", "\n") + "\n"})
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: tc.version})
 			trust(c, origin)
-			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/" + tc.query}, "g", "a")
 			if tc.follows != (err == nil) || tc.follows != (asked.Load() == 1) {
 				t.Errorf("error %v, http asked %d times", err, asked.Load())
 			}

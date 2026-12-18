@@ -2277,8 +2277,10 @@ wins; the lookup fails where Maven fails:
 | `aether.transport.http.followInsecureRedirect` | 3.10.1 and later, Maven 4 after rc-7 | the same, and wins over the name above |
 | `aether.transport.http.redirectMode` | 3.10.1 and later, Maven 4 after rc-7 | `NONE` (follows none), `SAME_AUTHORITY` (only to the host, port and userinfo of the repository's URL, against which a relative `Location` is read) or `ANY`, in any case; it wins over `followRedirects`. Another value makes Maven read no repository at all ("Cannot access ... using the available connector factories"), and jvmup sends nothing |
 
-Maven 3.9.0 to 3.9.9 and Wagon follow every redirect, also from `https`
-to `http`. Observed through a logging server, over TLS for `https`, with
+Maven 3.9.0 to 3.9.9 and Wagon, which also reads a repository whose URL
+has a query in Maven 3.10 and 4 (and then reads none of these options),
+follow every redirect, also from `https` to `http`. Maven 4's JDK
+transport reads none of them either. Observed through a logging server, over TLS for `https`, with
 Maven 3.9.9, 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7; the keys and
 their defaults are from the sources of maven-resolver 1.9.22 to 1.9.27
 and 2.0.13 to 2.0.27 (2.0.24 in 3.10.0, 2.0.25 in 3.10.1, 2.0.27 in
