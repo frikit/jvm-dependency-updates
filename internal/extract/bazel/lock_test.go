@@ -121,9 +121,13 @@ maven.install(artifacts = ["a:b:1"])
 	lock := `{"lockFileVersion": 6, "flags": ` + defaults + `, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`
 	for _, tc := range []struct {
 		name, rc, env string
+		system        string // the system bazelrc
 		want, warning string
 	}{
 		{name: "the flags the lock file records", want: "7.1"},
+		// Bazel reads the system bazelrc too (#94).
+		{name: "--ignore_dev_dependency in the system bazelrc", system: "common --ignore_dev_dependency\n", want: "6.7", warning: "--ignore_dev_dependency flag"},
+		{name: "the workspace's after the system bazelrc", system: "common --ignore_dev_dependency\n", rc: "common --noignore_dev_dependency\n", want: "7.1"},
 		{name: "--ignore_dev_dependency", rc: "common --ignore_dev_dependency\n", want: "6.7",
 			warning: "MODULE.bazel.lock is out of date (the value of --ignore_dev_dependency flag has been modified)"},
 		{name: "another registry", rc: "build --registry=https://registry.example/\n", want: "6.7", warning: "--registry flag has been modified"},
@@ -143,6 +147,13 @@ maven.install(artifacts = ["a:b:1"])
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", tc.env)
+			if tc.system != "" {
+				sys := t.TempDir()
+				write(t, sys, map[string]string{"bazel.bazelrc": tc.system})
+				old := metadata.BazelrcSystemFiles
+				t.Cleanup(func() { metadata.BazelrcSystemFiles = old })
+				metadata.BazelrcSystemFiles = func() []string { return []string{filepath.Join(sys, "bazel.bazelrc")} }
+			}
 			p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": lock, ".bazelrc": tc.rc})
 			if p.Build.RulesJVMExternal != tc.want {
 				t.Errorf("version %q, want %q", p.Build.RulesJVMExternal, tc.want)
@@ -261,9 +272,8 @@ maven.install(artifacts = ["a:b:1"])
 		{name: "Bazel 8.9 and its own lock", bazel: "8.9.0", module: module, lock: registry, rc: "common --lockfile_mode=error\n", version: "6.7"},
 		{name: "an unknown Bazel version", bazel: "8.x", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
 			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (8.x); set an exact version in .bazelversion or USE_BAZEL_VERSION"},
-		// Without the user information of a URL (#69).
-		{name: "a URL as the Bazel version", bazel: "https://user:Secr3tPw69@repo.example/bazel", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
-			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (https://repo.example/bazel); set an exact version in .bazelversion or USE_BAZEL_VERSION"},
+		// Without the user information of a URL (#69); a scheme-relative one
+		// is an absolute path to Bazelisk, a local Bazel binary.
 		{name: "a scheme-relative URL as the Bazel version", bazel: "//user:Secr3tPw69@repo.example/bazel", module: module, lock: registry, rc: "common --lockfile_mode=error\n",
 			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (//repo.example/bazel); set an exact version in .bazelversion or USE_BAZEL_VERSION"},
 		{name: "another schema without error mode", bazel: "7.1.2", module: module, lock: graph(3, module), version: "6.7",
@@ -294,6 +304,25 @@ maven.install(artifacts = ["a:b:1"])
 				t.Errorf("warnings %q, want %q", got, tc.warning)
 			}
 		})
+	}
+}
+
+// Bazelisk 1.31.0 stops at a version with more than one slash, a URL
+// included, before Bazel reads anything; the stop names the URL without
+// its user information (#94).
+func TestBazelVersionWithMoreThanOneSlash(t *testing.T) {
+	t.Setenv("USE_BAZEL_VERSION", "https://user:Secr3tPw69@repo.example/bazel")
+	p, _ := run(t, map[string]string{"MODULE.bazel": `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`})
+	want := `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://repo.example/bazel", ` +
+		"could not parse version with more than one slash"
+	if p.Build.Stop != want {
+		t.Errorf("stop %q, want %q", p.Build.Stop, want)
+	}
+	if v, stop := metadata.BazelVersion(t.TempDir(), t.TempDir()); v != "" || stop != want {
+		t.Errorf("BazelVersion %q, %q", v, stop)
 	}
 }
 

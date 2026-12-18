@@ -47,9 +47,11 @@ func TestMain(m *testing.M) {
 	// The developer's Bazelisk settings too.
 	os.Unsetenv("USE_BAZEL_VERSION")
 	os.Unsetenv("USE_BAZEL_FALLBACK_VERSION")
-	// And the rc files and ~/.netrc Bazel reads from the environment.
+	// And the rc files and ~/.netrc Bazel reads from the environment,
+	// and the machine's system bazelrc (#94).
 	os.Unsetenv("BAZELRC")
 	os.Unsetenv("NETRC")
+	BazelrcSystemFiles = func() []string { return nil }
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }

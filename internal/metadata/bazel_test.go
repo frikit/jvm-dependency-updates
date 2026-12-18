@@ -431,8 +431,18 @@ func TestBazelVersionBazelisk(t *testing.T) {
 		// A scheme-relative URL too (#69).
 		{name: "a scheme-relative error fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "error://user:secret@bazel.example/bazel"},
 			stopPattern: `not allowed to use fallback version "//bazel.example/bazel"`},
+		// An absolute path to Bazelisk, so a local Bazel binary.
 		{name: "a scheme-relative warn fallback with credentials", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "warn://user:secret@bazel.example/bazel"},
 			version: "//user:secret@bazel.example/bazel", warning: `Bazelisk: used fallback version "//bazel.example/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
+		// A URL has more than one slash, which Bazelisk cannot parse (#94).
+		{name: "a URL with credentials as the version", env: map[string]string{"USE_BAZEL_VERSION": "https://user:secret@bazel.example/bazel"},
+			stopPattern: `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://bazel.example/bazel", could not parse version with more than one slash`},
+		{name: "a .bazelversion with more than one slash", files: map[string]string{"ws/.bazelversion": "fork/sub/8.4.2\n"},
+			stopPattern: `invalid version "fork/sub/8.4.2", could not parse version with more than one slash`},
+		{name: "a fallback with more than one slash", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=silent:a/b/c\n"},
+			stopPattern: `invalid version "a/b/c", could not parse version with more than one slash`},
+		{name: "another user's home folder", env: map[string]string{"USE_BAZEL_VERSION": "~user/bin/bazel"},
+			stopPattern: "Bazelisk stops: could not expand home directory in path: cannot expand user-specific home dir"},
 		{name: "an overlong .bazelversion line", files: map[string]string{"ws/.bazelversion": strings.Repeat("8", 70000) + "\n"},
 			stopPattern: "Bazelisk stops: could not get Bazel version: could not read version from file"},
 		{name: "an empty fallback", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=\n"}, version: ""},
@@ -474,6 +484,68 @@ func TestBazelVersionBazelisk(t *testing.T) {
 				t.Errorf("stop %q, want %q", stop, tc.stopPattern)
 			}
 		})
+	}
+}
+
+// Which versions Bazelisk 1.31.0 runs (GetBazelInstallation, read in its
+// source): a path in the home folder or an absolute one is a local Bazel
+// binary, anything else [fork/]version (#94).
+func TestBazeliskParseStop(t *testing.T) {
+	home := t.TempDir()
+	abs := filepath.ToSlash(filepath.Join(t.TempDir(), "bin", "bazel"))
+	const slashes = `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version %q, could not parse version with more than one slash`
+	for _, tc := range []struct {
+		name, v, goos string
+		env           map[string]string
+		stop          string
+	}{
+		{name: "an exact version", v: "8.4.2", goos: runtime.GOOS},
+		{name: "a fork", v: "fork/8.4.2", goos: runtime.GOOS},
+		{name: "a fork's commit", v: "fork/7a3f0c1d2e4b5a6978897a6b5c4d3e2f1a0b9c8d", goos: runtime.GOOS},
+		{name: "an absolute path", v: abs, goos: runtime.GOOS},
+		{name: "a path in the home folder", v: "~/bin/bazel", goos: runtime.GOOS, env: map[string]string{"HOME": home}},
+		{name: "the home folder", v: "~", goos: runtime.GOOS, env: map[string]string{"HOME": home}},
+		{name: "a relative path", v: "bin/sub/bazel", goos: runtime.GOOS, stop: fmt.Sprintf(slashes, "bin/sub/bazel")},
+		{name: "a relative home folder", v: "~/bin/bazel", goos: runtime.GOOS, env: map[string]string{"HOME": "home"}, stop: fmt.Sprintf(slashes, "~/bin/bazel")},
+		{name: "another user's home folder", v: "~user/bin/bazel", goos: runtime.GOOS, env: map[string]string{"HOME": home},
+			stop: "Bazelisk stops: could not expand home directory in path: cannot expand user-specific home dir"},
+		{name: "no HOME outside Windows", v: "~/bin/bazel", goos: "linux"},
+		{name: "USERPROFILE on Windows", v: "~/bin/bazel", goos: "windows", env: map[string]string{"USERPROFILE": home}},
+		{name: "HOMEDRIVE and HOMEPATH on Windows", v: "~/bin/bazel", goos: "windows", env: map[string]string{"HOMEDRIVE": home, "HOMEPATH": string(filepath.Separator) + "u"}},
+		{name: "no home folder on Windows", v: "~/bin/bazel", goos: "windows", env: map[string]string{"HOMEDRIVE": home},
+			stop: "Bazelisk stops: could not expand home directory in path: HOMEDRIVE, HOMEPATH, or USERPROFILE are blank"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
+			if got := bazeliskParseStop(tc.v, tc.goos, lookup); got != tc.stop {
+				t.Errorf("stop %q, want %q", got, tc.stop)
+			}
+		})
+	}
+}
+
+// Bazel reads its system rc file first, then the workspace's and the home
+// folder's (#94).
+func TestBazelrcSystemFiles(t *testing.T) {
+	if got := bazelrcSystemFiles("linux", env(nil)); !slices.Equal(got, []string{"/etc/bazel.bazelrc"}) {
+		t.Errorf("linux: %q", got)
+	}
+	pd := filepath.Join(t.TempDir(), "ProgramData")
+	if got := bazelrcSystemFiles("windows", env(map[string]string{"ProgramData": pd})); !slices.Equal(got, []string{filepath.Join(pd, "bazel.bazelrc")}) {
+		t.Errorf("windows: %q", got)
+	}
+	if got := bazelrcSystemFiles("windows", env(nil)); got != nil {
+		t.Errorf("windows without ProgramData: %q", got)
+	}
+	sys, dir, home := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFiles(t, sys, map[string]string{"bazel.bazelrc": "common --repo_env=A=system\n"})
+	writeFiles(t, dir, map[string]string{".bazelrc": "common --repo_env=A=workspace\n"})
+	writeFiles(t, home, map[string]string{".bazelrc": "common --repo_env=A=home\n"})
+	old := BazelrcSystemFiles
+	t.Cleanup(func() { BazelrcSystemFiles = old })
+	BazelrcSystemFiles = func() []string { return []string{filepath.Join(sys, "bazel.bazelrc")} }
+	if got, want := BazelOptions(dir, home), []string{"--repo_env=A=system", "--repo_env=A=workspace", "--repo_env=A=home"}; !slices.Equal(got, want) {
+		t.Errorf("options %q, want %q", got, want)
 	}
 }
 
@@ -521,6 +593,15 @@ func TestBazelMajor(t *testing.T) {
 		"latest-1": -1, "10.0.0-pre.20210317.1": 10, "7a3f0c1d2e4b5a6978897a6b5c4d3e2f1a0b9c8d": -1, "7": -1, "7.1": -1, "nightly": -1} {
 		if got := bazelMajor(v); got != want {
 			t.Errorf("bazelMajor(%q) = %d, want %d", v, got, want)
+		}
+	}
+	// A local Bazel binary's file name tells nothing (#94).
+	for _, v := range []string{filepath.Join(t.TempDir(), "8.4.2"), filepath.ToSlash(filepath.Join(t.TempDir(), "latest")), "~/bin/7.7.3", "~"} {
+		if got := bazelMajor(v); got != -1 {
+			t.Errorf("bazelMajor(%q) = %d, want -1", v, got)
+		}
+		if !bazelHasConditionalImport(v) {
+			t.Errorf("bazelHasConditionalImport(%q) = false", v)
 		}
 	}
 }
@@ -1124,11 +1205,16 @@ func TestBazelUnknownVersion(t *testing.T) {
 func TestBazelUnknownVersionRedacted(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC", "COURSIER_OPTS", "BAZELRC")
-	for _, tc := range []struct{ name, version, shown string }{
-		{"a URL", "https://user:Secr3tPw69@repo.example/bazel", `"https://repo.example/bazel"`},
-		{"a scheme-relative URL", "//user:Secr3tPw69@repo.example/bazel", `"//repo.example/bazel"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) { testBazelUnknownVersionRedacted(t, tc.version, tc.shown) })
+	// A scheme-relative URL is an absolute path to Bazelisk, a local Bazel
+	// binary of a version jvmup cannot tell.
+	testBazelUnknownVersionRedacted(t, "//user:Secr3tPw69@repo.example/bazel", `"//repo.example/bazel"`)
+	// Any other URL has more than one slash: Bazelisk stops (#94).
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelversion": "https://user:Secr3tPw69@repo.example/bazel\n"})
+	b := newBazelSetup(Options{ProjectDir: dir, Tool: "bazel"}, t.TempDir())
+	if want := `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://repo.example/bazel", ` +
+		"could not parse version with more than one slash"; b.stop != want {
+		t.Errorf("stop %q, want %q", b.stop, want)
 	}
 }
 
