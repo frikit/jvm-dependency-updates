@@ -704,7 +704,7 @@ func optionFileWarnings(tool, dir string, getenv func(string) string, env mavenE
 		use := unused
 		if f.file == ".mvn/maven.config" {
 			stops = "Maven stops on it"
-			use = "jvmup reads no Maven settings file for this build either (no servers, mirrors, proxies or profiles of settings.xml), uses none of its options, and the password-like values it may set are not masked in jvmup's output"
+			use = "jvmup reads no Maven settings file for this build either, uses none of its options, and the password-like values it may set are not masked in jvmup's output"
 		}
 		out = append(out, path+" cannot be read: "+stops+"; "+use)
 	}

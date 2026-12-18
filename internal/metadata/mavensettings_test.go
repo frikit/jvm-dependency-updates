@@ -388,6 +388,10 @@ func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
 		if got := wrapperGlobalSettings(dir, home, env); got != want {
 			t.Errorf("no line feed, JAR-based %v: got %q, want %q", config, got, want)
 		}
+		// The warning says why none is read.
+		if w := wrapperUnlistedWarning(dir, home, env); (w != "") != !config || !config && !strings.Contains(w, "reads no distributionUrl line") {
+			t.Errorf("no line feed, JAR-based %v: warning %q", config, w)
+		}
 	}
 }
 

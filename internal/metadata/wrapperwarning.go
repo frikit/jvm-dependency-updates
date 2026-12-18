@@ -38,6 +38,11 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 	if dist == "" {
 		return ""
 	}
+	if !env.config && env.goos != "windows" && shellDistributionURL(data) == "" {
+		// The script-only mvnw stops: "cannot read distributionUrl
+		// property" (#179).
+		return "the Maven wrapper's mvnw reads no distributionUrl line in " + props + " (it reads a line only when a line feed ends it, and only distributionUrl=… as written) and stops: jvmup reads no global settings for this build"
+	}
 	// The file name of the URL's path, without a query or a fragment
 	// (PathAssembler.getBaseName of maven-wrapper.jar), which the warning
 	// shows: a signed URL's token or the URL's user information is never

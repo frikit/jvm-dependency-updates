@@ -427,6 +427,13 @@ func TestUnreadableMavenConfigReadsNoSettings(t *testing.T) {
 	}) {
 		t.Errorf("settings %+v, %v, warnings %q", st.Servers, err, st.warnings)
 	}
+	// Maven's effective settings, from a run that read the file, still
+	// count.
+	eff := opts
+	eff.Build = &model.BuildConfig{MavenSettings: []byte(`<settings><servers><server><id>corp</id><username>eff</username><password>q</password></server></servers></settings>`)}
+	if st, err := readSettings(eff); err != nil || len(st.Servers) != 1 || st.Servers[0].Username != "eff" {
+		t.Errorf("effective settings: %+v, %v", st.Servers, err)
+	}
 	// Maven 3.2.5 reads no .mvn folder, and goes on, without a warning.
 	opts.ToolVersion = "3.2.5"
 	if got := send(); got == "" {

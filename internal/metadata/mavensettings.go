@@ -1048,6 +1048,10 @@ type MavenSettings struct {
 	// Maven's command line: "MAVEN_ARGS", or "MAVEN_CONFIG" when a
 	// JAR-based Maven wrapper runs the build.
 	EnvArgs string
+	// Unreadable is the .mvn/maven.config Maven reads when it exists and
+	// cannot be read, else "": Maven stops on it before it reads any
+	// settings file (#179).
+	Unreadable string
 }
 
 // FindMavenSettings returns the settings files of the Maven build in dir,
@@ -1059,7 +1063,7 @@ func FindMavenSettings(dir, home, mavenVersion string, l MavenLauncher) MavenSet
 	env := defaultMavenEnv.forBuild(dir, l)
 	env.version = mavenVersion
 	f := mavenSettingsFiles(true, dir, home, env)
-	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest, EnvArgs: f.envArgs}
+	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest, EnvArgs: f.envArgs, Unreadable: f.unreadable}
 }
 
 // mavenSettingsFiles returns the settings files Maven uses for the build in

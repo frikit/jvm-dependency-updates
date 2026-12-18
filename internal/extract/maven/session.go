@@ -185,6 +185,11 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command stri
 		}
 	}
 	env.settingsFiles = []string{files.Global, files.User}
+	if files.Unreadable != "" {
+		// Maven stops on its .mvn/maven.config before it reads any
+		// settings (#179).
+		env.settingsFiles = nil
+	}
 	return env
 }
 

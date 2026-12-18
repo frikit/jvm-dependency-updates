@@ -418,8 +418,9 @@ files, as Maven reads them:
   `.mvn/maven.config` is read as the Maven that runs reads it (see
   [below](#how-mvnmavenconfig-is-read)). When it exists but cannot be
   read, Maven stops before it reads any settings, and jvmup reads no
-  settings file either: it sends none of their credentials, and the report
-  warns.
+  settings file either, also not for the POM reader that stands in for
+  Maven: it sends none of their credentials, and the report warns. Maven's
+  effective settings from a run that read the file still count.
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
@@ -436,7 +437,7 @@ files, as Maven reads them:
   script-only `mvnw` to `apache-maven-<version>/<hash>`, the hash that of
   the line as written, escapes such as `https\://` and all; a script-only
   `mvnw` that reads no `distributionUrl` line (one without a line feed
-  after it) stops, so none is found. The script-only `mvnw.cmd` names the
+  after it) stops, so none is found, and the report warns. The script-only `mvnw.cmd` names the
   folder by an MD5 sum, which jvmup does not compute. When that is not
   there either, or
   `maven-wrapper.properties`, or its `.mvn/wrapper` folder, cannot be
