@@ -199,6 +199,12 @@ func TestMaskBuildReadsNamesUnreadOptionFiles(t *testing.T) {
 	}
 	unread := maskBuildReads(dir, "1.4.1")
 	slices.Sort(unread)
+	// A .config that is a file names nothing.
+	other := t.TempDir()
+	writeFiles(t, other, map[string]string{".config": "", "build.mill": "package build\n"})
+	if got := maskBuildReads(other, "1.4.1"); len(got) != 0 {
+		t.Errorf(".config file: unread %q", got)
+	}
 	if want := []string{".config/mill-opts", ".mill-jvm-opts", "build.mill", "build.mill.yaml"}; !slices.Equal(unread, want) {
 		t.Errorf("unread %q, want %q", unread, want)
 	}

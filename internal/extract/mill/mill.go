@@ -22,6 +22,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
@@ -682,7 +683,9 @@ func launcherOptions(dir, name string) []string {
 func readLauncherOptions(dir, name string) (opts, unread []string) {
 	read := func(f string) ([]byte, bool) {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// A .config that is a file holds no option file (ENOTDIR): Mill's
+		// launcher finds none there either.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			unread = append(unread, f)
 		}
 		return data, err == nil
