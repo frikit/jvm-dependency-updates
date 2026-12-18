@@ -64,8 +64,10 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   scala-cli would cache the local test servers' responses in coursier's
   cache (the JVM takes `user.home` from the system user, not `$HOME`), so
   the packages that run them call `testcache.Run` in their `TestMain`. It
-  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and `-Dsbt.coursier.home`, `-Dcoursier.cache` and
-  sbt's Maven local repository (`-Dmaven.repo.local`) last in `SBT_OPTS`
+  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and `-Dsbt.coursier.home`, `-Dcoursier.cache`,
+  sbt's Maven local repository (`-Dmaven.repo.local`) and its boot, Ivy and
+  global folders (`-Dsbt.boot.directory`, `-Dsbt.ivy.home`,
+  `-Dsbt.global.base`, so that sbt takes no lock in `~/.sbt` or `~/.ivy2`) last in `SBT_OPTS`
   (which win over an sbtopts file), to `jvmup-integration-tests/coursier`
   in your user cache folder
   (`~/Library/Caches` on macOS, `~/.cache` on Linux), and leaves those
