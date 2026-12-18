@@ -68,7 +68,7 @@ func isolateHome() (done func(), err error) {
 		jto = os.Getenv("JAVA_TOOL_OPTIONS")
 	}
 	env["JAVA_TOOL_OPTIONS"] = strings.TrimSpace(jto + " " + opt)
-	env["GRADLE_OPTS"] = strings.TrimSpace(withoutHomes(os.Getenv("GRADLE_OPTS")) + " " + opt)
+	env["GRADLE_OPTS"] = strings.TrimSpace(testcache.WithoutPropertiesIn(os.Getenv("GRADLE_OPTS"), homeProperties...) + " " + opt)
 	env["GRADLE_USER_HOME"] = gradleHome
 	env["HOME"] = home
 	env["USERPROFILE"] = home
@@ -79,18 +79,6 @@ func isolateHome() (done func(), err error) {
 		}
 	}
 	return done, nil
-}
-
-// withoutHomes drops homeProperties from JVM options opts.
-func withoutHomes(opts string) string {
-	var kept []string
-	for _, arg := range strings.Fields(opts) {
-		a := strings.Trim(arg, `"'`)
-		if !strings.HasPrefix(a, homeProperties[0]) && !strings.HasPrefix(a, homeProperties[1]) && !strings.HasPrefix(a, homeProperties[2]) {
-			kept = append(kept, arg)
-		}
-	}
-	return strings.Join(kept, " ")
 }
 
 // seedWrapper lets the wrapper of the project in dir run in Gradle user
@@ -124,13 +112,6 @@ func seedWrapper(t *testing.T, dir, userHome string) {
 	dist := filepath.Join(userHome, "wrapper", "dists", "gradle-"+version+"-bin", distributionHash(url))
 	copyDistribution(t, src, filepath.Join(dist, "gradle-"+version))
 	writeFiles(t, dist, map[string]string{"gradle-" + version + "-bin.zip.ok": ""})
-}
-
-func TestWithoutHomes(t *testing.T) {
-	got := withoutHomes(`-Xmx1g "-Duser.home=/h" -Dgradle.user.home=/g '-Dorg.gradle.daemon.registry.base=/r' -Duser.homely=x -Dfoo=1`)
-	if want := "-Xmx1g -Duser.homely=x -Dfoo=1"; got != want {
-		t.Errorf("%q, want %q", got, want)
-	}
 }
 
 func TestIsolateHomeOnlyForIntegration(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,21 +65,32 @@ func TestLocationUserinfoMasked(t *testing.T) {
 	for _, tc := range []struct {
 		tool, version, path string
 		secrets             []string
+		// sent is the Authorization the request the redirect led to
+		// sent; followed says the redirect was followed.
+		sent     string
+		followed bool
 	}{
-		{"maven", "3.10.3", "/tok/", []string{"tokLoc140"}},
-		{"maven", "3.10.3", "/pw/", []string{"pwLoc140"}},
-		{"gradle", "9.9.4", "/tok/", []string{"tokLoc140"}},
-		{"scala-cli", "1.20.0", "/tok/", []string{"tokLoc140"}},
-		{"mill", "1.4.1", "/pw/", []string{"pwLoc140"}},
+		{"maven", "3.10.3", "/tok/", []string{"tokLoc140"}, "Basic " + basicOf("tokLoc140", ""), true},
+		{"maven", "3.10.3", "/pw/", []string{"pwLoc140"}, "Basic " + basicOf("userLoc140", "pwLoc140"), true},
+		{"gradle", "9.9.4", "/tok/", []string{"tokLoc140"}, "Basic " + basicOf("tokLoc140", ""), true},
+		{"scala-cli", "1.20.0", "/tok/", []string{"tokLoc140"}, "", true},
+		{"mill", "1.4.1", "/pw/", []string{"pwLoc140"}, "", true},
 		// coursier does not follow it.
-		{"scala-cli", "1.20.0", "/upper/", []string{"upperTok140"}},
+		{"scala-cli", "1.20.0", "/upper/", []string{"upperTok140"}, "", false},
 	} {
 		t.Run(tc.tool+tc.path, func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
 			srv, sent := locationServer(t)
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
-			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + tc.path}, "g", "a")
+			vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + tc.path}, "g", "a")
+			got := sent()
+			if tc.followed && (err != nil || len(vs) == 0 || !slices.Equal(got, []string{tc.sent})) {
+				t.Errorf("versions %v, error %v, sent %q; want %q", vs, err, got, tc.sent)
+			}
+			if !tc.followed && (err == nil || !strings.Contains(err.Error(), "HTTP 302") || len(got) != 0) {
+				t.Errorf("versions %v, error %v, sent %q; want the 302", vs, err, got)
+			}
 			for _, s := range tc.secrets {
 				if got := redact.Text("denied for " + s); got != "denied for ***" {
 					t.Errorf("%s: %q", s, got)
@@ -90,12 +102,31 @@ func TestLocationUserinfoMasked(t *testing.T) {
 				}
 			}
 			// Whatever went with the request the redirect led to is masked.
-			for _, a := range sent() {
+			for _, a := range got {
 				if a != "" && redact.Text(a) != "Basic ***" {
 					t.Errorf("sent %q, shown as %q", a, redact.Text(a))
 				}
 			}
 		})
+	}
+}
+
+// A Location net/http cannot parse, here one without a scheme, whose
+// userinfo redactURLs does not find, and with a password too short to be
+// masked as a secret, is not quoted in the error (#140).
+func TestMalformedLocationNotQuoted(t *testing.T) {
+	clearProxyEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "//reader:pw@bad%host/path")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tool := range []struct{ name, version string }{{"maven", "3.10.3"}, {"scala-cli", "1.20.0"}} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool.name, ToolVersion: tool.version})
+		_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2"}, "g", "a")
+		if want := "metadata request failed: failed to parse the Location header of a redirect"; err == nil || err.Error() != want {
+			t.Errorf("%s: error %v, want %q", tool.name, err, want)
+		}
 	}
 }
 

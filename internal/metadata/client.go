@@ -1874,6 +1874,12 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
+		// A Location net/http cannot parse is quoted whole, userinfo and
+		// all, also one without a scheme (//user:pass@host), which
+		// redactURLs does not find (#140).
+		if strings.HasPrefix(err.Error(), "failed to parse Location header") {
+			err = errors.New("failed to parse the Location header of a redirect")
+		}
 		return nil, err
 	}
 	return resp, nil
