@@ -570,6 +570,9 @@ func restoreStatus(resp *http.Response) {
 }
 
 func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
+	if resp, ok, err := r.roundTripAsWritten(req); ok {
+		return resp, err
+	}
 	if _, ok := req.Context().Value(useProxyKey{}).(string); ok {
 		return r.c.useProxy.RoundTrip(req)
 	}
@@ -2084,6 +2087,8 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 	if err != nil {
 		return nil, errors.New("invalid request")
 	}
+	// The path as written, which String does not keep (#176).
+	req.URL.RawPath = u.RawPath
 	req.Header.Set("User-Agent", "jvmup")
 	// Whatever path chose them, the credentials a request sends are masked
 	// in all output: the password, or the user sent without one (#135).

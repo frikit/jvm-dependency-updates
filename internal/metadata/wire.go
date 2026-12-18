@@ -286,6 +286,8 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// (observed with 7.2).
 			w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
 			w.challenge, w.proxyChallenge, w.proxyHeld, w.reader = true, true, true, readJDK
+			// It reads a Location as the JDK's HttpClient does (#176).
+			w.location = locationJDK
 		default:
 			// coursier's proxy Authenticator, as Mill's.
 			w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
@@ -333,8 +335,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		w.locationAfterBasic, w.location = true, locationHTTPClient
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
-		// 0.11.79) and sends headers through the JDK's HttpClient.
+		// 0.11.79) and sends headers through the JDK's HttpClient, whose
+		// reading of a Location its native engine has (#176).
 		w.basic, w.header = utf8Bytes, jdkBytes
+		w.location = locationJDK
 	}
 	return w
 }

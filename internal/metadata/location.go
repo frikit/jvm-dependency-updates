@@ -34,6 +34,40 @@ type locationCreds struct {
 	// preempted holds what went at once to each scheme, host and port
 	// (locationKeep's cachedForBuild and cachedForRepository).
 	preempted map[string]server
+	// asWritten holds the URLs a redirect led Ivy over the JDK to whose
+	// path the JDK requests as written (urlConnectionTarget), by writtenKey
+	// (#176).
+	asWritten map[string]bool
+}
+
+// writtenKey is u with its path and query as written.
+func writtenKey(u *url.URL) string {
+	return strings.ToLower(u.Scheme) + "://" + u.Host + u.RawPath + "?" + u.RawQuery
+}
+
+// noteWritten records to, a redirect's target, when the JDK requests its
+// path as written, unlike net/url (urlConnectionTarget).
+func (l *locationCreds) noteWritten(to *url.URL) {
+	if l == nil || to.RawPath == "" || to.RawPath == to.EscapedPath() {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.asWritten == nil {
+		l.asWritten = map[string]bool{}
+	}
+	l.asWritten[writtenKey(to)] = true
+}
+
+// written reports whether a redirect led Ivy over the JDK to u, whose
+// path it requests as written (noteWritten).
+func (l *locationCreds) written(u *url.URL) bool {
+	if l == nil || u.RawPath == "" || u.RawPath == u.EscapedPath() {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.asWritten[writtenKey(u)]
 }
 
 // add records the userinfo of loc, the Location that led to to, if it

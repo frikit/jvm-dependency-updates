@@ -17,8 +17,9 @@ import (
 type locationReader int
 
 const (
-	// locationGo is net/http's reading, for the tools not measured: the
-	// first Location field, resolved as RFC 3986 says.
+	// locationGo is net/http's reading, for the tools not measured (bld,
+	// Amper, Buck2) and for Please, which is written in Go: the first
+	// Location field, resolved as RFC 3986 says.
 	locationGo locationReader = iota
 	// locationHTTPClient is Apache HttpClient 4.5's (Maven's transports,
 	// Gradle, the Maven resolver of other tools, Ivy over HttpClient):
@@ -27,7 +28,48 @@ const (
 	// locationURLConnection is the JDK's HttpURLConnection's (Ivy over the
 	// JDK): urlConnectionTarget.
 	locationURLConnection
+	// locationJDK is the JDK's HttpClient's (JeKa's native engine, the
+	// maven resolver of rules_jvm_external): jdkClientTarget (#176).
+	locationJDK
 )
+
+// roundTripAsWritten sends req with its path as written when a redirect
+// led Ivy over the JDK to its URL (locationCreds.written), as the JDK
+// requests it (urlConnectionTarget); ok is false for any other request. The
+// response names req's URL. net/http writes a URL's Opaque as the request
+// target: as the path, or after the scheme and host for an HTTP proxy and
+// for a path that starts with //, which it would read as a host (#176).
+func (r routing) roundTripAsWritten(req *http.Request) (resp *http.Response, ok bool, err error) {
+	u := req.URL
+	l, _ := req.Context().Value(locationKey{}).(*locationCreds)
+	if u.Opaque != "" || !l.written(u) {
+		return nil, false, nil
+	}
+	v := *u
+	v.Opaque = u.RawPath
+	if strings.HasPrefix(v.Opaque, "//") || strings.EqualFold(u.Scheme, "http") && r.c.httpProxied(req) {
+		v.Opaque = "//" + u.Host + u.RawPath
+	}
+	out := req.WithContext(req.Context())
+	out.URL = &v
+	resp, err = r.roundTrip(out)
+	if resp != nil && resp.Request != nil {
+		resp.Request = resp.Request.WithContext(resp.Request.Context())
+		resp.Request.URL = u
+	}
+	return resp, true, err
+}
+
+// httpProxied reports whether req goes through an HTTP proxy, which gets
+// the absolute URL. A request that follows a 305 does not: the host the 305
+// named gets the path only (newUseProxyTransport).
+func (c *Client) httpProxied(req *http.Request) bool {
+	if _, ok := req.Context().Value(useProxyKey{}).(string); ok {
+		return false
+	}
+	p, err := c.settings.proxy(req)
+	return err == nil && p != nil && (strings.EqualFold(p.Scheme, "http") || strings.EqualFold(p.Scheme, "https"))
+}
 
 // redirectTargets holds, for each redirect of a request that net/http
 // follows, the URL the tool goes to (Client.readLocation), which
@@ -107,12 +149,31 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 		if to, key, err = httpClientTarget(req.URL, loc); err != nil {
 			return err
 		}
-	case locationURLConnection:
-		// HttpURLConnection reads the last (getHeaderField).
+	case locationJDK:
+		// The JDK's HttpClient reads the first (RedirectFilter), which
+		// java.net.URI must parse (URI.create).
+		loc := values[0]
+		if !javaURIParses(loc) {
+			return errLocationUnparsable
+		}
 		var err error
-		if to, err = urlConnectionTarget(req.URL, values[len(values)-1]); err != nil {
+		if to, err = jdkClientTarget(req.URL, loc); err != nil {
 			return err
 		}
+		if to == nil {
+			// Not followed: the 3xx is the answer.
+			resp.Header.Del("Location")
+			return nil
+		}
+	case locationURLConnection:
+		// HttpURLConnection reads the last (getHeaderField), against the
+		// URL as it requested it.
+		l, _ := req.Context().Value(locationKey{}).(*locationCreds)
+		var err error
+		if to, err = urlConnectionTarget(req.URL, values[len(values)-1], l.written(req.URL)); err != nil {
+			return err
+		}
+		l.noteWritten(to)
 	}
 	resp.Header["Location"] = []string{to.String()}
 	if t, ok := req.Context().Value(redirectTargetsKey{}).(*redirectTargets); ok {
@@ -209,6 +270,37 @@ func withoutEmptySegments(path string) string {
 	return "/" + strings.Join(out, "/")
 }
 
+// jdkClientTarget is the URL the JDK's HttpClient goes to from u at
+// Location loc, which java.net.URI parses (RedirectFilter in JDK 21 and
+// 25): loc resolved as java.net.URI resolves it (javaURIResolve), so
+// `?t=x` and an empty Location go to the directory of u, dot segments of a
+// path that starts with / and empty segments stay, and the fragment is
+// not sent; bytes beyond US-ASCII, each read as an ISO-8859-1 character,
+// go percent-encoded as UTF-8 (javaASCII), the query's too. A target with
+// no host fails the request, and so does an authority with more than one
+// @; one whose scheme is not http or https is not followed (nil). Observed
+// with the HttpClient of the JDK 21 against a logging server (#176).
+func jdkClientTarget(u *url.URL, loc string) (*url.URL, error) {
+	base := *u
+	base.User, base.Fragment, base.RawFragment = nil, "", ""
+	r := splitJavaURI(javaURIResolve(base.String(), loc))
+	if !r.hasAuthority || r.opaque {
+		return nil, errLocationUnparsable
+	}
+	if strings.Count(r.authority, "@") > 1 {
+		return nil, errLocationNoHost
+	}
+	if s := strings.ToLower(r.scheme); s != "http" && s != "https" {
+		return nil, nil
+	}
+	r.fragment, r.hasFragment = "", false
+	to, err := url.Parse(javaASCII(r.String()))
+	if err != nil || to.Hostname() == "" {
+		return nil, errLocationUnparsable
+	}
+	return to, nil
+}
+
 // cutUserinfo splits authority at its first @, as java.net.URI takes the
 // userinfo of a server-based authority.
 func cutUserinfo(authority string) (userinfo, host string, ok bool) {
@@ -288,15 +380,25 @@ func httpClientDecode(s string) string {
 // written, any other resolved as java.net.URL resolves it against u
 // (javaURLResolve), so an empty Location is u itself, `?t=x` goes to the
 // directory of u with that query, and dot segments of a path that starts
-// with / stay. Bytes beyond US-ASCII, each read as an ISO-8859-1
-// character, go percent-encoded as UTF-8 (javaASCII); the JDK sends them
-// unescaped as UTF-8 (observed with Ivy 2.6.0 over the JDK 21).
-func urlConnectionTarget(u *url.URL, loc string) (*url.URL, error) {
+// with / stay. The JDK requests the path and query as written, a space,
+// |, ", {, }, ^, `, <, >, [ and ] unescaped and a percent escape as it is,
+// and each byte beyond US-ASCII, read as an ISO-8859-1 character, as the
+// UTF-8 of that character, unescaped (observed with Ivy 2.6.0 over the JDK
+// 21 and 25, also with -Dfile.encoding=COMPAT) (#176): the URL has them
+// so in its RawPath and RawQuery, which net/url's String and EscapedPath
+// write percent-encoded as UTF-8, and routing requests them as written
+// (Client.requestAsWritten). written says that u itself is such a target, whose
+// path and query the JDK resolves loc against as written.
+func urlConnectionTarget(u *url.URL, loc string, written bool) (*url.URL, error) {
 	base := *u
 	base.User, base.Fragment, base.RawFragment = nil, "", ""
+	path, query := base.EscapedPath(), base.RawQuery
+	if written {
+		path, query = unLatin1Chars(base.RawPath), unLatin1Chars(base.RawQuery)
+	}
 	resolved := loc
 	if _, ok := uriScheme(loc); !ok {
-		resolved = javaURLResolve(&base, loc)
+		resolved = javaURLResolvePath(&base, path, query, loc)
 	} else if i := strings.IndexByte(resolved, '#'); i >= 0 {
 		resolved = resolved[:i]
 	}
@@ -315,7 +417,26 @@ func urlConnectionTarget(u *url.URL, loc string) (*url.URL, error) {
 	if err != nil {
 		return nil, errLocationUnparsable
 	}
+	if w, err := url.Parse(latin1Chars(resolved)); err == nil && w.Path == to.Path {
+		to.RawPath, to.RawQuery = w.RawPath, w.RawQuery
+	}
 	return to, nil
+}
+
+// unLatin1Chars undoes latin1Chars: each character of s up to U+00FF
+// becomes that byte; any other stays as it is.
+func unLatin1Chars(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r >= utf8.RuneSelf && r <= 0xFF && n > 1 {
+			b.WriteByte(byte(r))
+		} else {
+			b.WriteString(s[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
 }
 
 // javaURI holds the components of a URI that java.net.URI parses, as
@@ -640,12 +761,18 @@ func javaMaybeAddLeadingDot(path []byte, segs []int) {
 // written; a relative path is put after the last slash of base, and only
 // then are /./ and segment/../ removed, a /../ at the root kept.
 func javaURLResolve(base *url.URL, spec string) string {
+	return javaURLResolvePath(base, base.EscapedPath(), base.RawQuery, spec)
+}
+
+// javaURLResolvePath is javaURLResolve with path and query as the path and
+// query of base.
+func javaURLResolvePath(base *url.URL, path, query, spec string) string {
 	spec = strings.TrimFunc(spec, func(r rune) bool { return r <= ' ' })
 	if i := strings.IndexByte(spec, '#'); i >= 0 {
 		spec = spec[:i]
 	}
-	authority, path := base.Host, base.EscapedPath()
-	query, hasQuery := base.RawQuery, base.RawQuery != "" || base.ForceQuery
+	authority := base.Host
+	hasQuery := query != "" || base.ForceQuery
 	assemble := func() string {
 		s := base.Scheme + "://" + authority + path
 		if hasQuery {

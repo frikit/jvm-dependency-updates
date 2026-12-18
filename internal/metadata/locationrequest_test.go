@@ -1,7 +1,10 @@
 package metadata
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -182,5 +185,201 @@ func TestIvyRedirectLimits(t *testing.T) {
 				t.Errorf("%d requests, want %d", requests, want)
 			}
 		})
+	}
+}
+
+// rawServer answers on a raw connection, which net/http's server would
+// refuse for a space in the request target: a target whose path starts
+// with a key of locs gets a 302 to that Location ({addr} its address), any other the
+// fixture, or "401" a Basic 401 when it sent no Authorization. It lists
+// each request line, with +auth when it sent Authorization.
+func rawServer(t *testing.T, locs map[string]string) (addr string, lines func() []string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var mu sync.Mutex
+	var got []string
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				auth := false
+				for {
+					h, err := br.ReadString('\n')
+					if err != nil || h == "\r\n" {
+						break
+					}
+					auth = auth || strings.HasPrefix(strings.ToLower(h), "authorization:")
+				}
+				line = strings.TrimSuffix(line, "\r\n")
+				mu.Lock()
+				if auth {
+					got = append(got, line+" +auth")
+				} else {
+					got = append(got, line)
+				}
+				mu.Unlock()
+				target := strings.TrimSuffix(strings.TrimPrefix(line, "GET "), " HTTP/1.1")
+				if i := strings.Index(target, "://"); i >= 0 {
+					target = target[i+3:]
+					target = target[strings.IndexByte(target, '/'):]
+				}
+				for prefix, loc := range locs {
+					if loc == "401" && strings.HasPrefix(target, prefix) && !auth {
+						fmt.Fprint(conn, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"R\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+						return
+					}
+					if loc != "401" && strings.HasPrefix(target, prefix) {
+						loc = strings.ReplaceAll(loc, "{addr}", ln.Addr().String())
+						fmt.Fprintf(conn, "HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc)
+						return
+					}
+				}
+				fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(fixture), fixture)
+			}()
+		}
+	}()
+	return ln.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		defer func() { got = nil }()
+		return got
+	}
+}
+
+// Ivy over the JDK requests a redirect's path and query as written: a
+// space and |"{}^`<>[] unescaped, a percent escape as it is, each byte
+// beyond US-ASCII as the UTF-8 of its ISO-8859-1 character (observed with
+// Ivy 2.6.0 over the JDK 21 and 25 against a logging server); a relative
+// Location after it resolves against the path as written, and a 401 there
+// is answered at the same target. Through an HTTP proxy the target is the
+// absolute URL. Ivy over Apache HttpClient refuses such a Location (#176).
+func TestIvyJDKRequestsAsWritten(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "r")
+	addr, lines := rawServer(t, map[string]string{
+		"/w/":       "/a b|\"{}^`<>[]/%41/\xe9/\xc3\xa9/g/a/maven-metadata.xml?q r|\xe9",
+		"/c/":       "/s p/d/m",
+		"/s p/d/m":  "n/g/a/maven-metadata.xml",
+		"/plain/":   "/p/g/a/maven-metadata.xml",
+		"/sl/":      "http://{addr}//x y/g/a/maven-metadata.xml",
+		"/au/":      "/s p/auth/g/a/maven-metadata.xml",
+		"/s p/auth": "401",
+	})
+	for _, tc := range []struct {
+		name, client, repo string
+		proxied            bool
+		want               []string
+	}{
+		{"written", model.ClientIvy, "/w/", false, []string{
+			"GET /w/g/a/maven-metadata.xml HTTP/1.1",
+			"GET /a b|\"{}^`<>[]/%41/\xc3\xa9/\xc3\x83\xc2\xa9/g/a/maven-metadata.xml?q r|\xc3\xa9 HTTP/1.1",
+		}},
+		{"relative after it", model.ClientIvy, "/c/", false, []string{
+			"GET /c/g/a/maven-metadata.xml HTTP/1.1",
+			"GET /s p/d/m HTTP/1.1",
+			"GET /s p/d/n/g/a/maven-metadata.xml HTTP/1.1",
+		}},
+		{"canonical", model.ClientIvy, "/plain/", false, []string{
+			"GET /plain/g/a/maven-metadata.xml HTTP/1.1",
+			"GET /p/g/a/maven-metadata.xml HTTP/1.1",
+		}},
+		{"two slashes", model.ClientIvy, "/sl/", false, []string{
+			"GET /sl/g/a/maven-metadata.xml HTTP/1.1",
+			"GET http://{addr}//x y/g/a/maven-metadata.xml HTTP/1.1",
+		}},
+		{"401 after it", model.ClientIvy, "/au/", false, []string{
+			"GET /au/g/a/maven-metadata.xml HTTP/1.1",
+			"GET /s p/auth/g/a/maven-metadata.xml HTTP/1.1",
+			"GET /s p/auth/g/a/maven-metadata.xml HTTP/1.1 +auth",
+		}},
+		{"proxied", model.ClientIvy, "/c/", true, []string{
+			"GET http://repo.example.invalid/c/g/a/maven-metadata.xml HTTP/1.1",
+			"GET http://repo.example.invalid/s p/d/m HTTP/1.1",
+			"GET http://repo.example.invalid/s p/d/n/g/a/maven-metadata.xml HTTP/1.1",
+		}},
+		{"httpclient", model.ClientIvyHTTPClient, "/c/", false, []string{
+			"GET /c/g/a/maven-metadata.xml HTTP/1.1",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines()
+			host := addr
+			if tc.proxied {
+				h, p, _ := net.SplitHostPort(addr)
+				t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost="+h+" -Dhttp.proxyPort="+p)
+				host = "repo.example.invalid"
+			} else {
+				t.Setenv("JAVA_TOOL_OPTIONS", "")
+			}
+			creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "lu", Password: "lp", Ivy: true, Source: "ivysettings.xml"}}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://" + host + tc.repo, Client: tc.client}, "g", "a")
+			if tc.client == model.ClientIvy && err != nil {
+				t.Errorf("error %v", err)
+			}
+			want := make([]string, len(tc.want))
+			for i, w := range tc.want {
+				want[i] = strings.ReplaceAll(w, "{addr}", addr)
+			}
+			if got := lines(); !slices.Equal(got, want) {
+				t.Errorf("requests\n%q\nwant\n%q", got, want)
+			}
+		})
+	}
+}
+
+// The JDK's HttpClient resolves a Location as java.net.URI does, and
+// follows only one to http or https with a host (observed with the JDK 21
+// against a logging server) (#176).
+func TestJDKClientTarget(t *testing.T) {
+	u, _ := url.Parse("http://127.0.0.1:1/repo/g/a/maven-metadata.xml?q=1")
+	for _, tc := range []struct{ loc, want string }{
+		{"?t=x", "http://127.0.0.1:1/repo/g/a/?t=x"},
+		{"", "http://127.0.0.1:1/repo/g/a/"},
+		{"/x/../real/./y", "http://127.0.0.1:1/x/../real/./y"},
+		{"/e//s//y", "http://127.0.0.1:1/e//s//y"},
+		{"/frag#f", "http://127.0.0.1:1/frag"},
+		{"HTTP://127.0.0.1:2/up", "http://127.0.0.1:2/up"},
+		{"//127.0.0.1:2/net", "http://127.0.0.1:2/net"},
+		{"/a/%2e%2e/b", "http://127.0.0.1:1/a/%2e%2e/b"},
+		{"/\xc3\xa9/y?q\xc3\xa9", "http://127.0.0.1:1/%C3%83%C2%A9/y?q%C3%83%C2%A9"},
+	} {
+		to, err := jdkClientTarget(u, tc.loc)
+		if err != nil || to == nil || to.String() != tc.want {
+			t.Errorf("%q: %v %v, want %q", tc.loc, to, err, tc.want)
+		}
+	}
+	if to, err := jdkClientTarget(u, "ftp://127.0.0.1:2/f"); to != nil || err != nil {
+		t.Errorf("ftp: %v %v, want not followed", to, err)
+	}
+	if to, err := jdkClientTarget(u, "http:/x"); !errors.Is(err, errLocationUnparsable) {
+		t.Errorf("no host: %v %v, want an error", to, err)
+	}
+	if to, err := jdkClientTarget(u, "http://u:p@a.example@127.0.0.1:2/two"); !errors.Is(err, errLocationNoHost) {
+		t.Errorf("two @: %v %v, want no host", to, err)
+	}
+	// Not followed: the 3xx is the answer.
+	clearProxyEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "ftp://127.0.0.1:2/f")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka"})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/m2/"}, "g", "a"); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+		t.Errorf("error %v; want the 302", err)
 	}
 }
