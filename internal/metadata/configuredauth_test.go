@@ -290,3 +290,45 @@ func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 		})
 	}
 }
+
+// Only the tool's own credentials wait for the 401: those of an sbt
+// credentials file, which Maven and Leiningen never read, go with the
+// first request, so a repository that answers 404 to an anonymous request
+// is still read (#175).
+func TestJvmupCredentialsFirst(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if user, pass, ok := r.BasicAuth(); !ok || user != "u" || pass != "p" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	for _, tc := range []struct{ tool, version string }{{"maven", "3.9.11"}, {"maven", "3.10.3"}, {"leiningen", ""}, {"clojure", ""}, {"scripts", ""}} {
+		t.Run(tc.tool+" "+tc.version, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".sbt/.credentials": "realm=r\nhost=" + strings.Split(host, ":")[0] + "\nuser=u\npassword=p\n"})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			v, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			if err != nil || len(v) == 0 {
+				t.Fatalf("versions %v, error %v", v, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) == 0 || seen[0] == "" {
+				t.Errorf("Authorization %q, want it with the first request", seen)
+			}
+		})
+	}
+}

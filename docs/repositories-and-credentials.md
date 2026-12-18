@@ -440,8 +440,12 @@ later requests to every repository on the same scheme, host and port,
 each with its own server's credentials, also to one whose 401 offers
 Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
 first request (observed with Maven 3.9.11 and 3.10.3 through a logging
-server). Wagon, and Maven 4, are unchanged by this. `JVMUP_REPO_<ID>_*`
-go with the first request.
+server). Wagon, and Maven 4, are unchanged by this. Only the tool's own
+credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
+other sources the tool never reads go with the first request. For a
+repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
+`JVMUP_REPO_<ID>_PASSWORD`: jvmup sends them as Basic authentication with
+the first request.
 
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
@@ -2276,7 +2280,9 @@ authentication, not to one that offers Digest too, and not after a 403,
 a 404 or a 401 without a challenge; a `settings.xml` server's
 `<httpHeaders>` go with the first request (observed with Leiningen
 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
-server). `JVMUP_REPO_<ID>_*` still go with the first request.
+server). `JVMUP_REPO_<ID>_*`, an sbt credentials file and the other
+sources the tool never reads still go with the first request, also to a
+repository that offers Digest.
 Once a 401 was answered, the Clojure CLI and JBang send the credentials
 at once with each later request to that repository, other files and
 `maven-metadata.xml` alike; another repository on

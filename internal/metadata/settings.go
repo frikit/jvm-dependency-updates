@@ -105,6 +105,12 @@ type server struct {
 	// headersFirst sends the headers on the request that waits for the
 	// 401 (wire.configuredAfterBasic).
 	headersFirst bool
+	// settingsServer marks a settings.xml server's credentials, which
+	// Maven, the Clojure CLI and JBang read themselves; with build, it
+	// tells the tool's own credentials from jvmup's other sources (sbt
+	// credentials files, coursier's, JVMUP_REPO_<ID>_*), which go with the
+	// first request (wire.configuredAfterBasic).
+	settingsServer bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
 	// redirect, the entry of the host that asks answers for the maven
 	// resolver from 7.1, this one only where it is bound for the others
@@ -1147,6 +1153,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 				}
 			} else {
 				c = v
+				c.settingsServer = true
 				c.source = "settings.xml server " + id
 				if v.file != "" {
 					c.source += " (" + v.file + ")"
@@ -1219,7 +1226,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			c.Username, c.Password, c.unsent, c.digestOnly = c.digestUser, c.digestPassword, false, false
 		}
 		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
-		c.build = false
+		c.build, c.settingsServer = false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""

@@ -1443,10 +1443,13 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic && !preemptive
 	}
-	// JVMUP_REPO_<ID>_* are jvmup's own credentials, not the tool's: they
-	// go with the first request, as for every tool (repoCredentials).
-	// The user and password of the URL go as wire.userinfoAfterBasic says.
-	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+	// Only the tool's own credentials wait: a settings.xml server's and
+	// those the build holds (Leiningen's :username and :password). jvmup's
+	// other sources, which the tool never reads (JVMUP_REPO_<ID>_*, sbt
+	// credentials files, coursier's), go with the first request, as for
+	// every tool (repoCredentials). The user and password of the URL go as
+	// wire.userinfoAfterBasic says.
+	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
 	}
 	if cred.originWarning != "" {
