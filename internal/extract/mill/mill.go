@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
@@ -682,11 +680,16 @@ func launcherOptions(dir, name string) []string {
 // that exist but could not be read, relative to dir with / (#159).
 func readLauncherOptions(dir, name string) (opts, unread []string) {
 	read := func(f string) ([]byte, bool) {
-		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
-		// A .config that is a file holds no option file (ENOTDIR): Mill's
-		// launcher finds none there either.
-		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			unread = append(unread, f)
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		data, err := os.ReadFile(path)
+		// Only a file that is there counts, as Mill's launcher asks
+		// Files.exists first: a .config that is a file (ENOTDIR), or a
+		// folder that cannot be searched (EACCES), hides it from Mill too
+		// (#169).
+		if err != nil {
+			if _, serr := os.Stat(path); serr == nil {
+				unread = append(unread, f)
+			}
 		}
 		return data, err == nil
 	}
