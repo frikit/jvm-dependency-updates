@@ -177,7 +177,14 @@ const (
 func (w wire) under(u *url.URL, query string, dir bool, parts ...string) *url.URL {
 	v := u.JoinPath(parts...)
 	v.RawQuery = query
-	if w.query == queryBeforePath && query != "" {
+	wagon := w.query == queryBeforePath && w.tool == toolName("maven")
+	if wagon && u.Fragment != "" {
+		// The path goes after the fragment, which is not sent: Wagon asks
+		// the repository's URL itself (observed with Maven 3.10.3) (#153).
+		return &url.URL{Scheme: u.Scheme, User: u.User, Host: u.Host, Path: u.Path, RawPath: u.RawPath, RawQuery: query, ForceQuery: u.ForceQuery}
+	}
+	if w.query == queryBeforePath && (query != "" || wagon && u.ForceQuery) {
+		// Wagon's empty query (m2?) takes the path too (#153).
 		// The userinfo stays for getOnce, which sends it as the tool does.
 		v = &url.URL{Scheme: u.Scheme, User: u.User, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
 		escaped := make([]string, len(parts))

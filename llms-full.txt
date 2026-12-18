@@ -2542,7 +2542,8 @@ files, as Maven reads them:
   Of several cached copies of one distribution, jvmup takes the folder the
   wrapper that runs unpacks to, named by a hash of `distributionUrl` after
   `MVNW_REPOURL`: the script-only `mvnw`'s (`String.hashCode` in hex),
-  `mvnw.cmd`'s (MD5 or SHA-256), the `maven-wrapper.jar`'s (in a
+  `mvnw.cmd`'s (SHA-256 from 3.3.4, MD5 before, first as the project's
+  `mvnw.cmd` computes it), the `maven-wrapper.jar`'s (in a
   `<name>-bin` folder: `java.net.URI.hashCode` in hex, or the older
   io.takari JAR's MD5 in base 32), the layout of the kind `mvnw` names
   first (from the sources of Maven Wrapper 3.1.1 to 3.3.4 and io.takari
@@ -5182,7 +5183,9 @@ use:
     passes to Java as one argument, so it holds one option (checked with
     JeKa 0.11.79 through a logging proxy: two options there make one host
     name, which fails). They also give `jdk.httpclient.disableRetryConnect`
-    for [JeKa's retries](#jeka). `jeka.cmd._append` options in
+    for [JeKa's retries](#jeka). The native engine's JDK `HttpClient`
+    takes a SOCKS proxy as none, as Maven's JDK transport does; the Ivy
+    engine takes it. `jeka.cmd._append` options in
     `jeka.properties` also reach JeKa's proxy, but jvmup does not read them
     for proxies;
   * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
@@ -6624,8 +6627,9 @@ decision:
 * From maven-resolver 2.0.18 the native transport refuses such a URL
   too ("URL must not have fragment or query"): Maven 3.10 (resolver
   2.0.24 and later) and Maven 4 from rc-6 (2.0.21) read that repository
-  with Wagon, the query before the path, and the others with the native
-  transport; with Wagon off or unable to load, with none. jvmup does the
+  with Wagon, the query before the path (`m2?` too: `m2?/g/a/…`; after
+  a fragment, which is not sent, Wagon asks `m2` itself), and the others
+  with the native transport; with Wagon off or unable to load, with none. jvmup does the
   same, with Wagon's retries, credentials and proxies (observed with
   3.10.3 and rc-7 through `mvn -X` and a logging server, for `m2?x=1`,
   `m2?`, `m2#f` and `m2#`, also with `maven.resolver.transport=native`;

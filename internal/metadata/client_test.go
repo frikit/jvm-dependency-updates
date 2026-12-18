@@ -791,13 +791,19 @@ func TestMavenJDKTransportAttempts(t *testing.T) {
 		redirects  int
 		sent       int
 		err        string
+		netProps   string
 	}{
-		{"3 redirects and a 401", "", 3, 5, ""},
-		{"4 redirects and a 401", "", 4, 5, "too many retries: the JDK's HttpClient makes 5 attempts"},
-		{"limit 3: 1 redirect and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 1, 3, ""},
-		{"limit 3: 2 redirects and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 2, 3, "makes 3 attempts"},
-		{"limit 0x3, as Integer.decode reads it", "-Djdk.httpclient.redirects.retrylimit=0x3", 2, 3, "makes 3 attempts"},
-		{"limit 3: the third redirect is not followed", "-Djdk.httpclient.redirects.retrylimit=3", 3, 3, "HTTP 302"},
+		{"3 redirects and a 401", "", 3, 5, "", ""},
+		// Above jvmup's own 10 (#153).
+		{"limit 14: 12 redirects and a 401", "-Djdk.httpclient.redirects.retrylimit=14", 12, 14, "", ""},
+		// The JDK's conf/net.properties, below the system properties.
+		{"limit 3 in net.properties", "", 2, 3, "makes 3 attempts", "jdk.httpclient.redirects.retrylimit=3\n"},
+		{"a system property over net.properties", "-Djdk.httpclient.redirects.retrylimit=5", 3, 5, "", "jdk.httpclient.redirects.retrylimit=3\n"},
+		{"4 redirects and a 401", "", 4, 5, "too many retries: the JDK's HttpClient makes 5 attempts", ""},
+		{"limit 3: 1 redirect and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 1, 3, "", ""},
+		{"limit 3: 2 redirects and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 2, 3, "makes 3 attempts", ""},
+		{"limit 0x3, as Integer.decode reads it", "-Djdk.httpclient.redirects.retrylimit=0x3", 2, 3, "makes 3 attempts", ""},
+		{"limit 3: the third redirect is not followed", "-Djdk.httpclient.redirects.retrylimit=3", 3, 3, "HTTP 302", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
@@ -805,8 +811,17 @@ func TestMavenJDKTransportAttempts(t *testing.T) {
 			seen = nil
 			mu.Unlock()
 			cred := model.Credential{RepositoryID: "corp", Host: strings.TrimPrefix(srv.URL, "http://"), Source: "src", Username: "u", Password: "p"}
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
-				Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+			build := &model.BuildConfig{Credentials: []model.Credential{cred}}
+			if tc.netProps != "" {
+				javaHome := t.TempDir()
+				writeFiles(t, javaHome, map[string]string{"conf/net.properties": tc.netProps})
+				props := model.JVMProperties{"java.home": javaHome}
+				if v, ok := strings.CutPrefix(tc.opts, "-Djdk.httpclient.redirects.retrylimit="); ok {
+					props["jdk.httpclient.redirects.retrylimit"] = v
+				}
+				build.ProxyProperties = props
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5", Build: build})
 			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: fmt.Sprintf("%s/redir/%d/m2/", srv.URL, tc.redirects)}, "g", "a")
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("error %v, want %q", err, tc.err)
@@ -924,5 +939,48 @@ func TestMavenResolverOptionsFromRequestedProfilesOnly(t *testing.T) {
 				t.Errorf("%d requests, want %d", got, tc.sent)
 			}
 		})
+	}
+}
+
+// A hop that answered 503 is asked again with the redirects before it
+// still counted: Apache HttpClient repeats the status inside the redirect
+// it follows, so with maxRedirects=1 the hop's own redirect is one too many
+// (#153).
+func TestRedirectLimitAcrossResumedHop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	fakeRetryClock(t)
+	var mu sync.Mutex
+	var seen []string
+	busy := 1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.URL.Path)
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/r0/"):
+			http.Redirect(w, r, strings.Replace(r.URL.Path, "/r0/", "/r1/", 1), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/r1/") && busy > 0:
+			busy--
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case strings.HasPrefix(r.URL.Path, "/r1/"):
+			http.Redirect(w, r, strings.Replace(r.URL.Path, "/r1/", "/r2/", 1), http.StatusFound)
+		default:
+			fmt.Fprint(w, fixture)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Daether.transport.apache.maxRedirects=1")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/r0/m2/"}, "g", "a")
+	if err == nil || !strings.Contains(err.Error(), "follows 1 at most") {
+		t.Errorf("error %v, want too many redirects", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range seen {
+		if strings.HasPrefix(p, "/r2/") {
+			t.Errorf("the second redirect was followed: %q", seen)
+		}
 	}
 }

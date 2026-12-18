@@ -993,6 +993,19 @@ func TestClientUsesBuildProxy(t *testing.T) {
 		if r := defaultRetrier(Options{Tool: "jeka"}, &settings{}, ""); r.policy.connectAgain {
 			t.Error("JDK_JAVA_OPTIONS: the JDK connects again")
 		}
+		// The native engine's JDK HttpClient does not take the JVM's SOCKS
+		// proxy; the Ivy engine's HttpURLConnection does.
+		t.Setenv("JDK_JAVA_OPTIONS", "-DsocksProxyHost=s.example")
+		u, _ := url.Parse(repo.URL)
+		for engine, want := range map[string]bool{"native": false, "": false, "ivy": true} {
+			s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "jeka", JekaEngine: engine, ProjectDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, err := s.routeFor(u, model.Repository{ID: "corp"}); err != nil || (r.socks != nil) != want {
+				t.Errorf("engine %q: SOCKS route %v (%v), want %v", engine, r.socks, err, want)
+			}
+		}
 	})
 	t.Run("gradle systemProp proxy rejects: 407 names it", func(t *testing.T) {
 		p, seen := proxyServer(t, http.StatusProxyAuthRequired)

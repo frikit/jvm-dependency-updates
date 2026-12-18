@@ -67,6 +67,10 @@ func readJavaClass(data []byte) (javaClassFile, error) {
 			r.skip(8)
 			i++
 		default:
+			if r.err != nil {
+				// Cut short where a tag should be.
+				return c, errClassFile
+			}
 			return c, errClassTag
 		}
 	}
@@ -95,6 +99,11 @@ func readJavaClass(data []byte) (javaClassFile, error) {
 	}
 	members(false)
 	members(true)
+	// The class's attributes, which a file cut short lacks (#153).
+	for range int(r.u2()) {
+		r.skip(2)
+		r.skip(int(r.u4()))
+	}
 	if r.err != nil {
 		return javaClassFile{}, r.err
 	}

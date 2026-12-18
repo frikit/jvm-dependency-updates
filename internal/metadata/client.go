@@ -325,7 +325,7 @@ func (c *Client) init() {
 		// The request's own wire: a retry may have switched it (UTF-8
 		// after a challenge that asked for it).
 		w := c.requestWire(req.Context())
-		if w.limitsRedirects && len(via) > w.maxRedirects {
+		if w.limitsRedirects && len(via)+priorRedirects(req.Context()) > w.maxRedirects {
 			restoreStatus(req.Response)
 			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
 		}
@@ -517,7 +517,13 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 				resp.Request = req.WithContext(context.WithValue(req.Context(), proxyAuthSentKey{}, true))
 			}
 		}
-		return resp, 1 + max(int(conns.Load()-calls.Load()), 0), err
+		extra := max(int(conns.Load()-calls.Load()), 0)
+		// The JDK's HttpClient counts every send against its attempt
+		// limit (jdkExchange), net/http's own re-sends too (#153).
+		if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok && extra > 0 {
+			ex.sent.Add(int32(extra))
+		}
+		return resp, 1 + extra, err
 	})
 }
 

@@ -1961,7 +1961,11 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 	if dist == "" {
 		return ""
 	}
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(dist), ".zip"), ".tar.gz") // apache-maven-3.9.9-bin
+	// The file name of the URL's path, without a query or a fragment
+	// (PathAssembler.getBaseName of maven-wrapper.jar) (#153).
+	base, _, _ := strings.Cut(dist, "#")
+	base, _, _ = strings.Cut(base, "?")
+	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(base), ".zip"), ".tar.gz") // apache-maven-3.9.9-bin
 	unpacked := strings.TrimSuffix(name, "-bin")                                       // apache-maven-3.9.9
 	cache := env.getenv("MAVEN_USER_HOME")
 	if cache == "" {
@@ -1981,7 +1985,11 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 	// as a pattern (a MAVEN_USER_HOME with [), which made it find none. A
 	// folder that cannot be listed is looked in by the wrapper's own name
 	// alone (#153, #179).
-	script, jar := wrapperFolders(data, props, env.wrapperGetenv())
+	var cmd []byte
+	if env.goos == "windows" {
+		cmd, _ = os.ReadFile(filepath.Join(dir, "mvnw.cmd"))
+	}
+	script, jar := wrapperFolders(data, props, env.wrapperGetenv(), cmd)
 	if env.goos == "windows" {
 		script = append(script, wrapperHashes(dist)...)
 	}

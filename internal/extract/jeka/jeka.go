@@ -525,13 +525,24 @@ func hasScheme(s string) bool {
 // jeka.version of the root's jeka.properties, of a parent's, else of
 // global.properties; none when jeka.distrib.location names a distribution
 // or the version is "." (the launcher's own) (#153).
+//
+// The launcher reads the values as written. jvmup takes the jeka.properties
+// value as the jeka-core row does (propertyDeps), and global.properties's
+// only as written, never filled in from it: the version is exported, and
+// global.properties holds credentials.
 func (x *extractor) jekaVersion(p *props) string {
 	q := *p
 	q.global = x.global
-	if v, ok := q.get("jeka.distrib.location"); ok && strings.TrimSpace(v) != "" {
+	if v, ok := q.lookup("jeka.distrib.location"); ok && strings.TrimSpace(v) != "" {
 		return ""
 	}
-	v, _ := q.get("jeka.version")
+	v, ok := p.get("jeka.version")
+	if !ok {
+		v, _, _ = extract.PropertyExact(x.global, "jeka.version")
+		if strings.Contains(v, "${") {
+			return ""
+		}
+	}
 	if v = strings.TrimSpace(v); v == "." {
 		return ""
 	}

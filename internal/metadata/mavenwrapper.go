@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,7 +35,11 @@ import (
 // distribution URL a wrapper cache held, 3477a4f1, 33b4b2b4 and
 // 4nf9hui3q3djbarqar9g711ggc, are those of mvnw, the 3.x JAR and the
 // takari JAR.
-func wrapperFolders(data []byte, props map[string]string, getenv func(string) string) (script, jar []string) {
+//
+// cmd is mvnw.cmd when it runs the build (on Windows), nil for mvnw: the
+// script's own hash comes first, SHA-256 or MD5 as cmd computes it, then
+// the others.
+func wrapperFolders(data []byte, props map[string]string, getenv func(string) string, cmd []byte) (script, jar []string) {
 	repoURL := getenv("MVNW_REPOURL")
 	if raw := shellDistributionURL(data); raw != "" {
 		script = append(script, byteHash(mvnwRepoURL(raw, repoURL)))
@@ -49,7 +54,16 @@ func wrapperFolders(data []byte, props map[string]string, getenv func(string) st
 			win = repoURL + pattern + win
 		}
 		m, s := md5.Sum([]byte(win)), sha256.Sum256([]byte(win))
-		script = append(script, hex.EncodeToString(m[:]), hex.EncodeToString(s[:]))
+		hashes := []string{hex.EncodeToString(m[:]), hex.EncodeToString(s[:])}
+		if cmd != nil && !bytes.Contains(cmd, []byte("Cryptography.MD5]")) {
+			// mvnw.cmd 3.3.4 and later: SHA-256.
+			hashes[0], hashes[1] = hashes[1], hashes[0]
+		}
+		if cmd != nil {
+			script = append(hashes, script...)
+		} else {
+			script = append(script, hashes...)
+		}
 		u := dist
 		if repoURL != "" {
 			if p, err := url.Parse(dist); err == nil && p.Scheme != "" {

@@ -1684,7 +1684,7 @@ var netPropertyKeys = []string{
 	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
 	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
 	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes",
-	jdkDisableRetryConnect,
+	jdkDisableRetryConnect, jdkRetryLimit,
 }
 
 // netPropertiesSuffix ends the source of a value from net.properties.
@@ -1818,6 +1818,10 @@ func (s *settings) routeVia(u *url.URL, repo model.Repository) (route, error) {
 	}
 	host := u.Hostname()
 	switch {
+	case d != nil && d.socks() && s.jekaJDK:
+		// JeKa's native engine: the JDK's HttpClient takes a SOCKS
+		// proxy as no proxy (#153).
+		return r, nil
 	case d != nil && d.socks():
 		return route{socks: d}, nil
 	case d != nil:

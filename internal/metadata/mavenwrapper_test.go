@@ -36,7 +36,7 @@ func TestWrapperFolders(t *testing.T) {
 					return tc.repoURL
 				}
 				return ""
-			})
+			}, nil)
 			if tc.script == nil {
 				// The folders of a wrapper cache.
 				if script[0] != "3477a4f1" || jar[0] != "33b4b2b4" || jar[1] != "4nf9hui3q3djbarqar9g711ggc" {
@@ -72,6 +72,8 @@ func TestWrapperInstallationByHash(t *testing.T) {
 	const url = "http://127.0.0.1:18156/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"
 	script := "#!/bin/sh\n# only-script\n"
 	jarScript := "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain \"$@\"\n"
+	sha256Cmd := "$MAVEN_HOME_NAME = ([System.Security.Cryptography.SHA256]::Create().ComputeHash([byte[]][char[]]$distributionUrl)\n"
+	md5Cmd := "$MAVEN_HOME_NAME = ([System.Security.Cryptography.MD5]::Create().ComputeHash([byte[]][char[]]$distributionUrl)\n"
 	for _, tc := range []struct {
 		name, goos, mvnw string
 		folders          []string
@@ -93,6 +95,13 @@ func TestWrapperInstallationByHash(t *testing.T) {
 		{"mvnw.cmd on Windows", "windows", script,
 			[]string{"apache-maven-3.9.9/0000aaaa", "apache-maven-3.9.9/2948fc8f1488b4743092839b1fef352baa5ad27ab6499a1b047e96b8c832b5a4"},
 			nil, "apache-maven-3.9.9/2948fc8f1488b4743092839b1fef352baa5ad27ab6499a1b047e96b8c832b5a4"},
+		// mvnw.cmd's own hash first: SHA-256 for 3.3.4, MD5 for 3.3.2.
+		{"mvnw.cmd 3.3.4 over an MD5 folder", "windows", sha256Cmd,
+			[]string{"apache-maven-3.9.9/48a776e82d6c3d387169af221237fa0e", "apache-maven-3.9.9/2948fc8f1488b4743092839b1fef352baa5ad27ab6499a1b047e96b8c832b5a4"},
+			nil, "apache-maven-3.9.9/2948fc8f1488b4743092839b1fef352baa5ad27ab6499a1b047e96b8c832b5a4"},
+		{"mvnw.cmd 3.3.2 over a SHA-256 folder", "windows", md5Cmd,
+			[]string{"apache-maven-3.9.9/48a776e82d6c3d387169af221237fa0e", "apache-maven-3.9.9/2948fc8f1488b4743092839b1fef352baa5ad27ab6499a1b047e96b8c832b5a4"},
+			nil, "apache-maven-3.9.9/48a776e82d6c3d387169af221237fa0e"},
 		{"none by its hash", "linux", script,
 			[]string{"apache-maven-3.9.9/0000bbbb", "apache-maven-3.9.9/0000aaaa"},
 			nil, "apache-maven-3.9.9/0000aaaa"},
@@ -120,5 +129,30 @@ func TestWrapperInstallationByHash(t *testing.T) {
 				t.Errorf("installation %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// The folder of a distribution URL with a query is named by the file name
+// of its path, as maven-wrapper.jar names it (PathAssembler.getBaseName),
+// while the hash covers the whole URI (#153).
+func TestWrapperInstallationURLWithQuery(t *testing.T) {
+	const url = "http://127.0.0.1:18156/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip?token=t"
+	h := uriHash(url)
+	if h == "" {
+		t.Fatal("no hash")
+	}
+	dir, cache := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=" + url + "\n",
+		"mvnw": "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain \"$@\"\n"})
+	folder := "wrapper/dists/apache-maven-3.9.9-bin/" + h + "/apache-maven-3.9.9"
+	writeFiles(t, cache, map[string]string{folder + "/conf/settings.xml": "<settings/>", "wrapper/dists/apache-maven-3.9.9-bin/0000aaaa/apache-maven-3.9.9/conf/settings.xml": "<settings/>"})
+	env := mavenEnv{goos: "linux", getenv: func(k string) string {
+		if k == "MAVEN_USER_HOME" {
+			return cache
+		}
+		return ""
+	}}
+	if got, want := wrapperInstallation(dir, t.TempDir(), env), filepath.Join(cache, filepath.FromSlash(folder)); got != want {
+		t.Errorf("installation %q, want %q", got, want)
 	}
 }

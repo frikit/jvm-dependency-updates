@@ -422,6 +422,11 @@ type settings struct {
 	// tool names it in messages.
 	mirrorMode mirrorMode
 	tool       string
+	// jekaJDK: JeKa's native engine, whose JDK HttpClient does not take
+	// the JVM's SOCKS proxy, as Maven's JDK transport does not (observed
+	// with 4.0.0-rc-5); its Ivy engine, over HttpURLConnection, takes it
+	// (#153).
+	jekaJDK bool
 	// bazel is how a Bazel build resolves; nil for other tools.
 	bazel *bazelSetup
 }
@@ -741,6 +746,7 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
+	s.jekaJDK = opts.Tool == "jeka" && opts.JekaEngine != "ivy"
 	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
 	if s.mirrorMode == coursierMirrors {
 		s.coursierSettingsMirrors(home)

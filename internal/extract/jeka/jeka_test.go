@@ -318,6 +318,9 @@ func TestToolVersion(t *testing.T) {
 		{"own", map[string]string{"jeka.properties": "v=0.11.73\njeka.version=${v} \n"}, "", "0.11.73"},
 		{"a parent's", map[string]string{"jeka.properties": "jeka.version=0.11.74\n", "app/jeka.properties": "x=1\n"}, "", "0.11.74"},
 		{"global.properties", map[string]string{"jeka.properties": "x=1\n"}, "jeka.version=0.11.75\n", "0.11.75"},
+		// The version is exported: global.properties fills nothing in.
+		{"global.properties, a placeholder", map[string]string{"jeka.properties": "x=1\n"}, "jeka.repos.p.password=s3cret\njeka.version=${jeka.repos.p.password}\n", ""},
+		{"own, a placeholder from global.properties", map[string]string{"jeka.properties": "jeka.version=${jeka.repos.p.password}\n"}, "jeka.repos.p.password=s3cret\n", "${jeka.repos.p.password}"},
 		{"none", map[string]string{"jeka.properties": "x=1\n"}, "", ""},
 		{"the launcher's own", map[string]string{"jeka.properties": "jeka.version=.\n"}, "", ""},
 		{"a distribution folder", map[string]string{"jeka.properties": "jeka.version=0.11.73\njeka.distrib.location=/opt/jeka\n"}, "", ""},

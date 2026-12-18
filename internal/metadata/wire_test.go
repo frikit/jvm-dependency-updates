@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -1515,5 +1517,67 @@ func TestMavenSettingsProxyPerRepositoryTransport(t *testing.T) {
 				t.Errorf("proxy saw %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Maven 4.0.0-rc-5's JDK transport does not take the JVM's SOCKS proxy,
+// while its native transport, which reads a repository with a query,
+// does. net/http pools connections by origin and HTTP proxy only, so a
+// connection must not carry a request of the other route: each has a
+// transport of its own (routing.transport) (#153).
+func TestMavenMixedSocksRoutes(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	for _, tc := range []struct {
+		name, version, opts string
+		want                bool
+	}{
+		{"rc-5 with a SOCKS proxy", "4.0.0-rc-5", "-DsocksProxyHost=s.example", true},
+		{"rc-5 without", "4.0.0-rc-5", "-Dhttp.proxyHost=p.example", false},
+		{"3.10: Wagon and the native transport both take it", "3.10.3", "-DsocksProxyHost=s.example", false},
+		{"rc-7", "4.0.0-rc-7", "-DsocksProxyHost=s.example", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version, ProjectDir: t.TempDir()})
+			c.once.Do(c.init)
+			if c.initErr != nil {
+				t.Fatal(c.initErr)
+			}
+			u, _ := url.Parse("http://repo.example/m2/")
+			var used []*http.Transport
+			for _, repo := range []string{"http://repo.example/m2", "http://repo.example/m2?x=1"} {
+				rt, err := c.settings.routeFor(u, model.Repository{ID: "corp", URL: repo})
+				if err != nil {
+					t.Fatal(err)
+				}
+				used = append(used, c.http.Transport.(routing).transport(rt))
+			}
+			if got := used[0] != used[1]; got != tc.want {
+				t.Errorf("transports of their own %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// The JDK transport's repository, read directly, keeps its connection.
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-DsocksProxyHost=s.example")
+	c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5", ProjectDir: t.TempDir(), Concurrency: 1})
+	for _, a := range []string{"a", "b"} {
+		if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2"}, "g", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Errorf("%d connections for 2 requests, want 1", n)
 	}
 }

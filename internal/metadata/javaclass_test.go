@@ -121,7 +121,9 @@ func TestReadJavaClass(t *testing.T) {
 	if err != nil || c.public || c.publicNoArgs {
 		t.Errorf("%+v %v", c, err)
 	}
-	for _, data := range [][]byte{nil, []byte("PK"), classFile(testClass{name: "x/Y"})[:20]} {
+	whole := classFile(testClass{name: "x/Y", publicNoArgs: true})
+	// Cut before a constant pool tag, and before the class's attributes.
+	for _, data := range [][]byte{nil, []byte("PK"), classFile(testClass{name: "x/Y"})[:20], {0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52, 0, 2}, whole[:len(whole)-2]} {
 		if _, err := readJavaClass(data); err != errClassFile {
 			t.Errorf("%q: %v", data, err)
 		}
