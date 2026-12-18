@@ -382,7 +382,8 @@ func playSources(dir string, bases []string, scala3 bool) []playSource {
 	}
 	sbtFiles(dir)
 	project := filepath.Join(dir, "project")
-	// sbt leaves out hidden files (excludeFilter).
+	// sbt leaves out hidden files (excludeFilter), not the files of a
+	// hidden folder (sbt 1.11.7 and 2.1.1).
 	scala := func(d fs.DirEntry) bool {
 		return !d.IsDir() && filepath.Ext(d.Name()) == ".scala" && !strings.HasPrefix(d.Name(), ".")
 	}
@@ -395,11 +396,7 @@ func playSources(dir string, bases []string, scala3 bool) []playSource {
 	for _, folder := range metaFolders[scala3] {
 		root := filepath.Join(project, "src", "main", folder)
 		filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-			case d.IsDir() && path != root && strings.HasPrefix(d.Name(), "."):
-				return filepath.SkipDir
-			case scala(d):
+			if err == nil && scala(d) {
 				add(path, playSource{scala: true})
 			}
 			return nil
@@ -924,7 +921,9 @@ func headEnd(s string, i int) int {
 
 // bodiless returns the objects, classes and traits of s that have no body
 // (object Deps extends Base, case class C(a: Int)), which none of blocks
-// is: each a block that holds nothing, at its keyword.
+// is: each a block that holds nothing, at its keyword. It sets the head of
+// a body in braces that templateHead does not read (one with '=':
+// extends Base(flag = true)) in blocks.
 func bodiless(s string, blocks []playBlock) []playBlock {
 	var out []playBlock
 	for _, m := range templateWord.FindAllStringSubmatchIndex(s, -1) {
@@ -933,13 +932,21 @@ func bodiless(s string, blocks []playBlock) []playBlock {
 		}
 		end := headEnd(s, m[1])
 		head := strings.TrimSpace(s[m[0]:end])
-		if j := skipBlank(s, end, true); j < len(s) && s[j] == '{' || strings.HasSuffix(head, ":") {
-			// A body whose head jvmup does not read.
-			continue
-		}
 		b := playBlock{start: m[0], end: m[0], name: s[m[4]:m[5]], kind: 't', head: head, at: m[0]}
 		if s[m[2]:m[3]] == "object" {
 			b.kind = 'o'
+		}
+		if j := skipBlank(s, end, true); j < len(s) && s[j] == '{' {
+			if k := slices.IndexFunc(blocks, func(k playBlock) bool { return k.start == j && k.head == "" }); k >= 0 {
+				b.start, b.end = blocks[k].start, blocks[k].end
+				b.setParents()
+				blocks[k] = b
+			}
+			continue
+		}
+		if strings.HasSuffix(head, ":") {
+			// A Scala 3 body whose head jvmup does not read.
+			continue
 		}
 		b.setParents()
 		out = append(out, b)
@@ -1928,7 +1935,11 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 			b.bound, defined = true, true
 		}
 		if defined {
-			return result(b, inh && blk < 0 && file.scala && s.scala3)
+			// Scala 3 refuses an inherited member and a definition around
+			// it in the file as ambiguous, but for a top-level one of a
+			// .scala file; Scala 2 takes the inherited member (2.12.20
+			// refuses it too, observed with sbt 1.11.7).
+			return result(b, inh && (!s.scala3 || blk < 0 && file.scala))
 		}
 		if blk >= 0 && (len(file.blocks[blk].parents) > 0 || file.blocks[blk].unread) {
 			cands, bound, open := s.inherited(f, blk, name)

@@ -753,7 +753,8 @@ of each project's folder, and the `.scala` files of the meta-build:
 `project/*.scala` and those under `project/src/main/scala` and the
 folders of the meta-build's Scala version (`scala-2.12`, `scala-2` and
 `scala-sbt-1.0` with sbt 1; `scala-3` and `scala-sbt-2` with sbt 2), in
-subfolders too. Not a subfolder of `project/` (`project/foo/X.scala`),
+subfolders too, but for hidden files (`.X.scala`). Not a subfolder of
+`project/` (`project/foo/X.scala`),
 `project/src/test`, `project/project` (another build's) or `project/*.sbt`
 (the meta-build's own settings and `val`s). It reads them without
 comments and the text of string literals (an
@@ -819,18 +820,19 @@ and 2.1.1):
   its body and an `autoImport` object that extends `Base` have `Base`'s
   `pekko`, also through the classes and traits `Base` extends. A parent is
   named as Scala binds a name (with arguments, type arguments, on the
-  next line, or Scala 3's commas: `extends K(1) with B`,
+  next line, named arguments, or Scala 3's commas: `extends K(1) with B`,
   `extends A, B`). An inherited member binds before an import of the body
-  or around it and a member of the package in another file; Scala
-  refuses a definition of a scope around it in the same file as
-  ambiguous, but for a top-level one of a `.scala` file in Scala 3, where
-  the inherited member binds first. The object's own member overrides an
+  or around it and a member of the package in another file. A definition
+  of a scope around it in the same file Scala 3 refuses as ambiguous, but
+  for a top-level one of a `.scala` file, where the inherited member binds
+  first; Scala 2 binds the inherited member (2.12.20, sbt 1.11.7's,
+  refuses both). The object's own member overrides an
   inherited one. jvmup does not follow an abstract member, an inherited
   object, nor a `def` whose value reads a member that the object or
   another parent overrides (Scala calls the override). A parent jvmup
   cannot read (a library's) may bring the name: it hides an import and a
-  package member around, and a wildcard import of such an object counts
-  as a library's. sbt's `AutoPlugin` brings only its own members
+  package member around (with sbt 1 a definition around too), and a
+  wildcard import of such an object counts as a library's. sbt's `AutoPlugin` brings only its own members
   (`projectSettings`, `requires`, ...), and an object that extends it
   through a class or trait of the sources is an `AutoPlugin` as well,
   whose `autoImport` sbt imports;

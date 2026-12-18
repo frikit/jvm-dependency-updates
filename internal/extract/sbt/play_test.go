@@ -337,7 +337,8 @@ func TestPlaySources(t *testing.T) {
 	write("project/.Hidden.scala", "hidden")
 	write("project/src/main/scala/Src.scala", "Src.scala")
 	write("project/src/main/scala/pkg/target/Deep.scala", "Deep.scala")
-	write("project/src/main/scala/.bsp/X.scala", "hidden")
+	write("project/src/main/scala/.H.scala", "hidden")
+	write("project/src/main/scala/.hd/InHidden.scala", "InHidden.scala")
 	write("project/src/main/scala-2.12/V212.scala", "V212.scala")
 	write("project/src/main/scala-2/V2.scala", "V2.scala")
 	write("project/src/main/scala-sbt-1.0/Sbt1.scala", "Sbt1.scala")
@@ -354,8 +355,8 @@ func TestPlaySources(t *testing.T) {
 		scala3 bool
 		want   []string
 	}{
-		{false, []string{"Deep.scala", "Deps.scala", "Sbt1.scala", "Src.scala", "V2.scala", "V212.scala", "core.sbt", "root.sbt"}},
-		{true, []string{"Deep.scala", "Deps.scala", "Sbt2.scala", "Src.scala", "V3.scala", "core.sbt", "root.sbt"}},
+		{false, []string{"Deep.scala", "Deps.scala", "InHidden.scala", "Sbt1.scala", "Src.scala", "V2.scala", "V212.scala", "core.sbt", "root.sbt"}},
+		{true, []string{"Deep.scala", "Deps.scala", "InHidden.scala", "Sbt2.scala", "Src.scala", "V3.scala", "core.sbt", "root.sbt"}},
 	} {
 		var got []string
 		for _, f := range playSources(dir, []string{dir, filepath.Join(dir, "core"), ""}, c.scala3) {
@@ -1471,10 +1472,15 @@ func TestMarkPlayInherited(t *testing.T) {
 		// A parent jvmup cannot read may have the name.
 		{"a library parent before a wildcard import around", []string{other, "import Other._\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
 		{"a library parent before an import by name around", []string{other, "import Other.pekko\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
-		{"a library parent, a definition around", []string{"object Outer {\n  val pekko = " + play + "\n  object Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }\n}"}, owner, owner},
-		// Scala 3 takes the inherited member before a top-level object of
-		// the file; Scala 2.12 refuses the build as ambiguous.
-		{"a library parent, a top-level object of the file", []string{"object Versions { val pekko = " + play + " }\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("Versions.pekko") + ") }"}, owner, ""},
+		// Scala 3 refuses an inherited member and a definition around it in
+		// the file as ambiguous, but takes the inherited one before a
+		// top-level object of the file. Scala 2 takes the inherited member
+		// (2.12.20 refuses both).
+		{"a library parent, a definition around", []string{"object Outer {\n  val pekko = " + play + "\n  object Deps extends com.example.lib.Base { val all = Seq(" + decl("pekko") + ") }\n}"}, "", owner},
+		{"a library parent, a top-level object of the file", []string{"object Versions { val pekko = " + play + " }\nobject Deps extends com.example.lib.Base { val all = Seq(" + decl("Versions.pekko") + ") }"}, "", ""},
+		// A head with '=' (named arguments) is read too.
+		{"a library parent with named arguments", []string{other, "import Other._\nobject Deps extends com.example.lib.Base(flag = true) { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"a parent with named arguments", []string{"object Deps extends K(x = 1)\n" + "abstract class K(x: Int = 0) { val pekko = " + play + " }", "x += " + decl("Deps.pekko")}, owner, owner},
 		{"sbt's AutoPlugin", []string{other, "import Other._\nobject JvmupTestPlugin extends AutoPlugin { val all = Seq(" + decl("pekko") + ") }"}, owner, owner},
 		{"sbt.AutoPlugin, in full", []string{other, "import Other._\nobject JvmupTestPlugin extends sbt.AutoPlugin { val all = Seq(" + decl("pekko") + ") }"}, owner, owner},
 		{"a wildcard of an object with a library parent inside", []string{
@@ -1531,6 +1537,7 @@ object Q extends (Int => Int) { def apply(i: Int) = i }
 		{"P", 'o', "sbt.AutoPlugin", false},
 		{"autoImport", 'o', "Keys", false},
 		{"", 'b', "Base Other", false},
+		{"Q", 'o', "", true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
