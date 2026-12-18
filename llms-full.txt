@@ -4863,7 +4863,10 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
     `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
     set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
-    `SBT_OPTS`;
+    `SBT_OPTS`, then `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
+    sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
+    `java`'s command line after `SBT_OPTS`, so they win over it (1.9.9 to
+    1.11.7 put only `JAVA_TOOL_OPTIONS` there; from the scripts);
   * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
     Mill's launcher puts on the command line of the JVM that resolves:
     the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`
@@ -5577,6 +5580,9 @@ proxy and repository):
   once the proxy took them, every later request of the same kind through
   it sends them at once, also for another repository (observed with JDK
   21 and 25 through a logging proxy that tunnels). jvmup does the same.
+  The JDK keeps a tunnel's credentials only once a request through it got
+  its response; jvmup keeps them too after a refused CONNECT, as for
+  `HttpURLConnection`.
   The gradle resolver keeps them per repository, as Maven's native
   transport does.
 

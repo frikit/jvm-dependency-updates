@@ -497,7 +497,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
 	case "sbt":
 		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
-		// script passes, and the JVM reads _JAVA_OPTIONS after them (#142).
+		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).
 		env("JDK_JAVA_OPTIONS")
 		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
 		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
@@ -510,6 +510,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		file(".sbtopts")
 		env("JAVA_OPTS")
 		env("SBT_OPTS")
+		// The runner (sbt and sbt.bat from 1.12.0) then puts the words of
+		// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS on java's command line
+		// again, after SBT_OPTS, so they win over it (1.9.9 to 1.11.7 put
+		// only JAVA_TOOL_OPTIONS there; from the scripts) (#142).
+		env("JAVA_TOOL_OPTIONS")
+		env("JDK_JAVA_OPTIONS")
 		env("_JAVA_OPTIONS")
 	case "mill":
 		// Mill's launcher (1.0.6, 1.4.1) starts the JVM that resolves with

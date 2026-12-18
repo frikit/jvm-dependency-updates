@@ -358,7 +358,8 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 		if tool == "scripts" {
 			// JBang's and Kotlin's settings.xml proxies: ISO-8859-1 too
-			// (observed with JBang 0.145.0: € goes as ?) (#142).
+			// (observed with JBang 0.145.0 and Kotlin 2.5.0: € goes as ?)
+			// (#142).
 			w.proxy = latin1Bytes
 		}
 		w.userinfoFirst = tool != "scripts"

@@ -415,7 +415,7 @@ func TestScriptsSettingsProxies(t *testing.T) {
 		"</port><username>ué</username><password>pé€</password></proxy></proxies></settings>"})
 	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"})
 	// ISO-8859-1, as maven-resolver's Apache transport sends them (€ goes
-	// as ?; observed with JBang 0.145.0).
+	// as ?; observed with JBang 0.145.0 and Kotlin 2.5.0).
 	cred := hex.EncodeToString([]byte("u\xe9:p\xe9?"))
 	for i, want := range [][]string{{"", cred}, {cred}} {
 		if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", fmt.Sprint("a", i)); err != nil {
@@ -637,7 +637,9 @@ func TestCoursierHTTPSProxyUser(t *testing.T) {
 // credentials a proxy took for the client, apart for plain requests and
 // for tunnels: a later request of the same kind through that proxy sends
 // them at once, for another repository too (observed with JDK 21.0.13 and
-// 25 through a logging proxy that tunnels) (#142).
+// 25 through a logging proxy that tunnels) (#142). The test proxy's 403 to
+// an accepted CONNECT stands in for a tunnel that worked: the JDK keeps
+// nothing after a refused one, jvmup does.
 func TestBazelMavenProxyCache(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")

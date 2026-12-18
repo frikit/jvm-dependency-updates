@@ -158,7 +158,9 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("bazel", "https.proxyHost"); p.value != "tool.example" || p.source != "JAVA_TOOL_OPTIONS" {
 		t.Errorf("JAVA_TOOL_OPTIONS: %v", p)
 	}
-	if p := jvmProxyProperties("sbt", "", "", getenv)["https.proxyHost"]; p.value != "sbtopts.example" {
+	// sbt's runner puts JAVA_TOOL_OPTIONS on java's command line after
+	// SBT_OPTS (#142).
+	if p := jvmProxyProperties("sbt", "", "", getenv)["https.proxyHost"]; p.value != "tool.example" || p.source != "JAVA_TOOL_OPTIONS" {
 		t.Errorf("no project dir: %v", p)
 	}
 	// Pants runs coursier's native launcher with an empty environment;
@@ -243,7 +245,10 @@ func TestJavaLauncherVariables(t *testing.T) {
 			t.Errorf("%s: JDK_JAVA_OPTIONS over JAVA_TOOL_OPTIONS: %v", tool, got)
 		}
 	}
-	// The tools' own options win over JDK_JAVA_OPTIONS ...
+	// The tools' own options win over JDK_JAVA_OPTIONS, but for sbt,
+	// whose runner (from 1.12.0) puts JAVA_TOOL_OPTIONS and
+	// JDK_JAVA_OPTIONS on java's command line again after SBT_OPTS (from
+	// the scripts) ...
 	own := map[string]string{"sbt": "SBT_OPTS", "gradle": "GRADLE_OPTS", "mill": "JAVA_OPTS", "ant": "ANT_OPTS", "grape": "JAVA_OPTS", "maven": "MAVEN_OPTS"}
 	for _, v := range own {
 		env[v] = "-Dhttps.proxyHost=own.example"
@@ -253,8 +258,12 @@ func TestJavaLauncherVariables(t *testing.T) {
 		if tool == "maven" {
 			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
 		}
-		if got.value != "own.example" {
-			t.Errorf("%s: %s over JDK_JAVA_OPTIONS: %v", tool, own[tool], got)
+		want := "own.example"
+		if tool == "sbt" {
+			want = "jdk.example"
+		}
+		if got.value != want {
+			t.Errorf("%s: %s and JDK_JAVA_OPTIONS: %v, want %s", tool, own[tool], got, want)
 		}
 	}
 	// ... and _JAVA_OPTIONS over them.

@@ -665,7 +665,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// 407, a request to another host carried it at once), and with it
 		// the charset it was sent in (observed with JDK 21 and 25: after a
 		// 407 for UTF-8 to an http:// request, a CONNECT whose own 407
-		// names no charset was answered in ISO-8859-1).
+		// names no charset was answered in ISO-8859-1). The JDK keeps a
+		// tunnel's only once a request through it got its response, not
+		// after a refused CONNECT or a tunnel that closed; jvmup, as for
+		// HttpURLConnection, once the proxy answered otherwise than 407
+		// (#142).
 		asked = strings.ToLower(req.URL.Scheme) + "\x00" + d.proxy.Host
 	}
 	// Gradle and the maven and gradle resolvers of rules_jvm_external
