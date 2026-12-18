@@ -2258,12 +2258,20 @@ it, as it fails the build:
 | Maven through Wagon (before 3.9, and `maven.resolver.transport=wagon`), and Maven 3.9.0 to 3.9.9 with the native transport | 50 |
 | Maven 3.9.10 and later, Maven 3.10 and 4, with the native transport | 5, or `aether.connector.http.maxRedirects` (3.9) or `aether.transport.apache.maxRedirects` (3.10 and 4), with `.<id>` for one repository; 0 or less is 50 |
 | Maven 4.0.0-alpha-9 to rc-5 with the JDK transport | 4, and 5 attempts in all ([Maven's retries](#maven)) |
+| JeKa's native engine, rules_jvm_external's maven resolver from 7.1 (the JDK's `HttpClient`) | 4, and 5 attempts in all for each of the tool's retries: one less than `jdk.httpclient.redirects.retrylimit` (5) of the tool's JVM; then the 3xx is the answer |
 | Gradle (9.9.4) | 10 |
 | the other tools | 9 |
 
 Observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
 3.10.3 and 4.0.0-rc-7 ("Maximum redirects (50) exceeded"), the options
-with 3.9.16 and 3.10.3, and Gradle 9.9.4.
+with 3.9.16 and 3.10.3, and Gradle 9.9.4. For the JDK's `HttpClient`,
+observed with JeKa 0.11.79 on JDK 21 (HTTP 302 at the fifth request; 7
+requests with the limit at 8, set in `JAVA_TOOL_OPTIONS` or
+`jeka.cmd._append`) and with an `HttpClient` built as rules_jvm_external
+7.3's `HttpDownloader` builds it. JeKa (`Redirect.NORMAL`) does not follow
+a redirect from `https` to `http`, while rules_jvm_external
+(`Redirect.ALWAYS`) does; the limit is read from the JVM options jvmup
+knows for the tool (for Bazel, those of the pin's JVM).
 
 Maven's native transport also reads which redirects it follows at all,
 each option for all repositories or, with `.<id>` added, for one, which
@@ -3146,9 +3154,12 @@ use:
     name, which fails). They also give `jdk.httpclient.disableRetryConnect`
     for [JeKa's retries](#jeka). The native engine's JDK `HttpClient`
     takes a SOCKS proxy as none, as Maven's JDK transport does; the Ivy
-    engine takes it. `jeka.cmd._append` options in
-    `jeka.properties` also reach JeKa's proxy, but jvmup does not read them
-    for proxies;
+    engine takes it. Then the `-D` options of `jeka.cmd._append` in the
+    JeKa properties, which JeKa sets once it runs, over the others: they
+    reach its proxy and its HttpClient's limits too (checked with JeKa
+    0.11.79 through a logging proxy and server, for `http.proxyHost` and
+    `jdk.httpclient.redirects.retrylimit`). jvmup reads them when it reads
+    the build, not from a model `jvmup check --model` reads;
   * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
     `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
     [Pants](supported-builds.md#pants)). Pants runs coursier with an empty

@@ -464,6 +464,11 @@ type settings struct {
 	// with 4.0.0-rc-5); its Ivy engine, over HttpURLConnection, takes it
 	// (#153).
 	jekaJDK bool
+	// jdkProps are the system properties of the JVM whose JDK HttpClient
+	// reads a non-Maven build's repositories (JeKa's native engine,
+	// rules_jvm_external's maven resolver from 7.1): its limits
+	// (jdkAttempts) (#167).
+	jdkProps map[string]string
 	// bazel is how a Bazel build resolves; nil for other tools.
 	bazel *bazelSetup
 }
@@ -792,6 +797,7 @@ func readSettings(opts Options) (s settings, err error) {
 	if err := s.readProxies(opts, home); err != nil {
 		return s, err
 	}
+	s.jdkProps = jdkClientProperties(opts, home, s.bazel)
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -2005,6 +2011,7 @@ func (s *settings) readProxies(opts Options, home string) error {
 			}
 		}
 	}
+	props = withAppended(props, opts.Build)
 	// What the launchers' rc files set that jvmup cannot read (#142).
 	switch opts.Tool {
 	case "ant":
@@ -2128,6 +2135,32 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 	}
 	return nil
+}
+
+// jdkClientProperties are the system properties of the JVM whose JDK
+// HttpClient reads the build's repositories, for the tools other than
+// Maven that use one (wire.jdkClient): JeKa's native engine, and
+// rules_jvm_external's maven resolver from 7.1 (pinProperties); nil for
+// the others (#167).
+func jdkClientProperties(opts Options, home string, b *bazelSetup) map[string]string {
+	var props map[string]jvmProperty
+	switch {
+	case opts.Tool == "jeka" && opts.JekaEngine != "ivy":
+		props = jvmProxyProperties("jeka", opts.ProjectDir, home, os.Getenv)
+		if opts.Build != nil && opts.Build.ProxyProperties != nil {
+			props = buildProxyProperties("jeka", opts.Build.ProxyProperties)
+		}
+		props = withAppended(props, opts.Build)
+	case b != nil && b.resolver == "maven" && !b.before("7.1"):
+		props = b.pinProperties()
+	default:
+		return nil
+	}
+	out := map[string]string{}
+	for k, v := range props {
+		out[k] = v.value
+	}
+	return out
 }
 
 // toolEnv is the environment coursier sees: Pants (2.34) runs its native

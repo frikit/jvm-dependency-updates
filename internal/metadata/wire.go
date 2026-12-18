@@ -261,6 +261,10 @@ type wireOptions struct {
 	// authPref is the -Dhttp.auth.preference of the JVM whose
 	// HttpURLConnection reads the challenges (settings.authPref).
 	authPref string
+	// otherClient: JeKa resolves with its Ivy engine, or
+	// rules_jvm_external's maven resolver is before 7.1, whose client is
+	// not the JDK's HttpClient (#167).
+	otherClient bool
 }
 
 // wireFor returns the encoding of the tool at this version ("" if not
@@ -427,6 +431,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// It reads a Location as the JDK's HttpClient does, with
 			// Redirect.ALWAYS (HttpDownloader) (#176).
 			w.location, w.locationAlways = locationJDK, true
+			if o.otherClient {
+				// maven-resolver's transport over Apache HttpClient.
+				w.location, w.locationAlways = locationHTTPClient, false
+			}
 		default:
 			// coursier's proxy Authenticator, as Mill's.
 			w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
@@ -509,6 +517,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// reading of a Location its native engine has (#176).
 		w.basic, w.header = utf8Bytes, jdkBytes
 		w.location = locationJDK
+		if o.otherClient {
+			// Its Ivy engine, over HttpURLConnection.
+			w.location = locationURLConnection
+		}
 	}
 	return w
 }

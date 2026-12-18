@@ -1264,6 +1264,9 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 			props[k] = v.value
 		}
 	}
+	for k, v := range withAppended(map[string]jvmProperty{}, opts.Build) {
+		props[k] = v.value
+	}
 	switch opts.Tool {
 	case "gradle":
 		return &retrier{policy: gradleRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}

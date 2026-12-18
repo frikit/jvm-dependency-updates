@@ -105,9 +105,23 @@ func (x *extractor) readAppended(root string) error {
 		return err
 	}
 	p = x.withEnvironment(p)
+	appended := map[string]string{}
 	for _, key := range p.keys("jeka.cmd._append") {
 		value, _ := p.get(key)
 		extract.SystemProperties(x.sysprops, extract.JVMOptions(value))
+		extract.SystemProperties(appended, extract.JVMOptions(value))
+		// A proxy password among them stays out of the output.
+		redact.JVMOptions(value)
+	}
+	// JeKa's own HttpClient reads them too: its proxy and its limits
+	// (checked with 0.11.79 and a logging server:
+	// -Djdk.httpclient.redirects.retrylimit and -Dhttp.proxyHost there
+	// take effect) (#167).
+	if len(appended) > 0 && x.readCreds {
+		if x.project.Build == nil {
+			x.project.Build = &model.BuildConfig{}
+		}
+		x.project.Build.AppendedProperties = appended
 	}
 	return nil
 }

@@ -340,7 +340,7 @@ func (c *Client) init() {
 		// answers (jdkHop); other clients each request's own. The JDK's
 		// HttpClient has a limit of its own (jdkClientStops), which may be
 		// above jvmup's.
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && w.location != locationJDK && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && !w.jdkClient() && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -442,6 +442,12 @@ func (c *Client) init() {
 		wo.bazelResolver = c.opts.BazelResolver
 	}
 	wo.authPref = c.settings.authPref
+	// JeKa's Ivy engine and rules_jvm_external's maven resolver before 7.1
+	// do not read repositories with the JDK's HttpClient, which JeKa's
+	// native engine (RepoClient: Redirect.NORMAL) and the resolver from 7.1
+	// (HttpDownloader: Redirect.ALWAYS) read them with (#167).
+	b := c.settings.bazel
+	wo.otherClient = c.opts.Tool == "jeka" && c.opts.JekaEngine == "ivy" || b != nil && b.before("7.1")
 	if c.opts.Tool == "bazel" && c.opts.Build != nil {
 		for _, r := range c.opts.Build.BazelResolvers {
 			if _, ok := c.bazel[r]; ok || r == c.opts.BazelResolver || r == model.BazelMixedResolvers {
@@ -1569,10 +1575,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			cred.afterBasic, cred.headersFirst = true, true
 		}
 	}
-	if w.maven != nil && w.maven.jdk {
+	if w.jdkClient() {
 		// One request of the JDK's HttpClient: its attempts count together
-		// (jdkAttempts).
-		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(c.settings.mavenWagon)})
+		// (jdkAttempts), afresh for each of the tool's retries.
+		props := c.settings.jdkProps
+		if w.maven != nil {
+			props = c.settings.mavenWagon
+		}
+		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(props)})
 	}
 	if w.maven != nil && w.maven.jdk && cred.Username != "" {
 		// Maven 4's JDK transport answers a 401 that asks for Basic

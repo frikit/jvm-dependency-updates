@@ -114,6 +114,12 @@ func (t *redirectTargets) take(resp *http.Response) (to *url.URL, circular bool)
 	return to, circular
 }
 
+// jdkClient says that the tool reads the repository with the JDK's
+// HttpClient (Maven 4's JDK transport, JeKa's native engine,
+// rules_jvm_external's maven resolver from 7.1), which counts its attempts
+// for each request (jdkAttempts) (#153, #167).
+func (w wire) jdkClient() bool { return w.location == locationJDK }
+
 // jdkClientStops reports whether the JDK's HttpClient, which reads the
 // Location of req's redirect for w (locationJDK), gives the tool the 3xx
 // instead of following it: after 4 redirects (RedirectFilter's
@@ -121,10 +127,13 @@ func (t *redirectTargets) take(resp *http.Response) (to *url.URL, circular bool)
 // less than the limit of req's exchange (jdk.httpclient.redirects.retrylimit;
 // jdkAttempts) (#153), and with
 // Redirect.NORMAL from https to http (RedirectFilter in JDK 21 and 25;
-// observed with JeKa 0.11.79 on JDK 21: HTTP 302 at the fifth request)
-// (#176).
+// observed with JeKa 0.11.79 on JDK 21: HTTP 302 at the fifth request, 7
+// requests with the limit at 8, also from jeka.cmd._append; with Maven
+// 4.0.0-rc-5 on JDK 21; and with an HttpClient built as
+// rules_jvm_external 7.3's HttpDownloader builds it, which follows https to
+// http) (#139, #167, #176).
 func jdkClientStops(w wire, req *http.Request, via []*http.Request) bool {
-	if w.location != locationJDK {
+	if !w.jdkClient() {
 		return false
 	}
 	limit := 5

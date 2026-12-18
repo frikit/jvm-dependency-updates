@@ -83,6 +83,11 @@ type BuildConfig struct {
 	// inside it, so they cover every place the tool takes JVM options from.
 	// Nil when the exporter did not report them. May hold a proxy password.
 	ProxyProperties JVMProperties
+	// AppendedProperties are the Java system properties the build tool
+	// sets itself once its JVM started, over those it started with: the
+	// -D options of JeKa's jeka.cmd._append properties. Nil when there are
+	// none or the exporter did not read them. May hold a proxy password.
+	AppendedProperties JVMProperties
 	// MavenHome is the installation of the Maven that ran the build (its
 	// "Maven home"), whose conf/settings.xml is the global settings file
 	// unless -gs names another. Empty when not known: the settings file of
