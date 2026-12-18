@@ -2,7 +2,8 @@
 // and lists, plain and quoted scalars, single-line or multi-line flow
 // collections (with single-pair maps such as [key: value] in flow lists),
 // block scalars, explicit keys ("? key"), comments and one optional
-// document start. It reads them as SnakeYAML and snakeyaml-engine do.
+// document start. It reads them as snakeyaml-engine 3.2 (Mill's and
+// bleep's parser) does, or with Options.LibYAML as libyaml 0.2.5 does.
 // Anchors, aliases, tags, directives, keys that are not scalars and
 // multi-document streams are rejected.
 package yamlite
@@ -116,10 +117,10 @@ type Options struct {
 	// LibYAML reads as libyaml (0.2.5, which serde_yaml reads with) does
 	// where it differs from SnakeYAML. It refuses, in a flow collection, a
 	// ':' in a plain scalar followed by one of ,?[]{} ("[a:]", "{a:?}",
-	// "[a :,b]"; "found unexpected ':'"), and a key whose ':' is on a later
-	// line ("[a\n  : x]"); and a key whose ':' is more than 1024 bytes
-	// after its start ("could not find expected ':'"), libyaml's limits on
-	// a simple key. A carriage return, NEL, LS and PS are line breaks, as
+	// "[a :,b]"; "found unexpected ':'"). A key whose ':' is on a later
+	// line ("[a\n  : x]") or more than 1024 bytes after its start ("could
+	// not find expected ':'") fails, libyaml's limits on a simple key;
+	// without LibYAML it fails too, at 1024 characters, as in SnakeYAML. A carriage return, NEL, LS and PS are line breaks, as
 	// the line feed is: a folded scalar takes a space for one ("[a<NEL>b]"
 	// is "a b"), but keeps an LS or PS, and a line feed for each blank line
 	// ("[a\n\nb]" is "a\nb"). A flow collection may go on at any
@@ -136,8 +137,8 @@ type Options struct {
 	LibYAML bool
 }
 
-// maxSimpleKey is how many bytes after its start libyaml looks for the ':'
-// of a key.
+// maxSimpleKey is how many bytes (libyaml) or characters (SnakeYAML)
+// after its start a parser looks for the ':' of a key.
 const maxSimpleKey = 1024
 
 // splitLines splits src into lines at each line feed (a carriage return
@@ -494,10 +495,8 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		if !ok {
 			return nil, &Error{l.num, "expected a map key"}
 		}
-		if p.libyaml {
-			if keyColon(l.text) > maxSimpleKey {
-				return nil, &Error{l.num, "could not find expected ':' within 1024 bytes of a key"}
-			}
+		if tooLong(l.text[:keyColon(l.text)], p.libyaml) {
+			return nil, &Error{l.num, keyTooLongMsg(p.libyaml)}
 		}
 		if isItem(rest) {
 			return nil, &Error{l.num, "a list item cannot start on the line of its key"}
@@ -657,6 +656,11 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 			t = strings.TrimLeft(t, " \t")
 		} else if t[0] == '\t' {
 			return nil, &Error{l.num, "tab used for indentation"}
+		}
+		if i := strings.IndexByte(t, ':'); i >= 0 && keyColon(t[i:]) < len(t)-i {
+			// "|: x" is no key, but its ':' is a map's: not valid after a
+			// scalar over lines.
+			return nil, &Error{l.num, "a ':' after a scalar over lines"}
 		}
 		b.WriteString(p.fold(prev.idx, l.idx))
 		b.WriteString(t)
@@ -1111,13 +1115,11 @@ func (f *flow) complexKey() error {
 	return f.err("complex keys are not supported")
 }
 
-// simpleKey checks, for LibYAML, that the ':' at the reader's position is
-// on the line of the key that starts at start, and at most 1024 bytes
-// after it: else libyaml does not take it as the key's.
+// simpleKey checks that the ':' at the reader's position is on the line
+// of the key that starts at start, and at most 1024 bytes (for LibYAML) or
+// characters after it: else neither libyaml nor SnakeYAML takes it as the
+// key's.
 func (f *flow) simpleKey(start int) error {
-	if !f.libyaml {
-		return nil
-	}
 	// The keys come in order: the first break not before start is the
 	// one to check.
 	for f.bi < len(f.breaks) && f.breaks[f.bi] < start {
@@ -1126,10 +1128,27 @@ func (f *flow) simpleKey(start int) error {
 	if f.bi < len(f.breaks) && f.breaks[f.bi] < f.i {
 		return f.err("a key and its ':' on different lines")
 	}
-	if f.i-start > maxSimpleKey {
-		return f.err("could not find expected ':' within 1024 bytes of a key")
+	if tooLong(f.s[start:f.i], f.libyaml) {
+		return f.err(keyTooLongMsg(f.libyaml))
 	}
 	return nil
+}
+
+// tooLong reports whether a key's ':' comes after key, when key is more
+// than 1024 bytes (libyaml) or characters (SnakeYAML, which counts code
+// points) long.
+func tooLong(key string, libyaml bool) bool {
+	if libyaml {
+		return len(key) > maxSimpleKey
+	}
+	return len(key) > maxSimpleKey && utf8.RuneCountInString(key) > maxSimpleKey
+}
+
+func keyTooLongMsg(libyaml bool) string {
+	if libyaml {
+		return "could not find expected ':' within 1024 bytes of a key"
+	}
+	return "could not find expected ':' within 1024 characters of a key"
 }
 
 func (f *flow) parse() (*Node, error) {

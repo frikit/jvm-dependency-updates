@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // dump renders a node compactly with line numbers: {k@1=v@1} [a@2] "q"@3.
@@ -204,7 +205,10 @@ func TestDuplicateKeys(t *testing.T) {
 // With LibYAML, what libyaml refuses and SnakeYAML reads fails: a ':'
 // followed by one of ,?[]{} in a flow plain scalar, a flow key whose ':'
 // is on a later line, and a key whose ':' is more than 1024 bytes after
-// its start (checked with Pants 2.33.2, #122). Without it they are read.
+// its start (checked with Pants 2.33.2, #122). Without it they are read,
+// but a key whose ':' is on a later line or more than 1024 characters
+// after its start, which SnakeYAML 2.5 and snakeyaml-engine 3.2 refuse too
+// (#152).
 func TestLibYAML(t *testing.T) {
 	long := func(n int, s string) string { return strings.Repeat(s, n) }
 	for _, tc := range []struct{ name, in, want string }{
@@ -238,9 +242,13 @@ func TestLibYAML(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Without the option (bleep, Amper, Mill) these are read, but
-			// for a flow collection right after the ':', which never was.
+			// for a flow collection right after the ':', which never was,
+			// and the simple-key limits, counted in characters.
 			_, err := ParseWith([]byte(tc.in), Options{DuplicateKeys: true})
-			if fails := strings.Contains(tc.in, ":[") || strings.Contains(tc.in, ":{"); (err != nil) != fails {
+			fails := strings.Contains(tc.in, ":[") || strings.Contains(tc.in, ":{") ||
+				strings.Contains(tc.want, "within") && utf8.RuneCountInString(tc.in) > 1025 ||
+				strings.Contains(tc.want, "different lines") && strings.Contains(strings.TrimSuffix(tc.in, "\n"), "\n")
+			if (err != nil) != fails {
 				t.Errorf("without LibYAML: %v", err)
 			}
 			_, err = ParseWith([]byte(tc.in), Options{DuplicateKeys: true, LibYAML: true})
@@ -368,9 +376,13 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 	}
 }
 
-// libyaml 0.2.5, SnakeYAML 2.5 and snakeyaml-engine 3.1.1 read these the
-// same, but where lib (LibYAML) and plain (Parse) say otherwise (#152;
-// each value checked with all three, and with Pants 2.33.2 for LibYAML).
+// libyaml 0.2.5 (lib, LibYAML) and snakeyaml-engine 3.2 (plain, Parse;
+// Mill's and bleep's parser) read these as want says, but where lib or
+// plain say otherwise (#152; each value checked with both, and with Pants
+// 2.33.2 for LibYAML). SnakeYAML 2.5 reads them as snakeyaml-engine does,
+// but for "a: x\n%b\n" and "a: {?#c\n  b: x}\n", which it reads, a key
+// that is not a scalar, which it reads too, and a block scalar at the end
+// of the input without a line break, which it ends without one.
 // A want that starts with "error: " is the error's message.
 func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 	for _, tc := range []struct{ name, in, want, lib, plain string }{
@@ -389,6 +401,12 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 		{name: "comment after a flow scalar", in: "[https://a.example/m2 # c\nhttps://b.example/m2]\n", want: "error: expected ',' or ']'"},
 		{name: "comment line in a flow scalar", in: "[x\n # c\n y]\n", want: "error: expected ',' or ']'"},
 		{name: "comment after a flow item", in: "[x # c\n , y]\n", want: "[x@1 y@1]"},
+		{name: "':' after a scalar over lines", in: "-}\n\n|: \nb\n", want: "error: a ':' after a scalar over lines"},
+		{name: "':' in a scalar over lines", in: "x\n\n|:b\n", want: "x\n|:b@1"},
+		// The simple-key limits, in characters without LibYAML.
+		{name: "key and ':' on different lines", in: "k: [a, b\nk: a b\n]\n", want: "error: a key and its ':' on different lines"},
+		{name: "long key in characters", in: strings.Repeat("é", 1024) + ": x\n", lib: "error: within 1024 bytes", plain: "{" + strings.Repeat("é", 1024) + "@1=x@1}"},
+		{name: "too long key in characters", in: "[" + strings.Repeat("é", 1025) + ": x]\n", lib: "error: within 1024 bytes", plain: "error: within 1024 characters"},
 		// Quotes in a flow collection, and quoted scalars over lines.
 		{name: "quote after text in a flow map", in: "a: {b  \"- \n}\n", want: `{a@1={b  "-@1=@1}@1}`},
 		{name: "comment line in a quoted flow scalar", in: "a: [\"x\n # c\n y\"]\n", want: `{a@1=["x # c y"@1]@1}`},

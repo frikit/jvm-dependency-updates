@@ -527,7 +527,7 @@ starts with `?` is an explicit key (`{?a: x}`, `[? a]`), whose `:` may be
 on a later line or past 1024 bytes; a `?` elsewhere in a flow collection
 (`{a: ?b}`) is not valid YAML. jvmup reads these as Pants does (checked
 with Pants 2.33.2). So it does (checked with Pants 2.33.2 and libyaml
-0.2.5, added in #152) with a `#` right after a token that is not a plain
+0.2.5) with a `#` right after a token that is not a plain
 scalar, which starts a comment (`[a,#c`, `"a"#c`, `[a]#c`, `{?#c`,
 `|#c`), with a comment that ends a plain scalar, after which the scalar
 does not go on (`[a # c` then `b]` on the next line, or a comment line
@@ -566,7 +566,7 @@ the lookups, as Pants fails on it. A JSON, YAML or TOML `@file` boolean
 there is the value (`verify_config = "@v.json:check"` with `{"check":
 true}` keeps the check on), and a number, list or dict stops the lookups,
 as Pants fails on it ("Expected value of type bool"; checked with Pants
-2.33.2, #152); so it is for `[GLOBAL] pantsrc`.
+2.33.2); so it is for `[GLOBAL] pantsrc`.
 Which scopes and options exist depends on the Pants version, its backends
 and plugins (which may add options to any scope), so jvmup stops the
 lookups only at a table name no scope can have: `[pants]`, or one with a
@@ -615,9 +615,6 @@ Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
   checked as a build dependency.
 * Unchecked: module references (`//path`), `$kotlin`, `$compose` and other
   toolchain catalogs (their version comes from the toolchain).
-* YAML is read as SnakeYAML reads it, with explicit keys (`? key`) and
-  quoted scalars over lines; anchors, aliases, tags and keys that are not
-  scalars are not read.
 
 ## Bleep
 
@@ -627,9 +624,11 @@ variants merged (one module per `project@cross`). `org::name:v`,
 Scala and platform suffixes bleep would use. `$version` is checked as
 `build.bleep:bleep-core_3`. Repositories come from `resolvers`;
 `github://`, `artifactregistry://` and `gitlab://` resolvers are searched
-at the HTTPS address bleep uses for them. YAML is read as SnakeYAML reads
-it, with explicit keys (`? key`) and quoted scalars over lines; anchors,
-aliases, tags and keys that are not scalars are not read.
+at the HTTPS address bleep uses for them. `bleep.yaml` is read as
+snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
+`? key`, quoted scalars over lines, a key's `:` on its line and at most
+1024 characters after its start); anchors, aliases, tags and keys that
+are not scalars are not read.
 
 ## JeKa
 
