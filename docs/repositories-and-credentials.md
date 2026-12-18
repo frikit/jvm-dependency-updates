@@ -2840,7 +2840,10 @@ use:
   native transport of Maven 3.9 and later only once the proxy answered a
   request of that repository with 407, and from then on with each of its
   requests, so a proxy that never asks never sees them (observed with
-  Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy). jvmup does the
+  Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy, and with
+  4.0.0-rc-7's Apache transport for three repositories through one proxy:
+  the first request to each went without them, and after a rejecting 407
+  the next request too). jvmup does the
   same, as Apache HttpClient 4.5.14 (that transport) does: it answers only
   a 407 that offers Basic, sends them from then on only once the proxy
   accepted them, and again only after a 407 once it rejected them. A

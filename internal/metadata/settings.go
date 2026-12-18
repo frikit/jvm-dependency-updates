@@ -1908,8 +1908,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 			s.jvmProxies = append(s.jvmProxies, d)
 		}
 		// The native transport answers a 407 with settings.xml proxy
-		// credentials and keeps sending them; Wagon sends them at once
-		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3). The JDK
+		// credentials and keeps sending them to that repository; Wagon
+		// sends them at once (observed with Maven 3.8.8, 3.9.11, 3.10.3
+		// and 4.0.0-rc-7). The JDK
 		// transport's wait for the 407 is the wire's (proxyHeld), which
 		// also follows the charset the 407 asks for.
 		if s.mavenTransport.kind == transportNative {

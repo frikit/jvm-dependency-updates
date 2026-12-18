@@ -86,6 +86,12 @@ func schemeProxy(t *testing.T, challenge string, reject bool, delay time.Duratio
 // proxy asks.
 func mavenThroughProxy(t *testing.T, p *httptest.Server) *Client {
 	t.Helper()
+	return mavenVersionThroughProxy(t, p, "3.10.3")
+}
+
+// mavenVersionThroughProxy is mavenThroughProxy for that Maven version.
+func mavenVersionThroughProxy(t *testing.T, p *httptest.Server, version string) *Client {
+	t.Helper()
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("JDK_JAVA_OPTIONS", "")
@@ -94,7 +100,43 @@ func mavenThroughProxy(t *testing.T, p *httptest.Server) *Client {
 	pu, _ := url.Parse(p.URL)
 	home := t.TempDir()
 	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><proxies><proxy><id>sp</id><protocol>http</protocol><host>` + pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>su</username><password>sp</password><nonProxyHosts>none</nonProxyHosts></proxy><proxy><id>sps</id><protocol>https</protocol><host>` + pu.Hostname() + `</host><port>` + pu.Port() + `</port><username>su</username><password>sp</password><nonProxyHosts>none</nonProxyHosts></proxy></proxies></settings>`})
-	return NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: t.TempDir(), Concurrency: 1})
+	return NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: version, ProjectDir: t.TempDir(), Concurrency: 1})
+}
+
+// Maven 4.0.0-rc-7's Apache transport keeps settings.xml proxy
+// credentials for each repository apart: the first request to each goes
+// without them, and once the proxy accepted them they go with the next
+// requests to that repository; a proxy that rejects them sees the next
+// request without them again (observed with rc-7 through a logging proxy,
+// three repositories, a pom and a jar each) (#139).
+func TestProxyChallengeMaven4(t *testing.T) {
+	const meta = "GET http://repo.example.invalid/"
+	corp := model.Repository{ID: "corp", URL: "http://repo.example.invalid/corp"}
+	other := model.Repository{ID: "other", URL: "http://repo.example.invalid/other"}
+	for _, tc := range []struct {
+		name   string
+		reject bool
+		want   []string
+	}{
+		{"accepted", false, []string{meta + "corp/g/a/maven-metadata.xml", meta + "corp/g/a/maven-metadata.xml su:sp", meta + "corp/g/b/maven-metadata.xml su:sp",
+			meta + "other/g/a/maven-metadata.xml", meta + "other/g/a/maven-metadata.xml su:sp"}},
+		{"rejected", true, []string{meta + "corp/g/a/maven-metadata.xml", meta + "corp/g/a/maven-metadata.xml su:sp", meta + "corp/g/b/maven-metadata.xml", meta + "corp/g/b/maven-metadata.xml su:sp",
+			meta + "other/g/a/maven-metadata.xml", meta + "other/g/a/maven-metadata.xml su:sp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, seen := schemeProxy(t, `Basic realm="p"`, tc.reject, 0)
+			c := mavenVersionThroughProxy(t, p, "4.0.0-rc-7")
+			for _, l := range []struct {
+				r model.Repository
+				a string
+			}{{corp, "a"}, {corp, "b"}, {other, "a"}} {
+				_, _ = c.Versions(t.Context(), l.r, "g", l.a)
+			}
+			if got := seen(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 // Maven's native transport (Apache HttpClient 4.5.14) answers a proxy's
