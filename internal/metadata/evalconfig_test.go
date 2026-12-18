@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -298,5 +299,50 @@ func TestMavenUnmaskedSecretsRCLines(t *testing.T) {
 	}
 	if got := redact.Text("x plain-177 sourced-177 after-177 adjacent-177 single-177 y"); got != "x *** *** *** *** *** y" {
 		t.Errorf("%q", got)
+	}
+}
+
+// After a line of the rc files that may set any variable (eval, a sourced
+// file jvmup does not read), a settings path in MAVEN_ARGS that they set,
+// even as text they expand themselves, is jvmup's guess: the scripts of
+// Maven 3.10.3 and 4.0.0-rc-7 sourced ~/.mavenrc with C=/plain, eval
+// "$(cat f)" setting C=/other and MAVEN_ARGS="-s $C/s.xml" and gave -s
+// /other/s.xml (rc-4 and rc-5 too with MAVEN_ARGS='-s $C/s.xml'), 3.8.8
+// no -s. Maven 3.9 and later read MAVEN_ARGS as the shell leaves it,
+// so jvmup leaves the path there and warns; Maven before 3.9 takes jvmup's
+// -s (#177).
+func TestMavenSettingsPathAfterUnreadLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	const rc = "C=/plain\neval \"$(cat ~/.o)\"\nMAVEN_ARGS=\"-s $C/s.xml -B\"\n"
+	for version, keep := range map[string]bool{"3.8.8": false, "3.9.9": true, "3.10.3": true, "": true, "4.0.0-rc-5": true, "4.0.0-rc-7": true} {
+		env, home, project := rcEvalEnv(t, version, rc, map[string]string{".o": "C=/other\n"})
+		f := mavenSettingsFiles(true, project, home, env)
+		warned := len(f.warnings) == 1 && strings.HasPrefix(f.warnings[0], "MAVEN_ARGS holds a settings path, and ~/.mavenrc line 2 (eval) may set it")
+		if f.user != "/plain/s.xml" || warned != keep || (len(f.args) == 0) != keep || keep && !strings.Contains(f.rest, "/plain/s.xml") {
+			t.Errorf("%s: user %q args %q rest %q warnings %q", version, f.user, f.args, f.rest, f.warnings)
+		}
+	}
+	// A line jvmup reads after it sets MAVEN_ARGS from what it knows.
+	env, home, project := rcEvalEnv(t, "3.10.3", "eval \"$(cat ~/.o)\"\nMAVEN_ARGS=\"-s /plain/s.xml\"\n", map[string]string{".o": "C=/other\n"})
+	if f := mavenSettingsFiles(true, project, home, env); len(f.warnings) != 0 || len(f.args) == 0 {
+		t.Errorf("certain: args %q warnings %q", f.args, f.warnings)
+	}
+	// A JAR-based wrapper passes MAVEN_CONFIG on itself: a warning only.
+	env, home, project = rcEvalEnv(t, "3.9.9", "C=/plain\neval \"$(cat ~/.o)\"\nMAVEN_CONFIG=\"-s $C/s.xml\"\n", map[string]string{".o": "C=/other\n"})
+	mvnw := filepath.Join(project, "mvnw")
+	writeFiles(t, project, map[string]string{"mvnw": "exec java " + wrapperMainClass + "\n"})
+	env.config = true
+	wrc := readMavenrcOf(os.Getenv, "linux", mvnw)
+	env.rc = &wrc
+	env.getenv = func(k string) string {
+		if v, ok := wrc.vars[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
+	}
+	if f := mavenSettingsFiles(true, project, home, env); len(f.warnings) != 1 || !strings.HasPrefix(f.warnings[0], "MAVEN_CONFIG holds a settings path") || f.user != "/plain/s.xml" {
+		t.Errorf("wrapper: user %q warnings %q", f.user, f.warnings)
 	}
 }

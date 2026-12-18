@@ -1084,6 +1084,20 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 			}
 		}
 	}
+	// So does a settings path in a MAVEN_ARGS (MAVEN_CONFIG for a JAR-based
+	// wrapper, which passes it on itself) that such a line may have set or
+	// changed, also one the rc files expand themselves (MAVEN_ARGS="-s
+	// $C/s.xml" after eval): Maven 3.9 and later read the variable as the
+	// shell leaves it, and jvmup's -s would only come after it. Maven before
+	// 3.9 ignores MAVEN_ARGS and takes jvmup's (#177).
+	if pass && env.rc != nil && env.rc.anyWhere != "" && env.rc.doubtful(files.envArgs) && (cli.user != "" || cli.global != "") &&
+		(env.config || env.version == "" || version.Compare(env.version, "3.9.0") >= 0) {
+		if !env.config {
+			cli.used = make([]bool, len(args))
+			pass = false
+		}
+		files.warnings = append(files.warnings, fmt.Sprintf("%s holds a settings path, and %s may set it in a way jvmup does not read: jvmup leaves the path there for Maven to read, and reads the settings file it names as the lines it reads leave it, which may not be the one Maven reads", files.envArgs, env.rc.anyWhere))
+	}
 	if cfg.user != "" {
 		files.user, files.userDefault, files.userFrom = expand(cfg.user), false, fromConfig
 	}

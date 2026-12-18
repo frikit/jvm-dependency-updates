@@ -642,8 +642,14 @@ a sourced file jvmup does not read), jvmup reads the variables as the lines
 it reads leave them; a settings path in `MAVEN_ARGS` made from such a
 variable then stays in `MAVEN_ARGS` for the script to read, rather than
 jvmup's reading of it, and jvmup warns that the file it reads may not be
-Maven's (observed with the scripts of rc-4 and rc-5 under macOS's `sh`
-and `dash` running a `java` that printed its arguments).
+Maven's. So does a settings path in a `MAVEN_ARGS` that such a line may
+have set or changed, also one the rc file expands itself
+(`MAVEN_ARGS="-s $C/settings.xml"` after `eval`), for Maven 3.9 and later,
+which read `MAVEN_ARGS` as the shell leaves it; Maven before 3.9 ignores
+`MAVEN_ARGS` and gets jvmup's `-s`. For a JAR-based wrapper's
+`MAVEN_CONFIG` jvmup only warns (observed with the scripts of Maven 3.8.8,
+3.10.3, rc-4, rc-5 and rc-7 under macOS's `sh` and `dash` running a `java`
+that printed its arguments).
 
 **A value only the shell knows is not masked.** A password-like `-D` option
 (in `MAVEN_ARGS`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or `.mvn/jvm.config`)
