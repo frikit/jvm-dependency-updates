@@ -877,3 +877,44 @@ func TestRedirectLimitPerTool(t *testing.T) {
 		})
 	}
 }
+
+// Maven takes resolver options from the settings profiles that are
+// requested (activeProfiles, -P) or active by default, not from one that
+// a property activates, although that profile's repositories are used
+// (observed with Maven 3.9.16, 3.10.3 and 4.0.0-rc-7 through a logging
+// server: aether.*.maxRedirects=1 in a profile activated by -Dx or -Dx=1
+// left 5 redirects; active by default, 1) (#153).
+func TestMavenResolverOptionsFromRequestedProfilesOnly(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		n, _ := strconv.Atoi(strings.SplitN(strings.TrimPrefix(r.URL.Path, "/r/"), "/", 2)[0])
+		http.Redirect(w, r, fmt.Sprintf("/r/%d/m2/g/a/maven-metadata.xml", n+1), http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, activation, active string
+		sent                     int32
+	}{
+		{"activated by a property", `<property><name>x</name><value>1</value></property>`, "", 6},
+		{"activated by a property without a value", `<property><name>x</name></property>`, "", 6},
+		{"active by default", `<activeByDefault>true</activeByDefault>`, "", 2},
+		{"in activeProfiles", ``, `<activeProfiles><activeProfile>pp</activeProfile></activeProfiles>`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", "-Dx=1")
+			sent.Store(0)
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><profiles><profile><id>pp</id><activation>` + tc.activation +
+				`</activation><properties><aether.transport.apache.maxRedirects>1</aether.transport.apache.maxRedirects></properties></profile></profiles>` +
+				tc.active + `</settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/r/0/m2/"}, "g", "a")
+			if got := sent.Load(); got != tc.sent {
+				t.Errorf("%d requests, want %d", got, tc.sent)
+			}
+		})
+	}
+}
