@@ -46,13 +46,18 @@ func jdkRedirectLimit(props map[string]jvmProperty) int {
 }
 
 // maxRedirects is how many requests a lookup of repo may make before a
-// redirect fails: net/http's 10, or for Ivy over the JDK the JDK's limit.
+// redirect fails: net/http's 10; for Ivy over the JDK the JDK's limit; for
+// Ivy over Apache HttpClient 51, as it follows 50 redirects (observed with
+// Ivy 2.6.0 over HttpClient 4.5.14 against a logging server) (#176).
 func (c *Client) maxRedirects(repo model.Repository) int {
 	if repo.Client == model.ClientIvy {
 		if c.settings.jdkRedirects != nil {
 			return *c.settings.jdkRedirects
 		}
 		return jdkMaxRedirects
+	}
+	if repo.Client == model.ClientIvyHTTPClient {
+		return 51
 	}
 	return 10
 }

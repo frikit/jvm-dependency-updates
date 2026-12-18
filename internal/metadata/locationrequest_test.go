@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -93,7 +94,7 @@ func TestHTTPClientEmptySegmentsNotCircular(t *testing.T) {
 func TestRedirectEmptySegmentsAsTheTool(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
-	a, _, seen := redirectServer(t, map[string][]string{
+	a, _, seen := locationCaseServer(t, map[string][]string{
 		"es": {"/e//s//{rest}"},
 		"et": {"/e//t//"},
 	})
@@ -117,5 +118,69 @@ func TestRedirectEmptySegmentsAsTheTool(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Ivy over the JDK follows 19 redirects of a request and fails on the
+// 20th, Ivy over Apache HttpClient 50 and fails on the 51st (observed with
+// Ivy 2.6.0 over the JDK 21 and over HttpClient 4.5.14 against a logging
+// server); jvmup follows 9 for the other tools here (#176).
+func TestIvyRedirectLimits(t *testing.T) {
+	clearProxyEnv(t)
+	var mu sync.Mutex
+	requests := 0
+	// /<n>/... redirects n times.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		var n int
+		fmt.Sscan(first, &n)
+		if n > 0 {
+			w.Header().Set("Location", fmt.Sprintf("/%d/%s", n-1, rest))
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		w.Write([]byte(fixture))
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		tool, client string
+		redirects    int
+		ok           bool
+	}{
+		{"ant", model.ClientIvy, 19, true},
+		{"ant", model.ClientIvy, 20, false},
+		{"sbt", model.ClientIvy, 20, false},
+		{"ant", model.ClientIvyHTTPClient, 50, true},
+		{"ant", model.ClientIvyHTTPClient, 51, false},
+		{"leiningen", model.ClientIvyHTTPClient, 50, true},
+		{"jeka", "", 9, true},
+		{"jeka", "", 10, false},
+	} {
+		t.Run(fmt.Sprintf("%s%s/%d", tc.tool, tc.client, tc.redirects), func(t *testing.T) {
+			mu.Lock()
+			requests = 0
+			mu.Unlock()
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: fmt.Sprintf("%s/%d/", srv.URL, tc.redirects), Client: tc.client}, "g", "a")
+			if ok := err == nil; ok != tc.ok {
+				t.Errorf("error %v; want it to fail: %v", err, !tc.ok)
+			}
+			if !tc.ok && !strings.Contains(err.Error(), "too many redirects") {
+				t.Errorf("error %v; want too many redirects", err)
+			}
+			// The answer with the redirect one too many is the last.
+			want := tc.redirects + 1
+			if !tc.ok {
+				want = tc.redirects
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if requests != want {
+				t.Errorf("%d requests, want %d", requests, want)
+			}
+		})
 	}
 }
