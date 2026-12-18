@@ -151,25 +151,61 @@ func (f aroundForm) maxLen() int {
 // cutAt reports whether s, the end of output cut short, is the start of
 // the value: a part, a version or the next part breaks off at its end, and
 // s holds cutPrefix bytes or more of the parts (a version alone is not
-// the value).
-func (f aroundForm) cutAt(s string) bool { return cutParts(s, f.parts, 0) }
-
-// cutParts is cutAt for the parts that follow seen bytes of the parts.
-func cutParts(s string, parts []string, seen int) bool {
-	part := parts[0]
-	if len(s) <= len(part) {
-		return strings.HasPrefix(part, s) && seen+len(s) >= cutPrefix
-	}
-	if !strings.HasPrefix(s, part) || len(parts) == 1 {
-		return false
-	}
-	s, seen = s[len(part):], seen+len(part)
-	for j := 1; j <= maxVersion && j <= len(s) && versionByte(s[j-1]); j++ {
-		if j == len(s) && seen >= cutPrefix || j < len(s) && cutParts(s[j:], parts[1:], seen) {
-			return true
+// the value). It follows every place a version may end at once, so that
+// many versions in a row take no longer than one.
+func (f aroundForm) cutAt(s string) bool {
+	at := make([]bool, len(s)+1) // where the next part may start
+	at[0] = true
+	seen := 0 // the bytes of the parts before that part
+	for k, part := range f.parts {
+		after := make([]bool, len(s)+1)
+		for p, ok := range at {
+			if !ok {
+				continue
+			}
+			switch rest := s[p:]; {
+			case len(rest) <= len(part):
+				if strings.HasPrefix(part, rest) && seen+len(rest) >= cutPrefix {
+					return true
+				}
+			case strings.HasPrefix(rest, part):
+				after[p+len(part)] = true
+			}
+		}
+		seen += len(part)
+		if k == len(f.parts)-1 {
+			return false
+		}
+		at = make([]bool, len(s)+1)
+		for p, ok := range after {
+			for j := 1; ok && j <= maxVersion && p+j <= len(s) && versionByte(s[p+j-1]); j++ {
+				if p+j == len(s) {
+					if seen >= cutPrefix {
+						return true
+					}
+				} else {
+					at[p+j] = true
+				}
+			}
 		}
 	}
 	return false
+}
+
+// partPattern is the regular expression of part as written: a byte that
+// is not UTF-8, which a pattern cannot name, is matched by any such byte.
+func partPattern(part string) string {
+	var b strings.Builder
+	for i := 0; i < len(part); {
+		r, n := utf8.DecodeRuneInString(part[i:])
+		if r == utf8.RuneError && n == 1 {
+			b.WriteString(`\x{FFFD}`)
+		} else {
+			b.WriteString(regexp.QuoteMeta(part[i : i+n]))
+		}
+		i += n
+	}
+	return b.String()
 }
 
 // SecretAround is Secret for a value of which all is known but a version:
@@ -193,6 +229,10 @@ func SecretAround(parts ...string) {
 	}
 	var forms [][]string
 	for _, w := range partDecodings(parts) {
+		if known := len(strings.Join(w, "")); known < MinSecret {
+			// Decoded, the parts may be shorter.
+			continue
+		}
 		user := func(s string) string { return url.UserPassword("u", s).String()[len("u:"):] }
 		for _, enc := range []func(string) string{
 			func(s string) string { return s },
@@ -218,9 +258,13 @@ func SecretAround(parts ...string) {
 		}
 		quoted := make([]string, len(form))
 		for i, p := range form {
-			quoted[i] = regexp.QuoteMeta(p)
+			quoted[i] = partPattern(p)
 		}
-		re := regexp.MustCompile(strings.Join(quoted, `[0-9A-Za-z._-]{1,64}`))
+		re, err := regexp.Compile(strings.Join(quoted, `[0-9A-Za-z._-]{1,64}`))
+		if err != nil {
+			// Not expected; the error, which would quote the value, is not shown.
+			continue
+		}
 		known.around = append(known.around, aroundForm{parts: form, re: re})
 	}
 }
@@ -586,6 +630,16 @@ func (v *ValueWriter) Write(p []byte) (int, error) {
 		// A line that goes on: what no value can reach into goes.
 		keep := max(0, longestKnown()-1)
 		cut := len(v.line) - keep
+		// A value held whole that the cut would split goes on with the rest.
+		spans := values(string(v.line), false)
+		for moved := true; moved; {
+			moved = false
+			for _, sp := range spans {
+				if sp.start < cut && cut < sp.end {
+					cut, moved = sp.start, true
+				}
+			}
+		}
 		io.WriteString(v.w, Values(string(v.line[:cut])))
 		v.line = v.line[cut:]
 	}

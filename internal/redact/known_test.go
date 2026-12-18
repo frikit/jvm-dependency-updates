@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -243,5 +245,44 @@ func TestSecretAround(t *testing.T) {
 	ForgetSecrets()
 	if got := Text("x a/b1.0.6c&d"); got != "x a/b1.0.6c&d" {
 		t.Errorf("forgotten: %q", got)
+	}
+}
+
+// Review cases for SecretAround (#130): a part that is not UTF-8 once
+// decoded neither panics nor stays visible; parts that decode too short
+// are not taken; many versions in a row with a near miss at the end of
+// cut output take little time; a value that a ValueWriter's cut in a long
+// line would split stays whole.
+func TestSecretAroundEdges(t *testing.T) {
+	knownValues(t)
+	SecretAround("Ab%FF", "Xyz")
+	if got := Text("x Ab\xff1.0.6Xyz y"); got != "x *** y" {
+		t.Errorf("not UTF-8: %q", got)
+	}
+	if got := Text("x Ab%FF1.0.6Xyz y"); got != "x *** y" {
+		t.Errorf("as written: %q", got)
+	}
+	knownValues(t)
+	SecretAround("%61", "%74")
+	if got := Text("artifact a1.0.6t"); got != "artifact a1.0.6t" {
+		t.Errorf("decoded too short: %q", got)
+	}
+	knownValues(t)
+	parts := append([]string{"Head-"}, slices.Repeat([]string{""}, 40)...)
+	SecretAround(append(parts, "Tail")...)
+	start := time.Now()
+	Partial("x Head-" + strings.Repeat("1", 2000) + "Tai!")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Partial took %v", d)
+	}
+	knownValues(t)
+	SecretAround("Abc12", "Xyz34")
+	var out strings.Builder
+	w := NewValueWriter(&out)
+	// The cut falls inside the value, which the line holds whole.
+	w.Write([]byte("c " + strings.Repeat("y", lineLimit) + " Abc121.0.6Xyz34" + strings.Repeat("z", 60)))
+	w.Close()
+	if got := out.String(); strings.Contains(got, "Abc12") || strings.Contains(got, "Xyz34") || !strings.Contains(got, "yyy ***zzz") {
+		t.Errorf("ValueWriter: ... %.120q", got[max(0, len(got)-120):])
 	}
 }
