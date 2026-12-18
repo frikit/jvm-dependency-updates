@@ -147,6 +147,10 @@ type wire struct {
 	redirects   redirectMode
 	noDowngrade bool
 	refuse      error
+	// jbang: JBang reads the repository (model.ClientJBang), which does
+	// not follow a redirect from https to another scheme (forRepository)
+	// (#181).
+	jbang bool
 }
 
 // redirectMode is which redirects maven-resolver follows
@@ -771,7 +775,11 @@ func (w wire) resolverRedirect(req *http.Request, via []*http.Request, base *url
 		}
 	}
 	if w.noDowngrade && loc.Scheme != "" && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(loc.Scheme, "https") {
-		return errors.New("redirect not followed: Maven does not follow a redirect from https to " + strings.ToLower(loc.Scheme) + " unless its resolver's followInsecureRedirect is true")
+		name := "Maven"
+		if w.jbang {
+			name = "JBang"
+		}
+		return errors.New("redirect not followed: " + name + " does not follow a redirect from https to " + strings.ToLower(loc.Scheme) + " unless its resolver's followInsecureRedirect is true")
 	}
 	return nil
 }
@@ -822,9 +830,6 @@ func (w wire) forRepository(repo model.Repository) wire {
 		w = *w.mavenQuery
 	}
 	w = w.forRepo(repo.ID)
-	if repo.Client != "" && w.aether {
-		w.limitsRedirects = false
-	}
 	switch repo.Client {
 	// Ivy's own choice between Basic and Digest is getOnce's.
 	case model.ClientIvy:
@@ -836,6 +841,12 @@ func (w wire) forRepository(repo model.Repository) wire {
 		w.basic, w.challenge, w.userinfo, w.reader, w.prefersDigest = asciiBytes, false, userinfoNone, readHTTPClient, false
 		w.proxy, w.proxyChallenge = asciiBytes, false
 		w.locationAfterBasic, w.location, w.locationKept = false, locationHTTPClient, keptForLookup
+	case model.ClientJBang:
+		// JBang 0.145.0 (maven-resolver 2.0.26, whose
+		// followInsecureRedirect is false by default) does not follow a
+		// redirect from https to http, while Kotlin scripts (resolver
+		// 1.9.27) do (observed through a logging server) (#181).
+		w.noDowngrade, w.jbang = true, true
 	}
 	if repo.ReadByIvy() {
 		// Ivy's credentials wait for their realm (held && cred.ivy), and

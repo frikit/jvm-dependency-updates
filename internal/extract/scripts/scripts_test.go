@@ -265,6 +265,10 @@ println("ok")
 				if r.ReadByIvy() != grape || r.Client != client {
 					t.Errorf("%s: client %q, want %q", r.URL, r.Client, client)
 				}
+				// JBang's are marked as its own (#181).
+				if jbang := !grape && !strings.HasSuffix(tc.file, ".kts"); (r.Client == model.ClientJBang) != jbang {
+					t.Errorf("%s: client %q, want JBang's %v", r.URL, r.Client, jbang)
+				}
 			}
 		})
 	}

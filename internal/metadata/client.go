@@ -1360,7 +1360,8 @@ func repoKey(repo model.Repository) repoID {
 	switch client {
 	case model.ClientIvy, model.ClientIvyHTTPClient, model.ClientScalafmtDynamic:
 	case model.ClientJBang, model.ClientKotlinScript:
-		// Their JVMs may take different SOCKS proxies (#173).
+		// Their JVMs may take different SOCKS proxies (#173), and JBang follows
+		// fewer redirects (#181).
 	default:
 		client = ""
 	}

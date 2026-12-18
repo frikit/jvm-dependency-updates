@@ -463,7 +463,9 @@ const (
 	// them as the tool's usual client does (maven-resolver over Apache
 	// HttpClient), but in JVMs of their own, which their launchers start
 	// with options of their own (JBANG_JAVA_OPTIONS, kotlinc's
-	// JAVA_OPTS) that may name a SOCKS proxy.
+	// JAVA_OPTS) that may name a SOCKS proxy. JBang's maven-resolver 2
+	// (through MIMA) does not follow a redirect from https to http, which
+	// Kotlin's maven-resolver 1.9 follows.
 	ClientJBang        = "jbang"
 	ClientKotlinScript = "kotlin-script"
 )

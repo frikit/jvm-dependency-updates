@@ -2309,8 +2309,9 @@ Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 (over `https`: it refuses an
 (`ClientProtocolException`); Kotlin scripts from the sources. Ivy's
 repositories in Ant and Grape keep the row of the other tools. JBang
 also refuses a redirect from `https` to `http` (observed;
-`followInsecureRedirect` of resolver 2.0.26), which jvmup does not tell
-apart from a Kotlin script's: it follows it for both.
+`followInsecureRedirect` of resolver 2.0.26), and so does jvmup for the
+repositories of a JBang script, which the exporter marks as JBang's
+(`client` `jbang` in the model); it follows it for a Kotlin script's.
 
 rules_jvm_external's `HttpDownloader` takes the 3xx it gets after its
 redirects, as any answer other than a 2xx, as a file that is not there,
