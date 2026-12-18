@@ -1557,6 +1557,11 @@ func (e mavenEnv) unreadableConfig(dir string) string {
 		return ""
 	}
 	file := e.mvnFile(dir, "maven.config")
+	if st, err := os.Stat(file); err == nil && !st.Mode().IsRegular() {
+		// Maven reads it only when it is a file (isFile()), and skips a
+		// folder (checked with Maven 3.8.8 and 3.10.3) (#179).
+		return ""
+	}
 	if _, found, err := readExisting(file); found && err != nil {
 		return file
 	}
@@ -1913,7 +1918,13 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 			// The script stops: "cannot read distributionUrl property".
 			return ""
 		}
-		own = []string{byteHash(raw)}
+		// MVNW_REPOURL is the script's own environment: no rc file is
+		// read before it.
+		getenv := env.base
+		if getenv == nil {
+			getenv = env.getenv
+		}
+		own = []string{byteHash(mvnwRepoURL(raw, getenv("MVNW_REPOURL")))}
 	default:
 		// The only-script mvnw.cmd names it by an MD5 sum, which is not
 		// computed here.

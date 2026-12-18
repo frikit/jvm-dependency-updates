@@ -700,6 +700,12 @@ func optionFileWarnings(tool, dir string, getenv func(string) string, env mavenE
 		if _, found, err := readExisting(path); !found || err == nil {
 			continue
 		}
+		if st, err := os.Stat(path); tool == "maven" && err == nil && !st.Mode().IsRegular() {
+			// Maven's launchers and Maven read these only when they are
+			// files ([ -f ], isFile()), and skip a folder (checked with
+			// Maven 3.8.8 and 3.10.3) (#179).
+			continue
+		}
 		stops := map[string]string{"maven": "Maven's launcher goes on without it", "sbt": "sbt's launcher goes on without it"}[tool]
 		use := unused
 		if f.file == ".mvn/maven.config" {

@@ -416,11 +416,12 @@ files, as Maven reads them:
   with Maven 3.9.9's `mvn` and maven-wrapper 3.3.2, from a module; see
   [which `.mvn` folder](#which-mvn-folder)).
   `.mvn/maven.config` is read as the Maven that runs reads it (see
-  [below](#how-mvnmavenconfig-is-read)). When it exists but cannot be
+  [below](#how-mvnmavenconfig-is-read)). When it is a file that cannot be
   read, Maven stops before it reads any settings, and jvmup reads no
   settings file either, also not for the POM reader that stands in for
   Maven: it sends none of their credentials, and the report warns. Maven's
-  effective settings from a run that read the file still count.
+  effective settings from a run that read the file still count. A folder
+  named `maven.config` or `jvm.config` is skipped, as Maven skips it.
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
@@ -433,12 +434,15 @@ files, as Maven reads them:
   when the distribution's folder there cannot be listed, that one alone.
   As maven-wrapper 3.3.2 names it, the JAR-based wrapper unpacks to
   `apache-maven-<version>-bin/<hash>/apache-maven-<version>`, the hash
-  `java.net.URI`'s of the URL as a properties file reads it, and the
-  script-only `mvnw` to `apache-maven-<version>/<hash>`, the hash that of
-  the line as written, escapes such as `https\://` and all; a script-only
-  `mvnw` that reads no `distributionUrl` line (one without a line feed
-  after it) stops, so none is found, and the report warns. The script-only `mvnw.cmd` names the
-  folder by an MD5 sum, which jvmup does not compute. When that is not
+  `java.net.URI`'s of the URL as a properties file reads it (a host that
+  is not a valid host name, such as `nexus_repo:8081`, is hashed whole and
+  as written, as Java does), and the script-only `mvnw` to
+  `apache-maven-<version>/<hash>`, the hash that of the line as written,
+  escapes such as `https\://` and all, after it puts `MVNW_REPOURL` in
+  front as it does; a script-only `mvnw` that reads no `distributionUrl`
+  line (one without a line feed after it) stops, so none is found, and the
+  report warns. The script-only `mvnw.cmd` names the folder by an MD5 sum,
+  which jvmup does not compute. When that is not
   there either, or
   `maven-wrapper.properties`, or its `.mvn/wrapper` folder, cannot be
   read, the report warns that jvmup reads no global settings for the

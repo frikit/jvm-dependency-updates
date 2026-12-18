@@ -21,6 +21,11 @@ import (
 // TestMain keeps the developer's own coursier and Gradle credentials out of
 // every test in this package.
 func TestMain(m *testing.M) {
+	// No .mvn folder above a test's folder, and no MAVEN_BASEDIR (#179).
+	mavenBase, err := testcache.MavenBase()
+	if err != nil {
+		panic(err)
+	}
 	// A .bazelversion or .bazeliskrc above the temporary folder stays out
 	// of the tests' workspaces (#69).
 	removeRoot, err := testcache.TempRoot(".bazelversion", ".bazeliskrc")
@@ -79,6 +84,7 @@ func TestMain(m *testing.M) {
 	code := testcache.Run(m)
 	os.RemoveAll(empty)
 	removeRoot()
+	mavenBase()
 	os.Exit(code)
 }
 

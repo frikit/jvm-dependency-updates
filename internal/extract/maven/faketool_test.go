@@ -22,9 +22,16 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_TOOL") {
 	case "":
-		// The developer's ~/.mavenrc stays out of the tests.
+		// The developer's ~/.mavenrc stays out of the tests, and so do a
+		// .mvn folder above a test's folder and MAVEN_BASEDIR (#179).
 		os.Setenv("MAVEN_SKIP_RC", "1")
+		mavenBase, err := testcache.MavenBase()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		code := m.Run()
+		mavenBase()
 		// Ends the child process extracttest.CopyWithSpaces starts to
 		// remove its copies after a timeout (testcache.RemoveAtExit).
 		testcache.StopAtExit()

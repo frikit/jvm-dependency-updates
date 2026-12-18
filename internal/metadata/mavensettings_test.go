@@ -94,8 +94,9 @@ func TestMavenSettingsFiles(t *testing.T) {
 			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${session.rootDirectory}/s.xml"},
 			want: want{user: "build:${session.rootDirectory}/s.xml", global: "build:${maven.multiModuleProjectDirectory}/g.xml"}},
 		{name: "3.10.3: MAVEN_ARGS expanded", maven: true, version: "3.10.3",
-			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
-			want: want{user: "home:s.xml", global: "build:g.xml"}},
+			files: map[string]string{".mvn/jvm.config": ""},
+			env:   map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
+			want:  want{user: "home:s.xml", global: "build:g.xml"}},
 		// The mvn script of Maven 3.10.1 and later parses quotes in
 		// MAVEN_ARGS; 3.10.0's keeps them (#70), and Maven 3's
 		// CleanArgument then joins a word that starts with a quote and the
