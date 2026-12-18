@@ -207,6 +207,9 @@ func TestEvalAssignmentBeforeWordKeptAsWritten(t *testing.T) {
 		{`-s ${S:=conf/ci.xml} -Dx=${U:=x} -Dy=$(echo $U) -Dz=$(echo $S)`, true, ""},
 		{`-s ${S:=conf/ci.xml} -Dz="$(echo $S)"`, true, ""},
 		{`-Dx=${U:=x} -s conf/ci.xml -Dy=$(echo $U)`, true, ""},
+		// An assignment in a word kept as written, taken out as a second
+		// -s: the scripts gave -Dx=other.xml as written, -Dx= without it.
+		{`-s conf/ci.xml -s ${U:=$(printf other.xml)} -Dx=$U`, true, ""},
 		{`-s ${S:=conf/ci.xml} -Dz=$S`, false, `'-Dz=conf/ci.xml'`},
 		{`-Dy=$(echo $U) -s ${S:=conf/ci.xml} -Dx=${U:=x}`, false, `-Dy=$(echo $U) '-Dx=x'`},
 		{`-s conf/ci.xml ${U:=x}$(echo $U)`, false, `${U:=x}$(echo $U)`},

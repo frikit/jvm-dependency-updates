@@ -80,9 +80,12 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 			if status == evalBad && stop.text == "" {
 				stop = refused
 			}
-			// What the word assigns is not known either.
+			// What the word assigns is not known either; a later word kept
+			// as written may read it too, also when jvmup takes this one out
+			// (a second -s).
 			for _, m := range assignment.FindAllStringSubmatch(s[:n], -1) {
 				st.unknown[m[1]] = true
+				assigned = true
 			}
 			args = append(args, argToken{s[:n], s[:n]})
 			s = s[n:]
