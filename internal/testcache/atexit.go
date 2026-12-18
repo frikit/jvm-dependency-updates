@@ -893,7 +893,8 @@ func removeKept(kept []string, inUse func(string) bool, lock func() (func(), boo
 }
 
 // handedFile is the entries file of a record handed over (handOver): its
-// child has ended its removals, and what it lists is only what they kept.
+// test process has ended, and what it lists is only what the last removals
+// of its matches kept, its child's or a sweep's (#156).
 // Test binaries before #146 take it for an entries file like any other.
 const handedFile = entriesFile + ".handed"
 
@@ -912,12 +913,17 @@ func handedOver(entries []string) bool {
 	return len(entries) == 1 && unclaimedName(filepath.Base(entries[0])) == handedFile
 }
 
-// handOver ends a child's removals that kept paths, under the claim f of its
-// record rec: rec comes to list only kept, in handedFile, and the entries
-// file f goes. A cleanup finishes a record handed over without waiting
-// sweepGrace (sweep), while a record not handed over may be of a child
-// between its passes, which a removal of its record would end. When the
-// list cannot be written, rec stays as it is, for a later sweep.
+// handOver ends removals that kept paths, a child's of its own record or a
+// sweep's of an ended one, under the claim f of the record rec: rec comes
+// to list only kept, in handedFile, and the entries file f goes. A cleanup
+// finishes a record handed over without waiting sweepGrace (sweep), while
+// a record not handed over may be of a child between its passes, which a
+// removal of its record would end. A sweep may hand over the record of
+// such a child, as it may remove one whose matches it removed all of: the
+// child goes on with what its test process registered, under a claim of
+// the record handed over, and in the end removes the record or hands it
+// over again listing what it keeps itself. When the list cannot be
+// written, rec stays as it is, for a later sweep.
 func handOver(f *os.File, rec string, kept []string) {
 	var data bytes.Buffer
 	enc := json.NewEncoder(&data)
@@ -1013,7 +1019,8 @@ func entriesFiles(rec string) []string {
 // lists the same path. So a match is left when it is, holds or lies in what
 // a record this sweep did not claim lists (inUse): its own, one still held
 // (also by another sweep) or made a moment ago. Its record then stays too,
-// for a later sweep to finish once that path is no longer listed. Records
+// handed over listing only the matches kept (handOver, #156), for a later
+// cleanup to finish once they are no longer listed. Records
 // are claimed before any is checked, and a registration waits for a claim
 // that may remove its path (waitClaims): one made before its path is used
 // is seen. Nothing else waits for a sweep, which may take a while to remove
@@ -1043,14 +1050,15 @@ var handedWait = 5 * time.Second
 
 // sweepRecords is sweep, of the records handed over only with handedOnly.
 // contested reports whether one handed over could not be claimed. A record
-// handed over that keeps a path is handed over again, listing only what it
-// keeps (handOver): a match removed now and made again later is not its.
+// that keeps a path is handed over, again for one handed over before,
+// listing only what it keeps (handOver, #156): a match removed now and made
+// again later is not its. A record a sweep claims is of a test process
+// that has ended, and its child has ended or is between passes (handOver).
 func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (contested bool) {
 	type claim struct {
-		rec    string
-		f      *os.File
-		list   []atExitEntry
-		handed bool
+		rec  string
+		f    *os.File
+		list []atExitEntry
 	}
 	var claims []claim
 	claimed := map[string]bool{}
@@ -1077,7 +1085,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 				continue
 			}
 			list, _ := readEntries(f)
-			claims = append(claims, claim{rec, f, list, handed})
+			claims = append(claims, claim{rec, f, list})
 			claimed[rec] = true
 		}
 	}
@@ -1088,11 +1096,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 	lock := legacyLock(bases)
 	for _, c := range claims {
 		if _, kept := removePass(c.list, listed, lock); len(kept) > 0 {
-			if c.handed {
-				handOver(c.f, c.rec, kept)
-			} else {
-				c.f.Close()
-			}
+			handOver(c.f, c.rec, kept)
 			continue
 		}
 		dropClaimed(c.f, c.rec)
