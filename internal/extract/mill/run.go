@@ -27,15 +27,28 @@ var waitDelay = 5 * time.Second
 // only the launcher (killTree): the JVM that Mill's launcher starts would
 // otherwise run on and hold the lock on Mill's output folder until its task
 // ends. That holds too once the launcher has exited while a child still
-// holds its output, a time in which exec no longer watches ctx (Unix only:
-// on Windows nothing finds the tree of a launcher that has exited).
+// holds its output, a time in which exec no longer watches ctx (on Windows
+// only when the launcher could be put in a Job Object, see killTree).
 func run(ctx context.Context, cmd *exec.Cmd) error {
 	cmd.WaitDelay = waitDelay
-	stopTree := killTree(cmd)
+	tree := killTree(cmd)
+	if tree.release != nil {
+		defer tree.release()
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	if stopTree != nil {
+	if tree.started != nil {
+		if err := tree.started(); err != nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+	}
+	if stopTree := tree.stop; stopTree != nil {
 		stopped := make(chan struct{})
 		stop := context.AfterFunc(ctx, func() {
 			defer close(stopped)
@@ -58,6 +71,19 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 		return nil
 	}
 	return err
+}
+
+// processTree is how run stops every process of a command (killTree). A
+// nil field does nothing.
+type processTree struct {
+	// started runs once the command has started, before anything else. An
+	// error means that the command cannot run: run kills it.
+	started func() error
+	// stop stops every process of the command, also once the launcher has
+	// exited.
+	stop func()
+	// release frees what killTree took, once the command has ended.
+	release func()
 }
 
 // launchFailed is what the Mill launcher prints when its daemon did not

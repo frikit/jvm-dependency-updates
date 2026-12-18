@@ -5,4 +5,4 @@ package mill
 import "os/exec"
 
 // killTree leaves cmd as it is: a cancelled context kills the launcher only.
-func killTree(*exec.Cmd) (stopTree func()) { return nil }
+func killTree(*exec.Cmd) processTree { return processTree{} }
