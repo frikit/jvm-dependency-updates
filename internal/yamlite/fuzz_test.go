@@ -38,6 +38,9 @@ func FuzzParse(f *testing.F) {
 		"k: |+\n  a\n\n\nn: >\n  b\n     \n  c\n",
 		"top\nlevel\n%20\n",
 		"k: a\n  # c\n  b\n",
+		"a:\n  -\tb\n  \t\n  - ? \tc\n",
+		"k: [a\n \tb,\n\tc]\n  \t\n",
+		"- |\n  x\n\t\n- \t#c\nk:\n  \t'q'\n",
 	} {
 		f.Add(s)
 	}

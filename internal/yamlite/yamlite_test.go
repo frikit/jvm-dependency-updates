@@ -384,8 +384,13 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 // that is not a scalar, which it reads too, and a block scalar at the end
 // of the input without a line break, which it ends without one.
 // A want that starts with "error: " is the error's message.
+// modeCase is a document read with and without LibYAML: lib or plain,
+// when set, is what it reads as in that mode, else want. "error: " starts
+// a part of the error's message.
+type modeCase struct{ name, in, want, lib, plain string }
+
 func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
-	for _, tc := range []struct{ name, in, want, lib, plain string }{
+	testModes(t, []modeCase{
 		// A '#' right after a token that is not a plain scalar.
 		{name: "comment after a comma", in: "a: [x,#c\n  y]\n", want: "{a@1=[x@1 y@1]@1}"},
 		{name: "comment after a bracket", in: "a: [x]#c\n", want: "{a@1=[x@1]@1}"},
@@ -408,7 +413,7 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 		{name: "text less indented than a block scalar", in: "a: |\n    x\n  y\n", want: "error: block scalar line is less indented"},
 		{name: "a list item after a tab on a key's line", in: "a: -\tx\n", want: "error: a list item cannot start"},
 		{name: "an explicit key after a tab on a key's line", in: "a: ?\tx\n", want: "error: an explicit key where a value was expected"},
-		{name: "tab before a flow line", in: "[-Dname=one\n  \ttwo]\n", lib: "[-Dname=one two@1]"},
+		{name: "tab before a flow line", in: "[-Dname=one\n  \ttwo]\n", lib: "[-Dname=one two@1]", plain: "error: expected ',' or ']'"},
 		{name: "comment after a quoted scalar on the document start", in: "--- \"a # b\"#c\n", want: "\"a # b\"@1"},
 		{name: "'%' on the document start", in: "--- %x\n", want: "error: a plain scalar cannot start with '%'"},
 		{name: "tab after the document start", in: "---\t[a]\n", want: "[a@1]"},
@@ -451,7 +456,12 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 		{name: "no line break at the end of the input", in: "a: |\n  x", lib: `{a@1="x"@1}`, plain: `{a@1="x\n"@1}`},
 		{name: "tab after the indentation", in: "a: |\n  \tx\n", lib: "error: tab where the block scalar's indentation", plain: `{a@1="\tx\n"@1}`},
 		{name: "tab after the given indentation", in: "a: |2\n  \tx\n", want: `{a@1="\tx\n"@1}`},
-	} {
+	})
+}
+
+func testModes(t *testing.T, cases []modeCase) {
+	t.Helper()
+	for _, tc := range cases {
 		for _, o := range []Options{{LibYAML: true}, {}} {
 			want := tc.want
 			if o.LibYAML && tc.lib != "" {
@@ -480,4 +490,64 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Tabs, as libyaml 0.2.5 (and Pants 2.33.2) and snakeyaml-engine 3.2 read
+// them (#166).
+func TestTabs(t *testing.T) {
+	testModes(t, []modeCase{
+		// A line of blanks with a tab: libyaml fails on it but where a
+		// plain scalar goes on over it, and there at a column of the
+		// scalar's block; snakeyaml-engine skips it, but it ends a plain
+		// scalar, and fails after a block scalar.
+		{name: "tab line after a plain value", in: "a: 1\n\t\nb: 2\n", lib: "error: tab in the indentation of a plain scalar's line", plain: "{a@1=1@1 b@3=2@3}"},
+		{name: "tab line deeper than the map", in: "a: 1\n  \t\nb: 2\n", want: "{a@1=1@1 b@3=2@3}"},
+		{name: "tab line at the column of a nested map", in: "a:\n  b: 1\n  \t\n  c: 2\n", lib: "error: tab in the indentation of a plain scalar's line", plain: "{a@1={b@2=1@2 c@4=2@4}@2}"},
+		{name: "tab line deeper than a nested map", in: "a:\n  b: 1\n   \t\n  c: 2\n", want: "{a@1={b@2=1@2 c@4=2@4}@2}"},
+		{name: "tab line after a quoted value", in: "a: 'x'\n  \t\nb: 1\n", lib: "error: " + msgTabBlank, plain: `{a@1="x"@1 b@3=1@3}`},
+		{name: "tab line after a comment line", in: "a: 1\n# c\n  \t\nb: 2\n", lib: "error: " + msgTabBlank, plain: "{a@1=1@1 b@4=2@4}"},
+		{name: "tab line after a comment", in: "a: 1 # c\n  \t\nb: 2\n", lib: "error: " + msgTabBlank, plain: "{a@1=1@1 b@3=2@3}"},
+		{name: "comment line with a tab", in: "a: 1\n  \t# c\nb: 2\n", want: "{a@1=1@1 b@3=2@3}"},
+		{name: "tab line before a key's block", in: "a:\n  \t\n  b: 1\n", lib: "error: " + msgTabBlank, plain: "{a@1={b@3=1@3}@3}"},
+		{name: "tab line first", in: "\t\na: 1\n", lib: "error: " + msgTabBlank, plain: "{a@2=1@2}@2"},
+		{name: "only a tab line", in: "  \t\n", lib: "error: " + msgTabBlank, plain: "@1"},
+		{name: "tab line in a document scalar", in: "a\n  \t\nb\n", lib: "a\nb@1", plain: "error: text after a tab that ends a scalar"},
+		{name: "tab line in a plain value", in: "a: x\n  \t\n  y\n", lib: "{a@1=x\ny@1}", plain: "error: text after a tab that ends a scalar"},
+		{name: "tab line after a block scalar", in: "- |\n  x\n\t\n- y\n", lib: "error: tab where the block scalar's indentation", plain: "error: tab in the indentation of a line after a block scalar"},
+		{name: "tab line after a block scalar and a comment", in: "a: |\n  x\n# c\n  \t\nb: 1\n", lib: "error: " + msgTabBlank, plain: "error: tab in the indentation of a line after a block scalar"},
+		{name: "tab line in a block scalar", in: "a: |\n  x\n  \t\n  y\n", want: `{a@1="x\n\t\ny\n"@1}`},
+		{name: "tab line in a flow list", in: "a: [x,\n\t\n  y]\n", want: "{a@1=[x@1 y@1]@1}"},
+		{name: "quoted line that looks like a comment", in: "a: 'x\n\t#y'\n", want: `{a@1="x #y"@1}`},
+		// A tab after a block indicator: libyaml fails; snakeyaml-engine
+		// takes it as a blank, but not before a block collection.
+		{name: "tab after a list item's dash", in: "-\tx\n", lib: "error: tab after a block indicator", plain: "[x@1]"},
+		{name: "tab after a nested list item's dash", in: "- -\tx\n", lib: "error: tab after a block indicator", plain: "[[x@1]@1]"},
+		{name: "tab after the blank after a dash", in: "a:\n  - \tb\n", lib: "error: tab after a block indicator", plain: "{a@1=[b@2]@2}"},
+		{name: "tab after a list item's dash in a map", in: "a:\n  -\tb\n  -\t'c'\n", lib: "error: tab after a block indicator", plain: `{a@1=[b@2 "c"@3]@2}`},
+		{name: "tab after an explicit key's '?'", in: "? \tx\n: y\n", lib: "error: tab after a block indicator", plain: "{x@1=y@2}"},
+		{name: "tab after an explicit value's ':'", in: "? a\n:\tx\n", lib: "error: tab after a block indicator", plain: "{a@1=x@2}"},
+		{name: "list after a tab after a dash", in: "-\t- x\n", lib: "error: tab after a block indicator", plain: "error: a block collection after a tab"},
+		{name: "map after a tab after a dash", in: "-\ta: x\n", lib: "error: tab after a block indicator", plain: "error: a block collection after a tab"},
+		{name: "tab and a comment after a dash", in: "- \t#c\n- x\n", lib: "error: tab after a block indicator", plain: "[@1 x@2]"},
+		{name: "tab after a block scalar header", in: "? |-\t\n  k\n: v\n", want: "{k@1=v@3}"},
+		// A tab after the spaces that indent the first node of a block.
+		{name: "tab before a value below its key", in: "a:\n  \tx\n", lib: "error: tab used for indentation", plain: "{a@1=x@2}"},
+		{name: "tab before a value at its key's column", in: "  b:\n  \ty\n", lib: "error: tab used for indentation", plain: "{b@1=y@2}"},
+		{name: "tab before a flow value below its key", in: "a:\n  \t[x,\n  y]\n", lib: "error: tab used for indentation", plain: "{a@1=[x@2 y@2]@2}"},
+		{name: "tab before a list below its key", in: "a:\n  \t- x\n", want: "error: tab used for indentation"},
+		{name: "tab and a space before a value", in: "a:\n  \t x\n", want: "error: tab used for indentation"},
+		{name: "tab before a line of a value", in: "a:\n  \tx\n  \ty\n", lib: "error: tab used for indentation", plain: "error: tab used for indentation"},
+		// A tab between a quoted key and its ':', and after it.
+		{name: "tab after a quoted key", in: "\"a\"\t: x\n'b' :\ty\n", want: "{a@1=x@1 b@2=y@2}"},
+		// A tab before a line of a plain scalar in a flow collection.
+		{name: "tab before a flow line at the map's column", in: "k: [a\n\tb]\n", lib: "error: tab in the indentation of a plain scalar's line", plain: "error: expected ',' or ']'"},
+		{name: "tab before a flow line deeper than the map", in: "k: [a\n \tb]\n", lib: "{k@1=[a b@1]@1}", plain: "error: expected ',' or ']'"},
+		{name: "tab before a flow line in a list item", in: "- [a\n\tb]\n", lib: "error: tab in the indentation of a plain scalar's line", plain: "error: expected ',' or ']'"},
+		{name: "tab line after a flow scalar", in: "k: [a\n\t\n]\n", lib: "error: tab in the indentation of a plain scalar's line", plain: "{k@1=[a@1]@1}"},
+		{name: "tab before a flow line after a comma", in: "k: [a,\n\tb]\n", want: "{k@1=[a@1 b@1]@1}"},
+		{name: "tab before a flow line after a ':'", in: "k: [a:\n\tb]\n", want: "{k@1=[{a@1=b@1}@1]@1}"},
+		// The simple-key limit counts bytes with LibYAML, as Pants does.
+		{name: "key of 1024 bytes", in: "[" + strings.Repeat("é", 512) + ": x]\n", want: "[{" + strings.Repeat("é", 512) + "@1=x@1}@1]"},
+		{name: "key of 1026 bytes", in: "[" + strings.Repeat("é", 513) + ": x]\n", lib: "error: within 1024 bytes", plain: "[{" + strings.Repeat("é", 513) + "@1=x@1}@1]"},
+	})
 }

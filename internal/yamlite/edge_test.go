@@ -185,10 +185,11 @@ func TestNestingLimit(t *testing.T) {
 // and took 15 s or more before.
 func TestLinearTime(t *testing.T) {
 	const n = 200_000
-	var keys, explicitKeys strings.Builder
+	var keys, explicitKeys, tabKeys strings.Builder
 	for i := range n {
 		fmt.Fprintf(&keys, "k%d: v, ", i)
 		fmt.Fprintf(&explicitKeys, "? k%d\n: v\n", i)
+		fmt.Fprintf(&tabKeys, "k%d: v\n \t\n", i)
 	}
 	for _, tc := range []struct{ name, in string }{
 		{"flow list over lines", "a: [\n" + strings.Repeat("  x12345,\n", n) + "  ]\n"},
@@ -201,6 +202,11 @@ func TestLinearTime(t *testing.T) {
 		{"quoted scalar over lines", "a: \"x\n" + strings.Repeat("  y12345\n", n) + "  \"\n"},
 		{"block scalar over lines", "a: |+\n" + strings.Repeat("  y12345\n\n", n)},
 		{"explicit keys", explicitKeys.String()},
+		// #166
+		{"map with a line of blanks and a tab after each entry", tabKeys.String()},
+		{"flow list with a line of blanks and a tab after each line", "a: [\n" + strings.Repeat("  x12345\n  \t\n  , y\n", n) + "  ]\n"},
+		{"block scalar with a line of blanks and a tab after each line", "a: |\n" + strings.Repeat("  y12345\n   \t\n", n)},
+		{"plain scalar with a line of blanks and a tab after it", "a: x\n" + strings.Repeat("  y12345\n", n) + strings.Repeat(" \t\n", n)},
 	} {
 		for _, o := range []Options{{}, {LibYAML: true}} {
 			t.Run(fmt.Sprintf("%s/%+v", tc.name, o), func(t *testing.T) {
