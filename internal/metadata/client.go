@@ -269,6 +269,15 @@ func (c *Client) init() {
 		if manual, _ := req.Context().Value(hopsKey{}).(bool); manual {
 			return http.ErrUseLastResponse
 		}
+		// net/http would send a Location's userinfo as Basic with the
+		// request it leads to: getOnce sends it as the tool does
+		// (locationCreds) (#151).
+		if req.URL.User != nil {
+			if l, ok := req.Context().Value(locationKey{}).(*locationCreds); ok && req.Response != nil {
+				l.add(req.URL, req.Response.Header.Get("Location"))
+			}
+			req.URL.User = nil
+		}
 		// Ivy over the JDK counts its redirects across the 401s it
 		// answers (jdkHop); other clients each request's own.
 		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
@@ -1308,6 +1317,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		return resp, hint, err
 	}
+	locations := &locationCreds{}
+	ctx = context.WithValue(ctx, locationKey{}, locations)
 	held := cred.held()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
@@ -1329,7 +1340,25 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// (GradleResolver.createRepository).
 	jdkNetrc := sc.netrc == "resolver" && !sc.mixed && c.settings.bazel != nil && c.settings.bazel.resolver == "maven" && !c.settings.bazel.before("7.1")
 	netrcAsked := jdkNetrc && !cred.sends() && resp.StatusCode == http.StatusUnauthorized
+	// A 401 that asks for Basic authentication, to a request that sent
+	// none, from the scheme, host and port a redirect's Location named
+	// with userinfo: Apache HttpClient answers with that userinfo, which
+	// wins over the repository's credentials for that host and port
+	// (observed with Maven 3.10.3 and Gradle 9.9.4) (#151).
+	var fromLocation server
+	located := false
+	if w.locationAfterBasic && resp.StatusCode == http.StatusUnauthorized && resp.Request != nil && resp.Request.Header.Get("Authorization") == "" {
+		fromLocation, located = locations.forURL(effectiveURL(resp, u))
+	}
 	switch {
+	case located && w.asksForBasic(resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2):
+		at := effectiveURL(resp, u)
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp, err = c.send(ctx, w, at, fromLocation); err != nil {
+			return nil, "", err
+		}
+		u, cred, note = at, fromLocation, ""
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
 		// credentials provider (HttpClient), with the entry for exactly the

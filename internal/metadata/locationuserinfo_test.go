@@ -70,9 +70,10 @@ func TestLocationUserinfoMasked(t *testing.T) {
 		sent     string
 		followed bool
 	}{
-		{"maven", "3.10.3", "/tok/", []string{"tokLoc140"}, "Basic " + basicOf("tokLoc140", ""), true},
-		{"maven", "3.10.3", "/pw/", []string{"pwLoc140"}, "Basic " + basicOf("userLoc140", "pwLoc140"), true},
-		{"gradle", "9.9.4", "/tok/", []string{"tokLoc140"}, "Basic " + basicOf("tokLoc140", ""), true},
+		// Maven and Gradle send it only after a 401 (#151).
+		{"maven", "3.10.3", "/tok/", []string{"tokLoc140"}, "", true},
+		{"maven", "3.10.3", "/pw/", []string{"pwLoc140"}, "", true},
+		{"gradle", "9.9.4", "/tok/", []string{"tokLoc140"}, "", true},
 		{"scala-cli", "1.20.0", "/tok/", []string{"tokLoc140"}, "", true},
 		{"mill", "1.4.1", "/pw/", []string{"pwLoc140"}, "", true},
 		// coursier does not follow it.

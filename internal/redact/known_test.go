@@ -25,10 +25,12 @@ func knownValues(t *testing.T, values ...string) {
 func TestCredentialsBasicCharsets(t *testing.T) {
 	knownValues(t)
 	Credentials("d\u00e9ployer", "p\u00e4ss\u20acw\u0085rd")
-	// A token as the user, without a password: Basic of "token:" (#52).
+	// A token as the user, without a password: Basic of "token:" (#52),
+	// and of "token:null", as Apache HttpClient sends a Location's (#151).
 	Credentials("t\u00f6ken-52", "")
 	for _, pair := range []string{
 		"t\u00f6ken-52:", "t\xf6ken-52:", "t?ken-52:",
+		"t\u00f6ken-52:null", "t\xf6ken-52:null", "t?ken-52:null",
 		"d\u00e9ployer:p\u00e4ss\u20acw\u0085rd",
 		"d\xe9ployer:p\xe4ss?w\x85rd",
 		"d\xe9ployer:p\xe4ss?w?rd",
