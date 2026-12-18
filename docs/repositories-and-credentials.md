@@ -4281,7 +4281,11 @@ jvmup keeps the same state for the run, and counts a request that it
 stops at its 15 s on a 429 as one JeKa gave up (observed with 0.11.79
 through a logging server: after a pom that got 429s to the end, its jar
 got one request, "HTTP 429 (1 attempt); the server has been
-rate-limiting requests in this run, not retried").
+rate-limiting requests in this run, not retried"). That state takes the
+place of jvmup's own bound, which asks a host once after a request to it
+used up its retries: a 5xx or a request that got no answer right after
+such a 429 still gets its 5 attempts. Before 0.11.76 jvmup's bound
+holds.
 
 The JeKa version is the build's `jeka.version` (of its `jeka.properties`,
 a parent's or `global.properties`, as the `jeka` launcher reads it); an

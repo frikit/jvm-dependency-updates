@@ -1013,7 +1013,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		}
 		// Counted apart from the failures: a 429 leaves attempt as it is.
 		if sends > 0 && b.late() {
-			giveUp()
+			if lastResp != nil && lastErr == nil && p.throttledHosts && lastResp.StatusCode == http.StatusTooManyRequests {
+				// As for the note below (#181).
+				r.setThrottled(u, true)
+			} else {
+				giveUp()
+			}
 			if lastErr != nil {
 				return nil, "", &retryError{lastErr, fmt.Sprintf(lateNote, sends)}
 			}
@@ -1218,12 +1223,15 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			note = fmt.Sprintf(" (jvmup stops retrying after %v; %s would wait longer)", maxRetryWait, p.tool)
 		}
 		if note != "" {
-			giveUp()
 			if p.throttledHosts && resp.StatusCode == http.StatusTooManyRequests {
 				// Also when jvmup stops before the tool's last attempt
 				// (its 15 s, where JeKa's 8 attempts wait over a minute):
-				// the request failed on a 429, as JeKa's would.
+				// the request failed on a 429, as JeKa's would. JeKa's own
+				// state of the host takes the place of jvmup's bound: a
+				// later 5xx or failure still gets its attempts (#181).
 				r.setThrottled(u, true)
+			} else {
+				giveUp()
 			}
 			return resp, hint + note, nil
 		}

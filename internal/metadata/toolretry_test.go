@@ -470,4 +470,29 @@ func TestJeKaThrottledHosts(t *testing.T) {
 			}
 		})
 	}
+	// Right after a request whose 429s went to the end, a 5xx and a
+	// failure still get their 5 attempts: JeKa's state of the host takes
+	// the place of jvmup's own bound, which stays for 0.11.75 (#181).
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{{"0.11.79", 5}, {"0.11.75", 1}} {
+		t.Run("a 503 after "+tc.version, func(t *testing.T) {
+			fakeRetryClock(t)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: tc.version})
+			for i, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+				a := fmt.Sprintf("b%d", i)
+				mu.Lock()
+				answers[a], asked[a] = status, 0
+				mu.Unlock()
+				_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/m2/"}, "g", a)
+				mu.Lock()
+				n := asked[a]
+				mu.Unlock()
+				if want := []int{5, tc.want}[i]; n != want || err == nil {
+					t.Errorf("step %d (%d): %d requests, error %v; want %d", i, status, n, err, want)
+				}
+			}
+		})
+	}
 }
