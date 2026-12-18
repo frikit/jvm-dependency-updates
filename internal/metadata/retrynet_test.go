@@ -678,3 +678,17 @@ func TestJDKResends(t *testing.T) {
 		})
 	}
 }
+
+// After a host used up its retries, the next request there is sent once:
+// neither sent again at once nor connected again (#139).
+func TestSentOnce(t *testing.T) {
+	p := &retryPolicy{attempts: 1}
+	jdkResends(p, nil)
+	one := p.sentOnce()
+	if one.immediate != 0 || one.connectAgain || p.immediate != 1 || !p.connectAgain {
+		t.Errorf("sent once %+v, policy %+v", one, p)
+	}
+	if plain := (&retryPolicy{attempts: 1}); plain.sentOnce() != plain {
+		t.Error("a policy without re-sends is copied")
+	}
+}

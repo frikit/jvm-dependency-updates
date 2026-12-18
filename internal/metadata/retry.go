@@ -567,6 +567,17 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// sentOnce is p for a request sent once, after an earlier one to the host
+// used up its retries: no re-send at once, no connect again (#139).
+func (p *retryPolicy) sentOnce() *retryPolicy {
+	if p.immediate == 0 && !p.connectAgain {
+		return p
+	}
+	one := *p
+	one.immediate, one.connectAgain = 0, false
+	return &one
+}
+
 // policyFor is the policy of the request whose context is ctx.
 func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	if ivy, _ := ctx.Value(repoIvyKey{}).(bool); ivy && r.noIvy {

@@ -488,10 +488,8 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// is sent once.
 	p := l.p
 	l.mu.Lock()
-	if l.once && p.immediate > 0 {
-		one := *p
-		one.immediate = 0
-		p = &one
+	if l.once {
+		p = p.sentOnce()
 	}
 	l.mu.Unlock()
 	return l.r.sendHop(req.Context(), p, l.b, func() (*http.Response, int, error) {
