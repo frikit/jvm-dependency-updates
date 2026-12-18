@@ -336,6 +336,30 @@ func TestMavenReadersUseTheBaseDir(t *testing.T) {
 	}
 }
 
+// Only the mvn and mvn.cmd of Maven 3.10 and later put the .mvn folder in
+// for ${MAVEN_PROJECTBASEDIR} in jvm.config; Maven 3.9.11 took
+// -Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml as written, and so do
+// the JAR-based wrapper's scripts (#179).
+func TestJVMConfigBaseDirVariable(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{".mvn/jvm.config": "-Da=${MAVEN_PROJECTBASEDIR}/x -Db=$MAVEN_PROJECTBASEDIR/y"})
+	for _, tc := range []struct {
+		version string
+		config  bool
+		a, b    string
+	}{
+		{"", false, root + "/x", root + "/y"},
+		{"3.10.0", false, root + "/x", root + "/y"},
+		{"3.9.11", false, "${MAVEN_PROJECTBASEDIR}/x", "$MAVEN_PROJECTBASEDIR/y"},
+		{"3.10.3", true, "${MAVEN_PROJECTBASEDIR}/x", "$MAVEN_PROJECTBASEDIR/y"},
+	} {
+		env := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, version: tc.version, config: tc.config, script: filepath.Join(root, "mvnw")}
+		if got := readMavenInvocation(root, env).JVMProperties; got["a"] != tc.a || got["b"] != tc.b {
+			t.Errorf("Maven %q, JAR-based %v: %q", tc.version, tc.config, got)
+		}
+	}
+}
+
 // forBuild keeps the wrapper script the build runs: a JAR-based one decides
 // the .mvn folder (#179).
 func TestForBuildBaseDirOfJARWrapper(t *testing.T) {
@@ -403,9 +427,32 @@ func TestUnreadableMavenConfigReadsNoSettings(t *testing.T) {
 	}) {
 		t.Errorf("settings %+v, %v, warnings %q", st.Servers, err, st.warnings)
 	}
-	// Maven 3.2.5 reads no .mvn folder, and goes on.
+	// Maven 3.2.5 reads no .mvn folder, and goes on, without a warning.
 	opts.ToolVersion = "3.2.5"
 	if got := send(); got == "" {
 		t.Error("Maven 3.2.5: no credentials")
+	}
+	if st, err := readSettings(opts); err != nil || slices.ContainsFunc(st.warnings, func(w string) bool { return strings.HasPrefix(w, config) }) {
+		t.Errorf("Maven 3.2.5: %v, warnings %q", err, st.warnings)
+	}
+}
+
+// The JAR-based wrapper names the distribution folder by java.net.URI's
+// hashCode (values from Java 21's URI; 86516310 is where a real run of
+// maven-wrapper 3.3.2 unpacked 3.9.11) (#179).
+func TestURIHash(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.zip": "86516310",
+		"https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip":   "33b4b2b4",
+		"HTTPS://User:p%41@Repo.Example:8443/a%2fb/apache-maven-3.9.9-bin.zip?x=%7e#Frag":                       "cf910752",
+		"https://[::1]/m/apache-maven-3.9.9-bin.zip":                                                            "7a1b36cf",
+		"https://repo.example/a/apache-maven-3.9.9-bin.zip?":                                                    "145ca6ea",
+		"file:///tmp/apache-maven-3.9.9-bin.zip":                                                                "7cd73c20",
+		"https://repo.example/é/apache-maven-3.9.9-bin.zip":                                                     "522109b0",
+		"not a url": "",
+	} {
+		if got := uriHash(in); got != want {
+			t.Errorf("%s: got %q, want %q", in, got, want)
+		}
 	}
 }

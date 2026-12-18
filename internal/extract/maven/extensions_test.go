@@ -51,7 +51,7 @@ func TestCoreExtensions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
 			writeTree(t, tmp, tc.files)
-			deps, warning, err := coreExtensions(filepath.Join(tmp, filepath.FromSlash(tc.dir)), tc.version)
+			deps, warning, err := coreExtensions(filepath.Join(tmp, filepath.FromSlash(tc.dir)), "", tc.version)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,8 +72,18 @@ func TestCoreExtensions(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	writeTree(t, tmp, map[string]string{".mvn/extensions.xml": "<extensions><extension>"})
-	if _, _, err := coreExtensions(tmp, ""); err == nil {
+	if _, _, err := coreExtensions(tmp, "", ""); err == nil {
 		t.Error("invalid extensions.xml: no error")
+	}
+	// The .mvn folder Maven reads, when known, wins over the nearest one:
+	// a JAR-based ../mvnw or MAVEN_BASEDIR reads the parent's (#179).
+	tmp = t.TempDir()
+	writeTree(t, tmp, map[string]string{".mvn/extensions.xml": extensionsXML, "app/.mvn/maven.config": "-B"})
+	if deps, _, err := coreExtensions(filepath.Join(tmp, "app"), tmp, ""); err != nil || len(deps) != 3 {
+		t.Errorf("base folder: %+v, %v", deps, err)
+	}
+	if deps, _, err := coreExtensions(tmp, filepath.Join(tmp, "app"), ""); err != nil || len(deps) != 0 {
+		t.Errorf("base folder without extensions.xml: %+v, %v", deps, err)
 	}
 }
 
@@ -86,7 +96,7 @@ func TestCoreExtensionsOfOldMaven(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			root := t.TempDir()
 			writeTree(t, root, map[string]string{"pom.xml": pom, ".mvn/extensions.xml": extensionsXML})
-			effective, err := readProject(root, version, strings.NewReader(effectiveXML(pom)))
+			effective, err := readProject(root, "", version, strings.NewReader(effectiveXML(pom)))
 			if err != nil {
 				t.Fatal(err)
 			}

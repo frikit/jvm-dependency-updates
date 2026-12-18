@@ -176,7 +176,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// script was one that evals.
 		unmasked = metadata.MavenUnmaskedSecrets(root, ran, launcher)
 	}
-	p, err := readProject(root, ran, bytes.NewReader(data))
+	p, err := readProject(root, metadata.MavenBaseDir(root, launcher), ran, bytes.NewReader(data))
 	if err != nil {
 		return nil, withWarnings(fmt.Errorf("read Maven reactor %s: %w", root, err), unlogged())
 	}

@@ -652,12 +652,12 @@ func mavenBaseDir(dir string) string {
 // (millConfig), which may be its root build file, except that Mill 1.0
 // takes an option file it cannot read as empty; one it does not reach
 // gives no warning. Maven's are those of the .mvn folder it reads
-// (base, mavenEnv.baseDir; "" for the nearest at or above dir,
-// mavenBaseDir), also a parent's. A file whose existence cannot be told
+// (env.baseDir), also a parent's; a Maven before 3.3.1 reads none, and
+// gives none. A file whose existence cannot be told
 // (its folder cannot be searched) is not there for these launchers either.
 // Maven reads no settings when it stops on .mvn/maven.config, and jvmup
 // then reads none either (readSettings) (#179).
-func optionFileWarnings(tool, dir string, getenv func(string) string, base string) []string {
+func optionFileWarnings(tool, dir string, getenv func(string) string, env mavenEnv) []string {
 	if dir == "" {
 		return nil
 	}
@@ -684,11 +684,13 @@ func optionFileWarnings(tool, dir string, getenv func(string) string, base strin
 		}
 		return out
 	}
-	switch {
-	case tool != "maven":
-		base = dir
-	case base == "":
-		base = mavenBaseDir(dir)
+	base := dir
+	if tool == "maven" {
+		if !readsMvnDir(env.version) {
+			// Maven 3.2.5 reads no .mvn folder.
+			return nil
+		}
+		base = env.baseDir(dir)
 	}
 	for _, f := range projectOptionFiles {
 		if f.tool != tool {

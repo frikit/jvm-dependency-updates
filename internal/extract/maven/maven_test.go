@@ -260,7 +260,7 @@ func TestProjectVersionSuppliedByMaven(t *testing.T) {
 <groupId>demo</groupId><artifactId>sample</artifactId><version>${revision}</version>
 </project>`, 0600)
 	effective := `<project><groupId>demo</groupId><artifactId>sample</artifactId><version>1.7</version></project>`
-	p, err := readProject(root, "", strings.NewReader(effective))
+	p, err := readProject(root, "", "", strings.NewReader(effective))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestManagementInProjectWithExternalParent(t *testing.T) {
 <dependency><groupId>g</groupId><artifactId>from-nested-bom</artifactId><version>4</version> <!-- g:nested-bom:4, line 20 --></dependency>
 </dependencies></project>`
 	writeFile(t, filepath.Join(root, "pom.xml"), raw, 0600)
-	p, err := readProject(root, "", strings.NewReader(eff))
+	p, err := readProject(root, "", "", strings.NewReader(eff))
 	if err != nil {
 		t.Fatal(err)
 	}

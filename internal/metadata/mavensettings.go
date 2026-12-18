@@ -1005,12 +1005,19 @@ func javaReadsJDKOptions(javaVersion string) bool {
 }
 
 // mavenBaseOf is the folder whose .mvn the Maven that runs the build opts
-// describe reads (mavenEnv.baseDir), "" without a project folder.
+// describe reads (MavenBaseDir).
 func mavenBaseOf(opts Options) string {
-	if opts.ProjectDir == "" {
+	return MavenBaseDir(opts.ProjectDir, launcherOf(opts))
+}
+
+// MavenBaseDir is the folder whose .mvn (maven.config, jvm.config,
+// extensions.xml) the Maven that runs the build in dir reads, run as l
+// says (mavenEnv.baseDir), "" without dir.
+func MavenBaseDir(dir string, l MavenLauncher) string {
+	if dir == "" {
 		return ""
 	}
-	return defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts)).baseDir(opts.ProjectDir)
+	return defaultMavenEnv.forBuild(dir, l).baseDir(dir)
 }
 
 // MavenSettings says which settings files Maven uses for a build and how
@@ -1479,11 +1486,13 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 // mvnw.cmd; observed with Maven 3.9.9, also under that wrapper from a
 // module) (#97).
 func (e mavenEnv) baseDir(dir string) string {
-	if v := e.getenv("MAVEN_BASEDIR"); v != "" {
-		if !filepath.IsAbs(v) && dir != "" {
-			v = filepath.Join(dir, v)
+	if e.getenv != nil {
+		if v := e.getenv("MAVEN_BASEDIR"); v != "" {
+			if !filepath.IsAbs(v) && dir != "" {
+				v = filepath.Join(dir, v)
+			}
+			return filepath.Clean(v)
 		}
-		return filepath.Clean(v)
 	}
 	start := dir
 	if e.script != "" && e.goos != "windows" {
@@ -1882,36 +1891,56 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 	}
 	dists := filepath.Join(cache, "wrapper", "dists")
 	// The folder the wrapper itself unpacks to comes first: the JAR-based
-	// wrapper hashes the URL as java.util.Properties reads it, the
-	// only-script mvnw the line as written, escapes and all (checked with
-	// maven-wrapper 3.3.2: with distributionUrl=https\://… it runs the
-	// distribution in the folder of that text's hash only) (#179).
-	own := wrapperHashes(dist)
-	if !env.config && env.goos != "windows" {
-		if raw := shellDistributionURL(data); raw != "" {
-			own = []string{byteHash(raw)}
+	// wrapper names it by java.net.URI's hash of the URL as
+	// java.util.Properties reads it (uriHash), the only-script mvnw by the
+	// hash of the line as written, escapes and all (checked with
+	// maven-wrapper 3.3.2: with distributionUrl=https\://… the only-script
+	// mvnw runs the distribution in the folder of that text's hash only, and
+	// the JAR-based one the folder it unpacked the unescaped URL to) (#179).
+	var own []string
+	switch {
+	case env.config:
+		if h := uriHash(dist); h != "" {
+			own = []string{h}
 		}
+	case env.goos != "windows":
+		raw := shellDistributionURL(data)
+		if raw == "" {
+			// The script stops: "cannot read distributionUrl property".
+			return ""
+		}
+		own = []string{byteHash(raw)}
+	default:
+		// The only-script mvnw.cmd names it by an MD5 sum, which is not
+		// computed here.
+		own = wrapperHashes(dist)
 	}
-	// Wrapper 3.3 unpacks to <name>/<hash>/; older ones to <name>-bin/<hash>/<name>/.
-	// The folders are listed by name, in name order: the cache's path, or
-	// the distribution's name, may hold characters that filepath.Glob
-	// reads as a pattern (a MAVEN_USER_HOME with [), which made it find
-	// none. A folder that cannot be listed is looked in by the wrapper's
-	// own name alone.
-	for _, layout := range []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}} {
-		if layout.dist == "." || layout.dist == ".." {
-			continue
-		}
-		entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
-		hashes := slices.Clone(own)
-		for _, e := range entries {
-			if !slices.Contains(hashes, e.Name()) {
-				hashes = append(hashes, e.Name())
+	// The script-only wrapper 3.3 unpacks to <name>/<hash>/; the JAR-based
+	// one (and older ones) to <name>-bin/<hash>/<name>/ (seen with 3.3.2).
+	// The wrapper's own folder is tried in both first, then the folders
+	// listed by name, in name order: the cache's path, or the
+	// distribution's name, may hold characters that filepath.Glob reads as
+	// a pattern (a MAVEN_USER_HOME with [), which made it find none. A
+	// folder that cannot be listed is looked in by the wrapper's own name
+	// alone.
+	layouts := []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}}
+	for _, listed := range []bool{false, true} {
+		for _, layout := range layouts {
+			if layout.dist == "." || layout.dist == ".." {
+				continue
 			}
-		}
-		for _, h := range hashes {
-			if conf := filepath.Join(dists, layout.dist, h, layout.inner, "conf", "settings.xml"); isFile(conf) {
-				return conf
+			hashes := own
+			if listed {
+				hashes = nil
+				entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
+				for _, e := range entries {
+					hashes = append(hashes, e.Name())
+				}
+			}
+			for _, h := range hashes {
+				if conf := filepath.Join(dists, layout.dist, h, layout.inner, "conf", "settings.xml"); isFile(conf) {
+					return conf
+				}
 			}
 		}
 	}

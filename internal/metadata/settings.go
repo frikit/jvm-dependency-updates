@@ -615,7 +615,7 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	mavenEnv := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
 	mavenEnv.version = opts.ToolVersion
-	s.warnings = append(s.warnings, optionFileWarnings(opts.Tool, opts.ProjectDir, os.Getenv, mavenEnv.baseDir(opts.ProjectDir))...)
+	s.warnings = append(s.warnings, optionFileWarnings(opts.Tool, opts.ProjectDir, os.Getenv, mavenEnv)...)
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
 	s.warnings = append(s.warnings, files.warnings...)
 	// The global settings are those of the Maven that ran the build, which
@@ -641,12 +641,13 @@ func readSettings(opts Options) (s settings, err error) {
 		}
 	}
 	switch {
+	case effOK:
+		// Maven ran, and read what its effective settings hold.
+		s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = eff.Servers, eff.Mirrors, eff.Proxies, eff.Profiles, eff.ActiveProfiles
 	case files.unreadable != "":
 		// Maven stops on its .mvn/maven.config before it reads any
 		// settings: jvmup reads none either, and sends none of their
 		// credentials (optionFileWarnings names the file) (#179).
-	case effOK:
-		s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = eff.Servers, eff.Mirrors, eff.Proxies, eff.Profiles, eff.ActiveProfiles
 	default:
 		if err := s.readMavenFiles(files, home); err != nil {
 			return s, err

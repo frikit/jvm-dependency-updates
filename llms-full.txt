@@ -2299,12 +2299,17 @@ files, as Maven reads them:
   installation that `--command` names, when it is `bin/mvn` of one.
   Otherwise (`mvnw` runs the build, or `jvmup check --model` without
   `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
-  `MAVEN_USER_HOME`; the folder the wrapper itself unpacks to, named by
-  the hash of `distributionUrl`, first, and when the distribution's folder
-  there cannot be listed, that one alone: the JAR-based wrapper hashes the
-  URL as a properties file reads it, the script-only `mvnw` hashes the line
-  as written, escapes such as `https\://` and all, as maven-wrapper 3.3.2
-  does; when that is not there either, or
+  `MAVEN_USER_HOME`; the folder the wrapper itself unpacks to first, and
+  when the distribution's folder there cannot be listed, that one alone.
+  As maven-wrapper 3.3.2 names it, the JAR-based wrapper unpacks to
+  `apache-maven-<version>-bin/<hash>/apache-maven-<version>`, the hash
+  `java.net.URI`'s of the URL as a properties file reads it, and the
+  script-only `mvnw` to `apache-maven-<version>/<hash>`, the hash that of
+  the line as written, escapes such as `https\://` and all; a script-only
+  `mvnw` that reads no `distributionUrl` line (one without a line feed
+  after it) stops, so none is found. The script-only `mvnw.cmd` names the
+  folder by an MD5 sum, which jvmup does not compute. When that is not
+  there either, or
   `maven-wrapper.properties`, or its `.mvn/wrapper` folder, cannot be
   read, the report warns that jvmup reads no global settings for the
   build: the wrapper stops then, so the `mvn` on `PATH` never runs it)
@@ -2685,21 +2690,27 @@ export` and the JSON report do not print them on stderr a second time.
 
 #### Which `.mvn` folder
 
-Maven reads `.mvn/maven.config` and `.mvn/jvm.config` from one folder,
-`MAVEN_PROJECTBASEDIR`, and jvmup reads the same one for every reader
-(settings files, `settings.security`, proxies and resolver options, the
-static fallback's properties, the masked values and the warnings): the
+Maven reads `.mvn/maven.config`, `.mvn/jvm.config` and
+`.mvn/extensions.xml` from one folder, `MAVEN_PROJECTBASEDIR`, and jvmup
+reads the same one for every reader (settings files, `settings.security`,
+proxies and resolver options, the static fallback's properties, the core
+extensions, the masked values and the warnings): the
 nearest folder that has a `.mvn`, from the folder Maven runs in up to the
 file system root, so a module run alone reads its parent's when it has
 none of its own (as `bin/mvn` and `mvnw.cmd` find it); for the `mvnw` of a
 JAR-based wrapper, from the script's own folder up (so `../mvnw` run from a
 module with a `.mvn` of its own reads the parent's); `MAVEN_BASEDIR` wins
-in all of them. `bin/mvn` puts that folder in for `${MAVEN_PROJECTBASEDIR}`
-in `jvm.config`.
-Checked with Maven 3.10.3 and both script types of maven-wrapper 3.3.2,
-run from a module (`-X` names the settings read, and `mvn
---encrypt-password` the `settings.security` of the parent's
-`jvm.config`).
+in all of them. `mvn` and `mvn.cmd` of Maven 3.10 and later put that
+folder in for `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` in
+`jvm.config`, and jvmup does the same; earlier Mavens and the JAR-based
+wrapper's scripts leave them as written (Maven 3.9.11 looked for the
+file `${MAVEN_PROJECTBASEDIR}/sec.xml`), and so does jvmup.
+Checked with Maven 3.9.11 and 3.10.3 and both script types of
+maven-wrapper 3.3.2, run from a module (`-X` names the settings read, and
+`mvn --encrypt-password` the `settings.security` of the parent's
+`jvm.config`); the `mvn.cmd` and `mvnw.cmd` rules are read from the
+scripts. With a Maven before 3.3.1, which reads no `.mvn` folder, an
+unreadable file there gives no warning.
 
 #### How `.mvn/maven.config` is read
 

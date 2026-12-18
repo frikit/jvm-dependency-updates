@@ -27,11 +27,11 @@ func FuzzReadProject(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, effective string) {
-		p, err := readProject(root, "", strings.NewReader(effective))
+		p, err := readProject(root, "", "", strings.NewReader(effective))
 		if err != nil {
 			return
 		}
-		again, err := readProject(root, "", strings.NewReader(effective))
+		again, err := readProject(root, "", "", strings.NewReader(effective))
 		if err != nil {
 			t.Fatalf("second read failed: %v", err)
 		}
@@ -59,7 +59,7 @@ func TestReadProjectMalformed(t *testing.T) {
 		"<project><build><plugins><plugin><dependencies><dependency></x>",
 		"<projects><project></projects>",
 	} {
-		if p, err := readProject(root, "", strings.NewReader(in)); err == nil {
+		if p, err := readProject(root, "", "", strings.NewReader(in)); err == nil {
 			t.Errorf("%q: no error, got %+v", in, p)
 		}
 	}

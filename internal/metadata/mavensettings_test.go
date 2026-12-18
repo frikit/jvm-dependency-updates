@@ -323,36 +323,39 @@ func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
 	}
 	dir, home := t.TempDir(), t.TempDir()
 	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
-	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
-	t.Cleanup(func() { os.Chmod(folder, 0o755) })
-	// The JAR-based wrapper hashes the URL as java.util.Properties reads
-	// it (3477a4f1); the only-script mvnw hashes the line as written,
-	// https\://… (e2b92a57; checked with maven-wrapper 3.3.2: it runs the
-	// distribution in that folder only) (#179).
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	// The JAR-based wrapper unpacks to apache-maven-3.9.9-bin/<hash>/apache-maven-3.9.9,
+	// the hash java.net.URI's of the URL as java.util.Properties reads it
+	// (33b4b2b4); the only-script mvnw to apache-maven-3.9.9/<hash>, the
+	// hash that of the line as written, https\\://… (e2b92a57). Checked with
+	// maven-wrapper 3.3.2: each runs the distribution in its own folder
+	// only; before, jvmup looked for 3477a4f1, which neither uses (#179).
 	for _, tc := range []struct {
-		config      bool
-		hash, other string
-	}{{true, "3477a4f1", "e2b92a57"}, {false, "e2b92a57", "3477a4f1"}} {
-		os.Chmod(folder, 0o755)
-		os.RemoveAll(folder)
-		writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/" + tc.hash + "/conf/settings.xml": "<settings/>"})
-		if err := os.Chmod(folder, 0o100); err != nil {
-			t.Fatal(err)
-		}
+		config            bool
+		dist, inner, hash string
+		others            []string
+	}{
+		{true, "apache-maven-3.9.9-bin", "apache-maven-3.9.9", "33b4b2b4", []string{"e2b92a57", "3477a4f1"}},
+		{false, "apache-maven-3.9.9", "", "e2b92a57", []string{"33b4b2b4", "3477a4f1"}},
+	} {
+		folder := filepath.Join(dists, tc.dist)
+		t.Cleanup(func() { os.Chmod(folder, 0o755) })
 		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: tc.config}
-		if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, tc.hash, "conf", "settings.xml"); got != want {
-			t.Errorf("JAR-based %v: got %q, want %q", tc.config, got, want)
-		}
-		// The folder of the other wrapper type's hash is not one this
-		// wrapper runs.
-		os.Chmod(folder, 0o755)
-		os.RemoveAll(folder)
-		writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/" + tc.other + "/conf/settings.xml": "<settings/>"})
-		if err := os.Chmod(folder, 0o100); err != nil {
-			t.Fatal(err)
-		}
-		if got := wrapperGlobalSettings(dir, home, env); got != "" {
-			t.Errorf("JAR-based %v: the other type's folder %q", tc.config, got)
+		for _, h := range append([]string{tc.hash}, tc.others...) {
+			os.Chmod(folder, 0o755)
+			os.RemoveAll(folder)
+			conf := filepath.Join(folder, h, tc.inner, "conf", "settings.xml")
+			writeFiles(t, "/", map[string]string{strings.TrimPrefix(filepath.ToSlash(conf), "/"): "<settings/>"})
+			if err := os.Chmod(folder, 0o100); err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if h == tc.hash {
+				want = conf
+			}
+			if got := wrapperGlobalSettings(dir, home, env); got != want {
+				t.Errorf("JAR-based %v, folder %s: got %q, want %q", tc.config, h, got, want)
+			}
 		}
 	}
 }
@@ -363,14 +366,27 @@ func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
 	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
 	writeFiles(t, home, map[string]string{
-		".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>",
-		".m2/wrapper/dists/apache-maven-3.9.9/e2b92a57/conf/settings.xml": "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml":                        "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9/e2b92a57/conf/settings.xml":                        "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/00000000/apache-maven-3.9.9/conf/settings.xml": "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/33b4b2b4/apache-maven-3.9.9/conf/settings.xml": "<settings/>",
 	})
-	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
-	for config, hash := range map[bool]string{true: "3477a4f1", false: "e2b92a57"} {
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	jar := filepath.Join(dists, "apache-maven-3.9.9-bin", "33b4b2b4", "apache-maven-3.9.9", "conf", "settings.xml")
+	script := filepath.Join(dists, "apache-maven-3.9.9", "e2b92a57", "conf", "settings.xml")
+	for config, want := range map[bool]string{true: jar, false: script} {
 		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
-		if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, hash, "conf", "settings.xml"); got != want {
+		if got := wrapperGlobalSettings(dir, home, env); got != want {
 			t.Errorf("JAR-based %v: got %q, want %q", config, got, want)
+		}
+	}
+	// Without a line feed after it, the script-only mvnw does not read the
+	// line, and stops; the JAR-based wrapper reads it.
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"})
+	for config, want := range map[bool]string{true: jar, false: ""} {
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
+		if got := wrapperGlobalSettings(dir, home, env); got != want {
+			t.Errorf("no line feed, JAR-based %v: got %q, want %q", config, got, want)
 		}
 	}
 }

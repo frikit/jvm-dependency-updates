@@ -131,7 +131,10 @@ type modulePOM struct {
 	props          properties
 }
 
-func readProject(root, known string, r io.Reader) (*model.Project, error) {
+// readProject reads the effective POM Maven wrote for the build in root.
+// base is the folder whose .mvn that Maven reads (metadata.MavenBaseDir),
+// "" for the nearest at or above root; known its version, "" if not known.
+func readProject(root, base, known string, r io.Reader) (*model.Project, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
@@ -220,7 +223,7 @@ func readProject(root, known string, r io.Reader) (*model.Project, error) {
 		project.Modules[0].Dependencies = append(project.Modules[0].Dependencies, *wrapper)
 	}
 	project.ToolVersion = first(known, mavenVersion(data, runningWrapper(root, wrapper)))
-	extensions, warning, err := coreExtensions(root, project.ToolVersion)
+	extensions, warning, err := coreExtensions(root, base, project.ToolVersion)
 	if err != nil {
 		return nil, err
 	}
