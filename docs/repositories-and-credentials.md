@@ -1137,9 +1137,10 @@ nothing:
   the library dependencies of a project that resolves through such a
   repository: they are unchecked with the reason, for example `Gradle
   cannot resolve the dependencies of this project through repository
-  corp: its authentication { } has an HttpHeaderAuthentication and it has
-  no credentials; give it HttpHeaderCredentials and remove the user
-  information from its URL, or remove the HttpHeaderAuthentication`. Its
+  corp: its authentication { } needs credentials and it has none; give it
+  the credentials its authentication { } takes, or remove the
+  authentication { }`; `JVMUP_REPO_<ID>_*` does not change that, as
+  Gradle would fail all the same. Its
   plugins and buildscript classpath resolve through repositories of their
   own while Gradle configures the build, where such a repository fails the
   export itself. The kind of `credentials(PasswordCredentials)` and

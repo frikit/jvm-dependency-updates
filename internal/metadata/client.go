@@ -1684,7 +1684,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			at := effectiveURL(resp, u)
 			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) {
 				if hops == 0 {
-					if resp.StatusCode == http.StatusUnauthorized && cred.sends() {
+					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
 						note = notAskedNote(cred, challenges, c.wire.tool)
 					}
 					cred = server{}

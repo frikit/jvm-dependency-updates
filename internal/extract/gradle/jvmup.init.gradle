@@ -715,7 +715,10 @@ def repositoryCredentials(handlers, providers, problems, masked) {
                     // user information in the URL too (observed with Gradle
                     // 8.5 and 9.9.4: no credentials, or a username and
                     // password, next to an HttpHeaderAuthentication).
+                    // The values of credentials a failure replaces are
+                    // masked all the same.
                     def problem = authenticationProblem(repo)
+                    if (problem && credentials?.username) masked << [username: credentials.username, password: credentials.password]
                     if (problem) credentials = [fails: problem, schemes: authenticationSchemes(repo)]
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
                 } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {

@@ -1002,13 +1002,15 @@ func TestIntegrationConfigurationFailureMasked(t *testing.T) {
 // its repositories, set in the build or by credentials(HttpHeaderCredentials)
 // and credentials(AwsCredentials) from Gradle properties, and the password
 // of an Ivy repository and of a Maven repository with an
-// HttpHeaderAuthentication (#119): none is in the -v log, the error or the model,
+// HttpHeaderAuthentication (#119), of one whose authentication { } Gradle
+// refuses and of one with a DigestAuthentication alone (#147): none is in
+// the -v log, the error or the model,
 // whether the build succeeds or fails while Gradle configures it (#61).
 func TestIntegrationOtherCredentialsMasked(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119"}
+	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119", "pw-twice-147", "pw-digest-147"}
 	build := `repositories {
   maven { name = 'fixHdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials) { name = 'Authorization'; value = 'Bearer fixed-header-61a' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'fixAws'; url = 's3://bucket.example/m'; credentials(AwsCredentials) { accessKey = 'AKIAEXAMPLE'; secretKey = 'fixed-aws-61b'; sessionToken = 'fixed-session-61c' } }
@@ -1016,6 +1018,8 @@ func TestIntegrationOtherCredentialsMasked(t *testing.T) {
   ivy { name = 'ivyPw'; url = 'https://repo.example/ivy'; credentials { username = 'ivyuser'; password = 'ivy-password-61e' } }
   maven { name = 'pwHdr'; url = 'https://repo.example/ph'; credentials { username = 'phuser'; password = 'pw-with-header-119' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'propAws'; url = 's3://bucket.example/p'; credentials(AwsCredentials) }
+  maven { name = 'twice'; url = 'https://repo.example/t'; credentials { username = 'twuser'; password = 'pw-twice-147' }; authentication { basic(BasicAuthentication); basic2(BasicAuthentication) } }
+  maven { name = 'digest'; url = 'https://repo.example/d'; credentials { username = 'dguser'; password = 'pw-digest-147' }; authentication { digest(DigestAuthentication) } }
 }
 println "printed ` + strings.Join(secrets, " ") + `"
 if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + strings.Join(secrets, " ") + `")
@@ -1055,7 +1059,7 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 					t.Errorf("%s is in the output:\n%s", s, text)
 				}
 			}
-			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** ***") {
+			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** *** *** ***") {
 				t.Errorf("log %q", log.String())
 			}
 		})
