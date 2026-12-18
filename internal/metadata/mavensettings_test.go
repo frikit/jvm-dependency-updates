@@ -550,12 +550,12 @@ func TestEvalArgsFields(t *testing.T) {
 		{`-Dx="$E" "a$"`, []string{"-Dx=", "a$"}},
 		{`x\ y "q\"r"`, []string{"x y", `q"r`}},
 	} {
-		args, bad := evalArgs(tc.in, get, t.TempDir())
+		args, bad := evalArgs(tc.in, envVars(get), t.TempDir())
 		var got []string
 		for _, a := range args {
 			got = append(got, a.value)
 		}
-		if !slices.Equal(got, tc.want) || bad != "" {
+		if !slices.Equal(got, tc.want) || bad.text != "" {
 			t.Errorf("%s: %q (bad %q), want %q", tc.in, got, bad, tc.want)
 		}
 	}
@@ -591,7 +591,7 @@ func TestEvalMavenArgsShell(t *testing.T) {
 		{name: "in a URL with a password", args: `-Drepo=https://u:s3cret-74@repo.example.com/${session.topDirectory} -s conf/ci.xml`, user: "conf/ci.xml",
 			rest: []string{`-Drepo=https://u:s3cret-74@repo.example.com/${session.topDirectory}`}, bad: `${session.topDirectory}`},
 		{name: "quoted, escaped or a shell expansion", args: `-Da='${session.topDirectory}' -Db=\${a.b} -Dc=${X:-d} -s conf/ci.xml`, user: "conf/ci.xml",
-			rest: []string{shellQuote("-Da=${session.topDirectory}"), shellQuote("-Db=${a.b}"), "-Dc=${X:-d}"}},
+			rest: []string{shellQuote("-Da=${session.topDirectory}"), shellQuote("-Db=${a.b}"), shellQuote("-Dc=d")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFiles(t, home, map[string]string{".mavenrc": tc.rc})

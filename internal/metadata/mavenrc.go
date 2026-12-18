@@ -889,12 +889,14 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 // mavenrcShellOf is getenv with every variable the rc files of the mvn
 // script at script set, also those they do not export: the script sources
 // them, so its own shell, and an eval in it, sees them all (#132).
-func mavenrcShellOf(getenv func(string) string, goos, script string) func(string) string {
-	return func(name string) string {
+// lookup tells a variable of the environment set empty from one not set
+// (#144).
+func mavenrcShellOf(getenv func(string) string, lookup func(string) (string, bool), goos, script string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
 		if v, ok := readMavenrcOf(getenv, goos, script).vars[name]; ok {
-			return v
+			return v, true
 		}
-		return getenv(name)
+		return lookup(name)
 	}
 }
 

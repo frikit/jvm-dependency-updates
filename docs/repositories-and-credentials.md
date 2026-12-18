@@ -532,24 +532,39 @@ matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
 The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
 `eval`: the shell reads it as a command line, quotes and backslashes
-removed, `$NAME` and `${NAME}` replaced, an unquoted expansion split at
+removed, a leading `~` or `~/` replaced by `HOME`, `$NAME` and `${NAME}`
+replaced, also with the operators every `sh` reads (`${NAME:-word}`,
+`${NAME-word}`, `:=` and `=`, which also set it for later words, `:+` and
+`+`, `${#NAME}`, and `#`, `##`, `%` and `%%`, which remove a matching
+prefix or suffix; the word is expanded only when it is used), `$?` (0)
+and `$!` (empty), an unquoted expansion split at
 white space, and file name patterns expanded, where only an unquoted `*`,
 `?` or `[` makes one (`"$HOME"/conf/*.xml` is a pattern,
 `conf/"*".xml` and `"$P"` are not), and `[!...]` matches what the class
 does not hold, as in every unquoted `MAVEN_ARGS` above. The variables are those of the
 script's own shell: the environment, every variable the rc files set,
 also one they do not export (`CONF=/etc/maven` followed by
-`MAVEN_ARGS='-s $CONF/settings.xml'`), and the script's
-`MAVEN_PROJECTBASEDIR` and `MAVEN_HOME` (the installation that runs, or
-that of the `mvn` on `PATH`, its links followed). A password-like `-D`
+`MAVEN_ARGS='-s $CONF/settings.xml'`), and the variables the script
+sets after reading them: `MAVEN_PROJECTBASEDIR`, `MAVEN_HOME` (the
+installation that runs, or that of the `mvn` on `PATH`, its links
+followed), `CLASSWORLDS_CONF`, `LAUNCHER_JAR`, `JAVACMD` (from
+`JAVA_HOME`, else the `java` on `PATH`), `LAUNCHER_CLASS`,
+`MAVEN_MAIN_CLASS`, `cygwin`, `mingw`, and `MAVEN_OPTS` with the space
+the script adds when there is no `.mvn/jvm.config`. A password-like `-D`
 value that the `eval` gives `MAVEN_ARGS` is masked in the output. jvmup does the same, keeping a
-word with command substitution or another expansion as written. A
+word it cannot evaluate as written, whole, up to where the shell ends it:
+one with command substitution, a positional parameter (`$1`, `$@`, `$#`:
+the arguments jvmup runs Maven with, which differ between its runs and
+hold the `-s` read from `MAVEN_ARGS` itself), `MAVEN_OPTS` with a
+`.mvn/jvm.config`, or a form only some shells read (`${NAME:1:2}`). A
 `${...}` that is no shell expansion, such as Maven's
 `${session.topDirectory}` unquoted or in double quotes, makes the shell
-stop with "bad substitution" before Maven starts; jvmup warns, naming the
-`${...}` alone, and reads the argument as written (write it in single quotes, or as `\${...}`)
-(observed with the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a
-`java` that printed its arguments).
+stop with "bad substitution" before Maven starts, and so does
+`${NAME:?word}` (or `${NAME?word}`) when `NAME` is not set (or empty);
+jvmup warns, naming the `${...}` alone, and reads the argument as written
+(write a Maven `${...}` in single quotes, or as `\${...}`) (observed with
+the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a `java` that
+printed its arguments, the operators under macOS's `sh` and `dash`).
 
 #### How `.mvn/maven.config` is read
 
