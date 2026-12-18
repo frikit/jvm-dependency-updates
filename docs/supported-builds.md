@@ -542,7 +542,8 @@ is not valid YAML; a tab where a block scalar's indentation is expected,
 right after a `-`, `?` or explicit `:` (`-\tx`), or on a line of blanks or
 a comment that no plain scalar goes on over, is not valid YAML; a tab
 between a quoted key and its `:` is a blank), with a list item on a key's
-line (`'s': - x`, not valid YAML), and with block scalars: `|+` keeps
+line (`'s': - x`) or on the `---` line (`--- - x`, `--- a: b`), not
+valid YAML, and with block scalars: `|+` keeps
 the blank lines at its end, the blanks past the indentation of a blank
 line are text, and at the end of the file without a line break no line
 break is added. An explicit key in a block map (`? key`, then `: value`)
@@ -648,7 +649,8 @@ snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
 (`-\tx` is a list item), but not before a list item or a key; a line of
 blanks with a tab is skipped, but not after a block scalar; and a tab
 before a line of a plain scalar ends the scalar (`[a`, then a tab and `b]`
-on the next line, is not valid YAML). Anchors, aliases, tags and keys
+on the next line, is not valid YAML). A list or map that starts on the
+`---` line is not valid YAML either. Anchors, aliases, tags and keys
 that are not scalars are not read.
 
 ## JeKa

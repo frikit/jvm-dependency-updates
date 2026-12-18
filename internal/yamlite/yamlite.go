@@ -264,6 +264,11 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		if ended {
 			return nil, &Error{num, "content after document end"}
 		}
+		if docStart && startsBlock(text) {
+			// No block collection starts on the "---" line: libyaml and
+			// snakeyaml-engine allow no simple key, '-' or '?' there.
+			return nil, &Error{num, "a block collection cannot start on the document start line"}
+		}
 		lines = append(lines, line{num: num, idx: i, indent: indent, text: text, cmt: cmt, dir: dir})
 	}
 	p := &parser{raw: raws, nums: nums, brks: brks, lines: lines, dupes: o.DuplicateKeys, libyaml: o.LibYAML, tabs: tabs}

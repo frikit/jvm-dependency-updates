@@ -376,6 +376,11 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 	}
 }
 
+// modeCase is a document read with and without LibYAML: lib or plain,
+// when set, is what it reads as in that mode, else want. "error: " starts
+// a part of the error's message.
+type modeCase struct{ name, in, want, lib, plain string }
+
 // libyaml 0.2.5 (lib, LibYAML) and snakeyaml-engine 3.2 (plain, Parse;
 // Mill's and bleep's parser) read these as want says, but where lib or
 // plain say otherwise (#152; each value checked with both, and with Pants
@@ -384,11 +389,6 @@ func TestLibYAMLLineBreaksAndExplicitKeys(t *testing.T) {
 // that is not a scalar, which it reads too, and a block scalar at the end
 // of the input without a line break, which it ends without one.
 // A want that starts with "error: " is the error's message.
-// modeCase is a document read with and without LibYAML: lib or plain,
-// when set, is what it reads as in that mode, else want. "error: " starts
-// a part of the error's message.
-type modeCase struct{ name, in, want, lib, plain string }
-
 func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 	testModes(t, []modeCase{
 		// A '#' right after a token that is not a plain scalar.
@@ -492,8 +492,8 @@ func testModes(t *testing.T, cases []modeCase) {
 	}
 }
 
-// Tabs, as libyaml 0.2.5 (and Pants 2.33.2) and snakeyaml-engine 3.2 read
-// them (#166).
+// Tabs, and nodes on the document start line, as libyaml 0.2.5 (and Pants
+// 2.33.2) and snakeyaml-engine 3.2 read them (#166).
 func TestTabs(t *testing.T) {
 	testModes(t, []modeCase{
 		// A line of blanks with a tab: libyaml fails on it but where a
@@ -528,6 +528,12 @@ func TestTabs(t *testing.T) {
 		{name: "tab after an explicit value's ':'", in: "? a\n:\tx\n", lib: "error: tab after a block indicator", plain: "{a@1=x@2}"},
 		{name: "list after a tab after a dash", in: "-\t- x\n", lib: "error: tab after a block indicator", plain: "error: a block collection after a tab"},
 		{name: "map after a tab after a dash", in: "-\ta: x\n", lib: "error: tab after a block indicator", plain: "error: a block collection after a tab"},
+		// Blanks after the tab are blanks too, where snakeyaml-engine
+		// fails on them after the spaces that indent a value ("tab and a
+		// space before a value" below).
+		{name: "tab and a space after a dash", in: "-\t x\n- \t x\n- \t \tx\n", lib: "error: tab after a block indicator", plain: "[x@1 x@2 x@3]"},
+		{name: "tab and a space after an explicit key and value", in: "?\t x\n:\t y\n? a\n: \t b\n", lib: "error: tab after a block indicator", plain: "{x@1=y@2 a@3=b@4}"},
+		{name: "tab and a space after a nested dash", in: "- -\t x\n", lib: "error: tab after a block indicator", plain: "[[x@1]@1]"},
 		{name: "tab and a comment after a dash", in: "- \t#c\n- x\n", lib: "error: tab after a block indicator", plain: "[@1 x@2]"},
 		{name: "tab after a block scalar header", in: "? |-\t\n  k\n: v\n", want: "{k@1=v@3}"},
 		// A tab after the spaces that indent the first node of a block.
@@ -546,6 +552,16 @@ func TestTabs(t *testing.T) {
 		{name: "tab line after a flow scalar", in: "k: [a\n\t\n]\n", lib: "error: tab in the indentation of a plain scalar's line", plain: "{k@1=[a@1]@1}"},
 		{name: "tab before a flow line after a comma", in: "k: [a,\n\tb]\n", want: "{k@1=[a@1 b@1]@1}"},
 		{name: "tab before a flow line after a ':'", in: "k: [a:\n\tb]\n", want: "{k@1=[{a@1=b@1}@1]@1}"},
+		// No block collection starts on the "---" line, but a scalar or a
+		// flow collection may.
+		{name: "list on the document start line", in: "--- - x\n", want: "error: a block collection cannot start on the document start line"},
+		{name: "list after a tab on the document start line", in: "---\t- x\n", want: "error: a block collection cannot start on the document start line"},
+		{name: "map on the document start line", in: "--- a: b\n", want: "error: a block collection cannot start on the document start line"},
+		{name: "quoted key on the document start line", in: "--- 'a' :\tb\n", want: "error: a block collection cannot start on the document start line"},
+		{name: "explicit key on the document start line", in: "--- ? a\n", want: "error: a block collection cannot start on the document start line"},
+		{name: "scalars on the document start line", in: "--- a:b\n", want: "a:b@1"},
+		{name: "dash scalar on the document start line", in: "--- -x\n", want: "-x@1"},
+		{name: "list after the document start line", in: "--- # c\n- x\n", want: "[x@2]@2"},
 		// The simple-key limit counts bytes with LibYAML, as Pants does.
 		{name: "key of 1024 bytes", in: "[" + strings.Repeat("é", 512) + ": x]\n", want: "[{" + strings.Repeat("é", 512) + "@1=x@1}@1]"},
 		{name: "key of 1026 bytes", in: "[" + strings.Repeat("é", 513) + ": x]\n", lib: "error: within 1024 bytes", plain: "[{" + strings.Repeat("é", 513) + "@1=x@1}@1]"},
