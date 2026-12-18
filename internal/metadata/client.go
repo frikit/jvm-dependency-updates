@@ -115,9 +115,8 @@ type Client struct {
 	h1 sync.Map
 	// proxyAsked holds the repository ID and proxy host pairs whose proxy
 	// took the credentials it asked for (challengeOnce), each with the
-	// charset they went in (true for UTF-8), in one entry so that a
-	// request never sees one without the other (routing.roundTrip's
-	// settle).
+	// charset they went in (a *proxyKept), in one entry so that a request
+	// never sees one without the other (routing.roundTrip's settle).
 	proxyAsked sync.Map
 	// socksTransports holds a transport per SOCKS proxy (routing.transport).
 	socksTransports sync.Map
@@ -658,6 +657,9 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
+	// jdkClient says that the credentials are kept as the JDK's
+	// HttpClient keeps them (settle).
+	jdkClient := false
 	if b := r.c.settings.bazel; b != nil && b.resolver == "maven" {
 		// The JDK's HttpClient of the maven resolver, one for every
 		// repository, keeps the proxy's answer per proxy and scheme
@@ -665,11 +667,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// 407, a request to another host carried it at once), and with it
 		// the charset it was sent in (observed with JDK 21 and 25: after a
 		// 407 for UTF-8 to an http:// request, a CONNECT whose own 407
-		// names no charset was answered in ISO-8859-1). The JDK keeps a
-		// tunnel's only once a request through it got its response, not
-		// after a refused CONNECT or a tunnel that closed; jvmup, as for
-		// HttpURLConnection, once the proxy answered otherwise than 407
-		// (#142).
+		// names no charset was answered in ISO-8859-1).
+		jdkClient = true
 		asked = strings.ToLower(req.URL.Scheme) + "\x00" + d.proxy.Host
 	}
 	// Gradle and the maven and gradle resolvers of rules_jvm_external
@@ -713,9 +712,16 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// proxy took them in (the JDK's authentication cache); in answer to a
 	// 407, the one its own Basic challenge asks for, never what another
 	// request met meanwhile (#127).
-	kept, before := r.c.proxyAsked.Load(asked)
-	utf8, _ := kept.(bool)
-	withhold := mode == challengeEach || mode == challengeOnce && !before
+	kept, _ := r.c.proxyAsked.Load(asked)
+	cached, _ := kept.(*proxyKept)
+	utf8 := cached != nil && cached.utf8
+	withhold := mode == challengeEach || mode == challengeOnce && cached == nil
+	// used is the kept entry whose credentials this request sends, nil
+	// once it sends them in answer to a 407 of its own.
+	var used *proxyKept
+	if !withhold {
+		used = cached
+	}
 	// again reports whether credentials the proxy rejected with this 407
 	// go once more, in the other charset: the JDK's HttpClient and
 	// HttpURLConnection answer each 407 in the charset its own challenge
@@ -746,13 +752,31 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// the charset the proxy took with them, and drops both once it
 	// rejects them: a later challenge decides the charset again
 	// (observed with JDK 21.0.13 and 25 through a logging proxy) (#127).
+	// Apache HttpClient drops what it keeps for the proxy whichever
+	// credentials the rejected request sent (authFailed removes the
+	// proxy's entry), and so does HttpURLConnection here: a request it
+	// sent kept credentials with tries the proxy's entry again, which
+	// another request may have stored meanwhile, and drops that one when
+	// the proxy rejects it too. The JDK's HttpClient drops only the entry
+	// the rejected request sent, and keeps nothing for credentials that
+	// went in answer to its own 407; it stores those it sent from its
+	// cache no second time (AuthenticationFilter in JDK 21; observed with
+	// JDK 21.0.13 and 25 through a logging proxy that rejects one
+	// repository's request late, after another request had new credentials
+	// taken: HttpClient sends those at once afterwards, HttpURLConnection
+	// asks again) (#158).
 	settle := func(sent, rejected bool) {
 		switch {
 		case !sent:
+		case jdkClient && rejected:
+			if used != nil {
+				r.c.proxyAsked.CompareAndDelete(asked, used)
+			}
+		case jdkClient && used != nil:
 		case rejected:
 			r.c.proxyAsked.Delete(asked)
 		default:
-			r.c.proxyAsked.Store(asked, utf8)
+			r.c.proxyAsked.Store(asked, &proxyKept{utf8})
 		}
 	}
 	// A tool that follows the charset of a 407 answers each 407 to
@@ -792,14 +816,25 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		if errors.As(err, &pc) && again(pc.basic, pc.utf8) {
 			// The rejected credentials are not kept while they go again.
 			settle(true, true)
-			utf8, answered = pc.utf8, new(atomic.Bool)
+			utf8, answered, used = pc.utf8, new(atomic.Bool), nil
 			resp, err = r.base(with(connectSent))
 		}
-		// A proxy that answers otherwise than 407 took the credentials,
-		// also when it refuses the tunnel (HttpURLConnection keeps them
-		// then too; observed with JDK 21.0.13 and 25 and a 502). A tunnel
-		// already open says nothing about them.
-		settle(answered.Load(), errors.As(err, &pc))
+		rejected := errors.As(err, &pc)
+		// The JDK's HttpClient keeps a tunnel's credentials only once the
+		// request through it got its response: not after a refused
+		// CONNECT (403, 502), nor after a tunnel that closed before the
+		// response (observed with JDK 21.0.13 and 25 through a logging
+		// proxy) (#158).
+		if jdkClient && err != nil && !rejected {
+			return resp, err
+		}
+		// For the others a proxy that answers otherwise than 407 took the
+		// credentials, also when it refuses the tunnel (HttpURLConnection
+		// keeps them then too; observed with JDK 21.0.13 and 25 and a
+		// 502; Apache HttpClient's isAuthenticationRequested marks them
+		// taken on any answer but a 407). A tunnel already open says
+		// nothing about them.
+		settle(answered.Load(), rejected)
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
@@ -849,7 +884,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			drain(resp)
 			// The rejected credentials are not kept while they go again.
 			settle(true, true)
-			utf8 = asksUTF8
+			utf8, used = asksUTF8, nil
 			resp, err = send(true, true)
 		}
 	}
@@ -862,6 +897,12 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 // repoCredentialsKey holds, in a request's context, whether the lookup has
 // credentials for its repository (Client.getOnce), sent or held back.
 type repoCredentialsKey struct{}
+
+// proxyKept is an entry of Client.proxyAsked: the proxy took the
+// credentials, in UTF-8 when utf8 is set, else in the tool's charset. Each
+// store makes a new one, so that a request tells the entry it sent from
+// one another request stored since (routing.roundTrip's settle).
+type proxyKept struct{ utf8 bool }
 
 // connectKey holds the connectState of a CONNECT whose proxy credentials
 // follow the proxy's challenge or wait for it to ask.

@@ -3709,8 +3709,17 @@ proxy and repository):
   it sends them at once, also for another repository (observed with JDK
   21 and 25 through a logging proxy that tunnels). jvmup does the same.
   The JDK keeps a tunnel's credentials only once a request through it got
-  its response; jvmup keeps them too after a refused CONNECT, as for
-  `HttpURLConnection`.
+  its response, not after a refused CONNECT (403, 502) or a tunnel that
+  closed before it, and so does jvmup. When the proxy rejects credentials
+  the client kept, it drops only those: credentials another request had
+  taken meanwhile stay and go at once with the next request (observed
+  with JDK 21 and 25 through a logging proxy that rejects one
+  repository's request late). `HttpURLConnection` (coursier) tries the
+  proxy's current entry again with the rejected request and drops it when
+  the proxy rejects that too (observed the same way), and Apache
+  HttpClient (Maven's native transport) drops its entry for the proxy
+  whichever credentials were rejected (`authFailed` in 4.5.14). jvmup
+  does the same.
   The gradle resolver keeps them per repository, as Maven's native
   transport does.
 
