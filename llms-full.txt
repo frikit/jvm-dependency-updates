@@ -1038,6 +1038,13 @@ as `fileOverride` are skipped.
   the tags add up instead. A list with only `m2Local` (the local cache,
   which jvmup does not check) adds no Maven Central.
 * **WORKSPACE**: `maven_install`.
+* With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8 do not
+  read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
+  With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
+  8), Bazel stops, and so does every lookup. Bazel 9 takes the option and
+  reads `MODULE.bazel` all the same; for a Bazel version jvmup cannot
+  tell, it reads `MODULE.bazel` and warns (checked with Bazel 7.3.0,
+  7.7.3, 8.9.0, 9.0.0 and 9.3.3).
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
   managed by the BOM.
@@ -4164,7 +4171,13 @@ message; with `--lockfile_mode=off` jvmup does not use the lock file.
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. Bazel takes `lockFileVersion` from the file's
+every lookup does then. With `--incompatible_use_plus_in_repo_names` in
+the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
+(14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
+7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
+own schema for another when a repository its module extensions generate
+has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
+8.9.0, 9.2.0 and 9.3.3). Bazel takes `lockFileVersion` from the file's
 text, as jvmup does: the first `"lockFileVersion":`
 followed by digits anywhere in the file, also in a nested object, with
 no space before the colon; without one it is -1. It parses the JSON only
@@ -4175,12 +4188,28 @@ in every `--lockfile_mode` in which it reads
 the file: jvmup stops with it, and so does every lookup. With
 `--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
 file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
-7.7.3, 8.9.0, 9.2.0 and 9.3.3); with `--noenable_bzlmod` in the
+7.7.3, 8.9.0, 9.2.0 and 9.3.3). They check registry files against its
+`registryFileHashes` as with `update`, and stop at a wrong hash, but
+never update it (checked with 7.7.3 and 8.9.0 and a local HTTP
+registry), so jvmup does not take the rules_jvm_external version it
+records. With `--noenable_bzlmod` in the
 `.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
-(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3). A byte order mark at
-the start is skipped, as Bazel does. jvmup's JSON check is strict, while
-Bazel's parser also takes comments and unquoted names, which Bazel never
-writes. jvmup knows the schema of each release from 7.0
+(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3); when jvmup cannot
+tell the Bazel version, `--lockfile_mode=error` then gives a warning, not
+a stop.
+jvmup parses the file as Bazel's Gson parser does (checked with Bazel
+7.7.3, 8.9.0 and 9.3.3): a byte order mark at the start, comments (`//`,
+`#`, `/* */`), unquoted or single-quoted names and strings, `=` or `=>`
+after a name, `;` between members or elements, a missing array element
+and control characters in strings pass. Bazel stops at anything but
+whitespace after the top-level object, at a top-level value that is no
+object, at a `registryFileHashes` that names a URL twice or holds `null`,
+and at a top-level `lockFileVersion` that Gson does not read as an `int`
+(a quoted `" 28 "` it does read). A file with no JSON value, only comments
+or `null`, crashes the releases without the check above (checked with
+7.7.3, 8.7.0 and 9.2.0): jvmup stops with that. Other values of the wrong type are not checked: jvmup
+then warns that it cannot read the file and takes the `bazel_dep`.
+jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup
@@ -5570,7 +5599,7 @@ easiest way to see real examples.
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `rulesJvmExternal` | no | with `"tool": "bazel"`, the rules_jvm_external version the build names (`bazel_dep`, an override, the lock file, or `WORKSPACE`). It decides which proxies, mirrors and retries the lookups follow, as for `jvmup check`: before 6.8 coursier runs in `JAVA_HOME`'s JDK (or the `java` on `PATH`), whose `net.properties` may name a proxy. A model without it takes the latest version. Not a secret; `jvmup export` writes it. |
-| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, or one of its own schema that it cannot parse, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
+| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, or one of its own schema that it cannot parse or crashes at, or Bzlmod and WORKSPACE both turned off in the `.bazelrc` files, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
