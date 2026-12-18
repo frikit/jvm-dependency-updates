@@ -1,6 +1,7 @@
 package yamlite
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -174,5 +175,42 @@ func TestNestingLimit(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("a million nested items took %v", d)
+	}
+}
+
+// A large document takes linear time: a flow collection or a quoted
+// scalar in one over many lines, a plain scalar folded over many lines,
+// and a flow map with many keys each took quadratic time (#136; a 1.7 MB
+// flow list over 100,000 lines took about 48 s). Each case gets 2 s,
+// and took 15 s or more before.
+func TestLinearTime(t *testing.T) {
+	const n = 200_000
+	var keys strings.Builder
+	for i := range n {
+		fmt.Fprintf(&keys, "k%d: v, ", i)
+	}
+	for _, tc := range []struct{ name, in string }{
+		{"flow list over lines", "a: [\n" + strings.Repeat("  x12345,\n", n) + "  ]\n"},
+		{"quoted scalar in a flow list over lines", "a: [\"x\n" + strings.Repeat("  y12345\n", n) + "  \"]\n"},
+		{"plain scalar over lines", "a: x\n" + strings.Repeat("  y12345\n", n)},
+		{"flow map with many keys", "a: {" + keys.String() + "}\n"},
+	} {
+		for _, o := range []Options{{}, {LibYAML: true}} {
+			t.Run(fmt.Sprintf("%s/%+v", tc.name, o), func(t *testing.T) {
+				done := make(chan error, 1)
+				go func() {
+					_, err := ParseWith([]byte(tc.in), o)
+					done <- err
+				}()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("took more than 2 s")
+				}
+			})
+		}
 	}
 }

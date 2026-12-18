@@ -449,16 +449,25 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	case '@', '`':
 		return nil, &Error{num, fmt.Sprintf("a plain scalar cannot start with %q", text[0])}
 	case '[', '{':
+		// The lines are joined as they are read, and only the new text is
+		// scanned for the brackets that close the collection: rescanning
+		// it all made a long multi-line collection take quadratic time.
 		var breaks []int
-		for !flowClosed(text) {
+		var b strings.Builder
+		b.WriteString(text)
+		var sc flowScanner
+		for sc.scan(text); !sc.closed(); {
 			l := p.peek()
 			if l == nil || l.indent < indent || l.indent == indent && l.text[0] != ']' && l.text[0] != '}' {
 				return nil, &Error{num, "unterminated flow collection"}
 			}
-			breaks = append(breaks, len(text))
-			text += " " + l.text
+			breaks = append(breaks, b.Len())
+			b.WriteByte(' ')
+			b.WriteString(l.text)
+			sc.scan(l.text)
 			p.pos++
 		}
+		text = b.String()
 		f := &flow{s: text, line: num, dupes: p.dupes, libyaml: p.libyaml, breaks: breaks}
 		n, err := f.parse()
 		if err != nil {
@@ -486,6 +495,8 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	if emptyKey(text) {
 		return nil, &Error{num, errEmptyKey.Error()}
 	}
+	var b strings.Builder
+	b.WriteString(text)
 	for {
 		l := p.peek()
 		if l == nil || l.indent <= indent {
@@ -497,36 +508,61 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		if _, _, ok, _ := splitKey(l.text); ok {
 			return nil, &Error{l.num, "unexpected map key after a scalar"}
 		}
-		text += " " + l.text
+		b.WriteByte(' ')
+		b.WriteString(l.text)
 		p.pos++
 	}
+	text = b.String()
 	if _, _, ok, _ := splitKey(text); ok {
 		return nil, &Error{num, "nested map on one line is not supported"}
 	}
 	return &Node{Kind: Scalar, Line: num, Value: text}, nil
 }
 
-// flowClosed reports whether every bracket opened in s is closed.
-func flowClosed(s string) bool {
-	depth := 0
+// flowScanner finds where a flow collection that spans lines ends: it
+// counts the brackets of each line as the line is added, outside quoted
+// scalars, which may go on over lines. A quote opens a scalar at the start
+// or after one of " \t[{,:", the start of a line included (the lines are
+// joined with a space). A backslash that ends a line in a double-quoted
+// scalar escapes that space.
+type flowScanner struct {
+	depth int
+	quote byte // the open quoted scalar's quote, or 0
+}
+
+// scan reads the next line of the collection.
+func (sc *flowScanner) scan(s string) {
 	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '"', '\'':
-			if i == 0 || strings.IndexByte(" \t[{,:", s[i-1]) >= 0 {
-				end, err := quoteEnd(s[i:])
-				if err != nil {
-					return false
-				}
-				i += end - 1
+		c := s[i]
+		switch {
+		case sc.quote == '"':
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				sc.quote = 0
 			}
-		case '[', '{':
-			depth++
-		case ']', '}':
-			depth--
+		case sc.quote == '\'':
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					sc.quote = 0
+				}
+			}
+		case c == '"' || c == '\'':
+			if i == 0 || strings.IndexByte(" \t[{,:", s[i-1]) >= 0 {
+				sc.quote = c
+			}
+		case c == '[' || c == '{':
+			sc.depth++
+		case c == ']' || c == '}':
+			sc.depth--
 		}
 	}
-	return depth <= 0
 }
+
+// closed reports whether every bracket opened so far is closed.
+func (sc *flowScanner) closed() bool { return sc.quote == 0 && sc.depth <= 0 }
 
 // quoteEnd returns the index just past the closing quote of the scalar at
 // the start of s.
@@ -684,6 +720,7 @@ func (f *flow) parse() (*Node, error) {
 	case '{':
 		f.i++
 		n := &Node{Kind: Map, Line: f.line}
+		seen := map[string]bool{}
 		for {
 			f.space()
 			if f.i < len(f.s) && f.s[f.i] == '}' {
@@ -698,9 +735,10 @@ func (f *flow) parse() (*Node, error) {
 			if k.Kind != Scalar {
 				return nil, f.err("flow map keys must be scalars")
 			}
-			if n.Get(k.Value) != nil && !f.dupes {
+			if seen[k.Value] && !f.dupes {
 				return nil, f.err(fmt.Sprintf("duplicate key %q", k.Value))
 			}
+			seen[k.Value] = true
 			f.space()
 			v := &Node{Kind: Scalar, Line: f.line}
 			if f.i < len(f.s) && f.s[f.i] == ':' {
