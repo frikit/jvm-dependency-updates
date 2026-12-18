@@ -2419,7 +2419,8 @@ followed), `CLASSWORLDS_CONF`, `LAUNCHER_JAR`, `JAVACMD` (from
 `JAVA_HOME`, else the `java` on `PATH`), `LAUNCHER_CLASS`,
 `MAVEN_MAIN_CLASS`, `cygwin`, `mingw`, and `MAVEN_OPTS` with the space
 the script adds when there is no `.mvn/jvm.config`. A password-like `-D`
-value that the `eval` gives `MAVEN_ARGS` is masked in the output. jvmup does the same, keeping a
+value that the `eval` gives `MAVEN_ARGS`, `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`
+is masked in the output, when jvmup can evaluate it (below). jvmup does the same, keeping a
 word it cannot evaluate as written, whole, up to where the shell ends it:
 one with command substitution, a positional or special parameter (`$1`,
 `${1}`, `$@`, `$*`, `$#`: the arguments jvmup runs Maven with, which differ
@@ -2444,6 +2445,35 @@ follows a `:=` or `=` assignment: the `eval` would otherwise read the
 arguments it gives back without the assignment, which such a word, a
 `$(...)` too, may read (`-s ${S:=conf/ci.xml} -Dz=$(echo $S)` gives
 `-Dz=conf/ci.xml` only as written).
+
+The `eval` reads `MAVEN_OPTS`, the lines the script adds to it from
+`.mvn/jvm.config`, and `MAVEN_DEBUG_OPTS` the same way, in that order and
+before `MAVEN_ARGS`, as they come first on the command line the script
+builds: what they assign holds for `MAVEN_ARGS`
+(`MAVEN_OPTS='-Dx=${U:=a}' MAVEN_ARGS='-s $U.xml'` names `a.xml`; an
+assignment in `MAVEN_ARGS` does not reach `MAVEN_OPTS`), and a `${...}` in
+them stops the script as above, the warning naming the variable. jvmup
+reads the JVM options of `MAVEN_OPTS` as the `eval` gives them, quotes
+removed and variables replaced (`-Dhttps.proxyHost=$PROXY` takes the value
+of `PROXY`). It does not evaluate the lines of `.mvn/jvm.config`, which
+rc-4 runs through `xargs` (which reads their quotes itself) and rc-5 does
+not: a variable a line assigns is not known after it, so a word that reads
+it is kept as written (observed with the scripts of rc-4 and rc-5 under
+macOS's `sh` and `dash` running a `java` that printed its arguments).
+
+**A value only the shell knows is not masked.** A password-like `-D` option
+(in `MAVEN_ARGS`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or `.mvn/jvm.config`)
+whose value the `eval` makes with what jvmup does not evaluate, such as a
+command substitution (`-Drepo.password=$(security find-generic-password -w
+-s repo)`), a positional parameter, or a variable that such a word assigns,
+reaches Maven with a value jvmup does not know. jvmup masks the text as
+written, not that value, so Maven's output, or a build that prints the
+property, may show it. jvmup warns for each such option, naming the option
+and the variable, never the word; an option whose name jvmup cannot
+evaluate gets the warning too. To have the value masked, put it in a
+variable jvmup reads (exported before jvmup runs, or set by a plain
+assignment in the rc files) and name that variable in the option
+(`-Drepo.password=$REPO_PASSWORD`).
 
 #### How `.mvn/maven.config` is read
 
@@ -3916,7 +3946,9 @@ they are). It reads them before the build tool runs:
   `GRADLE_OPTS`, `SBT_OPTS` and the like), `MAVEN_ARGS`,
   `org.gradle.jvmargs`, and the project's `.mvn/jvm.config`,
   `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts` and
-  `.mill-opts`;
+  `.mill-opts` (under the `eval` of Maven 4.0.0-rc-4 and rc-5, the values it
+  gives them; one it makes with a command substitution jvmup cannot know,
+  and warns about: see [MAVEN_ARGS](#4-maven-settingsxml-servers));
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
