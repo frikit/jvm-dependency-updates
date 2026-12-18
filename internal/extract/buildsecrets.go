@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -136,11 +137,12 @@ func versionPath(parts []string) bool {
 		// case (macOS, Windows), mill-$MILL_VERSION is Mill-1.4.1. Stat
 		// decides whether the path exists as the value writes it.
 		name := e.Name()
-		if len(name) < len(pieces[0]) || !strings.EqualFold(name[:len(pieces[0])], pieces[0]) {
+		at, ok := foldPrefix(name, pieces[0])
+		if !ok {
 			continue
 		}
-		for k := len(pieces[0]) + 1; k <= len(name); k++ {
-			v := name[len(pieces[0]):k]
+		for k := at + 1; k <= len(name); k++ {
+			v := name[at:k]
 			if redact.IsVersion(v) && strings.EqualFold(strings.Join(pieces, v), name) {
 				if _, err := os.Stat(strings.Join(parts, v)); err == nil {
 					return true
@@ -149,6 +151,21 @@ func versionPath(parts []string) bool {
 		}
 	}
 	return false
+}
+
+// foldPrefix returns where prefix ends in s when s starts with it, case
+// ignored rune by rune: a rune and its case equivalent may differ in
+// length (ſ and s, K and the Kelvin sign).
+func foldPrefix(s, prefix string) (int, bool) {
+	at := 0
+	for _, r := range prefix {
+		c, n := utf8.DecodeRuneInString(s[at:])
+		if n == 0 || !strings.EqualFold(string(r), string(c)) {
+			return 0, false
+		}
+		at += n
+	}
+	return at, true
 }
 
 // secretParts returns what to mask of v, a value build code read: nothing

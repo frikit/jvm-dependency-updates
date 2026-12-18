@@ -175,6 +175,14 @@ func TestMaskAroundVersionPathCase(t *testing.T) {
 	if got := versionPath(parts); got != folds {
 		t.Errorf("versionPath = %v, file system ignores case: %v", got, folds)
 	}
+	// A case equivalent of another length (ſ for s, two bytes for one).
+	if err := os.MkdirAll(filepath.Join(root, "ſ-2.0.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = os.Stat(filepath.Join(root, "s-2.0.1"))
+	if got, want := versionPath([]string{filepath.Join(root, "s-"), ""}), err == nil; got != want {
+		t.Errorf("long s: versionPath = %v, file system folds it: %v", got, want)
+	}
 	MaskAroundVersion(parts...)
 	path := strings.Join(parts, "1.4.1")
 	want := "***"
