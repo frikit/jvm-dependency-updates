@@ -4381,10 +4381,14 @@ public constructor without arguments, and a handler
 interfaces, which jvmup reads from the class files. A
 `nonRetryableClasses` entry may also be a class of the JDK Maven runs on,
 which jvmup lists from that JDK's `lib/modules` (the `java.home` of `mvn
--v`, else `JAVA_HOME`). So a name with a space or a slash, an empty entry,
-an HttpClient class under the other package, a class that is not there (a
-typo, a missing jar), a class of another type, or a JDK class as the
-handler breaks Wagon. Observed with Maven 3.9.16: `org/example/Handler`,
+-v`, else `JAVA_HOME`), or on Java 8 from the jars of its `lib` and
+`lib/ext` (`rt.jar`, `jce.jar`, `sunjce_provider.jar` and the like). So a
+name with a space or a slash, an empty entry, an HttpClient class under
+the other package, a class that is not there (a typo, a missing jar), a
+file that is not a class file (no magic number, or cut short: a
+`ClassFormatError`, observed with Maven 3.9.16 and 3.10.3 for the handler
+and among `nonRetryableClasses`), a class of another type, or a JDK class
+as the handler breaks Wagon. Observed with Maven 3.9.16: `org/example/Handler`,
 `com.example.Missing` and `java.lang.String` as the handler or the
 strategy, and a missing class among `nonRetryableClasses`, give the
 native transport; a handler class in a jar of `lib/ext`, and
@@ -4398,9 +4402,11 @@ and `java.lang.String` there keep Wagon. When the installation is not
 known (a model checked with `--model` that names none and has no `mvnw`,
 or a wrapper whose distribution is not downloaded yet), only the name is
 checked. A class jvmup cannot follow (its superclass is in no jar of
-Maven's), and a JDK class when the JDK is not known or has no
-`lib/modules` (Java 8) and the name is in a JDK package (`java.`,
-`javax.`, `jdk.`, `sun.` and the like), are taken as there.
+Maven's, or its class file has a constant pool entry jvmup does not
+know), and a JDK class when the JDK is not known or jvmup cannot read its
+classes and the name is in a JDK package (`java.`, `javax.`, `jdk.`,
+`sun.` and the like), are taken as there. The Java 8 class list was
+read from a Java 8 JDK's jars; Maven on Java 8 was not run.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200

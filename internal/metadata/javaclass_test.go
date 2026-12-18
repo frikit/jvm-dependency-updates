@@ -121,10 +121,13 @@ func TestReadJavaClass(t *testing.T) {
 	if err != nil || c.public || c.publicNoArgs {
 		t.Errorf("%+v %v", c, err)
 	}
-	for _, data := range [][]byte{nil, []byte("PK"), classFile(testClass{name: "x/Y"})[:20], {0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52, 0, 2, 99}} {
-		if _, err := readJavaClass(data); err == nil {
-			t.Errorf("%q read", data)
+	for _, data := range [][]byte{nil, []byte("PK"), classFile(testClass{name: "x/Y"})[:20]} {
+		if _, err := readJavaClass(data); err != errClassFile {
+			t.Errorf("%q: %v", data, err)
 		}
+	}
+	if _, err := readJavaClass([]byte{0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52, 0, 2, 99}); err != errClassTag {
+		t.Errorf("an unknown constant pool entry: %v", err)
 	}
 }
 
@@ -204,13 +207,40 @@ func TestJDKClasses(t *testing.T) {
 	if _, ok := jdkClasses(""); ok {
 		t.Error("no java.home")
 	}
-	// The JDK the tests run with, when JAVA_HOME names one.
+	// The JDK the tests run with, when JAVA_HOME names one (Java 8 too).
 	if home := os.Getenv("JAVA_HOME"); home != "" {
-		if _, err := os.Stat(filepath.Join(home, "lib", "modules")); err == nil {
-			classes, ok := jdkClasses(home)
-			if !ok || !classes["java/lang/String"] || !classes["javax/net/ssl/SSLException"] || classes["javax/net/ssl/Missing"] {
-				t.Errorf("%s: %d classes, %v", home, len(classes), ok)
+		if classes, ok := jdkClasses(home); ok {
+			if !classes["java/lang/String"] || !classes["javax/net/ssl/SSLException"] || !classes["javax/crypto/Cipher"] || classes["javax/net/ssl/Missing"] {
+				t.Errorf("%s: %d classes", home, len(classes))
 			}
+		} else if _, err := os.Stat(filepath.Join(home, "lib", "modules")); err == nil {
+			t.Errorf("%s: not read", home)
 		}
+	}
+}
+
+// Java 8 has no lib/modules: its classes are those of the jars of its
+// lib folder (the boot class path) and lib/ext, under the JRE that
+// java.home names or the JDK around it (#153).
+func TestJava8Classes(t *testing.T) {
+	jdk := t.TempDir()
+	object := testClass{name: "java/lang/Object", flags: accPublic}
+	writeClassJar(t, filepath.Join(jdk, "jre", "lib", "rt.jar"), object, testClass{name: "javax/net/ssl/SSLException", super: "java/io/IOException"})
+	writeClassJar(t, filepath.Join(jdk, "jre", "lib", "jce.jar"), testClass{name: "javax/crypto/Cipher", super: "java/lang/Object"})
+	writeClassJar(t, filepath.Join(jdk, "jre", "lib", "ext", "sunjce_provider.jar"), testClass{name: "com/sun/crypto/provider/AESCipher", super: "java/lang/Object"})
+	writeClassJar(t, filepath.Join(jdk, "lib", "tools.jar"), testClass{name: "com/sun/tools/javac/Main", super: "java/lang/Object"})
+	writeFiles(t, jdk, map[string]string{"jre/lib/broken.jar": "PK", "jre/lib/resources.jar.txt": ""})
+	for _, home := range []string{jdk, filepath.Join(jdk, "jre")} {
+		classes, ok := jdkClasses(home)
+		if !ok || !classes["javax/net/ssl/SSLException"] || !classes["javax/crypto/Cipher"] || !classes["com/sun/crypto/provider/AESCipher"] ||
+			classes["com/sun/tools/javac/Main"] || classes["javax/net/ssl/Missing"] {
+			t.Errorf("%s: %v %v", home, classes, ok)
+		}
+	}
+	empty := t.TempDir()
+	writeClassJar(t, filepath.Join(empty, "jre", "lib", "jce.jar"), testClass{name: "javax/crypto/Cipher", super: "java/lang/Object"})
+	writeFiles(t, empty, map[string]string{"jre/lib/rt.jar": "not a jar"})
+	if _, ok := jdkClasses(empty); ok {
+		t.Error("an rt.jar jvmup cannot read: read")
 	}
 }

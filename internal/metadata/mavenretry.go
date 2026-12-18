@@ -616,8 +616,9 @@ func javaDecode(s string) (int, bool) {
 // be public, neither abstract nor an interface, with a public constructor
 // without arguments, and of the right type (mavenClassPath.creates); a
 // nonRetryableClasses entry outside Maven's jars must be a class of the
-// JDK Maven runs on (its lib/modules), or, when that is not known, in a
-// package of the JDK (observed with Maven 3.10.3: a class of Maven's jars
+// JDK Maven runs on (its lib/modules, or the jars of Java 8's lib and
+// lib/ext: jdkClasses), or, when that is not known, in a package of the
+// JDK; a file that is not a class file does not load (mavenClassPath.defines) (observed with Maven 3.10.3: a class of Maven's jars
 // that is not a handler, or is abstract, or is the strategy, as the
 // handler, and javax.net.ssl.Missing or javax.Missing among
 // nonRetryableClasses, make it read with the native transport;
@@ -653,7 +654,10 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 			return false
 		}
 		found, known := classes.has(name)
-		if found || !known {
+		if found {
+			return classes.defines(name)
+		}
+		if !known {
 			return true
 		}
 		inJDK, jdkKnown := classes.inJDK(name)
