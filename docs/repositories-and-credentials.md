@@ -2591,7 +2591,13 @@ message; with `--lockfile_mode=off` jvmup does not use the lock file.
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. Bazel takes `lockFileVersion` from the file's
+every lookup does then. With `--incompatible_use_plus_in_repo_names` in
+the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
+(14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
+7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
+own schema for another when a repository its module extensions generate
+has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
+8.9.0, 9.2.0 and 9.3.3). Bazel takes `lockFileVersion` from the file's
 text, as jvmup does: the first `"lockFileVersion":`
 followed by digits anywhere in the file, also in a nested object, with
 no space before the colon; without one it is -1. It parses the JSON only
@@ -2602,12 +2608,28 @@ in every `--lockfile_mode` in which it reads
 the file: jvmup stops with it, and so does every lookup. With
 `--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
 file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
-7.7.3, 8.9.0, 9.2.0 and 9.3.3); with `--noenable_bzlmod` in the
+7.7.3, 8.9.0, 9.2.0 and 9.3.3). They check registry files against its
+`registryFileHashes` as with `update`, and stop at a wrong hash, but
+never update it (checked with 7.7.3 and 8.9.0 and a local HTTP
+registry), so jvmup does not take the rules_jvm_external version it
+records. With `--noenable_bzlmod` in the
 `.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
-(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3). A byte order mark at
-the start is skipped, as Bazel does. jvmup's JSON check is strict, while
-Bazel's parser also takes comments and unquoted names, which Bazel never
-writes. jvmup knows the schema of each release from 7.0
+(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3); when jvmup cannot
+tell the Bazel version, `--lockfile_mode=error` then gives a warning, not
+a stop.
+jvmup parses the file as Bazel's Gson parser does (checked with Bazel
+7.7.3, 8.9.0 and 9.3.3): a byte order mark at the start, comments (`//`,
+`#`, `/* */`), unquoted or single-quoted names and strings, `=` or `=>`
+after a name, `;` between members or elements, a missing array element
+and control characters in strings pass. Bazel stops at anything but
+whitespace after the top-level object, at a top-level value that is no
+object, at a `registryFileHashes` that names a URL twice or holds `null`,
+and at a top-level `lockFileVersion` that Gson does not read as an `int`
+(a quoted `" 28 "` it does read). A file with no JSON value, only comments
+or `null`, crashes the releases without the check above (checked with
+7.7.3, 8.7.0 and 9.2.0): jvmup stops with that. Other values of the wrong type are not checked: jvmup
+then warns that it cannot read the file and takes the `bazel_dep`.
+jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup
