@@ -111,6 +111,8 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		switch {
 		case strings.ContainsAny(d.name, "$`(){}"):
 			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives a -D option there a name jvmup cannot evaluate; if that option holds a password or a token, jvmup cannot mask its value in Maven's output", e.version, d.from)
+		case redact.SecretName(d.name) && d.from == ".mvn/jvm.config":
+			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which may give -D%s a value jvmup does not read there (jvmup does not evaluate that file under this script): jvmup cannot mask that value in Maven's output; to have it masked, set the option in MAVEN_OPTS or MAVEN_ARGS with the value in an exported variable", e.version, d.from, d.name)
 		case redact.SecretName(d.name):
 			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives -D%s a value jvmup cannot evaluate (a command substitution, or a variable jvmup does not know): jvmup cannot mask that value in Maven's output; export the value in a variable before running jvmup and name that variable in its place", e.version, d.from, d.name)
 		default:

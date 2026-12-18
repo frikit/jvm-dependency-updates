@@ -163,7 +163,7 @@ func TestMavenUnmaskedSecrets(t *testing.T) {
 		{name: "a variable an assignment jvmup cannot evaluate sets", vars: map[string]string{"MAVEN_OPTS": `-Dx=${V:=$(printf dummy-164)}`, "MAVEN_ARGS": `-Drepo.password=$V`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
 		{name: "MAVEN_OPTS", vars: map[string]string{"MAVEN_OPTS": `-Dx.password=$(printf dummy-164)`}, want: [][2]string{{"x.password", "MAVEN_OPTS"}}},
 		{name: "MAVEN_DEBUG_OPTS", vars: map[string]string{"MAVEN_DEBUG_OPTS": `-Dx.passwd=$(printf dummy-164)`}, want: [][2]string{{"x.passwd", "MAVEN_DEBUG_OPTS"}}},
-		{name: ".mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk=1\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}}},
+		{name: ".mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk=1\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}, {"l.token", ".mvn/jvm.config"}}},
 		{name: "a name jvmup cannot evaluate", vars: map[string]string{"MAVEN_ARGS": `-D$(printf a.password)=dummy-164`}, want: [][2]string{{"?", "MAVEN_ARGS"}}},
 		{name: "the same option twice", vars: map[string]string{"MAVEN_ARGS": `-Drepo.password=$(printf dummy-164) -Drepo.password=$(printf dummy-164)`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
 		// jvmup knows these values, or they are no secrets.
@@ -180,6 +180,9 @@ func TestMavenUnmaskedSecrets(t *testing.T) {
 				}
 				for i, w := range tc.want {
 					if strings.Contains(got[i], "dummy") || strings.Contains(got[i], "printf") || !strings.Contains(got[i], "Maven "+version+" runs "+w[1]+" through eval") {
+						t.Errorf("%s: %q", version, got[i])
+					}
+					if w[1] == ".mvn/jvm.config" && !strings.Contains(got[i], "set the option in MAVEN_OPTS or MAVEN_ARGS") {
 						t.Errorf("%s: %q", version, got[i])
 					}
 					if named := strings.Contains(got[i], "-D"+w[0]+" a value"); named != (w[0] != "?") {

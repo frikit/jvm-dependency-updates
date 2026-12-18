@@ -584,7 +584,8 @@ before `MAVEN_ARGS`, as they come first on the command line the script
 builds: what they assign holds for `MAVEN_ARGS`
 (`MAVEN_OPTS='-Dx=${U:=a}' MAVEN_ARGS='-s $U.xml'` names `a.xml`; an
 assignment in `MAVEN_ARGS` does not reach `MAVEN_OPTS`), and a `${...}` in
-them stops the script as above, the warning naming the variable. jvmup
+`MAVEN_OPTS` or `MAVEN_DEBUG_OPTS` stops the script as above, the warning
+naming the variable. jvmup
 reads the JVM options of `MAVEN_OPTS` as the `eval` gives them, quotes
 removed and variables replaced (`-Dhttps.proxyHost=$PROXY` takes the value
 of `PROXY`). It does not evaluate the lines of `.mvn/jvm.config`, which
@@ -605,7 +606,10 @@ and the variable, never the word; an option whose name jvmup cannot
 evaluate gets the warning too. To have the value masked, put it in a
 variable jvmup reads (exported before jvmup runs, or set by a plain
 assignment in the rc files) and name that variable in the option
-(`-Drepo.password=$REPO_PASSWORD`).
+(`-Drepo.password=$REPO_PASSWORD`) in `MAVEN_OPTS` or `MAVEN_ARGS`. jvmup does
+not evaluate `.mvn/jvm.config` under this script, so it warns for any `$`
+or `` ` `` in such an option's value there, a variable too: set that option
+in `MAVEN_OPTS` or `MAVEN_ARGS` instead.
 
 #### How `.mvn/maven.config` is read
 
