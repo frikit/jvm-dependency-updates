@@ -270,3 +270,45 @@ func TestLeiningenProxyThroughSocks(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+// Leiningen stops on an http_proxy or a no-proxy entry it cannot read,
+// also when the repository's host goes direct, while a proxy it cannot
+// connect to fails only the requests through it (observed with Leiningen
+// 2.13.1 and no_proxy naming the repository's host) (#173).
+func TestLeiningenStopsWhateverTheHost(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, fixture) }))
+	t.Cleanup(origin.Close)
+	repo := model.Repository{ID: "r", URL: origin.URL + "/m2/"}
+	for _, tc := range []struct {
+		proxy, httpNo, no, want string
+	}{
+		{proxy: "http://proxy.example:3128", httpNo: "(|127.0.0.1", want: `Leiningen cannot read "(" in http_no_proxy`},
+		// The entry as written, without the "*" Leiningen puts before it.
+		{proxy: "http://proxy.example:3128", no: "127.0.0.1,(", want: `Leiningen cannot read "(" in no_proxy`},
+		{proxy: "http://proxy.example:3128", no: "127.0.0.1,a|(", want: `Leiningen cannot read "a|(" in no_proxy`},
+		{proxy: "proxy.example:abc", no: "127.0.0.1", want: "Leiningen cannot read http_proxy as a URL"},
+		// Read again as http://http://proxy.example:abc, whose host is
+		// "http".
+		{proxy: "http://proxy.example:abc", no: "127.0.0.1"},
+		{proxy: "http://u:p@x@proxy.example:3128", no: "127.0.0.1"},
+		{proxy: "file:/tmp/x", no: "127.0.0.1"},
+		{proxy: "http://proxy.example:0", no: "127.0.0.1"},
+	} {
+		t.Run(tc.proxy+" "+tc.httpNo+tc.no, func(t *testing.T) {
+			clearProxyEnv(t)
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			t.Setenv("LEIN_JVM_OPTS", "")
+			t.Setenv("http_no_proxy", tc.httpNo)
+			t.Setenv("no_proxy", tc.no)
+			t.Setenv("http_proxy", tc.proxy)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "leiningen"})
+			_, err := c.Versions(t.Context(), repo, "g", "a")
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("error %v, want the repository asked directly", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("error %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -49,12 +49,20 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 		port = 80
 	}
 	switch {
+	// Leiningen stops before it resolves anything when it cannot read
+	// http_proxy or a host that goes direct, whatever the repository's
+	// host (observed with no_proxy naming that host): no host bypasses
+	// that error.
 	case bad != "":
 		d.err = "Leiningen cannot read " + strconv.Quote(bad) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
+		d.nonProxyMatch = nil
 	case !good:
 		d.err = "Leiningen cannot read http_proxy as a URL, so it stops"
+		d.nonProxyMatch = nil
+	// A host or port it cannot connect to fails only the requests that go
+	// through the proxy (observed).
 	case host == "":
-		d.err = "http_proxy names no host, so Leiningen stops"
+		d.err = "http_proxy names no host, so every request through it fails"
 	case port < 1 || port > 65535:
 		d.err = "http_proxy has port " + strconv.Itoa(port) + ", which Leiningen cannot connect to, so every request through it fails"
 	}
@@ -78,32 +86,40 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 // entries, and matches each, case ignored, against the whole host as a
 // regular expression in which "." is literal and "*" any text
 // (DefaultProxySelector.NonProxyHosts in 1.9.25). Nothing is trimmed: "a,
-// b" makes " b" an entry no host matches. bad is an entry that is no
-// regular expression, which stops Leiningen (observed with an unclosed
-// "("); Go's syntax stands in for Java's.
+// b" makes " b" an entry no host matches. bad is the first entry, as
+// written, that is no regular expression, which stops Leiningen (observed
+// with an unclosed "("); Go's syntax stands in for Java's.
 func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string) {
-	list := getenv("http_no_proxy")
-	if no := getenv("no_proxy"); list == "" && no != "" {
-		entries := leinSplit(no, ",")
-		for i, e := range entries {
-			entries[i] = "*" + e
+	// Each entry as written, with the parts maven-resolver reads of it.
+	type entry struct {
+		written string
+		parts   []string
+	}
+	var entries []entry
+	if list := getenv("http_no_proxy"); list != "" || getenv("no_proxy") == "" {
+		for _, p := range strings.Split(list, "|") {
+			entries = append(entries, entry{p, []string{p}})
 		}
-		list = strings.Join(entries, "|")
+	} else {
+		for _, e := range leinSplit(getenv("no_proxy"), ",") {
+			entries = append(entries, entry{e, strings.Split("*"+e, "|")})
+		}
 	}
 	var patterns []*regexp.Regexp
-	for _, entry := range strings.Split(list, "|") {
-		if entry == "" {
-			continue
-		}
-		p := strings.NewReplacer(".", `\.`, "*", ".*").Replace(entry)
-		re, err := regexp.Compile(`(?i)^(?:` + p + `)$`)
-		if err != nil {
-			if bad == "" {
-				bad = entry
+	for _, e := range entries {
+		for _, p := range e.parts {
+			if p == "" {
+				continue
 			}
-			continue
+			re, err := regexp.Compile(`(?i)^(?:` + strings.NewReplacer(".", `\.`, "*", ".*").Replace(p) + `)$`)
+			if err != nil {
+				if bad == "" {
+					bad = e.written
+				}
+				continue
+			}
+			patterns = append(patterns, re)
 		}
-		patterns = append(patterns, re)
 	}
 	return func(host string) bool {
 		for _, re := range patterns {

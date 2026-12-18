@@ -3115,9 +3115,13 @@ use:
     covers every host); the list is split at `|`, `*` matches any text and
     the whole host must match, case ignored. Nothing is trimmed: in
     `a, b` the second entry is ` b`, which no host matches. A value
-    Leiningen cannot use (two `@`, a `file:` URL, a port out of range or
-    0, an entry such as `(` that is no regular expression) fails every
-    lookup, as Leiningen stops or cannot connect. All observed with Leiningen 2.13.1
+    Leiningen cannot read stops it before it resolves anything, whatever
+    the repository's host, and jvmup then fails every lookup: an
+    `http_proxy` that is no URL even with `http://` in front
+    (`proxy.example.com:abc`), or a host entry such as `(` that is no
+    regular expression. A proxy Leiningen cannot connect to (two `@`, a
+    `file:` URL, port 0 or out of range) fails only the lookups that go
+    through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
     through a logging proxy, and read in `leiningen.core.classpath` and
     maven-resolver 1.9.25's `DefaultProxySelector`. Leiningen and the
     Clojure CLI take `-DsocksProxyHost` as JBang does, also to
