@@ -846,10 +846,22 @@ coordinates are checked.
   when the target runs, so a reference to a property set later stays as
   written (`${name}`, unresolved). The path of a `<property file>` in a
   target is expanded, and the file read, when the target runs, also with
-  a property that a target written later but run first sets. When Ant runs
-  an Ivy task by default, `ivysettings.xml` and `ivy.xml` see the
-  properties of the targets of that run, in the order they run, not those
-  of a target that does not run; what the settings set stays Ivy's. Ivy expands such a value again in
+  a property that a target written later but run first sets. The file of
+  a `<property file>`, of Ivy's `<settings>` or `<configure>` and of a
+  `<dependencies file>` is found against the project's `basedir`, also in
+  a file imported from another folder. An inline dependency (Ivy's or
+  Maven Resolver's) sees the properties set when its task runs: in a
+  target, those of the targets that ran before it in the default run
+  (in the run of its own target when the default run does not run it)
+  and those set before it in its target; outside targets, those set
+  before it there. When Ant runs an Ivy task by default,
+  `ivysettings.xml` sees the properties set when the first Ivy task that
+  loads the settings runs (a `<settings>` only declares them, the first
+  task that uses them loads them; `<configure>` loads them at once), and
+  `ivy.xml` those set when the first task that reads it runs (`resolve`,
+  `info`, and the tasks that resolve it when no resolve ran before them),
+  not those of a later target or of a target that does not run; what the
+  settings set stays Ivy's. Ivy expands such a value again in
   `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
   `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
   properties too, the first winning over every other.

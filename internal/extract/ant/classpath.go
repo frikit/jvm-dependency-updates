@@ -449,13 +449,7 @@ func (b *build) taskPathEntries(entries []string) []string {
 
 // resolve resolves a task's file name as Ant does: against the project's
 // basedir, also in an imported file.
-func (b *build) resolve(p string) string {
-	p = filepath.FromSlash(p)
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
-	}
-	return filepath.Join(b.basedir, p)
-}
+func (b *build) resolve(p string) string { return resolveIn(b.basedir, p) }
 
 func (b *build) pathRef(id string, seen map[string]bool) []string {
 	def, ok := b.paths[id]

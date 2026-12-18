@@ -3,6 +3,7 @@ package ant
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -44,9 +45,9 @@ type propSource struct {
 	// properties set before it (before) (#132).
 	seq int
 	// path is the path of a <property file> in a target as written, and
-	// from the build file that holds it: Ant expands it and reads the file
-	// as the target runs (ran) (#132).
-	path, from string
+	// dir the project's basedir, which Ant resolves it against: Ant expands
+	// it and reads the file as the target runs (ran) (#132, #144).
+	path, dir string
 	// final marks a value Ant fixed when it set the property: it is not
 	// expanded again when used, a ${...} left in it staying as written
 	// (#115). raw is a <property> element's value as written, which ran
@@ -56,10 +57,13 @@ type propSource struct {
 	// frozen holds the values of a file Ant loaded, as Ant set them
 	// (freeze); Ivy expands what is left in them again.
 	frozen map[string]string
+	// fromIvy marks what Ivy's settings set (props.ivy), as opposed to the
+	// build's properties (withSettings) (#144).
+	fromIvy bool
 }
 
 func (p *props) define(name, value string) {
-	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at, seq: p.seq})
+	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at, seq: p.seq, fromIvy: p.ivy})
 }
 
 // defineElement defines the property of a <property name value> element,
@@ -81,7 +85,9 @@ func (p *props) defineElement(name, raw string) {
 }
 
 // addAntFile adds the properties of a <property file> element, path as
-// written in the build file from. Ant expands their values as it loads the
+// written. Ant resolves it against the project's basedir dir, also in an
+// imported file in another folder (observed with Ant 1.10.15, also with
+// <project basedir>) (#144). Ant expands their values as it loads the
 // file, with the properties set by then and the file's own, and keeps them
 // (Property.resolveAllProperties; observed with Ant 1.10.15 and <echo>):
 // outside targets now, in a target as it runs (ran) (#115). Outside
@@ -90,11 +96,11 @@ func (p *props) defineElement(name, raw string) {
 // (observed with Ant 1.10.15 and <echo>) (#132). As jvmup reads the files,
 // a file in a target is read when every property so far names its path,
 // else once all files are read (loadLate).
-func (p *props) addAntFile(path, from string) {
+func (p *props) addAntFile(path, dir string) {
 	if p.in != nil {
-		s := propSource{target: p.in, at: p.at, seq: p.seq, path: path, from: from}
+		s := propSource{target: p.in, at: p.at, seq: p.seq, path: path, dir: dir}
 		if v, unresolved := p.expand(path); unresolved == "" {
-			s.file = p.readFile(resolvePath(from, v))
+			s.file = p.readFile(resolveIn(dir, v))
 		}
 		p.sources = append(p.sources, s)
 		return
@@ -102,7 +108,7 @@ func (p *props) addAntFile(path, from string) {
 	q := p.ran(nil, nil, 0)
 	path, _ = q.expand(path)
 	n := len(p.sources)
-	p.addFile(resolvePath(from, path))
+	p.addFile(resolveIn(dir, path))
 	if len(p.sources) > n {
 		freeze(q, &p.sources[n])
 	}
@@ -118,7 +124,7 @@ func (p *props) loadLate() {
 			continue
 		}
 		if v, unresolved := p.expand(s.path); unresolved == "" {
-			s.file = p.readFile(resolvePath(s.from, v))
+			s.file = p.readFile(resolveIn(s.dir, v))
 		}
 	}
 }
@@ -249,7 +255,7 @@ func (p *props) ranAfter(upTo int, ran []*node, in *node, at int64) *props {
 				// by then names.
 				s.file = nil
 				if v, unresolved := q.expand(s.path); unresolved == "" {
-					s.file = p.readFile(resolvePath(s.from, v))
+					s.file = p.readFile(resolveIn(s.dir, v))
 				}
 			}
 			if s.target != nil && s.file != nil {
@@ -286,7 +292,37 @@ func (p *props) set(name, value string, override bool) {
 		p.define(name, value)
 		return
 	}
-	p.sources = append([]propSource{{name: name, value: value}}, p.sources...)
+	p.sources = append([]propSource{{name: name, value: value, fromIvy: p.ivy}}, p.sources...)
+}
+
+// withSettings is view, the build's properties as Ivy reads ivy.xml, with
+// what Ivy's settings set (settings, read with the build's properties as
+// they were when Ivy loaded them): those that override first, the others
+// after the build's (#144).
+func withSettings(view, settings *props) *props {
+	q := &props{read: view.read, ivy: true}
+	i := 0
+	for i < len(settings.sources) && settings.sources[i].fromIvy {
+		i++
+	}
+	q.sources = append(q.sources, settings.sources[:i]...)
+	q.sources = append(q.sources, view.sources...)
+	for _, s := range settings.sources[i:] {
+		if s.fromIvy {
+			q.sources = append(q.sources, s)
+		}
+	}
+	return q
+}
+
+// resolveIn resolves p as Ant resolves a file name a task is given:
+// against the project's basedir dir (Project.resolveFile).
+func resolveIn(dir, p string) string {
+	p = filepath.FromSlash(p)
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(dir, p)
 }
 
 // addFileOverride loads a properties file as Ivy's <properties> does:
@@ -301,7 +337,7 @@ func (p *props) addFileOverride(path string, override bool) {
 
 func (p *props) addFile(path string) {
 	if data := p.readFile(path); data != nil {
-		p.sources = append(p.sources, propSource{file: data, target: p.in, at: p.at, seq: p.seq})
+		p.sources = append(p.sources, propSource{file: data, target: p.in, at: p.at, seq: p.seq, fromIvy: p.ivy})
 	}
 }
 
