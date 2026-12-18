@@ -174,13 +174,27 @@ func TestRelocationProfiles(t *testing.T) {
 			t.Errorf("%s %q %s: got %+v, %v; want %+v", tc.tool, tc.version, tc.artifact, got, err, want)
 		}
 	}
-	// An sbt repository read by Ivy keeps Maven's placeholder rules, but
-	// its profile activation was not checked: a profile with an activation
-	// leaves the names it sets unresolved.
-	c := NewClient(Options{HomeDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", ProjectDir: project})
-	for artifact, want := range map[string]*Relocation{"default": nil, "noact": {"g", "new-base", "1"}} {
-		if got, err := c.Relocation(t.Context(), ivy, "g", artifact, "1"); err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("Ivy %s: got %+v, %v", artifact, got, err)
+	// sbt's Ivy applies no profile (checked with sbt 1.9.9). Ant's Ivy
+	// keeps Maven's placeholder rules, but its profile activation was not
+	// checked: a profile with an activation leaves the names it sets
+	// unresolved.
+	sbt := NewClient(Options{HomeDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", ProjectDir: project})
+	ant := NewClient(Options{HomeDir: t.TempDir(), Tool: "ant", ProjectDir: project})
+	base := &Relocation{"g", "new-base", "1"}
+	for _, tc := range []struct {
+		name     string
+		c        *Client
+		artifact string
+		want     *Relocation
+	}{
+		{"sbt", sbt, "default", base},
+		{"sbt", sbt, "absent", base},
+		{"sbt", sbt, "child2", nil},
+		{"ant", ant, "default", nil},
+		{"ant", ant, "noact", base},
+	} {
+		if got, err := tc.c.Relocation(t.Context(), ivy, "g", tc.artifact, "1"); err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s's Ivy %s: got %+v, %v", tc.name, tc.artifact, got, err)
 		}
 	}
 }

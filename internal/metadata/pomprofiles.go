@@ -133,7 +133,9 @@ func triOf(b bool) tri {
 // active by default, when no other profile of the POM is, whatever its own
 // conditions.
 func (c *Client) profileProperties(doc *pomDoc, rules pomRules) (values map[string]string, unknown map[string]bool) {
-	if len(doc.profiles) == 0 {
+	if len(doc.profiles) == 0 || rules == ivyPOMRules {
+		// sbt's Ivy applies no profile, not even one active by default
+		// (checked with sbt 1.9.9).
 		return nil, nil
 	}
 	conds := make([]tri, len(doc.profiles))
@@ -166,10 +168,10 @@ func (c *Client) profileProperties(doc *pomDoc, rules pomRules) (values map[stri
 }
 
 // profilesChecked reports whether jvmup knows how the build tool activates
-// profiles in a dependency's POM: Maven, coursier and Gradle. An sbt
-// repository read by Ivy, Bazel's maven and gradle resolvers and tools
-// jvmup does not know keep Maven's placeholder rules, but not its profile
-// activation, which was not checked against them.
+// profiles in a dependency's POM: Maven, coursier, Gradle and sbt's Ivy.
+// Bazel's maven and gradle resolvers, Ant's Ivy and tools jvmup does not
+// know keep Maven's placeholder rules, but not its profile activation,
+// which was not checked against them.
 func (c *Client) profilesChecked(rules pomRules) bool {
 	return rules != mavenPOMRules || c.opts.Tool == "maven"
 }

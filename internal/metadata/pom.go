@@ -370,15 +370,21 @@ const (
 	coursierPOMRules
 	// gradlePOMRules are Gradle's, checked with Gradle 9.9.4.
 	gradlePOMRules
+	// ivyPOMRules are those of sbt's Ivy (useCoursier := false), checked
+	// with sbt 1.9.9.
+	ivyPOMRules
 )
 
 // pomRules returns the rules of the tool that reads POMs from repo: an
-// sbt repository read by Ivy (useCoursier := false) and a Bazel
-// repository of the maven or gradle resolver keep Maven's.
+// sbt repository read by Ivy (useCoursier := false) has Ivy's; another
+// repository read by Ivy (Ant's) and a Bazel repository of the maven or
+// gradle resolver keep Maven's.
 func (c *Client) pomRules(repo model.Repository) pomRules {
 	switch {
 	case c.opts.Tool == "gradle":
 		return gradlePOMRules
+	case c.opts.Tool == "sbt" && repo.ReadByIvy():
+		return ivyPOMRules
 	case !coursierTools[c.opts.Tool] || repo.ReadByIvy():
 		return mavenPOMRules
 	case c.opts.Tool == "bazel":
@@ -432,6 +438,13 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 // only when the POM has a parent; Gradle fills them with the POM's own
 // coordinates when it has none.
 //
+// sbt's Ivy fills parent.groupId and parent.version, also with project.,
+// first (the POM's own coordinates when it has no parent), then the
+// properties of the POM and its parents, then groupId, artifactId and
+// version, also with project. and pom.; no other name, no profile and
+// never a system property or an environment variable (checked with sbt
+// 1.9.9, useCoursier := false, #155).
+//
 // Parents are read however many levels up, from the first repository
 // that has them (parentPOM). It returns "" when a reference
 // cannot be resolved or the value grows past maxResolved, with the error
@@ -468,8 +481,11 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 					return "", false, false
 				}
 				p := chain[i-1].parent
-				if rules == gradlePOMRules {
+				switch rules {
+				case gradlePOMRules:
 					p = c.gradleParent(ctx, pomAt{repo: at.repo, group: ids[i-1][0], artifact: ids[i-1][1], version: ids[i-1][2]}, chain[i-1])
+				case ivyPOMRules:
+					p = ivyParent(chain[i-1])
 				}
 				id := [3]string{p.group, p.artifact, p.version}
 				if i > maxParents || p.artifact == "" || seen[id] {
@@ -545,6 +561,27 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 			}
 		}
 		return ""
+	}
+	if rules == ivyPOMRules {
+		parent := doc.parent
+		if parent.artifact == "" {
+			parent.group, parent.version = at.group, at.version
+		}
+		first := map[string]string{"parent.groupId": parent.group, "project.parent.groupId": parent.group,
+			"parent.version": parent.version, "project.parent.version": parent.version}
+		last := map[string]string{"groupId": at.group, "project.groupId": at.group, "pom.groupId": at.group,
+			"artifactId": at.artifact, "project.artifactId": at.artifact, "pom.artifactId": at.artifact,
+			"version": at.version, "project.version": at.version, "pom.version": at.version}
+		return c.substitute(value, func(name string) (string, bool) {
+			if v := first[name]; v != "" {
+				return v, true
+			}
+			if v, ok, _ := property(name); ok {
+				return v, true
+			}
+			v := last[name]
+			return v, v != ""
+		}, &readErr)
 	}
 	if rules != mavenPOMRules {
 		// The tool's own values first; no system property.
@@ -653,6 +690,32 @@ func (c *Client) gradleParent(ctx context.Context, at pomAt, doc *pomDoc) (paren
 			return v, true
 		}
 		r, _ := c.resolveIn(ctx, at, doc, v, true)
+		return r, r != ""
+	}
+	g, okG := fill(doc.parent.group)
+	a, okA := fill(doc.parent.artifact)
+	v, okV := fill(doc.parent.version)
+	if !okG || !okA || !okV {
+		return parent
+	}
+	parent.group, parent.artifact, parent.version = g, a, v
+	return parent
+}
+
+// ivyParent is the parent of doc as sbt's Ivy reads it: placeholders in its
+// coordinates are filled from the POM's own properties, none of its
+// coordinates (checked with sbt 1.9.9, #155). A coordinate that cannot be
+// filled leaves no parent: Ivy then fails on the POM.
+func ivyParent(doc *pomDoc) (parent struct{ group, artifact, version string }) {
+	var unresolved error
+	fill := func(v string) (string, bool) {
+		if !strings.Contains(v, "${") {
+			return v, true
+		}
+		r, _ := (&Client{}).substitute(v, func(name string) (string, bool) {
+			v, ok := doc.properties[name]
+			return v, ok
+		}, &unresolved)
 		return r, r != ""
 	}
 	g, okG := fill(doc.parent.group)

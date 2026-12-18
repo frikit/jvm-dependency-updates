@@ -58,30 +58,34 @@ func TestRelocationToolRules(t *testing.T) {
 	cases := []struct {
 		name, parent, packaging, ref string
 		props                        []string
-		// want: Maven's, coursier's and Gradle's; "" when it stays
-		// unresolved, A for the POM's artifactId.
-		maven, coursier, gradle string
+		// want: Maven's, coursier's, Gradle's and sbt's Ivy's; "" when it
+		// stays unresolved, A for the POM's artifactId.
+		maven, coursier, gradle, ivy string
 	}{
-		{"own property named version", "", "", "${version}", []string{"version", "pv"}, "pv", "1", "1"},
-		{"own property named artifactId", "", "", "${artifactId}", []string{"artifactId", "pa"}, "pa", "A", "A"},
-		{"own property named groupId", "", "", "${groupId}", []string{"groupId", "pg"}, "pg", "g", "g"},
-		{"property named project.version", "", "", "${project.version}", []string{"project.version", "pv"}, "1", "1", "1"},
-		{"property named pom.groupId", "", "", "${pom.groupId}", []string{"pom.groupId", "pg"}, "g", "g", "g"},
-		{"pom.artifactId", "", "", "${pom.artifactId}", nil, "A", "A", "A"},
-		{"parent's property named parent.version", "g:pp:7", "", "${parent.version}", nil, "pp", "7", "7"},
-		{"parent's property named version", "g:pp:7", "", "${version}", nil, "pv", "1", "1"},
-		{"project.parent.artifactId", "g:pp:7", "", "${project.parent.artifactId}", nil, "pp", "pp", "pp"},
-		{"pom.parent.version", "g:pp:7", "", "${pom.parent.version}", nil, "7", "", ""},
-		{"parent.version without a parent", "", "", "${parent.version}", nil, "", "", "1"},
-		{"project.parent.artifactId without a parent", "", "", "${project.parent.artifactId}", nil, "", "", "A"},
-		{"nearest parent wins", "g:pp:7", "", "${x}", nil, "p", "p", "p"},
-		{"own property wins", "g:pp:7", "", "${x}", []string{"x", "c"}, "c", "c", "c"},
-		{"project.packaging", "", "bundle", "${project.packaging}", nil, "bundle", "bundle", ""},
-		{"project.packaging, none declared", "", "", "${project.packaging}", nil, "jar", "jar", ""},
-		{"packaging", "", "", "${packaging}", nil, "jar", "", ""},
-		{"pom.packaging", "", "bundle", "${pom.packaging}", nil, "bundle", "", ""},
-		{"packaging that is a property", "", "${pk}", "${project.packaging}", []string{"pk", "war"}, "war", "war", ""},
-		{"java.version", "", "", "${java.version}", nil, "21.0.1", "", ""},
+		{"own property named version", "", "", "${version}", []string{"version", "pv"}, "pv", "1", "1", "pv"},
+		{"own property named artifactId", "", "", "${artifactId}", []string{"artifactId", "pa"}, "pa", "A", "A", "pa"},
+		{"own property named groupId", "", "", "${groupId}", []string{"groupId", "pg"}, "pg", "g", "g", "pg"},
+		{"property named project.version", "", "", "${project.version}", []string{"project.version", "pv"}, "1", "1", "1", "pv"},
+		{"property named pom.groupId", "", "", "${pom.groupId}", []string{"pom.groupId", "pg"}, "g", "g", "g", "pg"},
+		{"pom.artifactId", "", "", "${pom.artifactId}", nil, "A", "A", "A", "A"},
+		{"parent's property named parent.version", "g:pp:7", "", "${parent.version}", nil, "pp", "7", "7", "7"},
+		{"parent's property named version", "g:pp:7", "", "${version}", nil, "pv", "1", "1", "pv"},
+		{"project.parent.artifactId", "g:pp:7", "", "${project.parent.artifactId}", nil, "pp", "pp", "pp", ""},
+		{"pom.parent.version", "g:pp:7", "", "${pom.parent.version}", nil, "7", "", "", ""},
+		{"parent.version without a parent", "", "", "${parent.version}", nil, "", "", "1", "1"},
+		{"project.parent.artifactId without a parent", "", "", "${project.parent.artifactId}", nil, "", "", "A", ""},
+		{"nearest parent wins", "g:pp:7", "", "${x}", nil, "p", "p", "p", "p"},
+		{"own property wins", "g:pp:7", "", "${x}", []string{"x", "c"}, "c", "c", "c", "c"},
+		{"project.packaging", "", "bundle", "${project.packaging}", nil, "bundle", "bundle", "", ""},
+		{"project.packaging, none declared", "", "", "${project.packaging}", nil, "jar", "jar", "", ""},
+		{"packaging", "", "", "${packaging}", nil, "jar", "", "", ""},
+		{"pom.packaging", "", "bundle", "${pom.packaging}", nil, "bundle", "", "", ""},
+		{"packaging that is a property", "", "${pk}", "${project.packaging}", []string{"pk", "war"}, "war", "war", "", ""},
+		{"java.version", "", "", "${java.version}", nil, "21.0.1", "", "", ""},
+		{"own property named parent.version", "g:pp:7", "", "${parent.version}", []string{"parent.version", "pv"}, "pv", "7", "7", "7"},
+		{"parent.groupId without a parent", "", "", "${parent.groupId}", nil, "", "", "g", "g"},
+		{"project.parent.version", "g:pp:7", "", "${project.parent.version}", nil, "7", "7", "7", "7"},
+		{"parent.artifactId", "g:pp:7", "", "${parent.artifactId}", nil, "pp", "pp", "pp", ""},
 	}
 	for i, tc := range cases {
 		artifact := fmt.Sprintf("a%d", i)
@@ -100,12 +104,13 @@ func TestRelocationToolRules(t *testing.T) {
 		name  string
 		c     *Client
 		repo  model.Repository
-		rules int // 0 Maven, 1 coursier, 2 Gradle
+		rules int // 0 Maven, 1 coursier, 2 Gradle, 3 sbt's Ivy
 	}{
 		{"maven", client(Options{Tool: "maven", ToolVersion: "3.10.3"}), a, 0},
 		{"sbt", client(Options{Tool: "sbt", ToolVersion: "1.11.7"}), a, 1},
 		{"mill", client(Options{Tool: "mill", ToolVersion: "1.4.1"}), a, 1},
-		{"sbt, Ivy", client(Options{Tool: "sbt", ToolVersion: "1.11.7"}), ivyRead, 0},
+		{"sbt, Ivy", client(Options{Tool: "sbt", ToolVersion: "1.11.7"}), ivyRead, 3},
+		{"ant, Ivy", client(Options{Tool: "ant"}), ivyRead, 0},
 		{"bazel, coursier", client(Options{Tool: "bazel"}), a, 1},
 		{"bazel, maven resolver", client(Options{Tool: "bazel", BazelResolver: "maven"}), a, 0},
 		// Bazel's version is not Maven's: no Maven 4 order of properties.
@@ -115,7 +120,7 @@ func TestRelocationToolRules(t *testing.T) {
 	for _, tool := range tools {
 		for i, tc := range cases {
 			artifact := fmt.Sprintf("a%d", i)
-			want := []string{tc.maven, tc.coursier, tc.gradle}[tool.rules]
+			want := []string{tc.maven, tc.coursier, tc.gradle, tc.ivy}[tool.rules]
 			if tc.ref == "${java.version}" && tool.name != "maven" {
 				want = "" // only a Maven build has system properties
 			}
@@ -476,9 +481,10 @@ func TestMavenPOMPropertiesJavaVersions(t *testing.T) {
 }
 
 // Gradle fills placeholders in a POM's parent coordinates from the POM's
-// own coordinates and properties; Maven and coursier ask for the parent as
-// written (checked with Maven 3.8.8 to 4.0.0-rc-7, coursier 2.1.24 and
-// Gradle 9.9.4, #155). A placeholder Gradle cannot fill leaves no parent.
+// own coordinates and properties, sbt's Ivy from its properties; Maven and
+// coursier ask for the parent as written (checked with Maven 3.8.8 to
+// 4.0.0-rc-7, coursier 2.1.24, Gradle 9.9.4 and sbt 1.9.9, #155). A
+// placeholder Gradle or Ivy cannot fill leaves no parent.
 func TestRelocationParentCoordinates(t *testing.T) {
 	isolateMaven(t)
 	root := t.TempDir()
@@ -499,13 +505,21 @@ func TestRelocationParentCoordinates(t *testing.T) {
 		{"maven", "own", "from-literal"},
 		{"maven", "none", "from-literal"},
 		{"sbt", "own", "from-literal"},
+		// sbt's Ivy fills them from the POM's own properties only.
+		{"sbt, Ivy", "own", "from-1"},
+		{"sbt, Ivy", "none", ""},
+		{"sbt, Ivy", "pver", ""},
 	} {
-		c := NewClient(Options{HomeDir: t.TempDir(), Tool: tc.tool, ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
+		tool, repo := tc.tool, a
+		if rest, ok := strings.CutSuffix(tool, ", Ivy"); ok {
+			tool, repo.Client = rest, model.ClientIvy
+		}
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: tool, ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
 		var want *Relocation
 		if tc.want != "" {
 			want = &Relocation{"g", "new-" + tc.want, "1"}
 		}
-		got, err := c.Relocation(t.Context(), a, "g", tc.artifact, "1")
+		got, err := c.Relocation(t.Context(), repo, "g", tc.artifact, "1")
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s %s: got %+v, %v; want %+v", tc.tool, tc.artifact, got, err, want)
 		}
