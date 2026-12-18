@@ -284,7 +284,7 @@ func TestEndToEnd(t *testing.T) {
 maven.install(artifacts = ["com.google.guava:guava:32.0.0-jre", "junit:junit:" + V])
 `})
 	client := source(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
-		if r != model.MavenCentral || g+":"+a != "com.google.guava:guava" {
+		if r != rjeCentral || g+":"+a != "com.google.guava:guava" {
 			t.Errorf("unexpected lookup %s %s:%s", r.ID, g, a)
 		}
 		return []string{"32.0.0-jre", "33.0.0-jre"}, nil
@@ -298,5 +298,29 @@ maven.install(artifacts = ["com.google.guava:guava:32.0.0-jre", "junit:junit:" +
 	}
 	if r := report.Results[1]; r.Status != "unchecked" || r.Reason != "unresolved name V" {
 		t.Errorf("junit: %+v", r)
+	}
+}
+
+// Maven Central keeps the build's spelling, and the default is
+// rules_jvm_external's, without the trailing slash: the maven resolver
+// before 7.1 names a repository by its URL as written, which a retry
+// option for one repository ends with (#139).
+func TestCentralAsWritten(t *testing.T) {
+	for _, tc := range []struct{ name, repos, want string }{
+		{"default", "", "https://repo1.maven.org/maven2"},
+		{"with a slash", `, repositories = ["https://repo1.maven.org/maven2/"]`, "https://repo1.maven.org/maven2/"},
+		{"without a slash", `, repositories = ["https://repo1.maven.org/maven2"]`, "https://repo1.maven.org/maven2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := run(t, map[string]string{"MODULE.bazel": `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"]` + tc.repos + `)
+`})
+			if len(p.Modules) != 1 || len(p.Modules[0].Repositories) != 1 {
+				t.Fatalf("modules: %+v", p.Modules)
+			}
+			if r := p.Modules[0].Repositories[0]; r.ID != "central" || r.URL != tc.want {
+				t.Errorf("repository %+v, want central %s", r, tc.want)
+			}
+		})
 	}
 }

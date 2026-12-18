@@ -4165,7 +4165,8 @@ of the build (an unknown one is taken as the latest):
   for one repository ends with that URL, trailing slash included
   (`-Daether.connector.http.retryHandler.count.https://repo.example/maven2/=0`),
   and jvmup reads it so; it matches the URL without any user and password
-  in it.
+  in it. The default Maven Central is `https://repo1.maven.org/maven2`,
+  without the slash, and so is Maven Central written that way.
 * The gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from 7.1),
   which asks again as [Gradle](#gradle) does, with
   `org.gradle.internal.repository.max.tentatives` and
