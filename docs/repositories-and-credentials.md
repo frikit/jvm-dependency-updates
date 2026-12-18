@@ -535,16 +535,19 @@ The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
 removed, `$NAME` and `${NAME}` replaced, an unquoted expansion split at
 white space, and file name patterns expanded, where only an unquoted `*`,
 `?` or `[` makes one (`"$HOME"/conf/*.xml` is a pattern,
-`conf/"*".xml` and `"$P"` are not). The variables are those of the
+`conf/"*".xml` and `"$P"` are not), and `[!...]` matches what the class
+does not hold, as in every unquoted `MAVEN_ARGS` above. The variables are those of the
 script's own shell: the environment, every variable the rc files set,
 also one they do not export (`CONF=/etc/maven` followed by
 `MAVEN_ARGS='-s $CONF/settings.xml'`), and the script's
-`MAVEN_PROJECTBASEDIR` and `MAVEN_HOME`. jvmup does the same, keeping a
+`MAVEN_PROJECTBASEDIR` and `MAVEN_HOME` (the installation that runs, or
+that of the `mvn` on `PATH`, its links followed). A password-like `-D`
+value that the `eval` gives `MAVEN_ARGS` is masked in the output. jvmup does the same, keeping a
 word with command substitution or another expansion as written. A
 `${...}` that is no shell expansion, such as Maven's
 `${session.topDirectory}` unquoted or in double quotes, makes the shell
-stop with "bad substitution" before Maven starts; jvmup warns and reads
-the word as written (write it in single quotes, or as `\${...}`)
+stop with "bad substitution" before Maven starts; jvmup warns, naming the
+`${...}` alone, and reads the argument as written (write it in single quotes, or as `\${...}`)
 (observed with the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a
 `java` that printed its arguments).
 

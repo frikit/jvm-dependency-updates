@@ -71,6 +71,27 @@ func mavenrcFilesOf(path string) []string {
 	return slices.Clone(mavenrcDefaultFiles)
 }
 
+// mavenScript is the mvn script that the launcher at path runs: path, its
+// links followed, or the script a launcher execs, as Homebrew's bin/mvn
+// runs libexec/bin/mvn (#132).
+func mavenScript(path string) string {
+	for range 2 {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			break
+		}
+		m := mavenExecLine.FindSubmatch(data)
+		if m == nil {
+			break
+		}
+		path = string(m[1])
+	}
+	return path
+}
+
 // mavenrc is what the rc files of the mvn script set: variables that hold
 // what jvmup reads (MAVEN_OPTS, MAVEN_ARGS, JAVA_HOME) are taken from vars
 // over the environment, and warnings name what could not be read.

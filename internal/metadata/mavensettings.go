@@ -188,8 +188,9 @@ func (e mavenEnv) evalFailure(s, dir string) string {
 // space they hold, and each field's file name patterns, which only unquoted
 // *, ? and [ make, expanded against dir (shellField.names). A word jvmup
 // cannot evaluate (command substitution, an unbalanced quote, other
-// expansions) is kept as written; bad is the first word on which the shell
-// stops (badSubstitution). The raw text of an argument jvmup evaluated is
+// expansions) is kept as written; bad is the first ${...} on which the
+// shell stops (badSubstitution), alone: the word around it may hold a
+// password. The raw text of an argument jvmup evaluated is
 // its value in single quotes, which the script's eval gives back when the
 // argument goes into MAVEN_ARGS again.
 func evalArgs(s string, getenv func(string) string, dir string) (args []argToken, bad string) {
@@ -198,14 +199,14 @@ func evalArgs(s string, getenv func(string) string, dir string) (args []argToken
 		if s == "" {
 			return args, bad
 		}
-		fields, n, status := evalWord(s, getenv)
+		fields, n, status, refused := evalWord(s, getenv)
 		if status != evalOK {
 			n = strings.IndexAny(s, " \t\n")
 			if n < 0 {
 				n = len(s)
 			}
 			if status == evalBad && bad == "" {
-				bad = s[:n]
+				bad = refused
 			}
 			args = append(args, argToken{s[:n], s[:n]})
 			s = s[n:]
@@ -246,32 +247,39 @@ type shellField struct {
 // space; empty quotes make a field, an
 // unquoted expansion that is empty does not. The status is evalUnknown for
 // what jvmup does not evaluate (command substitution, other expansions, an
-// unbalanced quote, redirections), evalBad for a bad substitution.
-func evalWord(s string, get func(string) string) ([]shellField, int, int) {
+// unbalanced quote, redirections), evalBad for a bad substitution, which
+// refused is.
+func evalWord(s string, get func(string) string) (fields []shellField, n, status int, refused string) {
 	var out []shellField
 	var value, pattern strings.Builder
-	glob, started := false, false
+	// openClass is whether the pattern's last character is an unquoted [.
+	glob, started, openClass := false, false, false
 	end := func() {
 		if started {
 			out = append(out, shellField{value.String(), pattern.String(), glob})
 		}
 		value.Reset()
 		pattern.Reset()
-		glob, started = false, false
+		glob, started, openClass = false, false, false
 	}
 	add := func(text string, quoted bool) {
 		started = true
 		value.WriteString(text)
 		for i := 0; i < len(text); i++ {
-			switch c := text[i]; {
+			c := text[i]
+			switch {
 			case strings.IndexByte("*?[", c) >= 0 && quoted:
 				pattern.WriteString("[" + string(c) + "]")
 			case c == '\\' && runtime.GOOS != "windows":
 				pattern.WriteString(`\\`)
+			case c == '!' && !quoted && openClass:
+				// sh negates a class with [!...], filepath.Match with [^...].
+				pattern.WriteByte('^')
 			default:
 				glob = glob || strings.IndexByte("*?[", c) >= 0
 				pattern.WriteByte(c)
 			}
+			openClass = c == '[' && !quoted
 		}
 	}
 	// split adds the value of an unquoted expansion: its white space ends
@@ -296,11 +304,11 @@ func evalWord(s string, get func(string) string) ([]shellField, int, int) {
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == ';':
 			end()
-			return out, i, evalOK
+			return out, i, evalOK, ""
 		case c == '\'':
 			j := strings.IndexByte(s[i+1:], '\'')
 			if j < 0 {
-				return nil, 0, evalUnknown
+				return nil, 0, evalUnknown, ""
 			}
 			add(s[i+1:i+1+j], true)
 			i += j + 2
@@ -308,7 +316,7 @@ func evalWord(s string, get func(string) string) ([]shellField, int, int) {
 			started = true
 			for i++; ; {
 				if i >= len(s) {
-					return nil, 0, evalUnknown
+					return nil, 0, evalUnknown, ""
 				}
 				d := s[i]
 				if d == '"' {
@@ -322,11 +330,11 @@ func evalWord(s string, get func(string) string) ([]shellField, int, int) {
 					}
 					i += 2
 				case d == '`':
-					return nil, 0, evalUnknown
+					return nil, 0, evalUnknown, ""
 				case d == '$':
 					v, n, status := evalExpand(s[i:], get, true)
 					if status != evalOK {
-						return nil, 0, status
+						return nil, 0, status, v
 					}
 					add(v, true)
 					i += n
@@ -341,11 +349,11 @@ func evalWord(s string, get func(string) string) ([]shellField, int, int) {
 			}
 			i += 2
 		case strings.IndexByte("`()|&<>", c) >= 0:
-			return nil, 0, evalUnknown
+			return nil, 0, evalUnknown, ""
 		case c == '$':
 			v, n, status := evalExpand(s[i:], get, false)
 			if status != evalOK {
-				return nil, 0, status
+				return nil, 0, status, v
 			}
 			if v == "$" && n == 1 {
 				add(v, false)
@@ -359,14 +367,14 @@ func evalWord(s string, get func(string) string) ([]shellField, int, int) {
 		}
 	}
 	end()
-	return out, i, evalOK
+	return out, i, evalOK, ""
 }
 
 // evalExpand expands the $ at the start of s as sh does: $NAME and ${NAME}
 // from get; a $ that starts no expansion ($/, a $ at the end) stays. The
 // status is evalUnknown for other expansions (positional and special
 // parameters, ${NAME:-word} and the like, $(...)), evalBad for a bad
-// substitution.
+// substitution, whose text the value then is.
 func evalExpand(s string, get func(string) string, quoted bool) (string, int, int) {
 	if len(s) < 2 {
 		return "$", 1, evalOK
@@ -380,7 +388,7 @@ func evalExpand(s string, get func(string) string, quoted bool) (string, int, in
 		if name := s[2:end]; shellName(name) {
 			return get(name), end + 1, evalOK
 		} else if badSubstitution(name) {
-			return "", 0, evalBad
+			return s[:end+1], 0, evalBad
 		}
 		return "", 0, evalUnknown
 	case c == '_' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
@@ -473,7 +481,8 @@ func globArgs(args []argToken, dir string) []argToken {
 			out = append(out, a)
 			continue
 		}
-		pattern := a.value
+		// sh negates a class with [!...], filepath.Match with [^...].
+		pattern := strings.ReplaceAll(a.value, "[!", "[^")
 		if !filepath.IsAbs(pattern) {
 			pattern = filepath.Join(dir, pattern)
 		}
@@ -706,8 +715,16 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, launcher)
 		if e.goos != "windows" && !e.config {
 			e.shell = mavenrcShellOf(e.base, e.goos, launcher)
-			if filepath.Base(launcher) == "mvn" && filepath.Base(filepath.Dir(launcher)) == "bin" && isFile(launcher) {
-				e.mavenHome = filepath.Dir(filepath.Dir(launcher))
+			script := launcher
+			if script == "" {
+				// The mvn on PATH: a link, or Homebrew's launcher, leads to
+				// the installation's script.
+				if p, err := e.lookPath("mvn"); err == nil {
+					script = mavenScript(p)
+				}
+			}
+			if filepath.Base(script) == "mvn" && filepath.Base(filepath.Dir(script)) == "bin" && isFile(script) {
+				e.mavenHome = filepath.Dir(filepath.Dir(script))
 			}
 		}
 	}
@@ -891,7 +908,7 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		files.rest = strings.Join(rest, " ")
 	}
 	if bad := env.evalFailure(env.getenv("MAVEN_ARGS"), dir); bad != "" {
-		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports \"bad substitution\" for %s in MAVEN_ARGS (put a Maven ${...} in single quotes, or write \\${...}); jvmup reads the word as written", env.version, bad))
+		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports \"bad substitution\" for %s in MAVEN_ARGS (put a Maven ${...} in single quotes, or write \\${...}); jvmup reads the argument as written", env.version, bad))
 	}
 	if name := cycle(); name != "" {
 		files.warnings = append(files.warnings, fmt.Sprintf("Maven stops on the property cycle through %q in the -D options of %s, %s or the JVM (Maven 3: \"recursive expression cycle\", Maven 4: \"recursive variable reference\"); jvmup leaves ${%s} as written", name, fromConfig, files.envArgs, name))

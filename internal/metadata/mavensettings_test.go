@@ -157,6 +157,16 @@ func TestMavenSettingsFiles(t *testing.T) {
 			files: map[string]string{"conf/ci.xml": "<settings/>"},
 			env:   map[string]string{"MAVEN_ARGS": `-s $P`, "P": "conf/c*.xml"},
 			want:  want{user: "build:conf/ci.xml"}},
+		// sh negates a class with [!...] (observed with the scripts of
+		// rc-4 and rc-5).
+		{name: "4.0.0-rc-5: eval, a negated class", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/a.xml": "<settings/>", "conf/b.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "$D"/[!a]*.xml`, "D": "conf"},
+			want:  want{user: "build:conf/b.xml"}},
+		{name: "3.9.9: a negated class", maven: true, version: "3.9.9",
+			files: map[string]string{"conf/a.xml": "<settings/>", "conf/b.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/[!a]*.xml`},
+			want:  want{user: "build:conf/b.xml"}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
 			want:  want{user: "home:.m2/settings.xml"}},
@@ -574,8 +584,12 @@ func TestEvalMavenArgsShell(t *testing.T) {
 		{name: "the script's variables", args: `-s conf/ci.xml -Db=$MAVEN_PROJECTBASEDIR -Dh=${MAVEN_HOME}`, user: "conf/ci.xml",
 			rest: []string{shellQuote("-Db=" + dir), shellQuote("-Dh=" + maven)}},
 		{name: "a bad substitution", args: `-Dx="${session.topDirectory}" -s conf/ci.xml`, user: "conf/ci.xml",
-			rest: []string{`-Dx="${session.topDirectory}"`}, bad: `-Dx="${session.topDirectory}"`},
-		{name: "an empty one", args: `-Dx=${} -s conf/ci.xml`, user: "conf/ci.xml", rest: []string{`-Dx=${}`}, bad: `-Dx=${}`},
+			rest: []string{`-Dx="${session.topDirectory}"`}, bad: `${session.topDirectory}`},
+		{name: "an empty one", args: `-Dx=${} -s conf/ci.xml`, user: "conf/ci.xml", rest: []string{`-Dx=${}`}, bad: `${}`},
+		// The warning names the substitution alone: the argument may hold a
+		// password.
+		{name: "in a URL with a password", args: `-Drepo=https://u:s3cret-74@repo.example.com/${session.topDirectory} -s conf/ci.xml`, user: "conf/ci.xml",
+			rest: []string{`-Drepo=https://u:s3cret-74@repo.example.com/${session.topDirectory}`}, bad: `${session.topDirectory}`},
 		{name: "quoted, escaped or a shell expansion", args: `-Da='${session.topDirectory}' -Db=\${a.b} -Dc=${X:-d} -s conf/ci.xml`, user: "conf/ci.xml",
 			rest: []string{shellQuote("-Da=${session.topDirectory}"), shellQuote("-Db=${a.b}"), "-Dc=${X:-d}"}},
 	} {
@@ -596,10 +610,31 @@ func TestEvalMavenArgsShell(t *testing.T) {
 				warned := slices.ContainsFunc(f.warnings, func(w string) bool {
 					return strings.Contains(w, `"bad substitution" for `+tc.bad+" in MAVEN_ARGS") && strings.Contains(w, version)
 				})
-				if warned != (tc.bad != "") {
+				if warned != (tc.bad != "") || strings.Contains(strings.Join(f.warnings, " "), "s3cret") {
 					t.Errorf("%s: warnings %q, want one for %s", version, f.warnings, tc.bad)
 				}
 			}
 		})
+	}
+}
+
+// Without a known installation, the script's MAVEN_HOME is that of the mvn
+// on PATH, its links followed (#132).
+func TestEvalMavenHomeOnPath(t *testing.T) {
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	dir, maven := t.TempDir(), t.TempDir()
+	// Links followed (macOS: /var -> /private/var).
+	if real, err := filepath.EvalSymlinks(maven); err == nil {
+		maven = real
+	}
+	writeFiles(t, maven, map[string]string{"bin/mvn": "#!/bin/sh\n", "conf/ci.xml": "<settings/>"})
+	base := func(k string) string { return map[string]string{"MAVEN_ARGS": `-s "$MAVEN_HOME"/conf/ci.xml`}[k] }
+	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return filepath.Join(maven, "bin", "mvn"), nil }}.
+		forBuild(dir, MavenLauncher{})
+	env.version = "4.0.0-rc-5"
+	if f := mavenSettingsFiles(true, dir, t.TempDir(), env); f.user != filepath.Join(maven, "conf", "ci.xml") {
+		t.Errorf("user %q", f.user)
 	}
 }
