@@ -152,6 +152,66 @@ func TestReadMavenrc(t *testing.T) {
 	}
 }
 
+// The environment Maven's JVM starts with tells a variable set empty from
+// one not set: an rc file's variable reaches it when the file exports it or
+// the environment already has it (checked with Maven 3.9.16 and
+// ~/.mavenrc, #168). On Windows set NAME= removes the variable.
+func TestMavenrcLookup(t *testing.T) {
+	old := mavenrcSystemFiles
+	mavenrcSystemFiles = func(string) []string { return nil }
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	type result struct {
+		value string
+		set   bool
+	}
+	for _, tc := range []struct {
+		name, goos, user, bat string
+		env                   map[string]string
+		want                  result // of version
+	}{
+		{name: "not set", want: result{}},
+		{name: "set empty", env: map[string]string{"version": ""}, want: result{"", true}},
+		{name: "export version=", user: "export version=\n", want: result{"", true}},
+		{name: "export of several", user: "export A=1 version=\n", want: result{"", true}},
+		{name: "version= alone", user: "version=\n", want: result{}},
+		{name: "version= over the environment", user: "version=\n", env: map[string]string{"version": "1"}, want: result{"", true}},
+		{name: "assigned then exported", user: "version=2; export version\n", want: result{"2", true}},
+		{name: "exported, never assigned", user: "export version\n", want: result{}},
+		{name: "MAVEN_SKIP_RC", user: "export version=\n", env: map[string]string{"MAVEN_SKIP_RC": "1"}, want: result{}},
+		{name: "batch set", goos: "windows", bat: "set version=3\r\n", want: result{"3", true}},
+		{name: "batch set empty removes it", goos: "windows", bat: "set version=\r\n", env: map[string]string{"version": "1"}, want: result{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			files := map[string]string{}
+			if tc.user != "" {
+				files[".mavenrc"] = tc.user
+			}
+			if tc.bat != "" {
+				files["mavenrc_pre.bat"] = tc.bat
+			}
+			writeFiles(t, home, files)
+			vars := map[string]string{"HOME": home, "USERPROFILE": home}
+			for k, v := range tc.env {
+				vars[k] = v
+			}
+			goos := tc.goos
+			if goos == "" {
+				goos = "linux"
+			}
+			v, set := mavenrcLookupOf(lookupEnv(vars), goos, "")("version")
+			if got := (result{v, set}); got != tc.want {
+				t.Errorf("version: %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	// Without the lookup, as in tests, an empty value is not set.
+	e := mavenEnv{getenv: env(map[string]string{"version": ""})}
+	if _, set := e.jvmEnv("version"); set {
+		t.Error("jvmEnv without lookup: set")
+	}
+}
+
 // A proxy set in ~/.mavenrc carries the lookups of a Maven build, as it
 // carries Maven's (#44).
 func TestMavenrcProxy(t *testing.T) {

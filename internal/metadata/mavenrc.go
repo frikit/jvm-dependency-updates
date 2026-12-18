@@ -161,7 +161,8 @@ type mavenrc struct {
 	read []string
 	tool string
 	// exported are the variables a shell rc file exports (export NAME or
-	// export NAME=value), which reach the programs the script then runs.
+	// export NAME=value): with those the process environment already has,
+	// they reach the programs the script then runs (mavenrcLookupOf).
 	exported map[string]bool
 	// maybe are the variables a line jvmup does not read may set (an
 	// assignment it cannot evaluate, one in a condition, read P, export
@@ -1514,6 +1515,35 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 			return v
 		}
 		return getenv(name)
+	}
+}
+
+// mavenrcLookupOf is the environment of the JVM that the mvn script at
+// script starts, telling a variable set empty from one not set: a variable
+// a shell rc file assigns reaches it when the file exports it or the
+// process environment already has it (with the file's value), as the shell
+// passes it on; any other from lookup. On Windows a batch file's set NAME=
+// removes the variable. Checked with Maven 3.9.16: export version= in
+// ~/.mavenrc gives Maven an empty version, version= alone does not, and
+// version= over an exported version empties it (#168).
+func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) func(string) (string, bool) {
+	getenv := func(name string) string {
+		v, _ := lookup(name)
+		return v
+	}
+	return func(name string) (string, bool) {
+		rc := readMavenrcOf(getenv, goos, script)
+		if goos == "windows" {
+			if v, ok := rc.vars[strings.ToUpper(name)]; ok {
+				return v, v != ""
+			}
+			return lookup(name)
+		}
+		base, set := lookup(name)
+		if v, ok := rc.vars[name]; ok && (set || rc.exported[name]) {
+			return v, true
+		}
+		return base, set
 	}
 }
 

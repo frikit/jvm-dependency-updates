@@ -378,7 +378,9 @@ func TestMavenPOMPropertiesJVMOptions(t *testing.T) {
 // variable after the system properties, so a variable named version wins
 // over the POM's ${version}: jvmup leaves it unresolved. Maven 3.10 and 4
 // take no environment variable (checked with Maven 3.8.8, 3.9.16, 3.10.3
-// and 4.0.0-rc-7, #155). On Windows Maven keeps the names in upper case.
+// and 4.0.0-rc-7, #155), also one exported empty, with an empty ${version}
+// in 3.8.8 and 3.9.16 (#168). On Windows Maven keeps the names in upper
+// case.
 func TestRelocationMavenEnvironment(t *testing.T) {
 	isolateMaven(t)
 	t.Setenv("MAVEN_SKIP_RC", "1")
@@ -422,6 +424,37 @@ func TestRelocationMavenEnvironment(t *testing.T) {
 	env.goos = "linux"
 	if got := mavenPOMEnv(Options{Tool: "maven"}, env); len(got) != len(pomFields) {
 		t.Errorf("linux: %v", got)
+	}
+
+	// A variable exported empty wins too, with its empty value, which
+	// jvmup leaves unresolved (#168).
+	t.Setenv("version", "")
+	own := &Relocation{"g", "new-1", "1"}
+	for v, want := range map[string]*Relocation{"3.8.8": nil, "3.9.16": nil, "": nil, "3.10.3": own, "4.0.0-rc-7": own} {
+		if !shadowed {
+			want = own
+		}
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: v, ProjectDir: t.TempDir()})
+		if got, err := c.Relocation(t.Context(), a, "g", "ver", "1"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("empty version, %q: got %+v, %v; want %+v", v, got, err, want)
+		}
+	}
+	// So does one a shell rc file exports, not one it only assigns.
+	if shadowed {
+		unsetenv(t, "version")
+		t.Setenv("MAVEN_SKIP_RC", "")
+		old := mavenrcSystemFiles
+		mavenrcSystemFiles = func(string) []string { return nil }
+		t.Cleanup(func() { mavenrcSystemFiles = old })
+		for rc, want := range map[string]*Relocation{"export version=\n": nil, "version=\n": own} {
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".mavenrc": rc})
+			t.Setenv("HOME", home)
+			c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.9.16", ProjectDir: t.TempDir()})
+			if got, err := c.Relocation(t.Context(), a, "g", "ver", "1"); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("~/.mavenrc %q: got %+v, %v; want %+v", rc, got, err, want)
+			}
+		}
 	}
 
 	// A -Denv.artifactId option is the environment variable for Maven

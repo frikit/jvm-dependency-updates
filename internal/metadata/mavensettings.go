@@ -69,6 +69,10 @@ type mavenEnv struct {
 	// base is the process environment under getenv's rc files, nil when
 	// getenv is not read through them (tests).
 	base func(string) string
+	// lookup is the environment Maven's JVM starts with, telling a
+	// variable set empty from one not set (mavenrcLookupOf); nil in tests,
+	// where getenv stands for it (jvmEnv).
+	lookup func(string) (string, bool)
 	// config is true when a JAR-based Maven wrapper (wrapperMain) runs the
 	// build: its mvnw starts MavenWrapperMain with MAVEN_CONFIG and its own
 	// arguments, so MAVEN_CONFIG is on Maven's command line whatever the
@@ -92,6 +96,18 @@ type mavenEnv struct {
 	// variables they may set in a way jvmup does not read
 	// (mavenrc.doubtful); nil when getenv is not read through them.
 	rc *mavenrc
+}
+
+// jvmEnv is the environment variable name of Maven's JVM and whether it
+// is set: Maven makes one exported empty a property too (checked with Maven
+// 3.8.8 to 4.0.0-rc-7, #168). Without lookup, a variable getenv gives
+// empty is taken as not set.
+func (e mavenEnv) jvmEnv(name string) (string, bool) {
+	if e.lookup != nil {
+		return e.lookup(name)
+	}
+	v := e.getenv(name)
+	return v, v != ""
 }
 
 // envArgs returns the arguments Maven's launcher puts on Maven's command
@@ -873,7 +889,7 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 		home, _ = os.UserHomeDir()
 	}
 	env := e
-	env.getenv = e.base
+	env.getenv, env.lookup = e.base, e.lookupEnv
 	if conf := wrapperGlobalSettings(wrapper, home, env); conf != "" {
 		if mvn := filepath.Join(filepath.Dir(filepath.Dir(conf)), "bin", "mvn"); isFile(mvn) {
 			return mvn
@@ -899,6 +915,9 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 	if e.base != nil {
 		launcher := mavenLauncher(dir, l, e)
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, launcher)
+		if e.lookupEnv != nil {
+			e.lookup = mavenrcLookupOf(e.lookupEnv, e.goos, launcher)
+		}
 		if e.goos == "windows" || e.config {
 			// The wrapper's mvnw sources them too (maven-wrapper 3.3.2), and
 			// mvn.cmd and mvnw.cmd call the batch files: the lines jvmup
@@ -936,7 +955,8 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 
 // defaultMavenEnv is the environment of the Maven that runs: its rc files
 // (readMavenrc) over the process environment.
-var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv, lookupEnv: os.LookupEnv}
+var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv, lookupEnv: os.LookupEnv,
+	lookup: mavenrcLookupOf(os.LookupEnv, runtime.GOOS, "")}
 
 // mavenHomeOf is the Maven installation of the build that opts describe,
 // "" when not known.
