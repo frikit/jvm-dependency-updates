@@ -4177,7 +4177,10 @@ the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
 7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
 own schema for another when a repository its module extensions generate
 has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
-8.9.0, 9.2.0 and 9.3.3). Bazel takes `lockFileVersion` from the file's
+8.9.0, 9.2.0 and 9.3.3). With schema 28 they all stop at a file with a
+null module extension or repository, a null `repoRuleId`, or a module
+extension without `generatedRepoSpecs`, and at a top-level
+`lockFileVersion` that is not an `int` in any of its occurrences. Bazel takes `lockFileVersion` from the file's
 text, as jvmup does: the first `"lockFileVersion":`
 followed by digits anywhere in the file, also in a nested object, with
 no space before the colon; without one it is -1. It parses the JSON only

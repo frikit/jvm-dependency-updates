@@ -171,10 +171,11 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// lock file. It is checked after a Bazelisk stop too, for a version
 	// not known, so that a model checked once that stop is gone stops at
 	// the lock file (#106).
-	r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"), bazel, bazeliskStop)
-	if bzlmodStop != "" {
-		// Bazel 7 and 8 do not read the lock file then.
+	if skipModule {
+		// Bazel 7 and 8 do not read the lock file then either.
 		r.stop = bzlmodStop
+	} else {
+		r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"), bazel, bazeliskStop)
 	}
 	lockStop := r.stop
 	if bazeliskStop != "" {
@@ -1084,8 +1085,16 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	// (gsonJSON); a byte order mark at the start is skipped (checked with
 	// Bazel 7.7.3, 8.9.0 and 9.3.3).
 	norm, null, jsonErr := gsonJSON(data)
+	// Each top-level lockFileVersion Gson reads, in order.
+	var versions []json.RawMessage
 	if jsonErr == nil && !null {
-		jsonErr = json.Unmarshal(norm, &lock)
+		var fields map[string]json.RawMessage
+		fields, versions, jsonErr = topLevel(norm)
+		if jsonErr == nil {
+			// Gson matches names exactly, encoding/json in any case.
+			b, _ := json.Marshal(fields)
+			jsonErr = json.Unmarshal(b, &lock)
+		}
 	}
 	// broken says why Bazel cannot read the file once it parses it, "" when
 	// it can: Gson fails, or a field jvmup reads is of a type Bazel cannot
@@ -1107,12 +1116,21 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		// Bazel 7.7.3, 8.7.0 and 9.2.0 crash then (Gson returns null);
 		// 8.8.0, 8.9.0 and 9.3.3 take the file for another schema.
 		broken = "it holds no JSON value"
-	case jsonErr == nil && !javaInt(lock.LockFileVersion):
-		broken = "its top-level lockFileVersion " + shortDigits(string(lock.LockFileVersion)) + " is not an int Bazel can read"
+	case jsonErr == nil && slices.ContainsFunc(versions, func(v json.RawMessage) bool { return !javaInt(v) }):
+		i := slices.IndexFunc(versions, func(v json.RawMessage) bool { return !javaInt(v) })
+		if kind := jsonKind(versions[i]); strings.HasPrefix(kind, "a") || kind == "null" {
+			broken = "its top-level lockFileVersion is " + kind + ", which Bazel cannot read as an int"
+		} else {
+			broken = "its top-level lockFileVersion " + kind + " is not an int Bazel can read"
+		}
 	case jsonErr == nil:
 		registryFiles, broken = registryHashes(lock.RegistryFileHashes)
-		if broken == "" && checks && missingRepoRuleID(lock.ModuleExtensions) {
-			invalid = "a repository its module extensions generate has no repoRuleId"
+		// Schema 28 (Bazel 8.8, 8.9, 9.2 and 9.3) is checked.
+		if broken == "" && (checks || known && want == 28) {
+			broken, invalid = extensionsProblem(lock.ModuleExtensions)
+			if !checks {
+				invalid = ""
+			}
 		}
 	}
 	// shown names a Bazel version jvmup cannot tell.
@@ -1218,7 +1236,7 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		if !relevant {
 			return
 		}
-		if readsKnown {
+		if (known && have == want || !known && mayParse) && invalid == "" && broken == "" {
 			// They check registry files against its registryFileHashes, as
 			// with update (RegistryFactoryImpl; checked with Bazel 7.7.3 and
 			// 8.9.0: a wrong hash stops them, not 9.3.3), but never update
@@ -1318,7 +1336,7 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		if why == "" && lock.Flags != nil {
 			why = lock.Flags.diff(flags)
 		}
-		if why != "" && mode == "error" {
+		if why != "" && mode == "error" && !noBzlmodUnknown {
 			// BazelDepGraphFunction in 7.0 and 7.1.
 			r.stop = "Bazel stops: MODULE.bazel.lock is no longer up-to-date because: " + why +
 				". Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
@@ -1632,36 +1650,110 @@ func registryHashes(raw json.RawMessage) (urls []string, problem string) {
 		seen[url] = true
 		switch v[0] {
 		case 'n', 't', 'f', '{', '[':
-			return nil, "its registryFileHashes holds " + shortDigits(string(v)) + " for " + redact.URL(url) + ", not a string"
+			return nil, "its registryFileHashes holds " + jsonKind(v) + " for " + redact.URL(url) + ", not a string"
 		}
 		urls = append(urls, url)
 	}
 	return urls, ""
 }
 
-// missingRepoRuleID says whether a repository that a module extension
-// generates, in the lock file's moduleExtensions, has no repoRuleId, which
-// isValidLockfile refuses. A shape it cannot read counts as none: Bazel
-// then fails otherwise.
-func missingRepoRuleID(raw json.RawMessage) bool {
+// extensionsProblem checks the lock file's moduleExtensions as Bazel
+// reads those of schema 28: broken says why Gson fails (an extension or
+// repository that is null, an extension without generatedRepoSpecs, a null
+// repoRuleId), invalid why isValidLockfile refuses the file (a repository
+// without repoRuleId); checked with Bazel 8.8.0, 8.9.0, 9.2.0 and 9.3.3
+// (#145). A shape it cannot read counts as neither.
+func extensionsProblem(raw json.RawMessage) (broken, invalid string) {
 	var exts map[string]map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &exts); err != nil {
-		return false
+		return "", ""
 	}
-	for _, byFactors := range exts {
-		for _, ext := range byFactors {
+	for _, id := range slices.Sorted(maps.Keys(exts)) {
+		byFactors := exts[id]
+		if byFactors == nil {
+			return "its moduleExtensions hold null for an extension", ""
+		}
+		for _, factors := range slices.Sorted(maps.Keys(byFactors)) {
+			ext := byFactors[factors]
+			if ext == nil {
+				return "its moduleExtensions hold null for an extension", ""
+			}
+			specsRaw, ok := ext["generatedRepoSpecs"]
+			if !ok || string(specsRaw) == "null" {
+				return "a module extension in it has no generatedRepoSpecs", ""
+			}
 			var specs map[string]map[string]json.RawMessage
-			if err := json.Unmarshal(ext["generatedRepoSpecs"], &specs); err != nil {
+			if err := json.Unmarshal(specsRaw, &specs); err != nil {
 				continue
 			}
-			for _, spec := range specs {
-				if _, ok := spec["repoRuleId"]; spec != nil && !ok {
-					return true
+			for _, name := range slices.Sorted(maps.Keys(specs)) {
+				spec := specs[name]
+				id, ok := spec["repoRuleId"]
+				switch {
+				case spec == nil:
+					return "a repository its module extensions generate is null", ""
+				case ok && string(id) == "null":
+					return "a repository its module extensions generate has a null repoRuleId", ""
+				case !ok && invalid == "":
+					invalid = "a repository its module extensions generate has no repoRuleId"
 				}
 			}
 		}
 	}
-	return false
+	return "", invalid
+}
+
+// topLevel reads the top-level object of the strict JSON norm: its
+// fields that jvmup reads, by their exact names (the last of a name wins,
+// as in Gson's adapters), and each lockFileVersion in order, which Gson
+// reads one by one.
+func topLevel(norm []byte) (fields map[string]json.RawMessage, versions []json.RawMessage, err error) {
+	dec := json.NewDecoder(bytes.NewReader(norm))
+	if _, err := dec.Token(); err != nil {
+		return nil, nil, err
+	}
+	fields = map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, nil, err
+		}
+		name, _ := t.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, nil, err
+		}
+		switch name {
+		case "lockFileVersion":
+			versions = append(versions, v)
+		case "moduleDepGraph", "registryFileHashes", "moduleFileHash", "localOverrideHashes", "flags", "moduleExtensions":
+		default:
+			continue
+		}
+		fields[name] = v
+	}
+	return fields, versions, nil
+}
+
+// jsonKind names a JSON value in a message: a number as it is, other
+// values by their kind, which keeps a string's text, which may hold a
+// secret, out.
+func jsonKind(v json.RawMessage) string {
+	switch {
+	case len(v) == 0:
+		return "no value"
+	case v[0] == '"':
+		return "a string"
+	case v[0] == '{':
+		return "an object"
+	case v[0] == '[':
+		return "an array"
+	case v[0] == 't' || v[0] == 'f':
+		return "a boolean"
+	case v[0] == 'n':
+		return "null"
+	}
+	return shortDigits(string(v))
 }
 
 // shortDigits keeps a number from the lock file short in a message.
