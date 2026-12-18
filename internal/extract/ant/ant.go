@@ -131,16 +131,44 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 // class loader (#132).
 func (b *build) ivyProps() *props {
 	pl, ok := b.plan()
-	if !ok || !pl.reached {
+	order, reached := pl.order, ok && pl.reached
+	if !reached {
+		// No Ivy definition runs: Ivy is on Ant's own class path.
+		order, reached = b.ivyRun()
+	}
+	if !reached {
 		return &props{sources: slices.Clone(b.props.sources), read: b.props.read}
 	}
 	var ran []*node
-	for _, t := range pl.order {
+	for _, t := range order {
 		if holds(t.n, b.props.ran(ran, nil, 0)) {
 			ran = append(ran, t.n)
 		}
 	}
 	return b.props.ran(ran, nil, 0)
+}
+
+// ivyRun is the order of the targets Ant runs by default when an Ivy task
+// runs without a definition in the files (Ivy on Ant's own class path): the
+// default target's run when it holds a target that uses one, else that of
+// the first target that uses one; outside targets, the default target's
+// run.
+func (b *build) ivyRun() ([]*target, bool) {
+	ivyTargets := b.ivyTargets()
+	def := b.targets[b.defaultTarget]
+	if b.topLevelIvyUse(newDefinedNames(nil)) != nil {
+		return b.runOrder(def), true
+	}
+	roots := ivyTargets
+	if def != nil {
+		roots = append([]*target{def}, roots...)
+	}
+	for _, r := range roots {
+		if o := b.runOrder(r); slices.ContainsFunc(o, func(t *target) bool { return slices.Contains(ivyTargets, t) }) {
+			return o, true
+		}
+	}
+	return nil, false
 }
 
 // antArgDefines are the -D options of Ant's arguments args, in order, the

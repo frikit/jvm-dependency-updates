@@ -158,7 +158,7 @@ func TestMavenSettingsFiles(t *testing.T) {
 			env:   map[string]string{"MAVEN_ARGS": `-s $P`, "P": "conf/c*.xml"},
 			want:  want{user: "build:conf/ci.xml"}},
 		// sh negates a class with [!...] (observed with the scripts of
-		// rc-4 and rc-5).
+		// 3.9.9, rc-4 and rc-5) (#132).
 		{name: "4.0.0-rc-5: eval, a negated class", maven: true, version: "4.0.0-rc-5",
 			files: map[string]string{"conf/a.xml": "<settings/>", "conf/b.xml": "<settings/>"},
 			env:   map[string]string{"MAVEN_ARGS": `-s "$D"/[!a]*.xml`, "D": "conf"},

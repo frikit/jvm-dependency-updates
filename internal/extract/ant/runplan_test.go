@@ -598,6 +598,21 @@ func TestPropertyFileInTarget(t *testing.T) {
 	if d := m.Dependencies[0]; d.Version != "1.0" || d.UncheckedReason != "" {
 		t.Errorf("dependency %+v", d)
 	}
+	// With Ivy on Ant's own class path, no definition in the files: Ivy
+	// still reads the properties of the targets that run.
+	dir = t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml":          planProject(`default="r"`, `<target name="r" depends="load">`+ivyUse+`</target>`+load),
+		"ivy.xml":            `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="${v}"/></dependencies></ivy-module>`,
+		"conf/x.properties":  "v=1.0\n",
+		"other/x.properties": "v=9.9\n",
+	})
+	if got, err = (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := module(t, got, "ivy").Dependencies[0]; d.Version != "1.0" || d.UncheckedReason != "" {
+		t.Errorf("without a definition: dependency %+v", d)
+	}
 	// The path names a property set only by a target written later: the
 	// file is read once every property is.
 	dir = t.TempDir()
