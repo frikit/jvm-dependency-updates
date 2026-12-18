@@ -1799,7 +1799,9 @@ func globalSettings(dir, home string, env mavenEnv) string {
 
 // mavenWrapperDir is the folder of the Maven wrapper that runs the build in
 // dir: dir or the nearest parent up to the repository root with mvnw or
-// mvnw.cmd, as the export finds it (mavenCommand); "" when there is none.
+// mvnw.cmd, as the extractor finds the wrapper's properties
+// (wrapperDependency; the export runs the script of the host's kind found
+// the same way, mavenCommand); "" when there is none.
 // Both types of maven-wrapper 3.3.2 read .mvn/wrapper/maven-wrapper.properties
 // next to the script, also when a module runs ../mvnw (checked: the
 // module's build then reads conf/settings.xml of the distribution the

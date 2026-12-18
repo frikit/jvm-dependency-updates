@@ -24,12 +24,15 @@ import (
 // variables. An option that names a variable that is not set is left out
 // (Mill stops on it). source names where they came from.
 //
-// A file that exists but cannot be read stops Mill's launcher (checked
-// with Mill 1.4.1 for each of these files; the launcher of 1.0.6 looks
-// them up and reads them the same way): there are no options then, and
-// unread names that file (#169). One whose existence cannot be told (its
-// folder cannot be searched) is passed over, as Java's Files.exists, which
-// the launcher asks first, finds no file there.
+// A file that exists but cannot be read gives no options, and unread names
+// it (#169): Mill's launcher stops on it (checked with Mill 1.4.1 for each
+// of these files; from 1.1.0 its readOptsFileLines lets the error through,
+// read from the class files of 1.1.0 and 1.3.1), except that the launcher
+// of Mill 1.0 (1.0.6, read from its class files) takes an option file it
+// cannot read as empty, and goes on without the build header; a build
+// file stops it too. One whose existence cannot be told (its folder cannot
+// be searched) is passed over, as Java's Files.exists, which the launcher
+// asks first, finds no file there.
 func millJVMOptions(dir string, getenv func(string) string) (opts []string, source, unread string) {
 	return millConfig(dir, "mill-jvm-opts", getenv)
 }
@@ -42,11 +45,7 @@ func millConfig(dir, name string, getenv func(string) string) (opts []string, so
 	if dir == "" {
 		return nil, "", ""
 	}
-	v := strings.TrimSpace(getenv("MILL_VERSION"))
-	if v == "" {
-		v = pinnedMillVersion(dir)
-	}
-	v = strings.TrimSuffix(strings.TrimSuffix(v, "-native"), "-jvm")
+	v := millLauncherVersion(dir, getenv)
 	// An unknown version is taken as a current one.
 	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
 	abs, err := filepath.Abs(dir)
@@ -128,6 +127,17 @@ func millConfig(dir, name string, getenv func(string) string) (opts []string, so
 		return expand(items), source, ""
 	}
 	return nil, "", ""
+}
+
+// millLauncherVersion is the version of the Mill whose launcher runs the
+// build in dir, as far as its options are concerned: MILL_VERSION, else
+// the pinned one, without -native or -jvm; "" when not known.
+func millLauncherVersion(dir string, getenv func(string) string) string {
+	v := strings.TrimSpace(getenv("MILL_VERSION"))
+	if v == "" {
+		v = pinnedMillVersion(dir)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(v, "-native"), "-jvm")
 }
 
 // readExisting reads the file at path as a launcher that first asks

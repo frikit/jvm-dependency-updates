@@ -28,7 +28,10 @@ func TestRegisterSecrets(t *testing.T) {
 		".gradle/gradle.properties": "corpPassword=gradlePw1\ncorpUsername=someone1\norg.gradle.jvmargs=-Dp.token=jvmArgTok1\n",
 		".netrc":                    "machine repo.example login u password netrcPw1\n",
 	})
-	writeFiles(t, project, map[string]string{".mvn/jvm.config": "-Dhttps.proxyPassword=jvmConfigPw1\n", ".jvmopts": "-J-Drepo.secret=jvmoptsPw1\n"})
+	// Mill 1.1.7 and later read .config/mill-jvm-opts and .config/mill-opts
+	// too (#169).
+	writeFiles(t, project, map[string]string{".mvn/jvm.config": "-Dhttps.proxyPassword=jvmConfigPw1\n", ".jvmopts": "-J-Drepo.secret=jvmoptsPw1\n",
+		".config/mill-jvm-opts": "-Dcorp.password=millConfigPw169\n", ".config/mill-opts": "-Dcorp.token=millOptsTok169\n"})
 	t.Setenv("COURSIER_CREDENTIALS", "repo.example u:coursierPw1")
 	t.Setenv("GRADLE_USER_HOME", home+"/.gradle")
 	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "envRepoPw1")
@@ -45,7 +48,7 @@ func TestRegisterSecrets(t *testing.T) {
 		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: tool,
 			Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "b", Username: "u", Password: "buildPw1"}}}})
 	}
-	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52 mavenConfigPw1"
+	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 millConfigPw169 millOptsTok169 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52 mavenConfigPw1"
 	if got := redact.Text(all); strings.Trim(strings.ReplaceAll(got, "***", ""), " ") != "" {
 		t.Errorf("%q", got)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // RegisterSecrets makes jvmup mask, in all its output, the secrets that
@@ -597,7 +598,8 @@ func projectSecrets(dir string) {
 // and its launcher goes on without .mvn/jvm.config; sbt's launcher goes on
 // without .jvmopts and .sbtopts (checked with Maven 3.10.3 and sbt 2.1.3).
 // Mill's launcher stops on the mill-jvm-opts or mill-opts file it reads
-// (millConfig), which may be its root build file; one it does not reach
+// (millConfig), which may be its root build file, except that Mill 1.0
+// takes an option file it cannot read as empty; one it does not reach
 // gives no warning. A file whose existence cannot be told (its folder
 // cannot be searched) is not there for these launchers either.
 func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
@@ -609,7 +611,16 @@ func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 	if tool == "mill" {
 		for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
 			if _, _, f := millConfig(dir, name, getenv); f != "" {
-				w := filepath.Join(dir, filepath.FromSlash(f)) + " cannot be read: Mill's launcher stops on it; " + unused
+				says := "Mill's launcher stops on it"
+				if strings.HasPrefix(f, ".") {
+					switch v := millLauncherVersion(dir, getenv); {
+					case v == "":
+						says = "Mill's launcher stops on it (Mill 1.0's takes it as empty)"
+					case version.Compare(v, "1.1.0") < 0:
+						says = "Mill 1.0's launcher takes it as empty"
+					}
+				}
+				w := filepath.Join(dir, filepath.FromSlash(f)) + " cannot be read: " + says + "; " + unused
 				if !slices.Contains(out, w) {
 					out = append(out, w)
 				}
@@ -625,7 +636,7 @@ func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 		if _, found, err := readExisting(path); !found || err == nil {
 			continue
 		}
-		stops := "its launcher goes on without it"
+		stops := map[string]string{"maven": "Maven's launcher goes on without it", "sbt": "sbt's launcher goes on without it"}[tool]
 		if f.file == ".mvn/maven.config" {
 			stops = "Maven stops on it"
 		}

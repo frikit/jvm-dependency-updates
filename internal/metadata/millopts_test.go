@@ -161,8 +161,33 @@ func TestMillUnreadableOptionFile(t *testing.T) {
 	if _, _, unread := millConfig(dir, "mill-opts", getenv); unread != ".config/mill-opts" {
 		t.Errorf("mill-opts: unread %q", unread)
 	}
-	if w := optionFileWarnings("mill", dir, getenv); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read") {
+	if w := optionFileWarnings("mill", dir, getenv); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read: Mill's launcher stops on it;") {
 		t.Errorf("mill-opts: %q", w)
+	}
+	// Mill 1.0's launcher takes an option file it cannot read as empty
+	// (its readOptsFileLines catches FileNotFoundException; read from the
+	// class files of 1.0.6), and does not go on to the build header either;
+	// with an unknown version, both are said.
+	dir = t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-jvm-opts": host + "file.example\n", "build.sc": "//| mill-jvm-opts: " + host + "header.example\n"})
+	path = filepath.Join(dir, ".mill-jvm-opts")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	for v, says := range map[string]string{"1.0.6": "Mill 1.0's launcher takes it as empty;", "": "Mill's launcher stops on it (Mill 1.0's takes it as empty);", "1.1.0-jvm": "Mill's launcher stops on it;"} {
+		env := func(k string) string {
+			if k == "MILL_VERSION" {
+				return v
+			}
+			return ""
+		}
+		if w := optionFileWarnings("mill", dir, env); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read: "+says) {
+			t.Errorf("%q: %q", v, w)
+		}
+		if opts, _, unread := millJVMOptions(dir, env); opts != nil || unread != ".mill-jvm-opts" {
+			t.Errorf("%q: %q, unread %q", v, opts, unread)
+		}
 	}
 }
 
@@ -194,11 +219,11 @@ func TestUnreadableOptionFilesWarn(t *testing.T) {
 		})
 	}
 	maven := optionFileWarnings("maven", dir, getenv)
-	if len(maven) != 2 || !named(maven, ".mvn/maven.config", "Maven stops on it") || !named(maven, ".mvn/jvm.config", "its launcher goes on without it") {
+	if len(maven) != 2 || !named(maven, ".mvn/maven.config", "Maven stops on it") || !named(maven, ".mvn/jvm.config", "Maven's launcher goes on without it") {
 		t.Errorf("maven: %q", maven)
 	}
 	sbt := optionFileWarnings("sbt", dir, getenv)
-	if len(sbt) != 2 || !named(sbt, ".jvmopts", "its launcher goes on") || !named(sbt, ".sbtopts", "its launcher goes on") {
+	if len(sbt) != 2 || !named(sbt, ".jvmopts", "sbt's launcher goes on") || !named(sbt, ".sbtopts", "sbt's launcher goes on") {
 		t.Errorf("sbt: %q", sbt)
 	}
 	for _, tool := range []string{"gradle", "scala-cli", ""} {
@@ -213,7 +238,7 @@ func TestUnreadableOptionFilesWarn(t *testing.T) {
 		t.Errorf("no folder: %q", w)
 	}
 	s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "sbt", ProjectDir: dir})
-	if err != nil || !named(s.warnings, ".sbtopts", "its launcher goes on") {
+	if err != nil || !named(s.warnings, ".sbtopts", "sbt's launcher goes on") {
 		t.Errorf("readSettings: %q, %v", s.warnings, err)
 	}
 }
