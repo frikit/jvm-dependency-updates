@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,9 +26,15 @@ func envVars(getenv func(string) string) shellVars {
 type evalState struct {
 	vars     shellVars
 	assigned map[string]string
+	// unknown are the variables an assignment jvmup could not evaluate
+	// set.
+	unknown map[string]bool
 }
 
 func (st *evalState) lookup(name string) (string, bool, bool) {
+	if st.unknown[name] {
+		return "", false, false
+	}
 	if v, ok := st.assigned[name]; ok {
 		return v, true, true
 	}
@@ -51,7 +58,7 @@ type evalStop struct{ text, reason string }
 // jvmup evaluated is its value in single quotes, which the script's eval
 // gives back when the argument goes into MAVEN_ARGS again.
 func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalStop) {
-	st := &evalState{vars: vars, assigned: map[string]string{}}
+	st := &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}}
 	for {
 		s = strings.TrimLeft(s, " \t\n;")
 		if s == "" {
@@ -62,6 +69,10 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 			n = wordEnd(s)
 			if status == evalBad && stop.text == "" {
 				stop = refused
+			}
+			// What the word assigns is not known either.
+			for _, m := range assignment.FindAllStringSubmatch(s[:n], -1) {
+				st.unknown[m[1]] = true
 			}
 			args = append(args, argToken{s[:n], s[:n]})
 			s = s[n:]
@@ -75,6 +86,9 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 		}
 	}
 }
+
+// assignment finds the ${NAME:=word} and ${NAME=word} of a word.
+var assignment = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*):?=`)
 
 // What evalWord made of a word.
 const (
@@ -392,6 +406,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 		if null {
 			pieces, status, refused := evalOperand(word, st, quoted)
 			if status != evalOK {
+				st.unknown[name] = true
 				return nil, status, refused
 			}
 			var b strings.Builder
@@ -478,8 +493,10 @@ func evalOperand(word string, st *evalState, quoted bool) ([]piece, int, evalSto
 			out = append(out, pieces...)
 			i += m
 		default:
-			out = append(out, piece{word[i : i+1], quoted})
-			i++
+			// A whole character: a pattern reads it as one.
+			_, size := utf8.DecodeRuneInString(word[i:])
+			out = append(out, piece{word[i : i+size], quoted})
+			i += size
 		}
 	}
 	return out, evalOK, evalStop{}
@@ -545,34 +562,43 @@ func shellPattern(pieces []piece) []patternToken {
 	return out
 }
 
-// patternMatch reports whether the pattern matches all of s.
+// patternMatch reports whether the pattern matches all of s: after a
+// mismatch it retries from the last *, one character further, so each
+// match takes time proportional to len(p)*len(s).
 func patternMatch(p []patternToken, s []rune) bool {
-	for len(p) > 0 {
-		t := p[0]
-		if t.kind == '*' {
-			for i := len(s); i >= 0; i-- {
-				if patternMatch(p[1:], s[i:]) {
-					return true
-				}
-			}
+	pi, si, star, mark := 0, 0, -1, 0
+	for si < len(s) {
+		if pi < len(p) && p[pi].kind == '*' {
+			star, mark = pi, si
+			pi++
+			continue
+		}
+		if pi < len(p) && tokenMatches(p[pi], s[si]) {
+			pi++
+			si++
+			continue
+		}
+		if star < 0 {
 			return false
 		}
-		if len(s) == 0 {
-			return false
-		}
-		switch t.kind {
-		case 'c':
-			if s[0] != t.r {
-				return false
-			}
-		case '[':
-			if classHas(t.class, s[0]) == t.neg {
-				return false
-			}
-		}
-		p, s = p[1:], s[1:]
+		mark++
+		pi, si = star+1, mark
 	}
-	return len(s) == 0
+	for pi < len(p) && p[pi].kind == '*' {
+		pi++
+	}
+	return pi == len(p)
+}
+
+// tokenMatches reports whether t, which is no *, matches r.
+func tokenMatches(t patternToken, r rune) bool {
+	switch t.kind {
+	case 'c':
+		return t.r == r
+	case '[':
+		return classHas(t.class, r) != t.neg
+	}
+	return true
 }
 
 // classHas reports whether the members of a bracket class, ranges a-z
@@ -651,12 +677,23 @@ func wordEnd(s string) int {
 // not end.
 func skipQuoted(s string, i int) int {
 	switch c := s[i]; {
-	case c == '\'' || c == '`':
+	case c == '\'':
 		j := strings.IndexByte(s[i+1:], c)
 		if j < 0 {
 			return -1
 		}
 		return i + j + 2
+	case c == '`':
+		// A backslash quotes the next character, an inner ` too.
+		for j := i + 1; j < len(s); j++ {
+			switch s[j] {
+			case '\\':
+				j++
+			case '`':
+				return j + 1
+			}
+		}
+		return -1
 	case c == '"':
 		for j := i + 1; j < len(s); {
 			switch s[j] {

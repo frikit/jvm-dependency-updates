@@ -141,3 +141,48 @@ func TestExecutable(t *testing.T) {
 		t.Error("not executable")
 	}
 }
+
+// Review cases (#144): an assignment jvmup cannot evaluate leaves its
+// variable unknown, also in a word kept as written; a ` nested in ` with
+// a backslash ends no word; a failing pattern with many * stays cheap; a
+// pattern reads a character of several bytes whole.
+func TestEvalArgsEdges(t *testing.T) {
+	long := strings.Repeat("a", 200)
+	vars := func(name string) (string, bool, bool) {
+		v, ok := map[string]string{"X": "café/ci.xml", "L": long}[name]
+		return v, ok, true
+	}
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{`${C:=$(pwd)} -s "$C/s.xml"`, []string{`${C:=$(pwd)}`, "-s", `"$C/s.xml"`}},
+		{`$(x)${D:=y} $D`, []string{`$(x)${D:=y}`, `$D`}},
+		{"-Dx=`echo \\`echo -s fake.xml\\`` -s real.xml", []string{"-Dx=`echo \\`echo -s fake.xml\\``", "-s", "real.xml"}},
+		{`${L#*b*b*b*b*b*b*b*b*b*b*b*b*z}`, []string{long}},
+		{`${X#café/} ${X%.x?l}`, []string{"ci.xml", "café/ci"}},
+	} {
+		args, _ := evalArgs(tc.in, vars, t.TempDir())
+		var got []string
+		for _, a := range args {
+			got = append(got, a.value)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s:\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// The script of rc-4 and rc-5 puts its own arguments through its eval in
+// double quotes, so a settings path holding a $ stays in MAVEN_ARGS, single
+// quoted, rather than becoming one of them (#144).
+func TestEvalSettingsPathKeptInMavenArgs(t *testing.T) {
+	dir := t.TempDir()
+	env := mavenEnv{getenv: func(k string) string {
+		return map[string]string{"MAVEN_ARGS": `-s ${CONF:-'cfg/$CI.xml'} -B`}[k]
+	}, lookPath: func(string) (string, error) { return "", errors.New("not found") }, version: "4.0.0-rc-5", goos: "linux"}
+	f := mavenSettingsFiles(true, dir, t.TempDir(), env)
+	if f.user != filepath.Join(dir, "cfg", "$CI.xml") || len(f.args) != 0 || f.rest != `'-s' 'cfg/$CI.xml' '-B'` {
+		t.Errorf("user %q args %q rest %s", f.user, f.args, f.rest)
+	}
+}

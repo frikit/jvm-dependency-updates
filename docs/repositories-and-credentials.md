@@ -565,6 +565,10 @@ jvmup warns, naming the `${...}` alone, and reads the argument as written
 (write a Maven `${...}` in single quotes, or as `\${...}`) (observed with
 the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a `java` that
 printed its arguments, the operators under macOS's `sh` and `dash`).
+That script also puts its own arguments through the `eval`, in double
+quotes, so when the settings path holds `$`, `` ` ``, `"` or `\`, jvmup
+leaves the `-s` and `-gs` options in `MAVEN_ARGS`, single-quoted, rather
+than passing them as arguments of their own.
 
 #### How `.mvn/maven.config` is read
 

@@ -749,7 +749,16 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		}
 		return filepath.Clean(p)
 	}
+	pass := true
 	cli := settingsOptions(args)
+	// The mvn script of rc-4 and rc-5 puts its own arguments, in double
+	// quotes, through its eval too: a path holding $, `, " or \ would be
+	// read again, so the settings options then stay in MAVEN_ARGS, which
+	// keeps them as written (#144).
+	if env.evals() && (strings.ContainsAny(cli.user, "$`\"\\") || strings.ContainsAny(cli.global, "$`\"\\")) {
+		cli.used = make([]bool, len(args))
+		pass = false
+	}
 	if cfg.user != "" {
 		files.user, files.userDefault, files.userFrom = expand(cfg.user), false, fromConfig
 	}
@@ -758,13 +767,13 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	}
 	if cli.user != "" {
 		files.user, files.userDefault, files.userFrom = expand(cli.user), false, files.envArgs
-		if !env.config {
+		if !env.config && pass {
 			files.args = append(files.args, "-s", files.user)
 		}
 	}
 	if cli.global != "" {
 		files.global, files.globalFrom = expand(cli.global), files.envArgs
-		if !env.config {
+		if !env.config && pass {
 			files.args = append(files.args, "-gs", files.global)
 		}
 	}
