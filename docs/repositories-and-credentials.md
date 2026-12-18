@@ -712,8 +712,13 @@ nothing:
 
 * `credentials(PasswordCredentials::class)` is read only when both
   `<name>Username` and `<name>Password` exist, because Gradle fails a build
-  that asked for them otherwise; other lazily computed credentials are not
-  read. A credential that fails to compute is skipped, with a warning.
+  that asked for them otherwise, and only when the repository asked for
+  password credentials: a `credentials(HttpHeaderCredentials::class)`
+  repository whose name also has those two properties is not asked, since
+  Gradle would fail the build for its missing `<name>AuthHeaderName` and
+  `<name>AuthHeaderValue` (checked with Gradle 8.5 and 9.9.4). Other lazily
+  computed credentials are not read. A credential that fails to compute is
+  skipped, with a warning.
 * Telling `credentials { }` apart from `credentials(PasswordCredentials::class)`
   needs Gradle internals. They are tested with Gradle 8.5, 8.7, 8.10.1,
   8.14.4, 9.0.0, 9.3.1, 9.6.0 and 9.9.4, and CI runs these tests on 8.5,
@@ -729,7 +734,9 @@ nothing:
   in the build or taken from the Gradle properties `<name>AuthHeaderValue`,
   `<name>SecretKey` and `<name>SessionToken` by
   `credentials(HttpHeaderCredentials)` and `credentials(AwsCredentials)`,
-  and the passwords of Ivy repositories, are written to a file of their own
+  and the passwords of Ivy repositories (with the Basic authentication of
+  their user, also when `credentials(PasswordCredentials)` takes both from
+  `<name>Username` and `<name>Password`), are written to a file of their own
   and only masked in Gradle's output (checked with Gradle 8.5 and 9.9.4).
 * Credentials are matched by repository name. Gradle names unnamed
   repositories `maven`, `maven2` and so on in each project, so when
@@ -1642,24 +1649,42 @@ repositories configured by then.
 
 A build tool that fails or is stopped (Ctrl-C) before it reports what it
 resolved gives none: an sbt build that fails while sbt loads it (a setting
-that throws), since jvmup's plugin only runs once the build has loaded, and
+that throws), since jvmup's plugin only runs once the build has loaded; a
+Mill run that fails or is stopped before jvmup's Mill plugin reports; and
 a Gradle or sbt run stopped before then. A stopped Gradle run counts as one
 even after the main build reported, since an included build that only
-jvmup's `:help` configures may not have. jvmup then also masks the values
-that the build definition reads by a literal name: environment variables
-(`sys.env("CORP_PW")`, `sys.env.get(...)`, `System.getenv(...)`,
-`providers.environmentVariable(...)`), system properties (`sys.props(...)`,
+jvmup's `:help` configures may not have. A stopped run's error names the
+stop (`context canceled`), not the signal that ended the tool. jvmup then
+also masks the values that the build definition reads by a literal name:
+environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
+`System.getenv(...)`, `providers.environmentVariable(...)`, Mill's
+`Task.env(...)`), system properties (`sys.props(...)`,
 `System.getProperty(...)`, as `-D` options in `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, `SBT_OPTS`, `GRADLE_OPTS`, `.jvmopts`,
-`.sbtopts`, `org.gradle.jvmargs` or a `systemProp.` set them) and, for
-Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
-`providers.gradleProperty(...)`, from the `gradle.properties` of the build
-and of the Gradle user home and `ORG_GRADLE_PROJECT_<name>`). The build
-definition is, for sbt, the build's `.sbt` files, `project/` and the global
-settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or `sbt.global.base`); for
-Gradle, its `.gradle` and `.kts` files, `buildSrc` and the init scripts of
-the Gradle user home. A value that is an existing file or directory, or a
-URL without userinfo, is not masked. The output, still shown so that a load
+`.sbtopts`, `org.gradle.jvmargs`, Mill's `mill-jvm-opts` (`.mill-jvm-opts`,
+`.config/mill-jvm-opts` or the build header, each read; `${VAR}` in them
+is not expanded) or a `systemProp.` set them)
+and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
+`providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
+`val token: String by project`, and a bare name in a Groovy build script
+such as `password = corpPassword`, from the `gradle.properties` of each
+build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
+`-Dorg.gradle.project.<name>`; the
+project's own `version`, `group`, `description`, `status` and `buildDir`
+are left out). The build definition is, for sbt, the `.sbt` files of the
+build and of its subprojects' folders (`core/build.sbt`), `project/` and
+the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
+`sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
+the builds that its settings scripts include by a literal path
+(`includeBuild("build-logic")`, also nested ones), with all the `.kt`,
+`.groovy` and `.java` sources of an included build such as its convention
+plugins, and the init scripts of the Gradle user home; for Mill, its
+`*.mill` files, `build.mill.scala`, `build.sc` and the sources of
+`mill-build/`. A value that is an existing file or directory by absolute
+path, or a URL without userinfo, query or fragment, is not masked; a URL
+is masked when a segment of its path may be a token (16 or more letters,
+digits, `-` and `_` with at least one digit, as in
+`https://dl.example/<token>/maven/`). The output, still shown so that a load
 error can be read, ends with a line that says so:
 
 ```

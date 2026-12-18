@@ -3,6 +3,7 @@ package extract
 import (
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,10 +13,11 @@ import (
 
 // envRead matches build code that reads an environment variable by a
 // literal name: sys.env("X"), sys.env.get("X"), sys.env.getOrElse("X", …)
-// and Properties.envOrElse("X", …) in Scala; System.getenv("X"),
+// and Properties.envOrElse("X", …) in Scala; Task.env("X") and
+// Task.env.get("X") (T.env in older builds) in Mill; System.getenv("X"),
 // System.getenv().get("X") and System.getenv()["X"] in Java, Groovy and
 // Kotlin; providers.environmentVariable("X") in Gradle.
-var envRead = regexp.MustCompile(`(?:\bsys\s*\.\s*env(?:\s*\.\s*(?:get|getOrElse|apply))?|\bSystem\s*\.\s*getenv(?:\s*\(\s*\)\s*(?:\.\s*get)?)?|\benvironmentVariable|\benvOr(?:Else|None|Some))\s*[(\[]\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
+var envRead = regexp.MustCompile(`(?:\b(?:sys|Task|T)\s*\.\s*env(?:\s*\.\s*(?:get|getOrElse|apply))?|\bSystem\s*\.\s*getenv(?:\s*\(\s*\)\s*(?:\.\s*get)?)?|\benvironmentVariable|\benvOr(?:Else|None|Some))\s*[(\[]\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
 
 // propRead matches build code that reads a Java system property by a
 // literal name: sys.props("x"), sys.props.get("x"),
@@ -44,9 +46,10 @@ func ReadNames(src []byte) (env, props []string) {
 // environment variables env and of the system properties props (their
 // values in sysProps): what build code read and may have printed when the
 // build tool failed or was stopped before it told jvmup which credentials
-// it resolved. A value that is an existing file or directory, or a URL
-// without user information, is left out: it holds no secret, and masking
-// it would hide every path or address in the output. So is a value shorter
+// it resolved. A value that is an existing file or directory by absolute
+// path, or a URL without user information, query, fragment or a token in
+// its path, is left out (plainValue): it holds no secret, and masking it
+// would hide every path or address in the output. So is a value shorter
 // than redact.MinSecret.
 func MaskReadValues(env, props []string, sysProps map[string]string) {
 	var values []string
@@ -63,9 +66,8 @@ func MaskReadValues(env, props []string, sysProps map[string]string) {
 	MaskValues(values...)
 }
 
-// MaskValues takes values as redact.Secret values, but for those that are
-// an existing file or directory, or a URL without user information, and
-// those shorter than redact.MinSecret (see MaskReadValues).
+// MaskValues takes values as redact.Secret values, but for the plain ones
+// (plainValue) and those shorter than redact.MinSecret (see MaskReadValues).
 func MaskValues(values ...string) {
 	for _, v := range values {
 		if len(v) >= redact.MinSecret && !plainValue(v) {
@@ -74,18 +76,45 @@ func MaskValues(values ...string) {
 	}
 }
 
-// plainValue reports whether v is an existing path or a URL without user
-// information.
+// plainValue reports whether v is an existing absolute path, or a URL
+// without user information, query or fragment whose path holds no segment
+// that may be a token (tokenSegment). A bare name is not a path even when
+// a file of that name exists where jvmup runs: a secret may equal one.
 func plainValue(v string) bool {
 	if strings.ContainsAny(v, "\x00\n") {
 		return false
 	}
-	if _, err := os.Stat(v); err == nil {
-		return true
+	if filepath.IsAbs(v) {
+		_, err := os.Stat(v)
+		return err == nil
 	}
 	u, err := url.Parse(v)
-	return err == nil && u.Scheme != "" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return false
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		// A token with a percent-encoded character is still one.
+		if decoded, err := url.PathUnescape(seg); err == nil {
+			seg = decoded
+		}
+		if tokenSegment(seg) {
+			return false
+		}
+	}
+	return true
 }
+
+// tokenSegment reports whether a segment of a URL path may be a token, as
+// some repository hosts put one in the path
+// (https://dl.example/<token>/org/repo/maven/): 16 or more letters, digits,
+// - and _, at least one of them a digit. The segments of ordinary
+// repository paths (maven2, libs-release-local, content/groups/public) are
+// shorter or hold no digit.
+func tokenSegment(s string) bool {
+	return len(s) >= 16 && tokenChars.MatchString(s) && strings.ContainsAny(s, "0123456789")
+}
+
+var tokenChars = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // UnreportedNote is the line jvmup adds to the output of tool when it
 // failed, or was stopped, before it reported the credentials it resolved:

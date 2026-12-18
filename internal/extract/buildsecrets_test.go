@@ -1,6 +1,8 @@
 package extract
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,11 +17,12 @@ func TestReadNames(t *testing.T) {
 val d = scala.util.Properties.envOrElse("D", "") + Properties.envOrNone("E")
 def f = System.getenv("F") + System.getenv().get("G") + System.getenv()['H'] + System.getenv( 'I' )
 password = providers.environmentVariable("J").get()
+def k = Task { Task.env("K") + Task.env.get("L") + T.env("M") }
 val p = sys.props("corp.pw") + sys.props.get("p2") + System.getProperty("p3") + providers.systemProperty("p4").get() + Properties.propOrElse("p5", "")
 val n = sys.env(name) // not literal
 val m = mysys.env("NOT")`
 	env, props := ReadNames([]byte(src + "\n" + src))
-	if want := []string{"A_PW", "B", "C", "D", "E", "F", "G", "H", "I", "J"}; !reflect.DeepEqual(env, want) {
+	if want := []string{"A_PW", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M"}; !reflect.DeepEqual(env, want) {
 		t.Errorf("env %q, want %q", env, want)
 	}
 	if want := []string{"corp.pw", "p2", "p3", "p4", "p5"}; !reflect.DeepEqual(props, want) {
@@ -45,6 +48,40 @@ func TestMaskReadValues(t *testing.T) {
 	want := "*** *** Other-Valu3-61 " + dir + " https://repo.example/m2 *** abc"
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A secret that equals the name of a file where jvmup runs, or a token in
+// the path of a URL, is masked; an absolute path that exists and a URL
+// whose path holds no token are not (#76).
+func TestMaskValuesFileNameAndURLPath(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	const name = "Fil3-Nam3-Secret-76"
+	if err := os.WriteFile(filepath.Join(cwd, name), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pathURL := "https://dl.example/AbCd1234EfGh5678/org/repo/maven/"
+	encodedURL := "https://dl.example/AbCd1234%45fGh5678/maven/"
+	plain := []string{cwd, "https://repo.example/artifactory/libs-release-local", "https://repo.example/content/groups/public/", "https://repo.example:8443"}
+	MaskValues(append([]string{name, pathURL, encodedURL, filepath.Join("relative", "Rel-Path-Valu3-76")}, plain...)...)
+	in := name + " " + pathURL + "com/example/ " + encodedURL + " " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
+	want := "*** ***com/example/ *** *** " + strings.Join(plain, " ")
+	if got := redact.Values(in); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestTokenSegment(t *testing.T) {
+	for s, want := range map[string]bool{
+		"AbCd1234EfGh5678": true, "0123456789abcdef0123456789abcdef": true, "jp_0123456789abcdefgh": true,
+		"maven2": false, "libs-release-local": false, "AbCd1234EfGh567": false, "abcdefghijklmnopqrstuvwxyz": false, "Ab%2F1234EfGh5678": false,
+	} {
+		if got := tokenSegment(s); got != want {
+			t.Errorf("tokenSegment(%q) = %v, want %v", s, got, want)
+		}
 	}
 }
 

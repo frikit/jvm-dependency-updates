@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+## 0.34.0 — 2026-12-18
+
+### Fixed
+
+- sbt: when sbt fails to load the build or is stopped before it reports credentials, the values that subproject `.sbt` files (`core/build.sbt`) read by name are masked too, and the passwords of the credentials files they name are masked from the start. A stopped sbt run now reports `context canceled` instead of `signal: killed`.
+- Gradle: when Gradle stops before it reports credentials, jvmup now finds included builds from the settings scripts, also when the main build wrote nothing. It reads each included build's own `gradle.properties` and its convention-plugin sources (`.kt`, `.groovy`, `.java`) outside `buildSrc`. It also masks Gradle properties read without a call: `val token: String by project`, a bare name in a Groovy script, `properties["x"]`, and values from `-Dorg.gradle.project.<name>`.
+- Gradle: property-backed Ivy credentials (`credentials(PasswordCredentials)` with `<name>Username`/`<name>Password`) also have their Basic authentication form masked.
+- Gradle: a header repository (`credentials(HttpHeaderCredentials)`) is no longer asked for password credentials just because `<name>Username` and `<name>Password` exist. That had failed the build with "The following Gradle properties are missing for '<name>' credentials".
+- Mill: when Mill fails or is stopped before jvmup's plugin reports credentials, the values that the build files read by name are masked: `sys.env`, `Task.env`, `sys.props`, with `-D` options from `mill-jvm-opts` and `JAVA_OPTS`. The log and the error then end with the same note as for sbt and Gradle.
+- All tools: when a build tool reports no credentials, a read value is now masked even if it equals a file name in the current folder. A URL whose path holds a token-like segment (`https://dl.example/<token>/maven/`) is masked too.
+
 ## 0.33.1 — 2026-12-18
 
 ### Fixed

@@ -2,6 +2,7 @@ package gradle
 
 import (
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,18 +15,41 @@ import (
 
 // gradlePropertyRead matches build code that reads a Gradle property by a
 // literal name: findProperty("x"), property("x"),
-// providers.gradleProperty("x").
-var gradlePropertyRead = regexp.MustCompile(`\b(?:findProperty|property|gradleProperty)\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
+// providers.gradleProperty("x"), and without a call
+// properties["x"], extra["x"] and ext["x"].
+var gradlePropertyRead = regexp.MustCompile(`(?:\b(?:findProperty|property|gradleProperty)\s*\(|\b(?:properties|extra|ext)\s*\[)\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
+
+// delegatedPropertyRead matches a Kotlin property that reads the Gradle
+// property of its own name: val token: String by project (or by settings).
+var delegatedPropertyRead = regexp.MustCompile(`\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*?)?\bby\s+(?:project|settings)\b`)
+
+// identifier is a name in Groovy build code. A Groovy build script reads a
+// Gradle property by its bare name (password = repoPassword, "$token").
+var identifier = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// projectOwnProperties are Gradle properties that set the project's own
+// properties (version=1.2.3 in gradle.properties): every build script names
+// them, and their values are no secret.
+var projectOwnProperties = map[string]bool{"version": true, "group": true, "description": true, "status": true, "buildDir": true}
+
+// includeBuildRead matches includeBuild("path") in a settings script, with
+// or without parentheses or file(…).
+var includeBuildRead = regexp.MustCompile(`\bincludeBuild\s*\(?\s*(?:file\s*\(\s*)?["']([^"'$\n]+)["']`)
 
 // maskBuildReads takes as secrets the values that the build code of the
-// Gradle build in roots[0] reads by name (extract.ReadNames and
-// gradlePropertyRead): the build scripts and buildSrc of each of roots (the
-// build, then included builds outside it), and the init scripts of the
-// Gradle user home. It is for a Gradle run that failed or was stopped
+// Gradle build in roots[0] reads by name (extract.ReadNames,
+// gradlePropertyRead and delegatedPropertyRead, and the bare names of
+// Gradle properties in Groovy build scripts): the build scripts and
+// buildSrc of each of roots (the build, then included builds outside it)
+// and of the builds their settings scripts include by a literal path
+// (includedBuilds), with all the Groovy, Kotlin and Java sources of an
+// included build, such as its convention plugins, and the init scripts of
+// the Gradle user home. It is for a Gradle run that failed or was stopped
 // before the init script wrote the credentials Gradle resolved, which then
 // cannot be masked one by one. Values come from the environment, from the
-// systemProp. and other entries of the gradle.properties files of root and
-// the Gradle user home, from ORG_GRADLE_PROJECT_<name>, and from the -D
+// gradle.properties files of each build (its own, as Gradle reads them)
+// and of the Gradle user home, the systemProp. entries of the root build's
+// and the user home's, from ORG_GRADLE_PROJECT_<name>, and from the -D
 // options of GRADLE_OPTS, JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
 // org.gradle.jvmargs.
 func maskBuildReads(roots ...string) {
@@ -37,6 +61,8 @@ func maskBuildReads(roots ...string) {
 		}
 	}
 	var env, props, gradleProps []string
+	// words are the names in Groovy build scripts.
+	words := map[string]bool{}
 	read := func(path string) {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
@@ -48,11 +74,20 @@ func maskBuildReads(roots ...string) {
 		}
 		e, p := extract.ReadNames(data)
 		env, props = append(env, e...), append(props, p...)
-		for _, m := range gradlePropertyRead.FindAllSubmatch(data, -1) {
-			gradleProps = append(gradleProps, string(m[1]))
+		for _, re := range []*regexp.Regexp{gradlePropertyRead, delegatedPropertyRead} {
+			for _, m := range re.FindAllSubmatch(data, -1) {
+				gradleProps = append(gradleProps, string(m[1]))
+			}
+		}
+		if filepath.Ext(path) == ".gradle" {
+			for _, w := range identifier.FindAll(data, -1) {
+				words[string(w)] = true
+			}
 		}
 	}
-	walk := func(top string) {
+	// sources: all Groovy, Kotlin and Java files are build code (an
+	// included build); otherwise those of buildSrc only.
+	walk := func(top string, sources bool) {
 		filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -67,20 +102,18 @@ func maskBuildReads(roots ...string) {
 			case ".gradle", ".kts":
 				read(path)
 			case ".groovy", ".kt", ".java":
-				// Build logic of buildSrc; other sources are not build code.
-				if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "buildSrc") {
+				// Build logic of buildSrc or an included build; other
+				// sources are not build code.
+				if sources || slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "buildSrc") {
 					read(path)
 				}
 			}
 			return nil
 		})
 	}
-	walked := map[string]bool{}
-	for _, r := range roots {
-		if r = filepath.Clean(r); !walked[r] {
-			walked[r] = true
-			walk(r)
-		}
+	builds := includedBuilds(roots)
+	for i, r := range builds {
+		walk(r, i > 0)
 	}
 	if userHome != "" {
 		read(filepath.Join(userHome, "init.gradle"))
@@ -92,41 +125,123 @@ func maskBuildReads(roots ...string) {
 		}
 	}
 
-	// The properties of the gradle.properties files, the user home's
-	// winning, as in Gradle.
-	gradleValues := map[string]string{}
-	files := []string{filepath.Join(root, "gradle.properties")}
-	if userHome != "" {
-		files = append(files, filepath.Join(userHome, "gradle.properties"))
-	}
-	for _, file := range files {
+	// The properties of the gradle.properties files: those of each build,
+	// which Gradle reads for that build, and the user home's.
+	propertyFile := func(file string) map[string]string {
+		values := map[string]string{}
 		if data, err := os.ReadFile(file); err == nil {
 			// Gradle reads gradle.properties as ISO-8859-1.
 			for _, e := range javaprops.Parse(javaprops.Latin1(data)) {
-				gradleValues[e.Key] = e.Value
+				values[e.Key] = e.Value
 			}
 		}
+		return values
 	}
+	var homeValues map[string]string
+	if userHome != "" {
+		homeValues = propertyFile(filepath.Join(userHome, "gradle.properties"))
+	}
+	gradleValues := map[string][]string{}
+	for _, b := range builds {
+		for k, v := range propertyFile(filepath.Join(b, "gradle.properties")) {
+			gradleValues[k] = append(gradleValues[k], v)
+		}
+	}
+	for k, v := range homeValues {
+		gradleValues[k] = append(gradleValues[k], v)
+	}
+	// The system properties of Gradle's JVM: those of the root build's
+	// gradle.properties, the user home's winning, as in Gradle.
+	rootValues := propertyFile(filepath.Join(root, "gradle.properties"))
+	maps.Copy(rootValues, homeValues)
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
-	for k, v := range gradleValues {
+	for k, v := range rootValues {
 		if name, ok := strings.CutPrefix(k, "systemProp."); ok {
 			sysProps[name] = v
 		}
 	}
-	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS"), gradleValues["org.gradle.jvmargs"]} {
+	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS"), rootValues["org.gradle.jvmargs"]} {
 		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
 	}
 	extract.MaskReadValues(env, props, sysProps)
+	// -Dorg.gradle.project.<name> in GRADLE_OPTS and the like sets the
+	// Gradle property <name>.
+	for k, v := range sysProps {
+		if name, ok := strings.CutPrefix(k, "org.gradle.project."); ok {
+			gradleValues[name] = append(gradleValues[name], v)
+		}
+	}
+
+	// The Gradle properties read: by a literal name, and those with a
+	// value that a Groovy build script names.
+	names := slices.Clone(gradleProps)
+	candidates := slices.Collect(maps.Keys(gradleValues))
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if name, ok := strings.CutPrefix(k, "ORG_GRADLE_PROJECT_"); ok {
+				candidates = append(candidates, name)
+			}
+		}
+	}
+	for _, name := range candidates {
+		if words[name] && !projectOwnProperties[name] {
+			names = append(names, name)
+		}
+	}
 	var values []string
-	for _, name := range gradleProps {
+	for _, name := range names {
 		if v, ok := os.LookupEnv("ORG_GRADLE_PROJECT_" + name); ok {
 			values = append(values, v)
 		}
-		if v, ok := gradleValues[name]; ok {
-			values = append(values, v)
-		}
+		values = append(values, gradleValues[name]...)
 	}
 	extract.MaskValues(values...)
+}
+
+// includedBuilds returns roots and the builds that their settings scripts
+// include by a literal path (includeBuild("../lib"), also in
+// pluginManagement), and those that the included builds include, each
+// once: for a Gradle run that stopped before it reported the included
+// builds.
+func includedBuilds(roots []string) []string {
+	var builds []string
+	seen := map[string]bool{}
+	queue := slices.Clone(roots)
+	for len(queue) > 0 && len(builds) < 256 {
+		dir := filepath.Clean(queue[0])
+		queue = queue[1:]
+		// A linked build is walked at its target: WalkDir does not follow
+		// a link at its root.
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		builds = append(builds, dir)
+		for _, name := range []string{"settings.gradle", "settings.gradle.kts"} {
+			path := filepath.Join(dir, name)
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			for _, m := range includeBuildRead.FindAllSubmatch(data, -1) {
+				path := filepath.FromSlash(string(m[1]))
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(dir, path)
+				}
+				if info, err := os.Stat(path); err == nil && info.IsDir() {
+					queue = append(queue, path)
+				}
+			}
+		}
+	}
+	return builds
 }
 
 // fileExists reports whether path names a file.

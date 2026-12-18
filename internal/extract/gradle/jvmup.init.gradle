@@ -417,7 +417,10 @@ def libraryDependencies(project) {
 // credentials to a repository that has none. credentials(PasswordCredentials)
 // is a provider of the Gradle properties <name>Username and <name>Password;
 // it is read only when both exist, because Gradle fails the build once such a
-// provider was asked for missing properties. Any other provider is not read.
+// provider was asked for missing properties. Any other provider is not read,
+// nor one of another credentials type (credentials(HttpHeaderCredentials)
+// with <name>Username and <name>Password set too), which would fail the
+// build for its own missing properties (providedCredentialsType).
 // HTTP header and AWS credentials are not returned (maskedCredentials).
 // These are Gradle internals (checked with Gradle 8.5 to 9.9): a value held
 // by a provider of another kind, or a failure, is added to `problems` with
@@ -432,6 +435,8 @@ def passwordCredentials(repo, providers, problems) {
                 problems << [repository: repo.name, provider: kind]
                 return null
             }
+            def type = providedCredentialsType(property.provider)
+            if (type != null && !org.gradle.api.credentials.PasswordCredentials.isAssignableFrom(type)) return null
             if (!['Username', 'Password'].every { providers.gradleProperty(repo.name + it).isPresent() }) return null
         }
         def credentials = property.getOrNull()
@@ -444,6 +449,38 @@ def passwordCredentials(repo, providers, problems) {
     null
 }
 
+// The credentials type of a provider that credentials(Class) set on a
+// repository, without asking it: the class that the provider of Gradle's
+// CredentialsProviderFactory holds (a MappingProvider of an
+// InterceptingProvider of a lambda that captured it, in Gradle 8.5 and
+// 9.9.4), found among the fields of the providers and callables below
+// provider; null when there is none.
+def providedCredentialsType(provider) {
+    def credentials = org.gradle.api.credentials.Credentials
+    def queue = [provider]
+    for (int depth = 0; depth < 4 && queue; depth++) {
+        def next = []
+        for (o in queue) {
+            for (Class c = o.getClass(); c != null && c != Object; c = c.superclass) {
+                for (f in c.declaredFields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.modifiers) || f.type.primitive) continue
+                    def value
+                    try {
+                        f.accessible = true
+                        value = f.get(o)
+                    } catch (Throwable ignored) {
+                        continue
+                    }
+                    if (value instanceof Class && value != credentials && credentials.isAssignableFrom(value)) return value
+                    if (value instanceof org.gradle.api.provider.Provider || value instanceof java.util.concurrent.Callable) next << value
+                }
+            }
+        }
+        queue = next
+    }
+    null
+}
+
 // The values of the HTTP header and AWS credentials Gradle sends to a
 // repository, added to `masked` as [header: value] or [secret: value]: the
 // header's value, the AWS secret key and session token. A value set in the
@@ -451,9 +488,10 @@ def passwordCredentials(repo, providers, problems) {
 // credentials(AwsCredentials) and credentials(PasswordCredentials) are
 // providers of the Gradle properties <name>AuthHeaderValue, <name>SecretKey,
 // <name>SessionToken and <name>Password, which are read themselves: asking
-// such a provider fails the build when a property is missing, and nothing
-// tells their kinds apart (checked with Gradle 8.5 and 9.9.4). Failures are
-// ignored.
+// such a provider fails the build when a property is missing (checked with
+// Gradle 8.5 and 9.9.4). <name>Password goes with <name>Username as
+// [username: …, password: …], so that its Basic authentication is masked
+// too (an Ivy repository's, which no entry reports). Failures are ignored.
 def maskedCredentials(repo, providers, masked) {
     try {
         def property = repo.configuredCredentials
@@ -466,10 +504,12 @@ def maskedCredentials(repo, providers, masked) {
                 [credentials.secretKey, credentials.sessionToken].each { if (it) masked << [secret: it] }
             }
         } else if (kind.endsWith('.MappingProvider')) {
-            [AuthHeaderValue: 'header', SecretKey: 'secret', SessionToken: 'secret', Password: 'secret'].each { suffix, key ->
+            [AuthHeaderValue: 'header', SecretKey: 'secret', SessionToken: 'secret'].each { suffix, key ->
                 def value = providers.gradleProperty(repo.name + suffix).getOrNull()
                 if (value) masked << [(key): value]
             }
+            def password = providers.gradleProperty(repo.name + 'Password').getOrNull()
+            if (password) masked << [username: providers.gradleProperty(repo.name + 'Username').getOrNull() ?: '', password: password]
         }
     } catch (Throwable ignored) {
     }

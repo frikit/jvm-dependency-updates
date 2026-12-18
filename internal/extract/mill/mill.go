@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -60,8 +61,8 @@ var depTasks = []string{depsTask, compileTask, runTask, bomTask}
 
 var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "bom"}
 
-func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
-	dir, err := filepath.Abs(dir)
+func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (_ *model.Project, err error) {
+	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +89,30 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		log = &heldLog{dir: logDir}
 		defer log.replay(opts.Log)
 	}
+	// A Mill run failed, or was stopped, and jvmup's plugin reported no
+	// credentials: the build may have printed a secret it read from the
+	// environment or a system property. Before the log is passed on.
+	var failed, reported bool
+	defer func() {
+		if failed && !reported {
+			maskBuildReads(dir)
+			note := extract.UnreportedNote("Mill", ctx.Err() != nil)
+			log.note(strings.TrimSuffix(note, "\n"))
+			if err != nil {
+				// The tail it quotes was redacted before these were known,
+				// and may end inside a value Mill was stopped in. A stop
+				// keeps one line naming the run, as cancelled gives it, with
+				// context.Canceled or DeadlineExceeded in the chain; its note
+				// is in the log.
+				msg := redact.Partial(err.Error())
+				if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+					err = fmt.Errorf("%s: %w", strings.TrimSuffix(msg, ": "+cerr.Error()), cerr)
+				} else {
+					err = errors.New(msg + "\n" + strings.TrimSuffix(note, "\n"))
+				}
+			}
+		}
+	}()
 	// Check the Mill version before running anything: Mill 0.x rejects the
 	// flags used below, and a Mill that does not read the build file
 	// reports its own internals instead of the build.
@@ -119,6 +144,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	run := func(args ...string) (map[string]json.RawMessage, error) {
 		stdout, stderr, err := runMill(ctx, dir, bin, log, taskArgs(dir, version, args...)...)
 		if err != nil {
+			failed = true
 			return nil, fmt.Errorf("mill %s: %v\n%s", strings.Join(args, " "), err, stderr.Tail(30))
 		}
 		out := map[string]json.RawMessage{}
@@ -154,6 +180,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		return run("showNamed", selector)
 	}()
+	if err != nil {
+		failed = true
+	}
 	if err != nil && ctx.Err() != nil {
 		return nil, cancelled(ctx, err)
 	}
@@ -260,6 +289,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		// The credentials are asked for with jvmup export too, which keeps
 		// none: they are masked in Mill's output.
 		out, err := resolvedRepositories(ctx, dir, bin, version, log, metaErr == nil, metaRepos)
+		reported = out != nil
+		if err != nil {
+			failed = true
+		}
 		if err != nil && ctx.Err() != nil {
 			return nil, cancelled(ctx, err)
 		}
@@ -486,9 +519,15 @@ func taskArgs(dir, version string, args ...string) []string {
 // from (it takes the first that exists): .mill-opts and .config/mill-opts,
 // one per line, and the mill-opts entry, a string or a list, of
 // build.mill.yaml or a root build file's "//|" header.
-func millOpts(dir string) []string {
+func millOpts(dir string) []string { return launcherOptions(dir, "mill-opts") }
+
+// launcherOptions are the options of every place Mill's launcher reads
+// the options name (mill-opts, mill-jvm-opts) from: .<name> and
+// .config/<name>, one per line, and the entry name of build.mill.yaml or a
+// root build file's "//|" header.
+func launcherOptions(dir, name string) []string {
 	var opts []string
-	for _, f := range []string{".mill-opts", filepath.Join(".config", "mill-opts")} {
+	for _, f := range []string{"." + name, filepath.Join(".config", name)} {
 		if data, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
 			for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r", "\n"), "\n") {
 				if t := strings.TrimSpace(line); !strings.HasPrefix(t, "#") {
@@ -518,7 +557,7 @@ func millOpts(dir string) []string {
 		if err != nil || root == nil || root.Kind != yamlite.Map {
 			continue
 		}
-		n := root.Get("mill-opts")
+		n := root.Get(name)
 		items := []*yamlite.Node{n}
 		if n != nil && n.Kind == yamlite.List {
 			items = n.Items

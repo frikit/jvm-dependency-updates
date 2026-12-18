@@ -195,6 +195,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	registerCredentialsFiles(dir, reads.credentials)
 	cmd.Stdout, cmd.Stderr = held, held
 	err = run(cmd)
+	if err != nil && ctx.Err() != nil {
+		// Stopped: the context says why, not the signal that ended sbt.
+		err = ctx.Err()
+	}
 	registerSecrets(creds, projectCreds, proxy)
 	// sbt failed, or was stopped, before the plugin wrote the credentials it
 	// resolved: as when the build fails to load (a setting that throws). The
@@ -215,7 +219,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		io.WriteString(sinks, extract.UnreportedNote("sbt", ctx.Err() != nil))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("sbt export failed: %v\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
+		return nil, fmt.Errorf("sbt export failed: %w\n%s%s", err, logBuf.Tail(40), hint(logBuf.String()))
 	}
 	data, err := os.ReadFile(out)
 	if err != nil {

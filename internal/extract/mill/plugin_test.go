@@ -767,7 +767,8 @@ func TestVerboseLogHeldUntilPluginReports(t *testing.T) {
 }
 
 // A run that fails before the plugin runs still passes its output on, with
-// jvmup's own line about a daemon that did not start (#61).
+// jvmup's own line about a daemon that did not start (#61), and the note
+// that the plugin reported no credentials (#76).
 func TestVerboseLogOnFailure(t *testing.T) {
 	// Mill 1.0.4 on Windows runs with its daemon (see taskArgs).
 	saved := hostOS
@@ -782,7 +783,7 @@ func TestVerboseLogOnFailure(t *testing.T) {
 	}
 	l := log.String()
 	if !strings.Contains(l, "server launch failed") || !strings.Contains(l, "jvmup: the Mill daemon did not start; trying again\n") ||
-		!strings.HasSuffix(l, "fallback ran\nlog line\nfailed: --no-daemon --ticker false showNamed __.mvnDeps\n") {
+		!strings.HasSuffix(l, "fallback ran\nlog line\nfailed: --no-daemon --ticker false showNamed __.mvnDeps\n"+extract.UnreportedNote("Mill", false)) {
 		t.Errorf("log %q", l)
 	}
 }
@@ -805,7 +806,8 @@ func TestVerboseLogMaskedWhenMillFailsAfterPlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := log.String(); strings.Contains(l, pass) || !strings.Contains(l, "resolve read ***\n") {
+	// The plugin reported: no note says it did not (#76).
+	if l := log.String(); strings.Contains(l, pass) || !strings.Contains(l, "resolve read ***\n") || strings.Contains(l, "jvmup: Mill") {
 		t.Errorf("log %q", l)
 	}
 	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "could not read the repositories Mill resolves with") {

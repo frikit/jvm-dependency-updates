@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,7 +33,8 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 // The build definition sbt loads before jvmup's plugin can run: the .sbt
 // files of the build, project/ (also its project/), and the global
 // settings and plugins of sbt.global.base; not the sources of the build,
-// nor target/ (#61).
+// nor target/ (#61). The .sbt files of subprojects are read too, but not
+// their project/ folders, node_modules/ or hidden folders (#76).
 func TestReadBuild(t *testing.T) {
 	dir, home, global := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
@@ -51,6 +53,13 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 		"project/Deps.scala":             `object Deps { System.getenv("META_ENV") }`,
 		"project/project/plugins.sbt":    `val x = sys.env.get("META_META_ENV")`,
 		"project/target/Generated.scala": `object G { sys.env("TARGET_ENV") }`,
+		"core/build.sbt":                 `credentials += Credentials(file("creds/core.properties")); name := sys.env("CORE_ENV")`,
+		"modules/web/settings.sbt":       `version := sys.props("web.prop")`,
+		"core/Core.scala":                `object Core { sys.env("CORE_SOURCE_ENV") }`,
+		"core/project/plugins.sbt":       `val x = sys.env("SUBPROJECT_META_ENV")`,
+		"core/target/streams.sbt":        `val x = sys.env("CORE_TARGET_ENV")`,
+		"node_modules/x/build.sbt":       `val x = sys.env("NODE_ENV")`,
+		".bsp/x.sbt":                     `val x = sys.env("HIDDEN_ENV")`,
 	})
 	writeTree(t, global, map[string]string{
 		"global.sbt":         `credentials += Credentials(new File("` + filepath.ToSlash(filepath.Join(global, "g.credentials")) + `"))`,
@@ -59,15 +68,15 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 	})
 	r := readBuild(dir)
 	slices.Sort(r.env)
-	if want := []string{"META_ENV", "META_META_ENV", "ROOT_ENV"}; !reflect.DeepEqual(r.env, want) {
+	if want := []string{"CORE_ENV", "META_ENV", "META_META_ENV", "ROOT_ENV"}; !reflect.DeepEqual(r.env, want) {
 		t.Errorf("env %q, want %q", r.env, want)
 	}
 	slices.Sort(r.props)
-	if want := []string{"global.prop", "root.prop"}; !reflect.DeepEqual(r.props, want) {
+	if want := []string{"global.prop", "root.prop", "web.prop"}; !reflect.DeepEqual(r.props, want) {
 		t.Errorf("props %q, want %q", r.props, want)
 	}
 	slices.Sort(r.credentials)
-	want := []string{filepath.Join(global, "g.credentials"), filepath.Join(dir, "creds", "corp.properties"), filepath.Join(home, ".ivy2", ".credentials")}
+	want := []string{filepath.Join(global, "g.credentials"), filepath.Join(dir, "creds", "corp.properties"), filepath.Join(dir, "creds", "core.properties"), filepath.Join(home, ".ivy2", ".credentials")}
 	slices.Sort(want)
 	if !reflect.DeepEqual(r.credentials, want) {
 		t.Errorf("credentials %q, want %q", r.credentials, want)
@@ -110,16 +119,22 @@ func TestRegisterCredentialsFiles(t *testing.T) {
 // while loading it, before the plugin reported the credentials: what the
 // build definition reads from the environment or a system property is
 // masked in the log and the error, which say that the output may still
-// show a secret (#61). Before, a password from a variable such as CORP_PW
-// was printed.
+// show a secret (#61); also what a subproject's .sbt file reads, and a
+// stopped run reports the context's error, not the signal that ended sbt
+// (#76). Before, a password from a variable such as CORP_PW was printed.
 func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
-	const env, prop = "Env-Valu3-61", "Prop-Valu3-61"
+	const env, prop, core = "Env-Valu3-61", "Prop-Valu3-61", "Core-Valu3-76"
 	for _, stopped := range []bool{false, true} {
 		redact.ForgetSecrets()
 		t.Cleanup(redact.ForgetSecrets)
 		dir := t.TempDir()
-		writeTree(t, dir, map[string]string{"build.sbt": `ThisBuild / version := { sys.error("bad: " + sys.env("JVMUP_T_CORP_PW") + sys.props("corp.pw")) }`})
+		writeTree(t, dir, map[string]string{
+			"build.sbt":      `ThisBuild / version := { sys.error("bad: " + sys.env("JVMUP_T_CORP_PW") + sys.props("corp.pw")) }` + "\nlazy val core = project",
+			"core/build.sbt": `name := sys.env("JVMUP_T_CORE_PW")`,
+		})
+		command := fakeTool(t, "credentials", "[error] bad: "+env+" "+prop+" "+core+"\n", "")
 		t.Setenv("JVMUP_T_CORP_PW", env)
+		t.Setenv("JVMUP_T_CORE_PW", core)
 		t.Setenv("SBT_OPTS", "-Dcorp.pw="+prop)
 		t.Setenv("JVMUP_FAKE_EXIT", "1")
 		ctx := t.Context()
@@ -129,16 +144,18 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 			ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 		}
-		command := fakeTool(t, "credentials", "[error] bad: "+env+" "+prop+"\n", "")
 		var log bytes.Buffer
 		_, err := Extractor{}.Extract(ctx, dir, extract.Options{Command: command, Log: &log})
 		note := "jvmup: sbt failed before it reported the repository credentials it resolved;"
 		if stopped {
 			note = "jvmup: sbt was stopped before it reported the repository credentials it resolved;"
 		}
-		const masked = "[error] bad: *** ***\n"
+		const masked = "[error] bad: *** *** ***\n"
 		if err == nil || !strings.Contains(err.Error(), masked) || !strings.Contains(err.Error(), note) {
 			t.Errorf("stopped %v: error %v", stopped, err)
+		}
+		if stopped && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("stopped: error %v, want the context's", err)
 		}
 		if l := log.String(); l != masked+extract.UnreportedNote("sbt", stopped) {
 			t.Errorf("stopped %v: log %q", stopped, l)
