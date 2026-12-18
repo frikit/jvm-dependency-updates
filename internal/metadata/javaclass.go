@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// javaClass is what jvmup reads of a class file: whether the class is
+// javaClassFile is what jvmup reads of a class file: whether the class is
 // public, abstract or an interface, its superclass and interfaces (binary
 // names with slashes), and whether it has a public constructor without
 // arguments.
-type javaClass struct {
+type javaClassFile struct {
 	public, abstract, iface bool
 	super                   string
 	interfaces              []string
@@ -32,8 +32,8 @@ var errClassFile = errors.New("not a class file")
 
 // readJavaClass reads a class file (JVMS 4): its constant pool, access
 // flags, superclass, interfaces and methods.
-func readJavaClass(data []byte) (javaClass, error) {
-	var c javaClass
+func readJavaClass(data []byte) (javaClassFile, error) {
+	var c javaClassFile
 	r := classReader{data: data}
 	if r.u4() != 0xCAFEBABE {
 		return c, errClassFile
@@ -88,7 +88,7 @@ func readJavaClass(data []byte) (javaClass, error) {
 	members(false)
 	members(true)
 	if r.err != nil {
-		return javaClass{}, r.err
+		return javaClassFile{}, r.err
 	}
 	return c, nil
 }

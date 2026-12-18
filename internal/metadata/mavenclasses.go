@@ -218,7 +218,7 @@ func (cp *mavenClassPath) creates(name, iface string) (ok, known bool) {
 
 // implements reports whether c extends or implements target (a binary
 // name with slashes).
-func (cp *mavenClassPath) implements(c javaClass, target string, seen map[string]bool) (ok, known bool) {
+func (cp *mavenClassPath) implements(c javaClassFile, target string, seen map[string]bool) (ok, known bool) {
 	known = true
 	for _, t := range append([]string{c.super}, c.interfaces...) {
 		if t == "" || seen[t] {
