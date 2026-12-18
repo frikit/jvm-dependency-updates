@@ -364,7 +364,7 @@ type settings struct {
 	proxyEnv bool
 	proxies  []proxyDef
 	// ivyProxies, when not nil, take the place of proxies for the
-	// repositories read through Ivy over the JDK: Groovy Grape's, whose JVM
+	// repositories read through Ivy: Groovy Grape's, whose JVM
 	// starts with JAVA_OPTS, while the scripts tool's others run elsewhere
 	// (route) (#115).
 	ivyProxies []proxyDef
@@ -1894,22 +1894,23 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 	}
 	limit := jdkRedirectLimit(props)
+	if jdkAuthPrefTools[opts.Tool] {
+		s.authPref = jdkAuthPreference(props)
+	}
 	if opts.Tool == "scripts" {
 		// Only Groovy Grape's repositories are read through Ivy over the
 		// JDK, in the JVM the groovy launcher starts (#115).
 		grape := jvmProxyProperties("grape", opts.ProjectDir, home, os.Getenv)
 		limit = jdkRedirectLimit(grape)
+		s.authPref = jdkAuthPreference(grape)
 		if !s.proxyEnv {
 			// Not nil, also when JAVA_OPTS clears a proxy JAVA_TOOL_OPTIONS
 			// set: Grape then goes directly.
-			s.ivyProxies = append([]proxyDef{}, jvmProxies(grape, "")...)
+			s.ivyProxies = append([]proxyDef{}, jvmProxies(grape, opts.Tool)...)
 		}
 	}
 	s.jdkRedirects = &limit
 	tool := opts.Tool
-	if jdkAuthPrefTools[tool] {
-		s.authPref = jdkAuthPreference(props)
-	}
 	lookupEnv, getenv := os.LookupEnv, os.Getenv
 	switch tool {
 	case "pants":

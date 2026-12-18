@@ -1376,14 +1376,14 @@ type repoIDKey struct{}
 //
 // repoID is the ID of the repository asked (a mirror's when one stands in),
 // whose resolver settings Maven reads; ivy is whether the tool reads it
-// through Ivy (model.ClientIvy), whose JVM may have proxies of its own
+// through Ivy (Repository.ReadByIvy), whose JVM may have proxies of its own
 // (ivyProxies).
 func (s *settings) route(u *url.URL, repoID string) (route, error) {
 	return s.routeVia(u, repoID, false)
 }
 
-// routeVia is route for a repository that the tool reads through Ivy over
-// the JDK (ivy) or not; routeFor adds how Ivy answers the proxy.
+// routeVia is route for a repository that the tool reads through Ivy (ivy)
+// or not; routeFor adds how Ivy answers the proxy.
 func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) {
 	var r route
 	proxies := s.proxies
@@ -1458,7 +1458,7 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 // through Ivy (model.ClientIvy).
 func ivyRequest(ctx context.Context) bool {
 	repo, _ := ctx.Value(repoCtxKey{}).(model.Repository)
-	return repo.Client == model.ClientIvy
+	return repo.ReadByIvy()
 }
 
 // dial is the http.Transport DialContext function: through the SOCKS proxy
@@ -1564,7 +1564,7 @@ func (s *settings) withholdsProxyAuthFor(u *url.URL, repo model.Repository, held
 // request again: Ivy gives each request a context of its own (observed
 // with Ivy 2.6.0 and HttpClient 4.5.14 through a logging proxy) (#111).
 func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
-	r, err := s.routeVia(u, repo.ID, repo.Client == model.ClientIvy)
+	r, err := s.routeVia(u, repo.ID, repo.ReadByIvy())
 	if err != nil || r.http == nil || !ivyProxyTools[s.tool] || !repo.ReadByIvy() {
 		return r, err
 	}

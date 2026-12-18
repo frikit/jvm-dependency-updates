@@ -252,7 +252,10 @@ func TestIvyHostCase(t *testing.T) {
 		{"HttpClient: the lower-case entry answers", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("LocalHost", "u"), {Host: "localhost", Realm: "b", Username: "v", Password: "p", Ivy: true, Source: "src"}}, sent("v"), ""},
 		{"HttpClient: an entry as written never answers", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("LocalHost", "u")}, none,
 			"Ivy's credentials for host LocalHost not sent: Ivy looks the host up case-sensitively, in lower case, as Apache HttpClient asks for it, and asked for localhost"},
-		{"HttpClient: no entry for the host as written", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("localhost", "u")}, none, ""},
+		// Ivy then sets up no credentials at all (hasCredentialsConfigured),
+		// and the 401 says why (#127).
+		{"HttpClient: no entry for the host as written", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("localhost", "u")}, none,
+			"Ivy's credentials for host localhost not sent: Ivy over Apache HttpClient sends credentials only to a host it has an entry for as the repository's URL writes it, case and all, and the URL writes LocalHost"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, seen := ivyRepo(t, 401, `Basic realm="b"`)

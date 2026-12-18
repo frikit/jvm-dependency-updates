@@ -769,8 +769,8 @@ func TestMavenJDKJavaOptions(t *testing.T) {
 func TestMavenJDKJavaOptionsOnJava8(t *testing.T) {
 	unsetEnv(t, "MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS")
 	t.Setenv("MAVEN_SKIP_RC", "1")
-	t.Setenv("JDK_JAVA_OPTIONS", "-Daether.connector.http.retryHandler.count=0")
 	clearProxyEnv(t)
+	t.Setenv("JDK_JAVA_OPTIONS", "-Daether.connector.http.retryHandler.count=0")
 	const path = "/org/example/lib/maven-metadata.xml"
 	close5 := []string{"close", "close", "close", "close", "close"}
 	jdk := func(version string, jre bool) string {
