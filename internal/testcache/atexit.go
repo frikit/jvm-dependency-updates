@@ -820,6 +820,11 @@ func removeUnless(p string, inUse func(string) bool, lock func() (func(), bool))
 // only what is still kept, and a cleanup that ends later, such as the child
 // of the test process that kept it, finishes it at once (#146).
 //
+// A sweep may claim rec between passes and hand it over listing only what
+// it kept (#156). A registration waits only for what a claimed record
+// lists, so once the child finds rec handed over it removes only that: the
+// matches rec lists now, and of those it kept, the ones rec still lists.
+//
 // Every child with a record ends by finishing the records handed over
 // (sweepHanded), its own too: one that hands over first and checks after,
 // and one that lets go of its record first and checks after, cannot both
@@ -935,8 +940,8 @@ func handedOver(entries []string) bool {
 // a record not handed over may be of a child between its passes, which a
 // removal of its record would end. A sweep may hand over the record of
 // such a child, as it may remove one whose matches it removed all of: the
-// child goes on with what its test process registered, under a claim of
-// the record handed over, and in the end removes the record or hands it
+// child goes on, under a claim of the record handed over, with only what
+// it lists now (removeOwn), and in the end removes the record or hands it
 // over again listing what it keeps itself. When the list cannot be
 // written, rec stays as it is, for a later sweep.
 func handOver(f *os.File, rec string, kept []string) {
