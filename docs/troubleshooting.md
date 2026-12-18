@@ -168,7 +168,8 @@ property names (`providers.gradleProperty("artifactoryUser")`) need the
 
 The build works but jvmup reports `metadata request timed out` or
 `connection refused` for every repository. jvmup uses `HTTPS_PROXY` /
-`HTTP_PROXY` when set, else the proxy the build tool uses: Maven's
+`HTTP_PROXY` when set (for Leiningen only `http_proxy`, as Leiningen reads
+it), else the proxy the build tool uses: Maven's
 `settings.xml` `<proxies>` (and `-DsocksProxyHost`, for example in
 `MAVEN_OPTS`); for
 Gradle and sbt the proxy properties of the JVM jvmup ran them in, wherever
