@@ -163,13 +163,18 @@ func TestCancelStopsTheLaunchersChildren(t *testing.T) {
 // A cancel after the launcher has exited, while a child of it still holds
 // its output, fails the run at once and stops that child: exec no longer
 // watches the context then (#99). On Windows the child is found in the
-// launcher's Job Object (#128).
+// launcher's Job Object (#128); where none can be used, taskkill /T no
+// longer finds it, and the run fails after waitDelay.
 func TestCancelWhileAChildHoldsTheOutput(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	t.Setenv("JVMUP_FAKE_MILL", "detach")
 	t.Setenv("JVMUP_FAKE_PID", pidFile)
 	saved := waitDelay
 	waitDelay = time.Minute
+	stops := treeStopsAfterExit(t)
+	if !stops {
+		waitDelay = 2 * time.Second
+	}
 	t.Cleanup(func() { waitDelay = saved })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -209,6 +214,10 @@ func TestCancelWhileAChildHoldsTheOutput(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("run did not return after the cancel")
+	}
+	if !stops {
+		t.Log("no Job Object here: the child is not stopped")
+		return
 	}
 	if d := time.Since(start); d > 20*time.Second {
 		t.Errorf("run returned %v after the cancel, waiting for the held output", d)

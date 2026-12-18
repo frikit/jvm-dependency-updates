@@ -24,6 +24,7 @@ var (
 	procThread32Next             = kernel32.NewProc("Thread32Next")
 	procOpenThread               = kernel32.NewProc("OpenThread")
 	procResumeThread             = kernel32.NewProc("ResumeThread")
+	procGetProcessIdOfThread     = kernel32.NewProc("GetProcessIdOfThread")
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 	processSetQuota     = 0x0100     // PROCESS_SET_QUOTA
 	processTerminate    = 0x0001     // PROCESS_TERMINATE
 	threadSuspendResume = 0x0002     // THREAD_SUSPEND_RESUME
+	threadQueryLimited  = 0x0800     // THREAD_QUERY_LIMITED_INFORMATION
 	snapThread          = 0x00000004 // TH32CS_SNAPTHREAD
 )
 
@@ -50,9 +52,10 @@ type threadEntry32 struct {
 // the JVM that runs the build; a kill of cmd.exe alone leaves them running.
 //
 // cmd starts suspended and runs once it is in a Job Object of its own, so
-// that every process it starts is in the job too (unless it asks to leave
-// it), even after cmd has exited: ending the job ends them all, which stop
-// does too once the launcher has exited. Closing the job ends nothing: a
+// that every process it starts is in the job too (the job allows no
+// breakaway), even after cmd has exited: ending the job ends them all,
+// which stop does too once the launcher has exited. Closing the job ends
+// nothing: a
 // daemon that Mill 1.0.0 to 1.0.4 start on Windows (see taskArgs) stays, as
 // on Unix. The command line extract.Command set (SysProcAttr) is kept.
 //
@@ -101,7 +104,12 @@ func killTree(cmd *exec.Cmd) processTree {
 
 // resume starts the main thread of the suspended process pid. Go closes the
 // thread's handle once the process is made, so the thread is found by its
-// process.
+// process: a thread of pid that was suspended once, as CREATE_SUSPENDED
+// leaves the only thread of a new process. Each thread opened is checked to
+// belong to pid still, since a thread ID that the snapshot lists may be
+// taken by another process once its thread has ended. A thread suspended
+// more than once stays suspended, which would leave the launcher waiting
+// for ever, so that is an error too.
 func resume(pid int) error {
 	snap, err := syscall.CreateToolhelp32Snapshot(snapThread, 0)
 	if err != nil {
@@ -114,18 +122,36 @@ func resume(pid int) error {
 		if entry.ownerProcessID != uint32(pid) {
 			continue
 		}
-		h, _, err := procOpenThread.Call(threadSuspendResume, 0, uintptr(entry.threadID))
-		if h == 0 {
-			return fmt.Errorf("resume process %d: OpenThread: %w", pid, err)
+		resumed, err := resumeThread(pid, entry.threadID)
+		if err != nil || resumed {
+			return err
 		}
-		n, _, err := procResumeThread.Call(h)
-		syscall.CloseHandle(syscall.Handle(h))
-		if uint32(n) == 0xFFFFFFFF {
-			return fmt.Errorf("resume process %d: ResumeThread: %w", pid, err)
-		}
-		return nil
 	}
-	return fmt.Errorf("resume process %d: no thread found: %v", pid, err)
+	return fmt.Errorf("resume process %d: no suspended thread found: %v", pid, err)
+}
+
+// resumeThread resumes the thread tid of process pid, when it is still
+// pid's and was suspended once. It reports whether it resumed it; a thread
+// that ran already, or that is no longer pid's, is left as it is.
+func resumeThread(pid int, tid uint32) (bool, error) {
+	h, _, err := procOpenThread.Call(threadSuspendResume|threadQueryLimited, 0, uintptr(tid))
+	if h == 0 {
+		return false, fmt.Errorf("resume process %d: OpenThread: %w", pid, err)
+	}
+	defer syscall.CloseHandle(syscall.Handle(h))
+	if owner, _, _ := procGetProcessIdOfThread.Call(h); uint32(owner) != uint32(pid) {
+		return false, nil
+	}
+	n, _, err := procResumeThread.Call(h)
+	switch uint32(n) {
+	case 0xFFFFFFFF:
+		return false, fmt.Errorf("resume process %d: ResumeThread: %w", pid, err)
+	case 0:
+		return false, nil
+	case 1:
+		return true, nil
+	}
+	return false, fmt.Errorf("resume process %d: its thread %d was suspended %d times", pid, tid, uint32(n))
 }
 
 // taskkillTree makes a cancelled context end cmd's process tree with

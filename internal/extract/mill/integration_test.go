@@ -217,6 +217,9 @@ func TestIntegrationMill10TwoAxisCross(t *testing.T) {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
 	bin := versionedMill(t, "1.0.6")
+	// Mill's default repositories, which the expected ones below hold.
+	t.Setenv("COURSIER_REPOSITORIES", "")
+	os.Unsetenv("COURSIER_REPOSITORIES")
 	dir := t.TempDir()
 	extracttest.RealMill(t, dir, bin)
 	writeFiles(t, dir, map[string]string{"build.mill": `//| mill-version: 1.0.6
