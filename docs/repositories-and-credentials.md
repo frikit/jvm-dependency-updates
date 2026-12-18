@@ -3073,7 +3073,16 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
     do, to the repository and to a `settings.xml` proxy alike, with the
     host name resolved first (observed with JBang 0.145.0 and Kotlin
-    2.5.0 through a logging SOCKS proxy);
+    2.5.0 through a logging SOCKS proxy). `-DsocksProxyHost` in
+    `JBANG_JAVA_OPTIONS` sends JBang's connections through SOCKS too
+    (observed with 0.145.0), and kotlinc's `JAVA_OPTS` would do so for
+    Kotlin scripts, but jvmup reads neither: each reaches only one of the
+    two runners, and jvmup does not tell a scripts build's repositories
+    apart by runner. With a SOCKS proxy set only there, jvmup connects
+    directly; set it in `JAVA_TOOL_OPTIONS` instead. On Windows,
+    `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java` as one argument
+    (0.145.0), so the JVM reads it as a single option, while `jbang` and
+    `jbang.cmd` split it at white space;
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for

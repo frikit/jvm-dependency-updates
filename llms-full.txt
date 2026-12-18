@@ -4867,12 +4867,16 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `>` and, in `startGroovy.bat`, `!` are not followed (from the scripts
     of Ant 1.10.15 and Groovy 6.0.1 and the JDK 21 source; not run on
     Windows);
-  * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
-    `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
-    `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
-    `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
-    set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
-    `SBT_OPTS`, then `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
+  * sbt: `JAVA_OPTS`, `.jvmopts` (which the runner appends to it),
+    `.sbtopts`, the global `sbtopts` (the first that exists of
+    `$SBT_ETC_FILE`, `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or
+    Homebrew's `etc/sbtopts`, else `conf/sbtopts` in the sbt
+    installation), which the runner reads after `.sbtopts`, so it wins,
+    and `SBT_OPTS` (from the scripts of 1.9.6, 1.11.7 and 1.12.0, run with
+    a `java` that prints its arguments). `sbt.bat` takes, after
+    `JAVA_OPTS` and `.jvmopts`, only the first of `.sbtopts`, `SBT_OPTS`
+    and `conf/sbtconfig.txt` (from the 1.12.0 script; not run on Windows).
+    Then come `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
     sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
     `java`'s command line after `SBT_OPTS`, so they win over it. Runners
     1.9.7 to 1.11.7 put only `JAVA_TOOL_OPTIONS` there, and earlier ones
@@ -4881,7 +4885,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     arguments). The runner's version is not the build's `sbt.version`:
     jvmup reads it from the `init_sbt_version` line of the `sbt` on `PATH`
     (`sbt.bat` on Windows), following a wrapper that runs another script
-    as Homebrew's does, and takes the latest when it cannot tell;
+    as Homebrew's does, and takes the latest when it cannot tell. The
+    system properties an sbt build reads before jvmup's plugin runs are
+    masked in the same order;
   * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
     Mill's launcher puts on the command line of the JVM that resolves:
     the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`
@@ -4943,7 +4949,16 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
     do, to the repository and to a `settings.xml` proxy alike, with the
     host name resolved first (observed with JBang 0.145.0 and Kotlin
-    2.5.0 through a logging SOCKS proxy);
+    2.5.0 through a logging SOCKS proxy). `-DsocksProxyHost` in
+    `JBANG_JAVA_OPTIONS` sends JBang's connections through SOCKS too
+    (observed with 0.145.0), and kotlinc's `JAVA_OPTS` would do so for
+    Kotlin scripts, but jvmup reads neither: each reaches only one of the
+    two runners, and jvmup does not tell a scripts build's repositories
+    apart by runner. With a SOCKS proxy set only there, jvmup connects
+    directly; set it in `JAVA_TOOL_OPTIONS` instead. On Windows,
+    `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java` as one argument
+    (0.145.0), so the JVM reads it as a single option, while `jbang` and
+    `jbang.cmd` split it at white space;
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for

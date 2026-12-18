@@ -630,7 +630,11 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	case "scripts":
 		// The JVMs of JBang and Kotlin scripts, for their SOCKS proxy: the
 		// variables every java launcher reads. JBANG_JAVA_OPTIONS and
-		// kotlinc's JAVA_OPTS are each read by one of them only (#142).
+		// kotlinc's JAVA_OPTS are each read by one of them only, and the
+		// repositories of a scripts build are not told apart by runner, so
+		// neither is read (#142): a SOCKS proxy only there is missed
+		// (observed with JBang 0.145.0, whose jbang.ps1 also passes
+		// JBANG_JAVA_OPTIONS as one argument) (#158).
 		env("JDK_JAVA_OPTIONS")
 		env("_JAVA_OPTIONS")
 	case "gradle":
