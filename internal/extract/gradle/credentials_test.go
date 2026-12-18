@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -359,17 +360,21 @@ func TestMarkUnresolvable(t *testing.T) {
 		{Name: ":f", Dependencies: deps()[:1]},
 		// A reason this jvmup does not know.
 		{Name: ":g", Dependencies: deps()[:1]},
+		// User information next to two HttpHeaderAuthentications: a
+		// reason without text of its own for it.
+		{Name: ":i", Dependencies: deps()[:1]},
 		// No extras for it.
 		{Name: ":h", Dependencies: deps()[:1]},
 	}}
 	none := &refusedRepository{Repository: "bad", Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}}
 	var extras exportExtras
-	extras.Modules = make([]exportModule, 7)
+	extras.Modules = make([]exportModule, 8)
 	extras.Modules[0].RefusedRepository = none
 	extras.Modules[3].RefusedRepository = none
 	extras.Modules[4].RefusedRepository = &refusedRepository{Repository: "ivy", Fails: "authenticationWithoutCredentials", Schemes: []string{"basic"}}
 	extras.Modules[5].RefusedRepository = &refusedRepository{Repository: "info", Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}, Userinfo: true}
 	extras.Modules[6].RefusedRepository = &refusedRepository{Repository: "x", Fails: "unknown"}
+	extras.Modules[7].RefusedRepository = &refusedRepository{Repository: "twice", Fails: "authenticationTwice", Schemes: []string{"header", "header"}, Userinfo: true}
 	markUnresolvable(p, &extras)
 	const why = "Gradle cannot resolve the dependencies of this project through repository bad: its authentication { } needs credentials and it has none; give it the credentials its authentication { } takes, or remove the authentication { }"
 	const ivy = "Gradle cannot resolve the dependencies of this project through repository ivy: its authentication { } needs credentials and it has none; give it the credentials its authentication { } takes, or remove the authentication { }"
@@ -385,7 +390,8 @@ func TestMarkUnresolvable(t *testing.T) {
 		{4, []string{ivy, ivy, ""}},
 		{5, []string{info}},
 		{6, []string{""}},
-		{7, []string{""}},
+		{7, []string{"Gradle cannot resolve the dependencies of this project through repository twice: its authentication { } has two schemes of the same kind"}},
+		{8, []string{""}},
 	} {
 		var got []string
 		for _, d := range p.Modules[tc.module].Dependencies {
@@ -394,6 +400,66 @@ func TestMarkUnresolvable(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", p.Modules[tc.module].Name, got, tc.want)
 		}
+	}
+}
+
+// The init script reports a refused repository with each module of each
+// build's export, the nested builds' too; jvmup marks the modules of that
+// build before it merges the builds, and the report never reaches the
+// model (#162).
+func TestExtractRefusedRepository(t *testing.T) {
+	dir := t.TempDir()
+	dep := []map[string]any{{"group": "com.example", "artifact": "lib", "version": "1.0", "scope": "implementation", "sourceSetScope": true}}
+	refused := func(repository, fails string, schemes ...string) map[string]any {
+		return map[string]any{"repository": repository, "fails": fails, "schemes": schemes, "userinfo": false}
+	}
+	export := func(root string, included []map[string]string, modules ...map[string]any) string {
+		data, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "toolVersion": "9.9.4", "root": root,
+			"modules": modules, "includedBuilds": included})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	inc, buildSrc := filepath.Join(dir, "inc"), filepath.Join(dir, "buildSrc")
+	main := export(dir, []map[string]string{{"name": "inc", "dir": inc}},
+		map[string]any{"name": ":", "dependencies": dep, "coordinates": "g:root"},
+		map[string]any{"name": ":a", "dependencies": dep, "coordinates": "g:a", "refusedRepository": refused("corp", "credentialsNotSupported", "header")})
+	nested, err := json.Marshal(map[string]string{
+		"nested-inc.json": export(inc, nil,
+			map[string]any{"name": ":", "dependencies": dep, "coordinates": "g:inc", "refusedRepository": refused("ivy", "authenticationWithoutCredentials", "basic")},
+			map[string]any{"name": ":x", "dependencies": dep, "coordinates": "g:x"}),
+		"nested-buildsrc.json": export(buildSrc, nil,
+			map[string]any{"name": ":", "dependencies": dep, "coordinates": "g:buildSrc", "refusedRepository": refused("corp", "authenticationTwice", "basic", "basic")}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := fakeTool(t, "write", "-Djvmup.out=", main)
+	t.Setenv("JVMUP_FAKE_NESTED", string(nested))
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "refusedRepository") || strings.Contains(string(data), "credentialsNotSupported") {
+		t.Errorf("the export's report is in the model: %s", data)
+	}
+	const prefix = "Gradle cannot resolve the dependencies of this project through repository "
+	want := map[string]string{
+		":":         "",
+		":a":        prefix + "corp: " + resolutionFails["credentialsNotSupported"],
+		":inc":      prefix + "ivy: " + resolutionFails["authenticationWithoutCredentials"],
+		":inc:x":    "",
+		":buildSrc": prefix + "corp: " + resolutionFails["authenticationTwice"],
+	}
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		if len(m.Dependencies) == 1 && m.Dependencies[0].Artifact == "lib" {
+			got[m.Name] = m.Dependencies[0].UncheckedReason
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("unchecked reasons %q, want %q", got, want)
 	}
 }
 
