@@ -86,8 +86,9 @@ func MaskValues(values ...string) {
 // and the whole value with any version in place (redact.SecretAround), so
 // that parts shorter than redact.MinSecret are masked where they stand
 // around a version. A value that secretParts leaves out, or takes only
-// the tokens of, with a version in place (an absolute path that exists, a
-// URL without user information, query or fragment) is not taken whole.
+// the tokens of, with 1.0.0 in place (a URL without user information,
+// query or fragment; an absolute path only when it exists with 1.0.0, so
+// a path with the real version in it is taken) is not taken whole.
 func MaskAroundVersion(parts ...string) {
 	MaskValues(parts...)
 	if len(parts) < 2 {
