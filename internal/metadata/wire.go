@@ -533,11 +533,14 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 // resolverRedirects sets the redirect limit of the maven-resolver these
 // tools read Maven repositories with: 5, its maxRedirects by default, from
 // resolver 1.9.23 (from the sources of resolver 1.9.27 and 2.0.21 to
-// 2.0.27, and the versions the tools depend on: resolver 1.9.25 for
-// Leiningen 2.13.1, through pomegranate 1.3.27, and for tools.deps
-// 0.33.1655; 1.9.27 for Kotlin 2.5.0's scripting; 2.0.26 for JBang
+// 2.0.27, and the versions the tools bundle: 1.9.25 for Leiningen 2.13.1,
+// through pomegranate 1.3.27; 1.9.27 for the Clojure CLI 1.12.8.1686,
+// through MIMA 2.4.48, and for Kotlin 2.5.0's scripting; 2.0.26 for JBang
 // 0.145.0, through MIMA 3.0.3; 2.0.21 for the Resolver Ant Tasks 2.0.0).
-// Ivy's repositories keep their own (forRepository) (#167).
+// Observed with Leiningen 2.13.1, the Clojure CLI 1.12.8.1686, JBang
+// 0.145.0 and the Resolver Ant Tasks 2.0.0 through a logging server: 5
+// redirects followed, the sixth fails. Ivy's repositories keep their own
+// (forRepository) (#167).
 func (w *wire) resolverRedirects() {
 	w.maxRedirects, w.limitsRedirects, w.aether = 5, true, true
 }

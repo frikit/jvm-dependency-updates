@@ -139,8 +139,9 @@ func TestJekaAppendedProperties(t *testing.T) {
 
 // Leiningen, the Clojure CLI, JBang, Kotlin scripts and the Resolver Ant
 // Tasks read Maven repositories with maven-resolver 1.9.25 to 2.0.26,
-// whose Apache HttpClient follows 5 redirects by default; Ivy's
-// repositories keep Ivy's (#167).
+// whose Apache HttpClient follows 5 redirects by default (observed with
+// Leiningen 2.13.1, the Clojure CLI 1.12.8.1686, JBang 0.145.0 and the
+// Resolver Ant Tasks 2.0.0); Ivy's repositories keep Ivy's (#167).
 func TestResolverToolRedirects(t *testing.T) {
 	for _, tc := range []struct {
 		tool   string

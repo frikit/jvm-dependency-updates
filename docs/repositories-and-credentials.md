@@ -2258,7 +2258,7 @@ it, as it fails the build:
 | Maven through Wagon (before 3.9, and `maven.resolver.transport=wagon`), and Maven 3.9.0 to 3.9.9 with the native transport | 50 |
 | Maven 3.9.10 and later, Maven 3.10 and 4, with the native transport | 5, or `aether.connector.http.maxRedirects` (3.9) or `aether.transport.apache.maxRedirects` (3.10 and 4), with `.<id>` for one repository; 0 or less is 50 |
 | Maven 4.0.0-alpha-9 to rc-5 with the JDK transport | 4, and 5 attempts in all ([Maven's retries](#maven)) |
-| JeKa's native engine, rules_jvm_external's maven resolver from 7.1 (the JDK's `HttpClient`) | 4, and 5 attempts in all for each of the tool's retries: one less than `jdk.httpclient.redirects.retrylimit` (5) of the tool's JVM; then the 3xx is the answer |
+| JeKa's native engine, rules_jvm_external's maven resolver from 7.1 (the JDK's `HttpClient`) | 4, and 5 attempts in all for each of the tool's retries: one less than `jdk.httpclient.redirects.retrylimit` (5) of the tool's JVM; then the 3xx is the answer (see below for rules_jvm_external) |
 | Gradle (9.9.4) | 10 |
 | Leiningen, the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver Ant Tasks (maven-resolver), for Maven repositories | 5 |
 | the other tools | 9 |
@@ -2274,15 +2274,23 @@ a redirect from `https` to `http`, while rules_jvm_external
 (`Redirect.ALWAYS`) does; the limit is read from the JVM options jvmup
 knows for the tool (for Bazel, those of the pin's JVM).
 
-The maven-resolver row is from the sources, not observed: maven-resolver
-follows 5 redirects by default from 1.9.23, and these tools depend on
-1.9.25 (Leiningen 2.13.1 through pomegranate 1.3.27, tools.deps
-0.33.1655), 1.9.27 (Kotlin 2.5.0's scripting), 2.0.26 (JBang 0.145.0
-through MIMA 3.0.3) and 2.0.21 (the Resolver Ant Tasks 2.0.0). Ivy's
-repositories in Ant and Grape keep the row of the other tools. JBang's
-resolver also refuses a redirect from `https` to `http`
-(`followInsecureRedirect`), which jvmup does not tell apart from a Kotlin
-script's: it follows it for both.
+maven-resolver follows 5 redirects by default from 1.9.23, and these
+tools bundle 1.9.25 (Leiningen 2.13.1, through pomegranate 1.3.27),
+1.9.27 (the Clojure CLI 1.12.8.1686, through MIMA 2.4.48; Kotlin 2.5.0's
+scripting), 2.0.26 (JBang 0.145.0, through MIMA 3.0.3) and 2.0.21 (the
+Resolver Ant Tasks 2.0.0). Observed through a logging server with
+Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 (over `https`: it refuses an
+`http` repository), JBang 0.145.0 and the Resolver Ant Tasks 2.0.0 on Ant
+1.10.15: 5 redirects are followed, the sixth fails the transfer
+(`ClientProtocolException`); Kotlin scripts from the sources. Ivy's
+repositories in Ant and Grape keep the row of the other tools. JBang
+also refuses a redirect from `https` to `http` (observed;
+`followInsecureRedirect` of resolver 2.0.26), which jvmup does not tell
+apart from a Kotlin script's: it follows it for both.
+
+rules_jvm_external's `HttpDownloader` takes the 3xx it gets after its
+redirects, as any answer other than a 2xx, as a file that is not there,
+and goes on to the next repository; jvmup reports the status (`HTTP 302`).
 
 Maven's native transport also reads which redirects it follows at all,
 each option for all repositories or, with `.<id>` added, for one, which
