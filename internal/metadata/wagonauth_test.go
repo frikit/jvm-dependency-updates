@@ -166,3 +166,47 @@ func TestWagonNeedsAPassword(t *testing.T) {
 		})
 	}
 }
+
+// Maven 3.10 and 4.0.0-rc-7 read a repository whose URL has a query with
+// Wagon, which also sends the server's <httpConfiguration> headers, over
+// <httpHeaders> of the same name; their native transport sends only
+// <httpHeaders> to the other repositories (observed with 3.10.3 and
+// rc-7) (#167).
+func TestWagonHeadersForAQueryRepository(t *testing.T) {
+	isolateMaven(t)
+	const settingsXML = `<settings><servers><server><id>corp</id><configuration>
+<httpHeaders><property><name>X-Native</name><value>n</value></property><property><name>X-Both</name><value>native</value></property></httpHeaders>
+<httpConfiguration><all><headers><property><name>X-All</name><value>a</value></property><property><name>X-Both</name><value>wagon</value></property></headers></all>
+<get><headers><property><name>X-Get</name><value>g</value></property></headers></get></httpConfiguration>
+</configuration></server></servers></settings>`
+	wagon := map[string]string{"X-Native": "n", "X-Both": "wagon", "X-All": "a", "X-Get": "g"}
+	native := map[string]string{"X-Native": "n", "X-Both": "native", "X-All": "", "X-Get": ""}
+	for _, tc := range []struct {
+		version, query string
+		want           map[string]string
+	}{
+		{"3.10.3", "?x=1", wagon},
+		{"3.10.3", "#f", wagon},
+		{"4.0.0-rc-7", "?x=1", wagon},
+		{"3.10.3", "", native},
+		// Maven 3.9's native transport reads the URL itself.
+		{"3.9.16", "?x=1", native},
+	} {
+		t.Run(tc.version+tc.query, func(t *testing.T) {
+			s := newHeaderServer(t, func(http.Header) bool { return true })
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": settingsXML})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL + "/m2/" + tc.query}, "g", "a")
+			reqs := s.requests()
+			if len(reqs) == 0 {
+				t.Fatal("no request")
+			}
+			for name, v := range tc.want {
+				if got := reqs[0].Get(name); got != v {
+					t.Errorf("%s: got %q, want %q", name, got, v)
+				}
+			}
+		})
+	}
+}

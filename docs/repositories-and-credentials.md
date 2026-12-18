@@ -1014,7 +1014,10 @@ repositories with Wagon: Maven before 3.9, or Maven 3.9 and later with
 the JVM's options (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
 `.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`) or the properties of an
 active settings profile), unless Wagon cannot
-load (see [the transport Maven uses](#the-transport-maven-uses)). As in Wagon, they win over `<httpHeaders>` of the same
+load (see [the transport Maven uses](#the-transport-maven-uses)), and,
+in Maven 3.10 and Maven 4 from rc-6, for a repository whose URL has a
+query or a fragment, which their native transport refuses and Wagon
+reads (observed with 3.10.3 and 4.0.0-rc-7). As in Wagon, they win over `<httpHeaders>` of the same
 name, and `<get>`'s over `<all>`'s (observed with Maven 3.5.4, 3.6.0,
 3.6.2, 3.8.8 and 3.10.3). Maven 3.9 and later with their default transport
 ignore them, and so does jvmup. Maven 3.2.5 (Wagon 2.8) sends both values

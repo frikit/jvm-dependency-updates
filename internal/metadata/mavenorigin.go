@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -67,26 +68,7 @@ func (s *settings) mavenSession(dir string, env mavenEnv) {
 	props := s.mavenProperties(dir, env)
 	if s.mavenTransport.kind == transportWagon {
 		for i := range s.Servers {
-			v := &s.Servers[i]
-			if v.unresolved == "" {
-				v.unresolved = v.wagonUnresolved
-			}
-			if len(v.wagonHeaders) == 0 {
-				continue
-			}
-			// Wagon sets the <httpConfiguration> headers after
-			// <httpHeaders>, a GET request's after those of all requests
-			// (observed with Maven 3.5.4, 3.6.x, 3.8.8 and 3.10.3 with
-			// maven.resolver.transport=wagon).
-			headers := maps.Clone(v.headers)
-			if headers == nil {
-				headers = map[string]string{}
-			}
-			maps.Copy(headers, v.wagonHeaders)
-			v.headers = headers
-			if v.literal == "" {
-				v.literal = v.wagonLiteral
-			}
+			s.Servers[i] = s.Servers[i].withWagon()
 		}
 	}
 	if !originScoped(version) {
@@ -372,4 +354,38 @@ func serverName(v server) string {
 		name += " (" + v.file + ")"
 	}
 	return name
+}
+
+// withWagon is server v as Wagon reads it: Wagon sets the
+// <httpConfiguration> headers after <httpHeaders>, a GET request's after
+// those of all requests (observed with Maven 3.5.4, 3.6.x, 3.8.8 and
+// 3.10.3 with maven.resolver.transport=wagon, and with 3.10.3 and
+// 4.0.0-rc-7 for a repository whose URL has a query, which they read with
+// Wagon: wagonReads) (#167).
+func (v server) withWagon() server {
+	if v.unresolved == "" {
+		v.unresolved = v.wagonUnresolved
+	}
+	if len(v.wagonHeaders) == 0 {
+		return v
+	}
+	headers := maps.Clone(v.headers)
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	maps.Copy(headers, v.wagonHeaders)
+	v.headers = headers
+	if v.literal == "" {
+		v.literal = v.wagonLiteral
+	}
+	return v
+}
+
+// wagonReads reports whether Maven reads repo with Wagon while its own
+// transport is another one: a repository whose URL has a query or a
+// fragment, which the native transport of Maven 3.10 and of Maven 4 from
+// rc-6 refuses (mavenTransport.forURL, wire.forRepository) (#167).
+func (s *settings) wagonReads(repo model.Repository) bool {
+	q := s.mavenTransport.query
+	return s.tool == "maven" && s.mavenTransport.kind != transportWagon && q != nil && q.kind == transportWagon && repoHasQuery(repo)
 }

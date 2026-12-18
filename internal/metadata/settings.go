@@ -1272,6 +1272,9 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	withheld := false
 	for _, v := range s.Servers {
 		if v.ID == id && !ivyOnly && !scalafmt {
+			if s.wagonReads(repo) {
+				v = v.withWagon()
+			}
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
