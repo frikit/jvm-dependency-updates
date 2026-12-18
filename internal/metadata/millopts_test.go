@@ -108,6 +108,8 @@ func TestMillUnreadableOptionFile(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a file the user cannot read")
 	}
+	// readSettings reads the environment's MILL_VERSION.
+	t.Setenv("MILL_VERSION", "")
 	const host = "-Dhttps.proxyHost="
 	getenv := func(string) string { return "" }
 	for _, tc := range []struct {
@@ -189,6 +191,18 @@ func TestMillUnreadableOptionFile(t *testing.T) {
 			t.Errorf("%q: %q, unread %q", v, opts, unread)
 		}
 	}
+	// Mill 1.0 reads no .config/mill-jvm-opts, so with an unknown version
+	// only the stop is said for one.
+	dir = t.TempDir()
+	writeFiles(t, dir, map[string]string{".config/mill-jvm-opts": host + "config.example\n"})
+	path = filepath.Join(dir, ".config", "mill-jvm-opts")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	if w := optionFileWarnings("mill", dir, getenv); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read: Mill's launcher stops on it; jvmup") {
+		t.Errorf(".config, unknown version: %q", w)
+	}
 }
 
 // The JVM and tool option files of a Maven or sbt build that exist but
@@ -202,6 +216,8 @@ func TestUnreadableOptionFilesWarn(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a file the user cannot read")
 	}
+	// readSettings reads the environment's MILL_VERSION.
+	t.Setenv("MILL_VERSION", "")
 	dir := t.TempDir()
 	files := []string{".mvn/jvm.config", ".mvn/maven.config", ".jvmopts", ".sbtopts", ".mill-jvm-opts"}
 	for _, f := range files {
@@ -236,6 +252,16 @@ func TestUnreadableOptionFilesWarn(t *testing.T) {
 	}
 	if w := optionFileWarnings("maven", "", getenv); len(w) != 0 {
 		t.Errorf("no folder: %q", w)
+	}
+	// A module run alone reads the .mvn folder of the nearest parent that
+	// has one, as Maven 3.10.3's bin/mvn finds it (checked: its
+	// .mvn/jvm.config and .mvn/maven.config apply to the module's run).
+	module := filepath.Join(dir, "module")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if w := optionFileWarnings("maven", module, getenv); len(w) != 2 || !named(w, ".mvn/maven.config", "Maven stops on it") {
+		t.Errorf("module: %q", w)
 	}
 	s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "sbt", ProjectDir: dir})
 	if err != nil || !named(s.warnings, ".sbtopts", "sbt's launcher goes on") {

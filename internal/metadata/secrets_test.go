@@ -63,6 +63,37 @@ func TestRegisterSecrets(t *testing.T) {
 	}
 }
 
+// Mill takes each line of mill-jvm-opts and mill-opts as one option, with
+// its variables put in, and Maven 3.9 and later each line of
+// .mvn/maven.config, also a parent's .mvn for a module run alone: a
+// password-like value is masked whole, also when it holds a space or comes
+// from a variable (#169). Before, only its first word was.
+func TestRegisterSecretsOptionLines(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	t.Setenv("MILL_VERSION", "")
+	t.Setenv("RV_NEXUS_PW", "EnvNexus169")
+	home, dir := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-version":     "1.4.1",
+		".config/mill-opts": "-Dother.secret=FirstWord169 SecondWord169\n-Dnexus.token=$RV_NEXUS_PW\n",
+		"build.mill":        "package build\n",
+		".mvn/maven.config": "-Dcorp.password=ParentCfg169 TailWord169\n",
+		"module/pom.xml":    "<project/>",
+	})
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: dir, Tool: "mill"})
+	for _, v := range []string{"FirstWord169 SecondWord169", "EnvNexus169"} {
+		if got := redact.Text("-D" + "x=" + v); got != "-Dx=***" {
+			t.Errorf("mill: %q", got)
+		}
+	}
+	redact.ForgetSecrets()
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(dir, "module"), Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("-Dx=ParentCfg169 TailWord169"); got != "-Dx=***" {
+		t.Errorf("parent .mvn: %q", got)
+	}
+}
+
 // The pair a lookup sends is known as Basic authentication too, also when
 // JVMUP_REPO_<ID>_PASSWORD gives the password alone and another source the
 // user (#46).

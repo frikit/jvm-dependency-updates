@@ -579,16 +579,67 @@ var projectOptionFiles = []struct{ tool, file string }{
 
 // projectSecrets takes the values of password-like -D options in the JVM
 // and tool option files of the project in dir (projectOptionFiles), as
-// redact.Secret values. A file that cannot be read is named by
-// optionFileWarnings.
+// redact.Secret values: split at white space as the JVM splits options,
+// and also as the tool reads them, one option a line: Maven 3.9 and later
+// .mvn/maven.config (mavenConfigArgs), Mill's mill-jvm-opts and mill-opts
+// with their variables put in (millConfig), so that a value with a space,
+// or one from a variable, is masked whole (#169). Maven's files are those
+// of the .mvn folder it reads (mavenBaseDir). A file that cannot be read
+// is named by optionFileWarnings.
 func projectSecrets(dir string) {
 	if dir == "" {
 		return
 	}
 	for _, f := range projectOptionFiles {
-		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.file))); err == nil {
-			redact.JVMOptions(string(data))
+		path := filepath.Join(dir, filepath.FromSlash(f.file))
+		if f.tool == "maven" {
+			path = filepath.Join(mavenBaseDir(dir), filepath.FromSlash(f.file))
 		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		redact.JVMOptions(string(data))
+		if f.file == ".mvn/maven.config" {
+			propertySecrets(mavenConfigArgs(path, ""))
+		}
+	}
+	for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
+		opts, _, _ := millConfig(dir, name, os.Getenv)
+		propertySecrets(opts)
+	}
+}
+
+// propertySecrets takes the values of the password-like -Dname=value
+// options among args, each a whole option, as redact.Secret values.
+func propertySecrets(args []string) {
+	for _, a := range args {
+		if kv, ok := strings.CutPrefix(a, "-D"); ok {
+			if name, v, ok := strings.Cut(kv, "="); ok {
+				redact.Property(name, v)
+			}
+		}
+	}
+}
+
+// mavenBaseDir is the folder whose .mvn Maven reads for a build run in
+// dir: the nearest of dir and its parents with a .mvn folder, as bin/mvn's
+// find_maven_basedir finds it (Maven 3.10.3; checked: a module run alone
+// reads its parent's .mvn/jvm.config and .mvn/maven.config), else dir.
+func mavenBaseDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	for d := abs; ; {
+		if st, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && st.IsDir() {
+			return d
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return dir
+		}
+		d = parent
 	}
 }
 
@@ -600,8 +651,9 @@ func projectSecrets(dir string) {
 // Mill's launcher stops on the mill-jvm-opts or mill-opts file it reads
 // (millConfig), which may be its root build file, except that Mill 1.0
 // takes an option file it cannot read as empty; one it does not reach
-// gives no warning. A file whose existence cannot be told (its folder
-// cannot be searched) is not there for these launchers either.
+// gives no warning. Maven's are those of the .mvn folder it reads
+// (mavenBaseDir), also a parent's. A file whose existence cannot be told
+// (its folder cannot be searched) is not there for these launchers either.
 func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 	if dir == "" {
 		return nil
@@ -612,7 +664,8 @@ func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 		for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
 			if _, _, f := millConfig(dir, name, getenv); f != "" {
 				says := "Mill's launcher stops on it"
-				if strings.HasPrefix(f, ".") {
+				// Mill 1.0 reads no .config/<name> (Mill 1.1.7 and later do).
+				if strings.HasPrefix(f, ".") && !strings.HasPrefix(f, ".config/") {
 					switch v := millLauncherVersion(dir, getenv); {
 					case v == "":
 						says = "Mill's launcher stops on it (Mill 1.0's takes it as empty)"
@@ -628,11 +681,15 @@ func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 		}
 		return out
 	}
+	base := dir
+	if tool == "maven" {
+		base = mavenBaseDir(dir)
+	}
 	for _, f := range projectOptionFiles {
 		if f.tool != tool {
 			continue
 		}
-		path := filepath.Join(dir, filepath.FromSlash(f.file))
+		path := filepath.Join(base, filepath.FromSlash(f.file))
 		if _, found, err := readExisting(path); !found || err == nil {
 			continue
 		}
