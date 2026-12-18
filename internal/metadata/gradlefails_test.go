@@ -113,10 +113,13 @@ func TestGradleHeaderTwiceAfterProxy407(t *testing.T) {
 	}
 }
 
-// Gradle reads none of coursier's credentials (observed with Gradle 8.5 and
-// 9.9.4: COURSIER_CREDENTIALS for the repository's host left its 401
-// unanswered): jvmup sends none, and the 401 names the entry (#134).
-func TestGradleIgnoresCoursierCredentials(t *testing.T) {
+// Gradle and Maven read none of coursier's credentials (observed with Gradle
+// 8.5 and 9.9.4, and Maven 3.8.8 and 3.10.3: COURSIER_CREDENTIALS for the
+// repository's host left its 401 unanswered), nor do the other builds that
+// do not resolve with coursier: jvmup sends none, and the 401 names the
+// entry (#134, #147). A tool that resolves with coursier, and one jvmup
+// does not know, send them.
+func TestCoursierCredentialsOnlyForCoursierBuilds(t *testing.T) {
 	var auth atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -127,27 +130,32 @@ func TestGradleIgnoresCoursierCredentials(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
+	// http:// entries: plain HTTP is allowed for every build.
 	t.Setenv("COURSIER_CREDENTIALS", "http://"+u.Host+" cu:cp\nhttp://"+u.Host+"(corp) cu:cp")
 	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
-	for _, tool := range []string{"gradle", "maven"} {
+	for _, tc := range []struct{ tool, name string }{
+		{"gradle", "Gradle"}, {"maven", "Maven"}, {"leiningen", "Leiningen"}, {"clojure", "the Clojure CLI"},
+		{"scripts", "the script runner"}, {"ant", "Ant"}, {"jeka", "JeKa"}, {"bld", "bld"}, {"amper", "Amper"},
+		{"buck2", "Buck2"}, {"please", "Please"},
+		{"mill", ""}, {"scala-cli", ""}, {"", ""},
+	} {
 		auth.Store(false)
-		client := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool})
+		client := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool})
 		_, err := client.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
-		if tool == "maven" {
-			// Other builds keep them.
+		if tc.name == "" {
 			if !auth.Load() {
-				t.Errorf("maven: coursier's credentials were not sent")
+				t.Errorf("%q: coursier's credentials were not sent", tc.tool)
 			}
 			continue
 		}
 		if auth.Load() {
-			t.Error("gradle: coursier's credentials were sent")
+			t.Errorf("%s: coursier's credentials were sent", tc.tool)
 		}
-		if err == nil || !strings.Contains(err.Error(), "the entry for "+u.Host+" in COURSIER_CREDENTIALS is not used: Gradle does not read coursier's credentials") {
-			t.Errorf("gradle: error %v", err)
+		if err == nil || !strings.Contains(err.Error(), "the entry for "+u.Host+" in COURSIER_CREDENTIALS is not used: "+tc.name+" does not read coursier's credentials") {
+			t.Errorf("%s: error %v", tc.tool, err)
 		}
 		if strings.Contains(err.Error(), "cp") {
-			t.Errorf("gradle: error shows the password: %v", err)
+			t.Errorf("%s: error shows the password: %v", tc.tool, err)
 		}
 	}
 }

@@ -218,6 +218,11 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// in one header is not).
 		w.proxyHeld, w.reader = true, readHTTPClient
 		w.userinfoFirst = true
+		// Apache HttpClient answers a 401 with the userinfo; Gradle's
+		// preemptive authentication sends it at once only with a
+		// BasicAuthentication (Client.getOnce; observed with Gradle 8.5 and
+		// 9.9.4).
+		w.userinfoAfterBasic = true
 		// Gradle leaves the query out (observed with 9.9.4).
 		w.query = queryDropped
 		// A Location's userinfo: after a Basic 401 (observed with 9.9.4),

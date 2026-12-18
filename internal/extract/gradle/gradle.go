@@ -197,6 +197,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			p.Build.ProxyProperties = props
 		}
 	}
+	// A repository whose authentication { } Gradle refuses leaves
+	// dependencies unchecked in every model, jvmup export's too.
+	entries, _ := readCredentials(tmp)
+	markUnresolvable(p, entries)
 	return p, nil
 }
 

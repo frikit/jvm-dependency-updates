@@ -633,8 +633,20 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		env, ivy, after401            bool
 		want                          []string
 	}{
-		{name: "Gradle", tool: "gradle", want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
+		// #147: Gradle sends the userinfo after a 401 that asks for Basic
+		// authentication, and with the first request when the
+		// repository's authentication { } has a BasicAuthentication, which
+		// its own credentials say (observed with Gradle 8.5 and 9.9.4).
+		{after401: true, name: "Gradle", tool: "gradle", want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
 		{name: "Gradle: userinfo wins over the build's credentials", tool: "gradle", build: build, want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
+		{after401: true, name: "Gradle: userinfo wins over credentials that wait for a 401", tool: "gradle", build: func() *model.BuildConfig {
+			b := build()
+			b.Credentials[0].AfterBasic = true
+			return b
+		}, want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
+		{after401: true, name: "Gradle: userinfo next to credentials that go only as Digest", tool: "gradle", build: func() *model.BuildConfig {
+			return &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Unsent: true, DigestOnly: true, Source: "the build"}}}
+		}, want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
 		{name: "Gradle: JVMUP_REPO_* wins over userinfo", tool: "gradle", env: true, want: []string{hex.EncodeToString([]byte("e:v"))}},
 		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
@@ -750,8 +762,9 @@ func TestMovedUserinfoStaysWithItsRepository(t *testing.T) {
 			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tool, ToolVersion: "3.10.3", Build: p.Build})
 			c.Versions(t.Context(), tc.repo, "g", "a")
 			got := seen()[before:]
-			if len(got) == 0 || !slices.Equal(got[0], tc.want) {
-				t.Errorf("Authorization %q, want %q", got, tc.want)
+			// Gradle sends the userinfo after the 401 (#147).
+			if len(got) == 0 || !slices.Equal(got[len(got)-1], tc.want) || tc.want != nil && got[0] != nil {
+				t.Errorf("Authorization %q, want none, then %q", got, tc.want)
 			}
 		})
 	}

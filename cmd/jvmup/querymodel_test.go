@@ -38,10 +38,10 @@ func TestCheckModelQueryCredentialsRedirect(t *testing.T) {
 		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
 	}))
 	t.Cleanup(origin.Close)
-	// Mill's coursier picks the entry when the target asks; Maven sends
-	// coursier's entry for the target with the redirected request
-	// (CheckRedirect).
-	for _, tool := range []string{"mill", "maven"} {
+	// Mill's coursier picks the entry when the target asks; for a tool jvmup
+	// does not know, coursier's entry for the target goes with the
+	// redirected request (CheckRedirect); Maven reads none of them (#147).
+	for _, tool := range []string{"mill", "example", "maven"} {
 		m := `{"schemaVersion":1,"tool":"` + tool + `","modules":[{"name":"core",
 	  "repositories":[{"id":"qc-80","url":"` + origin.URL + `/","queryCredentials":"access_token"}],
 	  "dependencies":[{"group":"com.example","artifact":"absent","version":"1.0"}]}]}`
@@ -56,6 +56,9 @@ func TestCheckModelQueryCredentialsRedirect(t *testing.T) {
 			// An entry for another host: nothing went.
 			{"other.example u:p", "unchecked", "repository lookup failed"},
 		} {
+			if tool == "maven" && tc.want == "missing" {
+				tc.want, tc.why = "unchecked", "repository lookup failed"
+			}
 			t.Setenv("COURSIER_CREDENTIALS", tc.entry)
 			var out, errOut bytes.Buffer
 			run([]string{"check", "--model", path, "--format", "json"}, &out, &errOut)

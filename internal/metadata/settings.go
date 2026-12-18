@@ -73,8 +73,12 @@ type server struct {
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
 	optional bool
-	// unsent is model.Credential's Unsent.
-	unsent bool
+	// unsent and digestOnly are model.Credential's Unsent and DigestOnly.
+	unsent, digestOnly bool
+	// build marks the credentials the build tool resolved for the
+	// repository (model.Project's Build), Gradle's username and password
+	// among them.
+	build bool
 	// fails is model.Credential's Fails: the lookup fails with it, and
 	// nothing is sent.
 	fails string
@@ -88,8 +92,10 @@ type server struct {
 	ivy bool
 	// afterBasic holds credentials back until a 401 asks for Basic
 	// authentication as the tool reads it (wire.asksForBasic), on any
-	// realm: the userinfo of maven-resolver's tools, and ~/.netrc for
-	// Bazel's maven and gradle resolvers (the JDK's HttpClient, Gradle).
+	// realm: the userinfo of maven-resolver's tools and of Gradle,
+	// Gradle's username and password without a BasicAuthentication
+	// (model.Credential's AfterBasic), and ~/.netrc for Bazel's maven and
+	// gradle resolvers (the JDK's HttpClient, Gradle).
 	afterBasic bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
 	// redirect, the entry of the host that asks answers for the maven
@@ -268,8 +274,9 @@ type settings struct {
 	// coursierHeld: the tool's coursier sends coursier's credentials only
 	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
 	coursierHeld bool
-	// unusedCoursier are coursier's credentials, which an sbt or Gradle
-	// build does not send: only for the hint of a 401 or 403.
+	// unusedCoursier are coursier's credentials, which sbt and the builds
+	// that do not resolve with coursier do not send: only for the hint of
+	// a 401 or 403.
 	unusedCoursier []coursierCredential
 	// sbtAuto are sbt's credentials (sbtHostCredential) as sbt's coursier
 	// holds them: coursier DirectCredentials for HTTP and HTTPS, held back
@@ -547,11 +554,7 @@ func readSettings(opts Options) (s settings, err error) {
 			}
 		}
 	}
-	if opts.Tool == "gradle" {
-		// Gradle reads none of coursier's credentials (observed with Gradle
-		// 8.5 and 9.9.4: with COURSIER_CREDENTIALS naming the repository's
-		// host, its 401 went unanswered), so jvmup does not send them either;
-		// a 401 names them (authHint).
+	if noCoursierCredentials[opts.Tool] {
 		s.unusedCoursier, s.coursier, s.notes = s.coursier, nil, nil
 	}
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
@@ -1030,6 +1033,20 @@ func ivyName(tool string) string {
 	return "Ivy"
 }
 
+// noCoursierCredentials are the build tools that read none of coursier's
+// credentials: Gradle and Maven (observed with Gradle 8.5 and 9.9.4, and
+// Maven 3.8.8 and 3.10.3: with COURSIER_CREDENTIALS naming the
+// repository's host, its 401 went unanswered), and the others that do not
+// resolve with coursier but with maven-resolver, Ivy or a client of their
+// own (read in their sources, not observed). jvmup does not send them
+// either; a 401 names them (authHint). The tools that resolve with
+// coursier read them (coursierTools; sbt sends none of them and has its
+// own rule), and so does jvmup for a model of a tool it does not know.
+var noCoursierCredentials = map[string]bool{
+	"maven": true, "gradle": true, "leiningen": true, "clojure": true, "scripts": true, "ant": true,
+	"jeka": true, "bld": true, "amper": true, "buck2": true, "please": true,
+}
+
 // credentials returns the credentials for repository id at u; a later
 // source overrides an earlier one: sbt credentials files and coursier
 // credentials (by host), settings.xml servers (by ID), Gradle properties (by
@@ -1188,6 +1205,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
 		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
+		c.build = false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
@@ -1334,7 +1352,8 @@ func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
 func fromBuild(bc model.Credential) server {
 	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
 		source: bc.Source, realm: bc.Realm, optional: bc.Optional, ivy: bc.Ivy,
-		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent, fails: bc.Fails}
+		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent,
+		digestOnly: bc.Unsent && bc.DigestOnly, afterBasic: bc.AfterBasic, fails: bc.Fails, build: true}
 }
 
 // ivyFor returns the Ivy entry for host (on any port) whose realm is
@@ -1683,8 +1702,16 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 	parts := slices.Clone(s.notes)
 	if sent.unsent {
 		// Gradle holds the repository's HTTP header credentials but sends
-		// nothing (model.Credential's Unsent).
+		// nothing (model.Credential's Unsent), or its username and password
+		// only as Digest authentication (DigestOnly).
 		hint := sent.source + " are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }"
+		if sent.digestOnly {
+			hint = sent.source + " go only as Digest authentication, which jvmup cannot send: the repository's authentication { } has a DigestAuthentication and no BasicAuthentication"
+			if id != "" {
+				hint += "; add basic(BasicAuthentication), or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+			}
+			return " (" + strings.Join(append(parts, hint), "; ") + ")"
+		}
 		if id != "" {
 			hint += "; add it, or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		}
@@ -1714,8 +1741,8 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 	for _, cc := range s.unusedCoursier {
 		if u != nil && cc.matches(u) {
 			why := "sbt does not send coursier's credentials"
-			if s.tool == "gradle" {
-				why = "Gradle does not read coursier's credentials"
+			if s.tool != "sbt" {
+				why = toolName(s.tool) + " does not read coursier's credentials"
 			}
 			parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: "+why)
 			break
