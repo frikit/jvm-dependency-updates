@@ -454,6 +454,15 @@ files, as Maven reads them:
   maven-wrapper 3.3.2 read the `maven-wrapper.properties` next to the
   script, also as `../mvnw` from a module), otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
+  Of several cached copies of one distribution, jvmup takes the folder the
+  wrapper that runs unpacks to, named by a hash of `distributionUrl` after
+  `MVNW_REPOURL`: the script-only `mvnw`'s (`String.hashCode` in hex),
+  `mvnw.cmd`'s (MD5 or SHA-256), the `maven-wrapper.jar`'s (in a
+  `<name>-bin` folder: `java.net.URI.hashCode` in hex, or the older
+  io.takari JAR's MD5 in base 32), the layout of the kind `mvnw` names
+  first (from the sources of Maven Wrapper 3.1.1 to 3.3.4 and io.takari
+  maven-wrapper 0.5.6; checked against the folders Maven Wrapper 3.3.4
+  made). When none has that name, the first in name order.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 

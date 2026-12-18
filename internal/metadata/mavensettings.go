@@ -1968,52 +1968,37 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 		cache = filepath.Join(home, ".m2")
 	}
 	dists := filepath.Join(cache, "wrapper", "dists")
-	// The folder the wrapper itself unpacks to comes first: the JAR-based
-	// wrapper names it by java.net.URI's hash of the URL as
-	// java.util.Properties reads it (uriHash), the only-script mvnw by the
-	// hash of the line as written, escapes and all (checked with
-	// maven-wrapper 3.3.2: with distributionUrl=https\://… the only-script
-	// mvnw runs the distribution in the folder of that text's hash only, and
-	// the JAR-based one the folder it unpacked the unescaped URL to) (#179).
-	var own []string
-	switch {
-	case env.config:
-		if h := uriHash(dist); h != "" {
-			own = []string{h}
-		}
-	case env.goos != "windows":
-		raw := shellDistributionURL(data)
-		if raw == "" {
-			// The script stops: "cannot read distributionUrl property".
-			return ""
-		}
-		// MVNW_REPOURL is the script's own environment: no rc file is
-		// read before it.
-		getenv := env.base
-		if getenv == nil {
-			getenv = env.getenv
-		}
-		own = []string{byteHash(mvnwRepoURL(raw, getenv("MVNW_REPOURL")))}
-	default:
-		// The only-script mvnw.cmd names it by an MD5 sum, which is not
-		// computed here.
-		own = wrapperHashes(dist)
+	if !env.wrapperJAR(dir) && env.goos != "windows" && shellDistributionURL(data) == "" {
+		// The script stops: "cannot read distributionUrl property".
+		return ""
 	}
-	// The script-only wrapper 3.3 unpacks to <name>/<hash>/; the JAR-based
-	// one (and older ones) to <name>-bin/<hash>/<name>/ (seen with 3.3.2).
-	// The wrapper's own folder is tried in both first, then the folders
-	// listed by name, in name order: the cache's path, or the
-	// distribution's name, may hold characters that filepath.Glob reads as
-	// a pattern (a MAVEN_USER_HOME with [), which made it find none. A
+	// The folder the wrapper itself unpacks to comes first, by the hash of
+	// the URL (wrapperFolders): the script-only one's (3.3), <name>/<hash>/,
+	// or the JAR-based one's (and older ones'), <name>-bin/<hash>/<name>/
+	// (seen with 3.3.2), as the script that runs says; then the other's;
+	// then the folders listed by name, in name order: the cache's path, or
+	// the distribution's name, may hold characters that filepath.Glob reads
+	// as a pattern (a MAVEN_USER_HOME with [), which made it find none. A
 	// folder that cannot be listed is looked in by the wrapper's own name
-	// alone.
-	layouts := []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}}
+	// alone (#153, #179).
+	script, jar := wrapperFolders(data, props, env.wrapperGetenv())
+	if env.goos == "windows" {
+		script = append(script, wrapperHashes(dist)...)
+	}
+	type layout struct {
+		dist, inner string
+		hashes      []string
+	}
+	layouts := []layout{{unpacked, "", script}, {name, unpacked, jar}}
+	if env.wrapperJAR(dir) {
+		slices.Reverse(layouts)
+	}
 	for _, listed := range []bool{false, true} {
 		for _, layout := range layouts {
 			if layout.dist == "." || layout.dist == ".." {
 				continue
 			}
-			hashes := own
+			hashes := layout.hashes
 			if listed {
 				hashes = nil
 				entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
@@ -2029,6 +2014,25 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 		}
 	}
 	return ""
+}
+
+// wrapperJAR reports whether the Maven wrapper in dir runs maven-wrapper.jar
+// (env.config, or its script when env does not say).
+func (e mavenEnv) wrapperJAR(dir string) bool {
+	launcher := "mvnw"
+	if e.goos == "windows" {
+		launcher = "mvnw.cmd"
+	}
+	return e.config || wrapperMain(filepath.Join(dir, launcher))
+}
+
+// wrapperGetenv reads the wrapper's own environment (MVNW_REPOURL): no rc
+// file is read before the script.
+func (e mavenEnv) wrapperGetenv() func(string) string {
+	if e.base != nil {
+		return e.base
+	}
+	return e.getenv
 }
 
 // wrapperHashes are the names of the folder Maven Wrapper 3.3 unpacks the
