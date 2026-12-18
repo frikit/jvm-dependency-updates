@@ -165,11 +165,13 @@ func (e mavenEnv) evals() bool {
 //   - JAVACMD, $JAVA_HOME/jre/sh/java when it can run, else
 //     $JAVA_HOME/bin/java, and without JAVA_HOME the java on PATH;
 //   - LAUNCHER_CLASS, MAVEN_MAIN_CLASS (unless set), cygwin and mingw;
-//   - MAVEN_OPTS, with a space after it when there is no .mvn/jvm.config
-//     (the script adds that file's lines).
+//   - MAVEN_OPTS with the text the script adds from .mvn/jvm.config
+//     (evalConfig): rc-4 and rc-5 add a space and that text, rc-6 and rc-7
+//     the text, after a space when MAVEN_OPTS is not empty (#177).
 //
 // The other variables the script sets as it runs (PRG, saveddir, cmd,
-// arg) and MAVEN_OPTS with a .mvn/jvm.config are not known.
+// arg) and MAVEN_OPTS with a .mvn/jvm.config whose text jvmup does not
+// know are not known.
 func (e mavenEnv) evalVars(dir string) shellVars {
 	get := func(name string) (string, bool) {
 		if e.shell != nil {
@@ -226,11 +228,20 @@ func (e mavenEnv) evalVars(dir string) shellVars {
 		case "cygwin", "mingw":
 			return "false", true, true
 		case "MAVEN_OPTS":
-			if dir == "" || isFile(filepath.Join(projectBaseDir(dir), ".mvn", "jvm.config")) {
-				return "", false, false
-			}
 			v, _ := get(name)
-			return v + " ", true, true
+			text, known, found := e.evalConfig(dir)
+			switch {
+			case dir == "" || !known:
+				return "", false, false
+			case e.version == "4.0.0-rc-4" || e.version == "4.0.0-rc-5":
+				// MAVEN_OPTS="$MAVEN_OPTS `concat_lines ...`"
+				return v + " " + text, true, true
+			case found && text != "" && v != "":
+				return v + " " + text, true, true
+			case found && text != "":
+				return text, true, true
+			}
+			return v, true, true
 		case "PRG", "saveddir", "cmd", "arg", "ls", "link":
 			return "", false, false
 		}
@@ -259,54 +270,60 @@ func executable(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
-// evalOutcome tells how the mvn script's eval reads MAVEN_ARGS s. stop is
-// the first expansion on which it stops, and in the variable named by in:
-// one the shell reports as a "bad substitution", such as
+// evalOutcome tells how the mvn script's eval reads MAVEN_OPTS,
+// .mvn/jvm.config, MAVEN_DEBUG_OPTS and, with MAVEN_ARGS s, MAVEN_ARGS.
+// stop is the first expansion on which it stops, and in the variable (or
+// file) named by in: one the shell reports as a "bad substitution", such as
 // ${session.topDirectory}, or a ${NAME:?word} whose NAME is not set; the
 // script then exits before Maven starts (observed with the scripts of rc-4
-// and rc-5, also for MAVEN_OPTS) (#132, #144, #164); empty when there is
-// none. whole is set when s must stay as written: a word jvmup keeps as
-// written follows an assignment (evalArgs) (#154). All are zero when eval
-// does not run.
+// to rc-7, also for MAVEN_OPTS and .mvn/jvm.config) (#132, #144, #164,
+// #177); empty when there is none. whole is set when s must stay as
+// written: a word jvmup keeps as written follows an assignment (evalArgs)
+// (#154). All are zero when eval does not run.
 func (e mavenEnv) evalOutcome(s, dir string) (stop evalStop, in string, whole bool) {
-	if !e.evals() {
+	if !e.evalsOpts() {
 		return evalStop{}, "", false
 	}
 	m := e.evalScript(s, dir)
 	return m.stop, m.stopIn, m.args.whole
 }
 
-// mavenEval is what the eval of the mvn script of rc-4 and rc-5 makes of
+// fromJVMConfig names .mvn/jvm.config as the source of an option.
+const fromJVMConfig = ".mvn/jvm.config"
+
+// mavenEval is what the eval of the mvn script of rc-4 to rc-7 makes of
 // the variables on its command line, in their order there: MAVEN_OPTS,
-// with the lines of .mvn/jvm.config after it, MAVEN_DEBUG_OPTS, then
-// MAVEN_ARGS (#164). The variables a word assigns (${NAME:=word}) hold for
-// the words after it, also in a later variable (observed with the scripts
-// of rc-4 and rc-5 under macOS's sh and dash, running a java that printed
-// its arguments: MAVEN_OPTS='-Dx=${U:=a}' MAVEN_ARGS='-s $U.xml' gives -s
-// a.xml, and so do MAVEN_DEBUG_OPTS and a line of .mvn/jvm.config; a
+// with the text of .mvn/jvm.config after it (evalConfig), MAVEN_DEBUG_OPTS,
+// then, for rc-4 and rc-5, MAVEN_ARGS (#164, #177). The variables a word
+// assigns (${NAME:=word}) hold for the words after it, also in a later
+// variable (observed with the scripts of rc-4 and rc-5 under macOS's sh and
+// dash, running a java that printed its arguments: MAVEN_OPTS='-Dx=${U:=a}'
+// MAVEN_ARGS='-s $U.xml' gives -s a.xml, and so do MAVEN_DEBUG_OPTS and a
+// line -Dj=${U:=c} of .mvn/jvm.config, whose next line -Di=$U gives c; a
 // MAVEN_ARGS assignment does not reach MAVEN_OPTS).
 type mavenEval struct {
-	opts, debug, args evalResult
+	opts, config, debug, args evalResult
+	// configUnread is set when jvmup does not know the text the script
+	// gives the eval from .mvn/jvm.config (configText): config then holds
+	// the file's words as written, cut at #, their values known only when
+	// plain (plainWord).
+	configUnread bool
 	// stop is the first expansion on which the shell stops (evalOutcome),
-	// stopIn the variable that holds it.
+	// stopIn the variable or file that holds it.
 	stop   evalStop
 	stopIn string
-	// config is the text of .mvn/jvm.config that the script adds to
-	// MAVEN_OPTS, "" without one.
-	config string
-	// doubtful are the variables (MAVEN_OPTS, MAVEN_DEBUG_OPTS, MAVEN_ARGS)
+	// maybe are the variables (MAVEN_OPTS, MAVEN_DEBUG_OPTS, MAVEN_ARGS)
 	// whose text an rc file may set in a way jvmup does not read, as
-	// MAVEN_ARGS="-Dp=$P" after P=$(...): the eval may give any option in
-	// them a value jvmup does not know (#164).
-	doubtful map[string]bool
+	// MAVEN_ARGS="-Dp=$P" after P=$(...), and anyDoubt those a line that
+	// may set any variable may have set (a sourced file jvmup does not read,
+	// eval): the eval may give any option in them a value jvmup does not
+	// know (#164).
+	maybe, anyDoubt map[string]bool
 }
 
 // evalScript reads the variables of the eval of the mvn script for the
-// build in dir (mavenEval), with mavenArgs as MAVEN_ARGS. jvmup does not
-// evaluate the lines of .mvn/jvm.config: rc-4 splits them with xargs, which
-// reads quotes and backslashes itself, rc-5 does not (observed with
-// -Dp=$(printf "a b"): rc-4's eval fails on a quote xargs took, rc-5's
-// gives -Dp=a and b), so a variable a line assigns is not known after it.
+// build in dir (mavenEval), with mavenArgs as MAVEN_ARGS, which only the
+// scripts of rc-4 and rc-5 put through it.
 func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 	st := newEvalState(e.evalVars(dir))
 	if e.rc != nil && e.rc.any {
@@ -317,24 +334,31 @@ func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 	}
 	var m mavenEval
 	if e.rc != nil {
-		m.doubtful = map[string]bool{}
+		m.maybe, m.anyDoubt = map[string]bool{}, map[string]bool{}
 		for _, name := range []string{"MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "MAVEN_ARGS"} {
-			m.doubtful[name] = e.rc.doubtful(name)
+			m.maybe[name] = e.rc.maybe[name]
+			m.anyDoubt[name] = e.rc.any && !e.rc.certain[name]
 		}
 	}
 	m.opts = st.eval(e.shellValue("MAVEN_OPTS"), dir)
-	if text, ok := jvmConfig(dir, e); ok {
-		m.config = text
-		for _, a := range assignment.FindAllStringSubmatch(text, -1) {
-			st.unknown[a[1]] = true
+	if text, known, found := e.evalConfig(dir); found && known {
+		m.config = st.eval(text, dir)
+	} else if found {
+		m.config, m.configUnread = unreadConfig(projectBaseDir(dir)), true
+		for _, a := range m.config.args {
+			for _, s := range assignment.FindAllStringSubmatch(a.raw, -1) {
+				st.unknown[s[1]] = true
+			}
 		}
 	}
 	m.debug = st.eval(e.shellValue("MAVEN_DEBUG_OPTS"), dir)
-	m.args = st.eval(mavenArgs, dir)
+	if e.evals() {
+		m.args = st.eval(mavenArgs, dir)
+	}
 	for _, v := range []struct {
 		r    evalResult
 		name string
-	}{{m.opts, "MAVEN_OPTS"}, {m.debug, "MAVEN_DEBUG_OPTS"}, {m.args, "MAVEN_ARGS"}} {
+	}{{m.opts, "MAVEN_OPTS"}, {m.config, fromJVMConfig}, {m.debug, "MAVEN_DEBUG_OPTS"}, {m.args, "MAVEN_ARGS"}} {
 		if v.r.stop.text != "" {
 			m.stop, m.stopIn = v.r.stop, v.name
 			break
@@ -343,7 +367,29 @@ func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 	return m
 }
 
-// scriptVariables are the variables the mvn script of rc-4 and rc-5 sets
+// unreadConfig is the words of .mvn/jvm.config in base, each line cut at
+// its first #, as the eval of rc-4 to rc-7 gets them when jvmup does not
+// know the text (configText): a word of plain characters as written, any
+// other kept as written, its value not known (observed with the scripts of
+// rc-4 and rc-5 under macOS's sh and dash, running a java that printed its
+// arguments: -Dk.secret=abcdef#ghi gives -Dk.secret=abcdef, and rc-5 gives
+// -Dp=ab&cd for -Dp=ab\&cd, where rc-4's xargs drops the \ and the eval runs
+// cd as a command) (#164).
+func unreadConfig(base string) evalResult {
+	var r evalResult
+	data, _ := os.ReadFile(filepath.Join(base, ".mvn", "jvm.config"))
+	for _, line := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' || r == '\r' }) {
+		line, _, _ = strings.Cut(line, "#")
+		for _, w := range strings.Fields(line) {
+			r.args = append(r.args, argToken{w, w})
+			r.kept = append(r.kept, !plainWord(w))
+			r.doubtful = append(r.doubtful, false)
+		}
+	}
+	return r
+}
+
+// scriptVariables are the variables the mvn script of rc-4 to rc-7 sets
 // itself after it reads its rc files (evalVars).
 var scriptVariables = map[string]bool{"MAVEN_PROJECTBASEDIR": true, "MAVEN_HOME": true, "CLASSWORLDS_CONF": true, "LAUNCHER_JAR": true,
 	"LAUNCHER_CLASS": true, "cygwin": true, "mingw": true}
@@ -358,16 +404,10 @@ func (e mavenEnv) shellValue(name string) string {
 	return e.getenv(name)
 }
 
-// mavenOptsArgs are the options MAVEN_OPTS gives Maven's JVM: split as the
-// JVM options of a command line (jvmArgs), and for the mvn script of rc-4
-// and rc-5, whose eval reads MAVEN_OPTS as it reads MAVEN_ARGS, as that
-// eval gives them (evalScript; observed: '"-Dz=a b" -Dw=$HOME' gives -Dz=a b
-// and HOME's value), a word jvmup does not evaluate as written (#164).
-func (e mavenEnv) mavenOptsArgs(dir string) []string {
-	if !e.evals() {
-		return jvmArgs(e.getenv("MAVEN_OPTS"))
-	}
-	r := e.evalScript("", dir).opts
+// jvmWords are the JVM options r gives: a word jvmup evaluated as the eval
+// gives it, one it kept as written split as the JVM options of a command
+// line (jvmArgs).
+func (r evalResult) jvmWords() []string {
 	var out []string
 	for i, a := range r.args {
 		if r.kept[i] {
@@ -379,15 +419,33 @@ func (e mavenEnv) mavenOptsArgs(dir string) []string {
 	return out
 }
 
-// addMavenJVMOptions adds to props the -D options .mvn/jvm.config and
-// MAVEN_OPTS give the JVM of the Maven that runs the build in dir, named by
-// their source when named is set, in the order its launcher puts them on
-// java's command line, so that the later wins, as in java (-Dp=a -Dp=b
-// gives b): the mvn script of Maven 3 puts .mvn/jvm.config first
-// (MAVEN_OPTS="<jvm.config> $MAVEN_OPTS" in 3.10.3), those of Maven 4 put
-// MAVEN_OPTS first (the mvn and mvn.cmd scripts of 4.0.0-alpha-13, beta-5,
-// rc-3, rc-4, rc-5 and rc-7) (#164). A JAR-based wrapper, which reads the
-// file itself, keeps the file first, as before.
+// mavenOptsArgs are the options MAVEN_OPTS gives Maven's JVM: split as the
+// JVM options of a command line (jvmArgs), and for the mvn script of rc-4
+// to rc-7, whose eval reads MAVEN_OPTS as rc-4 and rc-5 read MAVEN_ARGS, as
+// that eval gives them (evalScript; observed: '"-Dz=a b" -Dw=$HOME' gives
+// -Dz=a b and HOME's value), a word jvmup does not evaluate as written
+// (#164, #177).
+func (e mavenEnv) mavenOptsArgs(dir string) []string {
+	if !e.evalsOpts() {
+		return jvmArgs(e.getenv("MAVEN_OPTS"))
+	}
+	return e.evalScript("", dir).opts.jvmWords()
+}
+
+// addMavenJVMOptions adds to props the -D options .mvn/jvm.config,
+// MAVEN_OPTS and MAVEN_DEBUG_OPTS give the JVM of the Maven that runs the
+// build in dir, named by their source when named is set, in the order its
+// launcher puts them on java's command line, so that the later wins, as in
+// java (-Dp=a -Dp=b gives b): the mvn script of Maven 3 puts
+// .mvn/jvm.config first (MAVEN_OPTS="<jvm.config> $MAVEN_OPTS" in 3.10.3),
+// those of Maven 4 put MAVEN_OPTS first (the mvn and mvn.cmd scripts of
+// 4.0.0-alpha-13, beta-5, rc-3, rc-4, rc-5 and rc-7) (#164). A JAR-based
+// wrapper, which reads the file itself, keeps the file first, as before.
+// Every launcher puts MAVEN_DEBUG_OPTS after them (the mvn and mvn.cmd
+// scripts of Maven 3.8.8, 3.9.9, 3.9.16, 3.10.3, 4.0.0-alpha-13 and rc-3 to
+// rc-7, and maven-wrapper 3.3.2's mvnw and mvnw.cmd), read as MAVEN_OPTS is
+// (#177). The scripts of rc-4 to rc-7 give all three as their eval does
+// (evalScript), which also cuts the lines of .mvn/jvm.config at #.
 func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, named bool) {
 	source := func(s string) string {
 		if named {
@@ -395,9 +453,16 @@ func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, n
 		}
 		return ""
 	}
+	if e.evalsOpts() {
+		m := e.evalScript("", dir)
+		addJVMProperties(props, m.opts.jvmWords(), source("MAVEN_OPTS"))
+		addJVMProperties(props, m.config.jvmWords(), source(fromJVMConfig))
+		addJVMProperties(props, m.debug.jvmWords(), source("MAVEN_DEBUG_OPTS"))
+		return
+	}
 	config := func() {
 		if text, ok := jvmConfig(dir, e); ok {
-			addJVMProperties(props, jvmArgs(text), source(".mvn/jvm.config"))
+			addJVMProperties(props, jvmArgs(text), source(fromJVMConfig))
 		}
 	}
 	maven4 := !e.config && e.version != "" && version.Compare(e.version, "4.0.0-alpha-1") >= 0
@@ -408,16 +473,19 @@ func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, n
 	if maven4 {
 		config()
 	}
+	addJVMProperties(props, jvmArgs(e.shellValue("MAVEN_DEBUG_OPTS")), source("MAVEN_DEBUG_OPTS"))
 }
 
 // evalDefine is a -D option the eval of the mvn script gives Maven's JVM
-// (MAVEN_OPTS, MAVEN_DEBUG_OPTS) or Maven (MAVEN_ARGS, also -D name=value
-// and --define): its name and value, the variable it is in, and whether
-// jvmup knows them; for a word jvmup kept as written, name and value are
-// its text without quotes and backslashes, and raw the value as written.
+// (MAVEN_OPTS, .mvn/jvm.config, MAVEN_DEBUG_OPTS) or Maven (MAVEN_ARGS,
+// also -D name=value and --define): its name and value, the variable it is
+// in, and whether jvmup knows them; for a word jvmup kept as written, name
+// and value are its text without quotes and backslashes, and raw the value
+// as written. doubt is set when jvmup reads a value but a line of the rc
+// files that may set any variable may have changed it (mavenEval.anyDoubt).
 type evalDefine struct {
 	name, value, from string
-	known             bool
+	known, doubt      bool
 	raw               string
 }
 
@@ -428,15 +496,19 @@ func (m mavenEval) defines() []evalDefine {
 		r     evalResult
 		from  string
 		maven bool
-	}{{m.opts, "MAVEN_OPTS", false}, {m.debug, "MAVEN_DEBUG_OPTS", false}, {m.args, "MAVEN_ARGS", true}} {
-		word := func(i int) (string, bool) {
+	}{{m.opts, "MAVEN_OPTS", false}, {m.config, fromJVMConfig, false}, {m.debug, "MAVEN_DEBUG_OPTS", false}, {m.args, "MAVEN_ARGS", true}} {
+		// The script adds the text of .mvn/jvm.config itself, after the rc
+		// files ran: no rc file sets it.
+		from := v.from
+		word := func(i int) (string, bool, bool) {
 			if v.r.kept[i] {
-				return unquoted(v.r.args[i].raw), false
+				return unquoted(v.r.args[i].raw), false, false
 			}
-			return v.r.args[i].value, !v.r.doubtful[i] && !m.doubtful[v.from]
+			doubt := v.r.doubtful[i] || m.anyDoubt[from]
+			return v.r.args[i].value, !doubt && !m.maybe[from], doubt && !m.maybe[from]
 		}
 		for i := 0; i < len(v.r.args); i++ {
-			w, known := word(i)
+			w, known, doubt := word(i)
 			raw := v.r.args[i].raw
 			def, ok := strings.CutPrefix(w, "-D")
 			if v.maven {
@@ -446,47 +518,20 @@ func (m mavenEval) defines() []evalDefine {
 						continue
 					}
 					i++
-					var k bool
-					def, k = word(i)
-					known, raw = known && k, v.r.args[i].raw
+					var k, d bool
+					def, k, d = word(i)
+					known, doubt, raw = known && k, doubt || d, v.r.args[i].raw
 				}
 			}
 			if !ok {
 				continue
 			}
 			name, value, _ := strings.Cut(def, "=")
-			d := evalDefine{name: name, value: value, from: v.from, known: known}
+			d := evalDefine{name: name, value: value, from: v.from, known: known, doubt: doubt && !known}
 			if !known {
 				d.raw = rawValue(raw, name)
 			}
 			out = append(out, d)
-		}
-	}
-	return out
-}
-
-// jvmConfigDefines are the -D options of the text of .mvn/jvm.config, as
-// the mvn script of rc-4 and rc-5 gives them: it cuts each line at its
-// first # (sed 's/#.*$//', so a line that starts with one gives nothing),
-// and its eval reads what is left as shell words. jvmup does not evaluate
-// those (evalScript): a word of plain characters (letters, digits and
-// -_.,:/@%+=^) stays as written, and of any other, a quote, $, `, \, &, ;,
-// ~ or a pattern, the value is not known (observed with the scripts of
-// rc-4 and rc-5 under macOS's sh and dash, running a java that printed its
-// arguments: -Dk.secret=abcdef#ghi gives -Dk.secret=abcdef, and rc-5 gives
-// -Dp=ab&cd for -Dp=ab\&cd, where rc-4's xargs drops the \ and the eval
-// runs cd as a command) (#164).
-func jvmConfigDefines(text string) []evalDefine {
-	var out []evalDefine
-	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		line, _, _ = strings.Cut(line, "#")
-		for _, w := range strings.Fields(line) {
-			def, ok := strings.CutPrefix(unquoted(w), "-D")
-			if !ok {
-				continue
-			}
-			name, value, _ := strings.Cut(def, "=")
-			out = append(out, evalDefine{name: name, value: value, from: ".mvn/jvm.config", known: plainWord(w)})
 		}
 	}
 	return out
@@ -829,6 +874,12 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 	if e.base != nil && (e.goos != "windows" || e.config) {
 		launcher := mavenLauncher(dir, l, e)
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, launcher)
+		if e.goos != "windows" && e.config {
+			// The wrapper's mvnw sources them too (maven-wrapper 3.3.2):
+			// the lines jvmup does not read (MavenUnmaskedSecrets).
+			rc := readMavenrcOf(e.base, e.goos, launcher)
+			e.rc = &rc
+		}
 		if e.goos != "windows" && !e.config {
 			lookup := e.lookupEnv
 			if lookup == nil {
@@ -1017,6 +1068,22 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		cli.used = make([]bool, len(args))
 		pass = false
 	}
+	// A settings path made from a variable that a line of the rc files
+	// that may set any variable (a sourced file jvmup does not read, eval)
+	// may have set is jvmup's guess: it stays in MAVEN_ARGS too, for the
+	// script's eval to read, so that jvmup's guess does not override it
+	// (#177).
+	if env.evals() && pass && env.rc != nil && env.rc.anyWhere != "" {
+		doubtful := env.evalScript(env.getenv("MAVEN_ARGS"), dir).args.doubtful
+		for i, used := range cli.used {
+			if used && i < len(doubtful) && doubtful[i] {
+				cli.used = make([]bool, len(args))
+				pass = false
+				files.warnings = append(files.warnings, fmt.Sprintf("the settings path in MAVEN_ARGS is made from a variable that %s may set in a way jvmup does not read: jvmup leaves it in MAVEN_ARGS for the mvn script of Maven %s to read, and reads the settings file the variable names as the lines it reads leave it, which may not be the one Maven reads", env.rc.anyWhere, env.version))
+				break
+			}
+		}
+	}
 	if cfg.user != "" {
 		files.user, files.userDefault, files.userFrom = expand(cfg.user), false, fromConfig
 	}
@@ -1045,7 +1112,19 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 		files.rest = strings.Join(rest, " ")
 	}
 	if stop.reason == "bad substitution" {
-		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports \"bad substitution\" for %s in %s (put a Maven ${...} in single quotes, or write \\${...}); jvmup reads the argument as written", env.version, stop.text, stopIn))
+		advice := `put a Maven ${...} in single quotes, or write \${...}`
+		if stopIn == fromJVMConfig {
+			// What reaches the eval of each script (TestEvalJVMConfigStop).
+			switch env.version {
+			case "4.0.0-rc-4":
+				advice = `for a Maven ${...}, write it as "'${...}'"`
+			case "4.0.0-rc-5":
+				advice = `for a Maven ${...}, put it in single quotes, or write \${...}`
+			default:
+				advice = `for a Maven ${...}, write it as \${...}`
+			}
+		}
+		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports \"bad substitution\" for %s in %s (%s); jvmup reads the argument as written", env.version, stop.text, stopIn, advice))
 	} else if stop.text != "" {
 		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s stops before Maven starts: the shell reports %q for %s in %s; jvmup reads the argument as written", env.version, stop.reason, stop.text, stopIn))
 	}

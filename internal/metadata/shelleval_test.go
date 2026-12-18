@@ -43,7 +43,7 @@ func TestEvalArgsOperators(t *testing.T) {
 			got = append(got, a.value)
 		}
 		if !slices.Equal(got, tc.want) || stop.text != "" {
-			t.Errorf("%s:\n got %q (stop %q)\nwant %q", tc.in, got, stop, tc.want)
+			t.Errorf("%s:\n got %q (stop %+v)\nwant %q", tc.in, got, stop, tc.want)
 		}
 	}
 }
@@ -60,7 +60,7 @@ func TestEvalArgsStops(t *testing.T) {
 	} {
 		args, stop, _ := evalArgs(tc.in, vars, t.TempDir())
 		if stop.text != tc.text || stop.reason != tc.reason {
-			t.Errorf("%s: stop %q", tc.in, stop)
+			t.Errorf("%s: stop %+v", tc.in, stop)
 		}
 		if n := len(args); args[n-1].value != "x" || args[n-2].value != "-s" {
 			t.Errorf("%s: args %q", tc.in, args)
@@ -72,7 +72,7 @@ func TestEvalArgsStops(t *testing.T) {
 // CLASSWORLDS_CONF, JAVACMD, LAUNCHER_CLASS, MAVEN_MAIN_CLASS, LAUNCHER_JAR,
 // cygwin, MAVEN_OPTS with the space the script adds; a variable set empty
 // in the environment is set; MAVEN_HOME without a known script is not
-// known, and so is MAVEN_OPTS with a .mvn/jvm.config.
+// known, and so is MAVEN_OPTS with a .mvn/jvm.config jvmup does not follow.
 func TestEvalScriptVariables(t *testing.T) {
 	old := mavenrcSystemFiles
 	t.Cleanup(func() { mavenrcSystemFiles = old })
@@ -102,13 +102,20 @@ func TestEvalScriptVariables(t *testing.T) {
 			t.Errorf("%s: rest\n got %s\nwant %s", version, got, strings.Join(want, " "))
 		}
 	}
-	// Not known: kept as written.
+	// MAVEN_OPTS with the text the script adds from .mvn/jvm.config (rc-4
+	// and rc-5 gave -Do=-Xmx1g -Xss2m  x, two spaces) (#177); MAVEN_HOME
+	// not known: kept as written.
 	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Xss2m\n"})
 	vars["MAVEN_ARGS"] = `-s conf/ci.xml "-Do=$MAVEN_OPTS x" -Dh=$MAVEN_HOME`
 	env := mavenEnv{getenv: base, base: base, lookupEnv: lookup, goos: "linux", lookPath: notFound}.forBuild(dir, MavenLauncher{})
 	env.version = "4.0.0-rc-5"
-	if f := mavenSettingsFiles(true, dir, home, env); f.rest != `"-Do=$MAVEN_OPTS x" -Dh=$MAVEN_HOME` || f.user != filepath.Join(dir, "conf", "ci.xml") {
+	if f := mavenSettingsFiles(true, dir, home, env); f.rest != `'-Do=-Xmx1g -Xss2m  x' -Dh=$MAVEN_HOME` || f.user != filepath.Join(dir, "conf", "ci.xml") {
 		t.Errorf("rest %s, user %s", f.rest, f.user)
+	}
+	// Not known when jvmup does not follow the file: kept as written.
+	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Xss2m 'a\\b'\n"})
+	if f := mavenSettingsFiles(true, dir, home, env); f.rest != `"-Do=$MAVEN_OPTS x" -Dh=$MAVEN_HOME` {
+		t.Errorf("rest %s", f.rest)
 	}
 }
 
@@ -255,6 +262,6 @@ func TestEvalArgsPositionalKeptAsWritten(t *testing.T) {
 		got = append(got, a.value)
 	}
 	if !slices.Equal(got, words) || stop.text != "" {
-		t.Errorf("got %q (stop %q), want %q", got, stop, words)
+		t.Errorf("got %q (stop %+v), want %q", got, stop, words)
 	}
 }

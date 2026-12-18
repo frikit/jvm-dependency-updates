@@ -24,7 +24,7 @@ func evalEnv(version string, vars map[string]string) mavenEnv {
 // that printed its arguments: MAVEN_OPTS='-Dx=${U:=a}' MAVEN_ARGS='-s
 // $U.xml' gave -Dx=a -s a.xml; MAVEN_DEBUG_OPTS='-Dy=${U:=d}' -s d.xml; U=pre
 // in the environment -s pre.xml; a line -Dj=${U:=c} of .mvn/jvm.config -s
-// c.xml) (#164).
+// c.xml, which jvmup reads since it evaluates that file) (#164, #177).
 func TestEvalMavenOptsAssignments(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -41,7 +41,11 @@ func TestEvalMavenOptsAssignments(t *testing.T) {
 		// What jvmup cannot evaluate assigns a value it does not know: -s
 		// then stays in MAVEN_ARGS, as written (#144).
 		{name: "an assignment jvmup cannot evaluate", vars: map[string]string{"MAVEN_OPTS": "-Dx=${U:=$(printf a)}"}, user: "$U.xml"},
-		{name: "a line of .mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj=${U:=c}\n"}, user: "$U.xml"},
+		{name: "a line of .mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj=${U:=c}\n"}, user: "c.xml", pass: true},
+		// A file jvmup does not follow (a backslash the echo of each script
+		// reads) assigns what it does
+		// not know.
+		{name: "a line of .mvn/jvm.config jvmup does not follow", files: map[string]string{".mvn/jvm.config": "-Dj=${U:=c} -Dk='a\\b'\n"}, user: "$U.xml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -160,15 +164,16 @@ func TestMavenUnmaskedSecrets(t *testing.T) {
 		{name: "after an assignment (#154)", vars: map[string]string{"MAVEN_ARGS": `-Dx=${U:=dummy-164} -Drepo.password=$(echo "$U")`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
 		{name: "quoted, backquotes, --define, -D apart", vars: map[string]string{"MAVEN_ARGS": "\"-Da.password=$(printf dummy-164)\" -Db.token=`printf dummy-164` --define=c.secret=$1 -D d.apikey=$(printf dummy-164)"},
 			want: [][2]string{{"a.password", "MAVEN_ARGS"}, {"b.token", "MAVEN_ARGS"}, {"c.secret", "MAVEN_ARGS"}, {"d.apikey", "MAVEN_ARGS"}}},
-		{name: "a variable an assignment jvmup cannot evaluate sets", vars: map[string]string{"MAVEN_OPTS": `-Dx=${V:=$(printf dummy-164)}`, "MAVEN_ARGS": `-Drepo.password=$V`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
+		{name: "a variable an assignment jvmup cannot evaluate sets", vars: map[string]string{"MAVEN_OPTS": `"-Dx=${V:=$(printf dummy-164)}"`, "MAVEN_ARGS": `-Drepo.password=$V`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
 		{name: "MAVEN_OPTS", vars: map[string]string{"MAVEN_OPTS": `-Dx.password=$(printf dummy-164)`}, want: [][2]string{{"x.password", "MAVEN_OPTS"}}},
 		{name: "MAVEN_DEBUG_OPTS", vars: map[string]string{"MAVEN_DEBUG_OPTS": `-Dx.passwd=$(printf dummy-164)`}, want: [][2]string{{"x.passwd", "MAVEN_DEBUG_OPTS"}}},
-		{name: ".mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk=1\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}, {"l.token", ".mvn/jvm.config"}}},
+		{name: ".mvn/jvm.config", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk=1\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}}},
+		{name: ".mvn/jvm.config jvmup does not follow", files: map[string]string{".mvn/jvm.config": "-Dj.password=$(printf dummy-164)\n-Dk='1\\2'\n-Dl.token=$PW\n"}, want: [][2]string{{"j.password", ".mvn/jvm.config"}, {"l.token", ".mvn/jvm.config"}}},
 		{name: "a name jvmup cannot evaluate", vars: map[string]string{"MAVEN_ARGS": `-D$(printf a.password)=dummy-164`}, want: [][2]string{{"?", "MAVEN_ARGS"}}},
 		{name: "the same option twice", vars: map[string]string{"MAVEN_ARGS": `-Drepo.password=$(printf dummy-164) -Drepo.password=$(printf dummy-164)`}, want: [][2]string{{"repo.password", "MAVEN_ARGS"}}},
 		// jvmup knows these values, or they are no secrets.
-		{name: "known values", vars: map[string]string{"MAVEN_OPTS": `-Dx.password=$P`, "MAVEN_ARGS": `-Drepo.password="$P" -Dname=$(printf dummy-164) -Dk.token=${W:=dummy-164}`, "P": "dummy-164"},
-			files: map[string]string{".mvn/jvm.config": "-Dj.password=dummy-164 -Dk=$(printf dummy)\n"}},
+		{name: "known values", vars: map[string]string{"MAVEN_OPTS": `-Dx.password=$P`, "MAVEN_ARGS": `-Drepo.password="$P" "-Dname=$(printf dummy-164)" -Dk.token=${W:=dummy-164}`, "P": "dummy-164"},
+			files: map[string]string{".mvn/jvm.config": "-Dj.password=dummy-164 \"-Dk=$(printf dummy)\" -Dl.token=$P\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -182,7 +187,7 @@ func TestMavenUnmaskedSecrets(t *testing.T) {
 					if strings.Contains(got[i], "dummy") || strings.Contains(got[i], "printf") || !strings.Contains(got[i], "Maven "+version+" runs "+w[1]+" through eval") {
 						t.Errorf("%s: %q", version, got[i])
 					}
-					if w[1] == ".mvn/jvm.config" && !strings.Contains(got[i], "set the option in MAVEN_OPTS or MAVEN_ARGS") {
+					if unread := strings.Contains(tc.name, "not follow"); w[1] == ".mvn/jvm.config" && strings.Contains(got[i], "set the option in MAVEN_OPTS") != unread {
 						t.Errorf("%s: %q", version, got[i])
 					}
 					if named := strings.Contains(got[i], "-D"+w[0]+" a value"); named != (w[0] != "?") {
@@ -274,19 +279,27 @@ func TestMavenUnmaskedSecretsRCVariables(t *testing.T) {
 		name, version, rc string
 		files             map[string]string
 		from              string
+		// doubt is set when jvmup reads a value that a line that may set
+		// any variable may have changed: the warning names that line and
+		// gives no advice to export a variable (#177).
+		doubt bool
 	}{
 		{name: "command substitution", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nMAVEN_ARGS='-Drepo.password=$P'\n", from: "MAVEN_ARGS"},
 		{name: "MAVEN_OPTS", version: "4.0.0-rc-4", rc: "P=$(printf dummy-164)\nMAVEN_OPTS='-Drepo.password=$P'\n", from: "MAVEN_OPTS"},
 		{name: "in a condition", version: "4.0.0-rc-5", rc: "if true; then P=dummy-164; fi\nMAVEN_ARGS='-Drepo.password=$P'\n", from: "MAVEN_ARGS"},
 		{name: "read", version: "4.0.0-rc-5", rc: "read -r P < ~/pw\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
 		{name: "export with backquotes", version: "4.0.0-rc-5", rc: "export P=`cat ~/pw`\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
-		{name: "a sourced file", version: "4.0.0-rc-5", rc: ". ~/.secrets\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS"},
+		{name: "a sourced file jvmup does not read", version: "4.0.0-rc-5", rc: "eval \"$(cat ~/.secrets)\"\nMAVEN_OPTS=\nMAVEN_DEBUG_OPTS=\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS", doubt: true},
 		{name: "a variable made from one", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nQ=\"x$P\"\nMAVEN_ARGS='-Drepo.password=$Q'\n", from: "MAVEN_ARGS"},
 		{name: "double quotes", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nMAVEN_ARGS=\"-Drepo.password=$P\"\n", from: "MAVEN_ARGS"},
 		{name: "double quotes in MAVEN_OPTS", version: "4.0.0-rc-4", rc: "P=$(printf dummy-164)\nMAVEN_OPTS=\"-Drepo.password=$P\"\n", from: "MAVEN_OPTS"},
-		{name: "double quotes after a sourced file", version: "4.0.0-rc-5", rc: ". ~/.secrets\nMAVEN_ARGS=\"-Drepo.password=$P\"\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS"},
+		{name: "double quotes after a sourced file jvmup does not read", version: "4.0.0-rc-5", rc: "eval \"$(cat ~/.secrets)\"\nMAVEN_OPTS=\nMAVEN_DEBUG_OPTS=\nMAVEN_ARGS=\"-Drepo.password=$P\"\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS", doubt: true},
+		// jvmup reads a sourced file in place of the line (#177).
+		{name: "a sourced file", version: "4.0.0-rc-5", rc: ". ~/.secrets\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{".secrets": "P=dummy-164\n"}},
+		{name: "double quotes after a sourced file", version: "4.0.0-rc-5", rc: ". \"$HOME/.secrets\"\nMAVEN_ARGS=\"-Drepo.password=$P\"\n", files: map[string]string{".secrets": "P=dummy-164\n"}},
+		{name: "a file sourced after a test", version: "4.0.0-rc-5", rc: "[ -f ~/.secrets ] && . ~/.secrets\n[ -r ~/.none ] && . ~/.none\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{".secrets": "P=dummy-164\n"}},
 		{name: "read before a separator", version: "4.0.0-rc-5", rc: "read -r P< ~/pw; true\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
-		{name: "a sourced file, then set", version: "4.0.0-rc-5", rc: ". ~/.secrets\nP=dummy-164\nMAVEN_ARGS='-Drepo.password=$P'\n"},
+		{name: "a sourced file, then set", version: "4.0.0-rc-5", rc: "eval \"$(cat ~/.secrets)\"\nP=dummy-164\nMAVEN_OPTS=-Xmx1g\nMAVEN_DEBUG_OPTS=\nMAVEN_ARGS='-Drepo.password=$P'\n"},
 		{name: "set again", version: "4.0.0-rc-5", rc: "P=$(printf a)\nP=dummy-164\nMAVEN_ARGS='-Drepo.password=$P'\n"},
 		{name: "Maven 3", version: "3.9.9", rc: "P=$(printf dummy-164)\nMAVEN_ARGS='-Drepo.password=$P'\n"},
 	} {
@@ -299,7 +312,11 @@ func TestMavenUnmaskedSecretsRCVariables(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || !strings.Contains(got[0], "runs "+tc.from+" through eval, which gives -Drepo.password a value") || strings.Contains(got[0], "dummy") {
+			want := "runs " + tc.from + " through eval, which gives -Drepo.password a value"
+			if tc.doubt {
+				want = "runs " + tc.from + " through eval, which gives -Drepo.password the value of a variable that ~/.mavenrc line 1 (eval) may set"
+			}
+			if len(got) != 1 || !strings.Contains(got[0], want) || strings.Contains(got[0], "dummy") || tc.doubt && strings.Contains(got[0], "export") {
 				t.Errorf("%q", got)
 			}
 		})
@@ -307,8 +324,10 @@ func TestMavenUnmaskedSecretsRCVariables(t *testing.T) {
 }
 
 // Such a variable is not known for the settings path either: -s stays in
-// MAVEN_ARGS as written, for the script's eval to read (#144). One a sourced
-// file may set is read as the lines jvmup reads leave it (#164).
+// MAVEN_ARGS as written, for the script's eval to read (#144). jvmup reads a
+// sourced file; one a line it does not read may set (eval) is read as the
+// lines jvmup reads leave it for jvmup's own reading, but -s stays in
+// MAVEN_ARGS too, with a warning (#164, #177).
 func TestEvalRCVariablesInSettingsPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("~/.mavenrc")
@@ -317,15 +336,24 @@ func TestEvalRCVariablesInSettingsPath(t *testing.T) {
 	if f := mavenSettingsFiles(true, project, home, env); len(f.args) != 0 || f.rest != "'-s' $C/ci.xml '-B'" {
 		t.Errorf("args %q rest %s", f.args, f.rest)
 	}
-	for _, rc := range []string{". ~/.other\nC=conf\nMAVEN_ARGS='-s $C/ci.xml -B'\n", ". ~/.other\nD=conf\nC=$D\nMAVEN_ARGS='-s $C/ci.xml -B'\n"} {
-		env, home, project = rcEvalEnv(t, "4.0.0-rc-5", rc, map[string]string{".other": "X=1\n"})
-		if f := mavenSettingsFiles(true, project, home, env); f.user != filepath.Join(project, "conf", "ci.xml") || len(f.args) != 2 {
-			t.Errorf("%s: user %q args %q", rc, f.user, f.args)
+	for _, rc := range []string{". ~/.other\nC=conf\nMAVEN_ARGS='-s $C/ci.xml -B'\n", ". ~/.other\nD=conf\nC=$D\nMAVEN_ARGS='-s $C/ci.xml -B'\n",
+		". ~/.other\nMAVEN_ARGS='-s $C/ci.xml -B'\n", "eval \"$(cat ~/.other)\"\nC=conf\nMAVEN_ARGS='-s $C/ci.xml -B'\n"} {
+		env, home, project = rcEvalEnv(t, "4.0.0-rc-5", rc, map[string]string{".other": "X=1\nC=conf\n"})
+		if f := mavenSettingsFiles(true, project, home, env); f.user != filepath.Join(project, "conf", "ci.xml") || len(f.args) != 2 || len(f.warnings) != 0 {
+			t.Errorf("%s: user %q args %q warnings %q", rc, f.user, f.args, f.warnings)
 		}
 	}
-	// A variable made from one a sourced file may set is still read, but
-	// the value of a -D option made from it is not known.
-	env, _, project = rcEvalEnv(t, "4.0.0-rc-5", ". ~/.other\nC=$P\nMAVEN_ARGS='-Drepo.password=$C'\n", map[string]string{".other": "P=dummy-164\n"})
+	for _, rc := range []string{"eval \"$(cat ~/.other)\"\nMAVEN_ARGS='-s $C/ci.xml -B'\n", "eval \"$(cat ~/.other)\"\nD=$C\nMAVEN_ARGS='-s $D/ci.xml -B'\n"} {
+		env, home, project = rcEvalEnv(t, "4.0.0-rc-5", rc, map[string]string{".other": "C=conf\n"})
+		t.Setenv("C", "conf")
+		f := mavenSettingsFiles(true, project, home, env)
+		if f.user != filepath.Join(project, "conf", "ci.xml") || len(f.args) != 0 || !strings.HasPrefix(f.rest, "'-s' ") || len(f.warnings) != 1 || !strings.Contains(f.warnings[0], "~/.mavenrc line 1 (eval) may set") {
+			t.Errorf("%s: user %q args %q rest %s warnings %q", rc, f.user, f.args, f.rest, f.warnings)
+		}
+	}
+	// A variable made from one a sourced file jvmup does not read may set
+	// is still read, but the value of a -D option made from it is not known.
+	env, _, project = rcEvalEnv(t, "4.0.0-rc-5", "eval \"$(cat ~/.other)\"\nMAVEN_OPTS=\nMAVEN_DEBUG_OPTS=\nC=$P\nMAVEN_ARGS='-Drepo.password=$C'\n", map[string]string{".other": "P=dummy-164\n"})
 	if got := env.unmaskedSecrets(project); len(got) != 1 {
 		t.Errorf("%q", got)
 	}

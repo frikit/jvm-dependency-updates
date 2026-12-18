@@ -312,7 +312,7 @@ func TestMavenrcOfJARWrapper(t *testing.T) {
 		t.Errorf("bin/mvn's rc files: %+v", rc)
 	}
 	rc := mavenrc{config: true}
-	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG or JAVA_HOME") {
+	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG, MAVEN_DEBUG_OPTS or JAVA_HOME") {
 		t.Errorf("warnings %q", rc.warnings)
 	}
 }
