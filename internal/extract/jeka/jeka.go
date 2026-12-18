@@ -19,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 const (
@@ -314,6 +315,10 @@ func (x *extractor) base(dir string) error {
 	if name == "." {
 		name = filepath.Base(x.root)
 	}
+	if dir == x.root {
+		x.project.ToolVersion = x.jekaVersion(p)
+		x.project.JekaEngine = jekaEngine(x.project.ToolVersion, x.withEnvironment(p))
+	}
 	m := model.Module{Name: filepath.ToSlash(name), Dependencies: []model.Dependency{}}
 	m.Repositories = x.repositories(p)
 	m.Dependencies = append(m.Dependencies, x.propertyDeps(p)...)
@@ -513,6 +518,46 @@ func (x *extractor) githubCredential(p *props) {
 
 func hasScheme(s string) bool {
 	return strings.HasPrefix(s, "http:") || strings.HasPrefix(s, "https:") || strings.HasPrefix(s, "file:")
+}
+
+// jekaVersion is the version of JeKa that the jeka launcher runs for the
+// build (compute_JEKA_DIST_DIR of its script, 0.11.73 to 0.11.79):
+// jeka.version of the root's jeka.properties, of a parent's, else of
+// global.properties; none when jeka.distrib.location names a distribution
+// or the version is "." (the launcher's own) (#153).
+func (x *extractor) jekaVersion(p *props) string {
+	q := *p
+	q.global = x.global
+	if v, ok := q.get("jeka.distrib.location"); ok && strings.TrimSpace(v) != "" {
+		return ""
+	}
+	v, _ := q.get("jeka.version")
+	if v = strings.TrimSpace(v); v == "." {
+		return ""
+	}
+	return v
+}
+
+// jekaEngine is the dependency engine JeKa of that version resolves with
+// (JkInternalDependencyResolver.isNativeEngine, from the sources of 0.11.73
+// to 0.11.79): jeka.dep.engine, "ivy" or "native" in any case, from its
+// system properties, environment and properties files; Ivy by default
+// before 0.11.75, the native engine from 0.11.75 (observed with 0.11.73:
+// Ivy asks once with HEAD, jeka.dep.engine=native in jeka.properties or
+// JEKA_OPTS makes 3 GET attempts) and only it from 0.11.78, or when the
+// version is not known (#153).
+func jekaEngine(jekaVersion string, p *props) string {
+	v, _ := p.get("jeka.dep.engine")
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch {
+	case jekaVersion == "" || version.Compare(jekaVersion, "0.11.78") >= 0:
+		return "native"
+	case version.Compare(jekaVersion, "0.11.75") < 0 && v != "native":
+		return "ivy"
+	case v == "ivy":
+		return "ivy"
+	}
+	return "native"
 }
 
 // propertyDeps reads the JeKa version, the Kotlin version and the build

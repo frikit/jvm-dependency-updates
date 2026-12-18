@@ -305,3 +305,67 @@ func TestInterpolatedVersionTrimmed(t *testing.T) {
 		}
 	}
 }
+
+// The project's tool version is the JeKa the jeka launcher runs:
+// jeka.version of the root, a parent's jeka.properties or
+// global.properties; none for jeka.distrib.location or "." (#153).
+func TestToolVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		files        map[string]string
+		global, want string
+	}{
+		{"own", map[string]string{"jeka.properties": "v=0.11.73\njeka.version=${v} \n"}, "", "0.11.73"},
+		{"a parent's", map[string]string{"jeka.properties": "jeka.version=0.11.74\n", "app/jeka.properties": "x=1\n"}, "", "0.11.74"},
+		{"global.properties", map[string]string{"jeka.properties": "x=1\n"}, "jeka.version=0.11.75\n", "0.11.75"},
+		{"none", map[string]string{"jeka.properties": "x=1\n"}, "", ""},
+		{"the launcher's own", map[string]string{"jeka.properties": "jeka.version=.\n"}, "", ""},
+		{"a distribution folder", map[string]string{"jeka.properties": "jeka.version=0.11.73\njeka.distrib.location=/opt/jeka\n"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, home := write(t, tc.files), write(t, map[string]string{".jeka/global.properties": tc.global})
+			root := dir
+			if _, ok := tc.files["app/jeka.properties"]; ok {
+				root = filepath.Join(dir, "app")
+			}
+			p, err := Extractor{}.extract(root, extract.Options{}, home, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolVersion != tc.want {
+				t.Errorf("tool version %q, want %q", p.ToolVersion, tc.want)
+			}
+		})
+	}
+}
+
+// The dependency engine: Ivy by default before JeKa 0.11.75, the native
+// engine from 0.11.75 and only it from 0.11.78; jeka.dep.engine, from
+// jeka.properties or a system property, chooses the other (observed with
+// JeKa 0.11.73: jeka.dep.engine=native in jeka.properties or JEKA_OPTS)
+// (#153).
+func TestJekaEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name, props string
+		environ     []string
+		want        string
+	}{
+		{"0.11.73", "jeka.version=0.11.73\n", nil, "ivy"},
+		{"0.11.74, native", "jeka.version=0.11.74\njeka.dep.engine=Native \n", nil, "native"},
+		{"0.11.73, native in JEKA_OPTS", "jeka.version=0.11.73\n", []string{"JEKA_OPTS=-Djeka.dep.engine=native"}, "native"},
+		{"0.11.75", "jeka.version=0.11.75\n", nil, "native"},
+		{"0.11.77, ivy", "jeka.version=0.11.77\njeka.dep.engine=ivy\n", nil, "ivy"},
+		{"0.11.78, ivy removed", "jeka.version=0.11.78\njeka.dep.engine=ivy\n", nil, "native"},
+		{"version not known", "jeka.dep.engine=ivy\n", nil, "native"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Extractor{}.extract(write(t, map[string]string{"jeka.properties": tc.props}), extract.Options{}, t.TempDir(), tc.environ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.JekaEngine != tc.want {
+				t.Errorf("engine %q, want %q", p.JekaEngine, tc.want)
+			}
+		})
+	}
+}

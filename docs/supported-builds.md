@@ -815,8 +815,10 @@ are not scalars are not read.
 `jeka.project.deps` sections (`[version]`, `[compile]`, `[runtime]`,
 `[test]`), including BOMs (`@pom`) and versions inherited from parent
 folders, with `${property}` resolved from `jeka.properties` files.
-`jeka.version` is checked as `dev.jeka:jeka-core`. Repositories come from
-`jeka.repos.download`. Dependencies declared with `@JkDep` in Java code are
+`jeka.version` is checked as `dev.jeka:jeka-core`, and is the model's
+`toolVersion`, with the dependency engine (`jekaEngine`) that decides how
+the lookups retry ([JeKa](repositories-and-credentials.md#jeka)).
+Repositories come from `jeka.repos.download`. Dependencies declared with `@JkDep` in Java code are
 not read.
 
 ## bld

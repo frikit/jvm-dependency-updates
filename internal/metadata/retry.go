@@ -1252,7 +1252,12 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 	case "leiningen", "clojure", "scripts", "ant":
 		return resolverRetrier(opts.Tool)
 	case "jeka":
-		return &retrier{policy: jekaRetryPolicy(props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
+		if opts.JekaEngine == "ivy" {
+			// Apache Ivy asks once (observed with JeKa 0.11.73 and a 503:
+			// one HEAD for each file) (#153).
+			return nil
+		}
+		return &retrier{policy: jekaRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "bazel":
 		if s.bazel != nil && s.bazel.resolver != "coursier" {
 			return bazelResolverRetrier(s.bazel)

@@ -45,6 +45,12 @@ type Project struct {
 	// known: it decides how the lookups retry and send coursier's
 	// credentials. Neither holds a secret.
 	CoursierVersion string `json:"coursierVersion,omitempty"`
+	// JekaEngine is the dependency engine a JeKa build resolves with:
+	// "ivy" (Apache Ivy, the default of JeKa 0.11.73 and 0.11.74) or
+	// "native" (the default from 0.11.75, the only one from 0.11.78), as
+	// jeka.dep.engine and ToolVersion choose it; "" when not known (taken
+	// as native). It decides how the lookups retry. It holds no secret.
+	JekaEngine string `json:"jekaEngine,omitempty"`
 	// Stop says why the build tool stops before it resolves anything, for
 	// a reason the exporter found in the build's files and jvmup check
 	// --model cannot see again from the model (a Bazel lock file that

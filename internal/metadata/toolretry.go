@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // Gradle repeats a repository request in ErrorHandlingModuleComponentRepository
@@ -189,35 +191,43 @@ func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
 	return p
 }
 
-// jekaRetryPolicy is how JeKa 0.11.76 and later repeat a repository
-// request (RepoClient.download in 0.11.79, from its sources; jvmup takes
-// any JeKa as 0.11.79): a failure without an answer (an IOException, but
-// not an unknown host) or an HTTP 5xx until 5 attempts in all, a 429 until
-// 8, counted together; before each attempt it waits 0.5 s, twice as long
-// each time, or after a 429 the Retry-After in seconds when that is longer
-// (a date is not read). A 404 or 410 is not found, any other status an
+// jekaRetryPolicy is how JeKa of that version (jeka.version; "" when not
+// known, taken as 0.11.79) repeats a repository request (RepoClient.download,
+// from the sources of 0.11.73 to 0.11.79): a failure without an answer (an
+// IOException, but not an unknown host) or an HTTP 5xx until 5 attempts in
+// all, a 429 until 8, counted together; before each attempt it waits 0.5 s,
+// twice as long each time, or after a 429 the Retry-After in seconds when
+// that is longer (a date is not read). JeKa 0.11.73 and 0.11.74 make 3
+// attempts for each of them, a 429 too, and do not read Retry-After (#153).
+// A 404 or 410 is not found (Client.notFoundStatus), any other status an
 // error. Each attempt starts at the repository's URL, and below it the
 // JDK's HttpClient sends again at once (jdkResends, with the system
 // properties of its JVM).
-func jekaRetryPolicy(props map[string]string) *retryPolicy {
+func jekaRetryPolicy(jekaVersion string, props map[string]string) *retryPolicy {
 	const first = 500 * time.Millisecond
 	p := &retryPolicy{attempts: 5, errDelay: first, multiplier: 2, oneBackoff: true, tool: "JeKa"}
+	older := jekaVersion != "" && version.Compare(jekaVersion, "0.11.75") < 0
+	if older {
+		p.attempts = 3
+	}
 	p.kind = func(status int) retryKind {
 		if status == http.StatusTooManyRequests || status >= 500 {
 			return failed
 		}
 		return final
 	}
-	p.statusAttempts = func(status int) int {
-		if status == http.StatusTooManyRequests {
-			return 8
+	if !older {
+		p.statusAttempts = func(status int) int {
+			if status == http.StatusTooManyRequests {
+				return 8
+			}
+			return 5
 		}
-		return 5
 	}
 	p.errKind = func(f netFailure) bool { return f != notNetwork && f != hostFail }
 	p.httpWait = func(resp *http.Response, _ time.Time, n int) (time.Duration, string) {
 		wait := backoff(first, 2, n-1, 0)
-		if resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusTooManyRequests && !older {
 			// parseRetryAfter: Long.parseLong of the trimmed value, taken
 			// when above 0.
 			v := strings.TrimFunc(resp.Header.Get("Retry-After"), func(r rune) bool { return r <= ' ' })

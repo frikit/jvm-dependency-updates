@@ -963,6 +963,37 @@ func TestClientUsesBuildProxy(t *testing.T) {
 			t.Errorf("proxy saw %q", *seen)
 		}
 	})
+	// JeKa's JVM takes JDK_JAVA_OPTIONS, then JEKA_OPTS as one argument
+	// (checked with JeKa 0.11.79 and a logging proxy) (#153).
+	t.Run("jeka: JEKA_OPTS and JDK_JAVA_OPTIONS", func(t *testing.T) {
+		p, seen := proxyServer(t, http.StatusOK)
+		pu, _ := url.Parse(p.URL)
+		t.Setenv("JDK_JAVA_OPTIONS", "-Dhttp.proxyHost=jdk.example.invalid -Dhttp.proxyPort="+pu.Port())
+		t.Setenv("JEKA_OPTS", "-Dhttp.proxyHost="+pu.Hostname())
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "jeka", ProjectDir: t.TempDir()})
+		if vs, err := c.Versions(context.Background(), repo, "g", "a"); err != nil || len(vs) != 2 {
+			t.Fatalf("versions %v, %v", vs, err)
+		}
+		if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml"}; !reflect.DeepEqual(*seen, want) {
+			t.Errorf("proxy saw %q", *seen)
+		}
+		// Two options in JEKA_OPTS are one host name.
+		t.Setenv("JEKA_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort=1")
+		if p := jvmProxyProperties("jeka", "", "", os.Getenv)["http.proxyHost"]; p.value != pu.Hostname()+" -Dhttp.proxyPort=1" || p.source != "JEKA_OPTS" {
+			t.Errorf("JEKA_OPTS: %v", p)
+		}
+		// jdk.httpclient.disableRetryConnect from them turns off the JDK's
+		// re-send of a refused connection.
+		t.Setenv("JEKA_OPTS", "-Djdk.httpclient.disableRetryConnect=true")
+		if r := defaultRetrier(Options{Tool: "jeka"}, &settings{}, ""); r.policy.connectAgain {
+			t.Error("JEKA_OPTS: the JDK connects again")
+		}
+		t.Setenv("JEKA_OPTS", "")
+		t.Setenv("JDK_JAVA_OPTIONS", "-Djdk.httpclient.disableRetryConnect")
+		if r := defaultRetrier(Options{Tool: "jeka"}, &settings{}, ""); r.policy.connectAgain {
+			t.Error("JDK_JAVA_OPTIONS: the JDK connects again")
+		}
+	})
 	t.Run("gradle systemProp proxy rejects: 407 names it", func(t *testing.T) {
 		p, seen := proxyServer(t, http.StatusProxyAuthRequired)
 		pu, _ := url.Parse(p.URL)

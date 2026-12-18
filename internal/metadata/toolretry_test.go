@@ -303,7 +303,10 @@ func TestBazelResolverRetries(t *testing.T) {
 // a 429 until 8, counted together, after 0.5 s, twice as long each time,
 // or a longer Retry-After in seconds after a 429; each attempt starts at
 // the repository, and the JDK's HttpClient sends a closed connection
-// once more at once (from the sources of JeKa 0.11.79) (#139).
+// once more at once (from the sources of JeKa 0.11.79) (#139). JeKa
+// 0.11.73 and 0.11.74 make 3 attempts, a 429 too, without Retry-After; a
+// 410 is not found, as a 404 (from the sources of 0.11.73 to 0.11.79)
+// (#153).
 func TestJeKaRetries(t *testing.T) {
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JEKA_OPTS")
 	clearProxyEnv(t)
@@ -317,25 +320,33 @@ func TestJeKaRetries(t *testing.T) {
 		requests int
 		slept    []time.Duration
 		err      string
+		version  string
 	}{
-		{"503", n("503", 6), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)"},
-		{"500, then the answer", []string{"500"}, 2, backoffs[:1], ""},
-		{"404 is the answer", []string{"404"}, 1, nil, ""},
-		{"401", []string{"401"}, 1, nil, "HTTP 401"},
-		{"a longer Retry-After", []string{"429:3"}, 2, []time.Duration{3 * time.Second}, ""},
-		{"a shorter Retry-After", []string{"429:1", "429:1"}, 3, []time.Duration{time.Second, time.Second}, ""},
-		{"Retry-After 0 and a date are not read", []string{"429:0", "429:Tue, 01 Dec 2026 00:01:00 GMT"}, 3, backoffs[:2], ""},
+		{"503", n("503", 6), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)", ""},
+		{"503, JeKa 0.11.75", n("503", 6), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)", "0.11.75"},
+		{"503, JeKa 0.11.74", n("503", 6), 3, backoffs[:2], "HTTP 503 (after 3 attempts, as JeKa makes)", "0.11.74"},
+		{"429, JeKa 0.11.73", n("429", 6), 3, backoffs[:2], "HTTP 429 (after 3 attempts, as JeKa makes)", "0.11.73"},
+		{"Retry-After not read, JeKa 0.11.73", []string{"429:3"}, 2, backoffs[:1], "", "0.11.73"},
+		{"closed, JeKa 0.11.73", n("close", 10), 6, backoffs[:2], "(after 3 attempts, as JeKa makes)", "0.11.73"},
+		{"410 is the answer", []string{"410"}, 1, nil, "", ""},
+		{"410 is the answer, JeKa 0.11.73", []string{"410"}, 1, nil, "", "0.11.73"},
+		{"500, then the answer", []string{"500"}, 2, backoffs[:1], "", ""},
+		{"404 is the answer", []string{"404"}, 1, nil, "", ""},
+		{"401", []string{"401"}, 1, nil, "HTTP 401", ""},
+		{"a longer Retry-After", []string{"429:3"}, 2, []time.Duration{3 * time.Second}, "", ""},
+		{"a shorter Retry-After", []string{"429:1", "429:1"}, 3, []time.Duration{time.Second, time.Second}, "", ""},
+		{"Retry-After 0 and a date are not read", []string{"429:0", "429:Tue, 01 Dec 2026 00:01:00 GMT"}, 3, backoffs[:2], "", ""},
 		// 8 attempts would wait 63.5 s; jvmup stops at its 15 s.
-		{"429", n("429", 9), 5, backoffs, "HTTP 429 (jvmup stops retrying after 15s; JeKa would wait longer)"},
-		{"429, then 503", append(n("429", 4), n("503", 2)...), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)"},
+		{"429", n("429", 9), 5, backoffs, "HTTP 429 (jvmup stops retrying after 15s; JeKa would wait longer)", ""},
+		{"429, then 503", append(n("429", 4), n("503", 2)...), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)", ""},
 		// Each attempt: the JDK sends again once at once.
-		{"closed", n("close", 10), 10, backoffs, "(after 5 attempts, as JeKa makes)"},
-		{"closed, then a 503", []string{"close", "close", "503"}, 4, backoffs[:2], ""},
+		{"closed", n("close", 10), 10, backoffs, "(after 5 attempts, as JeKa makes)", ""},
+		{"closed, then a 503", []string{"close", "close", "503"}, 4, backoffs[:2], "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slept := fakeRetryClock(t)
 			srv, count := actionServer(t, tc.actions)
-			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka"})
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: tc.version})
 			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("got %v, want error %q", err, tc.err)
@@ -348,6 +359,19 @@ func TestJeKaRetries(t *testing.T) {
 			}
 		})
 	}
+	// Apache Ivy, JeKa's engine before 0.11.75, asks once (observed with
+	// JeKa 0.11.73 and a 503) (#153).
+	t.Run("the Ivy engine", func(t *testing.T) {
+		slept := fakeRetryClock(t)
+		srv, count := actionServer(t, n("503", 3))
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: "0.11.73", JekaEngine: "ivy"})
+		if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+			t.Errorf("error %v", err)
+		}
+		if got := count(path); got != 1 || len(slept()) != 0 {
+			t.Errorf("%d requests, waited %v; want 1", got, slept())
+		}
+	})
 	t.Run("redirect: the chain starts over", func(t *testing.T) {
 		fakeRetryClock(t)
 		hop, hopCount := actionServer(t, []string{"503", "503"})
@@ -362,7 +386,7 @@ func TestJeKaRetries(t *testing.T) {
 	})
 	// The limits by status, counted together; an unknown host is not
 	// tried again.
-	p := jekaRetryPolicy(nil)
+	p := jekaRetryPolicy("", nil)
 	if p.statusAttempts(429) != 8 || p.statusAttempts(503) != 5 || p.attempts != 5 {
 		t.Errorf("attempts: 429 %d, 503 %d, failures %d", p.statusAttempts(429), p.statusAttempts(503), p.attempts)
 	}

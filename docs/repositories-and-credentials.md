@@ -3093,6 +3093,13 @@ use:
   * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
     passes to coursier, then the proxy variables, as the repository rule
     sees them; the maven and gradle resolvers differ (see [Bazel](#bazel));
+  * JeKa: `JDK_JAVA_OPTIONS`, then `JEKA_OPTS`, which the `jeka` launcher
+    passes to Java as one argument, so it holds one option (checked with
+    JeKa 0.11.79 through a logging proxy: two options there make one host
+    name, which fails). They also give `jdk.httpclient.disableRetryConnect`
+    for [JeKa's retries](#jeka). `jeka.cmd._append` options in
+    `jeka.properties` also reach JeKa's proxy, but jvmup does not read them
+    for proxies;
   * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
     `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
     [Pants](supported-builds.md#pants)). Pants runs coursier with an empty
@@ -4164,7 +4171,7 @@ are asked once.
 
 #### JeKa
 
-JeKa (0.11.76 and later; jvmup takes any JeKa as 0.11.79) asks a request
+JeKa's native dependency engine (0.11.75 and later) asks a request
 that got no answer (an unknown host excepted) or an HTTP 5xx again until
 5 attempts in all, and a 429 until 8, counted together. Before each
 attempt it waits 0.5 s, twice as long each time (0.5, 1, 2, 4 s), or,
@@ -4174,8 +4181,21 @@ the JDK's `HttpClient` sends a request again at once as for
 [Maven's JDK transport](#maven): once after a closed or reset connection,
 3 more times after a refused one. jvmup does the same within its own
 limit of 15 s of waiting, so a 429 that stays is asked 5 times, not 8.
-This comes from the sources of JeKa 0.11.79 (`RepoClient`); 0.11.73 to
-0.11.75 retried less, and 0.11.72 and earlier read through Ivy.
+This comes from the sources of JeKa 0.11.73 to 0.11.79 (`RepoClient`).
+From 0.11.76, a host that answered 429 until JeKa gave up gets one
+attempt on a 429 for the rest of the run; jvmup does not keep that state.
+
+The JeKa version is the build's `jeka.version` (of its `jeka.properties`,
+a parent's or `global.properties`, as the `jeka` launcher reads it); an
+unknown one is taken as 0.11.79. JeKa 0.11.73 and 0.11.74 resolve with
+Apache Ivy unless `jeka.dep.engine=native`, and Ivy asks once (observed
+with 0.11.73 against a server that answers 503: one `HEAD` for each
+file); their native engine makes 3 attempts in all, a 429 too, and does
+not read `Retry-After` (observed with 0.11.73: 3 attempts for a 503).
+0.11.75 to 0.11.77 use Ivy with `jeka.dep.engine=ivy`; 0.11.78 and later
+have only the native engine (observed with 0.11.75 and 0.11.79: 5
+attempts for a 503). Every version takes a 410 as a 404: the file is not
+there (observed with 0.11.73 and 0.11.79).
 
 #### Bazel's maven and gradle resolvers
 

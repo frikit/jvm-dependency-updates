@@ -520,6 +520,18 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("JDK_JAVA_OPTIONS")
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
 		env("_JAVA_OPTIONS")
+	case "jeka":
+		// The jeka launcher passes JEKA_OPTS to java as one argument, after
+		// the java launcher's JDK_JAVA_OPTIONS (checked with JeKa 0.11.79
+		// and a logging proxy: -Dhttp.proxyHost in JEKA_OPTS and
+		// -Dhttp.proxyPort in JDK_JAVA_OPTIONS reach the proxy; two options
+		// in JEKA_OPTS make one host name, which fails) (#153); the JVM reads
+		// _JAVA_OPTIONS last (#158).
+		env("JDK_JAVA_OPTIONS")
+		if v := getenv("JEKA_OPTS"); v != "" {
+			addJVMProperties(props, []string{v}, "JEKA_OPTS")
+		}
+		env("_JAVA_OPTIONS")
 	case "sbt":
 		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
 		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).

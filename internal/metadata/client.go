@@ -48,10 +48,11 @@ type Options struct {
 	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
 	// still wins over them.
 	Build *model.BuildConfig
-	// BazelResolver, CoursierVersion and RulesJVMExternal are the model's
-	// (model.Project.BazelResolver, CoursierVersion and RulesJVMExternal),
-	// "" when not known. Build's RulesJVMExternal wins when it has one.
-	BazelResolver, CoursierVersion, RulesJVMExternal string
+	// BazelResolver, CoursierVersion, RulesJVMExternal and JekaEngine are
+	// the model's (model.Project.BazelResolver, CoursierVersion,
+	// RulesJVMExternal and JekaEngine), "" when not known. Build's
+	// RulesJVMExternal wins when it has one.
+	BazelResolver, CoursierVersion, RulesJVMExternal, JekaEngine string
 	// Stop is the model's (model.Project.Stop): why the build tool stops
 	// before it resolves anything, "" when it does not. Build's Stop wins
 	// when it has one. Every lookup then fails with it.
@@ -2504,7 +2505,7 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 		return nil, &Error{message: message, cause: err}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch c.notFoundStatus(resp.StatusCode) {
 	case http.StatusNotFound:
 		// Some repositories (Artifactory "open" mirrors, plain file servers)
 		// publish no maven-metadata.xml; fall back to the directory listing.
@@ -2576,6 +2577,16 @@ var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 // redactURLs drops URLs (which may embed credentials) from error text.
 func redactURLs(s string) string { return urlPattern.ReplaceAllString(s, "<url>") }
 
+// notFoundStatus is the status as the build tool reads it: JeKa takes a
+// 410 (Gone) as a 404, a file that is not there (RepoClient of JeKa
+// 0.11.73 to 0.11.79, from its sources) (#153).
+func (c *Client) notFoundStatus(status int) int {
+	if status == http.StatusGone && c.opts.Tool == "jeka" {
+		return http.StatusNotFound
+	}
+	return status
+}
+
 // hrefPattern finds links in a repository directory listing.
 var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 
@@ -2589,7 +2600,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(&listing, repo), cause: err}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch c.notFoundStatus(resp.StatusCode) {
 	case http.StatusNotFound:
 		return nil, nil
 	case http.StatusOK:
