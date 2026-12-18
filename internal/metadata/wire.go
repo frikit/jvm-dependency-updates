@@ -130,6 +130,9 @@ type wire struct {
 	// jvmup follows 9.
 	maxRedirects    int
 	limitsRedirects bool
+	// aether: the tool reads Maven repositories with maven-resolver, and
+	// Ivy's with Ivy (resolverRedirects).
+	aether bool
 	// wagonAuth says that the tool is Maven's Wagon, whose Apache
 	// HttpClient answers a 401 that asks for Basic authentication and
 	// sends no Basic authentication before it, for each file (its
@@ -504,6 +507,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// @file:DependsOn waits for a 401 again (observed); jvmup cannot
 		// tell their repositories from JBang's and keeps it (#175).
 		w.keepsAnswer = tool != "leiningen"
+		w.resolverRedirects()
 	case "ant":
 		// The Maven Resolver Ant Tasks: ISO-8859-1, and a Location and its
 		// userinfo as Maven's Apache HttpClient reads and sends them, within
@@ -511,6 +515,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// exporter (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 		w.locationAfterBasic, w.location = true, locationHTTPClient
+		w.resolverRedirects()
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
 		// 0.11.79) and sends headers through the JDK's HttpClient, whose
@@ -523,6 +528,18 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		}
 	}
 	return w
+}
+
+// resolverRedirects sets the redirect limit of the maven-resolver these
+// tools read Maven repositories with: 5, its maxRedirects by default, from
+// resolver 1.9.23 (from the sources of resolver 1.9.27 and 2.0.21 to
+// 2.0.27, and the versions the tools depend on: resolver 1.9.25 for
+// Leiningen 2.13.1, through pomegranate 1.3.27, and for tools.deps
+// 0.33.1655; 1.9.27 for Kotlin 2.5.0's scripting; 2.0.26 for JBang
+// 0.145.0, through MIMA 3.0.3; 2.0.21 for the Resolver Ant Tasks 2.0.0).
+// Ivy's repositories keep their own (forRepository) (#167).
+func (w *wire) resolverRedirects() {
+	w.maxRedirects, w.limitsRedirects, w.aether = 5, true, true
 }
 
 // mavenWire is the configuration of maven-resolver that decides how Maven
@@ -796,6 +813,9 @@ func (w wire) forRepository(repo model.Repository) wire {
 		w = *w.mavenQuery
 	}
 	w = w.forRepo(repo.ID)
+	if repo.Client != "" && w.aether {
+		w.limitsRedirects = false
+	}
 	switch repo.Client {
 	// Ivy's own choice between Basic and Digest is getOnce's.
 	case model.ClientIvy:

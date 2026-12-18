@@ -136,3 +136,42 @@ func TestJekaAppendedProperties(t *testing.T) {
 		t.Error("the JDK connects again")
 	}
 }
+
+// Leiningen, the Clojure CLI, JBang, Kotlin scripts and the Resolver Ant
+// Tasks read Maven repositories with maven-resolver 1.9.25 to 2.0.26,
+// whose Apache HttpClient follows 5 redirects by default; Ivy's
+// repositories keep Ivy's (#167).
+func TestResolverToolRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		tool   string
+		client string
+		hops   int
+		err    bool
+	}{
+		{"leiningen", "", 5, false},
+		{"leiningen", "", 6, true},
+		{"clojure", "", 6, true},
+		{"scripts", "", 6, true},
+		{"ant", "", 5, false},
+		{"ant", "", 6, true},
+		{"ant", model.ClientIvy, 6, false},
+		{"scripts", model.ClientIvy, 6, false},
+	} {
+		var asked atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := asked.Add(1)
+			if int(n) <= tc.hops {
+				w.Header().Set("Location", fmt.Sprintf("/h%d%s", n, r.URL.Path))
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			fmt.Fprint(w, fixture)
+		}))
+		_, err := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool}).
+			Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
+		srv.Close()
+		if tc.err != (err != nil) || tc.err && !strings.Contains(err.Error(), "too many redirects") {
+			t.Errorf("%s %q, %d redirects: error %v", tc.tool, tc.client, tc.hops, err)
+		}
+	}
+}
