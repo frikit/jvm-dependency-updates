@@ -1204,10 +1204,16 @@ line (`'s': - x`) or on the `---` line (`--- - x`, `--- a: b`), not
 valid YAML, and with block scalars: `|+` keeps
 the blank lines at its end, the blanks past the indentation of a blank
 line are text, and at the end of the file without a line break no line
-break is added. An explicit key in a block map (`? key`, then `: value`)
-is read. A map key that is a list or a map (`[[a]: x]`, `{?[a]: x}`,
-`? [a]`) stops Pants, whose values have string keys only: jvmup stops
-the lookups too. YAML that Pants reads and jvmup does not (anchors,
+break is added. A block scalar may start at the column of its key or
+`-` (`url:`, then `|-` on the next line). A `...` line at column 0 ends
+the YAML document, also inside a quoted scalar or a flow collection: text
+after it, or a `...` before the document starts, is not valid YAML, nor
+is a `:` that ends the first line of a scalar going on over lines
+(`url: a:`, a blank line, then `  b`). An explicit key in a block map
+(`? key`, then `: value`) is read. A map key that is a list or a map
+(`[[a]: x]`, `{?[a]: x}`, `? [a]`, `- [a]: x`) stops Pants, whose values
+have string keys only: jvmup stops the lookups too (checked with Pants
+2.33.2). YAML that Pants reads and jvmup does not (anchors,
 aliases, tags) is skipped with a warning instead. TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
@@ -1308,8 +1314,16 @@ snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
 blanks with a tab is skipped, but not after a block scalar; and a tab
 before a line of a plain scalar ends the scalar (`[a`, then a tab and `b]`
 on the next line, is not valid YAML). A list or map that starts on the
-`---` line is not valid YAML either. Anchors, aliases, tags and keys
-that are not scalars are not read.
+`---` line is not valid YAML either. Nor is, as snakeyaml-engine reads
+YAML, a `...` before the document or with text after it, a line starting
+with `---` inside a plain scalar (`a`, then `---x`), a `-` or `?` before
+`,` or `]` in a flow collection (`[?]`, `[a: -]`), or a block scalar whose
+first lines are blank lines deeper than the next line, unless that line
+is at column 0. A flow node `? key` is an explicit key, a block scalar
+may start at the column of its key or `-`, and a scalar after an explicit
+key that has ended is its value (`? 'a'` then `  b` on the next line,
+`? a # c` then `  b`, `? 'a' b`). Anchors, aliases, tags and keys that
+are not scalars are not read.
 
 ## JeKa
 

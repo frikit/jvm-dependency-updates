@@ -41,6 +41,10 @@ func FuzzParse(f *testing.F) {
 		"a:\n  -\tb\n  \t\n  - ? \tc\n",
 		"k: [a\n \tb,\n\tc]\n  \t\n",
 		"- |\n  x\n\t\n- \t#c\nk:\n  \t'q'\n",
+		"...\na\n---x\n[a\n---x, ?, -, ? b]\n",
+		"a:\n|\n x\n-\n>\n y\n? 'k' v\n? \"k\n z\" w\n",
+		"? a # c\n  b\n? c\n  \t d\n? |\n  e\n f\n- [] : x\n",
+		"a: b:\n\n  c\n  k: |\n     \n  d: 1\n&a x: y\n",
 	} {
 		f.Add(s)
 	}

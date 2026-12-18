@@ -84,6 +84,14 @@ func TestExpandValues(t *testing.T) {
 		"tabline.yaml": "- https://a.example/m2\n\t\n- https://b.example/m2\n",
 		"tabdash.yaml": "-\thttps://a.example/m2\n",
 		"tabflow.yaml": "repos: [https://a.example/m2\n \t/x]\n",
+		// Document markers, block scalars at their key's or dash's
+		// column, a ':' that ends a scalar's first line and a flow
+		// collection as a key, as Pants 2.33.2 reads them (#180).
+		"docend.yaml":   "...\n- https://a.example/m2\n",
+		"dotsend.yaml":  "- https://a.example/m2\n... x\n",
+		"blockkey.yaml": "url:\n|-\n  https://a.example/m2\nrepos:\n- https://a.example/m2\n-\n|-\n  https://b.example/m2\n",
+		"colon.yaml":    "url: https://a.example/m2:\n\n  x\n",
+		"flowkey.yaml":  "- [https://a.example/m2]: x\n",
 	})
 	scalar := func(v string) string {
 		s, found, err := expandScalar(root, v, false)
@@ -116,6 +124,8 @@ func TestExpandValues(t *testing.T) {
 		"@repos.yaml:strings": "error: Pants stops: @repos.yaml does not hold a string",
 		"@nulls.json:repos":   "error: Pants stops: @nulls.json holds a null, which Pants does not read",
 		"@nulls.txt:a":        "null",
+		"@blockkey.yaml:url":  "https://a.example/m2",
+		"@colon.yaml:url":     "error: Pants stops: @colon.yaml is not valid YAML",
 	} {
 		if got := scalar(in); got != want {
 			t.Errorf("scalar %s: %q, want %q", in, got, want)
@@ -159,9 +169,13 @@ func TestExpandValues(t *testing.T) {
 		// A tab line between block nodes, or right after a '-', fails in
 		// Pants; a tab before a line of a plain scalar deeper than its
 		// block is a blank.
-		"@tabline.yaml":       "error: Pants stops: @tabline.yaml is not valid YAML",
-		"@tabdash.yaml":       "error: Pants stops: @tabdash.yaml is not valid YAML",
-		"@tabflow.yaml:repos": "=https://a.example/m2 /x",
+		"@tabline.yaml":        "error: Pants stops: @tabline.yaml is not valid YAML",
+		"@tabdash.yaml":        "error: Pants stops: @tabdash.yaml is not valid YAML",
+		"@tabflow.yaml:repos":  "=https://a.example/m2 /x",
+		"@docend.yaml":         "error: Pants stops: @docend.yaml is not valid YAML",
+		"@dotsend.yaml":        "error: Pants stops: @dotsend.yaml is not valid YAML",
+		"@blockkey.yaml:repos": "=https://a.example/m2,https://b.example/m2",
+		"@flowkey.yaml":        "error: Pants stops: @flowkey.yaml has a map key that is not a string at line 1, which Pants does not read",
 		// Pants stops at a list from a file with an item that is not a
 		// string (#51): fromfile.rs maps each item with FromVal.
 		"@repos.toml:repos":   "error: Pants stops: @repos.toml does not hold a list of strings",

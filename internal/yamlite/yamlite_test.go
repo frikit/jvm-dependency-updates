@@ -100,7 +100,7 @@ func TestParseErrors(t *testing.T) {
 		{"unterminated quote", "a: \"x\n", "line 1: unterminated quoted"},
 		{"unterminated flow", "a: [x, y\nb: 1\n", "line 1: unterminated flow"},
 		{"item in map", "a: 1\n- b\n", "line 2: list item"},
-		{"inline map", "a: b: c\n", "line 1: nested map"},
+		{"inline map", "a: b: c\n", "line 1: a map key inside a scalar value"},
 		{"directive", "%YAML 1.2\na: 1\n", "line 1: directives"},
 		{"bad escape", "a: \"\\q\"\n", "line 1: unknown escape"},
 	} {
@@ -141,7 +141,7 @@ func TestUnsupported(t *testing.T) {
 		"a: \"open\n":       false,
 		"a:\n\t- b\n":       false,
 		"a: [[x]: 1]\n":     true,
-		"a: [? x : 1]\n":    true,
+		"a: [? [x]]\n":      true,
 		"a: [: x]\n":        false,
 		"a: {: x}\n":        false,
 		": x\n":             false,
@@ -452,7 +452,7 @@ func TestCommentsExplicitKeysAndBlockScalars(t *testing.T) {
 		{name: "keep chomping keeps blank lines", in: "- |+\n  a\n\n", want: `["a\n\n"@1]`},
 		{name: "keep chomping of an empty scalar", in: "a: |+\n\n\nb: x\n", want: `{a@1="\n\n"@1 b@4=x@4}`},
 		{name: "blanks past the indentation are text", in: "a: >\n  x\n     \n  y\n", want: `{a@1="x\n   \ny\n"@1}`},
-		{name: "blank line indented deeper than the first", in: "a: |\n     \n  x\n", want: "error: less indented"},
+		{name: "blank line indented deeper than the first", in: "a: |\n     \n  x\n", lib: "error: less indented", plain: "error: a block scalar's first blank lines are deeper"},
 		{name: "no line break at the end of the input", in: "a: |\n  x", lib: `{a@1="x"@1}`, plain: `{a@1="x\n"@1}`},
 		{name: "tab after the indentation", in: "a: |\n  \tx\n", lib: "error: tab where the block scalar's indentation", plain: `{a@1="\tx\n"@1}`},
 		{name: "tab after the given indentation", in: "a: |2\n  \tx\n", want: `{a@1="\tx\n"@1}`},
@@ -565,5 +565,94 @@ func TestTabs(t *testing.T) {
 		// The simple-key limit counts bytes with LibYAML, as Pants does.
 		{name: "key of 1024 bytes", in: "[" + strings.Repeat("é", 512) + ": x]\n", want: "[{" + strings.Repeat("é", 512) + "@1=x@1}@1]"},
 		{name: "key of 1026 bytes", in: "[" + strings.Repeat("é", 513) + ": x]\n", lib: "error: within 1024 bytes", plain: "[{" + strings.Repeat("é", 513) + "@1=x@1}@1]"},
+	})
+}
+
+// Document markers, a ':' that ends the first line of a scalar over lines,
+// a '?' or '-' in a flow collection, block scalars at the column of their
+// key, the value snakeyaml-engine takes after an explicit key, and a flow
+// collection as a block key, as libyaml 0.2.5 (and Pants 2.33.2) and
+// snakeyaml-engine 3.2 read them (#180).
+func TestDocumentMarkersAndExplicitValues(t *testing.T) {
+	testModes(t, []modeCase{
+		// "..." at column 0 ends the document, also inside a quoted scalar
+		// or a flow collection; no document ends before it starts.
+		{name: "document end first", in: "...\na: b\n", want: "error: a document end marker before the document"},
+		{name: "document end after a comment", in: "# c\n...\n", want: "error: a document end marker before the document"},
+		{name: "text on the document end line", in: "... x\n", want: "error: content after document end"},
+		{name: "text on the document end line after a scalar", in: "a\n... x\n", want: "error: content after document end"},
+		{name: "text after a tab on the document end line", in: "a\n...\tx\n", want: "error: content after document end"},
+		{name: "document end in a quoted scalar", in: "a: \"b\n... x\"\n", want: "error: content after document end"},
+		{name: "document end in a flow collection", in: "[a,\n... x]\n", want: "error: content after document end"},
+		{name: "dots in a quoted scalar", in: "a: \"b\n...x\"\n", want: `{a@1="b ...x"@1}`},
+		{name: "dots on the document start line", in: "--- ...\n", want: "...@1"},
+		{name: "two document ends", in: "a\n...\n...\n", want: "a@1"},
+		// snakeyaml-engine ends a plain scalar at a line that starts with
+		// "---"; libyaml only at a document start marker.
+		{name: "dashes after a scalar", in: "a\n---x\n", lib: "a ---x@1", plain: `error: a line that starts with "---" after a scalar`},
+		{name: "dashes after a blank line", in: "a\n\n---x\n", lib: "a\n---x@1", plain: `error: a line that starts with "---"`},
+		{name: "dashes after a flow scalar", in: "[a\n---x]\n", lib: "[a ---x@1]", plain: `error: a line that starts with "---"`},
+		{name: "dashes after a comma", in: "[a,\n---x]\n", want: "[a@1 ---x@1]"},
+		// A ':' that ends the first line of a scalar over lines.
+		{name: "colon before a blank line", in: "a: b:\n\n  c\n", want: "error: a map key inside a scalar value"},
+		{name: "colon after a question mark", in: "x: ?:\n\n  '|-\n", want: "error: a map key inside a scalar value"},
+		{name: "blank line in a value", in: "a: b\n\n  c\n", want: "{a@1=b\nc@1}"},
+		// snakeyaml-engine starts no plain scalar with '?' or '-' before
+		// ',' or ']', and reads a '?' before a blank as an explicit key.
+		{name: "lone question mark", in: "[?]\n", plain: "error: a plain scalar cannot start with '?' before ']'"},
+		{name: "question mark before a comma", in: "[?, a]\n", plain: "error: a plain scalar cannot start with '?' before ','"},
+		{name: "question mark in a flow map", in: "{?}\n", lib: "{@1=@1}", plain: "{?@1=@1}"},
+		{name: "lone dash", in: "[-]\n", lib: "[-@1]", plain: "error: a plain scalar cannot start with '-' before ']'"},
+		{name: "dash value", in: "[a: -]\n", lib: "[{a@1=-@1}@1]", plain: "error: a plain scalar cannot start with '-'"},
+		{name: "question mark scalar", in: "[?x]\n", lib: "[{x@1=@1}@1]", plain: "[?x@1]"},
+		{name: "explicit key in a flow list", in: "[? x]\n", want: "[{x@1=@1}@1]"},
+		{name: "empty explicit key in a flow list", in: "[? , a]\n", lib: "error: expected ',' or ']'", plain: "[{@1=@1}@1 a@1]"},
+		{name: "empty explicit key in a flow map", in: "{? : x}\n", want: "{@1=x@1}"},
+		{name: "explicit key with a list in a flow list", in: "[? [x]]\n", lib: "error: a map key that is not a scalar", plain: "error: complex keys are not supported"},
+		// A block scalar at the column of its key or '-'.
+		{name: "block scalar at its key's column", in: "a:\n>\n  x\n", want: `{a@1="x\n"@2}`},
+		{name: "block scalar at its dash's column", in: "-\n|\n  x\n- y\n", want: `["x\n"@2 y@4]`},
+		{name: "block scalar in a list at its key's column", in: "a:\n- \n|\n x\n", want: `{a@1=["x\n"@3]@2}`},
+		{name: "block scalar at an explicit value's column", in: "? a\n:\n|\n x\n", want: `{a@1="x\n"@3}`},
+		{name: "block scalar at its key's column with no text", in: "a:\n|\nb: 1\n", want: `{a@1=""@2 b@3=1@3}`},
+		{name: "text at a block scalar's column", in: "a:\n|\nx\n", want: "error: expected a map key"},
+		{name: "block scalar left of its key", in: "a:\n  b:\n |\n   x\n", want: "error: unexpected indentation"},
+		// snakeyaml-engine takes a scalar after an explicit key that has
+		// ended as the key's value; libyaml fails on it.
+		{name: "value after a comment", in: "? a # c\n  b\n", lib: "error: text after a comment", plain: "{a@1=b@2}"},
+		{name: "value after a quoted key", in: "? 'a'\n  b\n", lib: "error: unexpected indentation", plain: "{a@1=b@2}"},
+		{name: "value after a tab", in: "? a\n  \tb\n", lib: "{a b@1=@1}", plain: "{a@1=b@2}"},
+		{name: "value after a tab and a blank", in: "? a\n  \t b\n", lib: "{a b@1=@1}", plain: "{a@1=b@2}"},
+		{name: "value after a tab line", in: "? a\n  \t\n  b\n", lib: "{a\nb@1=@1}", plain: "{a@1=b@3}"},
+		{name: "value over lines after a comment line", in: "? a\n  # c\n  b\n  c\n", lib: "error: text after a comment", plain: "{a@1=b c@3}"},
+		{name: "value on a quoted key's line", in: "? 'a' b\n", lib: "error: unexpected text after quoted scalar", plain: "{a@1=b@1}"},
+		{name: "value after a quoted key over lines", in: "? \"a\n  b\" c # d\n", lib: "error: unexpected text after quoted scalar", plain: "{a b@1=c@2}"},
+		{name: "value at the map's column after a quoted key over lines", in: "  - ? 'a\n   'b'\n", want: "error: unexpected text after quoted scalar"},
+		{name: "block scalar value at the key's column", in: "? 'a'\n|\n x\n", lib: "error: expected a map key", plain: `{a@1="x\n"@2}`},
+		{name: "value after a block scalar key", in: "? |\n  a\n b\n", lib: "error: less indented", plain: "{a\n@1=b@3}"},
+		{name: "tab before a value after a block scalar key", in: "? |\n  x\n \tb\n", lib: "error: tab where the block scalar's indentation", plain: "error: tab in the indentation of a line after a block scalar"},
+		{name: "value after a tab at the map's column", in: "- ? 'a'\n  \tb\n", lib: "error: tab used for indentation", plain: "[{a@1=b@2}@1]"},
+		{name: "blank after a tab before a value after a quoted key", in: "? 'a'\n  \t b\n", want: "error: tab used for indentation"},
+		{name: "map after a quoted key", in: "? 'a'\n  b: c\n", want: "error: unexpected indentation"},
+		{name: "explicit value after a value", in: "? 'a'\n  b\n: c\n", lib: "error: unexpected indentation", plain: "error: expected a key before ':'"},
+		{name: "flow collection on a quoted key's line", in: "? 'a' [b]\n", want: "error: unexpected text after quoted scalar"},
+		// A flow collection where a block key starts is a key that is not a
+		// scalar; elsewhere a ':' after it is not valid YAML.
+		{name: "flow collection as a key in a list", in: "- [] : x\n", lib: "error: a map key that is not a scalar", plain: "error: complex keys are not supported"},
+		{name: "flow collection as a nested key", in: "a:\n  [x]: y\n", lib: "error: a map key that is not a scalar", plain: "error: complex keys are not supported"},
+		{name: "flow collection as a key after an explicit value", in: "? k\n: [a]: x\n", lib: "error: a map key that is not a scalar", plain: "error: complex keys are not supported"},
+		{name: "flow collection as a key in a value", in: "a: [b]: c\n", want: "error: unexpected text after flow collection"},
+		{name: "flow collection as a key on the document start line", in: "--- [a]: x\n", want: "error: unexpected text after flow collection"},
+		// A key with an anchor, a tag or an alias is not its text.
+		{name: "key with an anchor", in: "&a x: y\n", want: "error: anchors are not supported"},
+		{name: "key with a tag", in: "- !t x:\n", want: "error: tags are not supported"},
+		{name: "alias key", in: "*a : y\n", want: "error: aliases are not supported"},
+		// snakeyaml-engine fails where the first line of a block scalar
+		// that is not blank, or the end of the input, is less indented than
+		// a blank line before it, but not at column 0.
+		{name: "key after deeper blank lines", in: "  a: |\n     \n  b: 1\n", lib: `{a@1=""@1 b@3=1@3}`, plain: "error: a block scalar's first blank lines are deeper"},
+		{name: "end of the input after deeper blank lines", in: "a: |\n   \n   \n  ", lib: `{a@1=""@1}`, plain: "error: a block scalar's first blank lines are deeper"},
+		{name: "comment after deeper blank lines", in: "a: |\n    \n  # c\nb: 1\n", lib: `{a@1=""@1 b@4=1@4}`, plain: "error: a block scalar's first blank lines are deeper"},
+		{name: "key at column 0 after deeper blank lines", in: "a: |\n   \nb: 1\n", want: `{a@1=""@1 b@3=1@3}`},
 	})
 }

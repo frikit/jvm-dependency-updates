@@ -18,11 +18,24 @@
 // libyaml fails on one after an indicator, and on a line of blanks with one,
 // but where a plain scalar goes on over the line: there a tab is a blank at
 // a column deeper than the block the scalar is in, and fails at another.
+//
+// A "..." line at column 0 ends the document, also inside a quoted scalar
+// or a flow collection; both parsers fail on text after it, and on one
+// before the document starts. A block scalar may start at the column of
+// its key or '-' ("a:", then "|"). snakeyaml-engine also ends a plain
+// scalar at a line that starts with "---" and fails there, starts no plain
+// scalar with '-' or '?' before ',' or ']' in a flow collection ("[?]"
+// fails) but reads "? " there as an explicit key, takes the scalar after
+// an explicit key whose own scalar has ended as the key's value ("? 'a'"
+// then "  b" is {a: b}, as is "? a # c" then "  b"), which libyaml fails
+// on, and fails on a block scalar whose first lines are blank lines deeper
+// than the next line, unless that line starts at column 0.
 package yamlite
 
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,6 +137,22 @@ type parser struct {
 	// with a tab in the blanks; for LibYAML, read is set for each one a
 	// scalar or flow collection reads (markTabs), which libyaml allows.
 	tabs []tabLine
+	// docIdx is the source line of the "---" marker, -1 for none.
+	docIdx int
+	// inKey is set, without LibYAML, while an explicit key is read: a plain
+	// scalar in it ends at a comment or a tab before its next line, where
+	// the key's value may start (explicitValue).
+	inKey bool
+	// after is the text after a quoted scalar on its line in an explicit
+	// key, where the key's value starts ("? 'a' b"); tabEnd is set when a
+	// tab before its next line ended a plain scalar in one ("? a", then
+	// "  \t b"), after which the blanks before the value may hold a tab.
+	// afterCol is the column after starts at, in characters, on a later
+	// line than the key's (quotedLines): snakeyaml-engine fails on a
+	// value there that is not deeper than the map.
+	after    string
+	afterCol int
+	tabEnd   bool
 }
 
 // tabLine is a source line of blanks, and maybe a comment, whose blanks
@@ -163,7 +192,13 @@ type Options struct {
 	// scalar's indentation is not known yet, or not reached, fails. A block
 	// scalar at the end of the input without a line break ends without one.
 	// A map key that is a list or a map is read, but fails with an error
-	// whose ComplexKey is true.
+	// whose ComplexKey is true, also a flow collection where a block key
+	// starts ("- [a]: x"). A plain scalar goes on over a line that starts
+	// with "---" but is no document start ("a" then "---x" is "a ---x"), a
+	// '-' before ',' or ']' in a flow collection is a plain scalar ("[-]"),
+	// and a block scalar may start below blank lines deeper than its first
+	// line; snakeyaml-engine fails on these. An explicit key takes no value
+	// but after a ':' (see the package doc).
 	LibYAML bool
 }
 
@@ -229,21 +264,36 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 	var lines []line
 	var tabs []tabLine
 	started, ended := false, false
+	docIdx := -1
 	raws, nums, brks := splitLines(src, o.LibYAML)
 	for i, raw := range raws {
 		num := nums[i]
 		body := strings.TrimLeft(raw, " ")
 		indent := len(raw) - len(body)
-		docStart := indent == 0 && (body == "---" || strings.HasPrefix(body, "--- ") || strings.HasPrefix(body, "---\t"))
+		docStart := indent == 0 && marker(body, "---")
 		if docStart {
 			if started || len(lines) > 0 {
 				return nil, &Error{num, "multiple documents are not supported"}
 			}
-			started = true
+			started, docIdx = true, i
 			// The node on the line starts after the marker: its comments
 			// and quotes are read from there.
 			body = strings.TrimLeft(body[3:], " \t")
 			raws[i] = body
+		}
+		if indent == 0 && !docStart && marker(body, "...") {
+			// A document end marker, also inside a quoted scalar or a flow
+			// collection, where libyaml and snakeyaml-engine fail on it. It
+			// ends no document before the first node or "---": both fail
+			// there too ("expected the node content").
+			if rest := strings.TrimLeft(body[3:], " \t"); rest != "" && rest[0] != '#' {
+				return nil, &Error{num, "content after document end"}
+			}
+			if !started && len(lines) == 0 {
+				return nil, &Error{num, "a document end marker before the document"}
+			}
+			ended = true
+			continue
 		}
 		text, cmt := stripComment(body, o.LibYAML)
 		text = strings.TrimRight(text, " \t")
@@ -257,10 +307,6 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		if dir && (ended || !started && len(lines) == 0) {
 			return nil, &Error{num, "directives are not supported"}
 		}
-		if indent == 0 && text == "..." {
-			ended = true
-			continue
-		}
 		if ended {
 			return nil, &Error{num, "content after document end"}
 		}
@@ -271,7 +317,7 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		}
 		lines = append(lines, line{num: num, idx: i, indent: indent, text: text, cmt: cmt, dir: dir})
 	}
-	p := &parser{raw: raws, nums: nums, brks: brks, lines: lines, dupes: o.DuplicateKeys, libyaml: o.LibYAML, tabs: tabs}
+	p := &parser{raw: raws, nums: nums, brks: brks, lines: lines, dupes: o.DuplicateKeys, libyaml: o.LibYAML, tabs: tabs, docIdx: docIdx}
 	n := &Node{Kind: Scalar, Line: 1}
 	if len(lines) > 0 {
 		// The document's own scalar may go on at column 0.
@@ -298,6 +344,13 @@ func ParseWith(data []byte, o Options) (*Node, error) {
 		}
 	}
 	return n, nil
+}
+
+// marker reports whether body, a line at column 0, starts with the
+// document marker m ("---" or "...") followed by a blank or the end of the
+// line.
+func marker(body, m string) bool {
+	return strings.HasPrefix(body, m) && (len(body) == 3 || isBlank(body[3]))
 }
 
 // msgTabBlank is the error for a tab in the blanks of a line of blanks or
@@ -591,7 +644,9 @@ func (p *parser) mapping(indent int) (*Node, error) {
 			// "? key", then maybe ": value" at the same indentation. An
 			// explicit key has none of the limits of a simple one.
 			num := l.num
+			p.inKey, p.tabEnd = !p.libyaml, false
 			k, err := p.compact(l, indent, false)
+			p.inKey = false
 			if err != nil {
 				return nil, err
 			}
@@ -599,7 +654,11 @@ func (p *parser) mapping(indent int) (*Node, error) {
 				return nil, p.complexKey(num)
 			}
 			v := &Node{Kind: Scalar, Line: num}
-			if l := p.peek(); l != nil && l.indent == indent && !l.dir && emptyKey(l.text) {
+			if ev, ok, err := p.explicitValue(indent); err != nil {
+				return nil, err
+			} else if ok {
+				v = ev
+			} else if l := p.peek(); l != nil && l.indent == indent && !l.dir && emptyKey(l.text) {
 				if v, err = p.compact(l, indent, true); err != nil {
 					return nil, err
 				}
@@ -643,9 +702,47 @@ func (p *parser) mapping(indent int) (*Node, error) {
 	}
 }
 
+// explicitValue reads, without LibYAML, the value snakeyaml-engine and
+// SnakeYAML take after an explicit key whose scalar has ended (a quoted
+// scalar, a comment, a tab before the next line, a block scalar): a scalar
+// (plain, quoted or block) on the rest of a quoted key's line ("? 'a' b"),
+// or that starts a line deeper than the map at indent, also after tabs
+// ("? 'a'" then "  b" is {a: b}, as are "? a # c" then "  b", and "? a"
+// then "  \tb"), or at indent a block scalar or a scalar after a tab.
+// libyaml fails on it. ok is false when there is no such scalar.
+func (p *parser) explicitValue(indent int) (n *Node, ok bool, err error) {
+	if text := p.after; text != "" {
+		p.after = ""
+		prev := p.lines[p.pos-1]
+		if strings.IndexByte("[{&*!", text[0]) >= 0 || startsBlock(text) || p.afterCol <= indent {
+			return nil, false, &Error{prev.num, "unexpected text after quoted scalar"}
+		}
+		n, err = p.value(prev.num, text, indent)
+		return n, err == nil, err
+	}
+	l := p.peek()
+	if p.libyaml || l == nil || l.dir || l.indent < indent || l.indent == indent && !(l.text[0] == '|' || l.text[0] == '>' || p.tabbed(l)) {
+		return nil, false, nil
+	}
+	// A blank after a tab there fails ("? 'a'", then "  \t b"), but not
+	// after a plain key that the tab ended.
+	text := strings.TrimLeft(l.text, "\t")
+	if p.tabEnd {
+		text = strings.TrimLeft(text, " \t")
+	}
+	if strings.IndexByte(" [{&*!", text[0]) >= 0 || startsBlock(text) {
+		return nil, false, nil
+	}
+	p.pos++
+	n, err = p.value(l.num, text, indent)
+	return n, err == nil, err
+}
+
 // nested parses the block below a key or dash that has no inline value. A
-// map value may be a list at the same indentation as its key. A scalar
-// there goes on over the lines indented deeper than the key or dash.
+// map value may be a list at the same indentation as its key, and a block
+// scalar may start there too: libyaml and SnakeYAML take no simple key at
+// a block scalar. A scalar there goes on over the lines indented deeper
+// than the key or dash.
 func (p *parser) nested(num, indent int, inMap bool) (*Node, error) {
 	l := p.peek()
 	if l == nil {
@@ -659,6 +756,10 @@ func (p *parser) nested(num, indent int, inMap bool) (*Node, error) {
 	if col > indent || inMap && l.indent == indent && isItem(l.text) {
 		return p.block(l.indent, indent)
 	}
+	if l.indent == indent && !l.dir && (l.text[0] == '|' || l.text[0] == '>') {
+		p.pos++
+		return p.value(l.num, l.text, indent)
+	}
 	return &Node{Kind: Scalar, Line: num}, nil
 }
 
@@ -668,6 +769,10 @@ func (p *parser) nested(num, indent int, inMap bool) (*Node, error) {
 func (p *parser) tabbed(l *line) bool {
 	return !p.libyaml && !l.dir && l.indent > 0 && l.text[0] == '\t'
 }
+
+// properties are the errors for a node that starts with an anchor, an
+// alias or a tag.
+var properties = map[byte]string{'&': "anchors are not supported", '*': "aliases are not supported", '!': "tags are not supported"}
 
 // splitKey splits "key: value" or "key:". ok is false when text is not a
 // map entry.
@@ -688,6 +793,10 @@ func splitKey(text string) (key, rest string, ok bool, err error) {
 	if strings.IndexByte("[{,]}|>%@`", text[0]) >= 0 {
 		// A flow collection, or text no plain scalar starts with.
 		return "", "", false, nil
+	}
+	if msg, ok := properties[text[0]]; ok {
+		// "&a x: y" is the key "x" with an anchor, not "&a x".
+		return "", "", false, errors.New(msg)
 	}
 	if explicit(text) {
 		return "", "", false, fmt.Errorf("complex keys are not supported")
@@ -753,8 +862,12 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		if err != nil {
 			return nil, &Error{num, err.Error()}
 		}
-		if strings.TrimSpace(text[end:]) != "" {
-			return nil, &Error{num, "unexpected text after quoted scalar"}
+		if rest := strings.TrimLeft(text[end:], " \t"); rest != "" {
+			if !p.inKey {
+				return nil, &Error{num, "unexpected text after quoted scalar"}
+			}
+			// The key's value may start there (explicitValue).
+			p.after, p.afterCol = rest, math.MaxInt // on the key's line
 		}
 		v, err := unquote(text[:end])
 		if err != nil {
@@ -768,6 +881,11 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	if explicit(text) {
 		return nil, &Error{num, "an explicit key where a value was expected"}
 	}
+	if _, _, ok, _ := splitKey(text); ok {
+		// Not valid YAML, also when the scalar goes on over the lines below
+		// ("a: b:", a blank line, then "  c").
+		return nil, &Error{num, "a map key inside a scalar value"}
+	}
 	var b strings.Builder
 	b.WriteString(text)
 	// The scalar ends at a comment: a line after it fails.
@@ -778,6 +896,11 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 		if l == nil || l.indent <= indent {
 			break
 		}
+		if !p.libyaml && l.indent == 0 && strings.HasPrefix(p.raw[l.idx], "---") {
+			// snakeyaml-engine ends a plain scalar at a line that starts
+			// with "---", whatever follows, and then fails on it.
+			return nil, &Error{l.num, "a line that starts with \"---\" after a scalar"}
+		}
 		if emptyKey(l.text) {
 			return nil, &Error{l.num, errEmptyKey.Error()}
 		}
@@ -785,11 +908,17 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 			return nil, &Error{l.num, "unexpected map key after a scalar"}
 		}
 		if cmt || p.commentBetween(prev.idx, l.idx) {
+			if p.inKey {
+				break // the key's value may follow (explicitValue)
+			}
 			return nil, &Error{l.num, "text after a comment that ends a scalar"}
 		}
 		if !p.libyaml && len(p.tabsIn(prev.idx, l.idx)) > 0 {
 			// snakeyaml-engine skips only spaces before the next line of a
 			// plain scalar: a tab on a line between ends the scalar.
+			if p.inKey {
+				break
+			}
 			return nil, &Error{l.num, "text after a tab that ends a scalar"}
 		}
 		if err := p.plainTabs(prev.idx, l.idx, indent, false); err != nil {
@@ -802,6 +931,10 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 			// libyaml skips the blanks a line starts with.
 			t = strings.TrimLeft(t, " \t")
 		} else if t[0] == '\t' {
+			if p.inKey {
+				p.tabEnd = true
+				break
+			}
 			return nil, &Error{l.num, "tab used for indentation"}
 		}
 		if i := strings.IndexByte(t, ':'); i >= 0 && keyColon(t[i:]) < len(t)-i {
@@ -821,11 +954,7 @@ func (p *parser) value(num int, text string, indent int) (*Node, error) {
 	if err := p.plainTabs(prev.idx, next, indent, cmt); err != nil {
 		return nil, err
 	}
-	text = b.String()
-	if _, _, ok, _ := splitKey(text); ok {
-		return nil, &Error{num, "nested map on one line is not supported"}
-	}
-	return &Node{Kind: Scalar, Line: num, Value: text}, nil
+	return &Node{Kind: Scalar, Line: num, Value: b.String()}, nil
 }
 
 // plainTabs checks, for LibYAML, the tabs on the lines of blanks between
@@ -871,6 +1000,7 @@ func (p *parser) flowLines(num int, text string, indent int) (*Node, error) {
 	idx := p.lines[p.pos-1].idx
 	first := idx
 	cur := p.rawText(idx, text)
+	from := cur // the collection's start, to the end of its line
 	for {
 		n := sc.scan(cur)
 		if sc.quote != 0 {
@@ -901,6 +1031,11 @@ func (p *parser) flowLines(num int, text string, indent int) (*Node, error) {
 		if l == nil {
 			return nil, &Error{num, "unterminated flow collection"}
 		}
+		if !p.libyaml && sc.plain && l.indent == 0 && strings.HasPrefix(p.raw[l.idx], "---") {
+			// snakeyaml-engine ends the plain scalar there (value), and
+			// then reads the line as a second scalar.
+			return nil, &Error{l.num, "a line that starts with \"---\" after a scalar"}
+		}
 		if p.commentBetween(idx, l.idx) {
 			cuts = append(cuts, b.Len())
 		}
@@ -930,9 +1065,30 @@ func (p *parser) flowLines(num int, text string, indent int) (*Node, error) {
 	}
 	f.space()
 	if f.i < len(f.s) {
+		if f.s[f.i] == ':' && (f.i+1 == len(f.s) || f.blank(f.i+1) > 0) && idx == first && p.keyStarts(first, from) {
+			// "[a]: x" where a block key may start: a map key that is not
+			// a scalar, which libyaml reads.
+			return nil, p.complexKey(num)
+		}
 		return nil, &Error{num, "unexpected text after flow collection"}
 	}
 	return n, nil
+}
+
+// keyStarts reports whether rest, the end of source line idx, starts where
+// a block map key may: the line holds nothing before it but block
+// indicators ('-', '?', ':'), and it is not the "---" line.
+func (p *parser) keyStarts(idx int, rest string) bool {
+	if idx == p.docIdx {
+		return false
+	}
+	raw := p.raw[idx]
+	for before := strings.TrimLeft(raw[:len(raw)-len(rest)], " "); before != ""; before = strings.TrimLeft(before[1:], " \t") {
+		if strings.IndexByte("-?:", before[0]) < 0 || len(before) > 1 && !isBlank(before[1]) {
+			return false
+		}
+	}
+	return true
 }
 
 // flowPlainTabs checks the tabs a plain scalar that ends source line
@@ -1054,7 +1210,13 @@ func (p *parser) quotedLines(num int, text string) (*Node, error) {
 		return nil, &Error{num, "unterminated quoted scalar"}
 	}
 	if r := strings.TrimLeft(rest, " \t"); r != "" && r[0] != '#' {
-		return nil, &Error{p.nums[i], "unexpected text after quoted scalar"}
+		if !p.inKey {
+			return nil, &Error{p.nums[i], "unexpected text after quoted scalar"}
+		}
+		// The key's value may start there (explicitValue).
+		t, _ := stripComment(r, p.libyaml)
+		raw := p.raw[i]
+		p.after, p.afterCol = strings.TrimRight(t, " \t"), utf8.RuneCountInString(raw[:len(raw)-len(r)])
 	}
 	// The closing line is the scalar's too: its text may look like a
 	// comment line.
@@ -1401,8 +1563,11 @@ func (f *flow) parse() (*Node, error) {
 				// parse_flow_sequence_entry_mapping_key) skips the token
 				// after it, so that "[?, a]" and "[?: x]" fail, but
 				// "[?, ]" and "[?: ]" are a null key and value.
-				f.i++
-				f.space()
+				// snakeyaml-engine skips none ("[? , a]" has a null key).
+				if f.libyaml {
+					f.i++
+					f.space()
+				}
 			} else if item, err = f.parse(); err != nil {
 				return nil, err
 			}
@@ -1515,6 +1680,11 @@ func (f *flow) parse() (*Node, error) {
 	if f.s[f.i] == '?' && f.blank(f.i+1) > 0 {
 		return nil, f.err("complex keys are not supported")
 	}
+	if c := f.s[f.i]; !f.libyaml && (c == '-' || c == '?') && f.i+1 < len(f.s) && (f.s[f.i+1] == ',' || f.s[f.i+1] == ']') {
+		// snakeyaml-engine starts no plain scalar with '-' or '?' before
+		// ',' or ']' ("[?]", "[a: -]"); libyaml reads "-" there.
+		return nil, f.err(fmt.Sprintf("a plain scalar cannot start with %q before %q", c, f.s[f.i+1]))
+	}
 	// Plain scalar: ends at , ] } or at ':' followed by space or a delimiter.
 	start := f.i
 	for f.i < len(f.s) && !f.cut() {
@@ -1546,10 +1716,11 @@ func (f *flow) cut() bool {
 	return f.ci < len(f.cuts) && f.cuts[f.ci] == f.i
 }
 
-// explicitKey reads, for LibYAML, the '?' that starts an explicit key
-// where a flow node starts a key, and the blanks after it.
+// explicitKey reads the '?' that starts an explicit key where a flow node
+// starts a key, and the blanks after it: for LibYAML any '?' there, else
+// one before a blank, as snakeyaml-engine reads it ("[? a]").
 func (f *flow) explicitKey() bool {
-	if !f.libyaml || f.i == len(f.s) || f.s[f.i] != '?' {
+	if f.i == len(f.s) || f.s[f.i] != '?' || !f.libyaml && f.blank(f.i+1) == 0 {
 		return false
 	}
 	f.i++
@@ -1612,18 +1783,32 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 		}
 		return nil
 	}
-	i, top := p.lines[p.pos-1].idx+1, 0
+	// deep is the most spaces a blank line before the first line that is
+	// not blank has, and col where that line, or the end of the input after
+	// blank lines, starts.
+	head := p.lines[p.pos-1].idx
+	i, top, deep, col := head+1, 0, 0, 0
 	for ; i < len(p.raw); i++ {
 		sp := len(p.raw[i]) - len(strings.TrimLeft(p.raw[i], " "))
 		if err := tab(i, sp); err != nil {
 			return nil, err
 		}
 		if sp < len(p.raw[i]) || width > 0 && sp > width {
-			top = max(top, sp)
+			top, col = max(top, sp), sp
 			break
 		}
 		top = max(top, sp)
+		if p.brks[i] != "" {
+			deep = max(deep, sp)
+		} else {
+			col = sp
+		}
 		body, brks = append(body, ""), append(brks, p.brks[i])
+	}
+	if width == 0 && !p.libyaml && col > 0 && col < deep {
+		// snakeyaml-engine fails on it (but not at column 0), also where
+		// the line ends the scalar.
+		return nil, &Error{p.nums[min(i, len(p.raw)-1)], "a block scalar's first blank lines are deeper than its first line"}
 	}
 	if width == 0 {
 		width = max(top, indent+1)
@@ -1640,8 +1825,9 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 			if err := tab(i, sp); err != nil {
 				return nil, err
 			}
-			if sp > indent && raw[sp] != '#' {
-				// A comment ends the scalar there.
+			if sp > indent && raw[sp] != '#' && !p.inKey {
+				// A comment ends the scalar there, and in an explicit key,
+				// where the key's value may start (explicitValue), a line.
 				return nil, &Error{p.nums[i], "block scalar line is less indented than its first line"}
 			}
 			break
@@ -1652,13 +1838,13 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 	p.markTabs(p.lines[p.pos-1].idx, i)
 	if !p.libyaml {
 		// snakeyaml-engine skips no tab before the next token after a
-		// block scalar.
+		// block scalar, also on the token's line.
 		for j := i; j < len(p.raw); j++ {
-			if t := strings.TrimLeft(p.raw[j], " \t"); t != "" && t[0] != '#' {
-				break
-			}
 			if tabColumn(p.raw[j]) >= 0 {
 				return nil, &Error{p.nums[j], "tab in the indentation of a line after a block scalar"}
+			}
+			if t := strings.TrimLeft(p.raw[j], " \t"); t != "" && t[0] != '#' {
+				break
 			}
 		}
 	}
