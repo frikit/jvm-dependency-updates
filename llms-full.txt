@@ -789,8 +789,9 @@ and 2.1.1):
   1 (Scala 2.12) binds it before the imports of the file itself, though
   after those of a block. sbt imports an `AutoPlugin` of the empty package
   not by name: it is such a member;
-* `PlayVersion` is Play's `play.core.PlayVersion` only: in full, or bound
-  to it by an import (`import play.core.PlayVersion`, renamed
+* `PlayVersion` is Play's `play.core.PlayVersion` only: in full (unless
+  the sources bind `play` to something else, as `import pins.{Versions => play}`
+  does), or bound to it by an import (`import play.core.PlayVersion`, renamed
   `import play.core.{PlayVersion => PV}` or Scala 3 `as`, or
   `import play.core._`). Play's sbt plugin does not import it, so a bare
   `PlayVersion` that no such import brings is not Play's: a library or

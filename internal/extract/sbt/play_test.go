@@ -30,20 +30,20 @@ func TestPlayReferences(t *testing.T) {
 		{"Scala 3 wildcard", "import _root_.play.core.PlayVersion.*\nval v = pekkoHttpVersion", "", []string{"pekkoHttpVersion"}},
 		{"wildcard in braces", "import play.core.PlayVersion.{current => c, _}\nval v = pekkoVersion", "", []string{"current", "pekkoVersion"}},
 		{"wildcard, name unused", "import play.core.PlayVersion._\nval v = \"1.0.3\"", "", nil},
-		{"line comment", "// PlayVersion.pekkoVersion\nval v = \"1.0.3\"", "", nil},
-		{"block comment", "/* outer /* PlayVersion.current */ PlayVersion.pekkoVersion */ val v = 1", "", nil},
-		{"string", `val s = "PlayVersion.pekkoVersion"`, "", nil},
-		{"triple-quoted string", `val s = """PlayVersion.pekkoVersion "quoted" """"`, "", nil},
+		{"line comment", "import play.core.PlayVersion\n" + "// PlayVersion.pekkoVersion\nval v = \"1.0.3\"", "", nil},
+		{"block comment", "import play.core.PlayVersion\n" + "/* outer /* PlayVersion.current */ PlayVersion.pekkoVersion */ val v = 1", "", nil},
+		{"string", "import play.core.PlayVersion\n" + `val s = "PlayVersion.pekkoVersion"`, "", nil},
+		{"triple-quoted string", "import play.core.PlayVersion\n" + `val s = """PlayVersion.pekkoVersion "quoted" """"`, "", nil},
 		{"wildcard, name in a string", "import play.core.PlayVersion._\nval s = \"pekkoVersion\"", "", nil},
 		{"interpolation", "import play.core.PlayVersion\n" + `val s = s"${PlayVersion.current}-x"`, "", []string{"current"}},
 		// The text of an interpolated string is not code: only $name and
 		// ${...} are.
 		{"interpolated text", "import play.core.PlayVersion._\nval s = s\"pekkoVersion\"", "", nil},
 		{"interpolated name", "import play.core.PlayVersion._\nval s = s\"v$pekkoVersion-x\"", "", []string{"pekkoVersion"}},
-		{"interpolated name, then text", "val s = s\"$PlayVersion.current\"", "", nil},
+		{"interpolated name, then text", "import play.core.PlayVersion\n" + "val s = s\"$PlayVersion.current\"", "", nil},
 		{"escaped dollar", "import play.core.PlayVersion._\nval s = s\"$$pekkoVersion\"", "", nil},
 		{"triple-quoted interpolation", "import play.core.PlayVersion\n" + "import play.core.PlayVersion._\nval s = s\"\"\"a \"q\" ${PlayVersion.current} pekkoVersion\"\"\"", "", []string{"current"}},
-		{"quotes inside ${}", "val s = s\"${f(\"a\")} PlayVersion.current\"", "", nil},
+		{"quotes inside ${}", "import play.core.PlayVersion\n" + "val s = s\"${f(\"a\")} PlayVersion.current\"", "", nil},
 		{"literal inside ${}", "import play.core.PlayVersion._\nval s = s\"${f(\"pekkoVersion\")}\"\nval v = current", "", []string{"current"}},
 		{"interpolation inside ${}", "import play.core.PlayVersion\n" + "val s = s\"${f(s\"${PlayVersion.current} PlayVersion.pekkoVersion\")} PlayVersion.pekkoHttpVersion\"", "", []string{"current"}},
 		{"braces and a character inside ${}", "import play.core.PlayVersion\n" + "val s = f\"${Map('}' -> 1).size}%d ${PlayVersion.current}\"", "", []string{"current"}},
@@ -61,7 +61,7 @@ func TestPlayReferences(t *testing.T) {
 		{"Scala 3 renamed member", "import play.core.PlayVersion.{pekkoVersion as pv}", "", []string{"pekkoVersion"}},
 		{"object imported, not renamed", "import play.core.{PlayVersion, BuildLink}\nval v = BuildLink.current", "", nil},
 		{"renamed object, other member", "import play.core.{PlayVersion => PV}\nval v = PV.other", "", nil},
-		{"unknown member", "PlayVersion.other", "", nil},
+		{"unknown member", "import play.core.PlayVersion\n" + "PlayVersion.other", "", nil},
 		{"unterminated comment", "import play.core.PlayVersion\n" + "PlayVersion.current /* PlayVersion.pekkoVersion", "", []string{"current"}},
 		{"unterminated string", "import play.core.PlayVersion\n" + "PlayVersion.current \"\"\" PlayVersion.pekkoVersion", "", []string{"current"}},
 		{"a call on the constant", "import play.core.PlayVersion\n" + "val v = PlayVersion.current.trim", "", []string{"current"}},
@@ -72,7 +72,7 @@ func TestPlayReferences(t *testing.T) {
 		{"another PlayVersion", "x % PlayVersion.pekkoVersion", "object PlayVersion { val pekkoVersion = \"1.0.3\" }", nil},
 		{"another PlayVersion, renamed", "import pins.{PlayVersion => PV}\nx % PV.pekkoVersion", "package pins\nobject PlayVersion { val pekkoVersion = \"1.0.3\" }", nil},
 		{"another PlayVersion that holds Play's", "x % PlayVersion.pekkoVersion", "object PlayVersion { val pekkoVersion = play.core.PlayVersion.pekkoVersion }", []string{"pekkoVersion"}},
-		{"a val that holds one", "x % Versions.pekko", "object Versions { val pekko = \"1.0.3\"; val play = play.core.PlayVersion.current }", []string{"current"}},
+		{"a val that holds one", "x % Versions.pekko", "object Versions { val pekko = \"1.0.3\"; val play = _root_.play.core.PlayVersion.current }", []string{"current"}},
 	}
 	constants := map[string]string{"current": "3.0.12", "pekkoHttpVersion": "1.0.1", "pekkoVersion": "1.0.3"}
 	for _, c := range cases {
@@ -683,14 +683,14 @@ func TestMarkPlayDeclarations(t *testing.T) {
 		// An expression jvmup cannot follow: the version is the build's,
 		// though another module names the constant.
 		{"unknown expression", []string{
-			`"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`,
+			"import play.core.PlayVersion\n" + `"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`,
 			"val mine = sys.env.getOrElse(\"PEKKO\", \"1.0.3\")\nx += \"org.apache.pekko\" %% \"pekko-stream\" % mine",
 		}, ""},
-		{"call", []string{`"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % version("pekko")`}, ""},
-		{"undefined name", []string{`"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % fromPlugin`}, ""},
-		{"literal", []string{`"org.apache.pekko" %% "pekko-stream" % "1.0.3"`, `"pekko-actor" % PlayVersion.pekkoVersion`}, ""},
-		{"literal and constant", []string{`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % "1.0.3" % Test`}, ""},
-		{"another constant's value", []string{`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoHttpVersion`}, ""},
+		{"call", []string{"import play.core.PlayVersion\n" + `"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % version("pekko")`}, ""},
+		{"undefined name", []string{"import play.core.PlayVersion\n" + `"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % fromPlugin`}, ""},
+		{"literal", []string{`"org.apache.pekko" %% "pekko-stream" % "1.0.3"`, "import play.core.PlayVersion\n" + `"pekko-actor" % PlayVersion.pekkoVersion`}, ""},
+		{"literal and constant", []string{"import play.core.PlayVersion\n" + `"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % "1.0.3" % Test`}, ""},
+		{"another constant's value", []string{"import play.core.PlayVersion\n" + `"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoHttpVersion`}, ""},
 		// A helper: the family of a constant the sources name, as before.
 		{"helper", []string{"import play.core.PlayVersion\n" + `Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`}, playOwner("pekkoVersion")},
 		{"helper, no constant", []string{`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % v)`}, ""},
@@ -1332,6 +1332,12 @@ func TestMarkPlayFirstBinding(t *testing.T) {
 			"object Versions { val pekko = " + play + " }\nobject W { object Versions { val pekko = \"1.0.2\" } }",
 			"import W._\nx += " + decl("Versions.pekko"),
 		}, owner, ""},
+		// The first name of a path is bound too: play is the sources' here.
+		{"play renamed from an object of the sources", []string{
+			"package pins\nobject Versions { object core { object PlayVersion { val pekkoVersion = \"1.0.3\" } } }",
+			"import pins.{Versions => play}\nx += " + decl("play.core.PlayVersion.pekkoVersion"),
+		}, "", ""},
+		{"an import repeated", []string{"import play.core.PlayVersion\nimport play.core.PlayVersion\nimport PlayVersion._\nx += " + decl("pekkoVersion")}, owner, owner},
 		// Play's sbt plugin does not import PlayVersion: without an import
 		// a library or another plugin brings the name.
 		{"PlayVersion without an import", []string{"x += " + decl("PlayVersion.pekkoVersion")}, "", ""},

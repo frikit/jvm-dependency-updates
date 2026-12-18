@@ -1366,11 +1366,16 @@ func (b *playBinding) found() bool {
 // 1.11.7 and 2.1.1 find no PlayVersion without an import), so a library or
 // another plugin brings it. Only the first n import clauses of f count.
 func (s *playSrc) playAt(f, at int, qual []string, n int) bool {
-	if qual[0] == "_root_" || slices.Equal(qual, playVersionPath) {
-		return slices.Equal(rooted(qual), playVersionPath)
+	if qual[0] == "_root_" {
+		return slices.Equal(qual[1:], playVersionPath)
 	}
 	b, ok := s.lookup(f, at, qual[0], n)
-	return ok && len(b.paths) > 0 && !slices.ContainsFunc(b.paths, func(p []string) bool {
+	if !ok || !b.found() {
+		// Nothing jvmup reads binds it: play is the top-level package.
+		return slices.Equal(qual, playVersionPath)
+	}
+	paths := slices.Concat(b.paths, b.objects)
+	return len(b.cands) == 0 && len(paths) > 0 && !slices.ContainsFunc(paths, func(p []string) bool {
 		return !slices.Equal(slices.Concat(rooted(p), qual[1:]), playVersionPath)
 	})
 }
@@ -1681,7 +1686,8 @@ func (s *playSrc) clauseQual(f, k int) []string {
 	c := s.files[f].imports[k]
 	q := rooted(c.qual)
 	if c.qual[0] != "_root_" {
-		if b, ok := s.lookup(f, c.at, c.qual[0], k); ok && len(b.paths) == 1 {
+		// An import repeated gives the same path twice.
+		if b, ok := s.lookup(f, c.at, c.qual[0], k); ok && len(b.paths) > 0 && !slices.ContainsFunc(b.paths, func(p []string) bool { return !slices.Equal(p, b.paths[0]) }) {
 			q = slices.Concat(rooted(b.paths[0]), c.qual[1:])
 		}
 	}
