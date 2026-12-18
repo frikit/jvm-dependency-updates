@@ -4958,7 +4958,10 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     jvmup takes the proxy variables as described at the start of this
     section, so it sends them decoded, in UTF-8, at once. Leiningen and the
     Clojure CLI take `-DsocksProxyHost` as JBang does (observed through a
-    logging SOCKS proxy).
+    logging SOCKS proxy), from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+    then the variable their script puts on `java`'s command line unquoted
+    (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS` for the Clojure CLI;
+    from the scripts), then `_JAVA_OPTIONS`.
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
