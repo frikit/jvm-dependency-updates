@@ -3411,6 +3411,13 @@ resolved (`http:/path`) is not followed, and the 3xx is the answer; and
 bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
 for percent-encoded as UTF-8 (`é` written as UTF-8 goes as
 `%C3%83%C2%A9`; observed with scala-cli 1.20.0 against a local server).
+It reads the last of several `Location` fields, and resolves a relative
+one as `java.net.URI` does, not as RFC 3986 says: from
+`/g/a/maven-metadata.xml`, `?t=x` goes to `/g/a/?t=x`, an empty `Location`
+to `/g/a/`, and a path that starts with `/` keeps its `.` and `..`
+segments (`/x/../a`), as does a `..` beyond the root (`/../a`); so does
+jvmup for these tools (observed with scala-cli 1.20.0 against a local
+server).
 coursier never sends the
 userinfo of a `Location` (`https://token@repo.example/...`), not even
 after a 401 (observed with scala-cli 1.20.0), and neither does jvmup for
@@ -3433,10 +3440,60 @@ or Apache HttpClient, and the JDK's clients never send it, not even after
 a 401 (observed with Ivy 2.6.0 and the HttpClient and HttpURLConnection
 of the JDK 21), and neither does jvmup for these and for the tools not
 measured (JeKa, bld, Amper, Please, Buck2 and the maven resolver of
-rules_jvm_external). Within one build, Maven and Gradle then send that
-userinfo with later requests to that host and port from the start; jvmup
-looks each file up on its own and waits for the 401 each time. Either way
-it is masked in all output ([secrets jvmup knows](#secrets-jvmup-knows)).
+rules_jvm_external). Within one build, what that userinfo gave stays, and
+jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
+and Gradle 9.9.4 against a local server):
+
+* Maven 3.9 and 3.10 (the native transport): once that userinfo was
+  accepted at a scheme, host and port (an answer other than 401), a later
+  redirect whose `Location` has userinfo for it sends that userinfo with
+  the first request, without waiting for the 401; Maven 3.9 does this for
+  the whole build, Maven 3.10 per repository. A 401 to it forgets the
+  host. The userinfo itself is not kept: a `Location` without one gets
+  nothing there.
+* Gradle keeps the userinfo for the repository: any later 401 that asks
+  for Basic authentication from that scheme, host and port, to a request
+  of the same repository that sent none, is answered with it, also after
+  a redirect without userinfo and for the repository's own requests to
+  that host. It never goes before the 401. jvmup does the same for the
+  gradle resolver of rules_jvm_external (not measured).
+* Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing,
+  and neither does jvmup for the other tools (Maven 4 is not measured).
+
+jvmup looks files up in parallel, so which lookup meets such a host first
+can differ from the build's order. Either way the userinfo is masked in
+all output ([secrets jvmup knows](#secrets-jvmup-knows)).
+
+The other tools' clients read a `Location` their own way too, and jvmup
+follows each (observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and Ivy
+2.6.0 over Apache HttpClient 4.5.14 and over the JDK 21, against a local
+server):
+
+* Apache HttpClient (Maven, Gradle, Ivy over HttpClient; also Leiningen,
+  the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver Ant Tasks
+  and the gradle resolver of rules_jvm_external, not measured) reads the
+  first `Location` field and resolves it as RFC 3986 says (`?t=x` goes to
+  `maven-metadata.xml?t=x`), removing `.` and `..` segments (a `..` at the
+  root dropped). It reads bytes beyond US-ASCII in the path as UTF-8 (`é`
+  written as UTF-8 goes as `%C3%A9`, a byte that is not UTF-8 as
+  `%EF%BF%BD`), and in the userinfo each as an ISO-8859-1 character, sent
+  in the tool's charset (above). A `Location` that `java.net.URI` does not
+  parse (a space in the path) fails the lookup (`failed to parse the
+  Location header of a redirect`), and so does a redirect back to a URL an
+  earlier redirect of the request went to, an empty `Location` included
+  (`circular redirect`).
+* Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
+  reads the last field and resolves it as `java.net.URL` does: `?t=x` goes
+  to `/g/a/?t=x`, an empty `Location` to the same URL again until too many
+  redirects, and a path that starts with `/` keeps its dot segments. It
+  follows a `Location` with a space and sends it unescaped, and sends bytes
+  beyond US-ASCII unescaped as UTF-8 (each read as an ISO-8859-1
+  character); jvmup sends both percent-encoded (`%20`, `%C3%83%C2%A9`),
+  which a server decodes to the same bytes.
+* The other tools (JeKa, bld, Amper, Please, Buck2 and the maven resolver
+  of rules_jvm_external) are not measured: jvmup reads the `Location` as
+  Go's net/http does (the first field, RFC 3986).
+
 sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
 with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any

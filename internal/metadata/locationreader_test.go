@@ -614,3 +614,35 @@ func TestLocationUserinfoPreemptiveRejected(t *testing.T) {
 		t.Errorf("requests\n%q\nwant\n%q", got, want)
 	}
 }
+
+// Which client reads each tool's Locations, and how long it keeps what
+// their userinfo gave (#161).
+func TestWireLocation(t *testing.T) {
+	for _, tc := range []struct {
+		tool, version, resolver, client string
+		props                           map[string]string
+		reader                          locationReader
+		kept                            locationKeep
+	}{
+		{tool: "maven", version: "3.8.8", reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "maven", version: "3.9.11", reader: locationHTTPClient, kept: cachedForBuild},
+		{tool: "maven", version: "3.9.11", props: map[string]string{"maven.resolver.transport": "wagon"}, reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "maven", version: "3.10.3", reader: locationHTTPClient, kept: cachedForRepository},
+		{tool: "maven", reader: locationHTTPClient, kept: cachedForRepository},
+		{tool: "maven", version: "4.0.0", reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "gradle", version: "9.9.4", reader: locationHTTPClient, kept: keptForRepository},
+		{tool: "bazel", resolver: "gradle", reader: locationHTTPClient, kept: keptForRepository},
+		{tool: "bazel", resolver: "maven", reader: locationGo, kept: keptForLookup},
+		{tool: "leiningen", reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "ant", reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "ant", client: model.ClientIvy, reader: locationURLConnection, kept: keptForLookup},
+		{tool: "gradle", client: model.ClientIvyHTTPClient, reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "jeka", reader: locationGo, kept: keptForLookup},
+		{tool: "scala-cli", reader: locationGo, kept: keptForLookup},
+	} {
+		w := wireFor(tc.tool, tc.version, wireOptions{maven: tc.props, bazelResolver: tc.resolver}).forRepository(model.Repository{ID: "r", Client: tc.client})
+		if w.location != tc.reader || w.locationKept != tc.kept {
+			t.Errorf("%+v: reader %v, kept %v", tc, w.location, w.locationKept)
+		}
+	}
+}

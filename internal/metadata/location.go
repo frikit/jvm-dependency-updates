@@ -24,7 +24,9 @@ type locationKey struct{}
 // authentication (observed with Maven 3.8.8 and 3.10.3 and Gradle 9.9.4):
 // wire.locationAfterBasic. The JDK's clients, Ivy and coursier never
 // send it (observed with Ivy 2.6.0, the JDK 21's HttpClient and
-// HttpURLConnection, and scala-cli 1.20.0).
+// HttpURLConnection, and scala-cli 1.20.0). A lookup's own, or the
+// repository's for the build when the tool keeps it there
+// (locationKeep) (#161).
 type locationCreds struct {
 	mu sync.Mutex
 	by map[string]server
