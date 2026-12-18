@@ -884,12 +884,13 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 	// On Windows the rc files are mavenrc_pre.bat and .cmd whatever runs,
 	// which the JAR-based wrapper's mvnw.cmd calls too; it reads
 	// MAVEN_CONFIG from them.
-	if e.base != nil && (e.goos != "windows" || e.config) {
+	if e.base != nil {
 		launcher := mavenLauncher(dir, l, e)
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, launcher)
-		if e.goos != "windows" && e.config {
-			// The wrapper's mvnw sources them too (maven-wrapper 3.3.2):
-			// the lines jvmup does not read (MavenUnmaskedSecrets).
+		if e.goos == "windows" || e.config {
+			// The wrapper's mvnw sources them too (maven-wrapper 3.3.2), and
+			// mvn.cmd and mvnw.cmd call the batch files: the lines jvmup
+			// does not read (MavenUnmaskedSecrets, #188).
 			rc := readMavenrcOf(e.base, e.goos, launcher)
 			e.rc = &rc
 		}
