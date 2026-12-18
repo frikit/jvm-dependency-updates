@@ -108,6 +108,62 @@ type mavenrc struct {
 	// they are for: nil and "" for Maven's (names); Ant's (readAntrc).
 	read []string
 	tool string
+	// maybe are the variables a line jvmup does not read may set (an
+	// assignment it cannot evaluate, one in a condition, read P, export
+	// P=`cat f`), or that a line it reads sets from one of them; any is set
+	// once a line may set any variable (., source, eval, a function call),
+	// after which only those in certain, which a line jvmup reads set
+	// later, are known. The shell of the mvn script reads them (#164).
+	maybe, certain map[string]bool
+	any            bool
+}
+
+// doubtful reports whether the rc files may set the variable name in a
+// way jvmup does not read (maybe, any).
+func (rc *mavenrc) doubtful(name string) bool {
+	return rc.maybe[name] || rc.any && !rc.certain[name]
+}
+
+// shellSetters are the commands whose arguments name variables they may
+// set or unset.
+var shellSetters = map[string]bool{"read": true, "for": true, "getopts": true, "mapfile": true, "readarray": true, "unset": true,
+	"export": true, "readonly": true, "local": true, "declare": true, "typeset": true}
+
+// shellAnySetters are the commands after which any variable may be set.
+var shellAnySetters = map[string]bool{".": true, "source": true, "eval": true, "trap": true, "command": true, "builtin": true}
+
+// shellSetName finds NAME= and NAME+= at the start of a word.
+var shellSetName = regexp.MustCompile("(?:^|[\\s;&|(){}!`\"'])([A-Za-z_][A-Za-z0-9_]*)\\+?=")
+
+// shellReadName finds the $NAME and ${NAME...} a line reads.
+var shellReadName = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+
+// shellMaybeSet returns the variables line may set, read as text: its
+// NAME= words, ${NAME:=word} and ${NAME=word}, and the names after read,
+// for, export and the like. It names more than the line sets, never fewer.
+func shellMaybeSet(line string) []string {
+	var out []string
+	for _, m := range shellSetName.FindAllStringSubmatch(line, -1) {
+		out = append(out, m[1])
+	}
+	for _, m := range assignment.FindAllStringSubmatch(line, -1) {
+		out = append(out, m[1])
+	}
+	fields := strings.Fields(line)
+	for i, f := range fields {
+		if !shellSetters[strings.TrimLeft(f, "({!;&|")] {
+			continue
+		}
+		for _, a := range fields[i+1:] {
+			if strings.ContainsAny(a, ";|&<>") || a == "in" || a == "do" {
+				break
+			}
+			if shellName(a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 // markUnknown records that what an rc file sets is not known (where says
@@ -343,6 +399,9 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // condition or loop, a return or exit that may not run, ...), leaves what
 // the file sets unknown (rc.unknown), with one warning for the file.
 func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
+	if rc.maybe == nil {
+		rc.maybe, rc.certain = map[string]bool{}, map[string]bool{}
+	}
 	// The opening words of the blocks still open, and whether each is a
 	// function's body.
 	var blocks []string
@@ -380,6 +439,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		}
 		function := false
 		var doubts []string
+		// anySet is whether the line may set any variable.
+		anySet := false
 		for k, w := range words {
 			body := inBody()
 			if w == "(" && k+1 < len(words) && words[k+1] == "(" && !body && !stopped {
@@ -407,6 +468,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			if body || stopped {
 				continue
 			}
+			anySet = anySet || shellAnySetters[w] || functions[w]
 			switch {
 			case w == "\x00":
 				doubts = append(doubts, "an unbalanced quote")
@@ -443,10 +505,23 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			if rc.mentions(line) {
 				unread = append(unread, i+1)
 			}
+			if anySet {
+				rc.any, rc.certain = true, map[string]bool{}
+			}
+			if !stopped {
+				for _, n := range shellMaybeSet(line) {
+					rc.maybe[n] = true
+				}
+			}
 			continue
 		}
+		// A value made from a variable jvmup may not know is not known
+		// either.
+		from := slices.ContainsFunc(shellReadName.FindAllStringSubmatch(line, -1), func(m []string) bool { return rc.doubtful(m[1]) })
 		for _, a := range assigns {
 			rc.vars[a[0]] = a[1]
+			rc.maybe[a[0]] = from
+			rc.certain[a[0]] = !from
 		}
 	}
 	if unknown != "" {

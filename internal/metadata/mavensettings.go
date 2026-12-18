@@ -82,6 +82,10 @@ type mavenEnv struct {
 	// tells a variable set empty from one not set; nil when base is read
 	// as is (tests).
 	lookupEnv func(string) (string, bool)
+	// rc is what the Unix mvn script's rc files set, read once for the
+	// variables they may set in a way jvmup does not read
+	// (mavenrc.doubtful); nil when getenv is not read through them.
+	rc *mavenrc
 }
 
 // envArgs returns the arguments Maven's launcher puts on Maven's command
@@ -230,6 +234,11 @@ func (e mavenEnv) evalVars(dir string) shellVars {
 		case "PRG", "saveddir", "cmd", "arg", "ls", "link":
 			return "", false, false
 		}
+		// A variable a line of the rc files that jvmup does not read may
+		// set has a value only the shell knows (#164).
+		if e.rc != nil && e.rc.maybe[name] {
+			return "", false, false
+		}
 		v, set := get(name)
 		return v, set, true
 	}
@@ -295,6 +304,12 @@ type mavenEval struct {
 // gives -Dp=a and b), so a variable a line assigns is not known after it.
 func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 	st := newEvalState(e.evalVars(dir))
+	if e.rc != nil && e.rc.any {
+		// After a line that may set any variable (. file, eval), jvmup
+		// reads the variables as the lines it reads leave them, but a value
+		// made from one may not be the shell's (#164).
+		st.doubtful = func(name string) bool { return e.rc.doubtful(name) && !scriptVariables[name] }
+	}
 	var m mavenEval
 	m.opts = st.eval(e.shellValue("MAVEN_OPTS"), dir)
 	if text, ok := jvmConfig(dir, e); ok {
@@ -316,6 +331,11 @@ func (e mavenEnv) evalScript(mavenArgs, dir string) mavenEval {
 	}
 	return m
 }
+
+// scriptVariables are the variables the mvn script of rc-4 and rc-5 sets
+// itself after it reads its rc files (evalVars).
+var scriptVariables = map[string]bool{"MAVEN_PROJECTBASEDIR": true, "MAVEN_HOME": true, "CLASSWORLDS_CONF": true, "LAUNCHER_JAR": true,
+	"LAUNCHER_CLASS": true, "cygwin": true, "mingw": true}
 
 // shellValue is the value of the variable name in the mvn script's shell:
 // as its rc files leave it (e.shell), else in the environment.
@@ -348,6 +368,37 @@ func (e mavenEnv) mavenOptsArgs(dir string) []string {
 	return out
 }
 
+// addMavenJVMOptions adds to props the -D options .mvn/jvm.config and
+// MAVEN_OPTS give the JVM of the Maven that runs the build in dir, named by
+// their source when named is set, in the order its launcher puts them on
+// java's command line, so that the later wins, as in java (-Dp=a -Dp=b
+// gives b): the mvn script of Maven 3 puts .mvn/jvm.config first
+// (MAVEN_OPTS="<jvm.config> $MAVEN_OPTS" in 3.10.3), those of Maven 4 put
+// MAVEN_OPTS first (the mvn and mvn.cmd scripts of 4.0.0-alpha-13, beta-5,
+// rc-3, rc-4, rc-5 and rc-7) (#164). A JAR-based wrapper, which reads the
+// file itself, keeps the file first, as before.
+func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, named bool) {
+	source := func(s string) string {
+		if named {
+			return s
+		}
+		return ""
+	}
+	config := func() {
+		if text, ok := jvmConfig(dir, e); ok {
+			addJVMProperties(props, jvmArgs(text), source(".mvn/jvm.config"))
+		}
+	}
+	maven4 := !e.config && e.version != "" && version.Compare(e.version, "4.0.0-alpha-1") >= 0
+	if !maven4 {
+		config()
+	}
+	addJVMProperties(props, e.mavenOptsArgs(dir), source("MAVEN_OPTS"))
+	if maven4 {
+		config()
+	}
+}
+
 // evalDefine is a -D option the eval of the mvn script gives Maven's JVM
 // (MAVEN_OPTS, MAVEN_DEBUG_OPTS) or Maven (MAVEN_ARGS, also -D name=value
 // and --define): its name and value, the variable it is in, and whether
@@ -371,7 +422,7 @@ func (m mavenEval) defines() []evalDefine {
 			if v.r.kept[i] {
 				return unquoted(v.r.args[i].raw), false
 			}
-			return v.r.args[i].value, true
+			return v.r.args[i].value, !v.r.doubtful[i]
 		}
 		for i := 0; i < len(v.r.args); i++ {
 			w, known := word(i)
@@ -401,6 +452,45 @@ func (m mavenEval) defines() []evalDefine {
 		}
 	}
 	return out
+}
+
+// jvmConfigDefines are the -D options of the text of .mvn/jvm.config, as
+// the mvn script of rc-4 and rc-5 gives them: it cuts each line at its
+// first # (sed 's/#.*$//', so a line that starts with one gives nothing),
+// and its eval reads what is left as shell words. jvmup does not evaluate
+// those (evalScript): a word of plain characters (letters, digits and
+// -_.,:/@%+=^) stays as written, and of any other, a quote, $, `, \, &, ;,
+// ~ or a pattern, the value is not known (observed with the scripts of
+// rc-4 and rc-5 under macOS's sh and dash, running a java that printed its
+// arguments: -Dk.secret=abcdef#ghi gives -Dk.secret=abcdef, and rc-5 gives
+// -Dp=ab&cd for -Dp=ab\&cd, where rc-4's xargs drops the \ and the eval
+// runs cd as a command) (#164).
+func jvmConfigDefines(text string) []evalDefine {
+	var out []evalDefine
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		line, _, _ = strings.Cut(line, "#")
+		for _, w := range strings.Fields(line) {
+			def, ok := strings.CutPrefix(unquoted(w), "-D")
+			if !ok {
+				continue
+			}
+			name, value, _ := strings.Cut(def, "=")
+			out = append(out, evalDefine{name: name, value: value, from: ".mvn/jvm.config", known: plainWord(w)})
+		}
+	}
+	return out
+}
+
+// plainWord reports whether the shell reads w as written: it holds only
+// letters, digits, characters from U+0080 on and -_.,:/@%+=^.
+func plainWord(w string) bool {
+	for i := 0; i < len(w); i++ {
+		c := w[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80 || strings.IndexByte("-_.,:/@%+=^", c) >= 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // rawValue is the value of the -D option name in the word raw as written:
@@ -738,6 +828,8 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 				}
 			}
 			e.shell = mavenrcShellOf(e.base, lookup, e.goos, launcher)
+			rc := readMavenrcOf(e.base, e.goos, launcher)
+			e.rc = &rc
 			script := launcher
 			if script == "" {
 				// The mvn on PATH: a link, or Homebrew's launcher, leads to
@@ -958,9 +1050,10 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 // mavenSecurityFile returns the settings-security.xml that holds Maven's
 // master password: the settings.security system property, else
 // ~/.m2/settings-security.xml. For a Maven build the property is read from
-// -D options in .mvn/jvm.config, MAVEN_OPTS, .mvn/maven.config and
-// MAVEN_ARGS (from Maven 3.9), a later source winning and, within one, the
-// last option (checked with Maven 3.10.3). Maven 3.9.2 and later expand
+// -D options in .mvn/jvm.config and MAVEN_OPTS (in the order the launcher
+// puts them, addMavenJVMOptions), .mvn/maven.config and MAVEN_ARGS (from
+// Maven 3.9), a later source winning and, within one, the last option
+// (checked with Maven 3.10.3). Maven 3.9.2 and later expand
 // ${...} in the value of the -D options of .mvn/maven.config and MAVEN_ARGS
 // as in a settings path (mavenInterpolator), not in a JVM option's
 // (observed with Maven 3.9.1, 3.9.9 and 3.10.3 and mvn --encrypt-password)
@@ -972,10 +1065,7 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 		return file
 	}
 	jvm := map[string]jvmProperty{}
-	if text, ok := jvmConfig(dir, env); ok {
-		addJVMProperties(jvm, jvmArgs(text), "")
-	}
-	addJVMProperties(jvm, env.mavenOptsArgs(dir), "")
+	env.addMavenJVMOptions(jvm, dir, false)
 	p, ok := jvm["settings.security"]
 	property := p.value
 	config, args := mavenConfigFile(dir, env), env.envArgValues(dir)
@@ -1311,10 +1401,7 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) (ex
 	system["user.home"] = jvmProperty{value: home}
 	system["user.dir"] = jvmProperty{value: dir}
 	addJVMProperties(system, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "")
-	if text, ok := jvmConfig(dir, env); ok {
-		addJVMProperties(system, jvmArgs(text), "")
-	}
-	addJVMProperties(system, env.mavenOptsArgs(dir), "")
+	env.addMavenJVMOptions(system, dir, false)
 	system["maven.multiModuleProjectDirectory"] = jvmProperty{value: env.baseDir(dir)}
 	user := defines(append(append([]string(nil), config...), cli...))
 	top := topDirectory(dir, cli)
@@ -1639,10 +1726,7 @@ func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 	inv.Config = mavenConfigFile(dir, env)
 	inv.Args = env.envArgValues(dir)
 	jvm := map[string]jvmProperty{}
-	if text, ok := jvmConfig(dir, env); ok {
-		addJVMProperties(jvm, jvmArgs(text), "")
-	}
-	addJVMProperties(jvm, env.mavenOptsArgs(dir), "")
+	env.addMavenJVMOptions(jvm, dir, false)
 	inv.JVMProperties = map[string]string{}
 	for k, v := range jvm {
 		inv.JVMProperties[k] = v.value

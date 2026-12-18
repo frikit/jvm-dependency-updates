@@ -91,12 +91,13 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	settings := findSettings(root, home, known, rt, command)
 	// unmasked are the warnings about secrets Maven gets that jvmup cannot
-	// mask in its output: every outcome carries them.
+	// mask in its output: every outcome carries them, the model, the
+	// partial model of fallback, and an error without a model.
 	var unmasked []string
+	launcher := metadata.MavenLauncher{Home: mavenHome(rt, root, command), Command: command}
 	if known != "" {
 		// The secrets of the settings this Maven reads; those of every
 		// reading were taken before the version was known.
-		launcher := metadata.MavenLauncher{Home: mavenHome(rt, root, command), Command: command}
 		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root,
 			Build: &model.BuildConfig{MavenHome: launcher.Home, MavenCommand: command}})
 		unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
@@ -145,35 +146,40 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 
 	data, err := os.ReadFile(output)
 	if err != nil {
-		return nil, err
+		return nil, withWarnings(err, unmasked)
 	}
 	// The Maven that ran: the wrapper's or what mvn -v said, else the one
 	// the effective POM names. A wrapper that --command does not run says
 	// nothing about it.
 	ran := first(known, mavenVersion(data, nil))
+	if known == "" && ran != "" {
+		// mvn -v named no version: the effective POM's tells whether the
+		// script was one that evals.
+		unmasked = metadata.MavenUnmaskedSecrets(root, ran, launcher)
+	}
 	p, err := readProject(root, ran, bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("read Maven reactor %s: %w", root, err)
+		return nil, withWarnings(fmt.Errorf("read Maven reactor %s: %w", root, err), unmasked)
 	}
 	p.ToolVersion = ran
 
 	// The help plugin supplies XML. The Go adapter writes the shared JSON contract.
 	payload, err := json.Marshal(p)
 	if err != nil {
-		return nil, err
+		return nil, withWarnings(err, unmasked)
 	}
 	modelFile := filepath.Join(tmp, "model.json")
 	if err := os.WriteFile(modelFile, payload, 0600); err != nil {
-		return nil, err
+		return nil, withWarnings(err, unmasked)
 	}
 	file, err := os.Open(modelFile)
 	if err != nil {
-		return nil, err
+		return nil, withWarnings(err, unmasked)
 	}
 	defer file.Close()
 	var project model.Project
 	if err := json.NewDecoder(file).Decode(&project); err != nil {
-		return nil, err
+		return nil, withWarnings(err, unmasked)
 	}
 	project.Warnings = append(project.Warnings, unmasked...)
 	// Build is never part of the model: set it after the round trip.

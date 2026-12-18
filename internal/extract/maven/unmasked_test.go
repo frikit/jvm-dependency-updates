@@ -63,3 +63,37 @@ func TestUnmaskedSecretWarning(t *testing.T) {
 		})
 	}
 }
+
+// When mvn -v names no version, the effective POM's tells whether the
+// script evals, and an error after Maven ran carries the warning too (#164).
+func TestUnmaskedSecretWarningVersionFromEffectivePOM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the eval is the Unix script's")
+	}
+	const want = "runs MAVEN_ARGS through eval, which gives -Drepo.password a value jvmup cannot evaluate"
+	const origin = `<!--org.apache.maven:maven-api-impl:4.0.0-rc-5:super-pom-4.1.0, line 3-->`
+	for _, tc := range []struct{ name, content string }{
+		{"model", `<project>` + origin + `<groupId>demo</groupId><artifactId>app</artifactId><version>1</version></project>`},
+		{"unreadable effective POM", origin + `<project`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, command, _ := fakeMavenBuild(t, nil)
+			t.Setenv("JVMUP_FAKE_VERSION", "fail")
+			t.Setenv("JVMUP_FAKE_CONTENT", tc.content)
+			t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+			t.Setenv("MAVEN_ARGS", "-Drepo.password=$(printf dummy-164) -B")
+			t.Setenv("MAVEN_OPTS", "")
+			t.Setenv("MAVEN_DEBUG_OPTS", "")
+			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+			text := ""
+			if err != nil {
+				text = err.Error()
+			} else {
+				text = strings.Join(p.Warnings, "\n")
+			}
+			if !strings.Contains(text, want) || (err != nil) != (tc.name != "model") {
+				t.Errorf("err %v: %s", err, text)
+			}
+		})
+	}
+}

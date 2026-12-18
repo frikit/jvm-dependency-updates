@@ -54,7 +54,8 @@ func RegisterSecrets(opts Options) {
 		// as written: jvmup may print it as the value (#164).
 		env.version = opts.ToolVersion
 		if env.evals() {
-			for _, d := range env.evalScript(env.getenv("MAVEN_ARGS"), opts.ProjectDir).defines() {
+			m := env.evalScript(env.getenv("MAVEN_ARGS"), opts.ProjectDir)
+			for _, d := range append(m.defines(), jvmConfigDefines(m.config)...) {
 				redact.Property(d.name, d.value)
 				redact.Property(d.name, d.raw)
 			}
@@ -92,16 +93,7 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		return nil
 	}
 	m := e.evalScript(e.getenv("MAVEN_ARGS"), dir)
-	defs := m.defines()
-	// The lines of .mvn/jvm.config, which jvmup does not evaluate
-	// (evalScript): a value with a $ or ` in it is not known.
-	for _, a := range jvmArgs(m.config) {
-		if def, ok := strings.CutPrefix(a, "-D"); ok {
-			name, value, _ := strings.Cut(def, "=")
-			known := !strings.ContainsAny(name, "$`") && !strings.ContainsAny(value, "$`")
-			defs = append(defs, evalDefine{name: name, value: value, from: ".mvn/jvm.config", known: known})
-		}
-	}
+	defs := append(m.defines(), jvmConfigDefines(m.config)...)
 	var out []string
 	for _, d := range defs {
 		if d.known {
@@ -112,9 +104,9 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		case strings.ContainsAny(d.name, "$`(){}"):
 			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives a -D option there a name jvmup cannot evaluate; if that option holds a password or a token, jvmup cannot mask its value in Maven's output", e.version, d.from)
 		case redact.SecretName(d.name) && d.from == ".mvn/jvm.config":
-			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which may give -D%s a value jvmup does not read there (jvmup does not evaluate that file under this script): jvmup cannot mask that value in Maven's output; to have it masked, set the option in MAVEN_OPTS or MAVEN_ARGS with the value in an exported variable", e.version, d.from, d.name)
+			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which may give -D%s a value jvmup does not read there (jvmup does not evaluate that file under this script; a value of letters, digits and -_.,:/@%%+=^ only, it reads): jvmup cannot mask that value in Maven's output; to have it masked, set the option in MAVEN_OPTS or MAVEN_ARGS with the value in an exported variable", e.version, d.from, d.name)
 		case redact.SecretName(d.name):
-			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives -D%s a value jvmup cannot evaluate (a command substitution, or a variable jvmup does not know): jvmup cannot mask that value in Maven's output; export the value in a variable before running jvmup and name that variable in its place", e.version, d.from, d.name)
+			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives -D%s a value jvmup cannot evaluate (a command substitution, or a variable jvmup does not know, such as one an rc file sets in a way jvmup does not read): jvmup cannot mask that value in Maven's output; export the value in a variable before running jvmup and name that variable in its place", e.version, d.from, d.name)
 		default:
 			continue
 		}

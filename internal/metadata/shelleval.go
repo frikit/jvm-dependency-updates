@@ -31,6 +31,14 @@ type evalState struct {
 	unknown map[string]bool
 	// assignments counts the assignments made.
 	assignments int
+	// doubtful tells the variables whose value jvmup may not know although
+	// it reads one: an rc file may have set them in a way jvmup does not
+	// read (mavenEnv.rcDoubtful); nil when there are none. doubts counts the
+	// reads of such a variable, also of one an assignment set from it
+	// (doubtfulSet).
+	doubtful    func(name string) bool
+	doubtfulSet map[string]bool
+	doubts      int
 }
 
 func (st *evalState) lookup(name string) (string, bool, bool) {
@@ -38,7 +46,13 @@ func (st *evalState) lookup(name string) (string, bool, bool) {
 		return "", false, false
 	}
 	if v, ok := st.assigned[name]; ok {
+		if st.doubtfulSet[name] {
+			st.doubts++
+		}
 		return v, true, true
+	}
+	if st.doubtful != nil && st.doubtful(name) {
+		st.doubts++
 	}
 	return st.vars(name)
 }
@@ -71,17 +85,20 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 
 // newEvalState is the state of an eval that has assigned nothing yet.
 func newEvalState(vars shellVars) *evalState {
-	return &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}}
+	return &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}, doubtfulSet: map[string]bool{}}
 }
 
 // evalResult is what evalArgs makes of the words of one variable: kept
 // tells, for each of args, whether jvmup kept it as written, so that the
-// shell gives it a value jvmup does not know.
+// shell gives it a value jvmup does not know; doubtful whether jvmup
+// evaluated it with a variable whose value it may not know
+// (evalState.doubtful).
 type evalResult struct {
-	args  []argToken
-	kept  []bool
-	stop  evalStop
-	whole bool
+	args     []argToken
+	kept     []bool
+	doubtful []bool
+	stop     evalStop
+	whole    bool
 }
 
 // eval is evalArgs for words that follow those st has read in the same
@@ -93,7 +110,7 @@ func (st *evalState) eval(s, dir string) (r evalResult) {
 		if s == "" {
 			return r
 		}
-		before := st.assignments
+		before, doubts := st.assignments, st.doubts
 		fields, n, status, refused := evalWord(s, st)
 		if status != evalOK {
 			r.whole = r.whole || assigned
@@ -110,6 +127,7 @@ func (st *evalState) eval(s, dir string) (r evalResult) {
 			}
 			r.args = append(r.args, argToken{s[:n], s[:n]})
 			r.kept = append(r.kept, true)
+			r.doubtful = append(r.doubtful, false)
 			s = s[n:]
 			continue
 		}
@@ -119,6 +137,7 @@ func (st *evalState) eval(s, dir string) (r evalResult) {
 			for _, name := range f.names(dir) {
 				r.args = append(r.args, argToken{name, shellQuote(name)})
 				r.kept = append(r.kept, false)
+				r.doubtful = append(r.doubtful, st.doubts > doubts)
 			}
 		}
 	}
@@ -385,6 +404,7 @@ func evalExpand(s string, st *evalState, quoted bool) ([]piece, int, int, evalSt
 // 4.0.0-rc-4 and rc-5 under macOS's sh and dash, running a java that
 // printed its arguments (#144).
 func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int, evalStop) {
+	doubts := st.doubts
 	value := func(v string) ([]piece, int, evalStop) { return []piece{{v, quoted}}, evalOK, evalStop{} }
 	unknown := func() ([]piece, int, evalStop) { return nil, evalUnknown, evalStop{} }
 	if len(inner) > 1 && inner[0] == '#' && shellName(inner[1:]) {
@@ -451,6 +471,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 				b.WriteString(p.text)
 			}
 			st.assigned[name] = b.String()
+			st.doubtfulSet[name] = st.doubts > doubts
 			st.assignments++
 			return value(b.String())
 		}

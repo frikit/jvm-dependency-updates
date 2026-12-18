@@ -239,3 +239,135 @@ func TestRegisterEvalKeptText(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// rcEvalEnv is the environment of the mvn script of version for the build
+// in project, its rc files ~/.mavenrc with rc (HOME in a temporary folder),
+// as RegisterSecrets reads it.
+func rcEvalEnv(t *testing.T, version, rc string, files map[string]string) (env mavenEnv, home, project string) {
+	t.Helper()
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	home, project = t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{".mavenrc": rc})
+	writeFiles(t, home, files)
+	t.Setenv("HOME", home)
+	for _, k := range []string{"MAVEN_SKIP_RC", "MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_DEBUG_OPTS", "P", "Q"} {
+		t.Setenv(k, "")
+	}
+	env = defaultMavenEnv.forBuild(project, MavenLauncher{})
+	env.version = version
+	return env, home, project
+}
+
+// A variable that an rc file sets in a way jvmup does not read (a command
+// substitution, a condition, read, a sourced file) has a value only the
+// script's shell knows: the -D option that names it gets the warning
+// (the scripts of rc-4 and rc-5 sourced ~/.mavenrc with
+// P=$(printf v) and MAVEN_ARGS='-Drepo.password=$P', and with if true;
+// then Q=w; fi, and gave java -Drepo.password=v and -Dq.token=w) (#164).
+func TestMavenUnmaskedSecretsRCVariables(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	for _, tc := range []struct {
+		name, version, rc string
+		files             map[string]string
+		from              string
+	}{
+		{name: "command substitution", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nMAVEN_ARGS='-Drepo.password=$P'\n", from: "MAVEN_ARGS"},
+		{name: "MAVEN_OPTS", version: "4.0.0-rc-4", rc: "P=$(printf dummy-164)\nMAVEN_OPTS='-Drepo.password=$P'\n", from: "MAVEN_OPTS"},
+		{name: "in a condition", version: "4.0.0-rc-5", rc: "if true; then P=dummy-164; fi\nMAVEN_ARGS='-Drepo.password=$P'\n", from: "MAVEN_ARGS"},
+		{name: "read", version: "4.0.0-rc-5", rc: "read -r P < ~/pw\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
+		{name: "export with backquotes", version: "4.0.0-rc-5", rc: "export P=`cat ~/pw`\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{"pw": "dummy-164\n"}, from: "MAVEN_ARGS"},
+		{name: "a sourced file", version: "4.0.0-rc-5", rc: ". ~/.secrets\nMAVEN_ARGS='-Drepo.password=$P'\n", files: map[string]string{".secrets": "P=dummy-164\n"}, from: "MAVEN_ARGS"},
+		{name: "a variable made from one", version: "4.0.0-rc-5", rc: "P=$(printf dummy-164)\nQ=\"x$P\"\nMAVEN_ARGS='-Drepo.password=$Q'\n", from: "MAVEN_ARGS"},
+		{name: "a sourced file, then set", version: "4.0.0-rc-5", rc: ". ~/.secrets\nP=dummy-164\nMAVEN_ARGS='-Drepo.password=$P'\n"},
+		{name: "set again", version: "4.0.0-rc-5", rc: "P=$(printf a)\nP=dummy-164\nMAVEN_ARGS='-Drepo.password=$P'\n"},
+		{name: "Maven 3", version: "3.9.9", rc: "P=$(printf dummy-164)\nMAVEN_ARGS='-Drepo.password=$P'\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _, project := rcEvalEnv(t, tc.version, tc.rc, tc.files)
+			got := env.unmaskedSecrets(project)
+			if tc.from == "" {
+				if len(got) != 0 {
+					t.Errorf("%q", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.Contains(got[0], "runs "+tc.from+" through eval, which gives -Drepo.password a value") || strings.Contains(got[0], "dummy") {
+				t.Errorf("%q", got)
+			}
+		})
+	}
+}
+
+// Such a variable is not known for the settings path either: -s stays in
+// MAVEN_ARGS as written, for the script's eval to read (#144). One a sourced
+// file may set is read as the lines jvmup reads leave it (#164).
+func TestEvalRCVariablesInSettingsPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	env, home, project := rcEvalEnv(t, "4.0.0-rc-5", "C=$(printf conf)\nMAVEN_ARGS='-s $C/ci.xml -B'\n", nil)
+	if f := mavenSettingsFiles(true, project, home, env); len(f.args) != 0 || f.rest != "'-s' $C/ci.xml '-B'" {
+		t.Errorf("args %q rest %s", f.args, f.rest)
+	}
+	env, home, project = rcEvalEnv(t, "4.0.0-rc-5", ". ~/.other\nC=conf\nMAVEN_ARGS='-s $C/ci.xml -B'\n", map[string]string{".other": "X=1\n"})
+	if f := mavenSettingsFiles(true, project, home, env); f.user != filepath.Join(project, "conf", "ci.xml") || len(f.args) != 2 {
+		t.Errorf("user %q args %q", f.user, f.args)
+	}
+}
+
+// The script cuts each line of .mvn/jvm.config at its first # and its eval
+// reads the rest as shell words (rc-5 under macOS's sh and dash gave java
+// -Drepo.password=ab&cdef164 for -Drepo.password=ab\&cdef164, -Dk.secret=abcdef
+// for -Dk.secret=abcdef#ghi164, nothing for # -Dold.password=$(printf c), and
+// a value of plain characters as written): jvmup masks what is left of a
+// plain value, and warns for any other (#164).
+func TestJVMConfigUnderEval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mvn.cmd does not eval")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	config := "-Drepo.password=ab\\&cdef164\n-Dk.secret=abcdef#ghi164\n# -Dold.password=$(printf commented)\r\n-Dplain.token=Plain-1.2_x:y/z@w%v+u=t^s\n"
+	env, home, project := rcEvalEnv(t, "4.0.0-rc-5", "", nil)
+	writeFiles(t, project, map[string]string{".mvn/jvm.config": config})
+	got := env.unmaskedSecrets(project)
+	if len(got) != 1 || !strings.Contains(got[0], "-Drepo.password a value jvmup does not read there") {
+		t.Errorf("%q", got)
+	}
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+	if got := redact.Text("x abcdef Plain-1.2_x:y/z@w%v+u=t^s y"); got != "x *** *** y" {
+		t.Errorf("%q", got)
+	}
+}
+
+// Maven 4's scripts put .mvn/jvm.config after MAVEN_OPTS on java's command
+// line, so the file wins; Maven 3's, and a JAR-based wrapper, the other way
+// round (the scripts of 3.10.3 and of 4.0.0-alpha-13 to rc-7) (#164).
+func TestMavenJVMOptionsOrder(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dhttps.proxyHost=config.example.com\n"})
+	vars := map[string]string{"MAVEN_OPTS": "-Dhttps.proxyHost=opts.example.com"}
+	wrapper := evalEnv("4.0.0-rc-7", vars)
+	wrapper.config = true
+	for _, tc := range []struct {
+		env  mavenEnv
+		want string
+	}{
+		{evalEnv("3.9.9", vars), "opts.example.com"},
+		{evalEnv("", vars), "opts.example.com"},
+		{evalEnv("4.0.0-rc-5", vars), "config.example.com"},
+		{evalEnv("4.0.0-rc-7", vars), "config.example.com"},
+		{wrapper, "opts.example.com"},
+	} {
+		if got := mavenJVMProperties(dir, tc.env)["https.proxyHost"]; got.value != tc.want {
+			t.Errorf("%s (wrapper %v): %q", tc.env.version, tc.env.config, got.value)
+		}
+		if got := readMavenInvocation(dir, tc.env).JVMProperties["https.proxyHost"]; got != tc.want {
+			t.Errorf("%s (wrapper %v): invocation %q", tc.env.version, tc.env.config, got)
+		}
+	}
+}

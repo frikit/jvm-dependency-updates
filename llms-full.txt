@@ -2459,15 +2459,22 @@ removed and variables replaced (`-Dhttps.proxyHost=$PROXY` takes the value
 of `PROXY`). It does not evaluate the lines of `.mvn/jvm.config`, which
 rc-4 runs through `xargs` (which reads their quotes itself) and rc-5 does
 not: a variable a line assigns is not known after it, so a word that reads
-it is kept as written (observed with the scripts of rc-4 and rc-5 under
+it is kept as written. Both scripts cut each line at its first `#` before
+the `eval` (`-Dk=abc#def` gives `-Dk=abc`, a line that starts with `#`
+gives nothing). A variable that an rc file may set in a way jvmup does not
+read (`P=$(...)`, an assignment in a condition, `read P`, ``export
+P=`...` ``) is not known either; after a line that may set any variable
+(`. file`, `eval`, a function call), jvmup reads the variables as the lines
+it reads leave them (observed with the scripts of rc-4 and rc-5 under
 macOS's `sh` and `dash` running a `java` that printed its arguments).
 
 **A value only the shell knows is not masked.** A password-like `-D` option
 (in `MAVEN_ARGS`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or `.mvn/jvm.config`)
 whose value the `eval` makes with what jvmup does not evaluate, such as a
 command substitution (`-Drepo.password=$(security find-generic-password -w
--s repo)`), a positional parameter, or a variable that such a word assigns,
-reaches Maven with a value jvmup does not know. jvmup masks the text as
+-s repo)`), a positional parameter, a variable that such a word assigns, or
+one that an rc file sets in a way jvmup does not read (also after a sourced
+file), reaches Maven with a value jvmup does not know. jvmup masks the text as
 written, not that value, so Maven's output, or a build that prints the
 property, may show it. jvmup warns for each such option, naming the option
 and the variable, never the word; an option whose name jvmup cannot
@@ -2475,9 +2482,11 @@ evaluate gets the warning too. To have the value masked, put it in a
 variable jvmup reads (exported before jvmup runs, or set by a plain
 assignment in the rc files) and name that variable in the option
 (`-Drepo.password=$REPO_PASSWORD`) in `MAVEN_OPTS` or `MAVEN_ARGS`. jvmup does
-not evaluate `.mvn/jvm.config` under this script, so it warns for any `$`
-or `` ` `` in such an option's value there, a variable too: set that option
-in `MAVEN_OPTS` or `MAVEN_ARGS` instead.
+not evaluate `.mvn/jvm.config` under this script: it masks the value of
+such an option there, cut at `#`, when it holds only letters, digits and
+`-_.,:/@%+=^`, and warns for any other (a quote, `$`, `` ` ``, `\`, `&`, a
+variable too; rc-5 gives `ab&cd` for `ab\&cd`): set that option in
+`MAVEN_OPTS` or `MAVEN_ARGS` instead.
 
 #### How `.mvn/maven.config` is read
 
@@ -2522,7 +2531,8 @@ still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
   `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config` or `MAVEN_ARGS` (a
-  later one wins; a leading `~` is your home directory). From Maven 3.9.2,
+  later one wins, but Maven 4's scripts put `.mvn/jvm.config` after
+  `MAVEN_OPTS`; a leading `~` is your home directory). From Maven 3.9.2,
   `${...}` in the value of `.mvn/maven.config` and `MAVEN_ARGS` is expanded
   as in a `-s` path; in `.mvn/jvm.config` and `MAVEN_OPTS` it stays as
   written (checked with Maven 3.9.1, 3.9.9 and 3.10.3);
@@ -4306,7 +4316,12 @@ jvmup uses the proxy the build tool would use:
   [Java 8](#maven-on-java-8)), `.mvn/jvm.config`,
   `MAVEN_OPTS`, `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
   last two as system properties before it resolves anything (checked with
-  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies). The
+  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
+  The `mvn` and `mvn.cmd` scripts of Maven 4 put `.mvn/jvm.config` after
+  `MAVEN_OPTS` on `java`'s command line, so there the file wins (the
+  scripts of 4.0.0-alpha-13, beta-5, rc-3, rc-4, rc-5 and rc-7; Maven 3's
+  put it first, and jvmup keeps that order for a JAR-based wrapper, which
+  reads the file itself). The
   transport settings also come from the properties of the requested
   `settings.xml` profiles, below all of these (see [Maven's resolver
   options](#non-ascii-characters-on-the-wire)); the proxy properties do not,
