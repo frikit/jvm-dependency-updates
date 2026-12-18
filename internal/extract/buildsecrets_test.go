@@ -156,6 +156,36 @@ func TestMaskAroundVersionPath(t *testing.T) {
 	}
 }
 
+// A path whose folder name differs in case from the value only (Mill-1.4.1
+// for mill-$MILL_VERSION) is one that exists on a file system that ignores
+// case, as macOS and Windows do by default, and is not masked there; on
+// one that does not ignore case it does not exist, and is masked (#159).
+// Before, names were compared in case, so it was masked everywhere.
+func TestMaskAroundVersionPathCase(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Mill-1.4.1", "Bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(root, "mill-1.4.1", "bin"))
+	folds := err == nil
+	sep := string(filepath.Separator)
+	parts := []string{filepath.Join(root, "mill-"), sep + "bin"}
+	if got := versionPath(parts); got != folds {
+		t.Errorf("versionPath = %v, file system ignores case: %v", got, folds)
+	}
+	MaskAroundVersion(parts...)
+	path := strings.Join(parts, "1.4.1")
+	want := "***"
+	if folds {
+		want = path
+	}
+	if got := redact.Values(path); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // A value known but for a version is masked with any version in place,
 // and each part of 6 characters or more on its own; not a URL that
 // secretParts leaves out, nor parts too short together (#130).

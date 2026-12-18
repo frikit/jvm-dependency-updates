@@ -107,8 +107,9 @@ func MaskAroundVersion(parts ...string) {
 // versionPath reports whether parts, with the same version
 // (redact.IsVersion) in place between each two, are an absolute path that
 // exists. The version is looked for in the names of the folder that holds
-// the first one; a folder that cannot be listed gives false, and the value
-// is masked.
+// the first one, compared without case, as a file system that ignores
+// case finds them (#159); a folder that cannot be listed gives false, and
+// the value is masked.
 func versionPath(parts []string) bool {
 	const mark = "\x00"
 	joined := strings.Join(parts, mark)
@@ -131,13 +132,16 @@ func versionPath(parts []string) bool {
 	pieces := strings.Split(joined[start:end], mark)
 	entries, _ := os.ReadDir(joined[:start])
 	for _, e := range entries {
+		// Names are compared without case: on a file system that ignores
+		// case (macOS, Windows), mill-$MILL_VERSION is Mill-1.4.1. Stat
+		// decides whether the path exists as the value writes it.
 		name := e.Name()
-		if !strings.HasPrefix(name, pieces[0]) {
+		if len(name) < len(pieces[0]) || !strings.EqualFold(name[:len(pieces[0])], pieces[0]) {
 			continue
 		}
 		for k := len(pieces[0]) + 1; k <= len(name); k++ {
 			v := name[len(pieces[0]):k]
-			if redact.IsVersion(v) && strings.Join(pieces, v) == name {
+			if redact.IsVersion(v) && strings.EqualFold(strings.Join(pieces, v), name) {
 				if _, err := os.Stat(strings.Join(parts, v)); err == nil {
 					return true
 				}
