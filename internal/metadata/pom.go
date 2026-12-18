@@ -31,6 +31,7 @@ type pomDoc struct {
 	// scala3-library_3 (or its Scala.js variant) of org.scala-lang.
 	scalaLibraries []struct{ artifact, version string }
 	properties     map[string]string
+	profiles       []pomProfile
 }
 
 type pomKey struct {
@@ -186,6 +187,7 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 				Value   string `xml:",chardata"`
 			} `xml:",any"`
 		} `xml:"properties"`
+		Profiles []xmlProfile `xml:"profiles>profile"`
 	}
 	dec := xml.NewDecoder(r)
 	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) { return input, nil }
@@ -207,6 +209,9 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 	}
 	for _, e := range doc.Properties.Entries {
 		p.properties[e.XMLName.Local] = strings.TrimSpace(e.Value)
+	}
+	for _, x := range doc.Profiles {
+		p.profiles = append(p.profiles, x.profile())
 	}
 	for _, d := range doc.Dependencies {
 		artifact := strings.TrimSpace(d.Artifact)
@@ -432,38 +437,68 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 // cannot be resolved or the value grows past maxResolved, with the error
 // of a parent POM that could not be read and was found nowhere else.
 func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value string) (string, error) {
-	// chain holds the POM and the parents read so far; ended is set once
-	// there are no more.
+	return c.resolveIn(ctx, at, doc, value, false)
+}
+
+// resolveIn is resolve; ownOnly limits it to the POM itself, without its
+// parents.
+func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value string, ownOnly bool) (string, error) {
+	rules := c.pomRules(at.repo)
+	// chain holds the POM and the parents read so far, ids their
+	// coordinates; ended is set once there are no more.
 	chain := []*pomDoc{doc}
-	seen := map[[3]string]bool{{at.group, at.artifact, at.version}: true}
+	ids := [][3]string{{at.group, at.artifact, at.version}}
+	seen := map[[3]string]bool{ids[0]: true}
 	var readErr error
-	ended := false
-	property := func(name string) (string, bool) {
+	ended := ownOnly
+	// overlays are the properties the active profiles of chain[i] set, and
+	// those its undecided profiles may set (profileProperties).
+	type overlay struct {
+		values  map[string]string
+		unknown map[string]bool
+	}
+	var overlays []*overlay
+	// property returns the value of the property name of the POM or its
+	// parents, a child's winning, with ok; blocked when a profile jvmup
+	// cannot decide may set it, which leaves the reference unresolved.
+	property := func(name string) (v string, ok, blocked bool) {
 		for i := 0; ; i++ {
 			if i == len(chain) {
 				if ended {
-					return "", false
+					return "", false, false
 				}
 				p := chain[i-1].parent
+				if rules == gradlePOMRules {
+					p = c.gradleParent(ctx, pomAt{repo: at.repo, group: ids[i-1][0], artifact: ids[i-1][1], version: ids[i-1][2]}, chain[i-1])
+				}
 				id := [3]string{p.group, p.artifact, p.version}
 				if i > maxParents || p.artifact == "" || seen[id] {
 					ended = true
-					return "", false
+					return "", false, false
 				}
 				seen[id] = true
 				parent, err := c.parentPOM(ctx, at, p.group, p.artifact, p.version)
 				if parent == nil || err != nil {
 					readErr, ended = err, true
-					return "", false
+					return "", false, false
 				}
-				chain = append(chain, parent)
+				chain, ids = append(chain, parent), append(ids, id)
+			}
+			for len(overlays) <= i {
+				values, unknown := c.profileProperties(chain[len(overlays)], rules)
+				overlays = append(overlays, &overlay{values, unknown})
+			}
+			if overlays[i].unknown[name] {
+				return "", false, true
+			}
+			if v, ok := overlays[i].values[name]; ok {
+				return v, true, false
 			}
 			if v, ok := chain[i].properties[name]; ok {
-				return v, true
+				return v, true, false
 			}
 		}
 	}
-	rules := c.pomRules(at.repo)
 	packaging := doc.packaging
 	if packaging == "" {
 		packaging = "jar"
@@ -523,7 +558,8 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 			if v := builtin(name); v != "" {
 				return v, true
 			}
-			return property(name)
+			v, ok, _ := property(name)
+			return v, ok
 		}, &readErr)
 	}
 	// The version rules below are Maven's: the version of another tool
@@ -553,7 +589,7 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 				return v, true
 			}
 		}
-		if v, ok := property(name); ok || readErr != nil {
+		if v, ok, blocked := property(name); ok || blocked || readErr != nil {
 			return v, ok
 		}
 		if v := prefixed(name); v != "" {
@@ -603,6 +639,30 @@ func (c *Client) substitute(value string, lookup func(name string) (string, bool
 		return "", *readErr
 	}
 	return value, nil
+}
+
+// gradleParent is the parent of doc, the POM at at, as Gradle reads it:
+// placeholders in its coordinates are filled from the POM itself, its own
+// coordinates and properties, as Gradle fills the POM's (Maven and coursier
+// ask for the parent as written; checked with Maven 3.8.8 to 4.0.0-rc-7,
+// coursier 2.1.24 and Gradle 9.9.4, #155). A coordinate that cannot be
+// filled leaves no parent: Gradle then fails on the POM.
+func (c *Client) gradleParent(ctx context.Context, at pomAt, doc *pomDoc) (parent struct{ group, artifact, version string }) {
+	fill := func(v string) (string, bool) {
+		if !strings.Contains(v, "${") {
+			return v, true
+		}
+		r, _ := c.resolveIn(ctx, at, doc, v, true)
+		return r, r != ""
+	}
+	g, okG := fill(doc.parent.group)
+	a, okA := fill(doc.parent.artifact)
+	v, okV := fill(doc.parent.version)
+	if !okG || !okA || !okV {
+		return parent
+	}
+	parent.group, parent.artifact, parent.version = g, a, v
+	return parent
 }
 
 // parentPOM reads the parent POM group:artifact:version of the POM at at

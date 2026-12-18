@@ -474,3 +474,40 @@ func TestMavenPOMPropertiesJavaVersions(t *testing.T) {
 		t.Errorf("java.vendor.version from -D: %v", got)
 	}
 }
+
+// Gradle fills placeholders in a POM's parent coordinates from the POM's
+// own coordinates and properties; Maven and coursier ask for the parent as
+// written (checked with Maven 3.8.8 to 4.0.0-rc-7, coursier 2.1.24 and
+// Gradle 9.9.4, #155). A placeholder Gradle cannot fill leaves no parent.
+func TestRelocationParentCoordinates(t *testing.T) {
+	isolateMaven(t)
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		pomPath("parent", "1"):           pom("parent", "1", "", "pom", "", "p", "from-1"),
+		pomPath("parent", "${revision}"): pom("parent", "${revision}", "", "pom", "", "p", "from-literal"),
+		pomPath("own", "1"):              pom("own", "1", "g:parent:${revision}", "", "new-${p}", "revision", "1"),
+		pomPath("none", "1"):             pom("none", "1", "g:parent:${revision}", "", "new-${p}"),
+		pomPath("pver", "1"):             pom("pver", "1", "g:parent:${project.version}", "", "new-${p}"),
+	})
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	for _, tc := range []struct {
+		tool, artifact, want string // "" when unresolved
+	}{
+		{"gradle", "own", "from-1"},
+		{"gradle", "none", ""},
+		{"gradle", "pver", "from-1"},
+		{"maven", "own", "from-literal"},
+		{"maven", "none", "from-literal"},
+		{"sbt", "own", "from-literal"},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: tc.tool, ToolVersion: "3.10.3", ProjectDir: t.TempDir()})
+		var want *Relocation
+		if tc.want != "" {
+			want = &Relocation{"g", "new-" + tc.want, "1"}
+		}
+		got, err := c.Relocation(t.Context(), a, "g", tc.artifact, "1")
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s %s: got %+v, %v; want %+v", tc.tool, tc.artifact, got, err, want)
+		}
+	}
+}
