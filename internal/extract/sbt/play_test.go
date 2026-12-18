@@ -151,6 +151,18 @@ func playRaw(t *testing.T) *rawExport {
 	return &raw
 }
 
+// markRoot marks the dependencies of playSample's root build, with the
+// sources given.
+func markRoot(p *model.Project, raw *rawExport, sources []string) {
+	var modules []int
+	for i, m := range raw.Modules {
+		if m.Build == "file:/b/" {
+			modules = append(modules, i)
+		}
+	}
+	markPlayManaged(p, raw, playBuild{"file:/b/", "/b", &raw.Meta}, modules, sources)
+}
+
 func managedBy(m model.Module) map[string]string {
 	out := map[string]string{}
 	for _, d := range m.Dependencies {
@@ -162,7 +174,7 @@ func managedBy(m model.Module) map[string]string {
 func TestMarkPlayManaged(t *testing.T) {
 	raw := playRaw(t)
 	p := toModel("/b", raw)
-	markPlayManaged(p, "/b", raw, []string{
+	markRoot(p, raw, []string{
 		"// PlayVersion.current is not used\nimport play.core.PlayVersion\n",
 		`libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`,
 	})
@@ -202,7 +214,7 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 	src := []string{"import play.core.PlayVersion._\nval deps = Seq(current, pekkoHttpVersion, scalaVersion)"}
 	raw := playRaw(t)
 	p := toModel("/b", raw)
-	markPlayManaged(p, "/b", raw, src)
+	markRoot(p, raw, src)
 	got := managedBy(p.Modules[0])
 	if got["play-server_3"] != "plugin org.playframework:sbt-plugin (play.core.PlayVersion.current)" || got["play-json_3"] != "" ||
 		got["pekko-http_3"] != "plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoHttpVersion)" || got["pekko-stream_3"] != "" ||
@@ -214,7 +226,7 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 	raw = playRaw(t)
 	raw.Meta.Dependencies = nil
 	p = toModel("/b", raw)
-	markPlayManaged(p, "/b", raw, src)
+	markRoot(p, raw, src)
 	if got := managedBy(p.Modules[0])["play-server_3"]; got != "plugin play.core.PlayVersion.current" {
 		t.Errorf("without the plugin row: %q", got)
 	}
@@ -223,7 +235,7 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 	raw = playRaw(t)
 	raw.Meta.PlayVersion = nil
 	p = toModel("/b", raw)
-	markPlayManaged(p, "/b", raw, src)
+	markRoot(p, raw, src)
 	for a, owner := range managedBy(p.Modules[0]) {
 		if owner != "" {
 			t.Errorf("no constants: %s managed by %q", a, owner)
@@ -234,7 +246,7 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 	raw = playRaw(t)
 	raw.Meta.PlayVersion = map[string]string{"pekkoVersion": " "}
 	p = toModel("/b", raw)
-	markPlayManaged(p, "/b", raw, []string{"PlayVersion.pekkoVersion"})
+	markRoot(p, raw, []string{"PlayVersion.pekkoVersion"})
 	for a, owner := range managedBy(p.Modules[0]) {
 		if owner != "" {
 			t.Errorf("empty constant: %s managed by %q", a, owner)
@@ -245,7 +257,7 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 	// keeps its own version, wherever the constant is used.
 	raw = playRaw(t)
 	p = toModel("/b", raw)
-	markPlayManaged(p, "/b", raw, []string{
+	markRoot(p, raw, []string{
 		`libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`,
 		"libraryDependencies += \"org.apache.pekko\" %% \"pekko-testkit\"  %  \"1.0.3\" % Test // \"pekko-stream\" % \"1.0.3\"",
 	})
@@ -257,7 +269,7 @@ func TestMarkPlayManagedOwners(t *testing.T) {
 	raw = playRaw(t)
 	p = toModel("/b", raw)
 	p.Modules[0].Dependencies[3].ManagedBy = "bom com.example:bom"
-	markPlayManaged(p, "/b", raw, []string{"PlayVersion.pekkoVersion"})
+	markRoot(p, raw, []string{"PlayVersion.pekkoVersion"})
 	if got := p.Modules[0].Dependencies[3].ManagedBy; got != "bom com.example:bom" {
 		t.Errorf("owner replaced: %q", got)
 	}
@@ -304,23 +316,315 @@ func TestExtractPlayManaged(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(core, "build.sbt"), []byte("libraryDependencies += \"org.apache.pekko\" %% \"pekko-stream\" % play.core.PlayVersion.pekkoVersion\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "build.sbt"), []byte("libraryDependencies += \"org.apache.pekko\" %% \"pekko-stream\" % play.core.PlayVersion.pekkoVersion\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// The plugin writes the folders as sbt has them, with the root build's
-	// URI.
-	sample := strings.NewReplacer(`"file:/b/"`, jsonString(fileURI(dir)), `"base":"/b"`, `"base":`+jsonString(core)).Replace(playSample)
+	// URI, the project's Play AutoPlugins and the other build with its own
+	// meta-build.
+	sample := strings.NewReplacer(
+		`"file:/b/"`, jsonString(fileURI(dir)),
+		`"base":"/b"`, `"base":`+jsonString(core)+`,"playPlugins":["play.sbt.PlayScala"],"twirlVersion":"2.0.9"`,
+		`"playVersion":{`, `"twirlVersion":"2.0.9","playVersion":{`,
+		`"file:/elsewhere/"`, jsonString(fileURI(other)),
+		`"base":"/elsewhere"`, `"base":`+jsonString(other),
+		`"org.apache.pekko","name":"pekko-slf4j","artifact":"pekko-slf4j_3","version":"1.0.2"`, `"org.playframework.twirl","name":"twirl-api","artifact":"twirl-api_3","version":"2.0.9"`,
+	).Replace(playSample)
+	sample = strings.TrimSuffix(sample, "}") + `,"builds":[{"uri":` + jsonString(fileURI(other)) + `,"base":` + jsonString(other) +
+		`,"meta":{"playVersion":{"pekkoVersion":"1.0.3"}}}]}`
 	command := fakeTool(t, "write", "jvmupExport ", sample)
 	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := managedBy(p.Modules[0])["pekko-stream_3"]; got != "plugin org.playframework:sbt-plugin (play.core.PlayVersion.pekkoVersion)" {
-		t.Errorf("pekko-stream: %q", got)
+	got := managedBy(p.Modules[0])
+	if got["pekko-stream_3"] != playOwner("pekkoVersion") || got["play-server_3"] != playOwner("current") ||
+		got["twirl-api_3"] != "plugin org.playframework:sbt-plugin (twirlVersion)" {
+		t.Errorf("root: %v", got)
 	}
-	if got := managedBy(p.Modules[0])["play-server_3"]; got != "" {
-		t.Errorf("play-server: %q", got)
+	if got := p.Modules[1].Dependencies[0].ManagedBy; got != "plugin play.core.PlayVersion.pekkoVersion" {
+		t.Errorf("other build: %q", got)
 	}
 }
 
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestExpression(t *testing.T) {
+	cases := map[string]string{
+		` "1.0.3" % Test`:                    `"1.0.3"`,
+		` "a\"b"`:                            `"a\"b"`,
+		` PlayVersion . pekkoVersion % Test`: "PlayVersion.pekkoVersion",
+		"\n  Versions.pekko,":                "Versions.pekko",
+		" pv)":                               "pv",
+		" v cross CrossVersion.full":         "v",
+		` sys.props("v")`:                    "",
+		` s"${v}-x"`:                         "",
+		" v + \"-x\"":                        "",
+		" (v)":                               "",
+		"":                                   "",
+	}
+	for in, want := range cases {
+		if got := expression(in); got != want {
+			t.Errorf("expression(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// depsRaw is a root build with one project and the dependencies deps
+// ("group:name:version"), and Play's constants.
+func depsRaw(constants map[string]string, deps ...string) *rawExport {
+	raw := &rawExport{Modules: []rawModule{{Name: "root", Root: true, Build: "file:/b/", Base: "/b"}}}
+	for _, d := range deps {
+		f := strings.Split(d, ":")
+		raw.Modules[0].Dependencies = append(raw.Modules[0].Dependencies, rawDep{Group: f[0], Name: f[1], Artifact: f[1], Version: f[2]})
+	}
+	raw.Meta.PlayVersion = constants
+	raw.Meta.Dependencies = []rawDep{{Group: "org.playframework", Name: "sbt-plugin", Artifact: "sbt-plugin", Version: "3.0.12"}}
+	return raw
+}
+
+var play3 = map[string]string{"current": "3.0.12", "pekkoVersion": "1.0.3", "pekkoHttpVersion": "1.0.1", "scalaVersion": "2.13.18", "sbtVersion": "1.13.0"}
+
+func playOwner(n string) string {
+	return "plugin org.playframework:sbt-plugin (play.core.PlayVersion." + n + ")"
+}
+
+// Each declaration is followed to its version: a constant, a val or def
+// that holds one (in another file too), an import of it, or something
+// else, which keeps the module checked whatever the other declarations name.
+func TestMarkPlayDeclarations(t *testing.T) {
+	cases := []struct {
+		name    string
+		sources []string
+		want    string
+	}{
+		{"constant", []string{`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`}, playOwner("pekkoVersion")},
+		{"val in another file", []string{
+			"object Versions { val pekko: String = play.core.PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"val of a val", []string{"lazy val v = Versions.pekko\nobject Versions { def pekko = PlayVersion.pekkoVersion }\nx += \"org.apache.pekko\" %% \"pekko-stream\" % v"}, playOwner("pekkoVersion")},
+		{"renamed import", []string{"import play.core.PlayVersion.{pekkoVersion => pv}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pv"}, playOwner("pekkoVersion")},
+		{"renamed object", []string{"import play.core.{PlayVersion => PV}\nx += \"org.apache.pekko\" %% \"pekko-stream\" % PV.pekkoVersion"}, playOwner("pekkoVersion")},
+		{"wildcard import", []string{"import play.core.PlayVersion._\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, playOwner("pekkoVersion")},
+		{"Scala 3 renamed member", []string{"import play.core.PlayVersion.pekkoVersion as pv\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pv"}, playOwner("pekkoVersion")},
+		// Two projects declare it at the same version: one follows the
+		// constant, the other's version jvmup cannot follow.
+		{"two declarations", []string{
+			`lazy val a = project.settings(libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion)`,
+			`lazy val b = project.settings(libraryDependencies += "org.apache.pekko" %% "pekko-stream" % sys.props.getOrElse("v", "1.0.3"))`,
+		}, ""},
+		// Another project's declaration at another version is not this row's.
+		{"declaration at another version", []string{
+			`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`,
+			`"org.apache.pekko" %% "pekko-stream" % "1.0.2"`,
+			`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoHttpVersion`,
+		}, playOwner("pekkoVersion")},
+		// Two definitions of the name: which one is meant is not known.
+		{"ambiguous val", []string{
+			"object Versions { val pekko = \"1.0.3\" }\nobject Other { val pekko = PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, ""},
+		{"same constant twice", []string{
+			"object Versions { val pekko = PlayVersion.pekkoVersion }\nobject Other { val pekko = play.core.PlayVersion.pekkoVersion }",
+			`"org.apache.pekko" %% "pekko-stream" % Versions.pekko`,
+		}, playOwner("pekkoVersion")},
+		{"cycle", []string{"val a = b\nval b = a\nx += \"org.apache.pekko\" %% \"pekko-stream\" % a"}, ""},
+		{"name without import", []string{"x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
+		{"wildcard in another file", []string{"import play.core.PlayVersion._", "x += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
+		{"local val shadows", []string{"import play.core.PlayVersion._\nval pekkoVersion = \"1.0.3\"\nx += \"org.apache.pekko\" %% \"pekko-stream\" % pekkoVersion"}, ""},
+		// An expression jvmup cannot follow: the version is the build's,
+		// though another module names the constant.
+		{"unknown expression", []string{
+			`"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`,
+			"val mine = sys.env.getOrElse(\"PEKKO\", \"1.0.3\")\nx += \"org.apache.pekko\" %% \"pekko-stream\" % mine",
+		}, ""},
+		{"call", []string{`"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % version("pekko")`}, ""},
+		{"undefined name", []string{`"org.apache.pekko" %% "pekko-actor" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % fromPlugin`}, ""},
+		{"literal", []string{`"org.apache.pekko" %% "pekko-stream" % "1.0.3"`, `"pekko-actor" % PlayVersion.pekkoVersion`}, ""},
+		{"literal and constant", []string{`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion`, `"org.apache.pekko" %% "pekko-stream" % "1.0.3" % Test`}, ""},
+		{"another constant's value", []string{`"org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoHttpVersion`}, ""},
+		// A helper: the family of a constant the sources name, as before.
+		{"helper", []string{`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`}, playOwner("pekkoVersion")},
+		{"helper, no constant", []string{`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % v)`}, ""},
+		{"comment", []string{`// "org.apache.pekko" %% "pekko-stream" % "1.0.3"` + "\nx += \"org.apache.pekko\" %% \"pekko-stream\" % PlayVersion.pekkoVersion"}, playOwner("pekkoVersion")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw := depsRaw(play3, "org.apache.pekko:pekko-stream:1.0.3")
+			p := toModel("/b", raw)
+			markRoot(p, raw, c.sources)
+			if got := p.Modules[0].Dependencies[0].ManagedBy; got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A constant jvmup has no family for (Play 2.9's jacksonVersion) marks
+// the modules declared with it; scalaVersion and sbtVersion never do.
+func TestMarkPlayOtherConstants(t *testing.T) {
+	constants := map[string]string{"current": "2.9.12", "akkaVersion": "2.6.21", "jacksonVersion": "2.14.3", "scalaVersion": "2.13.18", "sbtVersion": "1.13.0"}
+	raw := depsRaw(constants, "com.fasterxml.jackson.core:jackson-databind:2.14.3", "com.fasterxml.jackson.core:jackson-core:2.14.3",
+		"com.fasterxml.jackson.core:jackson-annotations:2.14.3", "org.scala-lang:scala-library:2.13.18", "com.example:twirl-extras:9.9.9")
+	raw.Meta.PlayVersion["twirlVersion"] = "9.9.9"
+	raw.Meta.Dependencies[0].Group = "com.typesafe.play"
+	p := toModel("/b", raw)
+	markRoot(p, raw, []string{
+		"import play.core.PlayVersion\n" +
+			`libraryDependencies += "com.fasterxml.jackson.core" % "jackson-databind" % PlayVersion.jacksonVersion` + "\n" +
+			`libraryDependencies += "com.fasterxml.jackson.core" % "jackson-core" % "2.14.3"` + "\n" +
+			`Seq("jackson-annotations").map("com.fasterxml.jackson.core" % _ % PlayVersion.jacksonVersion)` + "\n" +
+			`libraryDependencies += "org.scala-lang" % "scala-library" % PlayVersion.scalaVersion` + "\n" +
+			`libraryDependencies += "com.example" %% "twirl-extras" % PlayVersion.twirlVersion`,
+	})
+	want := map[string]string{
+		"jackson-databind":    "plugin com.typesafe.play:sbt-plugin (play.core.PlayVersion.jacksonVersion)",
+		"jackson-core":        "",
+		"jackson-annotations": "",
+		"scala-library":       "",
+		"twirl-extras":        "plugin com.typesafe.play:sbt-plugin (play.core.PlayVersion.twirlVersion)",
+	}
+	if got := managedBy(p.Modules[0]); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// Play's modules that the build does not name come from the plugin: in a
+// project with Play's AutoPlugins (play-server, play-test, ...) or as a
+// PlayImport component (guice) anywhere.
+func TestMarkPlayPluginRows(t *testing.T) {
+	raw := depsRaw(play3, "org.playframework:play-server:3.0.12", "org.playframework:play-guice:3.0.12",
+		"org.playframework:play-json:3.0.12", "org.playframework:play-cache:3.0.12", "org.playframework:play-test:3.0.11",
+		"org.playframework:play-mailer:3.0.12", "org.apache.pekko:pekko-stream:1.0.3")
+	raw.Modules[0].PlayPlugins = []string{"play.sbt.PlayScala", "play.twirl.sbt.SbtTwirl"}
+	lib := raw.Modules[0]
+	lib.Name, lib.Root, lib.PlayPlugins = "lib", false, []string{"play.twirl.sbt.SbtTwirl"}
+	raw.Modules = append(raw.Modules, lib)
+	raw.Meta.PlayComponents = []string{"org.playframework:play-guice", "org.playframework:play-test"}
+	sources := []string{"libraryDependencies ++= Seq(guice, \"org.playframework\" %% \"play-cache\" % \"3.0.12\")"}
+	p := toModel("/b", raw)
+	markRoot(p, raw, sources)
+	owner := playOwner("current")
+	web := map[string]string{
+		"play-server": owner, "play-guice": owner,
+		// Released apart from Play.
+		"play-json": "", "play-mailer": "",
+		// Declared with a literal.
+		"play-cache": "",
+		// Not the plugin's version.
+		"play-test":    "",
+		"pekko-stream": "",
+	}
+	if got := managedBy(p.Modules[0]); !reflect.DeepEqual(got, web) {
+		t.Errorf("Play project: got %v, want %v", got, web)
+	}
+	// Without Play's AutoPlugins only the components.
+	web["play-server"] = ""
+	if got := managedBy(p.Modules[1]); !reflect.DeepEqual(got, web) {
+		t.Errorf("other project: got %v, want %v", got, web)
+	}
+
+	// A build that names the module writes its version itself.
+	raw = depsRaw(play3, "org.playframework:play-server:3.0.12")
+	raw.Modules[0].PlayPlugins = []string{"play.sbt.PlayScala"}
+	p = toModel("/b", raw)
+	markRoot(p, raw, []string{`Seq("play-server").map("org.playframework" %% _ % v)`})
+	if got := p.Modules[0].Dependencies[0].ManagedBy; got != "" {
+		t.Errorf("named: %q", got)
+	}
+}
+
+func TestMarkTwirl(t *testing.T) {
+	cases := []struct {
+		name      string
+		constants map[string]string
+		plugins   []rawDep
+		group     string
+		version   string
+		sources   []string
+		want      string
+	}{
+		{"with Play", play3, nil, "org.playframework.twirl", "2.0.9", nil, "plugin org.playframework:sbt-plugin (twirlVersion)"},
+		{"sbt-twirl alone", nil, []rawDep{{Group: "org.playframework.twirl", Name: "sbt-twirl"}}, "org.playframework.twirl", "2.0.9", nil,
+			"plugin org.playframework.twirl:sbt-twirl (twirlVersion)"},
+		{"no plugin row", nil, []rawDep{}, "org.playframework.twirl", "2.0.9", nil, "plugin play.twirl.sbt.SbtTwirl (twirlVersion)"},
+		{"Twirl 1", play3, nil, "com.typesafe.play", "2.0.9", nil, "plugin org.playframework:sbt-plugin (twirlVersion)"},
+		{"other group", play3, nil, "com.example", "2.0.9", nil, ""},
+		{"other version", play3, nil, "org.playframework.twirl", "2.0.8", nil, ""},
+		// The project's twirlVersion is not sbt-twirl's own.
+		{"twirlVersion set", play3, nil, "org.playframework.twirl", "2.0.9", []string{"default:2.0.8"}, ""},
+		{"default unknown", play3, nil, "org.playframework.twirl", "2.0.9", []string{"default:"}, ""},
+		{"declared with the setting, set", play3, nil, "org.playframework.twirl", "2.0.9",
+			[]string{"default:2.0.8", `libraryDependencies += "org.playframework.twirl" %% "twirl-api" % twirlVersion.value`}, ""},
+		{"declared with the setting", play3, nil, "org.playframework.twirl", "2.0.9",
+			[]string{`libraryDependencies += "org.playframework.twirl" %% "twirl-api" % TwirlKeys.twirlVersion.value`}, "plugin org.playframework:sbt-plugin (twirlVersion)"},
+		{"declared with a literal", play3, nil, "org.playframework.twirl", "2.0.9",
+			[]string{`libraryDependencies += "org.playframework.twirl" %% "twirl-api" % "2.0.9"`}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw := depsRaw(c.constants, c.group+":twirl-api:"+c.version)
+			if c.plugins != nil {
+				raw.Meta.Dependencies = c.plugins
+			}
+			raw.Modules[0].TwirlVersion = "2.0.9"
+			raw.Meta.TwirlVersion = "2.0.9"
+			sources := c.sources
+			if len(sources) > 0 && strings.HasPrefix(sources[0], "default:") {
+				raw.Meta.TwirlVersion = strings.TrimPrefix(sources[0], "default:")
+				sources = sources[1:]
+			}
+			p := toModel("/b", raw)
+			markRoot(p, raw, sources)
+			if got := p.Modules[0].Dependencies[0].ManagedBy; got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Each build is marked with its own meta-build's constants and its own
+// sources.
+func TestMarkPlayBuilds(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	writeFiles(t, other, map[string]string{"build.sbt": "lazy val olib = project\n", "olib/build.sbt": `libraryDependencies += "org.apache.pekko" %% "pekko-stream" % play.core.PlayVersion.pekkoVersion` + "\n"})
+	writeFiles(t, dir, map[string]string{"build.sbt": `libraryDependencies += "org.apache.pekko" %% "pekko-stream" % play.core.PlayVersion.pekkoVersion` + "\n"})
+	raw := depsRaw(play3, "org.apache.pekko:pekko-stream:1.0.3")
+	raw.Modules[0].Build = fileURI(dir)
+	raw.Modules = append(raw.Modules,
+		rawModule{Name: "olib", Build: fileURI(other), Base: filepath.Join(other, "olib"), Dependencies: []rawDep{{Group: "org.apache.pekko", Name: "pekko-stream", Artifact: "pekko-stream", Version: "1.0.2"}}},
+		rawModule{Name: "unread", Build: "git:https://example.com/x", Dependencies: []rawDep{{Group: "org.apache.pekko", Name: "pekko-stream", Artifact: "pekko-stream", Version: "1.0.2"}}})
+	raw.Builds = []rawBuild{
+		{URI: fileURI(other), Base: other, Meta: rawMeta{
+			PlayVersion:  map[string]string{"pekkoVersion": "1.0.2"},
+			Dependencies: []rawDep{{Group: "com.example", Name: "sbt-plugin"}, {Group: "com.typesafe.play", Name: "sbt-plugin"}},
+		}},
+		// No folder: nothing to read.
+		{URI: "git:https://example.com/x", Meta: rawMeta{PlayVersion: map[string]string{"pekkoVersion": "1.0.2"}}},
+	}
+	p := toModel(dir, raw)
+	markPlay(p, dir, raw)
+	if got := p.Modules[0].Dependencies[0].ManagedBy; got != playOwner("pekkoVersion") {
+		t.Errorf("root: %q", got)
+	}
+	if got := p.Modules[1].Dependencies[0].ManagedBy; got != "plugin com.typesafe.play:sbt-plugin (play.core.PlayVersion.pekkoVersion)" {
+		t.Errorf("other build: %q", got)
+	}
+	if got := p.Modules[2].Dependencies[0].ManagedBy; got != "" {
+		t.Errorf("unread build: %q", got)
+	}
+
+	// The other build without Play: its modules stay checked, whatever the
+	// root build's constants.
+	raw.Builds[0].Meta = rawMeta{}
+	p = toModel(dir, raw)
+	markPlay(p, dir, raw)
+	if got := p.Modules[1].Dependencies[0].ManagedBy; got != "" {
+		t.Errorf("other build without Play: %q", got)
+	}
 }

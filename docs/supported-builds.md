@@ -72,10 +72,11 @@ refuses the build because the output folders overlap (observed with sbt
 Play's sbt plugin provides the versions it is built on as constants in
 `play.core.PlayVersion`: `current` (Play itself), `pekkoVersion` and
 `pekkoHttpVersion` (Play 3), `akkaVersion` and `akkaHttpVersion` (Play 2),
-`jettyAlpnAgentVersion` (Play 2.6 and 2.7). A dependency of the root
-build whose version comes from one follows the plugin, and is reported as
-**managed** by it rather than as an update of its own: Pekko and Akka
-refuse to start with mixed module versions, so the update is the plugin's.
+`jettyAlpnAgentVersion` (Play 2.6 and 2.7), `jacksonVersion` and others. A
+dependency whose version comes from one follows the plugin, and is
+reported as **managed** by it rather than as an update of its own: Pekko
+and Akka refuse to start with mixed module versions, so the update is the
+plugin's.
 
 ```scala
 libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion
@@ -86,40 +87,78 @@ org.apache.pekko:pekko-stream [compile]  1.0.3  plugin org.playframework:sbt-plu
 ```
 
 sbt only shows the value, so jvmup reads the constants from the
-meta-build and marks a dependency when all of these hold:
+meta-build and the build's sources (its `.sbt` files, `project/` (`.sbt`
+and `.scala`, without `target`) and the `.sbt` files of each project's
+folder), without comments, and follows each declaration of the module
+(`"pekko-stream" % <version>`):
 
-* its version equals the constant, and the constant is the version of its
-  module: `current` for the `play` and `play-*` modules of
-  `org.playframework` and `com.typesafe.play` (not `play-json`,
-  `play-functional`, the standalone WS client, `play-doc`, `play-ebean`,
-  `play-file-watch`, `play-grpc`, `play-mailer`, `play-slick` and others
-  released apart from Play); `pekkoVersion` and `akkaVersion` for the
-  modules released with Pekko or Akka itself (`pekko-actor`,
-  `pekko-stream`, `pekko-testkit`, `pekko-cluster-*`, ...; not Pekko HTTP,
-  Management, Connectors, gRPC, Projection or the persistence plugins);
-  `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
-  (`-http2-support` too) and `*-parsing`;
-* the build's sources name the constant outside comments and string
-  literals: `PlayVersion.pekkoVersion`, the same through a renamed object
-  (`import play.core.{PlayVersion => PV}`, Scala 3 `as`), an import of it
-  (`import play.core.PlayVersion.{pekkoVersion => v}`), or the name after
-  `import play.core.PlayVersion._`;
-* the sources do not also pin the module with a literal of that version
-  (`"pekko-testkit" % "1.0.3"`): that version is the build's own.
+* a version that is a constant marks the module when it is the constant's
+  value: `PlayVersion.pekkoVersion`, the same through a renamed object
+  (`import play.core.{PlayVersion => PV}`, Scala 3 `as`), a name imported
+  from it (`import play.core.PlayVersion.{pekkoVersion => v}`, Scala 3
+  `import play.core.PlayVersion.pekkoVersion as v`, or after
+  `import play.core.PlayVersion._` in the same file), or a `val` or `def`
+  of the sources that holds one (`Versions.pekko` with
+  `object Versions { val pekko = PlayVersion.pekkoVersion }`; when the
+  sources define that name more than once, all of them must hold the same
+  constant). Any constant
+  counts, a future one too, except `scalaVersion` and `sbtVersion`: the
+  build picks its own;
+* a literal of the module's version (`"pekko-testkit" % "1.0.3"`) keeps
+  the module checked, wherever else the constant is used: that version is
+  the build's own. So does any other version jvmup cannot follow: a call
+  (`sys.env.getOrElse(...)`), an operation, or a name that the sources
+  neither define nor import.
 
-The sources are the root build's `.sbt` files, `project/` (`.sbt` and
-`.scala`, without `target`) and the `.sbt` files of each project's folder.
-A `val` that holds the constant counts, since the constant is named where
-it is set. The check is per build, not per declaration: another module of
-the same family at the constant's version, set by an expression jvmup
-cannot follow, is marked too.
+Every declaration of the module in the build counts, in whichever
+project: it is managed only when all those that can give it its version
+hold the constant. A literal or a constant of another value is another
+project's version and is left aside.
+
+A module the sources write by name but never declare that way, as in a
+helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`),
+is marked when its version equals a constant that the sources name and
+the constant is the version of its module:
+
+* `current` for the `play` and `play-*` modules of `org.playframework` and
+  `com.typesafe.play` (not `play-json`, `play-functional`, the standalone
+  WS client, `play-doc`, `play-ebean`, `play-file-watch`, `play-grpc`,
+  `play-mailer`, `play-slick` and others released apart from Play);
+* `pekkoVersion` and `akkaVersion` for the modules released with Pekko or
+  Akka itself (`pekko-actor`, `pekko-stream`, `pekko-testkit`,
+  `pekko-cluster-*`, ...; not Pekko HTTP, Management, Connectors, gRPC,
+  Projection or the persistence plugins);
+* `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
+  (`-http2-support` too) and `*-parsing`.
+
+This check is per build, not per declaration: another module of the same
+family at the constant's value, written in the same kind of helper with a
+version jvmup cannot follow, is marked too. Other constants mark only the
+modules declared with them.
+
+The plugins add dependencies of their own, which the sources do not name:
+
+* Play's modules at `PlayVersion.current` (`play-server`, `play-test`,
+  `play-logback`, `play-pekko-http-server`, ...) in a project with one of
+  Play's AutoPlugins (`PlayScala`, `PlayJava`, ...), and the components of
+  `PlayImport` (`guice`, `ws`, `filters`, ...) in any project, are
+  managed by Play's plugin. Modules released apart from Play, as above,
+  are not;
+* `twirl-api` at sbt-twirl's `twirlVersion` is managed by the plugin that
+  brings sbt-twirl (`plugin org.playframework:sbt-plugin (twirlVersion)`,
+  or sbt-twirl itself), as is a declaration of it with
+  `twirlVersion.value`, when the project's `twirlVersion` is the one
+  sbt-twirl sets itself (its `twirl.version.properties`). A project whose
+  build sets another keeps it checked.
 
 A literal version that happens to equal a constant in a build that never
-names it stays checked. So do the versions the plugin adds itself, and the
-components of `PlayImport` (`guice`, `ws`, ...), which follow the plugin
-too: their updates come with the plugin's. Projects of another build
-(`ProjectRef`) are not marked: that build's meta-build may have another
-Play.
+names it stays checked. A project of another build (`ProjectRef`) is
+marked with the constants as that build's meta-build reads them, and with
+that build's sources. sbt 1 gives every build the plugin classes the root
+build loads, so a build whose own plugins name another Play version still
+runs with the root build's `PlayVersion` (and fails to load when it names
+a constant that Play lacks); jvmup reports the versions sbt runs with
+(observed with sbt 1.11.7 and Play 3.0.11 and 3.0.12, 2.9.12).
 
 ### Which Maven versions
 
