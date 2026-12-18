@@ -580,7 +580,10 @@ func commasLost(version string) bool {
 // task of that name, the root module's too (Mill 1.0.0, 1.0.6 and 1.4.1),
 // or the path itself when it is the only one of its name and holds none
 // of the characters cmd.exe changes. A path of Mill 1.0.x names a cross
-// module of two axes with a comma ("core[2.13,jvm].mvnDeps").
+// module of two axes with a comma ("core[2.13,jvm].mvnDeps"), which splits
+// the path in two inside {a,b} ("Parsing exception Position 1:3", Mill
+// 1.0.0 and 1.0.6): there such a cross segment becomes [__], every value
+// of the cross module, which selects the same tasks of each.
 // Space-separated selectors do not do: Mill 1.4.1 takes the second for an
 // argument of the first and Mill 1.0 shows only the first, and of
 // "showNamed a + showNamed b" Mill prints only the first's output.
@@ -591,7 +594,17 @@ func showSelectors(paths []string, commasLost bool) []string {
 	case !commasLost && len(paths) == 1:
 		return paths
 	case !commasLost:
-		return []string{"{" + strings.Join(paths, ",") + "}"}
+		var selected []string
+		for _, path := range paths {
+			if path = anyCross(path); !slices.Contains(selected, path) {
+				selected = append(selected, path)
+			}
+		}
+		if len(selected) == 1 {
+			// Mill does not read a brace of one path.
+			return selected
+		}
+		return []string{"{" + strings.Join(selected, ",") + "}"}
 	}
 	byName := map[string][]string{}
 	var names []string
@@ -611,6 +624,33 @@ func showSelectors(paths []string, commasLost bool) []string {
 		}
 	}
 	return selectors
+}
+
+// anyCross is path with each cross segment that holds a comma, one of a
+// cross module of more than one axis on Mill 1.0.x, replaced by [__]:
+// "cr[__].test.mvnDeps" for "cr[a,x].test.mvnDeps".
+func anyCross(path string) string {
+	var b strings.Builder
+	for {
+		open := strings.IndexByte(path, '[')
+		if open < 0 {
+			break
+		}
+		end := strings.IndexByte(path[open:], ']')
+		if end < 0 {
+			break
+		}
+		end += open
+		b.WriteString(path[:open])
+		if strings.Contains(path[open:end], ",") {
+			b.WriteString("[__]")
+		} else {
+			b.WriteString(path[open : end+1])
+		}
+		path = path[end+1:]
+	}
+	b.WriteString(path)
+	return b.String()
 }
 
 // taskName is the last segment of a task path: "mvnDeps" of

@@ -208,6 +208,65 @@ func TestIntegrationMill10WithoutDaemon(t *testing.T) {
 	}
 }
 
+// Mill 1.0.x names a cross module of two axes cr[a,x], whose comma would
+// split the path inside the {a,b} selector of showNamed (#128). Every task
+// is exported, and the repositories jvmup's plugin reports join the
+// modules.
+func TestIntegrationMill10TwoAxisCross(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	bin := versionedMill(t, "1.0.6")
+	dir := t.TempDir()
+	extracttest.RealMill(t, dir, bin)
+	writeFiles(t, dir, map[string]string{"build.mill": `//| mill-version: 1.0.6
+package build
+import mill.*, javalib.*
+
+object cr extends Cross[M](Seq(("a", "x"), ("b", "y")))
+trait M extends JavaModule with Cross.Module2[String, String] {
+  def repositories = Seq("https://repo.example.com/maven/")
+  def runMvnDeps = Seq(mvn"ch.qos.logback:logback-classic:1.4.0")
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+  object test extends JavaTests with TestModule.Junit4
+}
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+}
+`})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDaemonStarted(t, dir)
+	if p.ToolVersion != "1.0.6" {
+		t.Fatalf("%s ran Mill %s, not 1.0.6", bin, p.ToolVersion)
+	}
+	if len(p.Warnings) != 0 {
+		t.Errorf("warnings %v", p.Warnings)
+	}
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		var deps, repos []string
+		for _, d := range m.Dependencies {
+			deps = append(deps, d.Artifact+":"+d.Scope)
+		}
+		for _, r := range m.Repositories {
+			repos = append(repos, r.URL)
+		}
+		got[m.Name] = strings.Join(deps, " ") + " | " + strings.Join(repos, " ")
+	}
+	for name, want := range map[string]string{
+		"app":     "slf4j-api:compile | https://repo1.maven.org/maven2/",
+		"cr[a,x]": "slf4j-api:compile logback-classic:runtime | https://repo.example.com/maven https://repo1.maven.org/maven2/",
+		"cr[b,y]": "slf4j-api:compile logback-classic:runtime | https://repo.example.com/maven https://repo1.maven.org/maven2/",
+	} {
+		if got[name] != want {
+			t.Errorf("module %s: %q, want %q", name, got[name], want)
+		}
+	}
+}
+
 // Mill 0.12 is refused without leaving its server behind (#81, #83): the
 // version probe runs it with -i, which it reads as --no-server. Its server
 // would keep its state in out/mill-server.
