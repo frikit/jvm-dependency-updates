@@ -843,7 +843,14 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 		if err != nil {
 			return
 		}
-		if pass == 1 {
+		if unclaimedName(filepath.Base(f.Name())) == handedFile {
+			// A sweep handed rec over between passes, listing only what it
+			// kept (#156): a registration waits only for what the claim
+			// lists now, and the rest is no longer this child's to remove.
+			list, _ := readEntries(f)
+			entries = list
+			kept = slices.DeleteFunc(kept, func(p string) bool { return !listedIn(list, p) })
+		} else if pass == 1 {
 			// The record is written before the child is sent an entry: it
 			// lists one more when the test process ended in between.
 			if list, _ := readEntries(f); len(list) > len(entries) {
@@ -875,6 +882,14 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 		f.Close()
 		time.Sleep(pause)
 	}
+}
+
+// listedIn reports whether p is a match of an entry of list, as a record
+// handed over lists it (handOver): in its folder, by its name.
+func listedIn(list []atExitEntry, p string) bool {
+	return slices.ContainsFunc(list, func(e atExitEntry) bool {
+		return e.Dir == filepath.Dir(p) && match(e.Pattern, filepath.Base(p))
+	})
 }
 
 // removeKept removes the paths of kept that are there and that inUse no
@@ -993,14 +1008,23 @@ func claimOwn(rec string) (*os.File, error) {
 
 // entriesFiles are the entries files in rec: entriesFile, or one a cleanup
 // claimed under a new name. rec is read as it is, not as a pattern: the user
-// cache folder may have [ in its name.
+// cache folder may have [ in its name. Once rec has been handed over
+// (handOver), only its handed file counts: the entries file it replaced
+// stays when the cleanup that handed it over was killed before removing
+// it, and lists what is no longer rec's (#156).
 func entriesFiles(rec string) []string {
 	des, _ := os.ReadDir(rec)
-	var files []string
+	var files, handed []string
 	for _, de := range des {
 		if strings.HasPrefix(de.Name(), entriesFile) {
 			files = append(files, filepath.Join(rec, de.Name()))
+			if unclaimedName(de.Name()) == handedFile {
+				handed = append(handed, files[len(files)-1])
+			}
 		}
+	}
+	if len(handed) > 0 {
+		return handed
 	}
 	return files
 }
