@@ -335,6 +335,82 @@ func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
 	}
 }
 
+// A wrapper distribution folder that cannot be listed, of which no folder
+// named by the hash of distributionUrl holds conf/settings.xml, gives a
+// warning: jvmup reads no global settings, while Maven reads those of the
+// distribution it runs (#159). Before, there was none. There is none when
+// the folder is found by its hash, when the folders do not exist (the
+// wrapper has not downloaded it), when the build names its Maven
+// installation, or when Maven's effective settings replace the files.
+func TestWrapperUnlistedFolderWarns(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MAVEN_USER_HOME", "")
+	t.Setenv("MAVEN_ARGS", "")
+	const url = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"
+	build := func(t *testing.T, cached string) (dir, home, folder string) {
+		dir, home = t.TempDir(), t.TempDir()
+		writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=" + url + "\n"})
+		folder = filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
+		if cached == "" {
+			return dir, home, folder
+		}
+		writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/" + cached + "/conf/settings.xml": "<settings/>"})
+		if err := os.Chmod(folder, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(folder, 0o755) })
+		return dir, home, folder
+	}
+	warned := func(s settings, folder string) bool {
+		return slices.ContainsFunc(s.warnings, func(w string) bool {
+			return strings.Contains(w, folder) && strings.Contains(w, "cannot be listed")
+		})
+	}
+	// A folder other than the hash's, which the wrapper of another URL
+	// unpacked to.
+	dir, home, folder := build(t, "0other0")
+	s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !warned(s, folder) {
+		t.Errorf("unlisted: %q, %v", s.warnings, err)
+	}
+	if len(s.warnings) != 1 {
+		t.Errorf("warnings %q", s.warnings)
+	}
+	inst := t.TempDir()
+	writeFiles(t, inst, map[string]string{"conf/settings.xml": "<settings/>"})
+	for name, opts := range map[string]Options{
+		"Maven home": {HomeDir: home, Tool: "maven", ProjectDir: dir, Build: &model.BuildConfig{MavenHome: inst}},
+		"effective":  {HomeDir: home, Tool: "maven", ProjectDir: dir, Build: &model.BuildConfig{MavenSettings: []byte("<settings/>")}},
+		"gradle":     {HomeDir: home, Tool: "gradle", ProjectDir: dir},
+	} {
+		if s, err := readSettings(opts); err != nil || warned(s, folder) {
+			t.Errorf("%s: %q, %v", name, s.warnings, err)
+		}
+	}
+	dir, home, folder = build(t, "3477a4f1")
+	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) {
+		t.Errorf("by hash: %q, %v", s.warnings, err)
+	}
+	dir, home, folder = build(t, "")
+	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) || len(s.warnings) != 0 {
+		t.Errorf("not downloaded: %q, %v", s.warnings, err)
+	}
+	// A maven-wrapper.properties that cannot be read hides the
+	// distribution as well.
+	props := filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
+	if err := os.Chmod(props, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(props, 0o644) })
+	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !slices.ContainsFunc(s.warnings, func(w string) bool { return strings.Contains(w, props) && strings.Contains(w, "cannot be read") }) {
+		t.Errorf("unread properties: %q, %v", s.warnings, err)
+	}
+}
+
 // The Maven version in the model (Options.ToolVersion) decides how jvmup
 // reads .mvn/maven.config, as that Maven reads it (#17): with Maven 3.10.3
 // the line "-s ci.xml" names the file " ci.xml", which does not exist, and
