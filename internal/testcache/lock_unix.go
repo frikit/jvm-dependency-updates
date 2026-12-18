@@ -101,6 +101,21 @@ func recordHeld(path string) bool {
 // process's own.
 func childEnv(env []string) []string { return env }
 
+// lockFileNow takes the exclusive lock of the lock file at path, as test
+// binaries of #102 do (lockBase), trying once; unlock releases it, and a
+// process that is killed releases it too.
+func lockFileNow(path string) (unlock func(), ok bool, err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, false, err
+	}
+	if !tryExclusive(f) {
+		f.Close()
+		return nil, false, nil
+	}
+	return func() { f.Close() }, true, nil
+}
+
 // owned reports whether this user owns dir (fi) and nobody else may write
 // to it.
 func owned(dir string, fi os.FileInfo) bool {

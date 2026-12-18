@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -563,18 +565,19 @@ func TestRemoveAtExitSharedPath(t *testing.T) {
 	if !exists(shared) {
 		t.Fatal("the first child removed a path the other process uses")
 	}
-	if recs := records(t, base); len(recs) != 2 {
+	recs := records(t, base)
+	if len(recs) != 2 {
 		t.Fatalf("records %v, want the first one kept and the other's", recs)
+	}
+	if !slices.ContainsFunc(recs, func(rec string) bool { return handedOver(entriesFiles(rec)) }) {
+		t.Errorf("records %v, want the first one handed over", recs)
 	}
 	stop("b", b)
 	if exists(shared) {
 		t.Fatal("kept a path no running process lists")
 	}
-	// A later sweep finishes the record kept.
-	if recs := records(t, base); len(recs) != 1 {
-		t.Fatalf("records %v", recs)
-	}
-	sweep([]string{base}, "", time.Now().Add(2*sweepGrace))
+	// The first child handed its record over, more than keptWait before the
+	// other process ended: the other's child finishes it (#146).
 	if recs := records(t, base); len(recs) != 0 {
 		t.Fatalf("records %v left", recs)
 	}
@@ -668,6 +671,13 @@ func TestRemoveAtExitSharedPathHelper(t *testing.T) {
 // before it removes block, until release. wait waits for it to end.
 func blockedSweep(t *testing.T, base, block string, entries ...atExitEntry) (release, wait func()) {
 	t.Helper()
+	return blockedLegacySweep(t, base, "", block, entries...)
+}
+
+// blockedLegacySweep is blockedSweep with legacy as the old folder of
+// records ("" for none).
+func blockedLegacySweep(t *testing.T, base, legacy, block string, entries ...atExitEntry) (release, wait func()) {
+	t.Helper()
 	dead := filepath.Join(base, "dead")
 	mkdirs(t, dead)
 	var data strings.Builder
@@ -680,7 +690,8 @@ func blockedSweep(t *testing.T, base, block string, entries ...atExitEntry) (rel
 		t.Fatal(err)
 	}
 	work := t.TempDir()
-	cmd := helper(t, "TestBlockedSweepHelper", "JVMUP_TESTCACHE_BLOCKED="+work, "JVMUP_TESTCACHE_BLOCKED_BASE="+base, "JVMUP_TESTCACHE_BLOCKED_AT="+block)
+	cmd := helper(t, "TestBlockedSweepHelper", "JVMUP_TESTCACHE_BLOCKED="+work, "JVMUP_TESTCACHE_BLOCKED_BASE="+base,
+		"JVMUP_TESTCACHE_BLOCKED_LEGACY="+legacy, "JVMUP_TESTCACHE_BLOCKED_AT="+block)
 	waitFile(t, filepath.Join(work, "removing"), 20*time.Second)
 	return func() { touch(t, filepath.Join(work, "go")) }, func() {
 		if err := cmd.Wait(); err != nil {
@@ -704,7 +715,7 @@ func TestBlockedSweepHelper(t *testing.T) {
 	}
 	// The record is as old as an ended test process's.
 	base := os.Getenv("JVMUP_TESTCACHE_BLOCKED_BASE")
-	sweep([]string{base}, "", time.Now().Add(2*sweepGrace))
+	sweep(recordBases(base, os.Getenv("JVMUP_TESTCACHE_BLOCKED_LEGACY")), "", time.Now().Add(2*sweepGrace))
 }
 
 // A cleanup holds the claim of a record while it removes the record's
@@ -1527,5 +1538,194 @@ func TestRemoveAtExitLegacy(t *testing.T) {
 	StopAtExit()
 	if exists(target) || exists(dead) {
 		t.Errorf("kept what an old record lists (%v) or the record (%v)", exists(target), exists(dead))
+	}
+}
+
+// A child that still keeps a path past keptWait hands its record over: it
+// lists only what was kept, and a cleanup that ends later, such as the
+// child of the test process whose record kept it, finishes it at once, not
+// a sweep a minute later (#146). A record not handed over, whose child may
+// be between its passes, is left to the sweep; one handed over stays while
+// a record still held lists what it lists.
+func TestRemoveOwnHandsOver(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	saved := keptWait
+	keptWait = 100 * time.Millisecond
+	t.Cleanup(func() { keptWait = saved })
+	base := ownBase(t)
+	bases := []string{base}
+	shared, mine, between := t.TempDir(), t.TempDir(), t.TempDir()
+	es := []atExitEntry{{Dir: shared, Pattern: "."}, {Dir: mine, Pattern: "."}}
+	own := writeRecord(t, filepath.Join(base, "own"), es...)
+	live := filepath.Join(writeRecord(t, filepath.Join(base, "live"), es[0]), entriesFile)
+	held, err := holdRecord(live, os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	// A child between its passes: its record is neither held nor claimed.
+	passing := writeRecord(t, filepath.Join(base, "passing"), atExitEntry{Dir: between, Pattern: "."})
+	removeOwn(bases, own, es, true, time.Millisecond)
+	if !exists(shared) || exists(mine) {
+		t.Fatalf("removed what a running process lists (%v), or kept what only this one does (%v)", !exists(shared), exists(mine))
+	}
+	files := entriesFiles(own)
+	if !handedOver(files) {
+		t.Fatalf("entries files %v, want the record handed over", files)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := readEntries(strings.NewReader(string(data))); len(list) != 1 || !matchesOnly(list[0], shared) {
+		t.Errorf("handed over %v, want only %s", list, shared)
+	}
+	if !exists(passing) || !exists(between) {
+		t.Errorf("a record not handed over (%v) or what it lists (%v) went", !exists(passing), !exists(between))
+	}
+	// A third test process that runs on keeps the record handed over.
+	third := filepath.Join(writeRecord(t, filepath.Join(base, "third"), es[0]), entriesFile)
+	heldThird, err := holdRecord(third, os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer heldThird.Close()
+	held.Close()
+	os.RemoveAll(filepath.Dir(live))
+	sweepHanded(bases)
+	if !exists(shared) || !exists(own) {
+		t.Errorf("removed what a running process lists (%v), or the record handed over that lists it (%v)", !exists(shared), !exists(own))
+	}
+	// Once it has ended too, the next cleanup to end finishes the record,
+	// and leaves the one of the child between its passes.
+	heldThird.Close()
+	os.RemoveAll(filepath.Dir(third))
+	sweepHanded(bases)
+	if exists(shared) || exists(own) {
+		t.Errorf("kept the path (%v) or the record handed over (%v)", exists(shared), exists(own))
+	}
+	if !exists(passing) || !exists(between) {
+		t.Errorf("a record not handed over (%v) or what it lists (%v) went", !exists(passing), !exists(between))
+	}
+}
+
+// matchesOnly reports whether p is e's only match.
+func matchesOnly(e atExitEntry, p string) bool {
+	ms, err := fs.Glob(os.DirFS(e.Dir), e.Pattern)
+	return err == nil && len(ms) == 1 && filepath.Join(e.Dir, filepath.FromSlash(ms[0])) == p
+}
+
+// A record handed over is swept however young, and a name with pattern
+// characters is listed as itself.
+func TestSweepHandedYoung(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	base := ownBase(t)
+	dir := t.TempDir()
+	name := "a[b]*?"
+	if runtime.GOOS == "windows" {
+		name = "a[b]"
+	}
+	odd, other := filepath.Join(dir, name), filepath.Join(dir, "ab")
+	mkdirs(t, odd, other)
+	rec := filepath.Join(base, "rec")
+	mkdirs(t, rec)
+	var data strings.Builder
+	json.NewEncoder(&data).Encode(atExitEntry{Dir: dir, Pattern: quoteMeta(name)})
+	if err := os.WriteFile(filepath.Join(rec, handedFile), []byte(data.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweep([]string{base}, "", time.Now())
+	if exists(odd) || exists(rec) || !exists(other) {
+		t.Errorf("kept %v or the record %v, or removed another name %v", exists(odd), exists(rec), !exists(other))
+	}
+}
+
+// A cleanup checks and removes each match under the lock of the old folder
+// of records, which test binaries of #102 take while they write to their
+// record and wait for, but for no claim (#146): one that registers the path
+// meanwhile waits until it is removed. While the lock cannot be taken, the
+// match and its record stay.
+func TestSweepLegacyLock(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	base, legacy := ownBase(t), ownBase(t)
+	gone := t.TempDir()
+	release, wait := blockedLegacySweep(t, base, legacy, gone, atExitEntry{Dir: gone, Pattern: "."})
+	if unlock, ok, err := lockFileNow(filepath.Join(legacy, lockFile)); ok || err != nil {
+		unlock()
+		t.Errorf("took the lock (%v, %v) while a cleanup removes", ok, err)
+	}
+	release()
+	wait()
+	unlock, ok, err := lockFileNow(filepath.Join(legacy, lockFile))
+	if !ok || err != nil {
+		t.Fatalf("the lock stayed (%v)", err)
+	}
+	if exists(gone) {
+		t.Error("the sweep kept what it removes")
+	}
+	// Held, as by a sweep of a #102 binary that removes a large cache.
+	t.Cleanup(func() { legacyLockStuck.Store(false) })
+	savedWait := legacyLockWait
+	legacyLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { legacyLockWait = savedWait })
+	target := t.TempDir()
+	dead := writeRecord(t, filepath.Join(base, "dead"), atExitEntry{Dir: target, Pattern: "."})
+	old := time.Now().Add(-2 * sweepGrace)
+	os.Chtimes(dead, old, old)
+	bases := recordBases(base, legacy)
+	sweep(bases, "", time.Now())
+	if !exists(target) || !exists(dead) {
+		t.Errorf("removed the path (%v) or its record (%v) without the lock", !exists(target), !exists(dead))
+	}
+	if !legacyLockStuck.Load() {
+		t.Error("a failed wait does not count")
+	}
+	unlock()
+	legacyLockStuck.Store(false)
+	sweep(bases, "", time.Now())
+	if exists(target) || exists(dead) {
+		t.Errorf("kept the path (%v) or its record (%v) with the lock free", exists(target), exists(dead))
+	}
+	// An old folder no longer there needs no lock.
+	if unlock, ok := lockBase(filepath.Join(t.TempDir(), "missing")); !ok {
+		t.Error("no lock for a folder not there")
+	} else {
+		unlock()
+	}
+}
+
+// The child's own removal takes the lock of the old folder too (#146).
+func TestRemoveOwnLegacyLock(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	t.Cleanup(func() { legacyLockStuck.Store(false) })
+	savedWait, savedKept := legacyLockWait, keptWait
+	legacyLockWait, keptWait = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { legacyLockWait, keptWait = savedWait, savedKept })
+	base, legacy := ownBase(t), ownBase(t)
+	bases := recordBases(base, legacy)
+	target := t.TempDir()
+	e := atExitEntry{Dir: target, Pattern: "."}
+	own := writeRecord(t, filepath.Join(base, "own"), e)
+	unlock, ok, err := lockFileNow(filepath.Join(legacy, lockFile))
+	if !ok || err != nil {
+		t.Fatalf("no lock: %v", err)
+	}
+	removeOwn(bases, own, []atExitEntry{e}, true, time.Millisecond)
+	if !exists(target) || !handedOver(entriesFiles(own)) {
+		t.Errorf("removed the path (%v) without the lock, or did not hand over its record (%v)", !exists(target), entriesFiles(own))
+	}
+	unlock()
+	legacyLockStuck.Store(false)
+	sweepHanded(bases)
+	if exists(target) || exists(own) {
+		t.Errorf("kept the path (%v) or the record (%v) with the lock free", exists(target), exists(own))
 	}
 }

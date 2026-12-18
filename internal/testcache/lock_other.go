@@ -34,12 +34,14 @@ func holdRecord(path string, flag int) (*os.File, error) {
 // or another sweep has it open, and opens it: they have ended. The open is
 // tried for a moment, while another process looks at the file
 // (openElsewhere); one that fails leaves the file claimed but not held,
-// which a later cleanup claims again. Elsewhere records are never claimed.
+// which a later cleanup claims again. The new name keeps the file's own
+// before any claim (unclaimedName): a record handed over stays one (#146).
+// Elsewhere records are never claimed.
 func claimRecord(path string) (*os.File, bool) {
 	if runtime.GOOS != "windows" {
 		return nil, false
 	}
-	claimed := filepath.Join(filepath.Dir(path), fmt.Sprintf("%s.claimed-%d-%d", entriesFile, os.Getpid(), time.Now().UnixNano()))
+	claimed := filepath.Join(filepath.Dir(path), fmt.Sprintf("%s.claimed-%d-%d", unclaimedName(filepath.Base(path)), os.Getpid(), time.Now().UnixNano()))
 	if os.Rename(path, claimed) != nil {
 		return nil, false
 	}
