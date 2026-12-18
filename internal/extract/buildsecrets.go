@@ -87,9 +87,13 @@ func MaskValues(values ...string) {
 // that parts shorter than redact.MinSecret are masked where they stand
 // around a version. A value that secretParts leaves out, or takes only
 // the tokens of, with 1.0.0 in place (a URL without user information,
-// query or fragment; an absolute path only when it exists with 1.0.0, so
-// a path with the real version in it is taken) is not taken whole.
+// query or fragment) is not taken whole; an absolute path that exists
+// with a version in place (versionPath) is not taken at all, neither
+// whole nor by its parts, as secretParts leaves out an existing path.
 func MaskAroundVersion(parts ...string) {
+	if len(parts) >= 2 && versionPath(parts) {
+		return
+	}
 	MaskValues(parts...)
 	if len(parts) < 2 {
 		return
@@ -98,6 +102,49 @@ func MaskAroundVersion(parts ...string) {
 	if got := secretParts(sample); len(got) == 1 && got[0] == sample {
 		redact.SecretAround(parts...)
 	}
+}
+
+// versionPath reports whether parts, with the same version
+// (redact.IsVersion) in place between each two, are an absolute path that
+// exists. The version is looked for in the names of the folder that holds
+// the first one; a folder that cannot be listed gives false, and the value
+// is masked.
+func versionPath(parts []string) bool {
+	const mark = "\x00"
+	joined := strings.Join(parts, mark)
+	if strings.ContainsAny(strings.Join(parts, ""), "\x00\n") || !filepath.IsAbs(strings.Join(parts, "1.0.0")) {
+		return false
+	}
+	first := strings.Index(joined, mark)
+	start := first
+	for start > 0 && !os.IsPathSeparator(joined[start-1]) {
+		start--
+	}
+	end := first
+	for end < len(joined) && !os.IsPathSeparator(joined[end]) {
+		end++
+	}
+	if start == 0 {
+		return false
+	}
+	// The name that holds the first version, with each version marked.
+	pieces := strings.Split(joined[start:end], mark)
+	entries, _ := os.ReadDir(joined[:start])
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, pieces[0]) {
+			continue
+		}
+		for k := len(pieces[0]) + 1; k <= len(name); k++ {
+			v := name[len(pieces[0]):k]
+			if redact.IsVersion(v) && strings.Join(pieces, v) == name {
+				if _, err := os.Stat(strings.Join(parts, v)); err == nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // secretParts returns what to mask of v, a value build code read: nothing
