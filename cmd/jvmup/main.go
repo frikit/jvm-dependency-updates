@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
@@ -283,7 +284,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: secretsBuild(p.Tool, c.command)})
 		}
 	} else {
-		p, tool, err = exportBuild(ctx, dir, &c, stderr)
+		p, tool, err = exportCancelable(ctx, dir, &c, stderr)
 	}
 	// The build tool failed, but the exporter read part of the build another
 	// way: that part is exported or checked, and the model keeps the error,
@@ -433,6 +434,22 @@ func writeReport(stdout io.Writer, r *check.Report, format string, opts report.O
 
 // exportBuild exports the build in dir and returns it with the name of the
 // build tool, which is known even when the export fails.
+// exportCancelable is exportBuild, which SIGTERM and a hangup cancel as
+// Ctrl-C does, so that the build tool is stopped: Mill runs in a process
+// group of its own, which the signals a terminal sends to jvmup's group do
+// not reach (#83). Elsewhere they end jvmup at once, as before (a model
+// read from stdin would not see a cancel). A hangup that is ignored (nohup)
+// stays ignored: Notify would turn it on again.
+func exportCancelable(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
+	stops := []os.Signal{syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		stops = append(stops, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(ctx, stops...)
+	defer stop()
+	return exportBuild(ctx, dir, c, stderr)
+}
+
 func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
 	var chosen extract.Extractor
 	for _, e := range extractors {

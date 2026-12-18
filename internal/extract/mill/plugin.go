@@ -102,7 +102,8 @@ type pluginAuth struct {
 // proxy properties, which it takes as secrets to mask (registerSecrets),
 // also for jvmup export, which keeps none of them. With meta, it also
 // returns those of the meta-build, whose repositories task (read with
-// --meta-level 1) is metaRepos.
+// --meta-level 1) is metaRepos. version is the Mill version that runs, ""
+// when it is not known (see noDaemon).
 //
 // --import resolves the plugin from the meta-build's repositories, so a
 // temporary Maven repository holding it goes in front of the coursier
@@ -111,7 +112,7 @@ type pluginAuth struct {
 // daemon: the import changes the build's class path, and a daemon would
 // keep that class loader (and the temporary jar open) until the user's next
 // run, which would then reload the build.
-func resolvedRepositories(ctx context.Context, dir, bin string, log *heldLog, meta bool, metaRepos []string) (*pluginOutput, error) {
+func resolvedRepositories(ctx context.Context, dir, bin, version string, log *heldLog, meta bool, metaRepos []string) (*pluginOutput, error) {
 	tmp, err := extract.TempDir("jvmup-mill-")
 	if err != nil {
 		return nil, err
@@ -140,7 +141,7 @@ func resolvedRepositories(ctx context.Context, dir, bin string, log *heldLog, me
 		envMetaRepos + "=" + strings.Join(metaRepos, "\n"),
 	}
 	env = append(env, envProperties+"="+strings.Join(propertyKeys, ","))
-	args := []string{noDaemon(dir), "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
+	args := []string{noDaemon(dir, version), "--ticker", "false", "--import", "mvn:" + pluginCoordinates + ":" + pluginVersion(), "jvmup.MillRepositories/write"}
 	_, stderr, runErr := runMillEnv(ctx, dir, bin, log, withEnv(os.Environ(), env), args...)
 	// What the plugin wrote is masked even when Mill failed after it.
 	data, err := os.ReadFile(output)

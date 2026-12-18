@@ -231,6 +231,11 @@ export` keeps the error in the model's `errors`, so `jvmup check --model`
 on that model reports it and exits `2` too.
 Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
+While jvmup exports the build, Ctrl-C, SIGTERM and a hangup (SIGHUP; not
+under `nohup`) cancel the export, and jvmup exits `2`; at other times
+SIGTERM and a hangup end jvmup at once. For Mill, a cancel stops every
+process of the Mill command, the JVM its launcher starts included.
+
 ## Exporting and checking models
 
 ```sh

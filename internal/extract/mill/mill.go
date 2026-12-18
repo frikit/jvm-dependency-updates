@@ -154,6 +154,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 		return run("showNamed", selector)
 	}()
+	if err != nil && ctx.Err() != nil {
+		return nil, cancelled(ctx, err)
+	}
 	if err != nil {
 		warnings = append(warnings, "Mill task listing failed, exporting "+depsTask+" only: "+firstLine(err.Error()))
 		values, err = run("showNamed", "__."+depsTask)
@@ -194,6 +197,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	var metaRepos []string
 	plugins := false
 	metaValues, metaErr := run("--meta-level", "1", "showNamed", "{"+depsTask+",repositories}")
+	if metaErr != nil && ctx.Err() != nil {
+		return nil, cancelled(ctx, metaErr)
+	}
 	if metaErr != nil && (version == "" || strings.HasPrefix(version, "1.0.")) {
 		// Mill 1.0.x fails to show the tasks a build header sets: read it,
 		// with $MILL_VERSION the version of the Mill that runs, as Mill
@@ -253,7 +259,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if len(p.Modules) > 0 || plugins || len(tool.Dependencies) > 0 {
 		// The credentials are asked for with jvmup export too, which keeps
 		// none: they are masked in Mill's output.
-		out, err := resolvedRepositories(ctx, dir, bin, log, metaErr == nil, metaRepos)
+		out, err := resolvedRepositories(ctx, dir, bin, version, log, metaErr == nil, metaRepos)
+		if err != nil && ctx.Err() != nil {
+			return nil, cancelled(ctx, err)
+		}
 		if err != nil {
 			p.Warnings = append(p.Warnings, "could not read the repositories Mill resolves with, so each module's repositories task is used: "+redact.Text(firstLine(err.Error())))
 			if files := repositoriesTaskOverrides(dir); len(files) > 0 {
@@ -376,6 +385,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
+// cancelled is the error of an export cancelled in the Mill run that
+// failed with err: no fallback runs and nothing becomes a warning. It names
+// the run (the first line of err) without Mill's output, which may hold a
+// credential the plugin had not reported yet (redact.Secret).
+func cancelled(ctx context.Context, err error) error {
+	return fmt.Errorf("%s: %w", firstLine(err.Error()), ctx.Err())
+}
+
 // propertyKeys are the properties of Mill's JVM the plugin writes: the
 // proxy settings (extract.ProxyKeys), and what coursier's proxy setup and
 // the JDK's proxy authentication also read from them: where settings.xml
@@ -405,9 +422,10 @@ func proxyProperties(values map[string]string) model.JVMProperties {
 // without a daemon: --no-daemon and its aliases.
 var daemonFree = []string{"--no-daemon", "-i", "--interactive", "--no-server"}
 
-// noDaemon is the flag that makes Mill 1.x run a command in dir without a
-// daemon, so that jvmup leaves none behind; a daemon the user already runs
-// is neither used nor stopped. It must be Mill's first argument: the
+// noDaemon is the flag that makes the Mill version that runs in dir run a
+// command without a daemon, so that jvmup leaves none behind; a daemon the
+// user already runs is neither used nor stopped. It must be Mill's first
+// argument: the
 // launchers (./mill, mill.bat) keep only a first one in front of the -D
 // they add, and Mill 1.0 reads it only there. Mill adds the build's
 // mill-opts after it and stops when they hold another of these flags
@@ -415,11 +433,19 @@ var daemonFree = []string{"--no-daemon", "-i", "--interactive", "--no-server"}
 // given", Mill 1.0.6 and 1.4.1), so a flag of the build's own is reused.
 // Each of them runs without a daemon alone, so one found in a place a
 // given Mill does not read does no harm.
-func noDaemon(dir string) string {
+//
+// When the version is not known (its probe failed and nothing pins it),
+// the flag is -i, which Mill 1.x reads as --no-daemon and Mill 0.x as
+// --no-server; Mill 0.x would read --no-daemon as a task and start its
+// server to run it.
+func noDaemon(dir, version string) string {
 	for _, opt := range millOpts(dir) {
 		if opt = strings.TrimSpace(opt); slices.Contains(daemonFree, opt) {
 			return opt
 		}
+	}
+	if version == "" {
+		return "-i"
 	}
 	return daemonFree[0]
 }
@@ -445,7 +471,7 @@ var hostOS = runtime.GOOS
 // starts its daemon anyway (checked), so on Windows those versions run with
 // their daemon. An unknown version gets the flag first.
 func taskArgs(dir, version string, args ...string) []string {
-	flag := noDaemon(dir)
+	flag := noDaemon(dir, version)
 	if hostOS != "windows" || version == "" {
 		return append([]string{flag, "--ticker", "false"}, args...)
 	}

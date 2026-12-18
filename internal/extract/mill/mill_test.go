@@ -437,7 +437,7 @@ func TestNoDaemonFlag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, tc.files)
-			if got := noDaemon(dir); got != tc.want {
+			if got := noDaemon(dir, "1.4.1"); got != tc.want {
 				t.Errorf("noDaemon = %q, want %q", got, tc.want)
 			}
 		})
@@ -459,7 +459,10 @@ func TestTaskArgs(t *testing.T) {
 		{"windows", "1.0.5", dir, "--ticker false -i resolve __"},
 		{"windows", "1.0.4-jvm", "", "--ticker false resolve __"},
 		{"windows", "1.0.0", dir, "--ticker false resolve __"},
-		{"windows", "", "", "--no-daemon --ticker false resolve __"},
+		// An unknown version gets -i, which Mill 0.x reads too (#83).
+		{"windows", "", "", "-i --ticker false resolve __"},
+		{"linux", "", "", "-i --ticker false resolve __"},
+		{"linux", "", dir, "-i --ticker false resolve __"},
 	} {
 		saved := hostOS
 		hostOS = tc.goos

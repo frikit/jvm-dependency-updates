@@ -1,15 +1,16 @@
 package mill
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
-	"time"
 )
 
 func TestMillCommand(t *testing.T) {
@@ -57,6 +58,15 @@ func TestMain(m *testing.M) {
 		}
 		os.WriteFile(os.Getenv("JVMUP_FAKE_MARKER"), nil, 0o600)
 		os.Exit(1)
+	case "tree":
+		// Mill's launcher with the JVM it starts: a child that runs on.
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), "JVMUP_FAKE_MILL=sleep")
+		if err := child.Start(); err != nil {
+			os.Exit(1)
+		}
+		os.WriteFile(os.Getenv("JVMUP_FAKE_PID"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+		child.Wait()
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	case "script":
@@ -91,5 +101,48 @@ func TestVersionProbeWithDaemonHoldingOutput(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("probeMillVersion hung on a held pipe")
+	}
+}
+
+// A cancelled run stops every process of the Mill command, not only the
+// launcher: the JVM the launcher starts would run on, holding the lock on
+// Mill's output folder, until its task ended (#83).
+func TestCancelStopsTheLaunchersChildren(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	t.Setenv("JVMUP_FAKE_MILL", "tree")
+	t.Setenv("JVMUP_FAKE_PID", pidFile)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runMill(ctx, t.TempDir(), os.Args[0], nil, "--no-daemon", "--ticker", "false", "resolve", "__")
+		done <- err
+	}()
+	pid := 0
+	for end := time.Now().Add(30 * time.Second); pid == 0; time.Sleep(20 * time.Millisecond) {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			pid, _ = strconv.Atoi(string(data))
+		}
+		if pid == 0 && time.Now().After(end) {
+			t.Fatal("the fake launcher started no child")
+		}
+	}
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			p.Kill()
+			p.Release()
+		}
+	})
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cancelled run succeeded")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("runMill did not return after the cancel")
+	}
+	if !processEnds(pid, 20*time.Second) {
+		t.Errorf("the launcher's child %d still runs after the cancel", pid)
 	}
 }

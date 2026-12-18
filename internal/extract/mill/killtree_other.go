@@ -1,0 +1,8 @@
+//go:build !unix && !windows
+
+package mill
+
+import "os/exec"
+
+// killTree leaves cmd as it is: a cancelled context kills the launcher only.
+func killTree(*exec.Cmd) {}

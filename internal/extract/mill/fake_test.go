@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -25,8 +27,8 @@ import (
 // showNamed __.mvnDeps and "meta" for the meta-build. A missing file makes
 // the call fail, writing "failed: <args>" on stderr; "launchfail-<name>"
 // makes it fail as a daemon that did not start; "stderr-<name>" is written
-// on stderr first (the plugin's name is "plugin"). Every call is appended to
-// the file "calls".
+// on stderr first (the plugin's name is "plugin"); "hang-<name>" makes the
+// call hang. Every call is appended to the file "calls".
 //
 // The run of jvmup's plugin (see fakePlugin) writes the file "plugin" to the
 // plugin's output file, or every module with Maven Central when there is none
@@ -42,8 +44,12 @@ func scriptedMill(args []string) int {
 		args = millBat(args)
 	}
 	// Mill reads the flag that runs it without a daemon after --ticker
-	// false too, and an old Mill on Windows gets none (see taskArgs); the
-	// answers are found with --no-daemon in front.
+	// false too, an old Mill on Windows gets none (see taskArgs), and a Mill
+	// of unknown version gets -i (see noDaemon); the answers are found with
+	// --no-daemon in front.
+	if len(args) > 2 && slices.Contains(daemonFree, args[0]) && args[1] == "--ticker" {
+		args = append([]string{"--no-daemon"}, args[1:]...)
+	}
 	if len(args) > 2 && args[0] == "--ticker" {
 		if slices.Contains(daemonFree, args[2]) {
 			args = append([]string{args[2], args[0], args[1]}, args[3:]...)
@@ -74,6 +80,9 @@ func scriptedMill(args []string) int {
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "stderr-"+name)); err == nil && name != "" {
 		os.Stderr.Write(data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hang-"+name)); err == nil && name != "" {
+		time.Sleep(5 * time.Minute)
 	}
 	if name == "plugin" {
 		return fakePlugin(dir)
@@ -370,6 +379,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 func TestExtractFallbacks(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
+		goos     string // hostOS; "" for the system the test runs on
 		answers  map[string]string
 		warnings []string
 		err      string
@@ -382,22 +392,37 @@ func TestExtractFallbacks(t *testing.T) {
 			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
 			modules:  1, calls: 5,
 		},
+		// Only a run that may start a daemon is run again when the daemon
+		// did not start: on Windows, Mill 1.0.4 runs with its daemon (see
+		// taskArgs).
 		{
 			name:    "daemon fails to start once",
-			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "", "resolve": "mvnDeps\n", "show": `{"mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "launchfail-show": "", "meta": `{}`},
+			goos:    "windows",
+			answers: map[string]string{"version": "Mill Build Tool version 1.0.4\n", "launchfail-resolve": "", "resolve": "mvnDeps\n", "show": `{"mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "launchfail-show": "", "meta": `{}`},
 			modules: 1, calls: 7,
 		},
 		{
 			name:     "daemon never starts for the listing",
-			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "always", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
+			goos:     "windows",
+			answers:  map[string]string{"version": "Mill Build Tool version 1.0.4\n", "launchfail-resolve": "always", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
 			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
 			modules:  1, calls: 6,
 		},
 		{
 			name:    "daemon never starts",
-			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "always", "launchfail-fallback": "always"},
+			goos:    "windows",
+			answers: map[string]string{"version": "Mill Build Tool version 1.0.4\n", "launchfail-resolve": "always", "launchfail-fallback": "always"},
 			err:     "mill showNamed __.mvnDeps: exit status 1\njava.lang.Exception: server launch failed",
 			calls:   5,
+		},
+		// A run without a daemon starts none, so the message is not a
+		// daemon of its own that did not start: it is not run again.
+		{
+			name:     "no retry without a daemon",
+			goos:     "linux",
+			answers:  map[string]string{"version": "Mill Build Tool version 1.4.1\n", "launchfail-resolve": "", "fallback": `{"core.mvnDeps":["org.slf4j:slf4j-api:2.0.9"]}`, "meta": `{}`},
+			warnings: []string{"Mill task listing failed, exporting mvnDeps only: mill resolve __: exit status 1"},
+			modules:  1, calls: 5,
 		},
 		{
 			name:    "listing and fallback fail",
@@ -427,6 +452,11 @@ func TestExtractFallbacks(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.goos != "" {
+				saved := hostOS
+				hostOS = tc.goos
+				t.Cleanup(func() { hostOS = saved })
+			}
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"build.mill": "package build\n"})
 			bin, calls := scripted(t, tc.answers)
@@ -619,5 +649,86 @@ func TestExtractThroughMillBat(t *testing.T) {
 				t.Errorf("no call %q in %q", tc.show, callsOf(t, calls))
 			}
 		})
+	}
+}
+
+// An export cancelled in any of its Mill runs fails with that run's error:
+// none is turned into a warning or a fallback, and no later run starts
+// (#83).
+func TestExtractCancelled(t *testing.T) {
+	for _, tc := range []struct{ stage, call string }{
+		{"resolve", "resolve __"},
+		{"show", "showNamed {"},
+		{"meta", "--meta-level 1"},
+		{"plugin", "--import"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+			bin, calls := scripted(t, map[string]string{
+				"version": "Mill Build Tool version 1.4.1\n", "resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`,
+				"hang-" + tc.stage: "",
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := Extractor{}.Extract(ctx, dir, extract.Options{Command: bin})
+				done <- err
+			}()
+			for end := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				data, _ := os.ReadFile(calls)
+				if strings.Contains(string(data), tc.call) {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatalf("no call %q: %q", tc.call, data)
+				}
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("a cancelled export succeeded")
+				}
+				// It names the cancelled run, without Mill's output.
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), tc.call) || strings.Contains(err.Error(), "\n") {
+					t.Errorf("error %q", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("Extract did not return after the cancel")
+			}
+			if got := callsOf(t, calls); !strings.Contains(got[len(got)-1], tc.call) {
+				t.Errorf("calls after the cancelled one: %q", got)
+			}
+		})
+	}
+}
+
+// A Mill of unknown version (the probe fails, nothing pins one) runs every
+// command with -i, the plugin's run included: Mill 0.x reads --no-daemon as
+// a task and starts its server to run it (#83).
+func TestUnknownVersionRunsWithI(t *testing.T) {
+	saved := hostOS
+	hostOS = "linux"
+	t.Cleanup(func() { hostOS = saved })
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"build.mill": "package build\n"})
+	bin, calls := scripted(t, map[string]string{"resolve": resolved, "show": shown, "meta": `{}`})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ToolVersion != "" {
+		t.Errorf("tool version %q", p.ToolVersion)
+	}
+	got := callsOf(t, calls)
+	if len(got) != 5 || !strings.HasPrefix(got[4], "-i --ticker false --import mvn:jvmup:jvmup-mill:") {
+		t.Errorf("calls %q", got)
+	}
+	for _, c := range got {
+		if !strings.HasPrefix(c, "-i ") {
+			t.Errorf("call %q without -i first", c)
+		}
 	}
 }
