@@ -130,6 +130,10 @@ type Client struct {
 	// held404 and heldReads are what repositories answered requests
 	// without credentials held for a challenge (heldAnswered).
 	held404, heldReads sync.Map
+	// rjeMissed holds, per repository and status, the warning for an
+	// answer rules_jvm_external's maven resolver takes as not found
+	// (rjeNotFound).
+	rjeMissed sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
@@ -1134,6 +1138,10 @@ func (c *Client) Warnings() []string {
 		if _, read := c.heldReads.Load(k); !read {
 			met = append(met, v.(string))
 		}
+		return true
+	})
+	c.rjeMissed.Range(func(_, v any) bool {
+		met = append(met, v.(string))
 		return true
 	})
 	slices.Sort(met)
@@ -2596,8 +2604,42 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
+		if c.rjeNotFound(repo, resp.StatusCode, hint) {
+			return nil, nil
+		}
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode) + hint}
 	}
+}
+
+// rjeNotFound reports whether the build takes status, the answer of
+// repository repo with hint, as "not found" where jvmup would report it,
+// and then keeps a warning, once per repository and status: the
+// HttpDownloader of rules_jvm_external's maven resolver from 7.1 takes any
+// answer outside 200 to 299 that it does not ask again (500, 502, 503 and
+// 504), the last 3xx of a redirect chain, a 401 and a 403 too, as a file
+// that is not there (HttpDownloader.get returns none, and
+// HttpDownloaderTransporter.classify makes that ERROR_NOT_FOUND), so its
+// resolver moves on to the next repository and leaves the file out of the
+// lock file (from the sources of 7.1 to 7.3; Bazel is not run here). A
+// repository that installs with different resolvers share keeps the status
+// (#181).
+func (c *Client) rjeNotFound(repo model.Repository, status int, hint string) bool {
+	if c.opts.Tool != "bazel" || !c.wire.jdkClient || status >= 200 && status < 300 {
+		return false
+	}
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return false
+	}
+	if c.opts.Build != nil && c.opts.Build.BazelResolvers[repo.ID] == model.BazelMixedResolvers {
+		return false
+	}
+	type key struct {
+		repo   repoID
+		status int
+	}
+	c.rjeMissed.LoadOrStore(key{repoKey(repo), status}, fmt.Sprintf("repository %s answered HTTP %d%s, which rules_jvm_external's maven resolver takes as not found: it moves on to the next repository, and what this one holds is missing from the lock file too, as from jvmup's report", repo.ID, status, hint))
+	return true
 }
 
 func decode(r io.Reader) ([]string, error) {
@@ -2688,6 +2730,9 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, nil
 	case http.StatusOK:
 	default:
+		if c.rjeNotFound(repo, resp.StatusCode, hint) {
+			return nil, nil
+		}
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

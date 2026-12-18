@@ -3,6 +3,7 @@ package metadata
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -174,8 +175,10 @@ func TestBazelNetrc(t *testing.T) {
 			if sent := strings.Join(got, ","); sent != tc.want {
 				t.Errorf("sent %q, want %q (err %v)", sent, tc.want, err)
 			}
-			if tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
-				t.Errorf("error %v, want %q", err, tc.err)
+			// rules_jvm_external's maven resolver from 7.1 takes a 401 as
+			// "not found", with a warning (#181).
+			if text := fmt.Sprint(err) + "\n" + strings.Join(c.Warnings(), "\n"); tc.err != "" && !strings.Contains(text, tc.err) {
+				t.Errorf("error %v, warnings %q, want %q", err, c.Warnings(), tc.err)
 			}
 			if err != nil && (strings.Contains(err.Error(), "np") || strings.Contains(err.Error(), "secret")) {
 				t.Errorf("error shows the password: %v", err)

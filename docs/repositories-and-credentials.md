@@ -2311,7 +2311,8 @@ apart from a Kotlin script's: it follows it for both.
 
 rules_jvm_external's `HttpDownloader` takes the 3xx it gets after its
 redirects, as any answer other than a 2xx, as a file that is not there,
-and goes on to the next repository; jvmup reports the status (`HTTP 302`).
+and goes on to the next repository; so does jvmup, with a warning (see
+[the maven resolver's retries](#retries)).
 
 Maven's native transport also reads which redirects it follows at all,
 each option for all repositories or, with `.<id>` added, for one, which
@@ -4337,10 +4338,18 @@ of the build (an unknown one is taken as the latest):
   its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
-  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3). jvmup asks the
-  other repositories too, but keeps the failure: the row names that
-  repository under `failedRepositories`, or, when no repository answers,
-  carries the error, rather than call the dependency missing.
+  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3): a 401 or a 403
+  (it logs "Authentication failed for <host>. Results from this host
+  will be missing from the generated lock file."), the 3xx after its
+  last redirect, a 429 or any other status but the 5xx above. jvmup
+  takes such an answer as "not found" too, so what only that repository
+  holds is missing from the report as from the lock file, and warns once
+  per repository and status (from the sources; Bazel is not run here). A
+  repository that installs with different resolvers share keeps the
+  status. jvmup keeps a refused connection, and a 5xx it stopped asking,
+  as a failure: the row names that repository under
+  `failedRepositories`, or, when no repository answers, carries the
+  error.
 * The maven resolver before 7.1 (6.1 to 7.0) reads through maven-resolver
   1.9's native transport, which jvmup follows as Maven 3.9's below, with
   the retry options of the pin's JVM (`JAVA_TOOL_OPTIONS` and

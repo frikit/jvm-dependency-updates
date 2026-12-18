@@ -42,7 +42,8 @@ func TestJDKClientRedirects(t *testing.T) {
 		{"JeKa, 5 redirects", jeka(nil), 5, 5, "HTTP 302"},
 		{"JeKa, the limit from jeka.cmd._append", jeka(&model.BuildConfig{AppendedProperties: model.JVMProperties{jdkRetryLimit: "8"}}), 6, 7, ""},
 		{"JeKa's Ivy engine", func() Options { o := jeka(nil); o.JekaEngine = "ivy"; return o }(), 5, 6, ""},
-		{"rules_jvm_external 7.3", bazel("7.3"), 5, 5, "HTTP 302"},
+		// The last 3xx is "not found" to rules_jvm_external (#181).
+		{"rules_jvm_external 7.3", bazel("7.3"), 5, 5, ""},
 		{"rules_jvm_external 7.1", bazel("7.1"), 4, 5, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,5 +175,69 @@ func TestResolverToolRedirects(t *testing.T) {
 		if tc.err != (err != nil) || tc.err && !strings.Contains(err.Error(), "too many redirects") {
 			t.Errorf("%s %q, %d redirects: error %v", tc.tool, tc.client, tc.hops, err)
 		}
+	}
+}
+
+// The HttpDownloader of rules_jvm_external's maven resolver from 7.1 takes
+// any answer outside 2xx that it does not ask again as "not found" and
+// moves on to the next repository: a 401, a 403, the last 3xx; jvmup does
+// the same and warns once per repository and status. A 5xx it asks again
+// stays an error, as before 7.1 and for a repository installs with
+// different resolvers share (from the sources of 7.1 to 7.3) (#181).
+func TestRJEOtherStatusNotFound(t *testing.T) {
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	clearProxyEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch status := strings.Split(r.URL.Path, "/")[1]; status {
+		case "401":
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "redirect":
+			http.Redirect(w, r, "/redirect"+r.URL.Path, http.StatusFound)
+		default:
+			n := 0
+			fmt.Sscan(status, &n)
+			w.WriteHeader(n)
+		}
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name, rje, path string
+		mixed           bool
+		err             string
+	}{
+		{name: "401", rje: "7.3", path: "401"},
+		{name: "403", rje: "7.1", path: "403"},
+		{name: "418", rje: "7.2", path: "418"},
+		{name: "the last 3xx", rje: "7.3", path: "redirect"},
+		{name: "503", rje: "7.3", path: "503", err: "HTTP 503"},
+		{name: "before 7.1", rje: "7.0", path: "403", err: "HTTP 403"},
+		{name: "a repository of mixed resolvers", rje: "7.3", path: "403", mixed: true, err: "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			build := &model.BuildConfig{RulesJVMExternal: tc.rje}
+			if tc.mixed {
+				build.BazelResolvers = map[string]string{"corp": model.BazelMixedResolvers}
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: build})
+			repo := model.Repository{ID: "corp", URL: srv.URL + "/" + tc.path + "/m2/"}
+			for _, a := range []string{"a", "b"} {
+				vs, err := c.Versions(t.Context(), repo, "g", a)
+				if tc.err == "" && (err != nil || vs != nil) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+					t.Errorf("versions %q, error %v; want %q", vs, err, tc.err)
+				}
+			}
+			var warned []string
+			for _, w := range c.Warnings() {
+				if strings.Contains(w, "rules_jvm_external's maven resolver takes as not found") {
+					warned = append(warned, w)
+				}
+			}
+			if len(warned) != 0 == (tc.err != "") || len(warned) > 1 || len(warned) == 1 && !strings.HasPrefix(warned[0], "repository corp answered HTTP ") {
+				t.Errorf("warnings %q", c.Warnings())
+			}
+		})
 	}
 }

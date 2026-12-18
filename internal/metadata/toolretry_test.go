@@ -189,7 +189,8 @@ func TestBazelResolverRetries(t *testing.T) {
 		{"503, then the answer", "maven", "7.2", "", n("503", 3), 4, []time.Duration{500 * ms, s, 1500 * ms}, ""},
 		{"503 without end", "maven", "7.2", "", n("503", 12), 8, []time.Duration{500 * ms, s, 1500 * ms, 2 * s, 2500 * ms, 3 * s, 3500 * ms},
 			"HTTP 503 (jvmup stops retrying after 15s; rules_jvm_external 7.2's maven resolver would wait longer)"},
-		{"429 is the answer", "maven", "7.2", "", []string{"429"}, 1, nil, "HTTP 429"},
+		// Not asked again, and "not found" (#181).
+		{"429 is the answer", "maven", "7.2", "", []string{"429"}, 1, nil, ""},
 		{"unknown version: the latest", "maven", "", "", []string{"502", "504", "500"}, 4, []time.Duration{500 * ms, s, 1500 * ms}, ""},
 		{"closed: 4 attempts, each sent twice", "maven", "7.2", "", n("close", 10), 8, []time.Duration{500 * ms, s, 1500 * ms},
 			"(after 4 attempts, as rules_jvm_external 7.2's maven resolver makes)"},
