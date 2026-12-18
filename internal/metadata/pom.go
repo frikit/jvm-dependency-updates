@@ -663,12 +663,11 @@ func jvmKeeps(name string) bool {
 // mavenPOMProperties are the system properties a Maven build's JVM has,
 // as far as jvmup knows them, that Maven fills a dependency POM's
 // placeholders from (safePOMProperty): those of the JVM that ran (opts.Build,
-// from mvn -v), then the -D options of JAVA_TOOL_OPTIONS, .mvn/jvm.config
-// and MAVEN_OPTS, then those of .mvn/maven.config and MAVEN_ARGS, which
-// Maven makes system properties too (a later one winning). The JVM keeps
-// its own java.version, java.vendor and the specification and class
-// versions over a -D option it starts with (jvmKeeps). nil when the build
-// is not a Maven build.
+// from mvn -v), then the -D options the JVM starts with (mavenStartProperties),
+// then those of .mvn/maven.config and MAVEN_ARGS, which Maven makes system
+// properties too (a later one winning). The JVM keeps its own java.version,
+// java.vendor and the specification and class versions over a -D option it
+// starts with (jvmKeeps). nil when the build is not a Maven build.
 func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	if opts.Tool != "maven" {
 		return nil
@@ -677,7 +676,7 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	if opts.Build != nil {
 		maps.Copy(props, opts.Build.MavenSystemProperties)
 	}
-	for k, p := range mavenJVMProperties(opts.ProjectDir, env) {
+	for k, p := range mavenStartProperties(opts, env) {
 		if !jvmKeeps(k) {
 			props[k] = p.value
 		}
@@ -687,27 +686,40 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	return props
 }
 
+// mavenStartProperties are the -D options Maven's JVM starts with, a later
+// one winning: JAVA_TOOL_OPTIONS, which HotSpot reads first; JDK_JAVA_OPTIONS,
+// which the java launcher of Java 9 and later puts before the command line;
+// the command line, .mvn/jvm.config then MAVEN_OPTS; and _JAVA_OPTIONS,
+// which HotSpot applies after it (checked with Maven 3.10.3 on JDK 21, #155).
+// JDK_JAVA_OPTIONS is left out when Maven ran on Java 8, whose launcher does
+// not read it.
+func mavenStartProperties(opts Options, env mavenEnv) map[string]jvmProperty {
+	props := map[string]jvmProperty{}
+	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
+	if opts.Build == nil || !strings.HasPrefix(opts.Build.MavenSystemProperties["java.version"], "1.") {
+		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
+	}
+	addJVMProperties(props, jvmArgs(jvmConfigText(opts.ProjectDir, env)), ".mvn/jvm.config")
+	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
+	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
+	return props
+}
+
 // mavenPOMDefines returns the names of the -D options of a Maven build:
-// defined those of its JVM options (JAVA_TOOL_OPTIONS, .mvn/jvm.config,
-// MAVEN_OPTS, and JDK_JAVA_OPTIONS and _JAVA_OPTIONS, which the java
-// launcher and HotSpot add), .mvn/maven.config and MAVEN_ARGS, user those
-// of the last two, which Maven keeps as user properties. Maven 3.8.5 and 3.8.6 let a
-// user property win over a dependency POM's property of that name
-// (MNG-7563), and Maven before 3.10 lets any -D option win over the
-// unprefixed ${version} and its like (checked with 3.8.5, 3.8.6, 3.8.7,
-// 3.9.16, 3.10.3 and 4.0.0-rc-7). Only the names are kept: resolve leaves
-// such a reference unresolved when jvmup does not take the value. nil
-// when the build is not a Maven build.
+// defined those its JVM starts with (mavenStartProperties), .mvn/maven.config
+// and MAVEN_ARGS, user those of the last two, which Maven keeps as user
+// properties. Maven 3.8.5 and 3.8.6 let a user property win over a
+// dependency POM's property of that name (MNG-7563), and Maven before 3.10
+// lets any -D option win over the unprefixed ${version} and its like
+// (checked with 3.8.5, 3.8.6, 3.8.7, 3.9.16, 3.10.3 and 4.0.0-rc-7). Only
+// the names are kept: resolve leaves such a reference unresolved when jvmup
+// does not take the value. nil when the build is not a Maven build.
 func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool) {
 	if opts.Tool != "maven" {
 		return nil, nil
 	}
 	defined, user = map[string]bool{}, map[string]bool{}
-	jvm := mavenJVMProperties(opts.ProjectDir, env)
-	for _, name := range []string{"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
-		addJVMProperties(jvm, jvmArgs(env.getenv(name)), name)
-	}
-	for k := range jvm {
+	for k := range mavenStartProperties(opts, env) {
 		defined[k] = true
 	}
 	for k := range defines(mavenProfileArgs(opts.ProjectDir, env)) {
