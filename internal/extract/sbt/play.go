@@ -3,6 +3,7 @@ package sbt
 import (
 	"cmp"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -736,7 +737,11 @@ func indentedEnd(s string, start, indent int) int {
 
 // anonymousHead matches the head of an anonymous class before its '{':
 // new Base with Other.
-var anonymousHead = regexp.MustCompile(`\bnew\s+[A-Za-z_][^=;{}]*$`)
+var anonymousHead = regexp.MustCompile(`(?s)^.*(\bnew\s+[A-Za-z_][^;{}]*)$`)
+
+// anonymousColon matches the head of a Scala 3 anonymous class with an
+// indented body: new Base:
+var anonymousColon = regexp.MustCompile(`(?m)\bnew\s+[A-Za-z_][^\n;{}]*:[ \t]*\r?$`)
 
 // extendsWord and derivesWord match the keywords that start and end the
 // parents of a template.
@@ -805,12 +810,31 @@ func (b *playBlock) setParents() {
 	}
 }
 
+// depth0 returns s without what its brackets hold.
+func depth0(s string) string {
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		default:
+			if depth == 0 {
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String()
+}
+
 // anonymous returns the block of an anonymous class whose head head (new A
 // with B) starts at offset at and whose body starts at start; ok is false
 // for a head that is no such class (Seq(new A(1), x.map {).
 func anonymous(head string, at, start int) (playBlock, bool) {
 	parents, ok := parentsOf(head, len("new"))
-	if !ok || strings.Contains(head, ",") || selection.MatchString(head) {
+	if !ok || strings.Contains(depth0(head), ",") || selection.MatchString(head) {
 		return playBlock{}, false
 	}
 	return playBlock{start: start, end: start, kind: 'b', head: head, at: at, parents: parents}, true
@@ -834,8 +858,8 @@ func playBlocks(s string, scala3 bool) []playBlock {
 				}
 				b.head = strings.TrimRight(b.head, " \t\r\n")
 				b.setParents()
-			} else if m := anonymousHead.FindStringIndex(s[from:i]); m != nil {
-				if a, ok := anonymous(strings.TrimSpace(s[from+m[0]:i]), from+m[0], i); ok {
+			} else if m := anonymousHead.FindStringSubmatchIndex(s[from:i]); m != nil {
+				if a, ok := anonymous(strings.TrimSpace(s[from+m[2]:i]), from+m[2], i); ok {
 					b.head, b.at, b.parents = a.head, a.at, a.parents
 				}
 			}
@@ -861,7 +885,13 @@ func playBlocks(s string, scala3 bool) []playBlock {
 	if !scala3 {
 		// Scala 2 has no indented bodies: a deeper-indented line after a
 		// definition's '=' is a statement of its own.
-		return parented(append(blocks, bodiless(s, blocks)...))
+		return parented(append(blocks, bodiless(s, blocks, false)...))
+	}
+	for _, m := range anonymousColon.FindAllStringIndex(s, -1) {
+		if a, ok := anonymous(strings.TrimSpace(s[m[0]:m[1]]), m[0], m[1]); ok {
+			a.end = indentedEnd(s, m[1], lineIndent(s, m[0]))
+			blocks = append(blocks, a)
+		}
 	}
 	for _, m := range indentedTemplate.FindAllStringSubmatchIndex(s, -1) {
 		b := playBlock{start: m[1], end: indentedEnd(s, m[1], m[3]-m[2]), name: s[m[6]:m[7]], kind: 't', head: strings.TrimSpace(s[m[4]:m[1]]), at: m[4]}
@@ -878,18 +908,19 @@ func playBlocks(s string, scala3 bool) []playBlock {
 			blocks = append(blocks, playBlock{start: m[1], end: end, kind: 'b'})
 		}
 	}
-	return parented(append(blocks, bodiless(s, blocks)...))
+	return parented(append(blocks, bodiless(s, blocks, true)...))
 }
 
 // templateWord matches the keyword and the name of an object, class or
 // trait.
 var templateWord = regexp.MustCompile(`\b(object|class|trait)\s+([A-Za-z_][A-Za-z0-9_]*)`)
 
-// headGoesOn matches a line that goes on with a template's head, and
-// headOpen a line whose head goes on in the next.
+// headGoesOn matches a line that goes on with a template's head (extends,
+// with, or the rest of a path: .pins.Base), and headOpen a line whose head
+// goes on in the next.
 var (
-	headGoesOn = regexp.MustCompile(`^(?:extends|with|derives)\b`)
-	headOpen   = regexp.MustCompile(`(?:\b(?:extends|with)|,)\s*$`)
+	headGoesOn = regexp.MustCompile(`^(?:(?:extends|with|derives)\b|\.)`)
+	headOpen   = regexp.MustCompile(`(?:\b(?:extends|with)|[,.])\s*$`)
 )
 
 // headEnd returns the end of the head of a template whose name ends at
@@ -923,8 +954,10 @@ func headEnd(s string, i int) int {
 // (object Deps extends Base, case class C(a: Int)), which none of blocks
 // is: each a block that holds nothing, at its keyword. It sets the head of
 // a body in braces that templateHead does not read (one with '=':
-// extends Base(flag = true)) in blocks.
-func bodiless(s string, blocks []playBlock) []playBlock {
+// extends Base(flag = true)) in blocks; with scala3 also a Scala 3
+// indented body whose head indentedTemplate does not read (with '=', or on
+// two lines: object Deps, then extends Base:).
+func bodiless(s string, blocks []playBlock, scala3 bool) []playBlock {
 	var out []playBlock
 	for _, m := range templateWord.FindAllStringSubmatchIndex(s, -1) {
 		if slices.ContainsFunc(blocks, func(b playBlock) bool { return b.head != "" && b.at == m[0] }) {
@@ -945,7 +978,11 @@ func bodiless(s string, blocks []playBlock) []playBlock {
 			continue
 		}
 		if strings.HasSuffix(head, ":") {
-			// A Scala 3 body whose head jvmup does not read.
+			if scala3 {
+				b.start, b.end = end, indentedEnd(s, end, lineIndent(s, m[0]))
+				b.setParents()
+				out = append(out, b)
+			}
 			continue
 		}
 		b.setParents()
@@ -1396,6 +1433,11 @@ type playSrc struct {
 	objectBlocks map[string][]playTpl
 	declared     map[playTpl]map[string]bool
 	bases        map[playTpl]*playBases
+	// params are the parameters of each class that are no members (class
+	// K(v: String)): they bind in its body only. pending are the templates
+	// whose ancestors were asked for while being read (ancestors).
+	params  map[playTpl]map[string]bool
+	pending map[playTpl]bool
 	// refs are where the sources name a constant (references).
 	refs []playRef
 }
@@ -1418,6 +1460,69 @@ var autoPluginMembers = []string{
 	"allRequirements", "buildSettings", "derivedProjects", "empty", "extraProjects", "globalSettings",
 	"isAlwaysEnabled", "isRoot", "label", "noTrigger", "projectConfigurations", "projectSettings",
 	"requires", "toString", "trigger",
+}
+
+// param matches a parameter of a class: its modifiers, val or var, and its
+// name.
+var param = regexp.MustCompile(`^\s*(?:@[A-Za-z_][A-Za-z0-9_.]*\s+)*((?:(?:override|private|protected|final|implicit|using|erased|inline|lazy)(?:\[[^\]]*\])?\s+)*)(?:(val|var)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:`)
+
+// headParams returns the parameters of the template whose head is head
+// (class K(val a: Int, b: Int) extends ...): those that are members (val
+// or var, and those of a case class's first list) and the others.
+func headParams(head string, caseClass bool) (members, plain []string) {
+	if m := extendsWord.FindStringIndex(head); m != nil {
+		head = head[:m[0]]
+	}
+	list, depth, start := 0, 0, 0
+	for i := 0; i < len(head); i++ {
+		switch head[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case '(':
+			if depth++; depth == 1 {
+				start = i + 1
+			}
+		case ')':
+			if depth--; depth != 0 {
+				continue
+			}
+			var parts []string
+			d, from := 0, start
+			for j := start; j <= i; j++ {
+				switch head[j] {
+				case '(', '[':
+					d++
+				case ']':
+					d--
+				case ')':
+					if d--; d < 0 {
+						parts = append(parts, head[from:j])
+					}
+				case ',':
+					if d == 0 {
+						parts = append(parts, head[from:j])
+						from = j + 1
+					}
+				}
+			}
+			for _, p := range parts {
+				m := param.FindStringSubmatch(p)
+				if m == nil {
+					continue
+				}
+				given := strings.Contains(m[1], "implicit") || strings.Contains(m[1], "using")
+				if m[2] != "" || caseClass && list == 0 && !given {
+					members = append(members, m[3])
+				} else {
+					plain = append(plain, m[3])
+				}
+			}
+			list++
+		}
+	}
+	return members, plain
 }
 
 // declaration matches a val, var or def and its name, with or without a
@@ -1443,6 +1548,13 @@ func (s *playSrc) index() {
 	s.packages, s.objects, s.refs = map[string]bool{}, map[string][]int{}, nil
 	s.clauses, s.quals = map[[2]int][][]string{}, map[[2]int][]string{}
 	s.types, s.objectBlocks, s.declared, s.bases = map[string][]playTpl{}, map[string][]playTpl{}, map[playTpl]map[string]bool{}, map[playTpl]*playBases{}
+	s.params, s.pending = map[playTpl]map[string]bool{}, map[playTpl]bool{}
+	mark := func(m map[playTpl]map[string]bool, t playTpl, name string) {
+		if m[t] == nil {
+			m[t] = map[string]bool{}
+		}
+		m[t][name] = true
+	}
 	for i := range s.files {
 		f := &s.files[i]
 		for b, k := range f.blocks {
@@ -1461,16 +1573,32 @@ func (s *playSrc) index() {
 				s.types[p] = append(s.types[p], playTpl{i, b})
 			}
 		}
+		// A template's parameters: a val or var one (and those of a case
+		// class) a member, others names of its body.
+		var heads [][2]int
+		for b, k := range f.blocks {
+			if k.head == "" || k.kind == 'b' {
+				continue
+			}
+			heads = append(heads, [2]int{k.at, k.at + len(k.head)})
+			caseClass := strings.HasSuffix(strings.TrimRight(f.mask[:k.at], " \t\r\n"), "case")
+			members, plain := headParams(k.head, caseClass)
+			for _, n := range members {
+				mark(s.declared, playTpl{i, b}, n)
+			}
+			for _, n := range plain {
+				mark(s.params, playTpl{i, b}, n)
+			}
+		}
 		for _, m := range declaration.FindAllStringSubmatchIndex(f.mask, -1) {
-			// Not a parameter: class K(val x: Int).
+			// Not a parameter: class K(private val x: Int).
+			if slices.ContainsFunc(heads, func(h [2]int) bool { return h[0] <= m[0] && m[0] < h[1] }) {
+				continue
+			}
 			if j := strings.TrimRight(f.mask[:m[0]], " \t\r\n"); strings.HasSuffix(j, "(") || strings.HasSuffix(j, ",") {
 				continue
 			}
-			t := playTpl{i, f.blockAt(m[0])}
-			if s.declared[t] == nil {
-				s.declared[t] = map[string]bool{}
-			}
-			s.declared[t][f.mask[m[2]:m[3]]] = true
+			mark(s.declared, playTpl{i, f.blockAt(m[0])}, f.mask[m[2]:m[3]])
 		}
 		for n := range f.pkg {
 			s.packages[strings.Join(f.pkg[:n+1], ".")] = true
@@ -1660,6 +1788,10 @@ func (s *playSrc) parentAt(f, at int, path []string) (tpls []playTpl, autoPlugin
 	file := &s.files[f]
 	n := len(file.imports)
 	name := path[len(path)-1]
+	if path[0] == "_root_" && len(path) < 2 {
+		// No class: extends _root_ {
+		return nil, false, false
+	}
 	if path[0] == "_root_" || len(path) > 1 {
 		if path[0] == "_root_" {
 			tpls, ok = of([][]string{path[1 : len(path)-1]}, name)
@@ -1768,11 +1900,25 @@ func (s *playSrc) ancestors(f, b int) playBases {
 	key := playTpl{f, b}
 	if a, ok := s.bases[key]; ok {
 		if a == nil {
-			// A cycle, which Scala refuses.
-			return playBases{open: true}
+			// Being read: binding a parent's name asked for it (import
+			// Versions._ before object Versions extends BaseVersions, whose
+			// members do not bind that name), or a cycle, which Scala
+			// refuses. What is read on the way is not kept.
+			s.pending[key] = true
+			return playBases{}
 		}
 		return *a
 	}
+	outer := s.pending
+	s.pending = map[playTpl]bool{}
+	defer func() {
+		delete(s.pending, key)
+		if len(s.pending) > 0 {
+			delete(s.bases, key)
+		}
+		maps.Copy(outer, s.pending)
+		s.pending = outer
+	}()
 	s.bases[key] = nil
 	k := s.files[f].blocks[b]
 	out := playBases{open: k.unread}
@@ -1818,18 +1964,36 @@ func (s *playSrc) declares(t playTpl, name string) bool {
 // followed: Scala calls the override.
 func (s *playSrc) inherited(f, b int, name string) (cands []playCand, bound, open bool) {
 	a := s.ancestors(f, b)
+	// others are the templates that declare the name without a val or def
+	// jvmup follows (a val parameter, an abstract member).
+	var others []playTpl
 	for _, t := range a.tpls {
 		if !s.declares(t, name) {
 			continue
 		}
 		bound = true
+		found := false
 		for _, i := range s.byName[name] {
 			if d := s.defs[i]; d.file == t.f && d.block == t.b {
+				found = true
 				if s.overridden(f, b, t, d.expr) {
 					return nil, true, a.open
 				}
 				cands = append(cands, playCand{def: i})
 			}
+		}
+		if !found {
+			others = append(others, t)
+		}
+	}
+	// One of a class that extends the def's overrides it:
+	// class Pinned(override val pekko: String) extends Base.
+	for _, c := range cands {
+		d := s.defs[c.def]
+		if slices.ContainsFunc(others, func(u playTpl) bool {
+			return slices.Contains(s.ancestors(u.f, u.b).tpls, playTpl{d.file, d.block})
+		}) {
+			return nil, true, a.open
 		}
 	}
 	if a.autoPlugin && slices.Contains(autoPluginMembers, name) {
@@ -1930,8 +2094,8 @@ func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
 				}
 			}
 		}
-		if !defined && s.declared[playTpl{f, blk}][name] {
-			// Abstract, or with parameters.
+		if !defined && (s.declared[playTpl{f, blk}][name] || s.params[playTpl{f, blk}][name]) {
+			// Abstract, with parameters, or a parameter of the class.
 			b.bound, defined = true, true
 		}
 		if defined {

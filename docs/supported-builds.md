@@ -163,7 +163,13 @@ and 2.1.1):
   `pekko`, also through the classes and traits `Base` extends. A parent is
   named as Scala binds a name (with arguments, type arguments, on the
   next line, named arguments, or Scala 3's commas: `extends K(1) with B`,
-  `extends A, B`). An inherited member binds before an import of the body
+  `extends A, B`; a path may go on in the next line: `extends _root_`,
+  then `.pins.Base`), in braces or a Scala 3 indented body (its head on
+  two lines too), and an anonymous class (`new Base(flag = true) { ... }`,
+  Scala 3 `new Base:`) is one as well. A `val` or `var` parameter of a
+  class (`class Pinned(override val pekko: String)`) is one of its
+  members, which jvmup does not follow; another parameter binds only in
+  the class's body. An inherited member binds before an import of the body
   or around it and a member of the package in another file. A definition
   of a scope around it in the same file Scala 3 refuses as ambiguous, but
   for a top-level one of a `.scala` file, where the inherited member binds

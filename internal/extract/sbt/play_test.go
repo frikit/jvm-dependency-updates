@@ -1493,7 +1493,32 @@ func TestMarkPlayInherited(t *testing.T) {
 			"object Versions { val pekko = " + play + " }",
 			"x += " + decl("Versions.pekko"),
 		}, owner, ""},
+		// A head that goes on with the rest of a path (sbt 1.11.7 and 2.1.1
+		// compile it); a bare _root_ names no class.
+		{"_root_ and the path on the next line", []string{"object Deps extends _root_\n  .pins.Base", "package pins\ntrait Base { val pekko = " + play + " }", "x += " + decl("Deps.pekko")}, owner, owner},
+		{"a package and its class on the next line", []string{"object Deps extends pins\n  .Base", "package pins\ntrait Base { val pekko = " + play + " }", "x += " + decl("Deps.pekko")}, owner, owner},
+		{"a bare _root_", []string{other, "object Deps extends _root_ { val x = 1 }\nobject Deps2 extends _root_\nimport Other._\nobject Deps3 extends _root_ { val all = Seq(" + decl("pekko") + ") }", "x += " + decl("Deps.pekko")}, "", ""},
+		// A val or var parameter is a member of its class; another binds in
+		// its body only (sbt 1.11.7 and 2.1.1).
+		{"a val parameter overrides an inherited val", []string{
+			"object Deps extends Pinned(\"1.0.3\")\n" + base(play) + "\nclass Pinned(override val pekko: String) extends Base",
+			"x += " + decl("Deps.pekko"),
+		}, "", ""},
+		{"a val that implements an abstract member", []string{"object Deps extends B\ntrait A { def pekko: String }\ntrait B extends A { val pekko = " + play + " }", "x += " + decl("Deps.pekko")}, owner, owner},
+		{"an inherited val parameter before a wildcard import around", []string{other + "\nclass K(val pekko: String)", "import Other._\nobject Deps extends K(\"1.0.3\") { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"a private val parameter is not the enclosing object's", []string{"object Outer {\n  class K(private val pekko: String)\n  import Other._\n  val all = Seq(" + decl("pekko") + ")\n}\n" + other}, owner, owner},
+		{"a parameter binds in the class's body", []string{"object Outer {\n  val v = " + play + "\n  class K(v: String) { val pekko = v }\n  object Deps extends K(\"1.0.2\")\n}", "x += " + decl("Outer.Deps.pekko")}, "", ""},
+		// The import of an object binds the name of its parent first.
+		{"a wildcard of the object before its own head", []string{
+			"package build\ntrait BaseVersions { val pekko = " + play + " }",
+			"package build\nimport Versions._\nobject Versions extends BaseVersions\nobject Deps { val all = Seq(" + decl("pekko") + ") }",
+		}, owner, owner},
+		{"an anonymous class with named arguments", []string{other, "import Other._\nval x = new com.example.lib.Base(flag = true) { val all = Seq(" + decl("pekko") + ") }"}, "", ""},
+		{"the last new before the body", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nval x = Seq(new Object, new Base { val all = Seq(" + decl("pekko") + ") })"}, "", ""},
 		// Scala 3 syntax.
+		{"Scala 3 head on two lines", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nobject Deps\n  extends Base:\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
+		{"Scala 3 indented body, named arguments", []string{other, "import Other._\nobject Deps extends com.example.lib.Base(flag = true):\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
+		{"Scala 3 anonymous class with an indented body", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nval x = new Base:\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
 		{"Scala 3 parents with commas", []string{"object Deps extends A, Base\ntrait A\n" + base(play), "x += " + decl("Deps.pekko")}, "-", owner},
 		{"Scala 3 indented body", []string{other + "\n" + base(`"1.0.2"`), "import Other._\nobject Deps extends Base:\n  val all = Seq(" + decl("pekko") + ")\n"}, "-", ""},
 	})
