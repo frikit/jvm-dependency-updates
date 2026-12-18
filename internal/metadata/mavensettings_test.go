@@ -394,6 +394,15 @@ func TestWrapperUnlistedFolderWarns(t *testing.T) {
 	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) {
 		t.Errorf("by hash: %q, %v", s.warnings, err)
 	}
+	// A signed URL: the warning names the folder of the path's file name,
+	// never the token in the query or the user information.
+	dir, home, folder = build(t, "0other0")
+	signed := "https\\://ci:Us3r-Pw-159@repo.example/maven/apache-maven-3.9.9-bin.zip?token=Tok3n-Valu3-159#Frag-159"
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=" + signed + "\n"})
+	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !warned(s, folder) || slices.ContainsFunc([]string{"Tok3n", "Us3r", "Frag"}, func(v string) bool { return strings.Contains(strings.Join(s.warnings, " "), v) }) {
+		t.Errorf("signed URL: %q, %v", s.warnings, err)
+	}
 	dir, home, folder = build(t, "")
 	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) || len(s.warnings) != 0 {
 		t.Errorf("not downloaded: %q, %v", s.warnings, err)

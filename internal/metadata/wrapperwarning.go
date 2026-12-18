@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,8 +18,8 @@ import (
 // global settings, while Maven reads those of the distribution it runs
 // (#159); or when its maven-wrapper.properties cannot be read. "" otherwise,
 // also when the folders do not exist (the wrapper has not downloaded the
-// distribution). The folders are named as wrapperGlobalSettings names
-// them.
+// distribution). The folders are named as Maven Wrapper names them, by the
+// file name of distributionUrl's path.
 func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 	if dir == "" || !hasWrapperScript(dir) {
 		return ""
@@ -35,7 +36,16 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 	if dist == "" {
 		return ""
 	}
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(dist), ".zip"), ".tar.gz")
+	// The file name of the URL's path, without a query or a fragment
+	// (PathAssembler.getBaseName of maven-wrapper.jar), which the warning
+	// shows: a signed URL's token or the URL's user information is never
+	// part of it.
+	base, _, _ := strings.Cut(dist, "#")
+	base, _, _ = strings.Cut(base, "?")
+	if u, err := url.Parse(base); err == nil && u.Host != "" {
+		base = u.EscapedPath()
+	}
+	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(base), ".zip"), ".tar.gz")
 	cache := env.getenv("MAVEN_USER_HOME")
 	if cache == "" {
 		cache = filepath.Join(home, ".m2")
