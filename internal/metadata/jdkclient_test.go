@@ -31,6 +31,11 @@ func TestJDKClientRedirects(t *testing.T) {
 	bazel := func(rje string) Options {
 		return Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: rje}}
 	}
+	// The JDK JeKa runs on, whose conf/net.properties sets the limit to 3,
+	// below the system properties (observed with 0.11.79: 3 requests of a
+	// redirect chain) (#181).
+	javaHome := t.TempDir()
+	writeFiles(t, javaHome, map[string]string{"conf/net.properties": "jdk.httpclient.redirects.retrylimit=3\n"})
 	for _, tc := range []struct {
 		name  string
 		opts  Options
@@ -41,6 +46,8 @@ func TestJDKClientRedirects(t *testing.T) {
 		{"JeKa, 4 redirects", jeka(nil), 4, 5, ""},
 		{"JeKa, 5 redirects", jeka(nil), 5, 5, "HTTP 302"},
 		{"JeKa, the limit from jeka.cmd._append", jeka(&model.BuildConfig{AppendedProperties: model.JVMProperties{jdkRetryLimit: "8"}}), 6, 7, ""},
+		{"JeKa, the limit from the JDK's net.properties", jeka(&model.BuildConfig{JavaHome: javaHome}), 3, 3, "HTTP 302"},
+		{"JeKa, jeka.cmd._append over net.properties", jeka(&model.BuildConfig{JavaHome: javaHome, AppendedProperties: model.JVMProperties{jdkRetryLimit: "8"}}), 6, 7, ""},
 		{"JeKa's Ivy engine", func() Options { o := jeka(nil); o.JekaEngine = "ivy"; return o }(), 5, 6, ""},
 		// The last 3xx is "not found" to rules_jvm_external (#181).
 		{"rules_jvm_external 7.3", bazel("7.3"), 5, 5, ""},
@@ -239,5 +246,30 @@ func TestRJEOtherStatusNotFound(t *testing.T) {
 				t.Errorf("warnings %q", c.Warnings())
 			}
 		})
+	}
+}
+
+// JeKa's retries read jdk.httpclient.disableRetryConnect from the JDK's
+// conf/net.properties too, below the system properties (#181).
+func TestJeKaNetPropertiesRetries(t *testing.T) {
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("JEKA_OPTS", "")
+	javaHome := t.TempDir()
+	writeFiles(t, javaHome, map[string]string{"conf/net.properties": "jdk.httpclient.disableRetryConnect=true\n"})
+	for _, tc := range []struct {
+		name     string
+		build    *model.BuildConfig
+		connects bool
+	}{
+		{"no JDK known", nil, true},
+		{"net.properties", &model.BuildConfig{JavaHome: javaHome}, false},
+		{"a system property over it", &model.BuildConfig{JavaHome: javaHome, AppendedProperties: model.JVMProperties{jdkDisableRetryConnect: "false"}}, true},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: "0.11.79", Build: tc.build})
+		c.once.Do(c.init)
+		if c.retry == nil || c.retry.policy.connectAgain != tc.connects {
+			t.Errorf("%s: retrier %+v", tc.name, c.retry)
+		}
 	}
 }

@@ -2624,11 +2624,12 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 // repository that installs with different resolvers share keeps the status
 // (#181).
 func (c *Client) rjeNotFound(repo model.Repository, status int, hint string) bool {
-	if c.opts.Tool != "bazel" || !c.wire.jdkClient || status >= 200 && status < 300 {
+	b := c.settings.bazel
+	if c.opts.Tool != "bazel" || !c.wire.jdkClient() || b == nil || b.rje == "" || status >= 200 && status < 300 {
 		return false
 	}
 	switch status {
-	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusProxyAuthRequired:
 		return false
 	}
 	if c.opts.Build != nil && c.opts.Build.BazelResolvers[repo.ID] == model.BazelMixedResolvers {

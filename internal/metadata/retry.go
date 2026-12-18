@@ -1345,6 +1345,11 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 			// one HEAD for each file) (#153).
 			return nil
 		}
+		if s.jdkProps != nil {
+			// With the JDK's conf/net.properties below them
+			// (jdkClientProperties) (#181).
+			props = s.jdkProps
+		}
 		return &retrier{policy: jekaRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "bazel":
 		if s.bazel != nil && s.bazel.resolver != "coursier" {

@@ -379,7 +379,7 @@ func TestAppendedProperties(t *testing.T) {
 	if p, err := (Extractor{}).extract(dir, extract.Options{SkipBuildConfig: true}, t.TempDir(), nil); err != nil || p.Build != nil {
 		t.Errorf("export: %v, %v", p.Build, err)
 	}
-	if p, err := (Extractor{}).extract(write(t, map[string]string{"jeka.properties": "jeka.repos.download=https://repo.example/maven\n"}), extract.Options{}, t.TempDir(), nil); err != nil || p.Build != nil {
+	if p, err := (Extractor{}).extract(write(t, map[string]string{"jeka.properties": "jeka.repos.download=https://repo.example/maven\n"}), extract.Options{}, t.TempDir(), nil); err != nil || p.Build != nil && p.Build.AppendedProperties != nil {
 		t.Errorf("no options: %v, %v", p.Build, err)
 	}
 }

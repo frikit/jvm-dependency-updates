@@ -2036,6 +2036,10 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 	}
 	props = withAppended(props, opts.Build)
+	if opts.Build != nil && opts.Build.ProxyProperties == nil {
+		// The JDK JeKa runs on, as its launcher picks it (#181).
+		addNetProperties(props, opts.Build.JavaHome)
+	}
 	// What the launchers' rc files set that jvmup cannot read (#142).
 	switch opts.Tool {
 	case "ant":
@@ -2175,6 +2179,12 @@ func jdkClientProperties(opts Options, home string, b *bazelSetup) map[string]st
 			props = buildProxyProperties("jeka", opts.Build.ProxyProperties)
 		}
 		props = withAppended(props, opts.Build)
+		// Below them, the JDK's conf/net.properties: its
+		// jdk.httpclient.redirects.retrylimit and
+		// jdk.httpclient.disableRetryConnect (#181).
+		if opts.Build != nil {
+			addNetProperties(props, opts.Build.JavaHome)
+		}
 	case b != nil && b.resolver == "maven" && !b.before("7.1"):
 		props = b.pinProperties()
 	default:

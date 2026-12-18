@@ -2293,7 +2293,10 @@ requests with the limit at 8, set in `JAVA_TOOL_OPTIONS` or
 7.3's `HttpDownloader` builds it. JeKa (`Redirect.NORMAL`) does not follow
 a redirect from `https` to `http`, while rules_jvm_external
 (`Redirect.ALWAYS`) does; the limit is read from the JVM options jvmup
-knows for the tool (for Bazel, those of the pin's JVM).
+knows for the tool (for Bazel, those of the pin's JVM), and for JeKa from
+the `conf/net.properties` of its JDK below them (see [proxies](#proxies)).
+For rules_jvm_external jvmup reads no `net.properties`: the pin runs on
+the Java runtime Bazel's toolchain picks, which jvmup does not follow.
 
 maven-resolver follows 5 redirects by default from 1.9.23, and these
 tools bundle 1.9.25 (Leiningen 2.13.1, through pomegranate 1.3.27),
@@ -3200,7 +3203,19 @@ use:
     reach its proxy and its HttpClient's limits too (checked with JeKa
     0.11.79 through a logging proxy and server, for `http.proxyHost` and
     `jdk.httpclient.redirects.retrylimit`). jvmup reads them when it reads
-    the build, not from a model `jvmup check --model` reads;
+    the build, not from a model `jvmup check --model` reads. Below all of
+    them, the `conf/net.properties` of the JDK the `jeka` launcher runs
+    JeKa on (`JEKA_JDK_HOME`; else `JAVA_HOME` when `jeka.java.version` is
+    not set; else `jeka.jdk.<version>`; else
+    `jdks/<jeka.java.distrib>-<version>` in JeKa's cache, `temurin-21` by
+    default), as the launcher reads those properties: an environment
+    variable of that very name, a `key=value` line of the build's
+    `jeka.properties`, its parents' while they have one, then
+    `global.properties` (from the source of its `jeka` script 0.11.79,
+    and observed with a JDK whose `net.properties` sets
+    `jdk.httpclient.redirects.retrylimit`, picked each of these ways).
+    The Windows launcher picks its JDK otherwise, and jvmup reads no
+    `net.properties` for it;
   * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
     `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
     [Pants](supported-builds.md#pants)). Pants runs coursier with an empty
