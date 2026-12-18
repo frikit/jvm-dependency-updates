@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -29,9 +30,9 @@ const maxBuildFile = 1 << 20
 // (read the same way), which set system properties for the build too, with
 // the variables in them replaced as Mill's launcher does
 // (launcherInterpolation), millVersion being the version of the Mill that
-// runs. When it is unknown (""), the text on each side of $MILL_VERSION is
-// masked, each part on its own, so a part shorter than redact.MinSecret is
-// not.
+// runs. When it is unknown (""), the value is masked with any version in
+// its place, and the text on each side of $MILL_VERSION on its own too
+// (extract.MaskAroundVersion).
 func maskBuildReads(dir, millVersion string) {
 	var env, props []string
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -69,8 +70,8 @@ func maskBuildReads(dir, millVersion string) {
 			one := map[string]string{}
 			extract.SystemProperties(one, []string{o})
 			for k, v := range one {
-				for _, part := range strings.Split(v, unknownVersion) {
-					extract.MaskReadValues(nil, props, map[string]string{k: part})
+				if slices.Contains(props, k) {
+					extract.MaskAroundVersion(strings.Split(v, unknownVersion)...)
 				}
 			}
 		}
