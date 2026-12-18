@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -304,6 +305,48 @@ func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 		props["java.specification.version"] = feature
 		props["java.vm.specification.version"] = feature
 		props["java.class.version"] = strconv.Itoa(44+n) + ".0"
+	}
+	maps.Copy(props, releaseProperties(rt.javaHome, rt.javaVersion))
+	return props
+}
+
+// releaseKeys are the keys of a JDK's release file that hold the value of a
+// system property of its JVM (checked with Temurin 21 and Liberica 25:
+// java -XshowSettings:properties). A JDK that writes no IMPLEMENTOR_VERSION
+// has no java.vendor.version either.
+var releaseKeys = map[string]string{
+	"JAVA_RUNTIME_VERSION": "java.runtime.version",
+	"JVM_VERSION":          "java.vm.version",
+	"IMPLEMENTOR_VERSION":  "java.vendor.version",
+}
+
+// releaseProperties are the system properties that the release file of the
+// JDK in javaHome gives (releaseKeys), as long as its JAVA_VERSION is
+// javaVersion, the Java version of the JVM Maven ran in; none otherwise
+// (#155).
+func releaseProperties(javaHome, javaVersion string) map[string]string {
+	if javaHome == "" || javaVersion == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(javaHome, "release"))
+	if err != nil {
+		return nil
+	}
+	values := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			values[k] = strings.Trim(strings.TrimSpace(v), `"`)
+		}
+	}
+	if values["JAVA_VERSION"] != javaVersion {
+		return nil
+	}
+	props := map[string]string{}
+	for key, name := range releaseKeys {
+		if v := values[key]; v != "" {
+			props[name] = v
+		}
 	}
 	return props
 }

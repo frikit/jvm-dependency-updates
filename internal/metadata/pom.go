@@ -666,9 +666,12 @@ func safePOMProperty(name string) bool {
 
 // jvmKeeps reports whether the JVM keeps its own value of a system property
 // jvmup knows over a -D option it starts with (checked with JDK 21 and 25).
+// java.vendor.version is kept only by a JDK that has one; jvmup takes no -D
+// value for it either way.
 func jvmKeeps(name string) bool {
 	switch name {
-	case "java.version", "java.vendor", "java.specification.version", "java.vm.specification.version", "java.class.version":
+	case "java.version", "java.vendor", "java.specification.version", "java.vm.specification.version", "java.class.version",
+		"java.runtime.version", "java.vm.version", "java.vendor.version":
 		return true
 	}
 	return false

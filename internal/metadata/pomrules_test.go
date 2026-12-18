@@ -456,3 +456,21 @@ func TestPrerequisiteAndScalaParentPackaging(t *testing.T) {
 		}
 	}
 }
+
+// java.runtime.version, java.vm.version and java.vendor.version are those
+// of the JVM that ran (from its JDK's release file); the JVM keeps them
+// over a -D option it starts with, and jvmup takes none for them (#155).
+func TestMavenPOMPropertiesJavaVersions(t *testing.T) {
+	env := mavenEnv{goos: "linux", version: "3.10.3", getenv: func(k string) string {
+		return map[string]string{"MAVEN_OPTS": "-Djava.runtime.version=x -Djava.vm.version=y -Djava.vendor.version=z"}[k]
+	}}
+	opts := Options{Tool: "maven", ProjectDir: t.TempDir(), Build: &model.BuildConfig{MavenSystemProperties: model.JVMProperties{
+		"java.runtime.version": "21.0.13.1+2-LTS", "java.vm.version": "21.0.13.1+2-LTS"}}}
+	got := mavenPOMProperties(opts, env)
+	if got["java.runtime.version"] != "21.0.13.1+2-LTS" || got["java.vm.version"] != "21.0.13.1+2-LTS" {
+		t.Errorf("got %v", got)
+	}
+	if _, ok := got["java.vendor.version"]; ok {
+		t.Errorf("java.vendor.version from -D: %v", got)
+	}
+}

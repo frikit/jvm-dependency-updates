@@ -323,3 +323,39 @@ func TestRuntimeProperties(t *testing.T) {
 		t.Errorf("build config: %+v", b)
 	}
 }
+
+// java.runtime.version, java.vm.version and java.vendor.version come from
+// the release file of the JDK Maven ran in, as long as its JAVA_VERSION is
+// the one mvn -v printed (checked against java -XshowSettings:properties
+// of Temurin 21 and Liberica 25, which writes no IMPLEMENTOR_VERSION and
+// has no java.vendor.version, #155).
+func TestRuntimeReleaseProperties(t *testing.T) {
+	jdk := t.TempDir()
+	if err := os.WriteFile(filepath.Join(jdk, "release"), []byte(`IMPLEMENTOR="Eclipse Adoptium"
+IMPLEMENTOR_VERSION="Temurin-21.0.13.1+2"
+JAVA_RUNTIME_VERSION="21.0.13.1+2-LTS"
+JAVA_VERSION="21.0.13.1"
+JVM_VERSION="21.0.13.1+2-LTS"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := &mavenRuntime{javaVersion: "21.0.13.1", javaHome: jdk}
+	got := runtimeProperties(rt, "linux")
+	if got["java.runtime.version"] != "21.0.13.1+2-LTS" || got["java.vm.version"] != "21.0.13.1+2-LTS" || got["java.vendor.version"] != "Temurin-21.0.13.1+2" {
+		t.Errorf("release: %v", got)
+	}
+	// Another JDK's release file, or none, gives none of them.
+	for _, rt := range []*mavenRuntime{{javaVersion: "21.0.12", javaHome: jdk}, {javaVersion: "21.0.13.1", javaHome: t.TempDir()}, {javaVersion: "21.0.13.1"}} {
+		if got := runtimeProperties(rt, "linux"); got["java.runtime.version"] != "" || got["java.vm.version"] != "" || got["java.vendor.version"] != "" {
+			t.Errorf("%+v: %v", rt, got)
+		}
+	}
+	liberica := t.TempDir()
+	if err := os.WriteFile(filepath.Join(liberica, "release"), []byte("IMPLEMENTOR=\"BellSoft\"\nJAVA_RUNTIME_VERSION=\"25.0.5.1+5-LTS\"\nJAVA_VERSION=\"25.0.5.1\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = runtimeProperties(&mavenRuntime{javaVersion: "25.0.5.1", javaHome: liberica}, "linux")
+	if _, ok := got["java.vendor.version"]; ok || got["java.runtime.version"] != "25.0.5.1+5-LTS" || got["java.vm.version"] != "" {
+		t.Errorf("Liberica: %v", got)
+	}
+}
