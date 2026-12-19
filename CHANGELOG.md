@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+## 0.40.2 — 2026-12-19
+
+### Fixed
+
+- A relocation whose `<distributionManagement><relocation>` group, artifact
+  or version is not a Maven coordinate, such as text with a tab, a newline
+  or a `|` in it, is now ignored. It no longer breaks the table row with a
+  `(moved to …)` label or reaches the JSON `relocation` object. Versions
+  such as `7.4.17.Final`, `1.0.0.RELEASE` and `r09` are still reported
+  (#100).
+
 ## 0.40.1 — 2026-12-19
 
 ### Fixed

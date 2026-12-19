@@ -473,6 +473,60 @@ func TestRelocation(t *testing.T) {
 	}
 }
 
+// TestRelocationSyntax drops a relocation whose coordinates are not Maven
+// coordinates, such as text with a tab, a newline or a table separator in
+// it, and keeps every version Maven accepts.
+func TestRelocationSyntax(t *testing.T) {
+	var relocation string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/com/example/lib/1/lib-1.pom" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `<project><distributionManagement><relocation>%s</relocation></distributionManagement></project>`, relocation)
+	}))
+	defer s.Close()
+	for _, tc := range []struct {
+		relocation string
+		want       *Relocation
+	}{
+		{"<version>7.4.17.Final</version>", &Relocation{"com.example", "lib", "7.4.17.Final"}},
+		{"<version>1.0.0.RELEASE</version>", &Relocation{"com.example", "lib", "1.0.0.RELEASE"}},
+		{"<version>r09</version>", &Relocation{"com.example", "lib", "r09"}},
+		{"<version>2.0 beta</version>", &Relocation{"com.example", "lib", "2.0 beta"}},
+		{"<groupId> com.example.new_2 </groupId><artifactId>lib_2.13</artifactId>", &Relocation{"com.example.new_2", "lib_2.13", "1"}},
+		{"<groupId>com.example&#9;x</groupId>", nil},
+		{"<groupId>com.example\nx</groupId>", nil},
+		{"<groupId>com.example|x</groupId>", nil},
+		{"<groupId>com.example x</groupId>", nil},
+		{"<groupId>..</groupId>", nil},
+		{"<artifactId>lib&#9;x</artifactId>", nil},
+		{"<artifactId>lib\nx</artifactId>", nil},
+		{"<artifactId>lib|x</artifactId>", nil},
+		{"<artifactId>lib:x</artifactId>", nil},
+		{"<artifactId>..</artifactId>", nil},
+		{"<version>2.0&#9;x</version>", nil},
+		{"<version>2.0\nx</version>", nil},
+		{"<version>2.0|x</version>", nil},
+		{"<version>2.0/x</version>", nil},
+		{"<version>2.0 x</version>", nil},
+		{"<version>..</version>", nil},
+		// a bad field drops the whole relocation, not only that field
+		{"<artifactId>lib2</artifactId><version>2.0|x</version>", nil},
+		// a placeholder keeps the original; the text around it is checked
+		{"<artifactId>lib2</artifactId><version>${project.version}</version>", &Relocation{"com.example", "lib2", "1"}},
+		{"<groupId>${project.groupId}</groupId><artifactId>lib2</artifactId>", &Relocation{"com.example", "lib2", "1"}},
+		{"<artifactId>lib2</artifactId><version>${project.version}|x</version>", nil},
+		{"<groupId>${project.groupId}&#9;x</groupId><artifactId>lib2</artifactId>", nil},
+	} {
+		relocation = tc.relocation
+		got, err := NewClient(Options{HomeDir: t.TempDir()}).Relocation(t.Context(), repo(s.URL), "com.example", "lib", "1")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: got %+v, %v", tc.relocation, got, err)
+		}
+	}
+}
+
 func TestLocalPath(t *testing.T) {
 	const local = "expected a local absolute file repository path"
 	for _, tc := range []struct {
